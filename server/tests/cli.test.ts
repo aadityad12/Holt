@@ -1,0 +1,188 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { runCli } from "../src/cli.js";
+import { createLogCapture, makeTempDir } from "./helpers.js";
+
+const VALID_TOML = (root: string): string => `
+public_origin = "https://holt.example.ts.net"
+data_dir = "${root}"
+
+[listen]
+web_socket = "${root}/web.sock"
+agent_socket = "${root}/agent.sock"
+`;
+
+async function run(args: string[], env: NodeJS.ProcessEnv) {
+  const out = createLogCapture();
+  const err = createLogCapture();
+  const code = await runCli(args, { env, stdout: out.stream, stderr: err.stream });
+  return { code, stdout: out.text(), stderr: err.text() };
+}
+
+function writeConfig(root: string, text: string): string {
+  const path = join(root, "config.toml");
+  writeFileSync(path, text);
+  return path;
+}
+
+describe("holt-admin check", () => {
+  it("prints one PASS line per check and exits 0", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    const result = await run(["check"], { HOLT_CONFIG: config });
+
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe("");
+    const lines = result.stdout.trimEnd().split("\n");
+    expect(lines.map((line) => line.split(":")[0])).toEqual([
+      "PASS config",
+      "PASS data_dir",
+      "PASS database",
+      "PASS web_socket",
+      "PASS agent_socket",
+    ]);
+    expect(statSync(join(root, "holt.db")).mode & 0o777).toBe(0o600);
+  });
+
+  it("does not disturb existing sockets or leave probe files behind", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    await run(["check"], { HOLT_CONFIG: config });
+    const leftovers = readdirNames(root).filter((name) => name.startsWith(".holt-check"));
+    expect(leftovers).toEqual([]);
+  });
+
+  it("exits 78 and prints one readable line per problem on a broken config", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, 'log_level = "loud"\nnope = 1\n');
+    const result = await run(["check"], { HOLT_CONFIG: config });
+
+    expect(result.code).toBe(78);
+    expect(result.stdout).toMatch(/^FAIL config:/);
+    const lines = result.stderr.trimEnd().split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines).toContain(`holt: config ${config}: public_origin: is required`);
+    expect(lines).toContain(`holt: config ${config}: nope: unknown key`);
+    expect(existsSync(join(root, "holt.db"))).toBe(false);
+  });
+
+  it("exits 78 when the config file is missing", async () => {
+    const root = makeTempDir();
+    const result = await run(["check"], { HOLT_CONFIG: join(root, "absent.toml") });
+    expect(result.code).toBe(78);
+  });
+
+  it("exits 78 when dev_tcp is set in production mode", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(
+      root,
+      `${VALID_TOML(root).replace("[listen]", '[listen]\ndev_tcp = "127.0.0.1:8787"')}`,
+    );
+    const result = await run(["check"], {
+      HOLT_CONFIG: config,
+      HOLT_DEV: "1",
+      NODE_ENV: "production",
+    });
+    expect(result.code).toBe(78);
+  });
+
+  it("exits 1 with a FAIL line when the data directory is missing", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(join(root, "no-such-dir")));
+    const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/^FAIL data_dir:/m);
+    expect(result.stdout).not.toMatch(/database/);
+  });
+
+  it("skips the socket checks when the socket directory does not exist yet", async () => {
+    const root = makeTempDir();
+    const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${root}/missing/web.sock`);
+    const config = writeConfig(root, toml);
+    const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/^SKIP web_socket:/m);
+    expect(result.stdout).toMatch(/^PASS agent_socket:/m);
+  });
+
+  it("fails when the socket path holds a regular file", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    writeFileSync(join(root, "web.sock"), "x");
+    const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/^FAIL web_socket:/m);
+  });
+});
+
+describe("holt-admin migrate", () => {
+  it("applies migrations, and a second run applies none", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    const first = await run(["migrate"], { HOLT_CONFIG: config });
+    expect(first).toMatchObject({
+      code: 0,
+      stdout: "applied 1 migration(s), schema version 1\n",
+    });
+    const second = await run(["migrate"], { HOLT_CONFIG: config });
+    expect(second).toMatchObject({
+      code: 0,
+      stdout: "applied 0 migration(s), schema version 1\n",
+    });
+  });
+
+  it("exits 78 on a bad config", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, "bogus = 1");
+    expect((await run(["migrate"], { HOLT_CONFIG: config })).code).toBe(78);
+  });
+});
+
+describe("holt-admin usage", () => {
+  it("prints usage and exits 64 for no command, an unknown command or extra arguments", async () => {
+    for (const args of [[], ["frobnicate"], ["check", "extra"], ["migrate", "--force"]]) {
+      const result = await run(args, {});
+      expect(result.code).toBe(64);
+      expect(result.stderr).toContain("usage: holt-admin");
+      expect(result.stdout).toBe("");
+    }
+  });
+
+  it("prints usage and exits 0 for --help", async () => {
+    const result = await run(["--help"], {});
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain("usage: holt-admin");
+  });
+});
+
+describe("holt-admin as a real process", () => {
+  const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+  const spawnCli = (args: string[], env: NodeJS.ProcessEnv) =>
+    spawnSync(process.execPath, ["--import", "tsx", cliPath, ...args], {
+      env: { PATH: process.env["PATH"] ?? "", ...env },
+      encoding: "utf8",
+    });
+
+  it("exits with status 78 for a bad config", () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, "public_origin = 'nope'");
+    const result = spawnCli(["check"], { HOLT_CONFIG: config });
+    expect(result.status).toBe(78);
+    expect(result.stderr).toContain("public_origin: must be the exact origin");
+  });
+
+  it("exits with status 0 for a good config", () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    const result = spawnCli(["check"], { HOLT_CONFIG: config });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toMatch(/^PASS config:/);
+  });
+});
+
+function readdirNames(dir: string): string[] {
+  return execFileSync("ls", ["-A", dir], { encoding: "utf8" }).split("\n").filter(Boolean);
+}

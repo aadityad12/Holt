@@ -1,0 +1,19 @@
+# Example Holt config. On the mini PC this lives at /etc/holt/config.toml
+# (root:holt, mode 0640). Unknown keys are an error.
+
+# The exact origin browsers use to reach Holt: https, no path, no trailing slash.
+public_origin = "https://holt.example.ts.net"
+
+data_dir = "/var/lib/holt"
+log_level = "info" # fatal, error, warn, info, debug or trace
+
+[listen]
+web_socket = "/run/holt/web.sock"     # reached through tailscale serve
+agent_socket = "/run/holt/agent.sock" # added with the agent hooks issue
+
+# Local development only. Needs HOLT_DEV=1, must start with 127.0.0.1:, and is
+# refused when NODE_ENV=production. Leave empty on the mini PC.
+dev_tcp = ""
+
+[owner]
+tailscale_login = "" # used by the sign-in issue

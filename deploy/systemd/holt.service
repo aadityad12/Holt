@@ -1,0 +1,40 @@
+[Unit]
+Description=Holt server
+Documentation=https://github.com/aadityad12/Holt
+After=network.target
+
+[Service]
+Type=exec
+User=holt
+Group=holt
+Environment=NODE_ENV=production
+Environment=HOLT_CONFIG=/etc/holt/config.toml
+WorkingDirectory=/opt/holt/app/server
+ExecStart=/usr/bin/node /opt/holt/app/server/dist/index.js
+Restart=on-failure
+RestartSec=2
+# Exit status 78 means the config file is wrong. Restarting cannot fix that.
+RestartPreventExitStatus=78
+# The server waits up to 10 seconds for open requests when it stops.
+TimeoutStopSec=15
+
+# /var/lib/holt and /run/holt, created and owned by holt. The state directory
+# stays 0700 so no other user can read the database or the data repo clone.
+StateDirectory=holt
+StateDirectoryMode=0700
+RuntimeDirectory=holt
+UMask=0077
+
+# NoNewPrivileges is deliberately NOT set. Holt runs `sudo agentctl` to reach
+# the agent user (see #2), and NoNewPrivileges=yes would stop sudo from
+# working. The sudoers rule limits holt to that one program instead.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/holt
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

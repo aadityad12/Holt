@@ -3,17 +3,26 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "holt-admin": "./dist/cli.js"
+  },
   "scripts": {
     "dev": "tsx watch --conditions=development src/index.ts",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "admin": "tsx src/cli.ts"
   },
   "dependencies": {
     "@holt/shared": "workspace:*",
-    "fastify": "^5.12.8"
+    "better-sqlite3": "^13.2.0",
+    "fastify": "^5.12.8",
+    "pino": "^10.4.0",
+    "smol-toml": "^1.9.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
     "tsx": "^4.23.15"
   }
 }

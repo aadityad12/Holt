@@ -1,30 +1,62 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import Fastify, { type FastifyInstance } from "fastify";
+import {
+  ConfigError,
+  EXIT_CONFIG,
+  formatConfigProblems,
+  loadConfig,
+  resolveConfigPath,
+} from "./config.js";
+import { isEntrypoint } from "./entrypoint.js";
+import { startServer, type RunningServer } from "./runtime.js";
 
-interface PackageMetadata {
-  version?: string;
+export { getVersion } from "./version.js";
+
+function fail(error: unknown, configPath: string): never {
+  if (error instanceof ConfigError) {
+    for (const line of formatConfigProblems(error, configPath)) {
+      console.error(line);
+    }
+    process.exit(EXIT_CONFIG);
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`holt: failed to start: ${message}`);
+  process.exit(1);
 }
 
-export function getVersion(): string {
-  const pkgPath = new URL("../package.json", import.meta.url);
-  const raw = readFileSync(pkgPath, "utf8");
-  const parsed = JSON.parse(raw) as PackageMetadata;
-  return parsed.version ?? "0.0.0";
+/** Starts the server and shuts it down cleanly on SIGTERM or SIGINT. */
+export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const configPath = resolveConfigPath(env);
+  let server: RunningServer;
+  try {
+    server = await startServer(loadConfig(configPath, env), { env });
+  } catch (error) {
+    fail(error, configPath);
+  }
+
+  let stopping = false;
+  const stop = (signal: string): void => {
+    if (stopping) {
+      return;
+    }
+    stopping = true;
+    server.app.log.info({ signal }, "shutting down");
+    server.close().then(
+      () => {
+        process.exit(0);
+      },
+      (error: unknown) => {
+        server.app.log.error({ err: error }, "shutdown failed");
+        process.exit(1);
+      },
+    );
+  };
+  process.on("SIGTERM", () => {
+    stop("SIGTERM");
+  });
+  process.on("SIGINT", () => {
+    stop("SIGINT");
+  });
 }
 
-export function createApp(): FastifyInstance {
-  return Fastify();
-}
-
-export function main(): void {
-  console.log(getVersion());
-}
-
-const isEntrypoint =
-  process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-
-if (isEntrypoint) {
-  main();
+if (isEntrypoint(import.meta.url)) {
+  void main();
 }
