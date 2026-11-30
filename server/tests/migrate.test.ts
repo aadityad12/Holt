@@ -52,11 +52,63 @@ describe("database", () => {
     expect(statSync(join(dir, "holt.db")).mode & 0o777).toBe(0o600);
   });
 
+  it("clears special mode bits on an existing database file", () => {
+    const path = join(makeTempDir(), "holt.db");
+    writeFileSync(path, "");
+    chmodSync(path, 0o7600);
+    expect(statSync(path).mode & 0o7777).toBe(0o7600);
+    openDatabase(join(path, "..")).close();
+    expect(statSync(path).mode & 0o7777).toBe(0o600);
+  });
+
   it("refuses a database path that is not a regular file", () => {
     const dir = makeTempDir();
     mkdirSync(join(dir, "holt.db"));
     expect(() => openDatabase(dir)).toThrow(/not a regular file/);
   });
+
+  it(
+    "keeps the write lock when the same process reopens the database",
+    async () => {
+      const dir = makeTempDir();
+      const db = openDatabase(dir);
+      let child: Child | undefined;
+      try {
+        db.exec("CREATE TABLE writes (id INTEGER PRIMARY KEY); INSERT INTO writes VALUES (1)");
+        db.exec("BEGIN IMMEDIATE; INSERT INTO writes VALUES (2)");
+        openDatabase(dir).close();
+        openDatabase(dir, { fileMustExist: true }).close();
+
+        child = await startChild(
+          fixture("db-writer-child.ts"),
+          [join(dir, "holt.db")],
+          true,
+          "ready",
+        );
+        expect(await withDeadline(child.exited, EXIT_TIMEOUT_MS, "the writer did not exit")).toBe(
+          0,
+        );
+        db.exec("COMMIT");
+        expect(child.stdout()).toBe("ready\nSQLITE_BUSY\n");
+        const reader = openDatabase(dir);
+        try {
+          expect(reader.prepare("SELECT id FROM writes ORDER BY id").all()).toEqual([
+            { id: 1 },
+            { id: 2 },
+          ]);
+        } finally {
+          reader.close();
+        }
+      } finally {
+        try {
+          await child?.dispose();
+        } finally {
+          db.close();
+        }
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("test child helper", () => {

@@ -1,4 +1,4 @@
-import { chmodSync, fchmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "./helpers.js";
@@ -14,7 +14,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
-    fchmodSync: vi.fn(actual.fchmodSync),
+    chmodSync: vi.fn(actual.chmodSync),
     openSync: (...args: Parameters<typeof actual.openSync>) => {
       const [path, flags] = args;
       if (race.winner !== undefined && flags === "wx") {
@@ -56,11 +56,27 @@ it("names the sidecar when its mode cannot be tightened and preserves the cause"
   const path = join(dir, "holt.db-wal");
   writeFileSync(path, "");
   chmodSync(path, 0o644);
-  const cause = Object.assign(new Error("operation not permitted, fchmod"), { code: "EPERM" });
-  vi.mocked(fchmodSync).mockImplementationOnce(() => {
+  const cause = Object.assign(new Error("operation not permitted, chmod"), { code: "EPERM" });
+  vi.mocked(chmodSync).mockImplementationOnce(() => {
     throw cause;
   });
   expect(() => openDatabase(dir, { fileMustExist: true })).toThrow(
     expect.objectContaining({ message: expect.stringContaining(path), cause }),
+  );
+});
+
+it("refuses a sidecar that is replaced while its mode is tightened", () => {
+  const dir = makeTempDir();
+  openDatabase(dir).close();
+  const path = join(dir, "holt.db-wal");
+  writeFileSync(path, "");
+  chmodSync(path, 0o644);
+  vi.mocked(chmodSync).mockImplementationOnce(() => {
+    // Someone with write access to the data directory swaps the file.
+    writeFileSync(`${path}.new`, "", { mode: 0o600 });
+    renameSync(`${path}.new`, path);
+  });
+  expect(() => openDatabase(dir, { fileMustExist: true })).toThrow(
+    `${path} changed while its mode was set to 0600`,
   );
 });
