@@ -380,7 +380,7 @@ describe("GET /audit", () => {
     });
   });
 
-  it.each(["Asia/Kolkata", "Asia/Calcutta", "Europe/Kyiv", "+0530"])(
+  it.each(["Asia/Kolkata", "Asia/Calcutta", "Europe/Kyiv", "+0530", "−05:00"])(
     "uses the resolved name for %s in times, the form and paging links",
     async (timeZone) => {
       await withSetup(true, async (s) => {

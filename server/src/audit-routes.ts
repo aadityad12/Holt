@@ -85,8 +85,9 @@ export function parseAuditQuery(raw: unknown, page = false): AuditQueryParse {
   }
   const query: ParsedAuditQuery = { limit, before, action, result: result as AuditResult | "" };
   if (page && Object.hasOwn(source, "tz") && source["tz"] !== "") {
-    const tz = source["tz"];
-    if (typeof tz !== "string" || !TIME_ZONE_NAME.test(tz)) {
+    const rawZone = source["tz"];
+    const tz = typeof rawZone === "string" ? rawZone.replace(/^−/, "-") : "";
+    if (!TIME_ZONE_NAME.test(tz)) {
       return { ok: false, problem: "Choose a time zone from the list." };
     }
     try {

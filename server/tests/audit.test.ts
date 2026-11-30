@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import Database from "better-sqlite3";
+import Database, * as sqlite from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildDetail,
@@ -43,6 +43,12 @@ import {
   type Child,
 } from "./child-helper.js";
 import { createLogCapture, makeTempDir } from "./helpers.js";
+
+// Expose a configurable constructor so the rollback-journal test can inspect
+// its permissions immediately before the native SQLite open.
+vi.mock("better-sqlite3", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("better-sqlite3")>()),
+}));
 
 /**
  * Token-shaped values, built at run time so that no source file contains a
@@ -697,10 +703,16 @@ describe("holt-admin audit verify", () => {
       const path = join(root, "holt.db");
       chmodSync(root, 0o755);
       const files = [path, path + "-wal", path + "-shm"];
-      const holder = existing ? openDatabase(root) : undefined;
+      const holder = existing
+        ? await startChild(
+            fixture("lock-child.ts"),
+            [path, String(CHILD_TEST_TIMEOUT_MS), "read"],
+            true,
+            "locked",
+          )
+        : undefined;
       const open = database.openDatabase;
       try {
-        holder?.prepare("SELECT id FROM audit").get();
         for (const file of existing ? files : [path]) chmodSync(file, 0o644);
         const modes: number[] = [];
         const spy = vi.spyOn(database, "openDatabase").mockImplementationOnce((...args) => {
@@ -720,10 +732,44 @@ describe("holt-admin audit verify", () => {
           spy.mockRestore();
         }
       } finally {
-        holder?.close();
+        await holder?.dispose();
       }
     },
+    CHILD_TEST_TIMEOUT_MS,
   );
+
+  it("secures a retained rollback journal before SQLite opens the database", async () => {
+    const { root, config } = dataDirWithRows(1);
+    const path = join(root, "holt.db");
+    const journal = path + "-journal";
+    const original = new Database(path);
+    try {
+      expect(original.pragma("journal_mode = PERSIST", { simple: true })).toBe("persist");
+      original.pragma("user_version = 1");
+    } finally {
+      original.close();
+    }
+    expect(statSync(journal).size).toBeGreaterThan(0);
+    chmodSync(journal, 0o644);
+
+    const RealDatabase = Database;
+    let modeAtOpen: number | undefined;
+    const spy = vi.spyOn(sqlite, "default").mockImplementationOnce(function (...args) {
+      modeAtOpen = statSync(journal).mode & 0o7777;
+      return new RealDatabase(...args);
+    });
+    try {
+      expect(await cli(["audit", "verify"], { HOLT_CONFIG: config })).toEqual({
+        code: 0,
+        stdout: "ok: 1 rows\n",
+        stderr: "",
+      });
+      expect(modeAtOpen).toBe(0o600);
+      if (existsSync(journal)) expect(statSync(journal).mode & 0o7777).toBe(0o600);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it("keeps DELETE journal mode when it records a successful verification", async () => {
     const { root, config } = dataDirWithRows(1);

@@ -75,7 +75,11 @@ function secureExistingFile(path: string): void {
       throw new Error(`${path} is not a regular file`);
     }
     if ((stat.mode & 0o7777) !== DB_MODE) {
-      fchmodSync(fd, DB_MODE);
+      try {
+        fchmodSync(fd, DB_MODE);
+      } catch (error) {
+        throw new Error(`could not set ${path} to mode 0600`, { cause: error });
+      }
     }
   } finally {
     closeSync(fd);
@@ -149,7 +153,7 @@ export function openDatabase(dataDir: string, { fileMustExist = false } = {}): D
   const path = join(dataDir, DB_FILE_NAME);
   if (fileMustExist) {
     secureExistingFile(path);
-    for (const suffix of ["-wal", "-shm"]) {
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
       try {
         secureExistingFile(path + suffix);
       } catch (error) {
