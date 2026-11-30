@@ -111,9 +111,13 @@ fragment, so `GET http://user:pass@host/x?token=1` is logged as `/x`. A
 and left out when it is not an absolute http or https URL.
 
 Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
-depth, including in the fields given to a child logger (`logger.child({...})`),
-in bindings added later (`logger.setBindings({...})`), and in an error. A child
-logger can only be created with the option `level`. Any other option to
+depth, and so is any part of a string that looks like a token (`ghp_`, `gho_`,
+`ghu_`, `ghs_`, `ghr_` or `github_pat_` GitHub tokens, `tk_` ntfy tokens). Both
+rules live in `server/src/redact.ts`, which the audit log uses too. They also
+apply to the fields given to a child logger (`logger.child({...})`), to
+bindings added later (`logger.setBindings({...})`), and to an error. Token-looking
+text is also redacted in the formatted log message. A child logger can only be
+created with the option `level`. Any other option to
 `logger.child(bindings, options)` (`redact`, `serializers`, `formatters`,
 `customLevels`, `hooks`, `mixin`, `msgPrefix`) throws a `TypeError`, because
 each of them can change what reaches the log. (Fastify also passes the logger's
@@ -184,7 +188,8 @@ lost: start-up finishes, then the server shuts down and exits `0`.
 
 `GET /api/status` (version, uptime, database state) answers `401` to everyone
 until sign-in exists (#6). So does every other request whose path starts with
-`/api/`, whichever file registers the route.
+`/api/`, whichever file registers the route, and the `/audit` page (see
+[Audit log](#audit-log)).
 
 ## Check
 
@@ -193,13 +198,16 @@ until sign-in exists (#6). So does every other request whose path starts with
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 1, mode 600
+PASS database: holt.db opens, schema version 2, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```
 
 The database check also applies pending migrations and runs
-`PRAGMA quick_check`. The socket checks create a short-lived socket next to the
+`PRAGMA quick_check`. `check` writes no audit row of its own, so it stays a
+diagnostic you can run at any time, also from a monitor. When it applies
+migrations, it records that schema change as an `admin.migrate` row with
+`command: "check"`. The socket checks create a short-lived socket next to the
 real one and remove it, so they are safe while the service is running. `check`
 inspects the metadata of an existing web socket lock file and reports the
 same type, owner, link count and size failures as startup. A missing or held
@@ -227,8 +235,8 @@ before the first start. A `SKIP` means the socket was not tested. Run `check`
 again once the service is running (`/run/holt` exists then) for the full socket
 check. A missing or unreadable custom directory is always a `FAIL`.
 
-`check` and `migrate` refuse to run as root, or as any user other than the owner
-of `data_dir`, and exit `1` before creating anything. Otherwise they would
+`check`, `migrate` and `audit verify` refuse to run as root, or as any user
+other than the owner of `data_dir`, and exit `1` before creating anything. Otherwise they would
 create `holt.db`, `holt.db-wal` and `holt.db-shm` owned by the wrong user, and
 the service could not open them. Use `sudo -u holt holt-admin check`. A
 `data_dir` that is not a directory, such as a regular file, is reported as
@@ -257,7 +265,10 @@ preflight instead, in this order, and stops at the first problem:
    ownership check, preflight and database.
 4. The start-up lock is taken. The socket directory must exist and be usable
    for that.
-5. `holt.db` is opened and migrated.
+5. `holt.db` is prepared, opened and migrated. Before SQLite opens the database,
+   Holt tightens `holt.db` and any existing `-wal`, `-shm`, and `-journal` files
+   to mode `0600`. A symlink at a sidecar path causes an error naming that path.
+   `holt-admin check` and `holt-admin migrate` use the same preparation.
 6. The server binds the web socket and any enabled development TCP listener.
    The agent socket is reserved for the agent hooks issue.
 7. The server sends readiness through `/usr/bin/systemd-notify`. With
@@ -349,13 +360,130 @@ sudo systemctl stop holt
 
 On SIGTERM or SIGINT the server stops accepting connections, waits up to 9
 seconds for open requests, closes what is left, closes the database and exits
-with `0`. The last second is kept for that cleanup, so a stop never takes
-longer than 10 seconds in total. The unit allows 15 (`TimeoutStopSec=15`). An
-idle server stops in well under a second. Afterwards the database should be intact:
+with `0`. Closing the listeners and waiting for the final audit write share
+the last second of the 10-second shutdown budget. The unit allows 15 seconds
+(`TimeoutStopSec=15`). Afterwards the database should be intact:
 
 ```bash
 sudo -u holt sqlite3 /var/lib/holt/holt.db 'pragma integrity_check'   # ok
 ```
+
+## Audit log
+
+The audit log is the record of decisions: who did what, when, and how it
+ended. It is the `audit` table in `holt.db`. Debug output stays in the journald
+log. Read it at `https://holt.<tailnet>.ts.net/audit`, a plain page that works
+with JavaScript disabled, or as JSON from `GET /api/audit`. Both need sign-in,
+so until #6 they answer `401` like the rest of `/api/`.
+
+### What is recorded
+
+| Action               | Actor          | When                                                                                       | `detail` keys                                       |
+| -------------------- | -------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| `server.start`       | `system`       | every listener is up, before systemd is told the server is ready                           | `version`, `schema_version`, `migrations_applied`   |
+| `server.stop`        | `system`       | after open requests are done (or cut off), just before the database closes                 | `signal`, `forced`, `uptime_seconds`                |
+| `admin.migrate`      | `admin:<user>` | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated | `command`, `applied`, `schema_version`, `sudo_user` |
+| `admin.audit_verify` | `admin:<user>` | after `holt-admin audit verify`, `ok` or `error` for a broken chain                        | `rows`, `broken_id`, `sudo_user`                    |
+
+Later issues add their own actions (`login.ok`, `pair.create`,
+`dispatch.later`, `session.start`, `terminal.open`, `owner_shell.open`,
+`publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
+caller sets it. A failed write never stops the server or a command: the server
+logs `audit write failed`, and `holt-admin` prints a warning on `stderr` and
+keeps its exit status. Both report only a diagnostic code for the failure. The
+stop write can wait for a lock only within the remaining cleanup budget.
+Actions that must not happen without a record, such as dispatches, check the
+result of the write and refuse when it failed.
+
+Each row has `id`, `ts` (UTC, ISO 8601 with milliseconds), `actor`, `peer`
+(tailnet node, or empty), `action`, `target` (such as `owner/repo#12`, or
+empty), `result` (`ok`, `refused` or `error`), `detail`, `prev_hash` and
+`hash`. What reaches a row is limited:
+
+- `detail` is a JSON object of at most 1024 bytes. Each action has a list of
+  the keys it may store (`DETAIL_KEYS` in `server/src/audit.ts`). Any other key
+  is dropped and its name listed under `_dropped`. Values must be strings,
+  numbers, booleans or null. `body` and `title` are never stored for any
+  action: callers store a length and a SHA-256 instead (`body_bytes`,
+  `body_sha256`).
+- `detail`, `actor`, `peer` and `target` go through the same redaction as the
+  log, so a secret key or a token-looking value becomes `[Redacted]`. An
+  action name containing token-looking text is rejected.
+- A `detail` longer than 1024 bytes is replaced by
+  `{"_truncated":true,"_bytes":<original size>,"_head":"<start of the JSON>"}`,
+  which is still valid JSON. `actor` and `peer` are cut to 200 characters and
+  `target` to 500, ending in `…`. Control characters become `U+FFFD`.
+
+### Append-only and the hash chain
+
+Triggers refuse every `UPDATE` and `DELETE` of `audit` (`audit is append-only:
+UPDATE is not allowed`), and an `INSERT OR REPLACE` that would replace a row.
+The installed triggers apply to row operations on every connection. A connection
+with schema-write access can drop the triggers or the table. `VACUUM` preserves
+the audit rows.
+
+Every row is chained to the one before it. `hash` is the lowercase hex
+SHA-256 of the UTF-8 bytes of `prev_hash` followed by the canonical JSON of the
+row's other fields. `prev_hash` is the previous row's `hash`, and 64 zeros for
+the first row. The canonical JSON has exactly these keys in this order and no
+whitespace, with `id` as a number and the rest as strings (`detail` as its
+stored text, in one string):
+
+```text
+{"id":1,"ts":"2026-11-29T08:15:30.123Z","actor":"system","peer":"","action":"server.start","target":"","result":"ok","detail":"{\"version\":\"0.1.0\"}"}
+```
+
+A row is appended in one `BEGIN IMMEDIATE` transaction that reads the previous
+hash and inserts, so the server and `holt-admin` writing at the same time
+cannot fork the chain.
+
+Check the chain:
+
+```bash
+sudo -u holt holt-admin audit verify
+```
+
+It prints `ok: N rows` and exits `0`, or names the first broken row and exits
+`1`:
+
+```text
+broken: row 3: its hash does not match its contents (2 rows before it are intact)
+```
+
+`audit verify` opens an existing, writable `holt.db` and preserves its journal
+mode. Before SQLite opens, the command tightens the database and any existing
+`-wal`, `-shm`, and `-journal` files to mode `0600`. A missing or read-only
+database, or a missing audit table, is an error (exit `1`). Verify never runs
+migrations. It records its own run after the walk, so the next run counts one
+more row.
+
+Verification expects consecutive ids starting at 1. It detects removal from
+the end while `sqlite_sequence` still remembers a higher id, including when
+a later append leaves a gap. Someone who controls the database can conceal a
+removed suffix by resetting the sequence, or rewrite the chain and recompute
+its hashes.
+
+### Reading it
+
+`GET /api/audit?limit=100&before=<id>&action=<prefix>&result=<ok|refused|error>`
+returns `{"entries":[...],"next_before":<id or null>}`, newest first, with
+`detail` as JSON. `limit` defaults to 100 and is lowered to 500 when larger.
+Pass `next_before` as `before` for the next page. `action` is a literal prefix
+(`a_b` does not match `axb`) of the characters `a-z`, `0-9`, `_` and `.`. An
+empty parameter means no filter. A bad value (a limit of 0, an unknown result,
+a parameter given twice) answers `400` with `{"error":"bad_request"}`. There is
+no route that writes or deletes audit rows.
+
+`GET /audit` takes the same parameters and shows a table with the time (in a
+`<time>` element), actor, peer, action, target, result (`refused` and `error`
+in red) and detail, a filter form, and an `older` link. Every value is
+HTML-escaped. Times default to UTC, including when `tz=` is empty. Choose a
+time zone in the form to show both UTC and local time. The page accepts time
+zones the server recognizes, including aliases such as `Asia/Kolkata` and
+`Asia/Calcutta`, and numeric offsets such as `+05:30` and `−05:00`. The table,
+form and paging links use the name resolved by the server. An invalid or
+repeated zone returns `400`. The page has no script, and its
+`Content-Security-Policy` allows none: `default-src 'none'`, its one style by hash, `form-action 'self'`.
 
 ## Config reference
 

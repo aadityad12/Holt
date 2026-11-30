@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
-import { denyAllUntilSignIn, denyApiPathUntilSignIn } from "../src/auth/deny-all.js";
+import { denyAllUntilSignIn, guardApiPaths } from "../src/auth/deny-all.js";
 
 function fakeReply() {
   const sent: { status?: number; body?: unknown } = {};
@@ -29,7 +29,8 @@ describe("denyAllUntilSignIn", () => {
   });
 });
 
-describe("denyApiPathUntilSignIn", () => {
+describe("guardApiPaths with the default gate", () => {
+  const guard = guardApiPaths(denyAllUntilSignIn);
   it.each([
     ["the request path", "/api/x", undefined],
     ["the bare prefix", "/api", undefined],
@@ -40,7 +41,7 @@ describe("denyApiPathUntilSignIn", () => {
     ["an absolute-form target", "http://host/api/x", undefined],
   ])("denies by %s", async (_label, url, routeUrl) => {
     const { reply, sent } = fakeReply();
-    await denyApiPathUntilSignIn(fakeRequest(url, routeUrl), reply);
+    await guard(fakeRequest(url, routeUrl), reply);
     expect(sent.status).toBe(401);
   });
 
@@ -52,7 +53,28 @@ describe("denyApiPathUntilSignIn", () => {
     ["/", undefined],
   ])("lets %s through", async (url, routeUrl) => {
     const { reply, sent } = fakeReply();
-    await denyApiPathUntilSignIn(fakeRequest(url, routeUrl), reply);
+    await guard(fakeRequest(url, routeUrl), reply);
     expect(sent).toEqual({});
+  });
+});
+
+describe("guardApiPaths", () => {
+  it("runs the given gate for /api paths only", async () => {
+    const seen: string[] = [];
+    const guard = guardApiPaths(async (request) => {
+      seen.push(request.url);
+    });
+    for (const url of ["/api/audit", "/API/x", "/%61pi/x", "/audit", "/healthz"]) {
+      await guard(fakeRequest(url), fakeReply().reply);
+    }
+    expect(seen).toEqual(["/api/audit", "/API/x", "/%61pi/x"]);
+  });
+
+  it("lets a gate that answers stop the request", async () => {
+    const { reply, sent } = fakeReply();
+    await guardApiPaths(async (_request, gateReply) => {
+      await gateReply.code(403).send({ error: "forbidden" });
+    })(fakeRequest("/api/x"), reply);
+    expect(sent).toEqual({ status: 403, body: { error: "forbidden" } });
   });
 });

@@ -5,18 +5,13 @@ import pino, { type DestinationStream, type Logger } from "pino";
 import type { LogLevel } from "./config.js";
 import { HTTP_PARSER_ERROR_CODES } from "./http-parser-codes.js";
 import { sanitizeReferer, sanitizeUrlPath } from "./safe-url.js";
+import { redact, redactText, REDACTED, SECRET_KEYS } from "./redact.js";
 import { SQLITE_RESULT_CODES } from "./sqlite-codes.js";
-
-/** Keys whose values never reach the log, at any depth, in objects and arrays. */
-const SECRET_KEYS: ReadonlySet<string> = new Set(["token", "secret", "password", "code"]);
-
-/** What replaces a redacted value. Matches pino's own censor text. */
-const REDACTED = "[Redacted]";
 
 /**
  * pino redact paths for the two headers the issue names. They have no
  * wildcards, so they cannot traverse arbitrary values. Secret keys deeper in
- * a logged object are handled by `redactSecrets` below, which has no depth
+ * a logged object are handled by `redact` (redact.ts), which has no depth
  * limit (pino wildcards stop at a fixed depth).
  */
 export const REDACT_PATHS: string[] = ["req.headers.cookie", "req.headers.authorization"];
@@ -38,79 +33,6 @@ export const LOGGED_HEADERS: readonly string[] = [
 /** Headers that are shown as "[Redacted]" when sent, so their presence stays visible. */
 const REDACTED_HEADERS: readonly string[] = ["cookie", "authorization"];
 
-/** Containers deeper than this are cut off instead of walked. */
-const MAX_DEPTH = 32;
-/** The most values one log call may walk, so a huge or heavily shared object stays cheap. */
-const MAX_NODES = 10_000;
-
-interface WalkState {
-  /** Objects on the path from the root to the current value, for cycle detection. */
-  ancestors: Set<object>;
-  nodes: number;
-}
-
-function walk(value: unknown, depth: number, state: WalkState): unknown {
-  if (typeof value !== "object" || value === null) {
-    return value;
-  }
-  // Raw bytes can hold anything, including credentials, and are not useful in a log.
-  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
-    return `[Binary ${value.byteLength} bytes]`;
-  }
-  if (state.ancestors.has(value)) {
-    return "[Circular]";
-  }
-  state.nodes += 1;
-  if (depth >= MAX_DEPTH || state.nodes > MAX_NODES) {
-    return "[Truncated]";
-  }
-
-  state.ancestors.add(value);
-  try {
-    if (Array.isArray(value)) {
-      return value.map((entry: unknown) => walk(entry, depth + 1, state));
-    }
-    let json: { value: unknown } | undefined;
-    try {
-      const toJson = (value as { toJSON?: unknown }).toJSON;
-      if (typeof toJson === "function") {
-        json = { value: (toJson as () => unknown).call(value) };
-      }
-    } catch {
-      // A getter or a toJSON that throws must not break the log call.
-      return "[Unreadable]";
-    }
-    if (json !== undefined) {
-      // Dates, URLs and similar: walk what JSON.stringify would write.
-      return walk(json.value, depth + 1, state);
-    }
-    const copy: Record<string, unknown> = {};
-    for (const key of Object.keys(value)) {
-      if (SECRET_KEYS.has(key.toLowerCase())) {
-        copy[key] = REDACTED;
-        continue;
-      }
-      try {
-        copy[key] = walk((value as Record<string, unknown>)[key], depth + 1, state);
-      } catch {
-        copy[key] = "[Unreadable]";
-      }
-    }
-    return copy;
-  } finally {
-    state.ancestors.delete(value);
-  }
-}
-
-/**
- * Returns a copy of `value` in which every key named token, secret, password
- * or code (any case) holds "[Redacted]", at any depth and inside arrays.
- * Cycles become "[Circular]". Buffers are replaced by their length.
- */
-export function redactSecrets(value: unknown): unknown {
-  return walk(value, 0, { ancestors: new Set(), nodes: 0 });
-}
-
 function headerText(value: unknown): string | undefined {
   if (Array.isArray(value)) {
     return value.filter((entry): entry is string => typeof entry === "string").join(", ");
@@ -122,8 +44,8 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
-function textOrUndefined(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
+function redactedText(value: unknown): string | undefined {
+  return typeof value === "string" ? redactText(value) : undefined;
 }
 
 /**
@@ -141,14 +63,9 @@ function serializeRequest(input: unknown): Record<string, unknown> {
     if (value === undefined) {
       continue;
     }
-    if (name === "referer") {
-      // A Referer can carry an OAuth `code` or a token, and userinfo.
-      const safe = sanitizeReferer(value);
-      if (safe !== undefined) {
-        headers[name] = safe;
-      }
-    } else {
-      headers[name] = value;
+    const safe = name === "referer" ? sanitizeReferer(value) : value;
+    if (safe !== undefined) {
+      headers[name] = redactText(safe);
     }
   }
   for (const name of REDACTED_HEADERS) {
@@ -158,10 +75,10 @@ function serializeRequest(input: unknown): Record<string, unknown> {
   }
   const remotePort = socket["remotePort"];
   return {
-    method: textOrUndefined(request["method"]),
-    url: request["url"] === undefined ? undefined : sanitizeUrlPath(request["url"]),
-    host: textOrUndefined(request["host"]),
-    remoteAddress: textOrUndefined(socket["remoteAddress"]),
+    method: redactedText(request["method"]),
+    url: request["url"] === undefined ? undefined : redactText(sanitizeUrlPath(request["url"])),
+    host: redactedText(request["host"]),
+    remoteAddress: redactedText(socket["remoteAddress"]),
     remotePort: typeof remotePort === "number" ? remotePort : undefined,
     headers,
   };
@@ -220,11 +137,11 @@ export function knownErrorCode(code: unknown): string | undefined {
 function serializeError(error: unknown): unknown {
   const serialized = pino.stdSerializers.err(error as Error) as unknown;
   if (typeof serialized !== "object" || serialized === null) {
-    return redactSecrets(serialized);
+    return redact(serialized);
   }
   const fields = { ...(serialized as Record<string, unknown>) };
   delete fields["rawPacket"];
-  const redacted = redactSecrets(fields) as Record<string, unknown>;
+  const redacted = redact(fields) as Record<string, unknown>;
   if (types.isNativeError(error) || error instanceof Error) {
     const identifier = knownErrorCode((error as { code?: unknown }).code);
     if (identifier !== undefined) {
@@ -246,7 +163,7 @@ function redactLogObject(object: Record<string, unknown>): Record<string, unknow
       copy[key] = REDACTED;
     } else {
       try {
-        copy[key] = redactSecrets(object[key]);
+        copy[key] = redact(object[key]);
       } catch {
         copy[key] = "[Unreadable]";
       }
@@ -382,6 +299,8 @@ export function createLogger(level: LogLevel, stream?: DestinationStream): Logge
       formatters: { level: (label) => ({ level: label }), log: redactLogObject },
       redact: REDACT_PATHS,
       serializers: {
+        // Pino passes the final message here after expanding format placeholders.
+        msg: (value: unknown) => (typeof value === "string" ? redactText(value) : value),
         req: serializeRequest,
         res: serializeResponse,
         err: serializeError,

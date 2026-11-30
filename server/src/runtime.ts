@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
+import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
 import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
@@ -15,6 +16,7 @@ import {
   removeStaleSocket,
   type SocketLock,
 } from "./sockets.js";
+import { getVersion } from "./version.js";
 
 /**
  * The most time shutdown may take from the signal to the end of cleanup. The
@@ -39,8 +41,17 @@ export interface RunningServer {
   db: Db;
   /** The development TCP listener, `127.0.0.1:<port>`, when enabled. */
   devTcpAddress: string | undefined;
-  /** Stops accepting connections, waits for open requests, closes the database. */
-  close: () => Promise<void>;
+  /**
+   * Stops accepting connections, waits for open requests, records
+   * `server.stop` in the audit log and closes the database. `signal` is the
+   * signal that asked for the stop, for the audit row. Calling it again
+   * returns the same promise.
+   */
+  close: (options?: CloseOptions) => Promise<void>;
+}
+
+export interface CloseOptions {
+  signal?: string;
 }
 
 export interface StartOptions {
@@ -65,15 +76,33 @@ interface ShutdownParts {
   /** How long to wait for the servers to finish closing after that. Defaults to CLEANUP_RESERVE_MS. */
   cleanupMs?: number;
   log: { warn: (fields: object, message: string) => void };
+  /**
+   * Called once, after the servers are closed (or given up on) and just
+   * before the database closes. `forced` is true when open requests had to
+   * be cut off. Must not throw.
+   */
+  beforeDbClose?: (outcome: { forced: boolean; busyTimeoutMs: number }) => void;
 }
 
 /**
  * Stop accepting connections, give open requests up to `timeoutMs` to finish,
- * force-close what is left, give the servers up to `cleanupMs` to finish
- * closing, then close the database. Takes at most `timeoutMs + cleanupMs`.
+ * then force-close what is left. Closing the servers and waiting for the
+ * final audit write share the remaining cleanup budget.
  */
 export async function shutdown(parts: ShutdownParts): Promise<void> {
-  const { app, db, extraServers, lock, timeoutMs, cleanupMs = CLEANUP_RESERVE_MS, log } = parts;
+  const {
+    app,
+    db,
+    extraServers,
+    lock,
+    timeoutMs,
+    cleanupMs = CLEANUP_RESERVE_MS,
+    log,
+    beforeDbClose,
+  } = parts;
+  const deadline = performance.now() + timeoutMs + cleanupMs;
+  const remainingCleanupMs = () =>
+    Math.max(0, Math.min(cleanupMs, Math.floor(deadline - performance.now())));
   // The web server is bound by hand (see sockets.ts), and the development
   // listener is not Fastify's at all. Close them explicitly, and below drop
   // their connections, instead of relying on what app.close() does.
@@ -89,6 +118,7 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
   }, 50);
 
   const cleanup = new AbortController();
+  let forced = false;
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => {
@@ -99,13 +129,17 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
   try {
     const outcome = await Promise.race([closing.then(() => "closed" as const), timedOut]);
     if (outcome === "timeout") {
+      forced = true;
       log.warn({ timeoutMs }, "open requests did not finish in time; closing them");
       for (const server of servers) {
         server.closeAllConnections();
       }
       // Sockets are destroyed, so the servers close at once. Do not let a
       // stuck close hold up the database close and the exit.
-      await Promise.race([closing, sleep(cleanupMs, undefined, { signal: cleanup.signal })]);
+      await Promise.race([
+        closing,
+        sleep(remainingCleanupMs(), undefined, { signal: cleanup.signal }),
+      ]);
     }
   } finally {
     clearInterval(sweep);
@@ -113,7 +147,11 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
     cleanup.abort();
     try {
       if (db.open) {
-        db.close();
+        try {
+          beforeDbClose?.({ forced, busyTimeoutMs: remainingCleanupMs() });
+        } finally {
+          db.close();
+        }
       }
     } finally {
       // Last, so no new instance can bind the socket path while this one is
@@ -151,6 +189,7 @@ export async function startServer(
   const env = options.env ?? process.env;
   assertDevTcpAllowed(config, env);
 
+  const startedAtMs = Date.now();
   const logger = createLogger(config.log_level, options.logStream);
   logger.info("starting");
 
@@ -176,7 +215,12 @@ export async function startServer(
       logger.info({ applied: result.applied, version: result.version }, "applied migrations");
     }
 
-    app = buildApp({ db, logger });
+    // After the migrations, so the audit table exists. A failed audit write is
+    // logged and does not stop the server: start and stop are not actions
+    // that need a record before they may happen.
+    const audit = createAudit({ db, logger });
+
+    app = buildApp({ db, logger, startedAtMs });
     await app.ready();
 
     await listenOnUnixSocket(app.server, config.listen.web_socket);
@@ -203,6 +247,19 @@ export async function startServer(
       logger.warn({ address: devTcpAddress }, "development TCP listener enabled");
     }
 
+    // Every listener is up, so the server has started. Before readiness, so
+    // that a stop systemd sends once the start job returns is recorded after it.
+    audit({
+      actor: "system",
+      action: "server.start",
+      result: "ok",
+      detail: {
+        version: getVersion(),
+        schema_version: result.version,
+        migrations_applied: result.applied.length,
+      },
+    });
+
     await notifyReady(env, logger, options.notifyExec);
 
     const runningApp = app;
@@ -215,7 +272,7 @@ export async function startServer(
       app: runningApp,
       db: runningDb,
       devTcpAddress,
-      close: () =>
+      close: (closeOptions = {}) =>
         (closing ??= shutdown({
           app: runningApp,
           db: runningDb,
@@ -224,6 +281,17 @@ export async function startServer(
           timeoutMs: drainMs,
           cleanupMs,
           log: runningApp.log,
+          beforeDbClose: ({ forced, busyTimeoutMs }) => {
+            runningDb.pragma(`busy_timeout = ${busyTimeoutMs}`);
+            const detail: Record<string, unknown> = {
+              forced,
+              uptime_seconds: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),
+            };
+            if (closeOptions.signal !== undefined) {
+              detail["signal"] = closeOptions.signal;
+            }
+            audit({ actor: "system", action: "server.stop", result: "ok", detail });
+          },
         })),
     };
   } catch (error) {

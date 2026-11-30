@@ -1,0 +1,106 @@
+/**
+ * The one redactor. The logger runs every logged object through it and the
+ * audit log runs every `detail` through it, so a value that must never be
+ * stored is removed in the same way in both places. The credentials issue (#7)
+ * extends it with the exact values of the loaded secrets.
+ */
+
+/** Keys whose values are replaced, at any depth, in objects and arrays (any letter case). */
+export const SECRET_KEYS: ReadonlySet<string> = new Set(["token", "secret", "password", "code"]);
+
+/** What replaces a redacted value. Matches pino's own censor text. */
+export const REDACTED = "[Redacted]";
+
+/**
+ * Values that look like a credential, wherever they appear in a string:
+ * GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and fine-grained
+ * `github_pat_`) and ntfy access tokens (`tk_`). A match is replaced even
+ * inside a longer string such as an error message or a URL.
+ */
+export const TOKEN_PATTERN =
+  /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|tk_[A-Za-z0-9]{20,}/g;
+
+/** `text` with every token-looking value replaced by "[Redacted]". */
+export function redactText(text: string): string {
+  return text.replace(TOKEN_PATTERN, REDACTED);
+}
+
+/** Containers deeper than this are cut off instead of walked. */
+const MAX_DEPTH = 32;
+/** The most values one call may walk, so a huge or heavily shared object stays cheap. */
+const MAX_NODES = 10_000;
+
+interface WalkState {
+  /** Objects on the path from the root to the current value, for cycle detection. */
+  ancestors: Set<object>;
+  nodes: number;
+}
+
+function walk(value: unknown, depth: number, state: WalkState): unknown {
+  if (typeof value === "string") {
+    return redactText(value);
+  }
+  if (typeof value !== "object" || value === null) {
+    return value;
+  }
+  // Raw bytes can hold anything, including credentials, and are not useful in a log.
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return `[Binary ${value.byteLength} bytes]`;
+  }
+  if (state.ancestors.has(value)) {
+    return "[Circular]";
+  }
+  state.nodes += 1;
+  if (depth >= MAX_DEPTH || state.nodes > MAX_NODES) {
+    return "[Truncated]";
+  }
+
+  state.ancestors.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((entry: unknown) => walk(entry, depth + 1, state));
+    }
+    let json: { value: unknown } | undefined;
+    try {
+      const toJson = (value as { toJSON?: unknown }).toJSON;
+      if (typeof toJson === "function") {
+        json = { value: (toJson as () => unknown).call(value) };
+      }
+    } catch {
+      // A getter or a toJSON that throws must not break the caller.
+      return "[Unreadable]";
+    }
+    if (json !== undefined) {
+      // Dates, URLs and similar: walk what JSON.stringify would write.
+      return walk(json.value, depth + 1, state);
+    }
+    const copy: Record<string, unknown> = {};
+    for (const key of Object.keys(value)) {
+      if (SECRET_KEYS.has(key.toLowerCase())) {
+        copy[key] = REDACTED;
+        continue;
+      }
+      try {
+        copy[key] = walk((value as Record<string, unknown>)[key], depth + 1, state);
+      } catch {
+        copy[key] = "[Unreadable]";
+      }
+    }
+    return copy;
+  } finally {
+    state.ancestors.delete(value);
+  }
+}
+
+/**
+ * Returns a copy of `value` in which:
+ *  - every key named token, secret, password or code (any case) holds
+ *    "[Redacted]", at any depth and inside arrays;
+ *  - every token-looking substring of a string (see TOKEN_PATTERN) is
+ *    "[Redacted]";
+ *  - cycles are "[Circular]" and buffers are replaced by their length.
+ * The input is not changed.
+ */
+export function redact(value: unknown): unknown {
+  return walk(value, 0, { ancestors: new Set(), nodes: 0 });
+}

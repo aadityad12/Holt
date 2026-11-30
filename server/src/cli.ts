@@ -2,7 +2,9 @@
 import { lstatSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { randomInt } from "node:crypto";
+import { userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { createAudit, hasAuditTable, verifyAuditChain, type AuditFn } from "./audit.js";
 import {
   ConfigError,
   EXIT_CONFIG,
@@ -11,7 +13,7 @@ import {
   resolveConfigPath,
   type HoltConfig,
 } from "./config.js";
-import { assertDataDirUsable, DB_FILE_NAME, openDatabase, resolveDataDir } from "./db.js";
+import { assertDataDirUsable, DB_FILE_NAME, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { migrate } from "./migrate.js";
 import {
@@ -39,8 +41,9 @@ export interface CliIo {
 const USAGE = `usage: holt-admin <command>
 
 commands:
-  check     check the config, data directory, database and sockets
-  migrate   apply pending database migrations
+  check          check the config, data directory, database and sockets
+  migrate        apply pending database migrations
+  audit verify   check the audit log's hash chain, row by row
 
 The config file is read from $HOLT_CONFIG (default /etc/holt/config.toml).
 Run as the holt user: sudo -u holt holt-admin check
@@ -58,12 +61,70 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function checkDatabase(dataDir: string): CheckResult {
+/**
+ * The actor of rows holt-admin writes: `admin:<user name>`, or the uid when
+ * the user has no name. The user is always the data directory's owner (see
+ * wrongUserMessage), so who ran sudo is recorded as `sudo_user` too.
+ */
+function adminActor(io: CliIo): string {
+  try {
+    return `admin:${userInfo().username}`;
+  } catch {
+    return `admin:uid ${String(currentEuid(io) ?? "unknown")}`;
+  }
+}
+
+/** $SUDO_USER when it looks like a user name. Only informative: the caller sets it. */
+function sudoUser(io: CliIo): Record<string, string> {
+  const name = io.env["SUDO_USER"];
+  return name !== undefined && /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/.test(name)
+    ? { sudo_user: name }
+    : {};
+}
+
+/**
+ * audit() for holt-admin. A failed write is reported on stderr and does not
+ * change the exit status: the command itself has already run.
+ */
+function cliAudit(io: CliIo, db: Db): AuditFn {
+  return createAudit({
+    db,
+    logger: {
+      error: ({ reason }) => {
+        io.stderr.write(`holt-admin: could not write the audit log entry: ${reason}\n`);
+      },
+    },
+  });
+}
+
+/**
+ * `check` is a diagnostic that is safe to run at any time, also next to a
+ * running server or from a monitor, so it writes no audit row of its own. It
+ * does apply pending migrations, and a schema change is recorded: when it
+ * applied any, it writes an `admin.migrate` row with `command: "check"`.
+ */
+function checkDatabase(io: CliIo, dataDir: string): CheckResult {
   const name = "database";
   let db;
   try {
     db = openDatabase(dataDir);
     const result = migrate(db);
+    if (result.applied.length > 0) {
+      cliAudit(
+        io,
+        db,
+      )({
+        actor: adminActor(io),
+        action: "admin.migrate",
+        result: "ok",
+        detail: {
+          command: "check",
+          applied: result.applied.length,
+          schema_version: result.version,
+          ...sudoUser(io),
+        },
+      });
+    }
     const integrity = db.pragma("quick_check", { simple: true });
     if (integrity !== "ok") {
       return { status: "FAIL", name, detail: `quick_check reported: ${String(integrity)}` };
@@ -272,7 +333,7 @@ function sudoHint(command: string): string {
 }
 
 /**
- * Both commands open holt.db, which creates holt.db, holt.db-wal and
+ * Every command opens holt.db, which creates holt.db, holt.db-wal and
  * holt.db-shm. Run as root, or as anyone but the owner of the data directory,
  * those files would belong to the wrong user and the service could not open
  * them. Returns the message to print, or undefined when the user is right.
@@ -339,7 +400,7 @@ async function runCheck(io: CliIo): Promise<number> {
     results.push({ status: "FAIL", name: "data_dir", detail: errorText(error) });
   }
   if (usableDir !== undefined) {
-    results.push(checkDatabase(usableDir));
+    results.push(checkDatabase(io, usableDir));
   }
   // A probe must never get the name of a real socket, or of the lock file next
   // to one, so a running server's files are never touched.
@@ -374,11 +435,109 @@ function runMigrate(io: CliIo): number {
   assertDataDirUsable(dataDir);
   const db = openDatabase(dataDir);
   try {
-    const result = migrate(db);
+    let result;
+    try {
+      result = migrate(db);
+    } catch (error) {
+      // Recorded when the audit table exists by then; otherwise only reported.
+      if (hasAuditTable(db)) {
+        cliAudit(
+          io,
+          db,
+        )({
+          actor: adminActor(io),
+          action: "admin.migrate",
+          result: "error",
+          detail: { command: "migrate", ...sudoUser(io) },
+        });
+      }
+      throw error;
+    }
     io.stdout.write(
       `applied ${result.applied.length} migration(s), schema version ${result.version}\n`,
     );
+    cliAudit(
+      io,
+      db,
+    )({
+      actor: adminActor(io),
+      action: "admin.migrate",
+      result: "ok",
+      detail: {
+        command: "migrate",
+        applied: result.applied.length,
+        schema_version: result.version,
+        ...sudoUser(io),
+      },
+    });
     return 0;
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Walks the audit chain and prints `ok: N rows`, or the first broken row and
+ * exits 1. It neither creates holt.db nor migrates: a missing database or
+ * audit table is an error. The run itself is recorded as `admin.audit_verify`
+ * after the walk, so it is never part of what it checked.
+ */
+function runAuditVerify(io: CliIo): number {
+  const command = "audit verify";
+  const loaded = loadConfigOrReport(io);
+  if ("exitCode" in loaded) {
+    return loaded.exitCode;
+  }
+  const dataDir = resolveDataDir(loaded.config.data_dir);
+  const wrongUser = wrongUserMessage(io, command, dataDir);
+  if (wrongUser !== undefined) {
+    io.stderr.write(`${wrongUser}\n`);
+    return 1;
+  }
+  assertDataDirUsable(dataDir);
+  const path = join(dataDir, DB_FILE_NAME);
+  try {
+    if (!lstatSync(path).isFile()) {
+      throw new Error(`${path} is not a regular file`);
+    }
+  } catch (error) {
+    if (isMissingFile(error)) {
+      io.stderr.write(`holt-admin ${command}: ${path} does not exist\n`);
+      return 1;
+    }
+    throw error;
+  }
+  const db = openDatabase(dataDir, { fileMustExist: true });
+  try {
+    if (!hasAuditTable(db)) {
+      io.stderr.write(
+        `holt-admin ${command}: the database has no audit table yet. ` +
+          "Run: sudo -u holt holt-admin migrate\n",
+      );
+      return 1;
+    }
+    const verdict = verifyAuditChain(db);
+    const audit = cliAudit(io, db);
+    if (verdict.ok) {
+      io.stdout.write(`ok: ${verdict.rows} rows\n`);
+      audit({
+        actor: adminActor(io),
+        action: "admin.audit_verify",
+        result: "ok",
+        detail: { rows: verdict.rows, ...sudoUser(io) },
+      });
+      return 0;
+    }
+    io.stdout.write(
+      `broken: row ${verdict.brokenId}: ${verdict.reason} (${verdict.rows} rows before it are intact)\n`,
+    );
+    audit({
+      actor: adminActor(io),
+      action: "admin.audit_verify",
+      result: "error",
+      detail: { rows: verdict.rows, broken_id: verdict.brokenId, ...sudoUser(io) },
+    });
+    return 1;
   } finally {
     db.close();
   }
@@ -386,12 +545,17 @@ function runMigrate(io: CliIo): number {
 
 /** Runs one holt-admin command and returns the process exit code. */
 export async function runCli(args: readonly string[], io: CliIo): Promise<number> {
-  const [command, ...rest] = args;
-  if (command === "-h" || command === "--help" || command === "help") {
+  const [first, ...rest] = args;
+  if (first === "-h" || first === "--help" || first === "help") {
     io.stdout.write(USAGE);
     return 0;
   }
-  if (command === undefined || rest.length > 0 || (command !== "check" && command !== "migrate")) {
+  let command: "check" | "migrate" | "audit verify";
+  if ((first === "check" || first === "migrate") && rest.length === 0) {
+    command = first;
+  } else if (first === "audit" && rest.length === 1 && rest[0] === "verify") {
+    command = "audit verify";
+  } else {
     io.stderr.write(USAGE);
     return EXIT_USAGE;
   }
@@ -403,7 +567,10 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     return 1;
   }
   try {
-    return command === "check" ? await runCheck(io) : runMigrate(io);
+    if (command === "check") {
+      return await runCheck(io);
+    }
+    return command === "migrate" ? runMigrate(io) : runAuditVerify(io);
   } catch (error) {
     io.stderr.write(`holt-admin ${command}: ${errorText(error)}\n`);
     return 1;

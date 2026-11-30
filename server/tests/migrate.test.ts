@@ -52,11 +52,63 @@ describe("database", () => {
     expect(statSync(join(dir, "holt.db")).mode & 0o777).toBe(0o600);
   });
 
+  it("clears special mode bits on an existing database file", () => {
+    const path = join(makeTempDir(), "holt.db");
+    writeFileSync(path, "");
+    chmodSync(path, 0o7600);
+    expect(statSync(path).mode & 0o7777).toBe(0o7600);
+    openDatabase(join(path, "..")).close();
+    expect(statSync(path).mode & 0o7777).toBe(0o600);
+  });
+
   it("refuses a database path that is not a regular file", () => {
     const dir = makeTempDir();
     mkdirSync(join(dir, "holt.db"));
     expect(() => openDatabase(dir)).toThrow(/not a regular file/);
   });
+
+  it(
+    "keeps the write lock when the same process reopens the database",
+    async () => {
+      const dir = makeTempDir();
+      const db = openDatabase(dir);
+      let child: Child | undefined;
+      try {
+        db.exec("CREATE TABLE writes (id INTEGER PRIMARY KEY); INSERT INTO writes VALUES (1)");
+        db.exec("BEGIN IMMEDIATE; INSERT INTO writes VALUES (2)");
+        openDatabase(dir).close();
+        openDatabase(dir, { fileMustExist: true }).close();
+
+        child = await startChild(
+          fixture("db-writer-child.ts"),
+          [join(dir, "holt.db")],
+          true,
+          "ready",
+        );
+        expect(await withDeadline(child.exited, EXIT_TIMEOUT_MS, "the writer did not exit")).toBe(
+          0,
+        );
+        db.exec("COMMIT");
+        expect(child.stdout()).toBe("ready\nSQLITE_BUSY\n");
+        const reader = openDatabase(dir);
+        try {
+          expect(reader.prepare("SELECT id FROM writes ORDER BY id").all()).toEqual([
+            { id: 1 },
+            { id: 2 },
+          ]);
+        } finally {
+          reader.close();
+        }
+      } finally {
+        try {
+          await child?.dispose();
+        } finally {
+          db.close();
+        }
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("test child helper", () => {
@@ -284,16 +336,22 @@ describe("database start-up races", () => {
 });
 
 describe("migrations", () => {
-  it("first migration creates only schema_migrations and meta", () => {
+  it("the migrations create schema_migrations, meta and the audit table", () => {
     const db = openDatabase(makeTempDir());
     try {
       const result = migrate(db);
-      expect(result.applied).toEqual(["0001_init.sql"]);
-      expect(result.version).toBe(1);
+      expect(result.applied).toEqual(["0001_init.sql", "0002_audit.sql"]);
+      expect(result.version).toBe(2);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
-      expect(tables).toEqual([{ name: "meta" }, { name: "schema_migrations" }]);
+      // sqlite_sequence is SQLite's own table for the audit table's AUTOINCREMENT.
+      expect(tables).toEqual([
+        { name: "audit" },
+        { name: "meta" },
+        { name: "schema_migrations" },
+        { name: "sqlite_sequence" },
+      ]);
     } finally {
       db.close();
     }
@@ -302,11 +360,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(1);
+      expect(migrate(db).applied).toHaveLength(2);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(1);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 1 });
+      expect(second.version).toBe(2);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 2 });
     } finally {
       db.close();
     }
