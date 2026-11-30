@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export const fixture = (name: string): string =>
@@ -19,6 +19,21 @@ export const EXIT_TIMEOUT_MS = 8_000;
 export const CLEANUP_MARGIN_MS = 5_000;
 /** The vitest timeout for a test that uses children. */
 export const CHILD_TEST_TIMEOUT_MS = 30_000;
+
+export const fixtureTimeout = { timeout: EXIT_TIMEOUT_MS, killSignal: "SIGKILL" } as const;
+
+/** Leaves a socket file behind by exiting without closing the listener. */
+export function leaveStaleSocket(path: string): void {
+  execFileSync(
+    process.execPath,
+    [
+      "-e",
+      "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
+      path,
+    ],
+    fixtureTimeout,
+  );
+}
 
 /** Rejects with `message` if `work` is still pending after `ms`. The timer never outlives the call. */
 export async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
@@ -136,7 +151,7 @@ export async function startChild(
     if (!finished) {
       child.kill("SIGKILL");
     }
-    await exited;
+    await withDeadline(exited, CLEANUP_MARGIN_MS, "child did not close after SIGKILL");
   };
 
   const handle: Child = {

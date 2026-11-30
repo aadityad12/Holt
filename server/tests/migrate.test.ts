@@ -84,6 +84,25 @@ describe("test child helper", () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
+  it("bounds the wait for child stdio to close after SIGKILL", async () => {
+    const child = await startChild(
+      script("console.log('ready'); setInterval(() => {}, 1000);"),
+      [],
+      false,
+      "ready",
+    );
+    vi.useFakeTimers();
+    try {
+      const disposing = child.dispose();
+      // Advance the reap deadline before Node delivers the child's close event.
+      vi.advanceTimersByTime(CLEANUP_MARGIN_MS);
+      await expect(disposing).rejects.toThrow("child did not close after SIGKILL");
+    } finally {
+      vi.useRealTimers();
+      await child.dispose();
+    }
+  });
+
   it(
     "reports a signal death as a null exit code and disposes cleanly",
     async () => {

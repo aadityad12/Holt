@@ -1,5 +1,6 @@
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createServer as createHttpServer } from "node:http";
 import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
@@ -11,11 +12,12 @@ import {
   CHILD_TEST_TIMEOUT_MS,
   EXIT_TIMEOUT_MS,
   fixture,
+  leaveStaleSocket,
   startChild,
   withDeadline,
 } from "./child-helper.js";
 import { getOverSocket, makeTempDir } from "./helpers.js";
-import { closeServer } from "../src/sockets.js";
+import { closeServer, listenOnUnixSocket } from "../src/sockets.js";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
@@ -65,18 +67,22 @@ function startEntry(configPath: string) {
   return { child, exited, stdout: () => stdout, stderr: () => stderr };
 }
 
-async function waitForHealth(socketPath: string): Promise<void> {
-  for (let attempt = 0; attempt < 150; attempt += 1) {
+async function waitForHealth(socketPath: string, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  let remaining = timeoutMs;
+  while (remaining > 0) {
     if (existsSync(socketPath)) {
       try {
-        if ((await getOverSocket(socketPath, "/healthz")).status === 200) {
+        const response = await getOverSocket(socketPath, "/healthz", {}, Math.min(1000, remaining));
+        if (response.status === 200) {
           return;
         }
       } catch {
-        // Not accepting yet.
+        // Not accepting yet, or the probe timed out.
       }
     }
-    await sleep(100);
+    await sleep(Math.min(100, Math.max(0, deadline - Date.now())));
+    remaining = deadline - Date.now();
   }
   throw new Error("the server did not become healthy");
 }
@@ -95,6 +101,25 @@ async function waitForLogMessage(
   throw new Error(`no "${message}" log line; stderr: ${run.stderr()}`);
 }
 
+describe("socket test deadlines", () => {
+  it("aborts a stalled socket request and bounds the total health wait", async () => {
+    const path = join(makeTempDir(), "silent.sock");
+    const server = createHttpServer(() => {});
+    await listenOnUnixSocket(server, path);
+    try {
+      await expect(
+        withDeadline(getOverSocket(path, "/healthz", {}, 100), 2000, "request hung"),
+      ).rejects.toMatchObject({ code: "ABORT_ERR" });
+      await expect(
+        withDeadline(waitForHealth(path, 200), 2000, "health wait hung"),
+      ).rejects.toThrow("the server did not become healthy");
+    } finally {
+      server.closeAllConnections();
+      await closeServer(server);
+    }
+  });
+});
+
 describe("the server entrypoint (src/index.ts) as a real process", () => {
   it(
     "exits 78 with one line per problem on a bad config",
@@ -108,6 +133,66 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
         expect(existsSync(join(root, "holt.db"))).toBe(false);
       } finally {
         run.child.kill("SIGKILL");
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "delivers every config diagnostic through a backpressured stderr pipe before exiting 78",
+    async () => {
+      const root = makeTempDir();
+      const keys = Array.from({ length: 12_000 }, (_, index) => `unknown_setting_${index}`);
+      const config = writeConfig(
+        root,
+        ['public_origin = "https://holt.example.ts.net"', ...keys.map((key) => `${key} = 1`)].join(
+          "\n",
+        ),
+      );
+      // Pause as soon as the first bytes arrive, so the pipe fills and stays
+      // full. Reading the whole stream as fast as it is written hides an exit
+      // that drops the bytes still buffered in the child.
+      const child = spawn(process.execPath, ["--import", "tsx", entry], {
+        env: { PATH: process.env["PATH"] ?? "", HOLT_CONFIG: config },
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      const stderr = child.stderr;
+      stderr.setEncoding("utf8");
+      let text = "";
+      const exited = new Promise<{ code: number | null }>((resolve) => {
+        child.on("close", (code) => {
+          resolve({ code });
+        });
+      });
+      try {
+        await withDeadline(
+          new Promise<void>((resolve) => {
+            stderr.once("data", (chunk: string) => {
+              text += chunk;
+              stderr.pause();
+              resolve();
+            });
+          }),
+          EXIT_TIMEOUT_MS,
+          "no config diagnostics",
+        );
+        await sleep(200);
+        expect(child.exitCode).toBeNull();
+        stderr.on("data", (chunk: string) => {
+          text += chunk;
+        });
+        stderr.resume();
+        const result = await withDeadline(
+          exited,
+          EXIT_TIMEOUT_MS,
+          "the server process did not exit",
+        );
+        expect(result.code).toBe(78);
+        expect(text.trimEnd().split("\n")).toEqual(
+          keys.map((key) => `holt: config ${config}: ${key}: unknown key`),
+        );
+      } finally {
+        child.kill("SIGKILL");
       }
     },
     CHILD_TEST_TIMEOUT_MS,
@@ -300,15 +385,7 @@ agent_socket = "${root}/link/../web.sock.lock"
     const root = makeTempDir();
     const config = writeConfig(root);
     const socket = join(root, "web.sock");
-    execFileSync(
-      process.execPath,
-      [
-        "-e",
-        "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
-        socket,
-      ],
-      { timeout: EXIT_TIMEOUT_MS, killSignal: "SIGKILL" },
-    );
+    leaveStaleSocket(socket);
     const runs = Array.from({ length: 3 }, () => startEntry(config));
     try {
       // The winner keeps running; wait for the two losers to exit.

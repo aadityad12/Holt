@@ -26,7 +26,14 @@ import {
   removeStaleSocket,
 } from "../src/sockets.js";
 import { startServer } from "../src/runtime.js";
-import { EXIT_TIMEOUT_MS, fixture, startChild, withDeadline } from "./child-helper.js";
+import {
+  EXIT_TIMEOUT_MS,
+  fixture,
+  fixtureTimeout,
+  leaveStaleSocket,
+  startChild,
+  withDeadline,
+} from "./child-helper.js";
 import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
 
 describe("removeStaleSocket", () => {
@@ -36,11 +43,7 @@ describe("removeStaleSocket", () => {
 
   it("removes a socket file that nobody listens on", async () => {
     const path = join(makeTempDir(), "stale.sock");
-    execFileSync(process.execPath, [
-      "-e",
-      "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
-      path,
-    ]);
+    leaveStaleSocket(path);
     expect(lstatSync(path).isSocket()).toBe(true);
     await removeStaleSocket(path);
     expect(existsSync(path)).toBe(false);
@@ -286,7 +289,7 @@ describe("acquireSocketLock", () => {
 
     it("refuses a FIFO without waiting on it", () => {
       const dir = makeTempDir();
-      execFileSync("mkfifo", [join(dir, "web.sock.lock")]);
+      execFileSync("mkfifo", [join(dir, "web.sock.lock")], fixtureTimeout);
       expect(() => acquireSocketLock(join(dir, "web.sock"))).toThrow(/not a regular file/);
     });
 

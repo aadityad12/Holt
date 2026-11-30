@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -20,6 +19,7 @@ import { ConfigError } from "../src/config.js";
 import type { Db } from "../src/db.js";
 import { shutdown, splitShutdownBudget, startServer } from "../src/runtime.js";
 import { acquireSocketLock, listenOnUnixSocket } from "../src/sockets.js";
+import { leaveStaleSocket } from "./child-helper.js";
 import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
 
 // Every database handle the server opens is recorded here, so a test can look
@@ -46,15 +46,6 @@ vi.mock("../src/db.js", async (importOriginal) => {
 const { openDatabase } = await import("../src/db.js");
 
 describe("startServer start-up lock", () => {
-  /** A socket file left by a process that died without closing its server. */
-  function leaveStaleSocket(path: string): void {
-    execFileSync(process.execPath, [
-      "-e",
-      "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
-      path,
-    ]);
-  }
-
   it("lets exactly one of several simultaneous starts win a stale socket, which stays reachable", async () => {
     for (let round = 0; round < 5; round += 1) {
       const config = makeConfig(makeTempDir());
@@ -203,12 +194,7 @@ describe("startServer", () => {
 
   it("replaces a stale socket file left by a crash", async () => {
     const config = makeConfig(makeTempDir());
-    // A process that exits without closing its server leaves the socket file behind.
-    execFileSync(process.execPath, [
-      "-e",
-      "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
-      config.listen.web_socket,
-    ]);
+    leaveStaleSocket(config.listen.web_socket);
     expect(lstatSync(config.listen.web_socket).isSocket()).toBe(true);
 
     const server = await startServer(config, { env: {}, logStream: createLogCapture().stream });

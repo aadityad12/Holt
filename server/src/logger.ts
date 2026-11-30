@@ -169,20 +169,27 @@ function serializeResponse(input: unknown): Record<string, unknown> {
   return { statusCode: typeof statusCode === "number" ? statusCode : undefined };
 }
 
-/** Error identifiers from libraries that tag their errors: SQLITE_BUSY, FST_ERR_BAD_URL, HPE_*. */
-const LIBRARY_ERROR_CODE = /^(?:SQLITE|FST|ERR|HPE)_[A-Z0-9_]{1,56}$/;
+/** Exact library identifiers that are safe to copy from a redacted code field. */
+const LIBRARY_ERROR_CODES = new Set([
+  "ERR_HTTP_REQUEST_TIMEOUT",
+  "FST_ERR_BAD_URL",
+  "HPE_HEADER_OVERFLOW",
+  "HPE_INVALID_METHOD",
+  "SQLITE_BUSY",
+  "SQLITE_BUSY_RECOVERY",
+  "SQLITE_BUSY_SNAPSHOT",
+  "SQLITE_BUSY_TIMEOUT",
+  "SQLITE_CANTOPEN",
+  "SQLITE_CORRUPT",
+  "SQLITE_IOERR",
+]);
 
-/**
- * Returns `code` when it is a known error identifier: a system error name from
- * the operating system (ENOENT, EACCES) or a library prefix listed above.
- * Anything else, such as an opaque uppercase value like a pairing code, gives
- * undefined. Only call this for the code of an Error, never for a plain object.
- */
+/** Only recognized system and library error identifiers may appear in diagnostics. */
 export function knownErrorCode(code: unknown): string | undefined {
   if (typeof code !== "string") {
     return undefined;
   }
-  if (Object.hasOwn(constants.errno, code) || LIBRARY_ERROR_CODE.test(code)) {
+  if (Object.hasOwn(constants.errno, code) || LIBRARY_ERROR_CODES.has(code)) {
     return code;
   }
   return undefined;

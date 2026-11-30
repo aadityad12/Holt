@@ -1,5 +1,15 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -9,6 +19,7 @@ import { loadConfig } from "../src/config.js";
 import { startServer } from "../src/runtime.js";
 import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
 import { acquireSocketLock, closeServer, listenOnUnixSocket } from "../src/sockets.js";
+import { fixtureTimeout } from "./child-helper.js";
 import { createLogCapture, getOverSocket, makeTempDir } from "./helpers.js";
 
 const VALID_TOML = (root: string): string => `
@@ -57,14 +68,45 @@ describe("holt-admin check", () => {
       "PASS web_socket",
       "PASS agent_socket",
     ]);
+    expect(existsSync(join(root, "web.sock.lock"))).toBe(false);
     expect(statSync(join(root, "holt.db")).mode & 0o777).toBe(0o600);
   });
+
+  it.each([
+    ["unrelated file", 1],
+    ["", 0],
+  ] as const)(
+    "checks existing web lock contents %j without modifying the file",
+    async (contents, code) => {
+      const root = makeTempDir();
+      const config = writeConfig(root, VALID_TOML(root));
+      const path = join(root, "web.sock.lock");
+      writeFileSync(path, contents, { mode: 0o640 });
+      const before = statSync(path, { bigint: true });
+      const result = await run(["check"], { HOLT_CONFIG: config });
+      expect(result.code).toBe(code);
+      if (code === 1) {
+        expect(result.stdout).toContain(
+          `FAIL web_socket: ${path} is not empty (${contents.length} bytes)`,
+        );
+      } else {
+        expect(result.stdout).toMatch(/^PASS web_socket:/m);
+      }
+      expect(readFileSync(path, "utf8")).toBe(contents);
+      const after = statSync(path, { bigint: true });
+      expect([after.ino, after.mode, after.mtimeNs]).toEqual([
+        before.ino,
+        before.mode,
+        before.mtimeNs,
+      ]);
+    },
+  );
 
   it("does not disturb existing sockets or leave probe files behind", async () => {
     const root = makeTempDir();
     const config = writeConfig(root, VALID_TOML(root));
     await run(["check"], { HOLT_CONFIG: config });
-    const leftovers = readdirNames(root).filter((name) => name.startsWith(".hc-"));
+    const leftovers = readdirSync(root).filter((name) => name.startsWith(".hc-"));
     expect(leftovers).toEqual([]);
   });
 
@@ -76,14 +118,14 @@ describe("holt-admin check", () => {
       logStream: createLogCapture().stream,
     });
     try {
-      const before = readdirNames(root).sort();
+      const before = readdirSync(root).sort();
       expect(before).toContain("web.sock.lock");
       const lockBefore = statSync(join(root, "web.sock.lock"));
 
       const result = await run(["check"], { HOLT_CONFIG: config });
       expect(result.code).toBe(0);
       expect(result.stdout).toMatch(/^PASS web_socket:/m);
-      expect(readdirNames(root).sort()).toEqual(before);
+      expect(readdirSync(root).sort()).toEqual(before);
       const lockAfter = statSync(join(root, "web.sock.lock"));
       expect([lockAfter.ino, lockAfter.mtimeMs]).toEqual([lockBefore.ino, lockBefore.mtimeMs]);
       // The server still holds its lock and still answers.
@@ -186,7 +228,7 @@ describe("holt-admin check", () => {
         "listen.agent_socket: must differ from the lock file of listen.web_socket",
       );
       expect(existsSync(join(root, "holt.db"))).toBe(false);
-      expect(readdirNames(join(root, "a"))).toEqual(["nested"]);
+      expect(readdirSync(join(root, "a"))).toEqual(["nested"]);
     });
   });
 
@@ -210,7 +252,7 @@ describe("holt-admin check", () => {
     const result = await run(["check"], { HOLT_CONFIG: config });
     expect(result.code).toBe(0);
     expect(result.stdout).toMatch(/^PASS web_socket:/m);
-    expect(readdirNames(longDir)).toEqual([]);
+    expect(readdirSync(longDir)).toEqual([]);
   });
 
   it("passes for a socket path of exactly the platform limit, the longest the server accepts", async () => {
@@ -221,7 +263,7 @@ describe("holt-admin check", () => {
     expect(Buffer.byteLength(`${longDir}/wwwwww`)).toBe(MAX_SOCKET_PATH_BYTES);
     const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
     expect(result.stdout).toMatch(/^PASS web_socket:/m);
-    expect(readdirNames(longDir)).toEqual([]);
+    expect(readdirSync(longDir)).toEqual([]);
   });
 
   it("passes when the directory leaves only 4 bytes for a file name", async () => {
@@ -233,7 +275,7 @@ describe("holt-admin check", () => {
     const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
     expect(result.code).toBe(0);
     expect(result.stdout).toMatch(/^PASS web_socket:/m);
-    expect(readdirNames(longDir)).toEqual([]);
+    expect(readdirSync(longDir)).toEqual([]);
   });
 
   it("builds the probe from the configured spelling, so a '..' that crosses a symlink names the directory the server binds in", async () => {
@@ -251,13 +293,13 @@ describe("holt-admin check", () => {
     const server = createServer();
     await listenOnUnixSocket(server, web);
     await closeServer(server);
-    expect(readdirNames(join(root, "a", "real"))).toEqual([]);
+    expect(readdirSync(join(root, "a", "real"))).toEqual([]);
 
     const result = await run(["check"], { HOLT_CONFIG: config });
     expect(result.stdout).toMatch(/^PASS web_socket: a socket can be created in /m);
     expect(result.code).toBe(0);
     expect(existsSync(join(root, "real"))).toBe(false);
-    expect(readdirNames(join(root, "a", "real"))).toEqual([]);
+    expect(readdirSync(join(root, "a", "real"))).toEqual([]);
   });
 
   it("fails when the socket path holds a regular file", async () => {
@@ -307,6 +349,43 @@ describe("holt-admin user checks", () => {
     const root = makeTempDir();
     const config = writeConfig(root, VALID_TOML(root));
     expect((await run(["migrate"], { HOLT_CONFIG: config }, ownUid)).code).toBe(0);
+  });
+
+  it("reports a regular file as an invalid data_dir even when another user owns it", async () => {
+    const root = makeTempDir();
+    const file = join(root, "file");
+    writeFileSync(file, "");
+    const config = writeConfig(
+      root,
+      VALID_TOML(root).replace(`data_dir = "${root}"`, `data_dir = "${file}"`),
+    );
+    const result = await run(["check"], { HOLT_CONFIG: config }, ownUid + 1);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain(`FAIL data_dir: ${file} is not a directory`);
+    expect(result.stdout).not.toContain("database");
+    expect(result.stderr).toBe("");
+  });
+
+  it("still names the owner when data_dir is a directory this process cannot write", async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, "data");
+    mkdirSync(dataDir);
+    chmodSync(dataDir, 0);
+    try {
+      const config = writeConfig(
+        root,
+        VALID_TOML(root).replace(`data_dir = "${root}"`, `data_dir = "${dataDir}"`),
+      );
+      const result = await run(["check"], { HOLT_CONFIG: config }, ownUid + 1);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `owned by uid ${ownUid} but this process runs as uid ${ownUid + 1}`,
+      );
+      expect(result.stderr).toContain("sudo -u holt holt-admin check");
+      expect(result.stdout).toBe("");
+    } finally {
+      chmodSync(dataDir, 0o700);
+    }
   });
 
   it("does not run the owner check when data_dir does not exist yet", async () => {
@@ -373,6 +452,7 @@ describe("holt-admin as a real process", () => {
     spawnSync(process.execPath, ["--import", "tsx", cliPath, ...args], {
       env: { PATH: process.env["PATH"] ?? "", ...env },
       encoding: "utf8",
+      ...fixtureTimeout,
     });
 
   it("exits with status 78 for a bad config", () => {
@@ -476,7 +556,3 @@ describe("data_dir that goes through a symlink and ..", () => {
     }
   });
 });
-
-function readdirNames(dir: string): string[] {
-  return execFileSync("ls", ["-A", dir], { encoding: "utf8" }).split("\n").filter(Boolean);
-}

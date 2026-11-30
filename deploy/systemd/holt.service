@@ -52,6 +52,9 @@ ProtectSystem=strict
 # Holt starts: they see an empty /home and holt's private /tmp, not the real
 # ones. The agent-sessions issue (#14) must revisit both before agent sessions
 # need files under /home/agent or /tmp.
+# NotifyAccess=all lets any process in this cgroup send notifications. Before
+# running agent sessions here, give them a separate scope or have the main
+# process notify systemd directly and set NotifyAccess=main.
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/holt

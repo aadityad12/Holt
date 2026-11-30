@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach } from "vitest";
 import { configSchema, type HoltConfig } from "../src/config.js";
 import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
+import { EXIT_TIMEOUT_MS } from "./child-helper.js";
 
 const tempDirs: string[] = [];
 
@@ -78,19 +79,41 @@ export function getOverSocket(
   socketPath: string,
   path: string,
   headers: Record<string, string> = {},
+  timeoutMs = EXIT_TIMEOUT_MS,
 ): Promise<HttpResult> {
   return new Promise((resolve, reject) => {
-    const req = request({ socketPath, path, method: "GET", headers }, (res) => {
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (chunk: string) => {
-        body += chunk;
-      });
-      res.on("end", () => {
-        resolve({ status: res.statusCode ?? 0, body });
-      });
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, timeoutMs);
+    let settled = false;
+    const finish = (callback: () => void): void => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      callback();
+    };
+    const req = request(
+      { socketPath, path, method: "GET", headers, signal: controller.signal },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        res.on("error", (error: Error) => {
+          finish(() => reject(error));
+        });
+        res.on("end", () => {
+          finish(() => resolve({ status: res.statusCode ?? 0, body }));
+        });
+      },
+    );
+    req.on("error", (error: Error) => {
+      finish(() => reject(error));
     });
-    req.on("error", reject);
     req.end();
   });
 }

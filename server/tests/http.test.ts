@@ -350,6 +350,20 @@ describe("logging", () => {
     );
   });
 
+  it("keeps an unrecognized code-shaped error value out of the entire log line", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    for (const code of ["ERR_REVIEW_SAMPLE", "SQLITE_REVIEW_SAMPLE"]) {
+      logger.error({ err: Object.assign(new Error("example"), { code }) });
+    }
+    logger.error({ err: Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }) });
+    const text = capture.text();
+    expect(text).toContain('"code":"[Redacted]"');
+    expect(text).toContain('"errno_code":"SQLITE_BUSY"');
+    expect(text).not.toContain("ERR_REVIEW_SAMPLE");
+    expect(text).not.toContain("SQLITE_REVIEW_SAMPLE");
+  });
+
   it.each([
     ["ENOENT", true],
     ["EACCES", true],
@@ -361,6 +375,7 @@ describe("logging", () => {
     ["enoent", false],
     ["constructor", false],
     ["SQLITE_", false],
+    ["SQLITE_BUSYNESS", false],
     ["ERR_" + "A".repeat(80), false],
   ])("knownErrorCode(%s) is %s", (code, known) => {
     expect(knownErrorCode(code)).toBe(known ? code : undefined);

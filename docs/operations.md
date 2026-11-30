@@ -121,8 +121,9 @@ own serializers back to it, which is accepted because it changes nothing.)
 Routes may not set `logSerializers` either; registering one throws. There is no exception for `code`, because an opaque value such
 as a pairing code could be thrown under that name. To keep failures
 diagnosable, an error whose `code` is a known identifier gets a separate
-`errno_code` field: a system error name such as `ENOENT` or `EACCES`, or a
-name starting with `SQLITE_`, `FST_`, `ERR_` or `HPE_`. A plain object logged as
+`errno_code` field. It accepts system error names such as `ENOENT` and `EACCES`,
+and an exact list of SQLite and HTTP identifiers such as `SQLITE_BUSY` and
+`HPE_INVALID_METHOD`. A plain object logged as
 `err` never gets one.
 
 The query string is never logged or sent back, including for unknown routes
@@ -194,9 +195,10 @@ PASS agent_socket: a socket can be created in /run/holt
 The database check also applies pending migrations and runs
 `PRAGMA quick_check`. The socket checks create a short-lived socket next to the
 real one and remove it, so they are safe while the service is running. `check`
-never takes the start-up lock, never touches the real sockets or the
-`.lock` file, and never gives a probe the name of a configured socket or of its
-`.lock` file.
+inspects the metadata of an existing web socket lock file and reports the
+same type, owner, link count and size failures as startup. A missing or held
+lock is fine. The check leaves the lock file and the real sockets untouched
+and reserves their names when choosing probe paths.
 
 The probe is built from the directory exactly as the config spells it, with no
 `..` or `//` collapsed, so it lands in the directory the server will bind in
@@ -251,9 +253,12 @@ preflight instead, in this order, and stops at the first problem:
    The agent socket is reserved for the agent hooks issue.
 7. The server sends readiness through `/usr/bin/systemd-notify`. With
    `Type=notify` and `NotifyAccess=all`, a successful `systemctl start holt`
-   means the listeners are ready. The helper has a five-second timeout. If it
-   fails, the server logs a warning. systemd allows 90 seconds from launch for
-   migrations, listener setup and readiness before it fails the start.
+   means the listeners are ready. `NotifyAccess=all` also lets any process in
+   the service cgroup send notifications, so run agent sessions in their own
+   scope or have the main process notify systemd and set `NotifyAccess=main`
+   before launching sessions in this unit. The helper has a five-second timeout.
+   If it fails, the server logs a warning. systemd allows 90 seconds from launch
+   for migrations, listener setup and readiness before it fails the start.
 
 Config problems (steps 1 and 2) exit with `78` before anything is created, and
 the unit does not restart the process (`RestartPreventExitStatus=78`). Other

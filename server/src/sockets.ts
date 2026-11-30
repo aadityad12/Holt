@@ -6,6 +6,7 @@ import {
   openSync,
   realpathSync,
   unlinkSync,
+  type Stats,
 } from "node:fs";
 import type { Server as HttpServer } from "node:http";
 import { connect, type Server } from "node:net";
@@ -72,6 +73,42 @@ function lockFilePath(socketPath: string): string {
   return join(directory, `${basename(socketPath)}.lock`);
 }
 
+/** Checks ownership, type, link count and size using the lock file's own metadata. */
+function validateLockFile(path: string, stat: Stats): void {
+  if (stat.isSymbolicLink()) {
+    throw new Error(`${path} is a symlink; refusing to use it as the start-up lock`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`${path} is not a regular file; refusing to use it as the start-up lock`);
+  }
+  const euid = process.geteuid?.();
+  if (euid !== undefined && stat.uid !== euid) {
+    throw new Error(
+      `${path} is owned by uid ${stat.uid}, not by this process (uid ${euid}); refusing to use it as the start-up lock`,
+    );
+  }
+  if (stat.nlink !== 1) {
+    throw new Error(
+      `${path} has ${stat.nlink} hard links; refusing to use it as the start-up lock`,
+    );
+  }
+  if (stat.size !== 0) {
+    throw new Error(
+      `${path} is not empty (${stat.size} bytes), so it is not a Holt lock file; ` +
+        "refusing to use it as the start-up lock. Move it away if it is not needed",
+    );
+  }
+}
+
+/** Inspects an existing start-up lock without opening it, including while it is held. */
+export function checkSocketLock(socketPath: string): void {
+  const path = lockFilePath(socketPath);
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat !== undefined) {
+    validateLockFile(path, stat);
+  }
+}
+
 /**
  * Makes sure the lock file exists and is one this code can use, and returns its
  * identity so it can be checked again after it is opened.
@@ -100,31 +137,8 @@ function prepareLockFile(path: string): { dev: number; ino: number } {
       throw error;
     }
   }
-  // lstat, not stat: a symlink is refused and never followed.
   const stat = lstatSync(path);
-  if (stat.isSymbolicLink()) {
-    throw new Error(`${path} is a symlink; refusing to use it as the start-up lock`);
-  }
-  if (!stat.isFile()) {
-    throw new Error(`${path} is not a regular file; refusing to use it as the start-up lock`);
-  }
-  const euid = process.geteuid?.();
-  if (euid !== undefined && stat.uid !== euid) {
-    throw new Error(
-      `${path} is owned by uid ${stat.uid}, not by this process (uid ${euid}); refusing to use it as the start-up lock`,
-    );
-  }
-  if (stat.nlink !== 1) {
-    throw new Error(
-      `${path} has ${stat.nlink} hard links; refusing to use it as the start-up lock`,
-    );
-  }
-  if (stat.size !== 0) {
-    throw new Error(
-      `${path} is not empty (${stat.size} bytes), so it is not a Holt lock file; ` +
-        "refusing to use it as the start-up lock. Move it away if it is not needed",
-    );
-  }
+  validateLockFile(path, stat);
   if ((stat.mode & 0o777) !== LOCK_MODE) {
     chmodSync(path, LOCK_MODE);
     const after = lstatSync(path);

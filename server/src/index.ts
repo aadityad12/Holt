@@ -11,16 +11,15 @@ import { startServer, type RunningServer } from "./runtime.js";
 export { getVersion } from "./version.js";
 
 /** Prints why start-up failed and returns the exit status to use. */
-function reportStartFailure(error: unknown, configPath: string): number {
-  if (error instanceof ConfigError) {
-    for (const line of formatConfigProblems(error, configPath)) {
-      console.error(line);
-    }
-    return EXIT_CONFIG;
-  }
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`holt: failed to start: ${message}`);
-  return 1;
+function reportStartFailure(error: unknown, configPath: string): Promise<number> {
+  const isConfig = error instanceof ConfigError;
+  const lines = isConfig
+    ? formatConfigProblems(error, configPath)
+    : [`holt: failed to start: ${error instanceof Error ? error.message : String(error)}`];
+  // process.exit can discard buffered writes when stderr is a pipe.
+  return new Promise((resolve) => {
+    process.stderr.write(`${lines.join("\n")}\n`, () => resolve(isConfig ? EXIT_CONFIG : 1));
+  });
 }
 
 /** The signals a running server shuts down on. */
@@ -33,7 +32,7 @@ export interface RunServerOptions {
   /** Called once with the exit status, after the signal handlers are removed. */
   exit: (code: number) => void;
   /** Prints why start-up failed and returns the exit status for it. */
-  reportStartFailure: (error: unknown) => number;
+  reportStartFailure: (error: unknown) => number | Promise<number>;
   /** Where signals come from. Defaults to `process`. */
   signals?: Pick<NodeJS.EventEmitter, "on" | "off">;
 }
@@ -94,7 +93,7 @@ export async function runServer(options: RunServerOptions): Promise<void> {
   try {
     running = await options.startServer();
   } catch (error) {
-    finish(options.reportStartFailure(error));
+    finish(await options.reportStartFailure(error));
     return;
   }
   if (pendingSignal !== undefined) {

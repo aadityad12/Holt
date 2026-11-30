@@ -16,6 +16,7 @@ import { isEntrypoint } from "./entrypoint.js";
 import { migrate } from "./migrate.js";
 import {
   assertDistinctSocketFiles,
+  checkSocketLock,
   closeServer,
   listenOnUnixSocket,
   MAX_SOCKET_PATH_BYTES,
@@ -139,7 +140,7 @@ function directoryPrefix(socketPath: string): string {
  * new name, sized to fit wherever the real path fits.
  */
 async function checkSocket(
-  label: string,
+  label: "web_socket" | "agent_socket",
   socketPath: string,
   reserved: ReadonlySet<string>,
 ): Promise<CheckResult> {
@@ -157,6 +158,14 @@ async function checkSocket(
       };
     }
     return { status: "FAIL", name, detail: `${dir}: ${errorText(error)}` };
+  }
+
+  if (label === "web_socket") {
+    try {
+      checkSocketLock(socketPath);
+    } catch (error) {
+      return { status: "FAIL", name, detail: errorText(error) };
+    }
   }
 
   // lstat, so a dangling symlink counts as "something is there", like it does
@@ -308,12 +317,16 @@ async function runCheck(io: CliIo): Promise<number> {
   let usableDir: string | undefined;
   try {
     const dataDir = resolveDataDir(config.data_dir);
+    // A regular file, including one owned by someone else, is "not a directory".
+    // The owner hint applies only once the path is actually a directory.
+    if (!statSync(dataDir).isDirectory()) {
+      throw new Error(`${dataDir} is not a directory`);
+    }
     const wrongUser = wrongUserMessage(io, "check", dataDir);
     if (wrongUser !== undefined) {
       io.stderr.write(`${wrongUser}\n`);
       return 1;
     }
-
     assertDataDirUsable(dataDir);
     const via = dataDir === config.data_dir ? "" : ` (${config.data_dir})`;
     results.push({ status: "PASS", name: "data_dir", detail: `${dataDir}${via} is writable` });
