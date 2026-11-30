@@ -9,8 +9,9 @@ import {
 } from "node:fs";
 import type { Server as HttpServer } from "node:http";
 import { connect, type Server } from "node:net";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import Database from "better-sqlite3";
+import { ConfigError } from "./config.js";
 import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
 
 export { MAX_SOCKET_PATH_BYTES, maxSocketPathBytes } from "./socket-path.js";
@@ -137,37 +138,48 @@ function prepareLockFile(path: string): { dev: number; ino: number } {
   return { dev: stat.dev, ino: stat.ino };
 }
 
-/** The spelling of a socket path with its directory resolved by realpath(3), as the lock does. */
-function realSocketPath(socketPath: string): string | undefined {
+/**
+ * A socket path with its directory resolved the way the filesystem resolves
+ * it, which is how bind(2) and the lock file see it. A directory that exists
+ * is resolved by realpath(3), so a symlinked directory and a `..` that follows
+ * a symlink name the real directory. A directory that does not exist cannot
+ * alias anything yet, so its path is only normalised as text.
+ */
+function realSocketPath(socketPath: string): string {
+  const directory = dirname(socketPath);
   try {
-    return join(realpathSync.native(dirname(socketPath)), basename(socketPath));
+    return join(realpathSync.native(directory), basename(socketPath));
   } catch {
-    // A directory that does not exist cannot be shared with anything.
-    return undefined;
+    return resolve(socketPath);
   }
 }
 
 /**
- * Throws when the two sockets, or either socket and either `<socket>.lock`
- * file, are the same file once symlinks and `..` are resolved. The config check
- * only compares spellings, so `/run/a/web.sock` and `/run/link/web.sock` pass
- * it. A socket that is another socket's lock file would be unlinked as "stale"
- * or locked as a database.
+ * Throws a ConfigError when the two sockets, or either socket and either
+ * `<socket>.lock` file, are the same file once symlinks and `..` are resolved
+ * by the filesystem. A socket that is another socket's lock file would be
+ * unlinked as "stale" or locked as a database. The one validator for both
+ * `holt-admin check` and start-up, so the two always agree. The config file
+ * check only rejects identical strings, because only the filesystem knows
+ * what `link/../web.sock` names.
  */
 export function assertDistinctSocketFiles(webSocket: string, agentSocket: string): void {
   const web = realSocketPath(webSocket);
   const agent = realSocketPath(agentSocket);
-  if (web === undefined || agent === undefined) {
-    return;
-  }
   if (web === agent) {
-    throw new Error(`listen.web_socket and listen.agent_socket are the same file: ${web}`);
+    throw new ConfigError([
+      `listen.agent_socket: must differ from listen.web_socket (both are the file ${web})`,
+    ]);
   }
   if (agent === `${web}.lock`) {
-    throw new Error(`listen.agent_socket is the lock file of listen.web_socket: ${agent}`);
+    throw new ConfigError([
+      `listen.agent_socket: must differ from the lock file of listen.web_socket (${agent})`,
+    ]);
   }
   if (web === `${agent}.lock`) {
-    throw new Error(`listen.web_socket is the lock file of listen.agent_socket: ${web}`);
+    throw new ConfigError([
+      `listen.web_socket: must differ from the lock file of listen.agent_socket (${web})`,
+    ]);
   }
 }
 

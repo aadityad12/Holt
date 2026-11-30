@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { accessSync, constants, lstatSync, statSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { randomInt } from "node:crypto";
 import { basename, join, resolve } from "node:path";
@@ -11,10 +11,15 @@ import {
   resolveConfigPath,
   type HoltConfig,
 } from "./config.js";
-import { DB_FILE_NAME, openDatabase } from "./db.js";
+import { assertDataDirUsable, DB_FILE_NAME, openDatabase } from "./db.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { migrate } from "./migrate.js";
-import { closeServer, listenOnUnixSocket, MAX_SOCKET_PATH_BYTES } from "./sockets.js";
+import {
+  assertDistinctSocketFiles,
+  closeServer,
+  listenOnUnixSocket,
+  MAX_SOCKET_PATH_BYTES,
+} from "./sockets.js";
 
 /** Exit status for a bad command line (EX_USAGE in sysexits.h). */
 const EXIT_USAGE = 64;
@@ -55,12 +60,9 @@ function errorText(error: unknown): string {
 function checkDataDir(config: HoltConfig): CheckResult {
   const name = "data_dir";
   try {
-    if (!statSync(config.data_dir).isDirectory()) {
-      return { status: "FAIL", name, detail: `${config.data_dir} is not a directory` };
-    }
-    accessSync(config.data_dir, constants.R_OK | constants.W_OK | constants.X_OK);
+    assertDataDirUsable(config.data_dir);
   } catch (error) {
-    return { status: "FAIL", name, detail: `${config.data_dir}: ${errorText(error)}` };
+    return { status: "FAIL", name, detail: errorText(error) };
   }
   return { status: "PASS", name, detail: `${config.data_dir} is writable` };
 }
@@ -238,6 +240,14 @@ function printCheck(io: CliIo, result: CheckResult): void {
   io.stdout.write(`${result.status} ${result.name}: ${result.detail}\n`);
 }
 
+/** Prints a config problem to stderr, one line each, and returns the exit code for it. */
+function reportConfigError(io: CliIo, error: ConfigError, path: string): number {
+  for (const line of formatConfigProblems(error, path)) {
+    io.stderr.write(`${line}\n`);
+  }
+  return EXIT_CONFIG;
+}
+
 /** Loads the config, or prints the problems and returns the exit code to use. */
 function loadConfigOrReport(
   io: CliIo,
@@ -249,10 +259,7 @@ function loadConfigOrReport(
     if (!(error instanceof ConfigError)) {
       throw error;
     }
-    for (const line of formatConfigProblems(error, path)) {
-      io.stderr.write(`${line}\n`);
-    }
-    return { exitCode: EXIT_CONFIG, path };
+    return { exitCode: reportConfigError(io, error, path), path };
   }
 }
 
@@ -299,6 +306,18 @@ async function runCheck(io: CliIo): Promise<number> {
     return loaded.exitCode;
   }
   const { config, path: configPath } = loaded;
+  // The same filesystem-aware test the server runs before it takes the lock,
+  // and before anything is created, so a collision never leaves a database.
+  try {
+    assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
+  } catch (error) {
+    if (!(error instanceof ConfigError)) {
+      throw error;
+    }
+    reportConfigError(io, error, configPath);
+    io.stdout.write(`FAIL config: ${configPath} is not valid\n`);
+    return EXIT_CONFIG;
+  }
   const wrongUser = wrongUserMessage(io, "check", config);
   if (wrongUser !== undefined) {
     io.stderr.write(`${wrongUser}\n`);

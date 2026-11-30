@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { isAbsolute } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
 import { z } from "zod";
 import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
@@ -80,11 +80,6 @@ const ownerSchema = z.strictObject({
   tailscale_login: str().default(""),
 });
 
-/** The lock file the server keeps next to a socket: `<name>.lock` in the same directory. */
-function lockPathOf(socket: string): string {
-  return join(dirname(socket), `${basename(socket)}.lock`);
-}
-
 export const configSchema = z
   .strictObject({
     public_origin: str().refine(isExactOrigin, {
@@ -99,13 +94,15 @@ export const configSchema = z
     listen: listenSchema.prefault({}),
     owner: ownerSchema.prefault({}),
   })
-  // Compare normalised paths, so /run/holt//web.sock and /run/holt/web.sock
-  // (the same file) count as equal. The server also keeps a `<socket>.lock`
-  // file next to each socket, so a socket may not be the other one's lock file
-  // either. (Symlinked directories are caught when the server starts.)
+  // Only identical strings are rejected here. Whether two different spellings
+  // name one file depends on the filesystem (symlinks, and a `..` that follows
+  // one), so `assertDistinctSocketFiles` (sockets.ts) decides that, the same
+  // way for `holt-admin check` and for start-up. The server keeps a
+  // `<socket>.lock` file next to each socket, so a socket may not be the other
+  // one's lock file either.
   .superRefine((config, context) => {
-    const web = resolve(config.listen.web_socket);
-    const agent = resolve(config.listen.agent_socket);
+    const web = config.listen.web_socket;
+    const agent = config.listen.agent_socket;
     if (web === agent) {
       context.addIssue({
         code: "custom",
@@ -114,14 +111,14 @@ export const configSchema = z
       });
       return;
     }
-    if (agent === lockPathOf(web)) {
+    if (agent === `${web}.lock`) {
       context.addIssue({
         code: "custom",
         path: ["listen", "agent_socket"],
         message: "must differ from the lock file of listen.web_socket (listen.web_socket + .lock)",
       });
     }
-    if (web === lockPathOf(agent)) {
+    if (web === `${agent}.lock`) {
       context.addIssue({
         code: "custom",
         path: ["listen", "web_socket"],

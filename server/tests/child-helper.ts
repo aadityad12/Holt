@@ -20,6 +20,21 @@ export const CLEANUP_MARGIN_MS = 5_000;
 /** The vitest timeout for a test that uses children. */
 export const CHILD_TEST_TIMEOUT_MS = 30_000;
 
+/** Rejects with `message` if `work` is still pending after `ms`. The timer never outlives the call. */
+export async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${message} within ${ms} ms`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export interface Child {
   stdout: () => string;
   stderr: () => string;

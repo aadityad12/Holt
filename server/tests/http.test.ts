@@ -531,6 +531,18 @@ describe("child logger bindings", () => {
       expect(capture.text()).toBe("");
     });
 
+    it("does not take a member inherited from Object.prototype for one of the logger's serializers", () => {
+      const logger = createLogger("info", createLogCapture().stream);
+      // A parent with no serializers record of its own is compared against an
+      // empty object, which inherits toString from Object.prototype.
+      const bare = Object.create(logger, {
+        [Symbol.for("pino.serializers")]: { value: undefined },
+      }) as typeof logger;
+      expect(() =>
+        bare.child({}, { serializers: { toString: Object.prototype.toString } } as never),
+      ).toThrow(/serializers\.toString would replace a log serializer/);
+    });
+
     it("names the refused option and says why", () => {
       const logger = createLogger("info", createLogCapture().stream);
       expect(() => logger.child({}, { redact: [] })).toThrow(

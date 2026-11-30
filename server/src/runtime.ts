@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
-import { openDatabase, type Db } from "./db.js";
+import { assertDataDirUsable, openDatabase, type Db } from "./db.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
@@ -128,9 +128,11 @@ function assertDevTcpAllowed(config: HoltConfig, env: NodeJS.ProcessEnv): void {
 }
 
 /**
- * Takes the start-up lock and checks the web socket, then opens and migrates
- * the database, then listens on the web socket (mode 0600) and, in development
- * only, on 127.0.0.1. Never listens on any other address.
+ * Checks the config against the filesystem (the sockets are distinct files,
+ * the data directory is usable), takes the start-up lock and checks the web
+ * socket, then opens and migrates the database, then listens on the web socket
+ * (mode 0600) and, in development only, on 127.0.0.1. Never listens on any
+ * other address.
  *
  * The lock and the socket check come first, so a second instance fails with
  * "already running" before it touches the database: it never migrates under
@@ -146,8 +148,13 @@ export async function startServer(
   const logger = createLogger(config.log_level, options.logStream);
   logger.info("starting");
 
-  // The config check compares spellings only; this one follows symlinks.
+  // Preflight, before the lock, the database or any migration. The service has
+  // no ExecStartPre (systemd would retry a failing one, see holt.service), so
+  // everything that decides whether the server can run is checked here. A
+  // ConfigError exits 78, which the unit never restarts. The socket directory
+  // and the socket itself are checked by the lock and the bind below.
   assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
+  assertDataDirUsable(config.data_dir);
   const lock = acquireSocketLock(config.listen.web_socket);
   const extraServers: Server[] = [];
   let db: Db | undefined;
@@ -219,10 +226,13 @@ export async function startServer(
     for (const server of extraServers) {
       await closeServer(server);
     }
-    if (db?.open === true) {
-      db.close();
+    try {
+      if (db?.open === true) {
+        db.close();
+      }
+    } finally {
+      lock.release();
     }
-    lock.release();
     throw error;
   }
 }

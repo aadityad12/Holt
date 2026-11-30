@@ -4,7 +4,9 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -22,7 +24,11 @@ import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./help
 
 // Every database handle the server opens is recorded here, so a test can look
 // at the handle of a start-up that failed and was never returned to the caller.
-const opened = vi.hoisted(() => ({ handles: [] as Db[] }));
+const opened = vi.hoisted(() => ({
+  handles: [] as Db[],
+  /** Called with each handle as it is opened, so a test can change how it behaves. */
+  onOpen: undefined as ((db: Db) => void) | undefined,
+}));
 
 vi.mock("../src/db.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/db.js")>();
@@ -31,6 +37,7 @@ vi.mock("../src/db.js", async (importOriginal) => {
     openDatabase: (...args: Parameters<typeof actual.openDatabase>) => {
       const db = actual.openDatabase(...args);
       opened.handles.push(db);
+      opened.onOpen?.(db);
       return db;
     },
   };
@@ -413,6 +420,102 @@ describe("startServer cleanup", () => {
       expect(existsSync(config.listen.web_socket)).toBe(false);
       await expect(getOverSocket(config.listen.web_socket, "/healthz")).rejects.toThrow();
     } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    }
+  });
+});
+
+describe("startServer preflight", () => {
+  /** root/a/nested exists and root/link points to it, so root/link/.. is root/a. */
+  function symlinkedRoot(): string {
+    const root = makeTempDir();
+    mkdirSync(join(root, "a", "nested"), { recursive: true });
+    symlinkSync(join(root, "a", "nested"), join(root, "link"));
+    return root;
+  }
+
+  it("refuses a real socket collision with a ConfigError (exit 78) before the lock, the database or a migration", async () => {
+    const root = symlinkedRoot();
+    // As text link/../web.sock.lock is root/web.sock.lock, which is not the
+    // lock file of root/a/web.sock. Really it is root/a/web.sock.lock.
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(root, "a", "web.sock"),
+        agent_socket: `${root}/link/../web.sock.lock`,
+      },
+    });
+    const log = createLogCapture();
+    const migrations = join(root, "migrations");
+    mkdirSync(migrations);
+    const opens = opened.handles.length;
+    await expect(
+      startServer(config, { env: {}, logStream: log.stream, migrationsDir: migrations }),
+    ).rejects.toThrow(ConfigError);
+    expect(opened.handles).toHaveLength(opens);
+    expect(existsSync(join(root, "holt.db"))).toBe(false);
+    expect(readdirSync(join(root, "a")).sort()).toEqual(["nested"]);
+    expect(log.text()).not.toContain("applied migrations");
+  });
+
+  it("starts when the agent socket only looks like the web socket's lock file as text", async () => {
+    const root = symlinkedRoot();
+    // As text link/../web.sock.lock is root/web.sock.lock, the lock file of
+    // root/web.sock. Really it is root/a/web.sock.lock, a different file.
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(root, "web.sock"),
+        agent_socket: `${root}/link/../web.sock.lock`,
+      },
+    });
+    const server = await startServer(config, { env: {}, logStream: createLogCapture().stream });
+    try {
+      expect((await getOverSocket(config.listen.web_socket, "/healthz")).status).toBe(200);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("refuses an unusable data directory before it takes the lock", async () => {
+    const root = makeTempDir();
+    const config = makeConfig(root, { data_dir: join(root, "no-such-dir") });
+    await expect(
+      startServer(config, { env: {}, logStream: createLogCapture().stream }),
+    ).rejects.toThrow(/no-such-dir/);
+    expect(existsSync(join(root, "web.sock.lock"))).toBe(false);
+  });
+});
+
+describe("startServer cleanup when closing the database fails", () => {
+  it("still releases the start-up lock", async () => {
+    const root = makeTempDir();
+    // Hold a port so the development listener cannot bind it, which fails
+    // start-up after the database is open.
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const address = blocker.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(root, "web.sock"),
+        agent_socket: join(root, "agent.sock"),
+        dev_tcp: `127.0.0.1:${port}`,
+      },
+    });
+    opened.onOpen = (db) => {
+      const close = db.close.bind(db);
+      db.close = () => {
+        close();
+        throw new Error("close failed");
+      };
+    };
+    try {
+      await expect(
+        startServer(config, { env: { HOLT_DEV: "1" }, logStream: createLogCapture().stream }),
+      ).rejects.toThrow("close failed");
+      // The lock is free again: taking it does not fail with "already running".
+      acquireSocketLock(config.listen.web_socket).release();
+    } finally {
+      opened.onOpen = undefined;
       await new Promise<void>((resolve) => blocker.close(() => resolve()));
     }
   });

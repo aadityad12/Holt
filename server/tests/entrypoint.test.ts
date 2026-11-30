@@ -1,13 +1,19 @@
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
-import { fixture, startChild } from "./child-helper.js";
+import {
+  CHILD_TEST_TIMEOUT_MS,
+  EXIT_TIMEOUT_MS,
+  fixture,
+  startChild,
+  withDeadline,
+} from "./child-helper.js";
 import { getOverSocket, makeTempDir } from "./helpers.js";
 import { closeServer } from "../src/sockets.js";
 
@@ -27,6 +33,13 @@ agent_socket = "${root}/agent.sock"
 `,
   );
   return path;
+}
+
+/** Waits for the process to exit, but never longer than EXIT_TIMEOUT_MS, so a test's cleanup still runs. */
+function exitOf(
+  run: ReturnType<typeof startEntry>,
+): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  return withDeadline(run.exited, EXIT_TIMEOUT_MS, "the server process did not exit");
 }
 
 function startEntry(configPath: string) {
@@ -83,20 +96,66 @@ async function waitForLogMessage(
 }
 
 describe("the server entrypoint (src/index.ts) as a real process", () => {
-  it("exits 78 with one line per problem on a bad config", async () => {
-    const root = makeTempDir();
-    const run = startEntry(writeConfig(root, 'log_level = "loud"\n'));
-    const { code } = await run.exited;
-    expect(code).toBe(78);
-    expect(run.stderr()).toContain("public_origin: is required");
-    expect(existsSync(join(root, "holt.db"))).toBe(false);
-  });
+  it(
+    "exits 78 with one line per problem on a bad config",
+    async () => {
+      const root = makeTempDir();
+      const run = startEntry(writeConfig(root, 'log_level = "loud"\n'));
+      const { code } = await exitOf(run);
+      expect(code).toBe(78);
+      expect(run.stderr()).toContain("public_origin: is required");
+      expect(existsSync(join(root, "holt.db"))).toBe(false);
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 
-  it("exits 78 when the config file is missing", async () => {
-    const root = makeTempDir();
-    const run = startEntry(join(root, "absent.toml"));
-    expect((await run.exited).code).toBe(78);
-  });
+  it(
+    "exits 78 when the config file is missing",
+    async () => {
+      const root = makeTempDir();
+      const run = startEntry(join(root, "absent.toml"));
+      expect((await exitOf(run)).code).toBe(78);
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
+
+  // The unit has no ExecStartPre, so this process is the only preflight and
+  // its exit status 78 is what stops systemd from restarting it. The
+  // collision is only visible through the filesystem: link -> a/nested, so
+  // link/../web.sock.lock is a/web.sock.lock, the lock file of the web socket.
+  it(
+    "exits 78 on a socket that is the web socket's lock file through a symlink, before it creates a database or takes a lock",
+    async () => {
+      const root = makeTempDir();
+      mkdirSync(join(root, "a", "nested"), { recursive: true });
+      symlinkSync(join(root, "a", "nested"), join(root, "link"));
+      const run = startEntry(
+        writeConfig(
+          root,
+          `public_origin = "https://holt.example.ts.net"
+data_dir = "${root}"
+
+[listen]
+web_socket = "${root}/a/web.sock"
+agent_socket = "${root}/link/../web.sock.lock"
+`,
+        ),
+      );
+      try {
+        const { code } = await exitOf(run);
+        expect(code).toBe(78);
+        expect(run.stderr()).toContain(
+          "listen.agent_socket: must differ from the lock file of listen.web_socket",
+        );
+        expect(existsSync(join(root, "holt.db"))).toBe(false);
+        expect(existsSync(join(root, "a", "web.sock.lock"))).toBe(false);
+        expect(existsSync(join(root, "a", "web.sock"))).toBe(false);
+      } finally {
+        run.child.kill("SIGKILL");
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 
   it("exits 0 within 10 seconds of SIGTERM and leaves an intact database", async () => {
     const root = makeTempDir();
@@ -106,7 +165,7 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
       await waitForHealth(socket);
       const sent = Date.now();
       run.child.kill("SIGTERM");
-      const result = await run.exited;
+      const result = await exitOf(run);
       expect(Date.now() - sent).toBeLessThan(10_000);
       expect(result).toEqual({ code: 0, signal: null });
     } finally {
@@ -134,13 +193,13 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
     try {
       await waitForHealth(socket);
       const second = startEntry(config);
-      const result = await second.exited;
+      const result = await exitOf(second);
       expect(result.code).toBe(1);
       expect(second.stderr()).toContain("already running");
 
       expect((await getOverSocket(socket, "/healthz")).body).toBe('{"ok":true}');
       first.child.kill("SIGTERM");
-      expect((await first.exited).code).toBe(0);
+      expect((await exitOf(first)).code).toBe(0);
     } finally {
       first.child.kill("SIGKILL");
     }
@@ -174,12 +233,14 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
       // Let go only now. The server finishes starting, sees the signal and stops.
       holder.send("release");
 
-      const result = await run.exited;
+      const result = await exitOf(run);
       expect(result).toEqual({ code: 0, signal: null });
       expect(run.stdout()).toContain('"msg":"shutting down"');
       expect(run.stdout()).toContain('"signal":"SIGTERM"');
       expect(existsSync(join(root, "web.sock"))).toBe(false);
-      expect(await holder.exited).toBe(0);
+      expect(
+        await withDeadline(holder.exited, EXIT_TIMEOUT_MS, "the lock holder did not exit"),
+      ).toBe(0);
     } finally {
       run?.child.kill("SIGKILL");
       await holder.dispose();
@@ -211,7 +272,7 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
         await waitForHealth(socket);
         const sent = Date.now();
         run.child.kill("SIGTERM");
-        const result = await run.exited;
+        const result = await exitOf(run);
         expect(Date.now() - sent).toBeLessThan(10_000);
         expect(result).toEqual({ code: 0, signal: null });
       } finally {
@@ -253,7 +314,7 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
       await waitForHealth(socket);
       expect((await getOverSocket(socket, "/healthz")).body).toBe('{"ok":true}');
       winners[0]?.child.kill("SIGTERM");
-      expect((await winners[0]?.exited)?.code).toBe(0);
+      expect((await (winners[0] === undefined ? undefined : exitOf(winners[0])))?.code).toBe(0);
     } finally {
       for (const run of runs) {
         run.child.kill("SIGKILL");
@@ -269,7 +330,7 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
     try {
       await waitForHealth(socket);
       first.child.kill("SIGKILL");
-      await first.exited;
+      await exitOf(first);
       // The socket file is still there, and the lock is gone with the process.
       expect(existsSync(socket)).toBe(true);
 
@@ -278,7 +339,7 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
         await waitForHealth(socket);
         expect((await getOverSocket(socket, "/healthz")).body).toBe('{"ok":true}');
         second.child.kill("SIGTERM");
-        expect((await second.exited).code).toBe(0);
+        expect((await exitOf(second)).code).toBe(0);
       } finally {
         second.child.kill("SIGKILL");
       }

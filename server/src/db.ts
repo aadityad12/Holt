@@ -1,4 +1,12 @@
-import { chmodSync, closeSync, lstatSync, openSync } from "node:fs";
+import {
+  accessSync,
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  openSync,
+  statSync,
+} from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 
@@ -73,6 +81,28 @@ function enableWal(db: Db): unknown {
       }
       sleepSync(10 + Math.floor(Math.random() * 20));
     }
+  }
+}
+
+/**
+ * Throws unless `dataDir` is a directory this process can read, write and
+ * enter. Run before anything is created, so a wrong data directory is reported
+ * by name instead of as a SQLite error.
+ */
+export function assertDataDirUsable(dataDir: string): void {
+  let isDirectory: boolean;
+  try {
+    isDirectory = statSync(dataDir).isDirectory();
+    if (isDirectory) {
+      accessSync(dataDir, constants.R_OK | constants.W_OK | constants.X_OK);
+    }
+  } catch (error) {
+    throw new Error(`${dataDir}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
+  if (!isDirectory) {
+    throw new Error(`${dataDir} is not a directory`);
   }
 }
 

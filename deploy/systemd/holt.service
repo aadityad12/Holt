@@ -2,6 +2,11 @@
 Description=Holt server
 Documentation=https://github.com/aadityad12/Holt
 After=network.target
+# Backstop: a failure that is not a config error (exit status other than 78)
+# can still make the service restart. After 5 starts in 60 seconds systemd
+# stops trying and leaves the unit `failed` until `systemctl reset-failed`.
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=exec
@@ -10,17 +15,17 @@ Group=holt
 Environment=NODE_ENV=production
 Environment=HOLT_CONFIG=/etc/holt/config.toml
 WorkingDirectory=/opt/holt/app/server
-# Runs the full `holt-admin check` inside this unit's own sandbox before every
-# start. /run/holt exists by then (RuntimeDirectory=), so the socket checks
-# really run, which they cannot on a first install done by hand. A failing
-# check stops the start. The check takes no start-up lock and uses probe
-# sockets with their own names, so it never touches the server's sockets or
-# lock file. It does open and migrate holt.db.
-ExecStartPre=/usr/bin/node /opt/holt/app/server/dist/cli.js check
+# There is deliberately no ExecStartPre= running `holt-admin check`. systemd
+# applies RestartPreventExitStatus= to the main process only, so a config error
+# found by an ExecStartPre= would be retried by Restart=on-failure every
+# RestartSec. The server does the preflight itself instead (config, distinct
+# socket files, data directory, start-up lock, database and migrations, bind),
+# before it serves, and exits 78 on any config problem.
 ExecStart=/usr/bin/node /opt/holt/app/server/dist/index.js
 Restart=on-failure
 RestartSec=2
-# Exit status 78 means the config file is wrong. Restarting cannot fix that.
+# Exit status 78 means the config is wrong, including two sockets that name
+# the same file. Restarting cannot fix that, so the unit stays stopped.
 RestartPreventExitStatus=78
 # On SIGTERM the server finishes within 10 seconds in total: up to 9 for open
 # requests, then 1 to close sockets and the database. systemd waits 15 before

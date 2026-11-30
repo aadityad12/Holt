@@ -58,10 +58,12 @@ Run these from a checkout of the repository on the mini PC.
 
    Before the first start, `/run/holt` does not exist yet (systemd creates it
    when the service starts), so this manual check prints `SKIP` for the socket
-   checks and does not test them. The socket checks run in full at every
-   service start: the unit runs `holt-admin check` as `ExecStartPre=`, inside
-   the service's own sandbox where `/run/holt` exists. If that check fails, the
-   service does not start. Read the reason with `journalctl -u holt`.
+   checks and does not test them. Run `sudo -u holt holt-admin check` again
+   while the service is running for the full socket check. The service does not
+   depend on that check: the server does its own preflight before it serves (see
+   [Preflight at start](#preflight-at-start)), and refuses to start with exit
+   status `78`, without being restarted, on any config problem. Read the reason
+   with `journalctl -u holt`.
 
 To update later, repeat step 3 and run `sudo systemctl restart holt`. Pending
 database migrations run when the server starts. You can also apply them without
@@ -155,9 +157,16 @@ and macOS.
 
 Neither socket may be the other's lock file: `listen.agent_socket` may not be
 `<web_socket>.lock` and `listen.web_socket` may not be `<agent_socket>.lock`.
-The config check compares the paths as written. At start-up the server compares
-them again with every symlink and `..` resolved, so two spellings of one file
-are caught too, and it refuses to start before it takes any lock.
+The config file check rejects only identical strings (`agent_socket` equal to
+`web_socket`, or to `web_socket` + `.lock`, and the other way round). Whether
+two different spellings name one file depends on the filesystem: with `link`
+pointing to `a/nested`, `link/../web.sock` is `a/web.sock`, not `web.sock`.
+So `holt-admin check` and the server both run one filesystem-aware test: each
+socket's directory is resolved with the operating system's `realpath` when it
+exists (as text otherwise), and the two sockets and the two `.lock` files must
+all be different files. A collision is a config error: `check` prints a
+`FAIL config` line and exits `78`, and the server exits `78`. Both do this
+before they create `holt.db`, take a lock or run a migration.
 
 Only a socket file that nobody listens on (left by a crash) is replaced, and
 only by the instance that holds the lock, so two instances that start at once
@@ -206,14 +215,9 @@ server would refuse it too.
 A socket directory that does not exist is a `FAIL`, with one exception: if it
 is `/run/holt` (the default), a manual `check` prints `SKIP` for that socket,
 because systemd creates the directory when the service starts and it is missing
-before the first start. A `SKIP` means the socket was not tested. That gap is
-closed by the unit: `ExecStartPre=` runs `holt-admin check` before every start,
-inside the service's sandbox, where `/run/holt` exists, so the socket checks run
-in full each time the service starts and a `FAIL` stops the start. A missing or
-unreadable custom directory is always a `FAIL`. systemd applies
-`RestartPreventExitStatus=` to the main process only, so a failing `ExecStartPre=`
-is retried by `Restart=on-failure`, limited by systemd's start rate limit
-(`StartLimitBurst=`); the unit then stays `failed` until fixed.
+before the first start. A `SKIP` means the socket was not tested. Run `check`
+again once the service is running (`/run/holt` exists then) for the full socket
+check. A missing or unreadable custom directory is always a `FAIL`.
 
 `check` and `migrate` refuse to run as root, or as any user other than the owner
 of `data_dir`, and exit `1` before creating anything. Otherwise they would
@@ -227,12 +231,42 @@ the service could not open them. Use `sudo -u holt holt-admin check`.
 | `64`      | bad command line                                                         |
 | `78`      | the config file is missing or invalid (one line per problem on `stderr`) |
 
-The server itself also exits with `78` on a bad config. When the main process
-exits `78` the unit does not restart it (`RestartPreventExitStatus=78`),
-because restarting cannot fix a config file. That setting applies to the main
-process only. When `ExecStartPre=` (`holt-admin check`) fails, with `78` or any
-other status, the start is retried by `Restart=on-failure` until
-`StartLimitBurst=` is reached, after which the unit stays `failed`.
+### Preflight at start
+
+The unit has no `ExecStartPre=`. systemd applies `RestartPreventExitStatus=` to
+the main process only, so a config error found by an `ExecStartPre=` would be
+retried by `Restart=on-failure` every 2 seconds. The server runs its own
+preflight instead, in this order, and stops at the first problem:
+
+1. The config file is read and validated (exit `78` on any problem).
+2. The two sockets and their `.lock` files are distinct files, judged by the
+   filesystem (exit `78`).
+3. `data_dir` is a directory the `holt` user can read, write and enter.
+4. The start-up lock is taken. The socket directory must exist and be usable
+   for that.
+5. `holt.db` is opened and migrated.
+6. The sockets are bound.
+
+Config problems (steps 1 and 2) exit with `78` before anything is created, and
+the unit does not restart the process (`RestartPreventExitStatus=78`). Other
+failures, such as an unwritable `data_dir` or a second instance, exit `1`. They
+are restarted by `Restart=on-failure`, but `StartLimitIntervalSec=60` and
+`StartLimitBurst=5` in `[Unit]` stop that after 5 starts in 60 seconds: the unit
+stays `failed` until you fix the cause and run `sudo systemctl reset-failed
+holt`.
+
+To try the exit status without root, run the unit's restart settings as a
+transient user service, with a deliberately bad config:
+
+```bash
+echo 'log_level = "loud"' > /tmp/holt-bad.toml
+systemd-run --user --wait -p Restart=on-failure -p RestartSec=2 \
+  -p RestartPreventExitStatus=78 -E HOLT_CONFIG=/tmp/holt-bad.toml \
+  node /path/to/Holt/server/dist/index.js
+```
+
+It prints `code=exited, status=78/CONFIG` once and the service is not started
+again. Without `RestartPreventExitStatus=78` it would restart every 2 seconds.
 
 ## Stop
 

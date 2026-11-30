@@ -313,7 +313,12 @@ function assertSameSerializers(parent: unknown, given: unknown): void {
   const current = typeof own === "object" && own !== null ? (own as Record<string, unknown>) : {};
   for (const key of Reflect.ownKeys(given)) {
     const value = (given as Record<string | symbol, unknown>)[key];
-    if (typeof key !== "string" || value === undefined || current[key] !== value) {
+    if (
+      typeof key !== "string" ||
+      value === undefined ||
+      !Object.hasOwn(current, key) ||
+      current[key] !== value
+    ) {
       throw new TypeError(
         `logger.child() option serializers.${String(key)} would replace a log serializer, which can bypass log redaction`,
       );

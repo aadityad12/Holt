@@ -209,17 +209,26 @@ class HoltServiceUnitTest(unittest.TestCase):
         self.assertNotEqual(settings["User"], ["root"])
         self.assertNotIn("Socket", settings)
 
-    def test_runs_the_full_check_before_every_start_with_the_same_node_and_cli(self) -> None:
+    def test_has_no_exec_start_pre_because_restart_prevention_ignores_it(self) -> None:
+        # RestartPreventExitStatus= covers the main process only, so a failing
+        # ExecStartPre= (even with exit 78) would be restarted every RestartSec.
+        # The server itself does the preflight and exits 78 (src/runtime.ts).
         settings = unit_settings()
-        (exec_start,) = settings["ExecStart"]
-        node, _, server_script = exec_start.partition(" ")
-        self.assertEqual(
-            settings.get("ExecStartPre"),
-            [f"{node} {server_script.rsplit('/', 1)[0]}/cli.js check"],
-        )
-        # No "-" prefix: a failing check must stop the start.
-        for line in settings["ExecStartPre"]:
-            self.assertFalse(line.startswith(("-", "+", "!", ":")), line)
+        for key in ["ExecStartPre", "ExecStartPost", "ExecCondition"]:
+            with self.subTest(key=key):
+                self.assertNotIn(key, settings)
+        self.assertEqual(settings["RestartPreventExitStatus"], ["78"])
+        self.assertEqual(len(settings["ExecStart"]), 1)
+
+    def test_limits_start_attempts_as_a_backstop(self) -> None:
+        settings = unit_settings()
+        self.assertEqual(settings["StartLimitIntervalSec"], ["60"])
+        self.assertEqual(settings["StartLimitBurst"], ["5"])
+        # Both belong in [Unit]; in [Service] systemd ignores them.
+        text = UNIT.read_text()
+        unit_section = text[text.index("[Unit]") : text.index("[Service]")]
+        self.assertIn("StartLimitIntervalSec=60", unit_section)
+        self.assertIn("StartLimitBurst=5", unit_section)
 
     def test_exec_start_runs_the_installed_app_not_a_home_directory(self) -> None:
         (exec_start,) = unit_settings()["ExecStart"]

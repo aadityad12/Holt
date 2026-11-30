@@ -11,6 +11,7 @@ import {
   fixture,
   READY_TIMEOUT_MS,
   startChild,
+  withDeadline,
   type Child,
 } from "./child-helper.js";
 import { makeTempDir } from "./helpers.js";
@@ -103,21 +104,6 @@ describe("test child helper", () => {
 
 /** How long the concurrent children may take to finish once released. */
 const EXIT_DEADLINE_MS = EXIT_TIMEOUT_MS;
-
-/** Rejects with `message` if `work` is still pending after `ms`. The timer never outlives the call. */
-async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const expired = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error(`${message} within ${ms} ms`));
-    }, ms);
-  });
-  try {
-    return await Promise.race([work, expired]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 describe("database start-up races", () => {
   it("the child time budget fits in the test timeout, so cleanup always runs inside the test", () => {

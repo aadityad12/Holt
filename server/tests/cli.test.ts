@@ -33,6 +33,14 @@ function writeConfig(root: string, text: string): string {
   return path;
 }
 
+/** root/a/nested exists and root/link points to it, so root/link/.. is root/a. */
+function symlinkedRoot(): string {
+  const root = makeTempDir();
+  mkdirSync(join(root, "a", "nested"), { recursive: true });
+  symlinkSync(join(root, "a", "nested"), join(root, "link"));
+  return root;
+}
+
 describe("holt-admin check", () => {
   it("prints one PASS line per check and exits 0", async () => {
     const root = makeTempDir();
@@ -151,6 +159,36 @@ describe("holt-admin check", () => {
       expect(result.stdout).toMatch(/^PASS agent_socket:/m);
     },
   );
+
+  describe("sockets that collide only through the filesystem", () => {
+    it("accepts an agent socket that only looks like the web socket's lock file as text", async () => {
+      const root = symlinkedRoot();
+      // As text link/../web.sock.lock is root/web.sock.lock. Really it is
+      // root/a/web.sock.lock, so it is a distinct file.
+      const toml = VALID_TOML(root).replace(`${root}/agent.sock`, `${root}/link/../web.sock.lock`);
+      const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
+      expect(result.stderr).toBe("");
+      expect(result.code).toBe(0);
+      expect(result.stdout).toMatch(/^PASS agent_socket:/m);
+    });
+
+    it("rejects a real collision with a FAIL line and exit 78, and creates no database", async () => {
+      const root = symlinkedRoot();
+      // As text link/../web.sock.lock is root/web.sock.lock, which is not the
+      // lock file of root/a/web.sock. Really it is root/a/web.sock.lock.
+      const toml = VALID_TOML(root)
+        .replace(`${root}/web.sock`, `${root}/a/web.sock`)
+        .replace(`${root}/agent.sock`, `${root}/link/../web.sock.lock`);
+      const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
+      expect(result.code).toBe(78);
+      expect(result.stdout).toMatch(/^FAIL config: .* is not valid$/m);
+      expect(result.stderr).toContain(
+        "listen.agent_socket: must differ from the lock file of listen.web_socket",
+      );
+      expect(existsSync(join(root, "holt.db"))).toBe(false);
+      expect(readdirNames(join(root, "a"))).toEqual(["nested"]);
+    });
+  });
 
   it("fails when the socket path is a dangling symlink", async () => {
     const root = makeTempDir();
@@ -333,6 +371,15 @@ describe("holt-admin as a real process", () => {
     const result = spawnCli(["check"], { HOLT_CONFIG: config });
     expect(result.status).toBe(78);
     expect(result.stderr).toContain("public_origin: must be the exact origin");
+  });
+
+  it("exits 78 for a real collision when run as the command line", () => {
+    const root = symlinkedRoot();
+    const toml = VALID_TOML(root)
+      .replace(`${root}/web.sock`, `${root}/a/web.sock`)
+      .replace(`${root}/agent.sock`, `${root}/link/../web.sock.lock`);
+    const result = spawnCli(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
+    expect(result.status).toBe(78);
   });
 
   it("exits with status 0 for a good config", () => {

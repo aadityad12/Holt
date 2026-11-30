@@ -16,6 +16,7 @@ import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfigError } from "../src/config.js";
 import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
 import {
   acquireSocketLock,
@@ -443,11 +444,11 @@ describe("assertDistinctSocketFiles", () => {
     const web = join(dir, "a", "web.sock");
     expect(() => {
       assertDistinctSocketFiles(web, join(dir, "link", "web.sock"));
-    }).toThrow(/are the same file/);
+    }).toThrow(/must differ from listen\.web_socket \(both are the file /);
     // deep/.. is a (the filesystem answer), not dir.
     expect(() => {
       assertDistinctSocketFiles(web, `${join(dir, "deep")}/../web.sock`);
-    }).toThrow(/are the same file/);
+    }).toThrow(/must differ from listen\.web_socket \(both are the file /);
   });
 
   it("refuses a socket that is the lock file of the other, in either direction", () => {
@@ -456,10 +457,75 @@ describe("assertDistinctSocketFiles", () => {
     symlinkSync(dir, link);
     expect(() => {
       assertDistinctSocketFiles(join(dir, "web.sock"), join(link, "web.sock.lock"));
-    }).toThrow(/listen\.agent_socket is the lock file of listen\.web_socket/);
+    }).toThrow(/listen\.agent_socket: must differ from the lock file of listen\.web_socket/);
     expect(() => {
       assertDistinctSocketFiles(join(link, "agent.sock.lock"), join(dir, "agent.sock"));
-    }).toThrow(/listen\.web_socket is the lock file of listen\.agent_socket/);
+    }).toThrow(/listen\.web_socket: must differ from the lock file of listen\.agent_socket/);
+  });
+});
+
+describe("assertDistinctSocketFiles judges by the filesystem, not by the spelling", () => {
+  /** root/a/nested exists and root/link points to it, so root/link/.. is root/a. */
+  function symlinkedTree(): string {
+    const root = makeTempDir();
+    mkdirSync(join(root, "a", "nested"), { recursive: true });
+    symlinkSync(join(root, "a", "nested"), join(root, "link"));
+    return root;
+  }
+
+  it("throws a ConfigError, so start-up and `holt-admin check` exit 78", () => {
+    const root = symlinkedTree();
+    let caught: unknown;
+    try {
+      assertDistinctSocketFiles(join(root, "a", "web.sock"), `${root}/link/../web.sock`);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(ConfigError);
+  });
+
+  it("accepts a '..' that only looks like the web socket's lock file as text", () => {
+    const root = symlinkedTree();
+    // Collapsed as text this is root/web.sock.lock, the lock file of web. It
+    // is really root/a/web.sock.lock, a different file.
+    expect(() => {
+      assertDistinctSocketFiles(join(root, "web.sock"), `${root}/link/../web.sock.lock`);
+    }).not.toThrow();
+    expect(() => {
+      assertDistinctSocketFiles(`${root}/link/../agent.sock.lock`, join(root, "agent.sock"));
+    }).not.toThrow();
+    // The same for two sockets that look alike as text.
+    expect(() => {
+      assertDistinctSocketFiles(join(root, "web.sock"), `${root}/link/../web.sock`);
+    }).not.toThrow();
+  });
+
+  it("refuses a '..' that makes a socket the other's lock file, which the text hides", () => {
+    const root = symlinkedTree();
+    // Collapsed as text this is root/web.sock.lock, which differs from web's
+    // lock file root/a/web.sock.lock. Really it is that very file.
+    expect(() => {
+      assertDistinctSocketFiles(join(root, "a", "web.sock"), `${root}/link/../web.sock.lock`);
+    }).toThrow(/listen\.agent_socket: must differ from the lock file of listen\.web_socket/);
+    expect(() => {
+      assertDistinctSocketFiles(`${root}/link/../agent.sock.lock`, join(root, "a", "agent.sock"));
+    }).toThrow(/listen\.web_socket: must differ from the lock file of listen\.agent_socket/);
+  });
+
+  it("falls back to the normalised text when a directory does not exist", () => {
+    const root = makeTempDir();
+    expect(() => {
+      assertDistinctSocketFiles(
+        join(root, "missing", "web.sock"),
+        `${root}/missing/sub/../web.sock`,
+      );
+    }).toThrow(/both are the file/);
+    expect(() => {
+      assertDistinctSocketFiles(
+        join(root, "missing", "web.sock"),
+        `${root}//missing/./web.sock.lock`,
+      );
+    }).toThrow(/lock file of listen\.web_socket/);
   });
 });
 
@@ -495,7 +561,7 @@ describe("start-up with colliding socket files", () => {
     });
     await expect(
       startServer(config, { env: {}, logStream: createLogCapture().stream }),
-    ).rejects.toThrow(/listen\.agent_socket is the lock file of listen\.web_socket/);
+    ).rejects.toThrow(/listen\.agent_socket: must differ from the lock file of listen\.web_socket/);
     expect(readdirSync(dir)).toEqual([]);
     expect(existsSync(join(root, "holt.db"))).toBe(false);
   });
@@ -513,7 +579,7 @@ describe("start-up with colliding socket files", () => {
     });
     await expect(
       startServer(config, { env: {}, logStream: createLogCapture().stream }),
-    ).rejects.toThrow(/are the same file/);
+    ).rejects.toThrow(/must differ from listen\.web_socket \(both are the file /);
     expect(existsSync(join(root, "holt.db"))).toBe(false);
   });
 });
