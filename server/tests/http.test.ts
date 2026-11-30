@@ -1,4 +1,6 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { buildApp } from "../src/http.js";
@@ -13,6 +15,14 @@ import { migrate } from "../src/migrate.js";
 import { listenOnUnixSocket } from "../src/sockets.js";
 import { collectStatus } from "../src/status.js";
 import { createLogCapture, getOverSocket, makeTempDir } from "./helpers.js";
+
+/** Code-shaped values that are on no list. None may reach a log line. */
+const REVIEW_SAMPLES = [
+  "ERR_REVIEW_SAMPLE",
+  "SQLITE_REVIEW_SAMPLE",
+  "HPE_REVIEW_SAMPLE",
+  "FST_REVIEW_SAMPLE",
+];
 
 function setup() {
   const db = openDatabase(makeTempDir());
@@ -353,15 +363,74 @@ describe("logging", () => {
   it("keeps an unrecognized code-shaped error value out of the entire log line", () => {
     const capture = createLogCapture();
     const logger = createLogger("info", capture.stream);
-    for (const code of ["ERR_REVIEW_SAMPLE", "SQLITE_REVIEW_SAMPLE"]) {
+    for (const code of REVIEW_SAMPLES) {
       logger.error({ err: Object.assign(new Error("example"), { code }) });
     }
     logger.error({ err: Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }) });
     const text = capture.text();
     expect(text).toContain('"code":"[Redacted]"');
     expect(text).toContain('"errno_code":"SQLITE_BUSY"');
-    expect(text).not.toContain("ERR_REVIEW_SAMPLE");
-    expect(text).not.toContain("SQLITE_REVIEW_SAMPLE");
+    for (const code of REVIEW_SAMPLES) {
+      expect(text).not.toContain(code);
+    }
+  });
+
+  it("keeps the errno_code of real Fastify errors", async () => {
+    const { app, db, capture } = setup();
+    app.post("/echo", (request) => request.body);
+    try {
+      const response = await app.inject({
+        method: "POST",
+        url: "/echo",
+        headers: { "content-type": "application/json" },
+        payload: '{"not json',
+      });
+      expect(response.statusCode).toBe(400);
+    } finally {
+      await app.close();
+      db.close();
+    }
+    const failed = capture.entries().find((entry) => entry["msg"] === "request failed");
+    expect(failed?.["err"]).toMatchObject({
+      code: "[Redacted]",
+      errno_code: "FST_ERR_CTP_INVALID_JSON_BODY",
+    });
+  });
+
+  it("keeps the errno_code of real SQLite errors", () => {
+    const dir = makeTempDir();
+    const thrown = (work: () => unknown): Error => {
+      try {
+        work();
+      } catch (error) {
+        return error as Error;
+      }
+      throw new Error("expected an error");
+    };
+
+    const notDb = join(dir, "not-a.db");
+    writeFileSync(notDb, "this is not an SQLite database file, only some text\n".repeat(20));
+    const notADatabase = thrown(() => new Database(notDb).pragma("user_version"));
+
+    const dbPath = join(dir, "real.db");
+    const writer = new Database(dbPath);
+    writer.exec("CREATE TABLE t (id TEXT PRIMARY KEY)");
+    writer.prepare("INSERT INTO t VALUES ('a')").run();
+    const duplicate = thrown(() => writer.prepare("INSERT INTO t VALUES ('a')").run());
+    writer.close();
+    const reader = new Database(dbPath, { readonly: true });
+    const readOnly = thrown(() => reader.prepare("INSERT INTO t VALUES ('b')").run());
+    reader.close();
+
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    for (const err of [notADatabase, duplicate, readOnly]) {
+      logger.error({ err }, "sqlite");
+    }
+    const codes = capture
+      .entries()
+      .map((entry) => (entry["err"] as Record<string, unknown>)["errno_code"]);
+    expect(codes).toEqual(["SQLITE_NOTADB", "SQLITE_CONSTRAINT_PRIMARYKEY", "SQLITE_READONLY"]);
   });
 
   it.each([
@@ -371,6 +440,20 @@ describe("logging", () => {
     ["FST_ERR_BAD_URL", true],
     ["HPE_INVALID_METHOD", true],
     ["ERR_HTTP_REQUEST_TIMEOUT", true],
+    ["ERR_STREAM_PREMATURE_CLOSE", true],
+    ["FST_ERR_CTP_BODY_TOO_LARGE", true],
+    ["FST_ERR_VALIDATION", true],
+    ["HPE_INVALID_CHUNK_SIZE", true],
+    ["HPE_CHUNK_EXTENSIONS_OVERFLOW", true],
+    ["SQLITE_IOERR_SHORT_READ", true],
+    ["SQLITE_CANTOPEN_ISDIR", true],
+    ["SQLITE_BUSY_TIMEOUT", true],
+    ["ERR_REVIEW_SAMPLE", false],
+    ["SQLITE_REVIEW_SAMPLE", false],
+    ["HPE_REVIEW_SAMPLE", false],
+    ["FST_REVIEW_SAMPLE", false],
+    ["FST_ERR_", false],
+    ["HPE_", false],
     ["K3MQ9XD4HTA7", false],
     ["enoent", false],
     ["constructor", false],

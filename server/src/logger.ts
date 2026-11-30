@@ -1,8 +1,11 @@
 import { constants } from "node:os";
 import { types } from "node:util";
+import { errorCodes } from "fastify";
 import pino, { type DestinationStream, type Logger } from "pino";
 import type { LogLevel } from "./config.js";
+import { HTTP_PARSER_ERROR_CODES } from "./http-parser-codes.js";
 import { sanitizeReferer, sanitizeUrlPath } from "./safe-url.js";
+import { SQLITE_RESULT_CODES } from "./sqlite-codes.js";
 
 /** Keys whose values never reach the log, at any depth, in objects and arrays. */
 const SECRET_KEYS: ReadonlySet<string> = new Set(["token", "secret", "password", "code"]);
@@ -169,19 +172,27 @@ function serializeResponse(input: unknown): Record<string, unknown> {
   return { statusCode: typeof statusCode === "number" ? statusCode : undefined };
 }
 
-/** Exact library identifiers that are safe to copy from a redacted code field. */
-const LIBRARY_ERROR_CODES = new Set([
+/** The Node error codes, besides the errno names, that the server can meet. */
+const NODE_ERROR_CODES = [
+  "ERR_HTTP_HEADERS_SENT",
+  "ERR_HTTP_INVALID_HEADER_VALUE",
   "ERR_HTTP_REQUEST_TIMEOUT",
-  "FST_ERR_BAD_URL",
-  "HPE_HEADER_OVERFLOW",
-  "HPE_INVALID_METHOD",
-  "SQLITE_BUSY",
-  "SQLITE_BUSY_RECOVERY",
-  "SQLITE_BUSY_SNAPSHOT",
-  "SQLITE_BUSY_TIMEOUT",
-  "SQLITE_CANTOPEN",
-  "SQLITE_CORRUPT",
-  "SQLITE_IOERR",
+  "ERR_SOCKET_CLOSED",
+  "ERR_STREAM_DESTROYED",
+  "ERR_STREAM_PREMATURE_CLOSE",
+];
+
+/**
+ * Exact library identifiers that are safe to copy from a redacted code field.
+ * Each comes from a fixed list: every error code Fastify exports, every SQLite
+ * result code, every HTTP parser error, and the Node codes above. A value is
+ * copied only when it equals one of them, never because of its prefix.
+ */
+const LIBRARY_ERROR_CODES: ReadonlySet<string> = new Set([
+  ...Object.keys(errorCodes),
+  ...SQLITE_RESULT_CODES,
+  ...HTTP_PARSER_ERROR_CODES,
+  ...NODE_ERROR_CODES,
 ]);
 
 /** Only recognized system and library error identifiers may appear in diagnostics. */

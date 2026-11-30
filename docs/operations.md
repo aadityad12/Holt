@@ -121,16 +121,22 @@ own serializers back to it, which is accepted because it changes nothing.)
 Routes may not set `logSerializers` either; registering one throws. There is no exception for `code`, because an opaque value such
 as a pairing code could be thrown under that name. To keep failures
 diagnosable, an error whose `code` is a known identifier gets a separate
-`errno_code` field. It accepts system error names such as `ENOENT` and `EACCES`,
-and an exact list of SQLite and HTTP identifiers such as `SQLITE_BUSY` and
-`HPE_INVALID_METHOD`. A plain object logged as
-`err` never gets one.
+`errno_code` field. The value must equal, exactly, a name on one of these fixed
+lists: Node's system error names (`ENOENT`, `EACCES`), every error code Fastify
+exports (`FST_ERR_CTP_INVALID_JSON_BODY`), every SQLite primary and extended
+result code (`SQLITE_BUSY`, `SQLITE_CONSTRAINT_PRIMARYKEY`), every HTTP parser
+error (`HPE_INVALID_VERSION`), and a few Node codes (`ERR_HTTP_REQUEST_TIMEOUT`,
+`ERR_HTTP_HEADERS_SENT`, `ERR_HTTP_INVALID_HEADER_VALUE`, `ERR_SOCKET_CLOSED`,
+`ERR_STREAM_PREMATURE_CLOSE`, `ERR_STREAM_DESTROYED`). A value that only looks
+like one, such as `SQLITE_SOMETHING_ELSE`, appears nowhere in the line. A plain
+object logged as `err` never gets one.
 
 The query string is never logged or sent back, including for unknown routes
 (they answer `404` with `{"error":"not_found"}`) and for a URL that cannot be
 decoded, such as `/a%ZZ?token=x`, which answers `400` with
 `{"error":"bad_request"}`. A request that is not valid HTTP gets `400` and is
-logged only as a parser error identifier and a status.
+logged at trace level only as its parser error name (such as
+`HPE_INVALID_HEADER_TOKEN`, or `other` for a name not on the list) and a status.
 
 Starting a second server on a socket that a running instance uses fails with
 `holt is already running`, before it opens or migrates the database. The
@@ -224,7 +230,10 @@ check. A missing or unreadable custom directory is always a `FAIL`.
 `check` and `migrate` refuse to run as root, or as any user other than the owner
 of `data_dir`, and exit `1` before creating anything. Otherwise they would
 create `holt.db`, `holt.db-wal` and `holt.db-shm` owned by the wrong user, and
-the service could not open them. Use `sudo -u holt holt-admin check`.
+the service could not open them. Use `sudo -u holt holt-admin check`. A
+`data_dir` that is not a directory, such as a regular file, is reported as
+`<path> is not a directory` by both commands, whoever owns it. `check` judges
+the owner of an existing `web.sock.lock` against the same user.
 
 | Exit code | Meaning                                                                  |
 | --------- | ------------------------------------------------------------------------ |
@@ -261,7 +270,10 @@ preflight instead, in this order, and stops at the first problem:
    for migrations, listener setup and readiness before it fails the start.
 
 Config problems (steps 1 and 2) exit with `78` before anything is created, and
-the unit does not restart the process (`RestartPreventExitStatus=78`). Other
+the unit does not restart the process (`RestartPreventExitStatus=78`). The
+server waits up to three seconds for the problem lines to reach `stderr`, then
+exits `78` even if the reader has gone or stopped reading, and also when a
+`SIGTERM` arrives meanwhile. Lines that did not fit in that time are lost. Other
 failures, such as an unwritable `data_dir` or a second instance, exit `1`. They
 are restarted by `Restart=on-failure`. The unit allows five starts in 60 seconds.
 Manual `systemctl start holt` and `systemctl restart holt` also count toward

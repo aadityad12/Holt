@@ -82,6 +82,8 @@ describe("holt-admin check", () => {
       const config = writeConfig(root, VALID_TOML(root));
       const path = join(root, "web.sock.lock");
       writeFileSync(path, contents, { mode: 0o640 });
+      // The mode given to writeFileSync is filtered by the umask.
+      chmodSync(path, 0o640);
       const before = statSync(path, { bigint: true });
       const result = await run(["check"], { HOLT_CONFIG: config });
       expect(result.code).toBe(code);
@@ -351,19 +353,44 @@ describe("holt-admin user checks", () => {
     expect((await run(["migrate"], { HOLT_CONFIG: config }, ownUid)).code).toBe(0);
   });
 
-  it("reports a regular file as an invalid data_dir even when another user owns it", async () => {
+  it.each(["check", "migrate"])(
+    "%s reports a regular file as an invalid data_dir even when another user owns it",
+    async (command) => {
+      const root = makeTempDir();
+      const file = join(root, "file");
+      writeFileSync(file, "");
+      const config = writeConfig(
+        root,
+        VALID_TOML(root).replace(`data_dir = "${root}"`, `data_dir = "${file}"`),
+      );
+      const result = await run([command], { HOLT_CONFIG: config }, ownUid + 1);
+      expect(result.code).toBe(1);
+      if (command === "check") {
+        expect(result.stdout).toContain(`FAIL data_dir: ${file} is not a directory`);
+        expect(result.stdout).not.toContain("database");
+        expect(result.stderr).toBe("");
+      } else {
+        expect(result.stderr).toBe(`holt-admin migrate: ${file} is not a directory\n`);
+        expect(result.stdout).toBe("");
+      }
+      expect(existsSync(join(root, "holt.db"))).toBe(false);
+    },
+  );
+
+  it("checks the web lock file's owner against the same uid as everything else", async () => {
     const root = makeTempDir();
-    const file = join(root, "file");
-    writeFileSync(file, "");
+    // A data_dir that fails on its own, so the socket checks still run.
     const config = writeConfig(
       root,
-      VALID_TOML(root).replace(`data_dir = "${root}"`, `data_dir = "${file}"`),
+      VALID_TOML(root).replace(`data_dir = "${root}"`, `data_dir = "${join(root, "absent")}"`),
     );
+    const lock = join(root, "web.sock.lock");
+    writeFileSync(lock, "", { mode: 0o600 });
     const result = await run(["check"], { HOLT_CONFIG: config }, ownUid + 1);
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain(`FAIL data_dir: ${file} is not a directory`);
-    expect(result.stdout).not.toContain("database");
-    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain(
+      `FAIL web_socket: ${lock} is owned by uid ${ownUid}, not by this process (uid ${ownUid + 1})`,
+    );
   });
 
   it("still names the owner when data_dir is a directory this process cannot write", async () => {

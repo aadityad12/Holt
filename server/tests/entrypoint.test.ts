@@ -17,6 +17,8 @@ import {
   withDeadline,
 } from "./child-helper.js";
 import { getOverSocket, makeTempDir } from "./helpers.js";
+import { buildPlainEntrypoint } from "./plain-entry.js";
+import { REPORT_TIMEOUT_MS } from "../src/index.js";
 import { closeServer, listenOnUnixSocket } from "../src/sockets.js";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
@@ -101,6 +103,46 @@ async function waitForLogMessage(
   throw new Error(`no "${message}" log line; stderr: ${run.stderr()}`);
 }
 
+/** A bad config with 12,000 unknown keys: its diagnostics are far more than a pipe holds. */
+function writeHugeBadConfig(root: string): { config: string; keys: string[] } {
+  const keys = Array.from({ length: 12_000 }, (_, index) => `unknown_setting_${index}`);
+  const config = writeConfig(
+    root,
+    ['public_origin = "https://holt.example.ts.net"', ...keys.map((key) => `${key} = 1`)].join(
+      "\n",
+    ),
+  );
+  return { config, keys };
+}
+
+/**
+ * Starts the entrypoint as plain JavaScript (see buildPlainEntrypoint) with
+ * only stderr piped. `exited` follows the exit event, not close, so a reader
+ * that never drains stderr does not delay it.
+ */
+function startStderrOnly(configPath: string) {
+  const child = spawn(process.execPath, [buildPlainEntrypoint()], {
+    env: { PATH: process.env["PATH"] ?? "", HOLT_CONFIG: configPath },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  const exited = new Promise<{ code: number | null; at: number }>((resolve) => {
+    child.on("exit", (code) => {
+      resolve({ code, at: Date.now() });
+    });
+  });
+  /** Resolves with the time the first stderr bytes arrived, and stops reading there. */
+  const firstOutput = new Promise<number>((resolve) => {
+    child.stderr.once("data", () => {
+      child.stderr.pause();
+      resolve(Date.now());
+    });
+  });
+  return { child, exited, firstOutput };
+}
+
+/** Slack on top of REPORT_TIMEOUT_MS for a loaded machine. */
+const REPORT_SLACK_MS = 2_500;
+
 describe("socket test deadlines", () => {
   it("aborts a stalled socket request and bounds the total health wait", async () => {
     const path = join(makeTempDir(), "silent.sock");
@@ -141,18 +183,12 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
   it(
     "delivers every config diagnostic through a backpressured stderr pipe before exiting 78",
     async () => {
-      const root = makeTempDir();
-      const keys = Array.from({ length: 12_000 }, (_, index) => `unknown_setting_${index}`);
-      const config = writeConfig(
-        root,
-        ['public_origin = "https://holt.example.ts.net"', ...keys.map((key) => `${key} = 1`)].join(
-          "\n",
-        ),
-      );
+      const { config, keys } = writeHugeBadConfig(makeTempDir());
       // Pause as soon as the first bytes arrive, so the pipe fills and stays
       // full. Reading the whole stream as fast as it is written hides an exit
-      // that drops the bytes still buffered in the child.
-      const child = spawn(process.execPath, ["--import", "tsx", entry], {
+      // that drops the bytes still buffered in the child. Plain JavaScript,
+      // because under tsx the write blocks instead of buffering.
+      const child = spawn(process.execPath, [buildPlainEntrypoint()], {
         env: { PATH: process.env["PATH"] ?? "", HOLT_CONFIG: config },
         stdio: ["ignore", "ignore", "pipe"],
       });
@@ -193,6 +229,71 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
         );
       } finally {
         child.kill("SIGKILL");
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "still exits 78 when the stderr reader has gone (EPIPE)",
+    async () => {
+      const { config } = writeHugeBadConfig(makeTempDir());
+      const run = startStderrOnly(config);
+      // Close the reading end before the child writes anything.
+      run.child.stderr.destroy();
+      try {
+        const { code } = await withDeadline(
+          run.exited,
+          EXIT_TIMEOUT_MS,
+          "the server process did not exit",
+        );
+        expect(code).toBe(78);
+      } finally {
+        run.child.kill("SIGKILL");
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "exits 78 within the report bound when stderr is never drained",
+    async () => {
+      const { config } = writeHugeBadConfig(makeTempDir());
+      const run = startStderrOnly(config);
+      try {
+        const started = await withDeadline(run.firstOutput, EXIT_TIMEOUT_MS, "no diagnostics");
+        const { code, at } = await withDeadline(
+          run.exited,
+          REPORT_TIMEOUT_MS + REPORT_SLACK_MS,
+          "the server process did not exit",
+        );
+        expect(code).toBe(78);
+        expect(at - started).toBeLessThan(REPORT_TIMEOUT_MS + REPORT_SLACK_MS);
+      } finally {
+        run.child.kill("SIGKILL");
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
+
+  it(
+    "exits 78 within the report bound on SIGTERM while stderr is not drained",
+    async () => {
+      const { config } = writeHugeBadConfig(makeTempDir());
+      const run = startStderrOnly(config);
+      try {
+        await withDeadline(run.firstOutput, EXIT_TIMEOUT_MS, "no diagnostics");
+        const signalled = Date.now();
+        run.child.kill("SIGTERM");
+        const { code, at } = await withDeadline(
+          run.exited,
+          REPORT_TIMEOUT_MS + REPORT_SLACK_MS,
+          "the server process did not exit after SIGTERM",
+        );
+        expect(code).toBe(78);
+        expect(at - signalled).toBeLessThan(REPORT_TIMEOUT_MS + REPORT_SLACK_MS);
+      } finally {
+        run.child.kill("SIGKILL");
       }
     },
     CHILD_TEST_TIMEOUT_MS,

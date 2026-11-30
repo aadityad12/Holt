@@ -73,15 +73,21 @@ function lockFilePath(socketPath: string): string {
   return join(directory, `${basename(socketPath)}.lock`);
 }
 
-/** Checks ownership, type, link count and size using the lock file's own metadata. */
-function validateLockFile(path: string, stat: Stats): void {
+/**
+ * Checks ownership, type, link count and size using the lock file's own
+ * metadata. The file must belong to `euid` (this process, unless told otherwise).
+ */
+function validateLockFile(
+  path: string,
+  stat: Stats,
+  euid: number | undefined = process.geteuid?.(),
+): void {
   if (stat.isSymbolicLink()) {
     throw new Error(`${path} is a symlink; refusing to use it as the start-up lock`);
   }
   if (!stat.isFile()) {
     throw new Error(`${path} is not a regular file; refusing to use it as the start-up lock`);
   }
-  const euid = process.geteuid?.();
   if (euid !== undefined && stat.uid !== euid) {
     throw new Error(
       `${path} is owned by uid ${stat.uid}, not by this process (uid ${euid}); refusing to use it as the start-up lock`,
@@ -100,12 +106,19 @@ function validateLockFile(path: string, stat: Stats): void {
   }
 }
 
-/** Inspects an existing start-up lock without opening it, including while it is held. */
-export function checkSocketLock(socketPath: string): void {
+/**
+ * Inspects an existing start-up lock without opening it, including while it is
+ * held. `euid` is the user the lock file must belong to; holt-admin passes the
+ * one it checks everything else against.
+ */
+export function checkSocketLock(
+  socketPath: string,
+  euid: number | undefined = process.geteuid?.(),
+): void {
   const path = lockFilePath(socketPath);
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (stat !== undefined) {
-    validateLockFile(path, stat);
+    validateLockFile(path, stat, euid);
   }
 }
 

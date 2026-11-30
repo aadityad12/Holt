@@ -362,6 +362,32 @@ describe("malformed requests", () => {
     });
   });
 
+  it.each([
+    ["GET /healthz HTTP/X.1\r\n\r\n", "HPE_INVALID_VERSION"],
+    ["GET /healthz HTTP/1.1\r\nHost: x\r\nBad Header: x\r\n\r\n", "HPE_INVALID_HEADER_TOKEN"],
+    [
+      "POST /healthz HTTP/1.1\r\nHost: x\r\nContent-Length: abc\r\n\r\n",
+      "HPE_INVALID_CONTENT_LENGTH",
+    ],
+    [
+      "POST /healthz HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+      "HPE_INVALID_CHUNK_SIZE",
+    ],
+  ])("logs the parser error of %j as reason %s", async (request, reason) => {
+    const config = makeConfig(makeTempDir(), { log_level: "trace" });
+    const capture = createLogCapture();
+    const server = await startServer(config, { env: {}, logStream: capture.stream });
+    try {
+      const exchange = rawExchange(config.listen.web_socket, request);
+      await exchange.closed;
+      expect(exchange.received()).toMatch(/^HTTP\/1\.1 400 Bad Request/);
+    } finally {
+      await server.close();
+    }
+    const clientErrors = capture.entries().filter((entry) => entry["msg"] === "client error");
+    expect(clientErrors.map((entry) => entry["clientError"])).toEqual([{ reason, status: 400 }]);
+  });
+
   it("answers an oversized header with 431", async () => {
     const config = makeConfig(makeTempDir(), { log_level: "trace" });
     const server = await startServer(config, { env: {}, logStream: createLogCapture().stream });

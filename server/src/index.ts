@@ -10,16 +10,58 @@ import { startServer, type RunningServer } from "./runtime.js";
 
 export { getVersion } from "./version.js";
 
+/**
+ * The longest start-up diagnostics may take to reach stderr before the process
+ * exits anyway. A reader that stops reading would otherwise keep a broken
+ * config from ever exiting 78.
+ */
+export const REPORT_TIMEOUT_MS = 3_000;
+
+/**
+ * Writes `text` to `stream` and settles once, on whichever comes first: the
+ * write finishing (or failing), an `error` event on the stream (EPIPE when
+ * the reader has gone), or REPORT_TIMEOUT_MS. Never rejects.
+ *
+ * The `error` listener stays after settling: a failed write calls back first
+ * and emits `error` on a later tick, which with no listener would crash the
+ * process with status 1 before it exits with its own.
+ */
+export function writeDiagnostics(
+  text: string,
+  stream: NodeJS.WritableStream = process.stderr,
+  timeoutMs: number = REPORT_TIMEOUT_MS,
+): Promise<void> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const settle = (): void => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      }
+    };
+    const timer = setTimeout(settle, timeoutMs);
+    stream.on("error", settle);
+    try {
+      stream.write(text, () => {
+        settle();
+      });
+    } catch {
+      settle();
+    }
+  });
+}
+
 /** Prints why start-up failed and returns the exit status to use. */
-function reportStartFailure(error: unknown, configPath: string): Promise<number> {
+async function reportStartFailure(error: unknown, configPath: string): Promise<number> {
   const isConfig = error instanceof ConfigError;
   const lines = isConfig
     ? formatConfigProblems(error, configPath)
     : [`holt: failed to start: ${error instanceof Error ? error.message : String(error)}`];
-  // process.exit can discard buffered writes when stderr is a pipe.
-  return new Promise((resolve) => {
-    process.stderr.write(`${lines.join("\n")}\n`, () => resolve(isConfig ? EXIT_CONFIG : 1));
-  });
+  // process.exit can discard buffered writes when stderr is a pipe, so wait
+  // for them, but only as long as REPORT_TIMEOUT_MS.
+  await writeDiagnostics(`${lines.join("\n")}\n`);
+  return isConfig ? EXIT_CONFIG : 1;
 }
 
 /** The signals a running server shuts down on. */
@@ -44,7 +86,8 @@ export interface RunServerOptions {
  * for these signals is to kill the process at once. A signal that arrives
  * while the server is still starting is remembered; start-up finishes, then
  * the server shuts down and `exit(0)` is called. A start-up failure exits with
- * its own status, whether or not a signal came first. The handlers are removed
+ * its own status, whether a signal came first or arrives while the failure
+ * is reported (which takes at most REPORT_TIMEOUT_MS). The handlers are removed
  * just before `exit`, not earlier, so a second signal during shutdown is
  * still ignored instead of killing the process half-way.
  */

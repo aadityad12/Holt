@@ -143,6 +143,7 @@ async function checkSocket(
   label: "web_socket" | "agent_socket",
   socketPath: string,
   reserved: ReadonlySet<string>,
+  euid: number | undefined,
 ): Promise<CheckResult> {
   const name = label;
   const prefix = directoryPrefix(socketPath);
@@ -162,7 +163,7 @@ async function checkSocket(
 
   if (label === "web_socket") {
     try {
-      checkSocketLock(socketPath);
+      checkSocketLock(socketPath, euid);
     } catch (error) {
       return { status: "FAIL", name, detail: errorText(error) };
     }
@@ -275,13 +276,21 @@ function sudoHint(command: string): string {
  * holt.db-shm. Run as root, or as anyone but the owner of the data directory,
  * those files would belong to the wrong user and the service could not open
  * them. Returns the message to print, or undefined when the user is right.
+ *
+ * Throws "<path> is not a directory" first for anything but a directory, a
+ * regular file owned by someone else included: the owner hint is only useful
+ * once the path is a directory.
  */
 function wrongUserMessage(io: CliIo, command: string, dataDir: string): string | undefined {
+  const stat = statSync(dataDir);
+  if (!stat.isDirectory()) {
+    throw new Error(`${dataDir} is not a directory`);
+  }
   const euid = currentEuid(io);
   if (euid === undefined) {
     return undefined;
   }
-  const owner = statSync(dataDir).uid;
+  const owner = stat.uid;
   if (owner !== euid) {
     return (
       `holt-admin ${command}: ${dataDir} is owned by uid ${owner} but this ` +
@@ -317,11 +326,6 @@ async function runCheck(io: CliIo): Promise<number> {
   let usableDir: string | undefined;
   try {
     const dataDir = resolveDataDir(config.data_dir);
-    // A regular file, including one owned by someone else, is "not a directory".
-    // The owner hint applies only once the path is actually a directory.
-    if (!statSync(dataDir).isDirectory()) {
-      throw new Error(`${dataDir} is not a directory`);
-    }
     const wrongUser = wrongUserMessage(io, "check", dataDir);
     if (wrongUser !== undefined) {
       io.stderr.write(`${wrongUser}\n`);
@@ -344,8 +348,9 @@ async function runCheck(io: CliIo): Promise<number> {
     reserved.add(basename(socket));
     reserved.add(`${basename(socket)}.lock`);
   }
-  results.push(await checkSocket("web_socket", config.listen.web_socket, reserved));
-  results.push(await checkSocket("agent_socket", config.listen.agent_socket, reserved));
+  const euid = currentEuid(io);
+  results.push(await checkSocket("web_socket", config.listen.web_socket, reserved, euid));
+  results.push(await checkSocket("agent_socket", config.listen.agent_socket, reserved, euid));
 
   for (const result of results) {
     printCheck(io, result);
