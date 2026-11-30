@@ -8,6 +8,10 @@ up phone notifications.
   each step prints `changed`, `unchanged` or `skipped`.
 - `verify-boundary.sh` checks the result and prints PASS or FAIL per check.
 - `files/` holds the files that `provision.sh` installs.
+- `systemd/holt.service` is the unit for the Holt server. `provision.sh`
+  installs it and the `holt-admin` command but does not start the service. See
+  [docs/operations.md](../docs/operations.md) for installing the app, running,
+  checking and stopping it.
 
 ## The two users
 

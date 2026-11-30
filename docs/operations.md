@@ -1,0 +1,532 @@
+# Operating the Holt server
+
+This page covers installing, running, checking and stopping the Holt server on
+the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
+[deploy/README.md](../deploy/README.md).
+
+## What gets installed
+
+| Path                                 | Owner       | Mode   | What it is                                                         |
+| ------------------------------------ | ----------- | ------ | ------------------------------------------------------------------ |
+| `/etc/systemd/system/holt.service`   | `root`      | `0644` | the unit, from `deploy/systemd/holt.service`                       |
+| `/usr/local/bin/holt-admin`          | `root`      | `0755` | runs `/opt/holt/app/server/dist/cli.js`                            |
+| `/opt/holt/app/`                     | `root`      | `0755` | the built app. `holt` can read it but cannot change it             |
+| `/etc/holt/config.toml`              | `root:holt` | `0640` | the config file                                                    |
+| `/var/lib/holt/holt.db`              | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`) |
+| `/run/holt/web.sock`                 | `holt`      | `0600` | the web socket, reached through `tailscale serve`                  |
+| `/run/holt/web.sock.lock`            | `holt`      | `0600` | the start-up lock (empty file, never removed, see below)           |
+| `/run/holt/agent.sock` (later issue) | `holt`      | `0660` | the agent hook socket, added with the agent hooks issue            |
+
+The server listens on Unix sockets only. In production it opens no TCP port.
+`tailscaled` runs as root, so it can still connect to a socket owned by `holt`
+with mode `0600`. The `agent` user cannot.
+
+## Install
+
+Run these from a checkout of the repository on the mini PC.
+
+1. Run the provisioning script. It installs the unit and `holt-admin`, creates
+   `/opt/holt/app`, and does not start anything:
+
+   ```bash
+   sudo deploy/provision.sh
+   ```
+
+2. Create the config file. Set `public_origin` to the exact address you open
+   Holt at (`https://<box>.<tailnet>.ts.net`, no trailing slash):
+
+   ```bash
+   sudo install -o root -g holt -m 0640 server/config.example.toml /etc/holt/config.toml
+   sudo -e /etc/holt/config.toml
+   ```
+
+3. Build the app and copy it into place. The copy belongs to root, so the
+   `holt` user cannot modify its own code:
+
+   ```bash
+   pnpm install --frozen-lockfile
+   pnpm -r build
+   sudo rsync -a --delete --chown=root:root --exclude /.git --exclude /web ./ /opt/holt/app/
+   ```
+
+4. Check the setup, then start the service:
+
+   ```bash
+   sudo -u holt holt-admin check
+   sudo systemctl enable --now holt
+   ```
+
+   Before the first start, `/run/holt` does not exist yet (systemd creates it
+   when the service starts), so this manual check prints `SKIP` for the socket
+   checks and does not test them. Run `sudo -u holt holt-admin check` again
+   while the service is running for the full socket check. The service does not
+   depend on that check: the server does its own preflight before it serves (see
+   [Preflight at start](#preflight-at-start)), and refuses to start with exit
+   status `78`, without being restarted, on any config problem. Read the reason
+   with `journalctl -u holt`.
+
+To update later, repeat step 3 and run `sudo systemctl restart holt`. Pending
+database migrations run when the server starts. You can also apply them without
+starting the server with `sudo -u holt holt-admin migrate`.
+
+## Run
+
+```bash
+systemctl status holt
+journalctl -u holt -f                  # JSON log lines, one per event
+sudo -u holt curl --unix-socket /run/holt/web.sock http://localhost/healthz
+```
+
+The last command prints `{"ok":true}` and nothing else. The same command as the
+`agent` user must fail with `Permission denied`:
+
+```bash
+sudo -u agent curl --unix-socket /run/holt/web.sock http://localhost/healthz
+```
+
+Check the file modes and that nothing listens on a TCP port:
+
+```bash
+sudo stat -c '%a %U' /var/lib/holt/holt.db /run/holt/web.sock   # 600 holt, 600 holt
+sudo ss -lxp | grep holt                                        # shows /run/holt/web.sock
+```
+
+`ss` shows the process as `node`, not `holt`, so match on the service's main
+process id instead. The id must not be `0` (that means the service is not
+running, and the check would pass for the wrong reason):
+
+```bash
+pid=$(systemctl show -p MainPID --value holt)
+echo "$pid"                                # a nonzero number
+sudo ss -ltnp | grep "pid=$pid,"           # prints nothing: no TCP listener
+```
+
+Every log line is JSON. Each request has a `reqId`. Only these request headers
+are logged: `host`, `user-agent`, `content-type`, `content-length`, `origin`
+and `referer`. `Cookie` and `Authorization` appear as `[Redacted]` when a
+request sends them, and every other header is left out. A request URL is logged
+as its path only: no scheme, user name, password, host, query string or
+fragment, so `GET http://user:pass@host/x?token=1` is logged as `/x`. A
+`referer` is logged as origin and path (`https://holt.example.ts.net/page`),
+and left out when it is not an absolute http or https URL.
+
+Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
+depth, including in the fields given to a child logger (`logger.child({...})`),
+in bindings added later (`logger.setBindings({...})`), and in an error. A child
+logger can only be created with the option `level`. Any other option to
+`logger.child(bindings, options)` (`redact`, `serializers`, `formatters`,
+`customLevels`, `hooks`, `mixin`, `msgPrefix`) throws a `TypeError`, because
+each of them can change what reaches the log. (Fastify also passes the logger's
+own serializers back to it, which is accepted because it changes nothing.)
+Routes may not set `logSerializers` either; registering one throws. There is no exception for `code`, because an opaque value such
+as a pairing code could be thrown under that name. To keep failures
+diagnosable, an error whose `code` is a known identifier gets a separate
+`errno_code` field. The value must equal, exactly, a name on one of these fixed
+lists: Node's system error names (`ENOENT`, `EACCES`), every error code Fastify
+exports (`FST_ERR_CTP_INVALID_JSON_BODY`), every SQLite primary and extended
+result code (`SQLITE_BUSY`, `SQLITE_CONSTRAINT_PRIMARYKEY`), every HTTP parser
+error (`HPE_INVALID_VERSION`), and a few Node codes (`ERR_HTTP_REQUEST_TIMEOUT`,
+`ERR_HTTP_HEADERS_SENT`, `ERR_HTTP_INVALID_HEADER_VALUE`, `ERR_SOCKET_CLOSED`,
+`ERR_STREAM_PREMATURE_CLOSE`, `ERR_STREAM_DESTROYED`). A value that only looks
+like one, such as `SQLITE_SOMETHING_ELSE`, appears nowhere in the line. A plain
+object logged as `err` never gets one.
+
+The query string is never logged or sent back, including for unknown routes
+(they answer `404` with `{"error":"not_found"}`) and for a URL that cannot be
+decoded, such as `/a%ZZ?token=x`, which answers `400` with
+`{"error":"bad_request"}`. A request that is not valid HTTP gets `400` and is
+logged at trace level only as its parser error name (such as
+`HPE_INVALID_HEADER_TOKEN`, or `other` for a name not on the list) and a status.
+
+Starting a second server on a socket that a running instance uses fails with
+`holt is already running`, before it opens or migrates the database. The
+running instance is not disturbed.
+
+Each instance holds a start-up lock for its whole life. The lock is an
+exclusive SQLite transaction on `<web socket>.lock`, a regular file in the
+socket's own directory (`/run/holt/web.sock.lock`). SQLite takes a kernel file
+lock for it, and the kernel drops that lock when the process dies for any
+reason, `SIGKILL` included, so a crash cannot leave a lock behind. Only the
+`holt` user can write `/run/holt`, so no other local user, the `agent` user
+included, can create, replace or hold the lock file. The file is created with
+mode `0600` and is never removed. It holds no data: the lock only takes a kernel
+file lock and never writes, so the file stays empty. An existing file at that
+path is used only when it is a regular file (not a symlink) that belongs to the
+`holt` user, has a single hard link and is empty. It is then tightened to
+`0600` if it has another mode. Any other file, such as an unrelated database
+that happens to have that name, makes start-up fail with an error naming the
+path, and is left exactly as it was: no mode change, no journal change.
+The directory is resolved with the operating system's `realpath`, so every
+spelling of one socket path (a symlinked directory, a `..` that crosses a
+symlink) uses the same lock file. Releasing the lock only closes a handle, so
+shutdown cannot be held up by another process. The lock works the same on Linux
+and macOS.
+
+Neither socket may be the other's lock file: `listen.agent_socket` may not be
+`<web_socket>.lock` and `listen.web_socket` may not be `<agent_socket>.lock`.
+The config file check rejects only identical strings (`agent_socket` equal to
+`web_socket`, or to `web_socket` + `.lock`, and the other way round). Whether
+two different spellings name one file depends on the filesystem: with `link`
+pointing to `a/nested`, `link/../web.sock` is `a/web.sock`, not `web.sock`.
+So `holt-admin check` and the server both run one filesystem-aware test: each
+socket's directory is resolved with the operating system's `realpath` when it
+exists (as text otherwise), and the two sockets and the two `.lock` files must
+all be different files. A collision is a config error: `check` prints a
+`FAIL config` line and exits `78`, and the server exits `78`. Both do this
+before they create `holt.db`, take a lock or run a migration.
+
+Only a socket file that nobody listens on (left by a crash) is replaced, and
+only by the instance that holds the lock, so two instances that start at once
+cannot delete each other's socket.
+
+A SIGTERM or SIGINT that arrives while the server is still starting is not
+lost: start-up finishes, then the server shuts down and exits `0`.
+
+`GET /api/status` (version, uptime, database state) answers `401` to everyone
+until sign-in exists (#6). So does every other request whose path starts with
+`/api/`, whichever file registers the route.
+
+## Check
+
+`holt-admin check` runs as the `holt` user and prints one line per check:
+
+```text
+PASS config: /etc/holt/config.toml is valid
+PASS data_dir: /var/lib/holt is writable
+PASS database: holt.db opens, schema version 1, mode 600
+PASS web_socket: a socket can be created in /run/holt
+PASS agent_socket: a socket can be created in /run/holt
+```
+
+The database check also applies pending migrations and runs
+`PRAGMA quick_check`. The socket checks create a short-lived socket next to the
+real one and remove it, so they are safe while the service is running. `check`
+inspects the metadata of an existing web socket lock file and reports the
+same type, owner, link count and size failures as startup. A missing or held
+lock is fine. The check leaves the lock file and the real sockets untouched
+and reserves their names when choosing probe paths.
+
+The probe is built from the directory exactly as the config spells it, with no
+`..` or `//` collapsed, so it lands in the directory the server will bind in
+even when a `..` follows a symlink. Its name is sized to the room the platform's
+socket path limit leaves in that directory (107 bytes on Linux, 103 on macOS and
+the BSDs), so every socket path the server can bind also passes `check`. It is `.hc-` and 8 random characters when there is room, `.` and as
+many random characters as fit when there is less, and a single random character
+(`0-9`, `a-z`) when the directory leaves only 1 byte. A name that is already
+taken is skipped and another is tried, up to 8 times. The probe file is
+removed when Node closes the probe socket. `check` does not remove it by name
+afterwards, so it can never delete the probe of another `check` that picked the
+same name in the meantime. A socket path that exists
+but is not a socket (a file, or a dangling symlink) is a `FAIL`, because the
+server would refuse it too.
+
+A socket directory that does not exist is a `FAIL`, with one exception: if it
+is `/run/holt` (the default), a manual `check` prints `SKIP` for that socket,
+because systemd creates the directory when the service starts and it is missing
+before the first start. A `SKIP` means the socket was not tested. Run `check`
+again once the service is running (`/run/holt` exists then) for the full socket
+check. A missing or unreadable custom directory is always a `FAIL`.
+
+`check` and `migrate` refuse to run as root, or as any user other than the owner
+of `data_dir`, and exit `1` before creating anything. Otherwise they would
+create `holt.db`, `holt.db-wal` and `holt.db-shm` owned by the wrong user, and
+the service could not open them. Use `sudo -u holt holt-admin check`. A
+`data_dir` that is not a directory, such as a regular file, is reported as
+`<path> is not a directory` by both commands, whoever owns it. `check` judges
+the owner of an existing `web.sock.lock` against the same user.
+
+| Exit code | Meaning                                                                  |
+| --------- | ------------------------------------------------------------------------ |
+| `0`       | every check passed or was skipped                                        |
+| `1`       | a check printed `FAIL`, or the command ran as the wrong user             |
+| `64`      | bad command line                                                         |
+| `78`      | the config file is missing or invalid (one line per problem on `stderr`) |
+
+### Preflight at start
+
+The unit has no `ExecStartPre=`. systemd applies `RestartPreventExitStatus=` to
+the main process only, so a config error found by an `ExecStartPre=` would be
+retried by `Restart=on-failure` every 2 seconds. The server runs its own
+preflight instead, in this order, and stops at the first problem:
+
+1. The config file is read and validated (exit `78` on any problem).
+2. The two sockets and their `.lock` files are distinct files, judged by the
+   filesystem (exit `78`).
+3. The server resolves `data_dir` with the filesystem and checks it can read,
+   write and enter that directory. The CLI uses the same resolved path for its
+   ownership check, preflight and database.
+4. The start-up lock is taken. The socket directory must exist and be usable
+   for that.
+5. `holt.db` is opened and migrated.
+6. The server binds the web socket and any enabled development TCP listener.
+   The agent socket is reserved for the agent hooks issue.
+7. The server sends readiness through `/usr/bin/systemd-notify`. With
+   `Type=notify` and `NotifyAccess=all`, a successful `systemctl start holt`
+   means the listeners are ready. `NotifyAccess=all` also lets any process in
+   the service cgroup send notifications, so run agent sessions in their own
+   scope or have the main process notify systemd and set `NotifyAccess=main`
+   before launching sessions in this unit. The helper has a five-second timeout.
+   If it fails, the server logs a warning. systemd allows 90 seconds from launch
+   for migrations, listener setup and readiness before it fails the start.
+
+Config problems (steps 1 and 2) exit with `78` before anything is created, and
+the unit does not restart the process (`RestartPreventExitStatus=78`). The
+server waits up to three seconds for the problem lines to reach `stderr`, then
+exits `78` even if the reader has gone or stopped reading, and also when a
+`SIGTERM` arrives meanwhile. Lines that did not fit in that time are lost. Other
+failures, such as an unwritable `data_dir` or a second instance, exit `1`. They
+are restarted by `Restart=on-failure`. The unit allows five starts in 60 seconds.
+Manual `systemctl start holt` and `systemctl restart holt` also count toward
+`StartLimitBurst`, and `sudo systemctl reset-failed holt` clears the counter.
+
+### Verify readiness with a user service
+
+Run this Bash block from the repository root with a systemd user session.
+Each probe makes one request immediately after the start job returns. The
+`Type=exec` control measures how often that request beats the socket bind.
+
+```bash
+pnpm -r build
+(
+  set -eu
+  tmp=$(mktemp -d /tmp/holt-ready.XXXXXXXX)
+  prefix=holt-ready-${tmp##*.}
+  unit=$prefix-bad.service
+  cleanup() {
+    systemctl --user stop "$unit" 2>/dev/null || true
+    systemctl --user reset-failed "$unit" 2>/dev/null || true
+    rm -rf "$tmp"
+  }
+  trap cleanup EXIT
+  sed -e "s|/var/lib/holt|$tmp|g" -e "s|/run/holt|$tmp|g" \
+    server/config.example.toml > "$tmp/config.toml"
+  start() {
+    systemd-run --user --quiet --unit="$unit" -p "Type=$1" -p NotifyAccess=all \
+      -p TimeoutStartSec=90 -p Restart=on-failure -p RestartSec=2 \
+      -p RestartPreventExitStatus=78 -E NODE_ENV=production \
+      -E "HOLT_CONFIG=$tmp/config.toml" "$(command -v node)" "$PWD/server/dist/index.js"
+  }
+  for mode in notify exec; do
+    ready=0
+    for i in {1..10}; do
+      unit=$prefix-$mode-$i.service
+      start "$mode"
+      if body=$(curl -fs --max-time 2 --unix-socket "$tmp/web.sock" http://localhost/healthz); then
+        test "$body" = '{"ok":true}'
+        ready=$((ready + 1))
+      else
+        rc=$?
+        test "$mode" = exec && test "$rc" -eq 7 || exit 1
+      fi
+      systemctl --user stop "$unit"
+    done
+    echo "$mode: $ready/10 immediately healthy"
+  done
+  unit=$prefix-bad.service
+  echo 'log_level = "loud"' > "$tmp/config.toml"
+  if start notify; then exit 1; fi
+  sleep 3  # longer than RestartSec
+  systemctl --user show "$unit" -p ExecMainStatus -p NRestarts
+  test "$(systemctl --user show "$unit" --value -p ExecMainStatus)" = 78
+  test "$(systemctl --user show "$unit" --value -p NRestarts)" = 0
+)
+```
+
+The user manager on systemd 259 reported the following results.
+
+```text
+notify: 10/10 immediately healthy
+exec: 0/10 immediately healthy
+NRestarts=0
+ExecMainStatus=78
+```
+
+## Stop
+
+```bash
+sudo systemctl stop holt
+```
+
+On SIGTERM or SIGINT the server stops accepting connections, waits up to 9
+seconds for open requests, closes what is left, closes the database and exits
+with `0`. The last second is kept for that cleanup, so a stop never takes
+longer than 10 seconds in total. The unit allows 15 (`TimeoutStopSec=15`). An
+idle server stops in well under a second. Afterwards the database should be intact:
+
+```bash
+sudo -u holt sqlite3 /var/lib/holt/holt.db 'pragma integrity_check'   # ok
+```
+
+## Config reference
+
+`/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
+an error. A bad file prints one line per problem and exits with `78`.
+
+| Key                     | Default                | Notes                                                                               |
+| ----------------------- | ---------------------- | ----------------------------------------------------------------------------------- |
+| `public_origin`         | required               | exact origin browsers use: `https`, no path, no trailing slash                      |
+| `data_dir`              | `/var/lib/holt`        | absolute path. Holds `holt.db`                                                      |
+| `log_level`             | `info`                 | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
+| `listen.web_socket`     | `/run/holt/web.sock`   | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
+| `listen.agent_socket`   | `/run/holt/agent.sock` | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
+| `listen.dev_tcp`        | `""`                   | development only, see below                                                         |
+| `owner.tailscale_login` | `""`                   | used by the sign-in issue                                                           |
+
+`listen.dev_tcp` is refused (exit `78`) unless `HOLT_DEV=1` is set, unless the
+value starts with `127.0.0.1:`, and whenever `NODE_ENV=production`. The unit
+sets `NODE_ENV=production`, so it can never be used on the mini PC.
+
+## Local development
+
+```bash
+cat > /tmp/holt-dev.toml <<'EOF'
+public_origin = "http://localhost:5173"
+data_dir = "/tmp/holt-dev"
+[listen]
+web_socket = "/tmp/holt-dev/web.sock"
+agent_socket = "/tmp/holt-dev/agent.sock"
+dev_tcp = "127.0.0.1:8787"
+EOF
+mkdir -p /tmp/holt-dev
+HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server dev
+HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server admin check
+```
+
+## systemd hardening
+
+The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
+`ProtectHome=yes`, `PrivateTmp=yes`, `ProtectKernelTunables=yes`,
+`LockPersonality=yes` and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`,
+with `ReadWritePaths=/var/lib/holt`.
+
+`NoNewPrivileges` is deliberately not set. Holt reaches the `agent` user with
+`sudo agentctl` (#2), and `NoNewPrivileges=yes` would stop `sudo` from working.
+The sudoers rule limits `holt` to that one program.
+
+`ProtectHome=yes` and `PrivateTmp=yes` also apply to the `sudo agentctl`
+children that Holt starts: they see an empty `/home` and holt's private `/tmp`.
+The agent-sessions issue (#14) must revisit both.
+
+After installing, check on the box that `sudo` still works inside the same
+sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
+unit's sandbox settings):
+
+```bash
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths=/var/lib/holt -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+```
+
+It must print `agent`.
+
+`StateDirectoryMode=0700` keeps `/var/lib/holt` private. Without it, systemd
+would use its default of `0755`.
+
+### Output of `systemd-analyze security`
+
+This is an **offline analysis** of `deploy/systemd/holt.service`, recorded on
+2026-11-30 with `systemd 259 (259.5-0ubuntu3.4)` (`systemctl --version | head -1`):
+
+```bash
+systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
+```
+
+```text
+  NAME                                                        DESCRIPTION                                                                   EXPOSURE
+✗ RemoveIPC=                                                  Service user may leave SysV IPC objects around                                     0.1
+✗ RootDirectory=/RootImage=                                   Service runs within the host's root directory                                      0.1
+✓ User=/DynamicUser=                                          Service runs under a static non-root user identity
+✗ CapabilityBoundingSet=~CAP_SYS_TIME                         Service processes may change the system clock                                      0.2
+✗ NoNewPrivileges=                                            Service processes may acquire new privileges                                       0.2
+✓ AmbientCapabilities=                                        Service process does not receive ambient capabilities
+✗ PrivateDevices=                                             Service potentially has access to hardware devices                                 0.2
+✗ ProtectClock=                                               Service may write to the hardware clock or system clock                            0.2
+✗ CapabilityBoundingSet=~CAP_SYS_PACCT                        Service may use acct()                                                             0.1
+✗ CapabilityBoundingSet=~CAP_KILL                             Service may send UNIX signals to arbitrary processes                               0.1
+✗ ProtectKernelLogs=                                          Service may read from or write to the kernel log ring buffer                       0.2
+✗ CapabilityBoundingSet=~CAP_WAKE_ALARM                       Service may program timers that wake up the system                                 0.1
+✗ CapabilityBoundingSet=~CAP_(DAC_*|FOWNER|IPC_OWNER)         Service may override UNIX file/IPC permission checks                               0.2
+✗ ProtectControlGroups=                                       Service may modify the control group file system                                   0.2
+✗ CapabilityBoundingSet=~CAP_LINUX_IMMUTABLE                  Service may mark files immutable                                                   0.1
+✗ CapabilityBoundingSet=~CAP_IPC_LOCK                         Service may lock memory into RAM                                                   0.1
+✗ ProtectKernelModules=                                       Service may load or read kernel modules                                            0.2
+✗ CapabilityBoundingSet=~CAP_SYS_MODULE                       Service may load kernel modules                                                    0.2
+✗ CapabilityBoundingSet=~CAP_BPF                              Service may load BPF programs                                                      0.1
+✗ CapabilityBoundingSet=~CAP_SYS_TTY_CONFIG                   Service may issue vhangup()                                                        0.1
+✗ CapabilityBoundingSet=~CAP_SYS_BOOT                         Service may issue reboot()                                                         0.1
+✗ CapabilityBoundingSet=~CAP_SYS_CHROOT                       Service may issue chroot()                                                         0.1
+✗ SystemCallArchitectures=                                    Service may execute system calls with all ABIs                                     0.2
+✗ CapabilityBoundingSet=~CAP_BLOCK_SUSPEND                    Service may establish wake locks                                                   0.1
+✗ MemoryDenyWriteExecute=                                     Service may create writable executable memory mappings                             0.1
+✗ RestrictNamespaces=~user                                    Service may create user namespaces                                                 0.3
+✗ RestrictNamespaces=~pid                                     Service may create process namespaces                                              0.1
+✗ RestrictNamespaces=~net                                     Service may create network namespaces                                              0.1
+✗ RestrictNamespaces=~uts                                     Service may create hostname namespaces                                             0.1
+✗ RestrictNamespaces=~mnt                                     Service may create file system namespaces                                          0.1
+✗ CapabilityBoundingSet=~CAP_LEASE                            Service may create file leases                                                     0.1
+✗ CapabilityBoundingSet=~CAP_MKNOD                            Service may create device nodes                                                    0.1
+✗ RestrictNamespaces=~cgroup                                  Service may create cgroup namespaces                                               0.1
+✗ RestrictSUIDSGID=                                           Service may create SUID/SGID files                                                 0.2
+✗ RestrictNamespaces=~ipc                                     Service may create IPC namespaces                                                  0.1
+✗ ProtectHostname=                                            Service may change system host/domainname                                          0.1
+✗ CapabilityBoundingSet=~CAP_(CHOWN|FSETID|SETFCAP)           Service may change file ownership/access mode/capabilities unrestricted            0.2
+✗ CapabilityBoundingSet=~CAP_SET(UID|GID|PCAP)                Service may change UID/GID identities/capabilities                                 0.3
+✗ RestrictAddressFamilies=~AF_UNIX                            Service may allocate local sockets                                                 0.1
+✗ RestrictAddressFamilies=~AF_(INET|INET6)                    Service may allocate Internet sockets                                              0.3
+✗ CapabilityBoundingSet=~CAP_MAC_*                            Service may adjust SMACK MAC                                                       0.1
+✗ RestrictRealtime=                                           Service may acquire realtime scheduling                                            0.1
+✓ ProtectSystem=                                              Service has strict read-only access to the OS file hierarchy
+✗ CapabilityBoundingSet=~CAP_SYS_RAWIO                        Service has raw I/O access                                                         0.2
+✗ CapabilityBoundingSet=~CAP_SYS_PTRACE                       Service has ptrace() debugging abilities                                           0.3
+✗ CapabilityBoundingSet=~CAP_SYS_(NICE|RESOURCE)              Service has privileges to change resource use parameters                           0.1
+✓ SupplementaryGroups=                                        Service has no supplementary groups
+✗ DeviceAllow=                                                Service has no device ACL                                                          0.2
+✓ PrivateTmp=                                                 Service has no access to other software's temporary files
+✓ ProtectHome=                                                Service has no access to home directories
+✗ CapabilityBoundingSet=~CAP_NET_ADMIN                        Service has network configuration privileges                                       0.2
+✗ ProtectProc=                                                Service has full access to process tree (/proc hidepid=)                           0.2
+✗ ProcSubset=                                                 Service has full access to non-process /proc files (/proc subset=)                 0.1
+✗ CapabilityBoundingSet=~CAP_NET_(BIND_SERVICE|BROADCAST|RAW) Service has elevated networking privileges                                         0.1
+✗ CapabilityBoundingSet=~CAP_AUDIT_*                          Service has audit subsystem access                                                 0.1
+✗ CapabilityBoundingSet=~CAP_SYS_ADMIN                        Service has administrator privileges                                               0.3
+✗ PrivateNetwork=                                             Service has access to the host's network                                           0.5
+✗ PrivateUsers=                                               Service has access to other users                                                  0.2
+✗ CapabilityBoundingSet=~CAP_SYSLOG                           Service has access to kernel logging                                               0.1
+✓ KeyringMode=                                                Service doesn't share key material with other services
+✓ Delegate=                                                   Service does not maintain its own delegated control group subtree
+✗ SystemCallFilter=~@clock                                    Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@cpu-emulation                            Service does not filter system calls                                               0.1
+✗ SystemCallFilter=~@debug                                    Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@module                                   Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@mount                                    Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@obsolete                                 Service does not filter system calls                                               0.1
+✗ SystemCallFilter=~@privileged                               Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@raw-io                                   Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@reboot                                   Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@resources                                Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@swap                                     Service does not filter system calls                                               0.2
+✗ IPAddressDeny=                                              Service does not define an IP address allow list                                   0.2
+✗ NotifyAccess=                                               Service child processes may alter service state                                    0.2
+✓ PrivateMounts=                                              Service cannot install system mounts
+✓ LockPersonality=                                            Service cannot change ABI personality
+✓ ProtectKernelTunables=                                      Service cannot alter kernel tunables (/proc/sys, …)
+✓ RestrictAddressFamilies=~AF_PACKET                          Service cannot allocate packet sockets
+✓ RestrictAddressFamilies=~AF_NETLINK                         Service cannot allocate netlink sockets
+✓ RestrictAddressFamilies=~…                                  Service cannot allocate exotic sockets
+✓ UMask=                                                      Files created by service are accessible only by service's own user by default
+
+→ Overall exposure level for holt.service: 8.0 EXPOSED :-(
+```
+
+Offline mode reads the unit file only. It does not see the installed unit, the
+real users, or the running service. **Re-run it on the mini PC after the
+install**, and replace the block above with the new output, its date and its
+`systemctl --version | head -1`:
+
+```bash
+systemd-analyze security holt.service
+```
+
+The exposure is 8.0 because this unit sets only the options listed under
+`systemd hardening` above. It sets no capability bounding set, system call
+filter or namespace restriction, and `NoNewPrivileges` is left off on purpose
+(see the note above). Any of those added later must be tested with the `sudo`
+check above, because `sudo agentctl` has to keep working.

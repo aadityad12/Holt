@@ -1,0 +1,66 @@
+[Unit]
+Description=Holt server
+Documentation=https://github.com/aadityad12/Holt
+After=network.target
+# Backstop: a failure that is not a config error (exit status other than 78)
+# can still make the service restart. After 5 starts in 60 seconds systemd
+# stops retrying. A manual reset-failed clears the counter immediately.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+# The main process runs systemd-notify after the web and optional TCP bind.
+# Accept readiness from that child, and allow time for migrations plus the
+# notifier's five-second timeout.
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=90
+User=holt
+Group=holt
+Environment=NODE_ENV=production
+Environment=HOLT_CONFIG=/etc/holt/config.toml
+WorkingDirectory=/opt/holt/app/server
+# There is deliberately no ExecStartPre= running `holt-admin check`. systemd
+# applies RestartPreventExitStatus= to the main process only, so a config error
+# found by an ExecStartPre= would be retried by Restart=on-failure every
+# RestartSec. The server does the preflight itself instead (config, distinct
+# socket files, data directory, start-up lock, database and migrations, bind),
+# before it serves, and exits 78 on any config problem.
+ExecStart=/usr/bin/node /opt/holt/app/server/dist/index.js
+Restart=on-failure
+RestartSec=2
+# Exit status 78 means the config is wrong, including two sockets that name
+# the same file. Restarting cannot fix that, so the unit stays stopped.
+RestartPreventExitStatus=78
+# On SIGTERM the server finishes within 10 seconds in total: up to 9 for open
+# requests, then 1 to close sockets and the database. systemd waits 15 before
+# it sends SIGKILL, so a clean stop is never cut short. Keep this above 10.
+TimeoutStopSec=15
+
+# /var/lib/holt and /run/holt, created and owned by holt. The state directory
+# stays 0700 so no other user can read the database or the data repo clone.
+StateDirectory=holt
+StateDirectoryMode=0700
+RuntimeDirectory=holt
+UMask=0077
+
+# NoNewPrivileges is deliberately NOT set. Holt runs `sudo agentctl` to reach
+# the agent user (see #2), and NoNewPrivileges=yes would stop sudo from
+# working. The sudoers rule limits holt to that one program instead.
+ProtectSystem=strict
+# ProtectHome=yes and PrivateTmp=yes also apply to the `sudo agentctl` children
+# Holt starts: they see an empty /home and holt's private /tmp, not the real
+# ones. The agent-sessions issue (#14) must revisit both before agent sessions
+# need files under /home/agent or /tmp.
+# NotifyAccess=all lets any process in this cgroup send notifications. Before
+# running agent sessions here, give them a separate scope or have the main
+# process notify systemd directly and set NotifyAccess=main.
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/holt
+ProtectKernelTunables=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

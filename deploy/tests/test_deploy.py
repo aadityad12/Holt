@@ -18,6 +18,8 @@ AGENTCTL = FILES / "agentctl"
 GUARD_HOOK = FILES / "holt-guard-hook"
 SUDOERS = FILES / "holt-agentctl.sudoers"
 PROVISION = DEPLOY / "provision.sh"
+UNIT = DEPLOY / "systemd" / "holt.service"
+HOLT_ADMIN = FILES / "holt-admin"
 
 
 def load_script_module(name: str, path: Path):
@@ -139,6 +141,138 @@ class ProvisionSafetyTest(unittest.TestCase):
                 r"\b(ensure_dir|ensure_file|chown|chmod)\b.*/home/agent/",
                 f"line {lineno} appears to run a root helper inside /home/agent/: {stripped}",
             )
+
+
+def unit_settings() -> dict[str, list[str]]:
+    """The non-comment `Key=value` lines of the unit, grouped by key."""
+    settings: dict[str, list[str]] = {}
+    for line in UNIT.read_text().splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("["):
+            continue
+        key, _, value = stripped.partition("=")
+        settings.setdefault(key, []).append(value)
+    return settings
+
+
+class HoltServiceUnitTest(unittest.TestCase):
+    def test_has_the_hardening_settings_from_the_issue(self) -> None:
+        settings = unit_settings()
+        expected = {
+            "User": "holt",
+            "Group": "holt",
+            "StateDirectory": "holt",
+            "RuntimeDirectory": "holt",
+            "UMask": "0077",
+            "Restart": "on-failure",
+            "ProtectSystem": "strict",
+            "ProtectHome": "yes",
+            "PrivateTmp": "yes",
+            "ReadWritePaths": "/var/lib/holt",
+            "ProtectKernelTunables": "yes",
+            "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
+            "LockPersonality": "yes",
+        }
+        for key, value in expected.items():
+            with self.subTest(key=key):
+                self.assertEqual(settings.get(key), [value])
+
+    def test_runs_in_production_mode_and_keeps_the_state_directory_private(self) -> None:
+        settings = unit_settings()
+        self.assertIn("NODE_ENV=production", settings["Environment"])
+        self.assertEqual(settings["StateDirectoryMode"], ["0700"])
+
+    def test_does_not_set_no_new_privileges_and_says_why(self) -> None:
+        self.assertNotIn("NoNewPrivileges", unit_settings())
+        comments = [
+            line for line in UNIT.read_text().splitlines() if line.lstrip().startswith("#")
+        ]
+        self.assertTrue(
+            any("NoNewPrivileges" in line for line in comments),
+            "the unit needs a comment explaining why NoNewPrivileges is not set",
+        )
+
+    def test_explains_that_home_and_tmp_isolation_reach_agentctl_children(self) -> None:
+        text = UNIT.read_text()
+        self.assertIn("sudo agentctl", text)
+        self.assertIn("#14", text)
+
+    def test_waits_longer_to_stop_than_the_servers_own_shutdown_budget(self) -> None:
+        # The server finishes inside 10 seconds (src/runtime.ts SHUTDOWN_TIMEOUT_MS).
+        self.assertGreater(int(unit_settings()["TimeoutStopSec"][0]), 10)
+
+    def test_start_waits_for_the_server_to_be_ready(self) -> None:
+        # Type=exec returns as soon as node is spawned, before the socket is
+        # bound, so `systemctl start holt && curl ... /healthz` could fail. The
+        # server sends READY=1 through a systemd-notify child (src/notify.ts),
+        # which systemd accepts only with NotifyAccess=all.
+        settings = unit_settings()
+        self.assertEqual(settings["Type"], ["notify"])
+        self.assertEqual(settings["NotifyAccess"], ["all"])
+        self.assertGreater(int(settings["TimeoutStartSec"][0]), 10)  # SQLite and notify each allow 5s
+
+    def test_does_not_restart_on_a_bad_config(self) -> None:
+        self.assertEqual(unit_settings()["RestartPreventExitStatus"], ["78"])
+
+    def test_does_not_run_as_root_or_open_a_tcp_port_by_itself(self) -> None:
+        settings = unit_settings()
+        self.assertNotEqual(settings["User"], ["root"])
+        self.assertNotIn("Socket", settings)
+
+    def test_has_no_exec_start_pre_because_restart_prevention_ignores_it(self) -> None:
+        # RestartPreventExitStatus= covers the main process only, so a failing
+        # ExecStartPre= (even with exit 78) would be restarted every RestartSec.
+        # The server itself does the preflight and exits 78 (src/runtime.ts).
+        settings = unit_settings()
+        for key in ["ExecStartPre", "ExecStartPost", "ExecCondition"]:
+            with self.subTest(key=key):
+                self.assertNotIn(key, settings)
+        self.assertEqual(settings["RestartPreventExitStatus"], ["78"])
+        self.assertEqual(len(settings["ExecStart"]), 1)
+
+    def test_limits_start_attempts_as_a_backstop(self) -> None:
+        settings = unit_settings()
+        self.assertEqual(settings["StartLimitIntervalSec"], ["60"])
+        self.assertEqual(settings["StartLimitBurst"], ["5"])
+        # Both belong in [Unit]; in [Service] systemd ignores them.
+        text = UNIT.read_text()
+        unit_section = text[text.index("[Unit]") : text.index("[Service]")]
+        self.assertIn("StartLimitIntervalSec=60", unit_section)
+        self.assertIn("StartLimitBurst=5", unit_section)
+
+    def test_exec_start_runs_the_installed_app_not_a_home_directory(self) -> None:
+        (exec_start,) = unit_settings()["ExecStart"]
+        self.assertTrue(exec_start.startswith("/usr/bin/node /opt/holt/app/"), exec_start)
+        self.assertNotIn("/home/", exec_start)
+
+
+class HoltAdminWrapperTest(unittest.TestCase):
+    def test_is_a_fixed_exec_of_the_installed_cli(self) -> None:
+        lines = HOLT_ADMIN.read_text().splitlines()
+        self.assertEqual(lines[0], "#!/bin/sh")
+        code = [line for line in lines if line and not line.startswith("#")]
+        self.assertEqual(
+            code, ['exec /usr/bin/node /opt/holt/app/server/dist/cli.js "$@"']
+        )
+
+    def test_is_executable(self) -> None:
+        self.assertTrue(os.access(HOLT_ADMIN, os.X_OK))
+
+
+class HoltServiceProvisionTest(unittest.TestCase):
+    def test_provision_installs_the_unit_and_the_wrapper(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn("step holt-service step_holt_service", source)
+        self.assertIn('"$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644', source)
+        self.assertIn("/usr/local/bin/holt-admin root root 0755", source)
+        self.assertIn("systemctl daemon-reload", source)
+
+    def test_provision_does_not_start_or_enable_the_service(self) -> None:
+        for line in PROVISION.read_text().splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#"):
+                continue
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt\b")
 
 
 if __name__ == "__main__":

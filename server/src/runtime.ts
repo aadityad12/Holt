@@ -1,0 +1,247 @@
+import { createServer, type Server } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { DestinationStream } from "pino";
+import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
+import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
+import { buildApp, rejectClientError, type HoltApp } from "./http.js";
+import { createLogger } from "./logger.js";
+import { migrate } from "./migrate.js";
+import { notifyReady, type ExecFn } from "./notify.js";
+import {
+  acquireSocketLock,
+  assertDistinctSocketFiles,
+  closeServer,
+  listenOnUnixSocket,
+  removeStaleSocket,
+  type SocketLock,
+} from "./sockets.js";
+
+/**
+ * The most time shutdown may take from the signal to the end of cleanup. The
+ * systemd unit allows 15 seconds (TimeoutStopSec), so this leaves margin.
+ */
+export const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+/** The part of the total kept for closing sockets and the database after the drain. */
+export const CLEANUP_RESERVE_MS = 1_000;
+
+/**
+ * Splits a total shutdown budget into the time open requests may take and the
+ * time kept back for cleanup. Short budgets (tests) keep a tenth for cleanup.
+ */
+export function splitShutdownBudget(totalMs: number): { drainMs: number; cleanupMs: number } {
+  const cleanupMs = Math.min(CLEANUP_RESERVE_MS, Math.floor(totalMs / 10));
+  return { drainMs: totalMs - cleanupMs, cleanupMs };
+}
+
+export interface RunningServer {
+  app: HoltApp;
+  db: Db;
+  /** The development TCP listener, `127.0.0.1:<port>`, when enabled. */
+  devTcpAddress: string | undefined;
+  /** Stops accepting connections, waits for open requests, closes the database. */
+  close: () => Promise<void>;
+}
+
+export interface StartOptions {
+  env?: NodeJS.ProcessEnv;
+  /** Where log lines go. Defaults to stdout. */
+  logStream?: DestinationStream;
+  migrationsDir?: string;
+  /** Total time shutdown may take, drain and cleanup together. Defaults to SHUTDOWN_TIMEOUT_MS. */
+  shutdownTimeoutMs?: number;
+  /** Runs systemd-notify once the server listens. Defaults to execFile; tests inject one. */
+  notifyExec?: ExecFn;
+}
+
+interface ShutdownParts {
+  app: { close: () => PromiseLike<unknown>; server: Server };
+  db: Db;
+  extraServers: Server[];
+  /** The start-up lock for the web socket, released last. */
+  lock?: SocketLock;
+  /** How long open requests may keep running before they are closed. */
+  timeoutMs: number;
+  /** How long to wait for the servers to finish closing after that. Defaults to CLEANUP_RESERVE_MS. */
+  cleanupMs?: number;
+  log: { warn: (fields: object, message: string) => void };
+}
+
+/**
+ * Stop accepting connections, give open requests up to `timeoutMs` to finish,
+ * force-close what is left, give the servers up to `cleanupMs` to finish
+ * closing, then close the database. Takes at most `timeoutMs + cleanupMs`.
+ */
+export async function shutdown(parts: ShutdownParts): Promise<void> {
+  const { app, db, extraServers, lock, timeoutMs, cleanupMs = CLEANUP_RESERVE_MS, log } = parts;
+  // The web server is bound by hand (see sockets.ts), and the development
+  // listener is not Fastify's at all. Close them explicitly, and below drop
+  // their connections, instead of relying on what app.close() does.
+  const servers = [app.server, ...extraServers];
+  const closing = Promise.all([app.close(), ...servers.map(closeServer)]);
+
+  // A keep-alive connection turns idle only after its last response, so keep
+  // closing idle ones until the servers have stopped.
+  const sweep = setInterval(() => {
+    for (const server of servers) {
+      server.closeIdleConnections();
+    }
+  }, 50);
+
+  const cleanup = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const timedOut = new Promise<"timeout">((resolve) => {
+    timer = setTimeout(() => {
+      resolve("timeout");
+    }, timeoutMs);
+  });
+
+  try {
+    const outcome = await Promise.race([closing.then(() => "closed" as const), timedOut]);
+    if (outcome === "timeout") {
+      log.warn({ timeoutMs }, "open requests did not finish in time; closing them");
+      for (const server of servers) {
+        server.closeAllConnections();
+      }
+      // Sockets are destroyed, so the servers close at once. Do not let a
+      // stuck close hold up the database close and the exit.
+      await Promise.race([closing, sleep(cleanupMs, undefined, { signal: cleanup.signal })]);
+    }
+  } finally {
+    clearInterval(sweep);
+    clearTimeout(timer);
+    cleanup.abort();
+    try {
+      if (db.open) {
+        db.close();
+      }
+    } finally {
+      // Last, so no new instance can bind the socket path while this one is
+      // still closing it. Closing the lock's handle cannot wait on anyone.
+      lock?.release();
+    }
+  }
+}
+
+function assertDevTcpAllowed(config: HoltConfig, env: NodeJS.ProcessEnv): void {
+  const problems = devTcpProblems(config.listen.dev_tcp, env);
+  if (problems.length > 0) {
+    throw new ConfigError(problems);
+  }
+}
+
+/**
+ * Checks the config against the filesystem (the sockets are distinct files,
+ * the data directory is usable), takes the start-up lock and checks the web
+ * socket, then opens and migrates the database, then listens on the web socket
+ * (mode 0600) and, in development only, on 127.0.0.1. Never listens on any
+ * other address.
+ *
+ * When systemd started the process as a Type=notify service (NOTIFY_SOCKET is
+ * set), it is told once every listener is up.
+ *
+ * The lock and the socket check come first, so a second instance fails with
+ * "already running" before it touches the database: it never migrates under
+ * the running one. The lock is held until `close()`.
+ */
+export async function startServer(
+  config: HoltConfig,
+  options: StartOptions = {},
+): Promise<RunningServer> {
+  const env = options.env ?? process.env;
+  assertDevTcpAllowed(config, env);
+
+  const logger = createLogger(config.log_level, options.logStream);
+  logger.info("starting");
+
+  // Preflight, before the lock, the database or any migration. The service has
+  // no ExecStartPre (systemd would retry a failing one, see holt.service), so
+  // everything that decides whether the server can run is checked here. A
+  // ConfigError exits 78, which the unit never restarts. The socket directory
+  // and the socket itself are checked by the lock and the bind below.
+  assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
+  const dataDir = resolveDataDir(config.data_dir);
+  assertDataDirUsable(dataDir);
+  const lock = acquireSocketLock(config.listen.web_socket);
+  const extraServers: Server[] = [];
+  let db: Db | undefined;
+  let app: HoltApp | undefined;
+
+  try {
+    await removeStaleSocket(config.listen.web_socket);
+    db = openDatabase(dataDir);
+    const result =
+      options.migrationsDir === undefined ? migrate(db) : migrate(db, options.migrationsDir);
+    if (result.applied.length > 0) {
+      logger.info({ applied: result.applied, version: result.version }, "applied migrations");
+    }
+
+    app = buildApp({ db, logger });
+    await app.ready();
+
+    await listenOnUnixSocket(app.server, config.listen.web_socket);
+    logger.info({ socket: config.listen.web_socket }, "listening on unix socket");
+
+    let devTcpAddress: string | undefined;
+    if (config.listen.dev_tcp !== "") {
+      const port = Number(config.listen.dev_tcp.split(":")[1]);
+      const tcp = createServer((request, response) => {
+        app?.routing(request, response);
+      });
+      tcp.on("clientError", (error, socket) => {
+        rejectClientError(logger, error, socket);
+      });
+      extraServers.push(tcp);
+      await new Promise<void>((resolve, reject) => {
+        tcp.once("error", reject);
+        tcp.listen({ host: "127.0.0.1", port }, () => {
+          tcp.off("error", reject);
+          resolve();
+        });
+      });
+      devTcpAddress = config.listen.dev_tcp;
+      logger.warn({ address: devTcpAddress }, "development TCP listener enabled");
+    }
+
+    await notifyReady(env, logger, options.notifyExec);
+
+    const runningApp = app;
+    const runningDb = db;
+    const { drainMs, cleanupMs } = splitShutdownBudget(
+      options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS,
+    );
+    let closing: Promise<void> | undefined;
+    return {
+      app: runningApp,
+      db: runningDb,
+      devTcpAddress,
+      close: () =>
+        (closing ??= shutdown({
+          app: runningApp,
+          db: runningDb,
+          extraServers,
+          lock,
+          timeoutMs: drainMs,
+          cleanupMs,
+          log: runningApp.log,
+        })),
+    };
+  } catch (error) {
+    await app?.close().catch(() => undefined);
+    // The web server is bound by hand: close it explicitly, whatever app.close() did.
+    if (app !== undefined) {
+      await closeServer(app.server);
+    }
+    for (const server of extraServers) {
+      await closeServer(server);
+    }
+    try {
+      if (db?.open === true) {
+        db.close();
+      }
+    } finally {
+      lock.release();
+    }
+    throw error;
+  }
+}

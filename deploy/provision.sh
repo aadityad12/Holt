@@ -11,6 +11,7 @@ umask 022
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FILES_DIR=$SCRIPT_DIR/files
+SYSTEMD_FILES_DIR=$SCRIPT_DIR/systemd
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
 
 # Node.js major version: read from .nvmrc so system Node matches Holt's engines.
@@ -487,6 +488,20 @@ step_bridge() {
   visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
 }
 
+# Installs the systemd unit and the holt-admin command. It does not enable or
+# start the service: that needs the app in /opt/holt/app and a config file
+# (docs/operations.md).
+step_holt_service() {
+  local unit=/etc/systemd/system/holt.service reload=0
+  ensure_dir /opt/holt root root 755
+  ensure_dir /opt/holt/app root root 755
+  refuse_symlink "$unit"
+  cmp -s "$SYSTEMD_FILES_DIR/holt.service" "$unit" || reload=1
+  ensure_file "$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644
+  ((reload == 0)) || systemctl daemon-reload
+  ensure_file "$FILES_DIR/holt-admin" /usr/local/bin/holt-admin root root 0755
+}
+
 step_guard() {
   ensure_dir /usr/local/lib/holt root root 755
   ensure_dir "$GUARD_DIR" root root 755
@@ -718,6 +733,7 @@ step folders step_folders
 step tailscale step_tailscale
 step firewall step_firewall
 step agentctl-bridge step_bridge
+step holt-service step_holt_service
 step guard step_guard
 step claude-settings step_claude_settings
 step agent-clis step_agent_clis

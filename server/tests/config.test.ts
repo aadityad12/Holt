@@ -1,0 +1,289 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import {
+  ConfigError,
+  DEFAULT_CONFIG_PATH,
+  loadConfig,
+  parseConfig,
+  resolveConfigPath,
+} from "../src/config.js";
+import { MAX_SOCKET_PATH_BYTES, maxSocketPathBytes } from "../src/socket-path.js";
+import { makeTempDir } from "./helpers.js";
+
+const VALID = `
+public_origin = "https://holt.example.ts.net"
+data_dir = "/var/lib/holt"
+log_level = "info"
+
+[listen]
+web_socket = "/run/holt/web.sock"
+agent_socket = "/run/holt/agent.sock"
+dev_tcp = ""
+
+[owner]
+tailscale_login = ""
+`;
+
+function problemsOf(text: string, env: NodeJS.ProcessEnv = {}): readonly string[] {
+  try {
+    parseConfig(text, env);
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      return error.problems;
+    }
+    throw error;
+  }
+  throw new Error("expected the config to be refused");
+}
+
+/** Throws if the config is refused; returns the parsed config otherwise. */
+function accepted(text: string) {
+  return parseConfig(text, {});
+}
+
+describe("config parsing", () => {
+  it("parses a valid config", () => {
+    const config = parseConfig(VALID, {});
+    expect(config).toEqual({
+      public_origin: "https://holt.example.ts.net",
+      data_dir: "/var/lib/holt",
+      log_level: "info",
+      listen: {
+        web_socket: "/run/holt/web.sock",
+        agent_socket: "/run/holt/agent.sock",
+        dev_tcp: "",
+      },
+      owner: { tailscale_login: "" },
+    });
+  });
+
+  it("fills defaults when only public_origin is given", () => {
+    const config = parseConfig('public_origin = "https://holt.example.ts.net"', {});
+    expect(config.data_dir).toBe("/var/lib/holt");
+    expect(config.log_level).toBe("info");
+    expect(config.listen.web_socket).toBe("/run/holt/web.sock");
+    expect(config.listen.dev_tcp).toBe("");
+  });
+
+  it("parses the shipped example config", () => {
+    const text = readFileSync(new URL("../config.example.toml", import.meta.url), "utf8");
+    expect(parseConfig(text, {}).public_origin).toBe("https://holt.example.ts.net");
+  });
+
+  it("fails on an unknown top-level key", () => {
+    expect(problemsOf(`surprise = 1\n${VALID}`)).toEqual(["surprise: unknown key"]);
+  });
+
+  it("fails on an unknown key inside a table", () => {
+    expect(problemsOf(`${VALID}\n[extra]\nx = 1`)).toEqual(["extra: unknown key"]);
+    expect(problemsOf(VALID.replace("[owner]", "[owner]\nlogin = 'x'"))).toEqual([
+      "owner.login: unknown key",
+    ]);
+  });
+
+  it("fails when public_origin is missing", () => {
+    expect(problemsOf('data_dir = "/var/lib/holt"')).toEqual(["public_origin: is required"]);
+  });
+
+  it.each([
+    "holt.example.ts.net",
+    "http://holt.example.ts.net",
+    "https://holt.example.ts.net/",
+    "https://holt.example.ts.net/app",
+    "https://holt.example.ts.net:443",
+    "https://HOLT.example.ts.net",
+    "",
+  ])("rejects public_origin %j", (origin) => {
+    const problems = problemsOf(`public_origin = "${origin}"`);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^public_origin: must be the exact origin/);
+  });
+
+  it("allows an http origin for localhost development", () => {
+    expect(parseConfig('public_origin = "http://localhost:5173"', {}).public_origin).toBe(
+      "http://localhost:5173",
+    );
+  });
+
+  it("reports every problem, one line each", () => {
+    const problems = problemsOf(
+      'log_level = "loud"\ndata_dir = "relative/dir"\nnope = true\n[listen]\nweb_socket = "web.sock"',
+    );
+    expect(problems.length).toBeGreaterThanOrEqual(5);
+    expect(problems.every((line) => !line.includes("\n"))).toBe(true);
+    expect(problems).toContain("public_origin: is required");
+    expect(problems).toContain("nope: unknown key");
+  });
+
+  it("rejects wrong types", () => {
+    expect(problemsOf("public_origin = 5")).toEqual(["public_origin: must be a string"]);
+  });
+
+  it("rejects the same path for both sockets", () => {
+    const problems = problemsOf(VALID.replace("/run/holt/agent.sock", "/run/holt/web.sock"));
+    expect(problems).toEqual(["listen.agent_socket: must differ from listen.web_socket"]);
+  });
+
+  it("leaves other spellings of one path to the filesystem check, which alone knows what a '..' names", () => {
+    // With a symlink, `link/../web.sock` need not be `web.sock`, so the config
+    // check must not decide by collapsing `..` (see assertDistinctSocketFiles).
+    for (const other of [
+      "/run/holt//web.sock",
+      "/run/holt/./web.sock",
+      "/run/holt/sub/../web.sock",
+    ]) {
+      expect(() => accepted(VALID.replace("/run/holt/agent.sock", other))).not.toThrow();
+    }
+  });
+
+  it("rejects a socket path longer than the platform's Unix limit, and accepts one of exactly the limit", () => {
+    const prefix = "/run/holt/";
+    const atLimit = `${prefix}${"a".repeat(MAX_SOCKET_PATH_BYTES - prefix.length)}`;
+    expect(Buffer.byteLength(atLimit)).toBe(MAX_SOCKET_PATH_BYTES);
+    expect(() => accepted(VALID.replace("/run/holt/web.sock", atLimit))).not.toThrow();
+    expect(() => accepted(VALID.replace("/run/holt/agent.sock", atLimit))).not.toThrow();
+
+    for (const key of ["web", "agent"]) {
+      const problems = problemsOf(VALID.replace(`/run/holt/${key}.sock`, `${atLimit}a`));
+      expect(problems).toEqual([
+        `listen.${key}_socket: must be at most ${String(MAX_SOCKET_PATH_BYTES)} bytes (the Unix socket path limit)`,
+      ]);
+    }
+  });
+
+  it("counts the limit in bytes, not characters", () => {
+    const multibyte = `/run/holt/${"é".repeat(Math.ceil(MAX_SOCKET_PATH_BYTES / 2))}`;
+    expect(multibyte.length).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES);
+    expect(problemsOf(VALID.replace("/run/holt/web.sock", multibyte))[0]).toMatch(
+      /^listen\.web_socket: must be at most/,
+    );
+  });
+
+  it("rejects a socket that is the other socket's lock file", () => {
+    expect(problemsOf(VALID.replace("/run/holt/agent.sock", "/run/holt/web.sock.lock"))).toEqual([
+      "listen.agent_socket: must differ from the lock file of listen.web_socket (listen.web_socket + .lock)",
+    ]);
+    expect(problemsOf(VALID.replace("/run/holt/web.sock", "/run/holt/agent.sock.lock"))).toEqual([
+      "listen.web_socket: must differ from the lock file of listen.agent_socket (listen.agent_socket + .lock)",
+    ]);
+  });
+
+  it("leaves a lock-file collision through another spelling to the filesystem check", () => {
+    for (const spelling of [
+      "/run/holt//web.sock.lock",
+      "/run/holt/./web.sock.lock",
+      "/run/holt/sub/../web.sock.lock",
+    ]) {
+      expect(() => accepted(VALID.replace("/run/holt/agent.sock", spelling))).not.toThrow();
+    }
+  });
+
+  it("accepts sockets whose names only start like each other's lock files", () => {
+    for (const agent of ["/run/holt/web.sock.lock2", "/run/holt/other/web.sock.lock"]) {
+      expect(() => accepted(VALID.replace("/run/holt/agent.sock", agent))).not.toThrow();
+    }
+  });
+
+  it("reports invalid TOML without echoing the file content", () => {
+    const problems = problemsOf('public_origin = "https://x.example\nsecret = "hunter2');
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^not valid TOML \(line \d+, column \d+\)$/);
+  });
+});
+
+describe("listen.dev_tcp", () => {
+  const withDevTcp = (address: string): string =>
+    VALID.replace('dev_tcp = ""', `dev_tcp = "${address}"`);
+
+  it("is refused without HOLT_DEV=1", () => {
+    expect(problemsOf(withDevTcp("127.0.0.1:8787"), {})).toEqual([
+      "listen.dev_tcp is refused unless HOLT_DEV=1 is set (development only)",
+    ]);
+    expect(problemsOf(withDevTcp("127.0.0.1:8787"), { HOLT_DEV: "0" })).toHaveLength(1);
+    expect(problemsOf(withDevTcp("127.0.0.1:8787"), { HOLT_DEV: "true" })).toHaveLength(1);
+  });
+
+  it("is refused for 0.0.0.0:8787, even with HOLT_DEV=1", () => {
+    const problems = problemsOf(withDevTcp("0.0.0.0:8787"), { HOLT_DEV: "1" });
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^listen\.dev_tcp: must be empty or "127\.0\.0\.1:<port>"/);
+  });
+
+  it.each([
+    "localhost:8787",
+    "[::1]:8787",
+    "127.0.0.2:8787",
+    "127.0.0.1",
+    "127.0.0.1:0",
+    "127.0.0.1:70000",
+    "127.0.0.1:8787/x",
+    "127.0.0.1:8787@evil.example",
+    "10.0.0.5:8787",
+    ":8787",
+  ])("is refused for %j", (address) => {
+    expect(problemsOf(withDevTcp(address), { HOLT_DEV: "1" })).toHaveLength(1);
+  });
+
+  it("is refused under NODE_ENV=production, even with HOLT_DEV=1", () => {
+    expect(
+      problemsOf(withDevTcp("127.0.0.1:8787"), { HOLT_DEV: "1", NODE_ENV: "production" }),
+    ).toEqual(["listen.dev_tcp is refused when NODE_ENV=production"]);
+  });
+
+  it("is allowed on 127.0.0.1 with HOLT_DEV=1 and no production mode", () => {
+    const config = parseConfig(withDevTcp("127.0.0.1:8787"), { HOLT_DEV: "1" });
+    expect(config.listen.dev_tcp).toBe("127.0.0.1:8787");
+  });
+
+  it("does not matter when dev_tcp is empty", () => {
+    expect(parseConfig(VALID, { NODE_ENV: "production" }).listen.dev_tcp).toBe("");
+  });
+});
+
+describe("loadConfig", () => {
+  it("reads the file named by $HOLT_CONFIG", () => {
+    const dir = makeTempDir();
+    const path = join(dir, "config.toml");
+    writeFileSync(path, VALID);
+    expect(resolveConfigPath({ HOLT_CONFIG: path })).toBe(path);
+    expect(loadConfig(path, {}).public_origin).toBe("https://holt.example.ts.net");
+  });
+
+  it("defaults to /etc/holt/config.toml", () => {
+    expect(resolveConfigPath({})).toBe(DEFAULT_CONFIG_PATH);
+    expect(resolveConfigPath({ HOLT_CONFIG: "" })).toBe(DEFAULT_CONFIG_PATH);
+  });
+
+  it("reports an unreadable file as a config problem", () => {
+    const path = join(makeTempDir(), "missing.toml");
+    expect(() => loadConfig(path, {})).toThrow(ConfigError);
+    try {
+      loadConfig(path, {});
+    } catch (error) {
+      expect((error as ConfigError).problems).toEqual([`cannot read ${path} (ENOENT)`]);
+    }
+  });
+});
+
+describe("MAX_SOCKET_PATH_BYTES", () => {
+  it("is 107 on Linux and 103 on macOS, the BSDs and any other platform", () => {
+    expect(maxSocketPathBytes("linux")).toBe(107);
+    for (const platform of [
+      "darwin",
+      "freebsd",
+      "openbsd",
+      "netbsd",
+      "sunos",
+      "aix",
+      "win32",
+    ] as const) {
+      expect(maxSocketPathBytes(platform)).toBe(103);
+    }
+  });
+
+  it("is the limit of the platform the tests run on", () => {
+    expect(MAX_SOCKET_PATH_BYTES).toBe(maxSocketPathBytes(process.platform));
+  });
+});

@@ -1,0 +1,4 @@
+#!/bin/sh
+# Runs the holt-admin command from the installed Holt app (see docs/operations.md).
+# Run it as the service user: sudo -u holt holt-admin check
+exec /usr/bin/node /opt/holt/app/server/dist/cli.js "$@"
