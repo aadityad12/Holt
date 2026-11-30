@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runCli } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { startServer } from "../src/runtime.js";
@@ -333,6 +333,16 @@ describe("holt-admin migrate", () => {
     });
   });
 
+  it("reports a data_dir that is a regular file before opening SQLite", async () => {
+    const root = makeTempDir();
+    const file = join(root, "file");
+    writeFileSync(file, "");
+    const config = writeConfig(root, VALID_TOML(file));
+    const result = await run(["migrate"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toBe(`holt-admin migrate: ${file} is not a directory\n`);
+  });
+
   it("exits 78 on a bad config", async () => {
     const root = makeTempDir();
     const config = writeConfig(root, "bogus = 1");
@@ -373,6 +383,18 @@ describe("holt-admin as a real process", () => {
     expect(result.stderr).toContain("public_origin: must be the exact origin");
   });
 
+  it("migrate reports a missing data_dir in one line and exits 1", () => {
+    const root = makeTempDir();
+    const missing = join(root, "absent");
+    const config = writeConfig(root, VALID_TOML(missing));
+    const result = spawnCli(["migrate"], { HOLT_CONFIG: config });
+    expect(result.status).toBe(1);
+    expect(result.stderr.trimEnd().split("\n")).toHaveLength(1);
+    expect(result.stderr).toContain("holt-admin migrate:");
+    expect(result.stderr).toContain(missing);
+    expect(result.stdout).toBe("");
+  });
+
   it("exits 78 for a real collision when run as the command line", () => {
     const root = symlinkedRoot();
     const toml = VALID_TOML(root)
@@ -388,6 +410,70 @@ describe("holt-admin as a real process", () => {
     const result = spawnCli(["check"], { HOLT_CONFIG: config });
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/^PASS config:/);
+  });
+});
+
+/**
+ * data_dir = root/link/.. where link -> root/a/nested. As text that is root,
+ * but the filesystem resolves it to root/a. Every part of check, migrate and
+ * start-up must use root/a.
+ */
+describe("data_dir that goes through a symlink and ..", () => {
+  const withLinkedDataDir = (): { root: string; actual: string; config: string } => {
+    const root = symlinkedRoot();
+    const toml = VALID_TOML(root).replace(`data_dir = "${root}"`, `data_dir = "${root}/link/.."`);
+    return { root, actual: realpathSync(join(root, "a")), config: writeConfig(root, toml) };
+  };
+
+  it("check opens holt.db in the resolved directory and reports that directory", async () => {
+    const { root, actual, config } = withLinkedDataDir();
+    const resolvePath = vi.spyOn(realpathSync, "native");
+    let result;
+    try {
+      result = await run(["check"], { HOLT_CONFIG: config });
+      const paths = resolvePath.mock.calls.map(([path]) => path);
+      expect(paths.filter((path) => path === `${root}/link/..` || path === actual)).toEqual([
+        `${root}/link/..`,
+      ]);
+    } finally {
+      resolvePath.mockRestore();
+    }
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain(`PASS data_dir: ${actual} (${root}/link/..) is writable`);
+    expect(existsSync(join(actual, "holt.db"))).toBe(true);
+    expect(existsSync(join(root, "holt.db"))).toBe(false);
+  });
+
+  it("migrate opens holt.db in the resolved directory", async () => {
+    const { root, actual, config } = withLinkedDataDir();
+    expect((await run(["migrate"], { HOLT_CONFIG: config })).code).toBe(0);
+    expect(existsSync(join(actual, "holt.db"))).toBe(true);
+    expect(existsSync(join(root, "holt.db"))).toBe(false);
+  });
+
+  it.each(["check", "migrate"])(
+    "%s reports the resolved directory on an owner mismatch",
+    async (command) => {
+      const { actual, config } = withLinkedDataDir();
+      const result = await run([command], { HOLT_CONFIG: config }, (process.geteuid?.() ?? 0) + 1);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`holt-admin ${command}: ${actual} is owned by uid`);
+    },
+  );
+
+  it("start-up opens holt.db in the same directory check reports", async () => {
+    const { root, actual, config } = withLinkedDataDir();
+    const server = await startServer(loadConfig(config, {}), {
+      env: {},
+      logStream: createLogCapture().stream,
+    });
+    try {
+      expect(existsSync(join(actual, "holt.db"))).toBe(true);
+      expect(existsSync(join(root, "holt.db"))).toBe(false);
+    } finally {
+      await server.close();
+    }
   });
 });
 

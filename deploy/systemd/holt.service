@@ -4,12 +4,17 @@ Documentation=https://github.com/aadityad12/Holt
 After=network.target
 # Backstop: a failure that is not a config error (exit status other than 78)
 # can still make the service restart. After 5 starts in 60 seconds systemd
-# stops trying and leaves the unit `failed` until `systemctl reset-failed`.
+# stops retrying. A manual reset-failed clears the counter immediately.
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
 [Service]
-Type=exec
+# The main process runs systemd-notify after the web and optional TCP bind.
+# Accept readiness from that child, and allow time for migrations plus the
+# notifier's five-second timeout.
+Type=notify
+NotifyAccess=all
+TimeoutStartSec=90
 User=holt
 Group=holt
 Environment=NODE_ENV=production

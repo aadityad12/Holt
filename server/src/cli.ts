@@ -11,7 +11,7 @@ import {
   resolveConfigPath,
   type HoltConfig,
 } from "./config.js";
-import { assertDataDirUsable, DB_FILE_NAME, openDatabase } from "./db.js";
+import { assertDataDirUsable, DB_FILE_NAME, openDatabase, resolveDataDir } from "./db.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { migrate } from "./migrate.js";
 import {
@@ -57,27 +57,17 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function checkDataDir(config: HoltConfig): CheckResult {
-  const name = "data_dir";
-  try {
-    assertDataDirUsable(config.data_dir);
-  } catch (error) {
-    return { status: "FAIL", name, detail: errorText(error) };
-  }
-  return { status: "PASS", name, detail: `${config.data_dir} is writable` };
-}
-
-function checkDatabase(config: HoltConfig): CheckResult {
+function checkDatabase(dataDir: string): CheckResult {
   const name = "database";
   let db;
   try {
-    db = openDatabase(config.data_dir);
+    db = openDatabase(dataDir);
     const result = migrate(db);
     const integrity = db.pragma("quick_check", { simple: true });
     if (integrity !== "ok") {
       return { status: "FAIL", name, detail: `quick_check reported: ${String(integrity)}` };
     }
-    const mode = (statSync(join(config.data_dir, DB_FILE_NAME)).mode & 0o777).toString(8);
+    const mode = (statSync(join(dataDir, DB_FILE_NAME)).mode & 0o777).toString(8);
     return {
       status: "PASS",
       name,
@@ -277,21 +267,15 @@ function sudoHint(command: string): string {
  * those files would belong to the wrong user and the service could not open
  * them. Returns the message to print, or undefined when the user is right.
  */
-function wrongUserMessage(io: CliIo, command: string, config: HoltConfig): string | undefined {
+function wrongUserMessage(io: CliIo, command: string, dataDir: string): string | undefined {
   const euid = currentEuid(io);
   if (euid === undefined) {
     return undefined;
   }
-  let owner: number;
-  try {
-    owner = statSync(config.data_dir).uid;
-  } catch {
-    // The data directory does not exist; nothing can be created inside it.
-    return undefined;
-  }
+  const owner = statSync(dataDir).uid;
   if (owner !== euid) {
     return (
-      `holt-admin ${command}: ${config.data_dir} is owned by uid ${owner} but this ` +
+      `holt-admin ${command}: ${dataDir} is owned by uid ${owner} but this ` +
       `process runs as uid ${euid}, so it would create database files the service ` +
       `cannot use. ${sudoHint(command)}`
     );
@@ -318,19 +302,27 @@ async function runCheck(io: CliIo): Promise<number> {
     io.stdout.write(`FAIL config: ${configPath} is not valid\n`);
     return EXIT_CONFIG;
   }
-  const wrongUser = wrongUserMessage(io, "check", config);
-  if (wrongUser !== undefined) {
-    io.stderr.write(`${wrongUser}\n`);
-    return 1;
-  }
-
   const results: CheckResult[] = [
     { status: "PASS", name: "config", detail: `${configPath} is valid` },
-    checkDataDir(config),
   ];
-  // The database check creates holt.db, so only run it when the directory works.
-  if (results[1]?.status === "PASS") {
-    results.push(checkDatabase(config));
+  let usableDir: string | undefined;
+  try {
+    const dataDir = resolveDataDir(config.data_dir);
+    const wrongUser = wrongUserMessage(io, "check", dataDir);
+    if (wrongUser !== undefined) {
+      io.stderr.write(`${wrongUser}\n`);
+      return 1;
+    }
+
+    assertDataDirUsable(dataDir);
+    const via = dataDir === config.data_dir ? "" : ` (${config.data_dir})`;
+    results.push({ status: "PASS", name: "data_dir", detail: `${dataDir}${via} is writable` });
+    usableDir = dataDir;
+  } catch (error) {
+    results.push({ status: "FAIL", name: "data_dir", detail: errorText(error) });
+  }
+  if (usableDir !== undefined) {
+    results.push(checkDatabase(usableDir));
   }
   // A probe must never get the name of a real socket, or of the lock file next
   // to one, so a running server's files are never touched.
@@ -354,13 +346,15 @@ function runMigrate(io: CliIo): number {
     return loaded.exitCode;
   }
   const { config } = loaded;
-  const wrongUser = wrongUserMessage(io, "migrate", config);
+  const dataDir = resolveDataDir(config.data_dir);
+  const wrongUser = wrongUserMessage(io, "migrate", dataDir);
   if (wrongUser !== undefined) {
     io.stderr.write(`${wrongUser}\n`);
     return 1;
   }
 
-  const db = openDatabase(config.data_dir);
+  assertDataDirUsable(dataDir);
+  const db = openDatabase(dataDir);
   try {
     const result = migrate(db);
     io.stdout.write(

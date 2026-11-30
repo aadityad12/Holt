@@ -5,6 +5,7 @@ import {
   constants,
   lstatSync,
   openSync,
+  realpathSync,
   statSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -84,10 +85,16 @@ function enableWal(db: Db): unknown {
   }
 }
 
+/** Follow symlinks before processing "..". path.join would collapse it lexically. */
+export function resolveDataDir(dataDir: string): string {
+  return realpathSync.native(dataDir);
+}
+
 /**
  * Throws unless `dataDir` is a directory this process can read, write and
- * enter. Run before anything is created, so a wrong data directory is reported
- * by name instead of as a SQLite error.
+ * enter. Run before anything
+ * is created, so a wrong data directory is reported by name instead of as a
+ * SQLite error.
  */
 export function assertDataDirUsable(dataDir: string): void {
   let isDirectory: boolean;
@@ -106,7 +113,10 @@ export function assertDataDirUsable(dataDir: string): void {
   }
 }
 
-/** Opens `${dataDir}/holt.db` with the Holt pragmas. Does not run migrations. */
+/**
+ * Opens `${dataDir}/holt.db` with the Holt pragmas. Does not run migrations.
+ * `dataDir` should already be resolved (see `resolveDataDir`).
+ */
 export function openDatabase(dataDir: string): Db {
   const path = join(dataDir, DB_FILE_NAME);
   prepareDatabaseFile(path);

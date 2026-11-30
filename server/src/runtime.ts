@@ -2,10 +2,11 @@ import { createServer, type Server } from "node:http";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
-import { assertDataDirUsable, openDatabase, type Db } from "./db.js";
+import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
+import { notifyReady, type ExecFn } from "./notify.js";
 import {
   acquireSocketLock,
   assertDistinctSocketFiles,
@@ -49,6 +50,8 @@ export interface StartOptions {
   migrationsDir?: string;
   /** Total time shutdown may take, drain and cleanup together. Defaults to SHUTDOWN_TIMEOUT_MS. */
   shutdownTimeoutMs?: number;
+  /** Runs systemd-notify once the server listens. Defaults to execFile; tests inject one. */
+  notifyExec?: ExecFn;
 }
 
 interface ShutdownParts {
@@ -134,6 +137,9 @@ function assertDevTcpAllowed(config: HoltConfig, env: NodeJS.ProcessEnv): void {
  * (mode 0600) and, in development only, on 127.0.0.1. Never listens on any
  * other address.
  *
+ * When systemd started the process as a Type=notify service (NOTIFY_SOCKET is
+ * set), it is told once every listener is up.
+ *
  * The lock and the socket check come first, so a second instance fails with
  * "already running" before it touches the database: it never migrates under
  * the running one. The lock is held until `close()`.
@@ -154,7 +160,8 @@ export async function startServer(
   // ConfigError exits 78, which the unit never restarts. The socket directory
   // and the socket itself are checked by the lock and the bind below.
   assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
-  assertDataDirUsable(config.data_dir);
+  const dataDir = resolveDataDir(config.data_dir);
+  assertDataDirUsable(dataDir);
   const lock = acquireSocketLock(config.listen.web_socket);
   const extraServers: Server[] = [];
   let db: Db | undefined;
@@ -162,7 +169,7 @@ export async function startServer(
 
   try {
     await removeStaleSocket(config.listen.web_socket);
-    db = openDatabase(config.data_dir);
+    db = openDatabase(dataDir);
     const result =
       options.migrationsDir === undefined ? migrate(db) : migrate(db, options.migrationsDir);
     if (result.applied.length > 0) {
@@ -195,6 +202,8 @@ export async function startServer(
       devTcpAddress = config.listen.dev_tcp;
       logger.warn({ address: devTcpAddress }, "development TCP listener enabled");
     }
+
+    await notifyReady(env, logger, options.notifyExec);
 
     const runningApp = app;
     const runningDb = db;

@@ -102,13 +102,10 @@ describe("test child helper", () => {
   );
 });
 
-/** How long the concurrent children may take to finish once released. */
-const EXIT_DEADLINE_MS = EXIT_TIMEOUT_MS;
-
 describe("database start-up races", () => {
   it("the child time budget fits in the test timeout, so cleanup always runs inside the test", () => {
     // Ready, then exit, then cleanup: the sum must leave room before vitest gives up.
-    expect(READY_TIMEOUT_MS + EXIT_DEADLINE_MS + CLEANUP_MARGIN_MS).toBeLessThanOrEqual(
+    expect(READY_TIMEOUT_MS + EXIT_TIMEOUT_MS + CLEANUP_MARGIN_MS).toBeLessThanOrEqual(
       CHILD_TEST_TIMEOUT_MS,
     );
   });
@@ -215,7 +212,9 @@ describe("database start-up races", () => {
         } finally {
           db.close();
         }
-        expect(await holder.exited).toBe(0);
+        expect(
+          await withDeadline(holder.exited, EXIT_TIMEOUT_MS, "the lock holder did not exit"),
+        ).toBe(0);
       } finally {
         await holder.dispose();
       }
@@ -246,7 +245,7 @@ describe("database start-up races", () => {
         // finally block to kill and reap every child before the vitest timeout.
         const codes = await withDeadline(
           Promise.all(children.map((child) => child.exited)),
-          EXIT_DEADLINE_MS,
+          EXIT_TIMEOUT_MS,
           "the children did not all exit",
         );
         expect(codes).toEqual([0, 0, 0, 0]);

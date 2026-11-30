@@ -201,6 +201,16 @@ class HoltServiceUnitTest(unittest.TestCase):
         # The server finishes inside 10 seconds (src/runtime.ts SHUTDOWN_TIMEOUT_MS).
         self.assertGreater(int(unit_settings()["TimeoutStopSec"][0]), 10)
 
+    def test_start_waits_for_the_server_to_be_ready(self) -> None:
+        # Type=exec returns as soon as node is spawned, before the socket is
+        # bound, so `systemctl start holt && curl ... /healthz` could fail. The
+        # server sends READY=1 through a systemd-notify child (src/notify.ts),
+        # which systemd accepts only with NotifyAccess=all.
+        settings = unit_settings()
+        self.assertEqual(settings["Type"], ["notify"])
+        self.assertEqual(settings["NotifyAccess"], ["all"])
+        self.assertGreater(int(settings["TimeoutStartSec"][0]), 10)  # SQLite and notify each allow 5s
+
     def test_does_not_restart_on_a_bad_config(self) -> None:
         self.assertEqual(unit_settings()["RestartPreventExitStatus"], ["78"])
 

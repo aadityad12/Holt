@@ -241,32 +241,88 @@ preflight instead, in this order, and stops at the first problem:
 1. The config file is read and validated (exit `78` on any problem).
 2. The two sockets and their `.lock` files are distinct files, judged by the
    filesystem (exit `78`).
-3. `data_dir` is a directory the `holt` user can read, write and enter.
+3. The server resolves `data_dir` with the filesystem and checks it can read,
+   write and enter that directory. The CLI uses the same resolved path for its
+   ownership check, preflight and database.
 4. The start-up lock is taken. The socket directory must exist and be usable
    for that.
 5. `holt.db` is opened and migrated.
-6. The sockets are bound.
+6. The server binds the web socket and any enabled development TCP listener.
+   The agent socket is reserved for the agent hooks issue.
+7. The server sends readiness through `/usr/bin/systemd-notify`. With
+   `Type=notify` and `NotifyAccess=all`, a successful `systemctl start holt`
+   means the listeners are ready. The helper has a five-second timeout. If it
+   fails, the server logs a warning. systemd allows 90 seconds from launch for
+   migrations, listener setup and readiness before it fails the start.
 
 Config problems (steps 1 and 2) exit with `78` before anything is created, and
 the unit does not restart the process (`RestartPreventExitStatus=78`). Other
 failures, such as an unwritable `data_dir` or a second instance, exit `1`. They
-are restarted by `Restart=on-failure`, but `StartLimitIntervalSec=60` and
-`StartLimitBurst=5` in `[Unit]` stop that after 5 starts in 60 seconds: the unit
-stays `failed` until you fix the cause and run `sudo systemctl reset-failed
-holt`.
+are restarted by `Restart=on-failure`. The unit allows five starts in 60 seconds.
+Manual `systemctl start holt` and `systemctl restart holt` also count toward
+`StartLimitBurst`, and `sudo systemctl reset-failed holt` clears the counter.
 
-To try the exit status without root, run the unit's restart settings as a
-transient user service, with a deliberately bad config:
+### Verify readiness with a user service
+
+Run this Bash block from the repository root with a systemd user session.
+Each probe makes one request immediately after the start job returns. The
+`Type=exec` control measures how often that request beats the socket bind.
 
 ```bash
-echo 'log_level = "loud"' > /tmp/holt-bad.toml
-systemd-run --user --wait -p Restart=on-failure -p RestartSec=2 \
-  -p RestartPreventExitStatus=78 -E HOLT_CONFIG=/tmp/holt-bad.toml \
-  node /path/to/Holt/server/dist/index.js
+pnpm -r build
+(
+  set -eu
+  tmp=$(mktemp -d /tmp/holt-ready.XXXXXXXX)
+  prefix=holt-ready-${tmp##*.}
+  unit=$prefix-bad.service
+  cleanup() {
+    systemctl --user stop "$unit" 2>/dev/null || true
+    systemctl --user reset-failed "$unit" 2>/dev/null || true
+    rm -rf "$tmp"
+  }
+  trap cleanup EXIT
+  sed -e "s|/var/lib/holt|$tmp|g" -e "s|/run/holt|$tmp|g" \
+    server/config.example.toml > "$tmp/config.toml"
+  start() {
+    systemd-run --user --quiet --unit="$unit" -p "Type=$1" -p NotifyAccess=all \
+      -p TimeoutStartSec=90 -p Restart=on-failure -p RestartSec=2 \
+      -p RestartPreventExitStatus=78 -E NODE_ENV=production \
+      -E "HOLT_CONFIG=$tmp/config.toml" "$(command -v node)" "$PWD/server/dist/index.js"
+  }
+  for mode in notify exec; do
+    ready=0
+    for i in {1..10}; do
+      unit=$prefix-$mode-$i.service
+      start "$mode"
+      if body=$(curl -fs --max-time 2 --unix-socket "$tmp/web.sock" http://localhost/healthz); then
+        test "$body" = '{"ok":true}'
+        ready=$((ready + 1))
+      else
+        rc=$?
+        test "$mode" = exec && test "$rc" -eq 7 || exit 1
+      fi
+      systemctl --user stop "$unit"
+    done
+    echo "$mode: $ready/10 immediately healthy"
+  done
+  unit=$prefix-bad.service
+  echo 'log_level = "loud"' > "$tmp/config.toml"
+  if start notify; then exit 1; fi
+  sleep 3  # longer than RestartSec
+  systemctl --user show "$unit" -p ExecMainStatus -p NRestarts
+  test "$(systemctl --user show "$unit" --value -p ExecMainStatus)" = 78
+  test "$(systemctl --user show "$unit" --value -p NRestarts)" = 0
+)
 ```
 
-It prints `code=exited, status=78/CONFIG` once and the service is not started
-again. Without `RestartPreventExitStatus=78` it would restart every 2 seconds.
+The user manager on systemd 259 reported the following results.
+
+```text
+notify: 10/10 immediately healthy
+exec: 0/10 immediately healthy
+NRestarts=0
+ExecMainStatus=78
+```
 
 ## Stop
 
@@ -431,7 +487,7 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✗ SystemCallFilter=~@resources                                Service does not filter system calls                                               0.2
 ✗ SystemCallFilter=~@swap                                     Service does not filter system calls                                               0.2
 ✗ IPAddressDeny=                                              Service does not define an IP address allow list                                   0.2
-✓ NotifyAccess=                                               Service child processes cannot alter service state
+✗ NotifyAccess=                                               Service child processes may alter service state                                    0.2
 ✓ PrivateMounts=                                              Service cannot install system mounts
 ✓ LockPersonality=                                            Service cannot change ABI personality
 ✓ ProtectKernelTunables=                                      Service cannot alter kernel tunables (/proc/sys, …)
@@ -440,7 +496,7 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✓ RestrictAddressFamilies=~…                                  Service cannot allocate exotic sockets
 ✓ UMask=                                                      Files created by service are accessible only by service's own user by default
 
-→ Overall exposure level for holt.service: 7.8 EXPOSED :-(
+→ Overall exposure level for holt.service: 8.0 EXPOSED :-(
 ```
 
 Offline mode reads the unit file only. It does not see the installed unit, the
@@ -452,7 +508,7 @@ install**, and replace the block above with the new output, its date and its
 systemd-analyze security holt.service
 ```
 
-The exposure is 7.8 because this unit sets only the options listed under
+The exposure is 8.0 because this unit sets only the options listed under
 `systemd hardening` above. It sets no capability bounding set, system call
 filter or namespace restriction, and `NoNewPrivileges` is left off on purpose
 (see the note above). Any of those added later must be tested with the `sudo`

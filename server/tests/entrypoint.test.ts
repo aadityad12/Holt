@@ -101,10 +101,14 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
     async () => {
       const root = makeTempDir();
       const run = startEntry(writeConfig(root, 'log_level = "loud"\n'));
-      const { code } = await exitOf(run);
-      expect(code).toBe(78);
-      expect(run.stderr()).toContain("public_origin: is required");
-      expect(existsSync(join(root, "holt.db"))).toBe(false);
+      try {
+        const { code } = await exitOf(run);
+        expect(code).toBe(78);
+        expect(run.stderr()).toContain("public_origin: is required");
+        expect(existsSync(join(root, "holt.db"))).toBe(false);
+      } finally {
+        run.child.kill("SIGKILL");
+      }
     },
     CHILD_TEST_TIMEOUT_MS,
   );
@@ -114,7 +118,11 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
     async () => {
       const root = makeTempDir();
       const run = startEntry(join(root, "absent.toml"));
-      expect((await exitOf(run)).code).toBe(78);
+      try {
+        expect((await exitOf(run)).code).toBe(78);
+      } finally {
+        run.child.kill("SIGKILL");
+      }
     },
     CHILD_TEST_TIMEOUT_MS,
   );
@@ -193,9 +201,13 @@ agent_socket = "${root}/link/../web.sock.lock"
     try {
       await waitForHealth(socket);
       const second = startEntry(config);
-      const result = await exitOf(second);
-      expect(result.code).toBe(1);
-      expect(second.stderr()).toContain("already running");
+      try {
+        const result = await exitOf(second);
+        expect(result.code).toBe(1);
+        expect(second.stderr()).toContain("already running");
+      } finally {
+        second.child.kill("SIGKILL");
+      }
 
       expect((await getOverSocket(socket, "/healthz")).body).toBe('{"ok":true}');
       first.child.kill("SIGTERM");
@@ -288,11 +300,15 @@ agent_socket = "${root}/link/../web.sock.lock"
     const root = makeTempDir();
     const config = writeConfig(root);
     const socket = join(root, "web.sock");
-    execFileSync(process.execPath, [
-      "-e",
-      "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
-      socket,
-    ]);
+    execFileSync(
+      process.execPath,
+      [
+        "-e",
+        "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
+        socket,
+      ],
+      { timeout: EXIT_TIMEOUT_MS, killSignal: "SIGKILL" },
+    );
     const runs = Array.from({ length: 3 }, () => startEntry(config));
     try {
       // The winner keeps running; wait for the two losers to exit.

@@ -26,7 +26,7 @@ import {
   removeStaleSocket,
 } from "../src/sockets.js";
 import { startServer } from "../src/runtime.js";
-import { fixture, startChild } from "./child-helper.js";
+import { EXIT_TIMEOUT_MS, fixture, startChild, withDeadline } from "./child-helper.js";
 import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
 
 describe("removeStaleSocket", () => {
@@ -329,7 +329,9 @@ describe("acquireSocketLock", () => {
       expect(() => acquireSocketLock(path)).toThrow(/holt is already running/);
       // Killed, not asked to release: nothing runs in the holder.
       await holder.dispose();
-      expect(await holder.exited).toBeNull();
+      expect(
+        await withDeadline(holder.exited, EXIT_TIMEOUT_MS, "the lock holder did not exit"),
+      ).toBeNull();
       const lock = acquireSocketLock(path);
       lock.release();
     } finally {
@@ -348,7 +350,9 @@ describe("acquireSocketLock", () => {
     try {
       expect(() => acquireSocketLock(path)).toThrow(/already running/);
       holder.send("release");
-      expect(await holder.exited).toBe(0);
+      expect(
+        await withDeadline(holder.exited, EXIT_TIMEOUT_MS, "the lock holder did not exit"),
+      ).toBe(0);
       acquireSocketLock(path).release();
     } finally {
       await holder.dispose();
