@@ -4,14 +4,9 @@ import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { buildApp } from "../src/http.js";
-import {
-  createLogger,
-  knownErrorCode,
-  LOGGED_HEADERS,
-  REDACT_PATHS,
-  redactSecrets,
-} from "../src/logger.js";
+import { createLogger, knownErrorCode, LOGGED_HEADERS, REDACT_PATHS } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
+import { redact } from "../src/redact.js";
 import { listenOnUnixSocket } from "../src/sockets.js";
 import { collectStatus } from "../src/status.js";
 import { createLogCapture, getOverSocket, makeTempDir } from "./helpers.js";
@@ -90,7 +85,7 @@ describe("collectStatus", () => {
       const status = collectStatus(db, 1_000, 66_500);
       expect(status.version).toMatch(/^\d+\.\d+\.\d+/);
       expect(status.uptime_seconds).toBe(65);
-      expect(status.database).toEqual({ state: "ok", schema_version: 1 });
+      expect(status.database).toEqual({ state: "ok", schema_version: 2 });
     } finally {
       db.close();
     }
@@ -318,9 +313,9 @@ describe("logging", () => {
     });
   });
 
-  it("redactSecrets leaves the input unchanged and replaces binary data", () => {
+  it("redact leaves the input unchanged and replaces binary data", () => {
     const input = { nested: { token: "keep-me" }, bytes: Buffer.from("Authorization: secret") };
-    const output = redactSecrets(input) as { nested: { token: string }; bytes: string };
+    const output = redact(input) as { nested: { token: string }; bytes: string };
     expect(input.nested.token).toBe("keep-me");
     expect(output.nested.token).toBe("[Redacted]");
     expect(output.bytes).toBe("[Binary 21 bytes]");
@@ -887,8 +882,8 @@ describe("redactor robustness", () => {
         throw new Error("getter boom");
       },
     });
-    expect(redactSecrets(throwing)).toBe("[Unreadable]");
-    expect(redactSecrets({ nested: unreadable, token: "x" })).toEqual({
+    expect(redact(throwing)).toBe("[Unreadable]");
+    expect(redact({ nested: unreadable, token: "x" })).toEqual({
       nested: "[Unreadable]",
       token: "[Redacted]",
     });
@@ -906,7 +901,7 @@ describe("redactor robustness", () => {
     Object.assign(map, { token: "map-secret-1", info: "map-info" });
     const set = new Set([1]);
     Object.assign(set, { password: "set-secret-2" });
-    expect(redactSecrets({ map, set })).toEqual({
+    expect(redact({ map, set })).toEqual({
       map: { token: "[Redacted]", info: "map-info" },
       set: { password: "[Redacted]" },
     });

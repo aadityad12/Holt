@@ -37,19 +37,26 @@ function decodedPath(path: string): string {
   }
 }
 
+/** An onRequest hook that answers (401) a request that is not signed in and lets the rest through. */
+export type SignInGate = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+
 /**
- * Root-level onRequest hook: answers 401 to every request under the /api path
- * prefix until sign-in (#6) exists. It looks at the matched route pattern and at
- * the request path, both as sent and percent-decoded and in any letter case, so
- * the router cannot map a differently written path to an /api route.
- * #6 removes this hook and guards the /api plugin with the real check.
+ * Root-level onRequest hook: runs `gate` for every request under the /api path
+ * prefix. It looks at the matched route pattern and at the request path, both
+ * as sent and percent-decoded and in any letter case, so the router cannot map
+ * a differently written path to an /api route around the gate.
  */
-export async function denyApiPathUntilSignIn(
-  request: FastifyRequest,
-  reply: FastifyReply,
-): Promise<void> {
-  const path = sanitizeUrlPath(request.url);
-  if (isApiPath(request.routeOptions.url) || isApiPath(path) || isApiPath(decodedPath(path))) {
-    await denyAllUntilSignIn(request, reply);
-  }
+export function guardApiPaths(gate: SignInGate): SignInGate {
+  return async (request, reply) => {
+    const path = sanitizeUrlPath(request.url);
+    if (isApiPath(request.routeOptions.url) || isApiPath(path) || isApiPath(decodedPath(path))) {
+      await gate(request, reply);
+    }
+  };
 }
+
+/**
+ * Answers 401 to every request under the /api path prefix until sign-in (#6)
+ * exists. #6 replaces the gate with the real check.
+ */
+export const denyApiPathUntilSignIn: SignInGate = guardApiPaths(denyAllUntilSignIn);

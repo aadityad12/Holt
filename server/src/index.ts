@@ -119,7 +119,7 @@ export async function runServer(options: RunServerOptions): Promise<void> {
     }
     stopping = true;
     server.app.log.info({ signal }, "shutting down");
-    server.close().then(
+    server.close({ signal }).then(
       () => {
         finish(0);
       },

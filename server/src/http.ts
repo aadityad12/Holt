@@ -3,7 +3,8 @@ import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } 
 import type { Duplex } from "node:stream";
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from "fastify";
 import type { Logger } from "pino";
-import { denyAllUntilSignIn, denyApiPathUntilSignIn } from "./auth/deny-all.js";
+import { registerAuditApi, registerAuditPage } from "./audit-routes.js";
+import { denyAllUntilSignIn, guardApiPaths, type SignInGate } from "./auth/deny-all.js";
 import type { Db } from "./db.js";
 import { knownErrorCode } from "./logger.js";
 import { sanitizeUrlPath } from "./safe-url.js";
@@ -14,6 +15,20 @@ export interface AppDependencies {
   logger: Logger;
   /** When the server started, as Date.now() milliseconds. */
   startedAtMs?: number;
+  /**
+   * The check every signed-in route runs first: everything under /api and the
+   * pages such as /audit. Defaults to denying every request until sign-in (#6)
+   * exists. Tests pass a gate that lets requests through to reach the routes.
+   */
+  signInGate?: SignInGate;
+}
+
+/** The routes each app registered, in order, for tests that audit the route table. */
+const registeredRoutes = new WeakMap<object, { method: string; url: string }[]>();
+
+/** Every method and URL registered on `app`, HEAD routes Fastify adds included. */
+export function listRoutes(app: HoltApp): readonly { method: string; url: string }[] {
+  return registeredRoutes.get(app) ?? [];
 }
 
 const CLIENT_ERROR_BODY = '{"error":"bad_request"}';
@@ -54,6 +69,7 @@ export type HoltApp = FastifyInstance<Server, IncomingMessage, ServerResponse, L
 
 export function buildApp(deps: AppDependencies): HoltApp {
   const startedAtMs = deps.startedAtMs ?? Date.now();
+  const signInGate = deps.signInGate ?? denyAllUntilSignIn;
 
   const app = Fastify({
     loggerInstance: deps.logger,
@@ -82,18 +98,24 @@ export function buildApp(deps: AppDependencies): HoltApp {
   // A route's own log serializers would replace the ones that redact, and the
   // logger refuses them with a TypeError when the first request arrives. Fail
   // when the route is registered instead.
+  const routes: { method: string; url: string }[] = [];
+  registeredRoutes.set(app, routes);
   app.addHook("onRoute", (route) => {
     if (route.logSerializers !== undefined) {
       throw new Error(
         `route ${route.method.toString()} ${route.url}: logSerializers is not allowed`,
       );
     }
+    for (const method of Array.isArray(route.method) ? route.method : [route.method]) {
+      routes.push({ method, url: route.url });
+    }
   });
 
-  // Until sign-in exists (#6), nothing under /api/ is reachable, whichever
-  // plugin or file registered the route. This runs for every request, so a
-  // route added at the root as app.get("/api/x") is closed too.
-  app.addHook("onRequest", denyApiPathUntilSignIn);
+  // Nothing under /api/ is reachable without passing the sign-in gate (until
+  // sign-in exists, #6, nothing at all), whichever plugin or file registered
+  // the route. This runs for every request, so a route added at the root as
+  // app.get("/api/x") is closed too.
+  app.addHook("onRequest", guardApiPaths(signInGate));
 
   // Fastify's default 404 handler puts the raw URL, query string included, in
   // its log line and its response body. Log the path only and send a fixed body.
@@ -134,15 +156,22 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
   );
 
-  // Routes meant for signed-in users go in this plugin, behind the auth hook.
-  // Until sign-in (#6) exists the hook, like the root hook above, denies all.
+  // Routes meant for signed-in users go in these plugins, behind the sign-in
+  // gate. Until sign-in (#6) exists the gate, like the root hook above, denies
+  // all. A hook belongs to the routes of its plugin, so it runs however the
+  // request path is spelled.
   void app.register(
     async (api) => {
-      api.addHook("onRequest", denyAllUntilSignIn);
+      api.addHook("onRequest", signInGate);
       api.get("/status", async () => collectStatus(deps.db, startedAtMs));
+      registerAuditApi(api, deps.db);
     },
     { prefix: "/api" },
   );
+  void app.register(async (pages) => {
+    pages.addHook("onRequest", signInGate);
+    registerAuditPage(pages, deps.db);
+  });
 
   return app;
 }
