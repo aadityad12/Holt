@@ -9,6 +9,7 @@ import {
   parseConfig,
   resolveConfigPath,
 } from "../src/config.js";
+import { MAX_SOCKET_PATH_BYTES, maxSocketPathBytes } from "../src/socket-path.js";
 import { makeTempDir } from "./helpers.js";
 
 const VALID = `
@@ -35,6 +36,11 @@ function problemsOf(text: string, env: NodeJS.ProcessEnv = {}): readonly string[
     throw error;
   }
   throw new Error("expected the config to be refused");
+}
+
+/** Throws if the config is refused; returns the parsed config otherwise. */
+function accepted(text: string) {
+  return parseConfig(text, {});
 }
 
 describe("config parsing", () => {
@@ -131,10 +137,54 @@ describe("config parsing", () => {
     }
   });
 
-  it("rejects a socket path longer than the Unix limit", () => {
-    const long = `/run/holt/${"a".repeat(120)}.sock`;
-    const problems = problemsOf(VALID.replace("/run/holt/web.sock", long));
-    expect(problems[0]).toMatch(/^listen\.web_socket: must be at most 107 bytes/);
+  it("rejects a socket path longer than the platform's Unix limit, and accepts one of exactly the limit", () => {
+    const prefix = "/run/holt/";
+    const atLimit = `${prefix}${"a".repeat(MAX_SOCKET_PATH_BYTES - prefix.length)}`;
+    expect(Buffer.byteLength(atLimit)).toBe(MAX_SOCKET_PATH_BYTES);
+    expect(() => accepted(VALID.replace("/run/holt/web.sock", atLimit))).not.toThrow();
+    expect(() => accepted(VALID.replace("/run/holt/agent.sock", atLimit))).not.toThrow();
+
+    for (const key of ["web", "agent"]) {
+      const problems = problemsOf(VALID.replace(`/run/holt/${key}.sock`, `${atLimit}a`));
+      expect(problems).toEqual([
+        `listen.${key}_socket: must be at most ${String(MAX_SOCKET_PATH_BYTES)} bytes (the Unix socket path limit)`,
+      ]);
+    }
+  });
+
+  it("counts the limit in bytes, not characters", () => {
+    const multibyte = `/run/holt/${"é".repeat(Math.ceil(MAX_SOCKET_PATH_BYTES / 2))}`;
+    expect(multibyte.length).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES);
+    expect(problemsOf(VALID.replace("/run/holt/web.sock", multibyte))[0]).toMatch(
+      /^listen\.web_socket: must be at most/,
+    );
+  });
+
+  it("rejects a socket that is the other socket's lock file", () => {
+    expect(problemsOf(VALID.replace("/run/holt/agent.sock", "/run/holt/web.sock.lock"))).toEqual([
+      "listen.agent_socket: must differ from the lock file of listen.web_socket (listen.web_socket + .lock)",
+    ]);
+    expect(problemsOf(VALID.replace("/run/holt/web.sock", "/run/holt/agent.sock.lock"))).toEqual([
+      "listen.web_socket: must differ from the lock file of listen.agent_socket (listen.agent_socket + .lock)",
+    ]);
+  });
+
+  it("rejects a lock-file collision through another spelling of the path", () => {
+    for (const spelling of [
+      "/run/holt//web.sock.lock",
+      "/run/holt/./web.sock.lock",
+      "/run/holt/sub/../web.sock.lock",
+    ]) {
+      expect(problemsOf(VALID.replace("/run/holt/agent.sock", spelling))).toEqual([
+        "listen.agent_socket: must differ from the lock file of listen.web_socket (listen.web_socket + .lock)",
+      ]);
+    }
+  });
+
+  it("accepts sockets whose names only start like each other's lock files", () => {
+    for (const agent of ["/run/holt/web.sock.lock2", "/run/holt/other/web.sock.lock"]) {
+      expect(() => accepted(VALID.replace("/run/holt/agent.sock", agent))).not.toThrow();
+    }
   });
 
   it("reports invalid TOML without echoing the file content", () => {
@@ -215,5 +265,26 @@ describe("loadConfig", () => {
     } catch (error) {
       expect((error as ConfigError).problems).toEqual([`cannot read ${path} (ENOENT)`]);
     }
+  });
+});
+
+describe("MAX_SOCKET_PATH_BYTES", () => {
+  it("is 107 on Linux and 103 on macOS, the BSDs and any other platform", () => {
+    expect(maxSocketPathBytes("linux")).toBe(107);
+    for (const platform of [
+      "darwin",
+      "freebsd",
+      "openbsd",
+      "netbsd",
+      "sunos",
+      "aix",
+      "win32",
+    ] as const) {
+      expect(maxSocketPathBytes(platform)).toBe(103);
+    }
+  });
+
+  it("is the limit of the platform the tests run on", () => {
+    expect(MAX_SOCKET_PATH_BYTES).toBe(maxSocketPathBytes(process.platform));
   });
 });

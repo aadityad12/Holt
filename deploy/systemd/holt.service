@@ -14,7 +14,8 @@ WorkingDirectory=/opt/holt/app/server
 # start. /run/holt exists by then (RuntimeDirectory=), so the socket checks
 # really run, which they cannot on a first install done by hand. A failing
 # check stops the start. The check takes no start-up lock and uses probe
-# sockets with their own names, so it never touches the server's files.
+# sockets with their own names, so it never touches the server's sockets or
+# lock file. It does open and migrate holt.db.
 ExecStartPre=/usr/bin/node /opt/holt/app/server/dist/cli.js check
 ExecStart=/usr/bin/node /opt/holt/app/server/dist/index.js
 Restart=on-failure

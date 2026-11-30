@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "vitest";
 import { configSchema, type HoltConfig } from "../src/config.js";
+import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
 
 const tempDirs: string[] = [];
 
@@ -12,9 +13,6 @@ afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
-/** The longest Unix socket path Linux accepts. */
-const MAX_SOCKET_PATH_BYTES = 107;
 
 /**
  * Where temp dirs go: os.tmpdir(), unless a socket path inside it (the longest

@@ -111,8 +111,12 @@ and left out when it is not an absolute http or https URL.
 Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
 depth, including in the fields given to a child logger (`logger.child({...})`),
 in bindings added later (`logger.setBindings({...})`), and in an error. A child
-that supplies its own `formatters.log`, `formatters.bindings` or `serializers`
-cannot get around this: the redactor runs after them. There is no exception for `code`, because an opaque value such
+logger can only be created with the option `level`. Any other option to
+`logger.child(bindings, options)` (`redact`, `serializers`, `formatters`,
+`customLevels`, `hooks`, `mixin`, `msgPrefix`) throws a `TypeError`, because
+each of them can change what reaches the log. (Fastify also passes the logger's
+own serializers back to it, which is accepted because it changes nothing.)
+Routes may not set `logSerializers` either; registering one throws. There is no exception for `code`, because an opaque value such
 as a pairing code could be thrown under that name. To keep failures
 diagnosable, an error whose `code` is a known identifier gets a separate
 `errno_code` field: a system error name such as `ENOENT` or `EACCES`, or a
@@ -136,13 +140,24 @@ lock for it, and the kernel drops that lock when the process dies for any
 reason, `SIGKILL` included, so a crash cannot leave a lock behind. Only the
 `holt` user can write `/run/holt`, so no other local user, the `agent` user
 included, can create, replace or hold the lock file. The file is created with
-mode `0600`, is never removed (it holds no data), is tightened to `0600` if it
-has another mode, and is refused when it is a symlink or not a regular file.
+mode `0600` and is never removed. It holds no data: the lock only takes a kernel
+file lock and never writes, so the file stays empty. An existing file at that
+path is used only when it is a regular file (not a symlink) that belongs to the
+`holt` user, has a single hard link and is empty. It is then tightened to
+`0600` if it has another mode. Any other file, such as an unrelated database
+that happens to have that name, makes start-up fail with an error naming the
+path, and is left exactly as it was: no mode change, no journal change.
 The directory is resolved with the operating system's `realpath`, so every
 spelling of one socket path (a symlinked directory, a `..` that crosses a
 symlink) uses the same lock file. Releasing the lock only closes a handle, so
 shutdown cannot be held up by another process. The lock works the same on Linux
 and macOS.
+
+Neither socket may be the other's lock file: `listen.agent_socket` may not be
+`<web_socket>.lock` and `listen.web_socket` may not be `<agent_socket>.lock`.
+The config check compares the paths as written. At start-up the server compares
+them again with every symlink and `..` resolved, so two spellings of one file
+are caught too, and it refuses to start before it takes any lock.
 
 Only a socket file that nobody listens on (left by a crash) is replaced, and
 only by the instance that holds the lock, so two instances that start at once
@@ -174,12 +189,17 @@ never takes the start-up lock, never touches the real sockets or the
 `.lock` file, and never gives a probe the name of a configured socket or of its
 `.lock` file.
 
-The probe name is sized to the room the 107-byte path limit leaves in the
-socket's directory, so every socket path the server can bind also passes
-`check`. It is `.hc-` and 8 random characters when there is room, `.` and as
+The probe is built from the directory exactly as the config spells it, with no
+`..` or `//` collapsed, so it lands in the directory the server will bind in
+even when a `..` follows a symlink. Its name is sized to the room the platform's
+socket path limit leaves in that directory (107 bytes on Linux, 103 on macOS and
+the BSDs), so every socket path the server can bind also passes `check`. It is `.hc-` and 8 random characters when there is room, `.` and as
 many random characters as fit when there is less, and a single random character
 (`0-9`, `a-z`) when the directory leaves only 1 byte. A name that is already
-taken is skipped and another is tried, up to 8 times. A socket path that exists
+taken is skipped and another is tried, up to 8 times. The probe file is
+removed when Node closes the probe socket. `check` does not remove it by name
+afterwards, so it can never delete the probe of another `check` that picked the
+same name in the meantime. A socket path that exists
 but is not a socket (a file, or a dangling symlink) is a `FAIL`, because the
 server would refuse it too.
 
@@ -207,9 +227,12 @@ the service could not open them. Use `sudo -u holt holt-admin check`.
 | `64`      | bad command line                                                         |
 | `78`      | the config file is missing or invalid (one line per problem on `stderr`) |
 
-The server itself also exits with `78` on a bad config. The unit does not
-restart it in that case (`RestartPreventExitStatus=78`), because restarting
-cannot fix a config file.
+The server itself also exits with `78` on a bad config. When the main process
+exits `78` the unit does not restart it (`RestartPreventExitStatus=78`),
+because restarting cannot fix a config file. That setting applies to the main
+process only. When `ExecStartPre=` (`holt-admin check`) fails, with `78` or any
+other status, the start is retried by `Restart=on-failure` until
+`StartLimitBurst=` is reached, after which the unit stays `failed`.
 
 ## Stop
 
@@ -232,15 +255,15 @@ sudo -u holt sqlite3 /var/lib/holt/holt.db 'pragma integrity_check'   # ok
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                | Notes                                                                        |
-| ----------------------- | ---------------------- | ---------------------------------------------------------------------------- |
-| `public_origin`         | required               | exact origin browsers use: `https`, no path, no trailing slash               |
-| `data_dir`              | `/var/lib/holt`        | absolute path. Holds `holt.db`                                               |
-| `log_level`             | `info`                 | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                         |
-| `listen.web_socket`     | `/run/holt/web.sock`   | absolute path, at most 107 bytes                                             |
-| `listen.agent_socket`   | `/run/holt/agent.sock` | must differ from `web_socket` (compared as normalised paths). Not served yet |
-| `listen.dev_tcp`        | `""`                   | development only, see below                                                  |
-| `owner.tailscale_login` | `""`                   | used by the sign-in issue                                                    |
+| Key                     | Default                | Notes                                                                               |
+| ----------------------- | ---------------------- | ----------------------------------------------------------------------------------- |
+| `public_origin`         | required               | exact origin browsers use: `https`, no path, no trailing slash                      |
+| `data_dir`              | `/var/lib/holt`        | absolute path. Holds `holt.db`                                                      |
+| `log_level`             | `info`                 | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
+| `listen.web_socket`     | `/run/holt/web.sock`   | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
+| `listen.agent_socket`   | `/run/holt/agent.sock` | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
+| `listen.dev_tcp`        | `""`                   | development only, see below                                                         |
+| `owner.tailscale_login` | `""`                   | used by the sign-in issue                                                           |
 
 `listen.dev_tcp` is refused (exit `78`) unless `HOLT_DEV=1` is set, unless the
 value starts with `127.0.0.1:`, and whenever `NODE_ENV=production`. The unit

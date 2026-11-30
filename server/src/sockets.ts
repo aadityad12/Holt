@@ -11,11 +11,11 @@ import type { Server as HttpServer } from "node:http";
 import { connect, type Server } from "node:net";
 import { basename, dirname, join } from "node:path";
 import Database from "better-sqlite3";
+import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
+
+export { MAX_SOCKET_PATH_BYTES, maxSocketPathBytes } from "./socket-path.js";
 
 const SOCKET_MODE = 0o600;
-
-/** The longest Unix socket path Linux accepts (sun_path is 108 bytes, one is the NUL). */
-export const MAX_SOCKET_PATH_BYTES = 107;
 
 /** How long to wait for a listener to answer before treating the socket as in use. */
 const PROBE_TIMEOUT_MS = 2000;
@@ -72,8 +72,17 @@ function lockFilePath(socketPath: string): string {
 }
 
 /**
- * Makes sure the lock file exists, is a regular file (never a symlink), and has
- * mode 0600. Returns its identity so it can be checked again after it is opened.
+ * Makes sure the lock file exists and is one this code can use, and returns its
+ * identity so it can be checked again after it is opened.
+ *
+ * An existing file is adopted only when it is a regular file (never a symlink)
+ * owned by the current user, with a single link, and empty. The lock never
+ * writes to the file (see acquireSocketLock), so every lock file this code
+ * made is empty. Anything else, such as a database that happens to have this
+ * name, is refused and left exactly as it was: every check comes before the
+ * mode change. The directory is writable only by the service user, so nobody
+ * else can swap the file in between; its identity is checked again after the
+ * mode change and again after the lock is taken.
  */
 function prepareLockFile(path: string): { dev: number; ino: number } {
   try {
@@ -90,6 +99,7 @@ function prepareLockFile(path: string): { dev: number; ino: number } {
       throw error;
     }
   }
+  // lstat, not stat: a symlink is refused and never followed.
   const stat = lstatSync(path);
   if (stat.isSymbolicLink()) {
     throw new Error(`${path} is a symlink; refusing to use it as the start-up lock`);
@@ -97,14 +107,68 @@ function prepareLockFile(path: string): { dev: number; ino: number } {
   if (!stat.isFile()) {
     throw new Error(`${path} is not a regular file; refusing to use it as the start-up lock`);
   }
+  const euid = process.geteuid?.();
+  if (euid !== undefined && stat.uid !== euid) {
+    throw new Error(
+      `${path} is owned by uid ${stat.uid}, not by this process (uid ${euid}); refusing to use it as the start-up lock`,
+    );
+  }
+  if (stat.nlink !== 1) {
+    throw new Error(
+      `${path} has ${stat.nlink} hard links; refusing to use it as the start-up lock`,
+    );
+  }
+  if (stat.size !== 0) {
+    throw new Error(
+      `${path} is not empty (${stat.size} bytes), so it is not a Holt lock file; ` +
+        "refusing to use it as the start-up lock. Move it away if it is not needed",
+    );
+  }
   if ((stat.mode & 0o777) !== LOCK_MODE) {
     chmodSync(path, LOCK_MODE);
-    const mode = lstatSync(path).mode & 0o777;
-    if (mode !== LOCK_MODE) {
-      throw new Error(`${path} has mode ${mode.toString(8)}, expected 600`);
+    const after = lstatSync(path);
+    if (after.dev !== stat.dev || after.ino !== stat.ino) {
+      throw new Error(`${path} changed while it was being checked; refusing to use it`);
+    }
+    if ((after.mode & 0o777) !== LOCK_MODE) {
+      throw new Error(`${path} has mode ${(after.mode & 0o777).toString(8)}, expected 600`);
     }
   }
   return { dev: stat.dev, ino: stat.ino };
+}
+
+/** The spelling of a socket path with its directory resolved by realpath(3), as the lock does. */
+function realSocketPath(socketPath: string): string | undefined {
+  try {
+    return join(realpathSync.native(dirname(socketPath)), basename(socketPath));
+  } catch {
+    // A directory that does not exist cannot be shared with anything.
+    return undefined;
+  }
+}
+
+/**
+ * Throws when the two sockets, or either socket and either `<socket>.lock`
+ * file, are the same file once symlinks and `..` are resolved. The config check
+ * only compares spellings, so `/run/a/web.sock` and `/run/link/web.sock` pass
+ * it. A socket that is another socket's lock file would be unlinked as "stale"
+ * or locked as a database.
+ */
+export function assertDistinctSocketFiles(webSocket: string, agentSocket: string): void {
+  const web = realSocketPath(webSocket);
+  const agent = realSocketPath(agentSocket);
+  if (web === undefined || agent === undefined) {
+    return;
+  }
+  if (web === agent) {
+    throw new Error(`listen.web_socket and listen.agent_socket are the same file: ${web}`);
+  }
+  if (agent === `${web}.lock`) {
+    throw new Error(`listen.agent_socket is the lock file of listen.web_socket: ${agent}`);
+  }
+  if (web === `${agent}.lock`) {
+    throw new Error(`listen.web_socket is the lock file of listen.agent_socket: ${web}`);
+  }
 }
 
 /**
@@ -251,7 +315,7 @@ export async function listenOnUnixSocket(server: Server, path: string): Promise<
   const length = Buffer.byteLength(path);
   if (length > MAX_SOCKET_PATH_BYTES) {
     throw new Error(
-      `${path} is ${length} bytes; a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES}`,
+      `${path} is ${length} bytes; a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES} bytes on this platform`,
     );
   }
   await new Promise<void>((resolve, reject) => {

@@ -4,8 +4,21 @@ import { fileURLToPath } from "node:url";
 export const fixture = (name: string): string =>
   fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
 
+/**
+ * The time budget of a test that runs child processes. A test starts its
+ * children (READY_TIMEOUT_MS, in parallel), waits for them to finish
+ * (EXIT_TIMEOUT_MS), and then cleans up (kill and reap, well inside
+ * CLEANUP_MARGIN_MS). The three must fit in the test timeout, or vitest would
+ * give up in the middle of a wait and skip the cleanup that kills the children.
+ */
 /** How long a child may take to print its ready line. Includes starting tsx. */
-const READY_TIMEOUT_MS = 20_000;
+export const READY_TIMEOUT_MS = 8_000;
+/** How long children that were told to finish may take to exit. */
+export const EXIT_TIMEOUT_MS = 8_000;
+/** Time kept back for killing and reaping children after a failed wait. */
+export const CLEANUP_MARGIN_MS = 5_000;
+/** The vitest timeout for a test that uses children. */
+export const CHILD_TEST_TIMEOUT_MS = 30_000;
 
 export interface Child {
   stdout: () => string;

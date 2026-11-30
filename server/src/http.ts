@@ -79,6 +79,17 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
   });
 
+  // A route's own log serializers would replace the ones that redact, and the
+  // logger refuses them with a TypeError when the first request arrives. Fail
+  // when the route is registered instead.
+  app.addHook("onRoute", (route) => {
+    if (route.logSerializers !== undefined) {
+      throw new Error(
+        `route ${route.method.toString()} ${route.url}: logSerializers is not allowed`,
+      );
+    }
+  });
+
   // Until sign-in exists (#6), nothing under /api/ is reachable, whichever
   // plugin or file registered the route. This runs for every request, so a
   // route added at the root as app.get("/api/x") is closed too.

@@ -2,6 +2,7 @@ import { createServer } from "node:net";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
 import { closeServer, listenOnUnixSocket } from "../src/sockets.js";
 import { createLogCapture, makeTempDir } from "./helpers.js";
 
@@ -57,8 +58,8 @@ agent_socket = "${agentSocket}"
 
 /** A directory under `root` that leaves exactly `room` bytes for a socket file name. */
 function dirWithRoom(root: string, room: number): string {
-  // The path limit is 107 bytes: directory, "/", then the name.
-  const total = 107 - room - 1;
+  // The path limit is MAX_SOCKET_PATH_BYTES: directory, "/", then the name.
+  const total = MAX_SOCKET_PATH_BYTES - room - 1;
   const dir = join(root, "d".repeat(total - Buffer.byteLength(root) - 1));
   mkdirSync(dir);
   expect(Buffer.byteLength(dir)).toBe(total);
@@ -99,7 +100,7 @@ describe("holt-admin check probe names", () => {
     const root = makeTempDir();
     const dir = dirWithRoom(root, 1);
     const web = join(dir, "w");
-    expect(Buffer.byteLength(web)).toBe(107);
+    expect(Buffer.byteLength(web)).toBe(MAX_SOCKET_PATH_BYTES);
     const result = await check(root, web);
     expect(result.code).toBe(0);
     expect(result.stdout).toMatch(/^PASS web_socket:/m);

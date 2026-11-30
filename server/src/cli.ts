@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-import { accessSync, constants, lstatSync, statSync, unlinkSync } from "node:fs";
+import { accessSync, constants, lstatSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { randomInt } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
   ConfigError,
   EXIT_CONFIG,
@@ -130,8 +130,21 @@ function pickProbeName(room: number, skip: ReadonlySet<string>): string | undefi
 }
 
 /**
+ * The directory part of a socket path, exactly as it is spelled, trailing
+ * slash included (`/run/holt//web.sock` gives `/run/holt//`). It is not
+ * normalised: `path.join` and `path.dirname` collapse a `..` before the
+ * filesystem follows a symlink, which names a different directory when the
+ * `..` follows a symlink. The server hands the configured string to bind(2)
+ * unchanged, so the probe has to be built from the same spelling.
+ */
+function directoryPrefix(socketPath: string): string {
+  return socketPath.slice(0, socketPath.lastIndexOf("/") + 1);
+}
+
+/**
  * Binds a throwaway socket next to the real one, so a running server's socket
- * is never touched. The probe name is sized to fit wherever the real path fits.
+ * is never touched. The probe path is the configured directory spelling plus a
+ * new name, sized to fit wherever the real path fits.
  */
 async function checkSocket(
   label: string,
@@ -139,11 +152,12 @@ async function checkSocket(
   reserved: ReadonlySet<string>,
 ): Promise<CheckResult> {
   const name = label;
-  const dir = dirname(socketPath);
+  const prefix = directoryPrefix(socketPath);
+  const dir = prefix.replace(/\/+$/, "") || "/";
   try {
-    statSync(dir);
+    statSync(prefix);
   } catch (error) {
-    if (isMissingFile(error) && resolve(dir) === SYSTEMD_RUNTIME_DIR) {
+    if (isMissingFile(error) && resolve(prefix) === SYSTEMD_RUNTIME_DIR) {
       return {
         status: "SKIP",
         name,
@@ -165,15 +179,15 @@ async function checkSocket(
     }
   }
 
-  // The probe name is sized to the room the path limit leaves next to the real
-  // socket, so every path the server accepts can also be checked. It can be as
-  // short as one byte.
-  const room = MAX_SOCKET_PATH_BYTES - Buffer.byteLength(join(dir, "x")) + 1;
+  // The probe name is sized to the room the path limit leaves after the
+  // directory, so every path the server accepts can also be checked. It can be
+  // as short as one byte.
+  const room = MAX_SOCKET_PATH_BYTES - Buffer.byteLength(prefix);
   if (room < 1) {
     return {
       status: "FAIL",
       name,
-      detail: `${dir} leaves no room for a file name; a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES} bytes`,
+      detail: `${dir} leaves no room for a file name; a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES} bytes on this platform`,
     };
   }
   const skip = new Set(reserved);
@@ -184,7 +198,7 @@ async function checkSocket(
       break;
     }
     skip.add(probeName);
-    const attemptResult = await tryProbe(name, dir, join(dir, probeName));
+    const attemptResult = await tryProbe(name, dir, `${prefix}${probeName}`);
     result = attemptResult.result;
     if (!attemptResult.collided) {
       break;
@@ -193,17 +207,18 @@ async function checkSocket(
   return result;
 }
 
-/** Binds and removes one probe socket. `collided` is true when the name was already taken. */
+/**
+ * Binds and closes one probe socket. `collided` is true when the name was
+ * already taken. The file is removed by Node when the server closes, and by
+ * nothing else: an unlink by name afterwards could delete the probe of a
+ * second check that has just picked the same name.
+ */
 async function tryProbe(
   name: string,
   dir: string,
   probe: string,
 ): Promise<{ result: CheckResult; collided: boolean }> {
   const server = createServer();
-  let bound = false;
-  server.once("listening", () => {
-    bound = true;
-  });
   let result: CheckResult;
   let collided = false;
   try {
@@ -215,16 +230,6 @@ async function tryProbe(
     result = { status: "FAIL", name, detail: errorText(error) };
   } finally {
     await closeServer(server);
-  }
-  if (bound) {
-    // Closing the server already removes the file; this covers a close that did not.
-    try {
-      unlinkSync(probe);
-    } catch (error) {
-      if (!isMissingFile(error)) {
-        result = { status: "FAIL", name, detail: `could not remove ${probe}: ${errorText(error)}` };
-      }
-    }
   }
   return { result, collided };
 }

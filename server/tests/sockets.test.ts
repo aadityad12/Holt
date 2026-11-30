@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -13,9 +14,12 @@ import {
 } from "node:fs";
 import { connect, createServer } from "node:net";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import Database from "better-sqlite3";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
 import {
   acquireSocketLock,
+  assertDistinctSocketFiles,
   closeServer,
   listenOnUnixSocket,
   removeStaleSocket,
@@ -196,6 +200,117 @@ describe("acquireSocketLock", () => {
     }
   });
 
+  describe("adopting an existing lock file", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /** What a test needs to see that a refused file was left exactly as it was. */
+    function snapshot(path: string): { mode: number; bytes: string; mtimeMs: number; ino: number } {
+      const stat = lstatSync(path);
+      return {
+        mode: stat.mode & 0o777,
+        bytes: readFileSync(path).toString("hex"),
+        mtimeMs: stat.mtimeMs,
+        ino: stat.ino,
+      };
+    }
+
+    it("refuses an unrelated SQLite database, and leaves its mode, journal mode and bytes alone", () => {
+      const dir = makeTempDir();
+      const lockPath = join(dir, "web.sock.lock");
+      const other = new Database(lockPath);
+      other.pragma("journal_mode = WAL");
+      other.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)");
+      other.exec("INSERT INTO notes (body) VALUES ('keep me')");
+      other.pragma("wal_checkpoint(TRUNCATE)");
+      other.close();
+      chmodSync(lockPath, 0o640);
+      const before = snapshot(lockPath);
+      const names = readdirSync(dir).sort();
+
+      expect(() => acquireSocketLock(join(dir, "web.sock"))).toThrow(
+        new RegExp(`${lockPath.replaceAll(".", "\\.")} is not empty`),
+      );
+
+      expect(snapshot(lockPath)).toEqual(before);
+      // No -wal, -shm or journal file appeared, and the file is still in WAL mode.
+      expect(readdirSync(dir).sort()).toEqual(names);
+      const check = new Database(lockPath, { readonly: true, fileMustExist: true });
+      expect(check.pragma("journal_mode", { simple: true })).toBe("wal");
+      expect(check.prepare("SELECT body FROM notes").pluck().get()).toBe("keep me");
+      check.close();
+    });
+
+    it("refuses any non-empty file, even one with an unreadable mode, without touching it", () => {
+      for (const mode of [0o644, 0o000]) {
+        const dir = makeTempDir();
+        const lockPath = join(dir, "web.sock.lock");
+        writeFileSync(lockPath, "not a lock", { mode });
+        chmodSync(lockPath, mode);
+        const { ino } = lstatSync(lockPath);
+        expect(() => acquireSocketLock(join(dir, "web.sock"))).toThrow(/is not empty/);
+        // chmod happens only after the file is accepted.
+        expect(lstatSync(lockPath).mode & 0o777).toBe(mode);
+        expect(lstatSync(lockPath).ino).toBe(ino);
+        chmodSync(lockPath, 0o600);
+        expect(readFileSync(lockPath, "utf8")).toBe("not a lock");
+      }
+    });
+
+    it("refuses a file owned by another user and does not change its mode", () => {
+      const dir = makeTempDir();
+      const lockPath = join(dir, "web.sock.lock");
+      writeFileSync(lockPath, "", { mode: 0o644 });
+      chmodSync(lockPath, 0o644);
+      const own = process.geteuid?.() ?? 0;
+      // The file is ours; pretend this process is someone else.
+      vi.spyOn(process, "geteuid").mockReturnValue(own + 1);
+      expect(() => acquireSocketLock(join(dir, "web.sock"))).toThrow(
+        new RegExp(`owned by uid ${String(own)}, not by this process \\(uid ${String(own + 1)}\\)`),
+      );
+      vi.restoreAllMocks();
+      expect(lstatSync(lockPath).mode & 0o777).toBe(0o644);
+    });
+
+    it("refuses a file with more than one hard link and does not change its mode", () => {
+      const dir = makeTempDir();
+      const lockPath = join(dir, "web.sock.lock");
+      writeFileSync(lockPath, "", { mode: 0o644 });
+      chmodSync(lockPath, 0o644);
+      linkSync(lockPath, join(dir, "elsewhere"));
+      expect(() => acquireSocketLock(join(dir, "web.sock"))).toThrow(/2 hard links/);
+      expect(lstatSync(lockPath).mode & 0o777).toBe(0o644);
+    });
+
+    it("refuses a FIFO without waiting on it", () => {
+      const dir = makeTempDir();
+      execFileSync("mkfifo", [join(dir, "web.sock.lock")]);
+      expect(() => acquireSocketLock(join(dir, "web.sock"))).toThrow(/not a regular file/);
+    });
+
+    it("accepts an empty file of its own, a fresh one and one used before, and keeps it empty", () => {
+      const dir = makeTempDir();
+      const path = join(dir, "web.sock");
+      const fresh = acquireSocketLock(path);
+      expect(lstatSync(fresh.path).size).toBe(0);
+      fresh.release();
+      expect(lstatSync(fresh.path).size).toBe(0);
+
+      const again = acquireSocketLock(path);
+      expect(again.path).toBe(fresh.path);
+      expect(lstatSync(again.path).size).toBe(0);
+      again.release();
+
+      // An empty file somebody else left, owned by us, is adopted and tightened.
+      const lockPath = join(dir, "other.sock.lock");
+      writeFileSync(lockPath, "", { mode: 0o640 });
+      chmodSync(lockPath, 0o640);
+      acquireSocketLock(join(dir, "other.sock")).release();
+      expect(lstatSync(lockPath).mode & 0o777).toBe(0o600);
+    });
+  });
+
   it("fails clearly when the socket directory does not exist", () => {
     const path = join(makeTempDir(), "missing", "web.sock");
     expect(() => acquireSocketLock(path)).toThrow(/cannot take the start-up lock.*ENOENT/);
@@ -239,6 +354,8 @@ describe("acquireSocketLock", () => {
     }
   }, 30_000);
 
+  // Passes by construction now that the lock is a file. It guards against
+  // reintroducing an abstract-namespace lock that any local user could squat.
   it.skipIf(process.platform !== "linux")(
     "is not blocked, and not delayed, by a process on the old abstract-socket name",
     async () => {
@@ -272,30 +389,77 @@ describe("acquireSocketLock", () => {
 });
 
 describe("listenOnUnixSocket", () => {
-  it("rejects a path longer than 107 bytes before listening", async () => {
+  const limitMessage = new RegExp(`at most ${String(MAX_SOCKET_PATH_BYTES)} bytes`);
+
+  it("rejects a path one byte over the platform limit before listening", async () => {
     const server = createServer();
-    const path = `/${"a".repeat(107)}`;
-    expect(Buffer.byteLength(path)).toBe(108);
-    await expect(listenOnUnixSocket(server, path)).rejects.toThrow(/at most 107/);
+    const path = `/${"a".repeat(MAX_SOCKET_PATH_BYTES)}`;
+    expect(Buffer.byteLength(path)).toBe(MAX_SOCKET_PATH_BYTES + 1);
+    await expect(listenOnUnixSocket(server, path)).rejects.toThrow(limitMessage);
     expect(server.listening).toBe(false);
   });
 
   it("counts bytes, not characters", async () => {
     const server = createServer();
-    // 60 characters, 120 bytes.
-    await expect(listenOnUnixSocket(server, `/${"é".repeat(60)}`)).rejects.toThrow(/at most 107/);
+    const characters = Math.ceil(MAX_SOCKET_PATH_BYTES / 2) + 1;
+    const path = `/${"é".repeat(characters)}`;
+    expect(path.length).toBeLessThanOrEqual(MAX_SOCKET_PATH_BYTES);
+    expect(Buffer.byteLength(path)).toBeGreaterThan(MAX_SOCKET_PATH_BYTES);
+    await expect(listenOnUnixSocket(server, path)).rejects.toThrow(limitMessage);
   });
 
-  it("accepts a path of exactly 107 bytes", async () => {
+  it("accepts a path of exactly the platform limit", async () => {
     const dir = makeTempDir();
-    const room = 107 - Buffer.byteLength(`${dir}/`);
+    const room = MAX_SOCKET_PATH_BYTES - Buffer.byteLength(`${dir}/`);
     // Only meaningful when the temp dir leaves room for a name.
     expect(room).toBeGreaterThan(0);
     const path = `${dir}/${"b".repeat(room)}`;
-    expect(Buffer.byteLength(path)).toBe(107);
+    expect(Buffer.byteLength(path)).toBe(MAX_SOCKET_PATH_BYTES);
     const server = createServer();
     await listenOnUnixSocket(server, path);
     await closeServer(server);
+  });
+});
+
+describe("assertDistinctSocketFiles", () => {
+  it("accepts two different sockets, and a socket directory that does not exist", () => {
+    const dir = makeTempDir();
+    expect(() => {
+      assertDistinctSocketFiles(join(dir, "web.sock"), join(dir, "agent.sock"));
+    }).not.toThrow();
+    expect(() => {
+      assertDistinctSocketFiles(join(dir, "web.sock"), join(dir, "missing", "web.sock"));
+    }).not.toThrow();
+    expect(() => {
+      assertDistinctSocketFiles(join(dir, "web.sock"), join(dir, "a", "web.sock.lock2"));
+    }).not.toThrow();
+  });
+
+  it("refuses the same file spelled through a symlinked directory, or through a '..' over a symlink", () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, "a", "b"), { recursive: true });
+    symlinkSync(join(dir, "a"), join(dir, "link"));
+    symlinkSync(join(dir, "a", "b"), join(dir, "deep"));
+    const web = join(dir, "a", "web.sock");
+    expect(() => {
+      assertDistinctSocketFiles(web, join(dir, "link", "web.sock"));
+    }).toThrow(/are the same file/);
+    // deep/.. is a (the filesystem answer), not dir.
+    expect(() => {
+      assertDistinctSocketFiles(web, `${join(dir, "deep")}/../web.sock`);
+    }).toThrow(/are the same file/);
+  });
+
+  it("refuses a socket that is the lock file of the other, in either direction", () => {
+    const dir = makeTempDir();
+    const link = join(makeTempDir(), "link");
+    symlinkSync(dir, link);
+    expect(() => {
+      assertDistinctSocketFiles(join(dir, "web.sock"), join(link, "web.sock.lock"));
+    }).toThrow(/listen\.agent_socket is the lock file of listen\.web_socket/);
+    expect(() => {
+      assertDistinctSocketFiles(join(link, "agent.sock.lock"), join(dir, "agent.sock"));
+    }).toThrow(/listen\.web_socket is the lock file of listen\.agent_socket/);
   });
 });
 
@@ -313,6 +477,44 @@ describe("start-up with the lock held elsewhere", () => {
       .finally(() => {
         holder.release();
       });
+  });
+});
+
+describe("start-up with colliding socket files", () => {
+  it("refuses an agent socket that is the web socket's lock file through a symlink, before it takes any lock or opens the database", async () => {
+    const root = makeTempDir();
+    const dir = join(root, "run");
+    mkdirSync(dir);
+    symlinkSync(dir, join(root, "link"));
+    // The config check sees two different spellings and accepts them.
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(dir, "web.sock"),
+        agent_socket: join(root, "link", "web.sock.lock"),
+      },
+    });
+    await expect(
+      startServer(config, { env: {}, logStream: createLogCapture().stream }),
+    ).rejects.toThrow(/listen\.agent_socket is the lock file of listen\.web_socket/);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(existsSync(join(root, "holt.db"))).toBe(false);
+  });
+
+  it("refuses the same socket named through two directory spellings", async () => {
+    const root = makeTempDir();
+    const dir = join(root, "run");
+    mkdirSync(dir);
+    symlinkSync(dir, join(root, "link"));
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(dir, "web.sock"),
+        agent_socket: join(root, "link", "web.sock"),
+      },
+    });
+    await expect(
+      startServer(config, { env: {}, logStream: createLogCapture().stream }),
+    ).rejects.toThrow(/are the same file/);
+    expect(existsSync(join(root, "holt.db"))).toBe(false);
   });
 });
 

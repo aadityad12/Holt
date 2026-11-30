@@ -13,12 +13,30 @@ import { connect, type Socket } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import Fastify from "fastify";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ConfigError } from "../src/config.js";
-import { openDatabase } from "../src/db.js";
+import type { Db } from "../src/db.js";
 import { shutdown, splitShutdownBudget, startServer } from "../src/runtime.js";
-import { listenOnUnixSocket } from "../src/sockets.js";
+import { acquireSocketLock, listenOnUnixSocket } from "../src/sockets.js";
 import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
+
+// Every database handle the server opens is recorded here, so a test can look
+// at the handle of a start-up that failed and was never returned to the caller.
+const opened = vi.hoisted(() => ({ handles: [] as Db[] }));
+
+vi.mock("../src/db.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/db.js")>();
+  return {
+    ...actual,
+    openDatabase: (...args: Parameters<typeof actual.openDatabase>) => {
+      const db = actual.openDatabase(...args);
+      opened.handles.push(db);
+      return db;
+    },
+  };
+});
+
+const { openDatabase } = await import("../src/db.js");
 
 describe("startServer start-up lock", () => {
   /** A socket file left by a process that died without closing its server. */
@@ -249,15 +267,50 @@ describe("startServer", () => {
     await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
   });
 
-  it("closes the database again when startup fails", async () => {
+  it("releases the start-up lock when startup fails before the database is opened", async () => {
     const config = makeConfig(makeTempDir());
     writeFileSync(config.listen.web_socket, "not a socket");
+    opened.handles.length = 0;
     await expect(
       startServer(config, { env: {}, logStream: createLogCapture().stream }),
-    ).rejects.toThrow();
-    // The database can be opened and locked again, so the failed start did not keep it.
-    const db = openDatabase(config.data_dir);
-    db.close();
+    ).rejects.toThrow(/not a socket/);
+    // The stale-socket check fails first: the database was never opened.
+    expect(opened.handles).toHaveLength(0);
+    acquireSocketLock(config.listen.web_socket).release();
+  });
+
+  it("closes the opened database, the web socket and the lock when a later listener fails", async () => {
+    const root = makeTempDir();
+    // Hold the development port, so the listener that starts last cannot bind.
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const address = blocker.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(root, "web.sock"),
+        agent_socket: join(root, "agent.sock"),
+        dev_tcp: `127.0.0.1:${port}`,
+      },
+    });
+    opened.handles.length = 0;
+    try {
+      await expect(
+        startServer(config, { env: { HOLT_DEV: "1" }, logStream: createLogCapture().stream }),
+      ).rejects.toMatchObject({ code: "EADDRINUSE" });
+
+      // The database was opened, and startServer closed that very handle.
+      expect(opened.handles).toHaveLength(1);
+      expect(opened.handles[0]?.open).toBe(false);
+      // The web socket was bound before the failure and is gone again.
+      expect(existsSync(config.listen.web_socket)).toBe(false);
+      // The start-up lock is free: a second acquire succeeds.
+      acquireSocketLock(config.listen.web_socket).release();
+      // And the database can be opened again.
+      openDatabase(config.data_dir).close();
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    }
   });
 });
 

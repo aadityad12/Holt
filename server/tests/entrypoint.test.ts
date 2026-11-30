@@ -146,7 +146,13 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
     }
   }, 30_000);
 
-  it("exits 0 when SIGTERM arrives while it is still starting", async () => {
+  // This proves the handlers exist before start-up begins: Node's default
+  // action for SIGTERM would kill the process (signal, no exit code 0). It
+  // cannot prove that a signal that arrives during start-up is remembered,
+  // because the wait for the database lock blocks the event loop, so the
+  // signal is only dispatched after start-up has finished. That part is tested
+  // deterministically in signals.test.ts.
+  it("installs its signal handlers before start-up, so SIGTERM sent during start-up exits 0", async () => {
     const root = makeTempDir();
     const config = writeConfig(root);
     // Another process holds holt.db locked, so start-up waits in openDatabase,
@@ -180,6 +186,8 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
     }
   }, 30_000);
 
+  // Passes by construction now that the lock is a file. It guards against
+  // reintroducing an abstract-namespace lock that any local user could squat.
   it.skipIf(process.platform !== "linux")(
     "is not blocked or delayed by another user on the old abstract-socket lock name",
     async () => {

@@ -487,54 +487,161 @@ describe("child logger bindings", () => {
     expect(third).toMatchObject({ Password: "[Redacted]", part: "tx" });
   });
 
-  it("runs the redactor after a child's own formatters.log", () => {
-    const capture = createLogCapture();
-    const logger = createLogger("info", capture.stream);
-    const child = logger.child(
-      { part: "db" },
-      {
-        formatters: {
-          log: (object) => ({ ...object, token: "formatter-token-1", extra: { secret: "fmt-2" } }),
+  describe("child options", () => {
+    const attempts: [string, unknown][] = [
+      ["redact: []", { redact: [] }],
+      ["redact paths", { redact: { paths: ["nothing"] } }],
+      ["a req serializer", { serializers: { req: (value: unknown) => value } }],
+      ["an undefined err serializer", { serializers: { err: undefined } }],
+      ["a token serializer", { serializers: { token: () => "visible-token-1" } }],
+      ["a serializer that is not the logger's own", { serializers: { res: () => "x" } }],
+      ["a log formatter", { formatters: { log: (object: object) => object } }],
+      ["a bindings formatter", { formatters: { bindings: (bindings: object) => bindings } }],
+      ["a level formatter", { formatters: { level: (label: string) => ({ lvl: label }) } }],
+      [
+        "a level formatter with customLevels",
+        {
+          formatters: { level: (label: string) => ({ level: label }) },
+          customLevels: { audit: 35 },
         },
-      },
-    );
-    child.info({ keep: "visible", password: "call-pass-3" }, "formatted");
-    child.child({ more: 1 }).info({ code: "call-code-4" }, "grandchild keeps it");
+      ],
+      ["customLevels", { customLevels: { audit: 35 } }],
+      ["a mixin", { mixin: () => ({ token: "visible-token-2" }) }],
+      ["hooks", { hooks: { logMethod: () => undefined } }],
+      ["msgPrefix", { msgPrefix: "x " }],
+      ["a symbol key", { [Symbol.for("pino.serializers")]: {} }],
+      ["a redact option inherited from the prototype", Object.create({ redact: [] }) as object],
+      [
+        "a non-plain object",
+        new (class Options {
+          redact = [];
+        })(),
+      ],
+      ["an array", []],
+      ["a string", "info"],
+    ];
 
-    expect(capture.text()).not.toMatch(/(formatter-token|fmt|call-pass|call-code)-\d/);
-    const [first, second] = capture.entries();
-    expect(first).toMatchObject({
-      keep: "visible",
-      token: "[Redacted]",
-      extra: { secret: "[Redacted]" },
-      password: "[Redacted]",
+    it.each(attempts)("refuses %s", (_label, options) => {
+      const capture = createLogCapture();
+      const logger = createLogger("info", capture.stream);
+      expect(() => logger.child({ part: "db" }, options as never)).toThrow(TypeError);
+      expect(() => logger.child({ part: "db" }).child({ more: 1 }, options as never)).toThrow(
+        TypeError,
+      );
+      expect(capture.text()).toBe("");
     });
-    expect(second).toMatchObject({ code: "[Redacted]", more: 1 });
-  });
 
-  it("redacts the output of a child's own bindings formatter and serializers", () => {
-    const capture = createLogCapture();
-    const logger = createLogger("info", capture.stream);
-    const child = logger.child(
-      { part: "db" },
-      {
-        formatters: {
-          bindings: (bindings) => ({ ...bindings, password: "binding-pass-1" }),
-        },
-        serializers: {
-          err: () => ({ message: "custom", secret: "serializer-secret-3" }),
-          note: (value: unknown) => ({ value, token: "serializer-token-4" }),
-        },
-      },
-    );
-    child.info({ err: new Error("x"), note: "n" }, "custom");
+    it("names the refused option and says why", () => {
+      const logger = createLogger("info", createLogCapture().stream);
+      expect(() => logger.child({}, { redact: [] })).toThrow(
+        /option redact is not allowed, because it can bypass log redaction/,
+      );
+      expect(() => logger.child({}, { serializers: { err: undefined } } as never)).toThrow(
+        /serializers\.err would replace a log serializer/,
+      );
+    });
 
-    expect(capture.text()).not.toMatch(/(binding-pass|serializer-secret|serializer-token)-\d/);
-    expect(capture.entries()[0]).toMatchObject({
-      part: "db",
-      password: "[Redacted]",
-      err: { message: "custom", secret: "[Redacted]" },
-      note: { value: "n", token: "[Redacted]" },
+    it("keeps redacting the cookie and authorization paths after a refused child", () => {
+      const capture = createLogCapture();
+      const logger = createLogger("info", capture.stream);
+      expect(() => logger.child({}, { redact: [] })).toThrow(TypeError);
+      const child = logger.child({ part: "db" });
+      child.info(
+        { req: { headers: { cookie: "session=c-1", authorization: "Bearer a-2" } } },
+        "request",
+      );
+      expect(capture.text()).not.toMatch(/c-1|a-2/);
+      expect(capture.entries()[0]).toMatchObject({
+        req: { headers: { cookie: "[Redacted]", authorization: "[Redacted]" } },
+      });
+    });
+
+    it("still accepts level", () => {
+      const capture = createLogCapture();
+      const logger = createLogger("info", capture.stream);
+      const quiet = logger.child({ part: "db" }, { level: "warn" });
+      quiet.info("hidden");
+      quiet.warn("shown");
+      const loud = logger.child({ part: "db" }, { level: "debug" });
+      loud.debug("debug shown");
+      // An empty options object and a missing one are fine too.
+      logger.child({ a: 1 }, {}).info("empty options");
+      logger.child({ a: 2 }, undefined).info("no options");
+      expect(capture.entries().map((entry) => entry["msg"])).toEqual([
+        "shown",
+        "debug shown",
+        "empty options",
+        "no options",
+      ]);
+    });
+
+    it("accepts the call Fastify makes when it wraps the logger", () => {
+      const logger = createLogger("info", createLogCapture().stream);
+      const own = (logger as unknown as Record<symbol, unknown>)[Symbol.for("pino.serializers")];
+      // Fastify passes the logger's own serializers back, plus two keys set to undefined.
+      expect(() =>
+        logger.child({}, {
+          logger: undefined,
+          genReqId: undefined,
+          serializers: { ...(own as object) },
+        } as never),
+      ).not.toThrow();
+      expect(() => logger.child({}, { genReqId: () => "id" } as never)).toThrow(TypeError);
+    });
+
+    it("refuses options in Fastify's per-request logger too, and keeps logging redacted", async () => {
+      const { app, db, capture } = setup();
+      let refused = 0;
+      app.get("/bypass", (request) => {
+        for (const options of [
+          { redact: [] },
+          { serializers: { req: (value: unknown) => value } },
+          { formatters: { log: (object: object) => object } },
+        ]) {
+          try {
+            request.log.child({}, options as never);
+          } catch (error) {
+            if (error instanceof TypeError) {
+              refused += 1;
+            }
+          }
+        }
+        return { ok: true };
+      });
+      try {
+        await app.inject({
+          method: "GET",
+          url: "/bypass",
+          headers: { cookie: "holt_session=request-cookie-1", authorization: "Bearer req-auth-2" },
+        });
+      } finally {
+        await app.close();
+        db.close();
+      }
+      expect(refused).toBe(3);
+      expect(capture.text()).not.toMatch(/request-cookie-1|req-auth-2/);
+      const incoming = capture.entries().find((entry) => entry["msg"] === "incoming request");
+      const completed = capture.entries().find((entry) => entry["msg"] === "request completed");
+      expect(incoming?.["reqId"]).toMatch(/^[0-9a-f-]{36}$/);
+      expect(completed?.["reqId"]).toBe(incoming?.["reqId"]);
+      expect(incoming).toMatchObject({
+        req: { headers: { cookie: "[Redacted]", authorization: "[Redacted]" } },
+      });
+      expect(completed).toMatchObject({ res: { statusCode: 200 } });
+    });
+
+    it("refuses a route's own log serializers when the route is registered", async () => {
+      const { app, db } = setup();
+      try {
+        expect(() =>
+          app.get("/serializers", { logSerializers: { req: (value: unknown) => value } }, () => ({
+            ok: true,
+          })),
+        ).toThrow(/logSerializers is not allowed/);
+      } finally {
+        await app.close();
+        db.close();
+      }
     });
   });
 });

@@ -1,12 +1,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
 import { startServer } from "../src/runtime.js";
-import { acquireSocketLock } from "../src/sockets.js";
+import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
+import { acquireSocketLock, closeServer, listenOnUnixSocket } from "../src/sockets.js";
 import { createLogCapture, getOverSocket, makeTempDir } from "./helpers.js";
 
 const VALID_TOML = (root: string): string => `
@@ -159,13 +161,13 @@ describe("holt-admin check", () => {
     expect(result.stdout).toMatch(/^FAIL web_socket: .*not a socket/m);
   });
 
-  it("passes for a socket path of 102 bytes, which the server accepts, and leaves no probe behind", async () => {
+  it("passes for a socket path 5 bytes under the limit, which the server accepts, and leaves no probe behind", async () => {
     const root = makeTempDir();
-    const longDir = join(root, "d".repeat(100 - Buffer.byteLength(root) - 1));
+    const longDir = join(root, "d".repeat(MAX_SOCKET_PATH_BYTES - 7 - Buffer.byteLength(root) - 1));
     mkdirSync(longDir);
-    expect(Buffer.byteLength(longDir)).toBe(100);
+    expect(Buffer.byteLength(longDir)).toBe(MAX_SOCKET_PATH_BYTES - 7);
     const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/w`);
-    expect(Buffer.byteLength(`${longDir}/w`)).toBe(102);
+    expect(Buffer.byteLength(`${longDir}/w`)).toBe(MAX_SOCKET_PATH_BYTES - 5);
     const config = writeConfig(root, toml);
     const result = await run(["check"], { HOLT_CONFIG: config });
     expect(result.code).toBe(0);
@@ -173,12 +175,12 @@ describe("holt-admin check", () => {
     expect(readdirNames(longDir)).toEqual([]);
   });
 
-  it("passes for a socket path of exactly 107 bytes, the longest the server accepts", async () => {
+  it("passes for a socket path of exactly the platform limit, the longest the server accepts", async () => {
     const root = makeTempDir();
-    const longDir = join(root, "d".repeat(100 - Buffer.byteLength(root) - 1));
+    const longDir = join(root, "d".repeat(MAX_SOCKET_PATH_BYTES - 7 - Buffer.byteLength(root) - 1));
     mkdirSync(longDir);
     const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/${"w".repeat(6)}`);
-    expect(Buffer.byteLength(`${longDir}/wwwwww`)).toBe(107);
+    expect(Buffer.byteLength(`${longDir}/wwwwww`)).toBe(MAX_SOCKET_PATH_BYTES);
     const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
     expect(result.stdout).toMatch(/^PASS web_socket:/m);
     expect(readdirNames(longDir)).toEqual([]);
@@ -186,14 +188,38 @@ describe("holt-admin check", () => {
 
   it("passes when the directory leaves only 4 bytes for a file name", async () => {
     const root = makeTempDir();
-    const longDir = join(root, "d".repeat(102 - Buffer.byteLength(root) - 1));
+    const longDir = join(root, "d".repeat(MAX_SOCKET_PATH_BYTES - 5 - Buffer.byteLength(root) - 1));
     mkdirSync(longDir);
-    expect(Buffer.byteLength(longDir)).toBe(102);
+    expect(Buffer.byteLength(longDir)).toBe(MAX_SOCKET_PATH_BYTES - 5);
     const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/w`);
     const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
     expect(result.code).toBe(0);
     expect(result.stdout).toMatch(/^PASS web_socket:/m);
     expect(readdirNames(longDir)).toEqual([]);
+  });
+
+  it("builds the probe from the configured spelling, so a '..' that crosses a symlink names the directory the server binds in", async () => {
+    const root = makeTempDir();
+    // link -> a/b, so link/.. is a (what the kernel follows). Collapsing the
+    // '..' as text gives root/real instead, which does not exist.
+    mkdirSync(join(root, "a", "b"), { recursive: true });
+    mkdirSync(join(root, "a", "real"));
+    symlinkSync(join(root, "a", "b"), join(root, "link"));
+    expect(existsSync(join(root, "real"))).toBe(false);
+    const web = `${root}/link/../real/web.sock`;
+    const config = writeConfig(root, VALID_TOML(root).replace(`${root}/web.sock`, web));
+
+    // The server binds this exact string without trouble.
+    const server = createServer();
+    await listenOnUnixSocket(server, web);
+    await closeServer(server);
+    expect(readdirNames(join(root, "a", "real"))).toEqual([]);
+
+    const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.stdout).toMatch(/^PASS web_socket: a socket can be created in /m);
+    expect(result.code).toBe(0);
+    expect(existsSync(join(root, "real"))).toBe(false);
+    expect(readdirNames(join(root, "a", "real"))).toEqual([]);
   });
 
   it("fails when the socket path holds a regular file", async () => {

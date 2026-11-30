@@ -8,6 +8,7 @@ import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import {
   acquireSocketLock,
+  assertDistinctSocketFiles,
   closeServer,
   listenOnUnixSocket,
   removeStaleSocket,
@@ -145,6 +146,8 @@ export async function startServer(
   const logger = createLogger(config.log_level, options.logStream);
   logger.info("starting");
 
+  // The config check compares spellings only; this one follows symlinks.
+  assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
   const lock = acquireSocketLock(config.listen.web_socket);
   const extraServers: Server[] = [];
   let db: Db | undefined;

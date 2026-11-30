@@ -4,7 +4,15 @@ import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { loadMigrations, migrate, schemaVersion } from "../src/migrate.js";
-import { fixture, startChild, type Child } from "./child-helper.js";
+import {
+  CHILD_TEST_TIMEOUT_MS,
+  CLEANUP_MARGIN_MS,
+  EXIT_TIMEOUT_MS,
+  fixture,
+  READY_TIMEOUT_MS,
+  startChild,
+  type Child,
+} from "./child-helper.js";
 import { makeTempDir } from "./helpers.js";
 
 describe("database", () => {
@@ -75,22 +83,26 @@ describe("test child helper", () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
-  it("reports a signal death as a null exit code and disposes cleanly", async () => {
-    const child = await startChild(
-      script("process.stdout.write('ready\\n'); setTimeout(() => undefined, 60000);"),
-      [],
-      false,
-      "ready",
-    );
-    await child.dispose();
-    expect(await child.exited).toBeNull();
-    // Disposing again is harmless.
-    await child.dispose();
-  });
+  it(
+    "reports a signal death as a null exit code and disposes cleanly",
+    async () => {
+      const child = await startChild(
+        script("process.stdout.write('ready\\n'); setTimeout(() => undefined, 60000);"),
+        [],
+        false,
+        "ready",
+      );
+      await child.dispose();
+      expect(await child.exited).toBeNull();
+      // Disposing again is harmless.
+      await child.dispose();
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 });
 
 /** How long the concurrent children may take to finish once released. */
-const EXIT_DEADLINE_MS = 15_000;
+const EXIT_DEADLINE_MS = EXIT_TIMEOUT_MS;
 
 /** Rejects with `message` if `work` is still pending after `ms`. The timer never outlives the call. */
 async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
@@ -108,6 +120,13 @@ async function withDeadline<T>(work: Promise<T>, ms: number, message: string): P
 }
 
 describe("database start-up races", () => {
+  it("the child time budget fits in the test timeout, so cleanup always runs inside the test", () => {
+    // Ready, then exit, then cleanup: the sum must leave room before vitest gives up.
+    expect(READY_TIMEOUT_MS + EXIT_DEADLINE_MS + CLEANUP_MARGIN_MS).toBeLessThanOrEqual(
+      CHILD_TEST_TIMEOUT_MS,
+    );
+  });
+
   it("withDeadline rejects early when the work never finishes, and passes results through", async () => {
     await expect(withDeadline(Promise.resolve(7), 1000, "late")).resolves.toBe(7);
     await expect(withDeadline(new Promise<void>(() => undefined), 50, "stuck")).rejects.toThrow(
@@ -115,18 +134,22 @@ describe("database start-up races", () => {
     );
   });
 
-  it("a child that never exits is killed and reaped by the cleanup after the deadline", async () => {
-    const dir = makeTempDir();
-    const hang = join(dir, "hang.js");
-    writeFileSync(hang, "process.stdout.write('ready\\n'); setInterval(() => undefined, 1000);");
-    const child = await startChild(hang, [], false, "ready");
-    try {
-      await expect(withDeadline(child.exited, 100, "no exit")).rejects.toThrow(/no exit within/);
-    } finally {
-      await child.dispose();
-    }
-    expect(await child.exited).toBeNull();
-  });
+  it(
+    "a child that never exits is killed and reaped by the cleanup after the deadline",
+    async () => {
+      const dir = makeTempDir();
+      const hang = join(dir, "hang.js");
+      writeFileSync(hang, "process.stdout.write('ready\\n'); setInterval(() => undefined, 1000);");
+      const child = await startChild(hang, [], false, "ready");
+      try {
+        await expect(withDeadline(child.exited, 100, "no exit")).rejects.toThrow(/no exit within/);
+      } finally {
+        await child.dispose();
+      }
+      expect(await child.exited).toBeNull();
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 
   it("sets busy_timeout before it switches to WAL", () => {
     const pragma = vi.spyOn(Database.prototype, "pragma");
@@ -188,62 +211,70 @@ describe("database start-up races", () => {
     },
   );
 
-  it("waits for a lock held by another process while switching to WAL (busy_timeout is set first)", async () => {
-    const dir = makeTempDir();
-    const path = join(dir, "holt.db");
-    writeFileSync(path, "", { mode: 0o600 });
-    const holder = await startChild(fixture("lock-child.ts"), [path, "600"], true, "locked");
-    try {
-      // Blocks until the other process commits. Without a busy timeout this
-      // would throw SQLITE_BUSY at once.
-      const started = Date.now();
-      const db = openDatabase(dir);
+  it(
+    "waits for a lock held by another process while switching to WAL (busy_timeout is set first)",
+    async () => {
+      const dir = makeTempDir();
+      const path = join(dir, "holt.db");
+      writeFileSync(path, "", { mode: 0o600 });
+      const holder = await startChild(fixture("lock-child.ts"), [path, "600"], true, "locked");
       try {
-        expect(Date.now() - started).toBeGreaterThanOrEqual(200);
-        expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
-      } finally {
-        db.close();
-      }
-      expect(await holder.exited).toBe(0);
-    } finally {
-      await holder.dispose();
-    }
-  });
-
-  it("lets several processes initialise an empty data directory at the same moment", async () => {
-    const dir = makeTempDir();
-    const go = join(makeTempDir(), "go");
-    const children: Child[] = [];
-    try {
-      const started = await Promise.allSettled(
-        Array.from({ length: 4 }, async () => {
-          children.push(await startChild(fixture("db-child.ts"), [dir, go], true, "ready"));
-        }),
-      );
-      for (const result of started) {
-        if (result.status === "rejected") {
-          throw result.reason;
+        // Blocks until the other process commits. Without a busy timeout this
+        // would throw SQLITE_BUSY at once.
+        const started = Date.now();
+        const db = openDatabase(dir);
+        try {
+          expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+          expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+        } finally {
+          db.close();
         }
+        expect(await holder.exited).toBe(0);
+      } finally {
+        await holder.dispose();
       }
-      writeFileSync(go, "");
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 
-      // A child that never exits must fail the test here, early enough for the
-      // finally block to kill and reap every child before the vitest timeout.
-      const codes = await withDeadline(
-        Promise.all(children.map((child) => child.exited)),
-        EXIT_DEADLINE_MS,
-        "the children did not all exit",
-      );
-      expect(codes).toEqual([0, 0, 0, 0]);
-      for (const child of children) {
-        expect(child.stdout()).toContain("opened wal");
-        expect(child.stderr()).toBe("");
+  it(
+    "lets several processes initialise an empty data directory at the same moment",
+    async () => {
+      const dir = makeTempDir();
+      const go = join(makeTempDir(), "go");
+      const children: Child[] = [];
+      try {
+        const started = await Promise.allSettled(
+          Array.from({ length: 4 }, async () => {
+            children.push(await startChild(fixture("db-child.ts"), [dir, go], true, "ready"));
+          }),
+        );
+        for (const result of started) {
+          if (result.status === "rejected") {
+            throw result.reason;
+          }
+        }
+        writeFileSync(go, "");
+
+        // A child that never exits must fail the test here, early enough for the
+        // finally block to kill and reap every child before the vitest timeout.
+        const codes = await withDeadline(
+          Promise.all(children.map((child) => child.exited)),
+          EXIT_DEADLINE_MS,
+          "the children did not all exit",
+        );
+        expect(codes).toEqual([0, 0, 0, 0]);
+        for (const child of children) {
+          expect(child.stdout()).toContain("opened wal");
+          expect(child.stderr()).toBe("");
+        }
+        expect(statSync(join(dir, "holt.db")).mode & 0o777).toBe(0o600);
+      } finally {
+        await Promise.all(children.map((child) => child.dispose()));
       }
-      expect(statSync(join(dir, "holt.db")).mode & 0o777).toBe(0o600);
-    } finally {
-      await Promise.all(children.map((child) => child.dispose()));
-    }
-  }, 30_000);
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 });
 
 describe("migrations", () => {

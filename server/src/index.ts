@@ -10,16 +10,32 @@ import { startServer, type RunningServer } from "./runtime.js";
 
 export { getVersion } from "./version.js";
 
-function fail(error: unknown, configPath: string): never {
+/** Prints why start-up failed and returns the exit status to use. */
+function reportStartFailure(error: unknown, configPath: string): number {
   if (error instanceof ConfigError) {
     for (const line of formatConfigProblems(error, configPath)) {
       console.error(line);
     }
-    process.exit(EXIT_CONFIG);
+    return EXIT_CONFIG;
   }
   const message = error instanceof Error ? error.message : String(error);
   console.error(`holt: failed to start: ${message}`);
-  process.exit(1);
+  return 1;
+}
+
+/** The signals a running server shuts down on. */
+const SHUTDOWN_SIGNALS = ["SIGTERM", "SIGINT"] as const;
+
+/** What `runServer` listens on and calls. The defaults are the real process. */
+export interface RunServerOptions {
+  /** Starts the server. May reject, or throw at once. */
+  startServer: () => Promise<RunningServer>;
+  /** Called once with the exit status, after the signal handlers are removed. */
+  exit: (code: number) => void;
+  /** Prints why start-up failed and returns the exit status for it. */
+  reportStartFailure: (error: unknown) => number;
+  /** Where signals come from. Defaults to `process`. */
+  signals?: Pick<NodeJS.EventEmitter, "on" | "off">;
 }
 
 /**
@@ -28,15 +44,33 @@ function fail(error: unknown, configPath: string): never {
  * The handlers are installed before start-up, because Node's default action
  * for these signals is to kill the process at once. A signal that arrives
  * while the server is still starting is remembered; start-up finishes, then
- * the server shuts down and the process exits 0. A start-up failure still
- * exits with its own status.
+ * the server shuts down and `exit(0)` is called. A start-up failure exits with
+ * its own status, whether or not a signal came first. The handlers are removed
+ * just before `exit`, not earlier, so a second signal during shutdown is
+ * still ignored instead of killing the process half-way.
  */
-export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  const configPath = resolveConfigPath(env);
+export async function runServer(options: RunServerOptions): Promise<void> {
+  const signals = options.signals ?? process;
   let running: RunningServer | undefined;
   let pendingSignal: string | undefined;
   let stopping = false;
 
+  const handlers = SHUTDOWN_SIGNALS.map((signal) => {
+    const handler = (): void => {
+      if (running === undefined) {
+        pendingSignal ??= signal;
+      } else {
+        stop(running, signal);
+      }
+    };
+    return [signal, handler] as const;
+  });
+  const finish = (code: number): void => {
+    for (const [signal, handler] of handlers) {
+      signals.off(signal, handler);
+    }
+    options.exit(code);
+  };
   const stop = (server: RunningServer, signal: string): void => {
     if (stopping) {
       return;
@@ -45,36 +79,36 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
     server.app.log.info({ signal }, "shutting down");
     server.close().then(
       () => {
-        process.exit(0);
+        finish(0);
       },
       (error: unknown) => {
         server.app.log.error({ err: error }, "shutdown failed");
-        process.exit(1);
+        finish(1);
       },
     );
   };
-  const onSignal = (signal: string): void => {
-    if (running === undefined) {
-      pendingSignal ??= signal;
-    } else {
-      stop(running, signal);
-    }
-  };
-  process.on("SIGTERM", () => {
-    onSignal("SIGTERM");
-  });
-  process.on("SIGINT", () => {
-    onSignal("SIGINT");
-  });
+  for (const [signal, handler] of handlers) {
+    signals.on(signal, handler);
+  }
 
   try {
-    running = await startServer(loadConfig(configPath, env), { env });
+    running = await options.startServer();
   } catch (error) {
-    fail(error, configPath);
+    finish(options.reportStartFailure(error));
+    return;
   }
   if (pendingSignal !== undefined) {
     stop(running, pendingSignal);
   }
+}
+
+export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const configPath = resolveConfigPath(env);
+  await runServer({
+    startServer: () => startServer(loadConfig(configPath, env), { env }),
+    reportStartFailure: (error) => reportStartFailure(error, configPath),
+    exit: (code) => process.exit(code),
+  });
 }
 
 if (isEntrypoint(import.meta.url)) {

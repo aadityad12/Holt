@@ -237,60 +237,95 @@ function redactLogObject(object: Record<string, unknown>): Record<string, unknow
   return copy;
 }
 
-type Formatter = (...args: never[]) => unknown;
-
-/** A formatter's result as an object, redacted. Anything that is not an object becomes empty. */
-function redactResult(result: unknown): Record<string, unknown> {
-  return typeof result === "object" && result !== null
-    ? redactLogObject(result as Record<string, unknown>)
-    : {};
-}
+/** The pino symbol under which a logger keeps its serializers (Fastify reads it too). */
+const SERIALIZERS = Symbol.for("pino.serializers");
 
 /**
- * Child options that cannot weaken redaction. pino lets a child replace the
- * `log` and `bindings` formatters and any serializer. Each one a
- * caller supplies is composed with the redactor, which always runs last, so it
- * sees what the caller's code produced. Options that are not objects are passed
- * on unchanged, for pino to reject.
+ * The only options a child logger may be created with. Every other pino child
+ * option can change what reaches the log and is refused: `redact` replaces the
+ * redact paths, `serializers` and `formatters` replace the serializers and
+ * formatters that redact, `customLevels` changes how levels are written,
+ * `msgPrefix` changes the message, and what a later pino release adds is
+ * refused until it is reviewed here.
+ *
+ *  - `level`: a child may be quieter or louder. Fastify passes it for a route's
+ *    `logLevel`.
+ *  - `serializers`: Fastify passes the logger's own serializers back to it when
+ *    it wraps the logger, and a route's `logSerializers` when it has any.
+ *    Accepted only when every entry is the serializer the logger already has,
+ *    which changes nothing. Anything else is refused.
+ *  - `logger` and `genReqId`: Fastify sets both to `undefined` in that same
+ *    call. Accepted only as `undefined`.
  */
-function safeChildOptions(options: unknown): unknown {
-  if (typeof options !== "object" || options === null) {
-    return options;
-  }
-  const safe: Record<string, unknown> = { ...(options as Record<string, unknown>) };
+const CHILD_OPTION_KEYS: ReadonlySet<string> = new Set([
+  "level",
+  "serializers",
+  "logger",
+  "genReqId",
+]);
 
-  const formatters = safe["formatters"];
-  if (typeof formatters === "object" && formatters !== null) {
-    const composed: Record<string, unknown> = { ...(formatters as Record<string, unknown>) };
-    for (const name of ["log", "bindings"]) {
-      const custom = composed[name];
-      if (typeof custom === "function") {
-        composed[name] = (...args: never[]) => redactResult((custom as Formatter)(...args));
+/**
+ * Checks the options of a `child(bindings, options)` call and returns a fresh
+ * object holding only what is safe to hand to pino. Throws a TypeError for
+ * anything else. Each value is read once, so a getter cannot answer differently
+ * for the check and for pino, and keys that are inherited or that are symbols
+ * are refused too, because pino reads some options through the prototype chain.
+ */
+function safeChildOptions(parent: unknown, options: unknown): Record<string, unknown> | undefined {
+  if (options === undefined || options === null) {
+    return undefined;
+  }
+  if (typeof options !== "object" || Array.isArray(options)) {
+    throw new TypeError("logger.child() options must be an object");
+  }
+  const prototype = Object.getPrototypeOf(options) as unknown;
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError("logger.child() options must be a plain object");
+  }
+  const allowed = [...CHILD_OPTION_KEYS].join(", ");
+  const safe: Record<string, unknown> = {};
+  for (const key of Reflect.ownKeys(options)) {
+    if (typeof key !== "string" || !CHILD_OPTION_KEYS.has(key)) {
+      throw new TypeError(
+        `logger.child() option ${String(key)} is not allowed, because it can bypass log redaction (allowed: ${allowed})`,
+      );
+    }
+    const value = (options as Record<string, unknown>)[key];
+    if (key === "level") {
+      if (value !== undefined) {
+        safe[key] = value;
       }
+    } else if (key === "serializers") {
+      assertSameSerializers(parent, value);
+    } else if (value !== undefined) {
+      throw new TypeError(`logger.child() option ${key} must be undefined`);
     }
-    safe["formatters"] = composed;
-  }
-
-  const serializers = safe["serializers"];
-  if (typeof serializers === "object" && serializers !== null) {
-    const composed: Record<string | symbol, unknown> = {};
-    for (const key of Reflect.ownKeys(serializers)) {
-      const custom = (serializers as Record<string | symbol, unknown>)[key];
-      composed[key] =
-        typeof custom === "function"
-          ? (value: unknown) => redactSecrets((custom as (v: unknown) => unknown)(value))
-          : custom;
-    }
-    safe["serializers"] = composed;
   }
   return safe;
 }
 
+/** Throws unless `given` holds only serializers that the logger already has, entry for entry. */
+function assertSameSerializers(parent: unknown, given: unknown): void {
+  if (typeof given !== "object" || given === null) {
+    throw new TypeError("logger.child() option serializers must be an object");
+  }
+  const own = (parent as Record<symbol, unknown>)[SERIALIZERS];
+  const current = typeof own === "object" && own !== null ? (own as Record<string, unknown>) : {};
+  for (const key of Reflect.ownKeys(given)) {
+    const value = (given as Record<string | symbol, unknown>)[key];
+    if (typeof key !== "string" || value === undefined || current[key] !== value) {
+      throw new TypeError(
+        `logger.child() option serializers.${String(key)} would replace a log serializer, which can bypass log redaction`,
+      );
+    }
+  }
+}
+
 /**
  * pino's `formatters.log` runs on the fields of a log call, but not on
- * bindings. Bindings come in three ways, and each is redacted here:
+ * bindings. Bindings come in two ways, and each is redacted here:
  *  - `child(bindings, options)`: the bindings are redacted, and the options
- *    are made safe (see safeChildOptions).
+ *    may only be ones that cannot affect redaction (see safeChildOptions).
  *  - `setBindings(bindings)`, which adds bindings to an existing logger.
  * The methods are replaced on the root logger. Every child is created with
  * `Object.create(parent)`, so it inherits them and chained children are covered.
@@ -307,7 +342,7 @@ function redactBindings(logger: Logger): void {
       ? redactLogObject(bindings as Record<string, unknown>)
       : bindings;
   target.child = function redactedChild(this: unknown, bindings: unknown, options?: unknown) {
-    return baseChild.call(this, safeBindings(bindings), safeChildOptions(options));
+    return baseChild.call(this, safeBindings(bindings), safeChildOptions(this, options));
   };
   target.setBindings = function redactedSetBindings(this: unknown, bindings: unknown) {
     return baseSetBindings.call(this, safeBindings(bindings));

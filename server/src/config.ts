@@ -1,15 +1,13 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
 import { z } from "zod";
+import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
 
 export const DEFAULT_CONFIG_PATH = "/etc/holt/config.toml";
 
 /** Exit status for a bad config file (EX_CONFIG in sysexits.h). */
 export const EXIT_CONFIG = 78;
-
-/** The longest Unix socket path Linux accepts (sun_path is 108 bytes, one is the NUL). */
-const MAX_SOCKET_PATH_BYTES = 107;
 
 const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
@@ -82,6 +80,11 @@ const ownerSchema = z.strictObject({
   tailscale_login: str().default(""),
 });
 
+/** The lock file the server keeps next to a socket: `<name>.lock` in the same directory. */
+function lockPathOf(socket: string): string {
+  return join(dirname(socket), `${basename(socket)}.lock`);
+}
+
 export const configSchema = z
   .strictObject({
     public_origin: str().refine(isExactOrigin, {
@@ -97,10 +100,35 @@ export const configSchema = z
     owner: ownerSchema.prefault({}),
   })
   // Compare normalised paths, so /run/holt//web.sock and /run/holt/web.sock
-  // (the same file) count as equal.
-  .refine((config) => resolve(config.listen.web_socket) !== resolve(config.listen.agent_socket), {
-    path: ["listen", "agent_socket"],
-    error: "must differ from listen.web_socket",
+  // (the same file) count as equal. The server also keeps a `<socket>.lock`
+  // file next to each socket, so a socket may not be the other one's lock file
+  // either. (Symlinked directories are caught when the server starts.)
+  .superRefine((config, context) => {
+    const web = resolve(config.listen.web_socket);
+    const agent = resolve(config.listen.agent_socket);
+    if (web === agent) {
+      context.addIssue({
+        code: "custom",
+        path: ["listen", "agent_socket"],
+        message: "must differ from listen.web_socket",
+      });
+      return;
+    }
+    if (agent === lockPathOf(web)) {
+      context.addIssue({
+        code: "custom",
+        path: ["listen", "agent_socket"],
+        message: "must differ from the lock file of listen.web_socket (listen.web_socket + .lock)",
+      });
+    }
+    if (web === lockPathOf(agent)) {
+      context.addIssue({
+        code: "custom",
+        path: ["listen", "web_socket"],
+        message:
+          "must differ from the lock file of listen.agent_socket (listen.agent_socket + .lock)",
+      });
+    }
   });
 
 export type HoltConfig = z.infer<typeof configSchema>;
