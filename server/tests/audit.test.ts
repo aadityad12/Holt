@@ -1,8 +1,16 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   buildDetail,
   createAudit,
@@ -11,6 +19,7 @@ import {
   GENESIS_HASH,
   MAX_DETAIL_BYTES,
   NEVER_STORED_KEYS,
+  rowHash,
   textFingerprint,
   verifyAuditChain,
   type AuditEntry,
@@ -18,6 +27,7 @@ import {
 } from "../src/audit.js";
 import { runCli } from "../src/cli.js";
 import { loadConfig } from "../src/config.js";
+import * as database from "../src/db.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { createLogger } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
@@ -340,10 +350,10 @@ describe("detail", () => {
     }
   });
 
-  it("never stores body or title, even when an allowlist names them by mistake", () => {
+  it("excludes body and title from every configured allowlist", () => {
     for (const keys of Object.values(DETAIL_KEYS)) {
       for (const key of keys) {
-        expect(NEVER_STORED_KEYS.has(key)).toBe(false);
+        expect(NEVER_STORED_KEYS.has(key.toLowerCase())).toBe(false);
       }
     }
     expect([...NEVER_STORED_KEYS].sort()).toEqual(["body", "title"]);
@@ -388,7 +398,7 @@ describe("audit() never throws", () => {
       expect(line).toMatchObject({
         level: "error",
         msg: "audit write failed",
-        audit: { action: "server.start" },
+        reason: "SQLITE_ERROR",
       });
     } finally {
       db.close();
@@ -415,6 +425,45 @@ describe("audit() never throws", () => {
       expect(rows(db)).toEqual([]);
       expect(capture.text()).not.toContain("Not An Action");
       expect(capture.entries()[0]?.["msg"]).toBe("audit write failed");
+    } finally {
+      db.close();
+    }
+  });
+
+  it("keeps private text from a throwing detail out of the entire log", () => {
+    const db = migratedDb();
+    const capture = createLogCapture();
+    const privateText = "private text from a detail getter";
+    try {
+      const detail = new Proxy(
+        {},
+        {
+          ownKeys() {
+            throw Object.assign(new Error(privateText), { code: privateText });
+          },
+        },
+      );
+      expect(auditFor(db, capture)({ ...ENTRY, detail })).toEqual({ ok: false });
+      expect(capture.text().includes(privateText)).toBe(false);
+      expect(capture.entries()[0]).toMatchObject({
+        reason: "write_failed",
+        msg: "audit write failed",
+      });
+      expect(rows(db)).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("rejects a token-shaped action without storing or logging it", () => {
+    const db = migratedDb();
+    const capture = createLogCapture();
+    const token = tokenLike("ghp").toLowerCase();
+    try {
+      expect(auditFor(db, capture)({ ...ENTRY, action: `${token}.x` })).toEqual({ ok: false });
+      expect(rows(db)).toEqual([]);
+      expect(capture.text().includes(token)).toBe(false);
+      expect(capture.entries()[0]).toMatchObject({ msg: "audit write failed" });
     } finally {
       db.close();
     }
@@ -557,19 +606,92 @@ describe("holt-admin audit verify", () => {
     tamper(root, "DELETE FROM audit WHERE id = 2");
     const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
     expect(result.code).toBe(1);
-    expect(result.stdout).toMatch(
-      /^broken: row 3: its prev_hash is not the hash of the row before it/,
+    expect(result.stdout).toMatch(/^broken: row 3: expected row id 2/);
+  });
+
+  it.each([0, 3])(
+    "detects a removed suffix after %i intact rows, before and after an append",
+    async (intact) => {
+      const { root, config } = dataDirWithRows(5);
+      tamper(root, `DELETE FROM audit WHERE id > ${intact}`);
+      const verify = () => cli(["audit", "verify"], { HOLT_CONFIG: config });
+      const first = await verify();
+      expect.soft(first.code).toBe(1);
+      expect
+        .soft(first.stdout)
+        .toBe(
+          `broken: row ${intact + 1}: rows after id ${intact} were removed (${intact} rows before it are intact)\n`,
+        );
+      // The first verification appended its own event at id 6, chained to the surviving tip.
+      const second = await verify();
+      expect(second.code).toBe(1);
+      expect(second.stdout).toBe(
+        `broken: row 6: expected row id ${intact + 1} (${intact} rows before it are intact)\n`,
+      );
+    },
+  );
+
+  it("names the successor of a row edited with a recomputed hash", async () => {
+    const { root, config } = dataDirWithRows(3);
+    const db = openDatabase(root);
+    try {
+      const second = rows(db)[1];
+      if (!second) throw new Error("missing second row");
+      const edited = { ...second, target: "edited target" };
+      db.exec("DROP TRIGGER audit_no_update");
+      db.prepare("UPDATE audit SET target = ?, hash = ? WHERE id = ?").run(
+        edited.target,
+        rowHash(second.prev_hash, edited),
+        second.id,
+      );
+    } finally {
+      db.close();
+    }
+    const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe(
+      "broken: row 3: its prev_hash is not the hash of the row before it (2 rows before it are intact)\n",
     );
   });
 
-  it("names a row whose hash was recomputed but whose successor still points at the old one", async () => {
-    const { root, config } = dataDirWithRows(3);
-    const db = openDatabase(root);
-    const [, second] = rows(db);
-    db.close();
-    tamper(root, `UPDATE audit SET hash = '${"c".repeat(64)}' WHERE id = ${second?.id ?? 0}`);
+  it("reports a failed verification audit write with only the diagnostic code", async () => {
+    const { root, config } = dataDirWithRows(1);
+    tamper(
+      root,
+      "CREATE TRIGGER busy_insert BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'private text'); END",
+    );
     const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
-    expect(result.stdout).toMatch(/^broken: row 2: its hash does not match its contents/);
+    expect(result.code).toBe(0);
+    expect(result.stderr).toBe(
+      "holt-admin: could not write the audit log entry: SQLITE_CONSTRAINT_TRIGGER\n",
+    );
+  });
+
+  it("verifies an existing database without changing its file permissions", async () => {
+    const { root, config } = dataDirWithRows(1);
+    const path = join(root, "holt.db");
+    chmodSync(path, 0o700);
+    const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(0);
+    expect(statSync(path).mode & 0o777).toBe(0o700);
+  });
+
+  it("does not recreate a database moved just before open", async () => {
+    const { root, config } = dataDirWithRows(1);
+    const path = join(root, "holt.db");
+    const open = database.openDatabase;
+    const spy = vi.spyOn(database, "openDatabase").mockImplementationOnce((...args) => {
+      renameSync(path, join(root, "moved.db"));
+      return open(...args);
+    });
+    try {
+      const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
+      expect(spy).toHaveBeenCalledOnce();
+      expect(result.code).toBe(1);
+      expect(existsSync(path)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("fails without creating holt.db when it does not exist", async () => {
@@ -713,6 +835,35 @@ describe("server start and stop", () => {
       db.close();
     }
     expect(statSync(join(root, "holt.db")).mode & 0o777).toBe(0o600);
+  });
+
+  it("finishes within the shutdown budget when another connection holds the write lock", async () => {
+    const root = makeTempDir();
+    const capture = createLogCapture();
+    const budgetMs = 150;
+    const server = await startServer(loadConfig(configIn(root), {}), {
+      shutdownTimeoutMs: budgetMs,
+      env: {},
+      logStream: capture.stream,
+    });
+    const writer = openDatabase(root);
+    try {
+      writer.exec("BEGIN IMMEDIATE");
+      const started = performance.now();
+      await server.close();
+      expect(performance.now() - started).toBeLessThan(budgetMs + 100);
+      expect(server.db.open).toBe(false);
+      expect(capture.entries()).toContainEqual(
+        expect.objectContaining({
+          level: "error",
+          msg: "audit write failed",
+          reason: "SQLITE_BUSY",
+        }),
+      );
+    } finally {
+      writer.close();
+      await server.close();
+    }
   });
 
   it("still starts when the audit row cannot be written", async () => {

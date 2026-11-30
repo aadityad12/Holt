@@ -22,8 +22,8 @@ CREATE TABLE audit (
   hash TEXT NOT NULL UNIQUE CHECK (length(hash) = 64)
 ) STRICT;
 
--- Append-only: no row can be changed or removed, by the server or anyone else
--- who goes through SQLite. An UPSERT's DO UPDATE runs the UPDATE trigger.
+-- While these triggers are installed, row updates and deletes are refused.
+-- An UPSERT's DO UPDATE runs the UPDATE trigger.
 CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit
 BEGIN
   SELECT RAISE(ABORT, 'audit is append-only: UPDATE is not allowed');

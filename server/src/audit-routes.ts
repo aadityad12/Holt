@@ -19,6 +19,8 @@ export const MAX_AUDIT_LIMIT = 500;
 const ACTION_PREFIX = /^[a-z0-9_.]{0,64}$/;
 const WHOLE_NUMBER = /^[0-9]{1,15}$/;
 
+const TIME_ZONES = new Set(["UTC", ...Intl.supportedValuesOf("timeZone")]);
+
 export interface ParsedAuditQuery {
   limit: number;
   before: number | undefined;
@@ -26,6 +28,7 @@ export interface ParsedAuditQuery {
   action: string;
   /** The result filter, or "" for all results. */
   result: AuditResult | "";
+  tz?: string;
 }
 
 export type AuditQueryParse =
@@ -37,9 +40,9 @@ export type AuditQueryParse =
  * parameter given twice, a limit or `before` that is not a whole number of at
  * least 1, an action prefix with characters no action name has, or an unknown
  * result is a problem. A limit above MAX_AUDIT_LIMIT is lowered to it. Other
- * parameters are ignored.
+ * parameters are ignored. The HTML page also accepts a supported time zone.
  */
-export function parseAuditQuery(raw: unknown): AuditQueryParse {
+export function parseAuditQuery(raw: unknown, page = false): AuditQueryParse {
   const source = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
   const values: Record<string, string> = {};
   for (const name of ["limit", "before", "action", "result"]) {
@@ -78,7 +81,15 @@ export function parseAuditQuery(raw: unknown): AuditQueryParse {
   if (result !== "" && !(AUDIT_RESULTS as readonly string[]).includes(result)) {
     return { ok: false, problem: "result must be ok, refused or error" };
   }
-  return { ok: true, query: { limit, before, action, result: result as AuditResult | "" } };
+  const query: ParsedAuditQuery = { limit, before, action, result: result as AuditResult | "" };
+  if (page && Object.hasOwn(source, "tz")) {
+    const tz = source["tz"];
+    if (typeof tz !== "string" || !TIME_ZONES.has(tz)) {
+      return { ok: false, problem: "Choose a time zone from the list." };
+    }
+    query.tz = tz;
+  }
+  return { ok: true, query };
 }
 
 /** One page of rows, newest first, and whether older rows exist. */
@@ -160,6 +171,9 @@ function pageLink(query: ParsedAuditQuery, before: number | undefined): string {
   if (query.result !== "") {
     params.set("result", query.result);
   }
+  if (query.tz !== undefined) {
+    params.set("tz", query.tz);
+  }
   const text = params.toString();
   return text === "" ? "/audit" : `/audit?${text}`;
 }
@@ -168,8 +182,14 @@ function resultCell(result: string): SafeHtml {
   return result === "ok" ? markup`${result}` : markup`<span class="bad">✗ ${result}</span>`;
 }
 
-function rowHtml(row: AuditRow): SafeHtml {
-  const shown = row.ts.replace("T", " ").replace(/Z$/, " UTC");
+function rowHtml(row: AuditRow, localTime: Intl.DateTimeFormat | undefined): SafeHtml {
+  let shown = row.ts.replace("T", " ").replace(/Z$/, " UTC");
+  if (localTime !== undefined) {
+    const instant = Date.parse(row.ts);
+    if (Number.isFinite(instant)) {
+      shown += ` (${localTime.format(instant)} ${localTime.resolvedOptions().timeZone})`;
+    }
+  }
   return markup`<tr>
 <td>${row.id}</td>
 <td><time datetime="${row.ts}">${shown}</time></td>
@@ -183,7 +203,7 @@ function rowHtml(row: AuditRow): SafeHtml {
 `;
 }
 
-function resultOption(value: AuditResult | "", chosen: AuditResult | ""): SafeHtml {
+function option(value: string, chosen: string): SafeHtml {
   const selected = value === chosen ? markup` selected` : "";
   return markup`<option value="${value}"${selected}>${value === "" ? "any" : value}</option>`;
 }
@@ -198,9 +218,17 @@ export function renderAuditPage(
   more: boolean,
   problem?: string,
 ): string {
-  const options = (["", ...AUDIT_RESULTS] as const).map((value) =>
-    resultOption(value, query.result),
-  );
+  const options = (["", ...AUDIT_RESULTS] as const).map((value) => option(value, query.result));
+  const zone = query.tz ?? "UTC";
+  const zones = Array.from(TIME_ZONES, (value) => option(value, zone));
+  const localTime =
+    zone === "UTC"
+      ? undefined
+      : new Intl.DateTimeFormat("en-GB", {
+          timeZone: zone,
+          dateStyle: "medium",
+          timeStyle: "medium",
+        });
   const older = more ? markup`<a href="${pageLink(query, rows.at(-1)?.id)}">older</a>` : "";
   const newest =
     query.before === undefined ? "" : markup`<a href="${pageLink(query, undefined)}">newest</a>`;
@@ -213,7 +241,7 @@ export function renderAuditPage(
     body = markup`<table>
 <thead><tr><th>#</th><th>Time</th><th>Actor</th><th>Peer</th><th>Action</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead>
 <tbody>
-${rows.map(rowHtml)}</tbody>
+${rows.map((row) => rowHtml(row, localTime))}</tbody>
 </table>`;
   }
   return markup`<!doctype html>
@@ -230,8 +258,10 @@ ${rows.map(rowHtml)}</tbody>
 <form method="get" action="/audit">
 <label>Action starts with <input name="action" value="${query.action}" maxlength="64"></label>
 <label>Result <select name="result">${options}</select></label>
+<label>Time zone <select name="tz">${zones}</select></label>
 <button type="submit">Filter</button>
 </form>
+${query.tz === undefined ? markup`<p>Times are in UTC. Choose a time zone to see local times too.</p>` : ""}
 ${body}
 <p>${newest} ${older}</p>
 </body>
@@ -248,7 +278,7 @@ export function registerAuditPage(app: FastifyInstance, db: Db): void {
       .header("cache-control", "no-store")
       .header("x-content-type-options", "nosniff")
       .header("referrer-policy", "no-referrer");
-    const parsed = parseAuditQuery(request.query);
+    const parsed = parseAuditQuery(request.query, true);
     if (!parsed.ok) {
       const fallback: ParsedAuditQuery = {
         limit: DEFAULT_AUDIT_LIMIT,

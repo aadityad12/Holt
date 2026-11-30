@@ -81,13 +81,13 @@ interface ShutdownParts {
    * before the database closes. `forced` is true when open requests had to
    * be cut off. Must not throw.
    */
-  beforeDbClose?: (outcome: { forced: boolean }) => void;
+  beforeDbClose?: (outcome: { forced: boolean; busyTimeoutMs: number }) => void;
 }
 
 /**
  * Stop accepting connections, give open requests up to `timeoutMs` to finish,
- * force-close what is left, give the servers up to `cleanupMs` to finish
- * closing, then close the database. Takes at most `timeoutMs + cleanupMs`.
+ * then force-close what is left. Closing the servers and waiting for the
+ * final audit write share the remaining cleanup budget.
  */
 export async function shutdown(parts: ShutdownParts): Promise<void> {
   const {
@@ -100,6 +100,9 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
     log,
     beforeDbClose,
   } = parts;
+  const deadline = performance.now() + timeoutMs + cleanupMs;
+  const remainingCleanupMs = () =>
+    Math.max(0, Math.min(cleanupMs, Math.floor(deadline - performance.now())));
   // The web server is bound by hand (see sockets.ts), and the development
   // listener is not Fastify's at all. Close them explicitly, and below drop
   // their connections, instead of relying on what app.close() does.
@@ -133,7 +136,10 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
       }
       // Sockets are destroyed, so the servers close at once. Do not let a
       // stuck close hold up the database close and the exit.
-      await Promise.race([closing, sleep(cleanupMs, undefined, { signal: cleanup.signal })]);
+      await Promise.race([
+        closing,
+        sleep(remainingCleanupMs(), undefined, { signal: cleanup.signal }),
+      ]);
     }
   } finally {
     clearInterval(sweep);
@@ -141,8 +147,11 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
     cleanup.abort();
     try {
       if (db.open) {
-        beforeDbClose?.({ forced });
-        db.close();
+        try {
+          beforeDbClose?.({ forced, busyTimeoutMs: remainingCleanupMs() });
+        } finally {
+          db.close();
+        }
       }
     } finally {
       // Last, so no new instance can bind the socket path while this one is
@@ -272,7 +281,8 @@ export async function startServer(
           timeoutMs: drainMs,
           cleanupMs,
           log: runningApp.log,
-          beforeDbClose: ({ forced }) => {
+          beforeDbClose: ({ forced, busyTimeoutMs }) => {
+            runningDb.pragma(`busy_timeout = ${busyTimeoutMs}`);
             const detail: Record<string, unknown> = {
               forced,
               uptime_seconds: Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)),

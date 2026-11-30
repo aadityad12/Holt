@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from "fastify";
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from "fastify";
 import type { Logger } from "pino";
 import { registerAuditApi, registerAuditPage } from "./audit-routes.js";
 import { denyAllUntilSignIn, guardApiPaths, type SignInGate } from "./auth/deny-all.js";
@@ -69,7 +74,14 @@ export type HoltApp = FastifyInstance<Server, IncomingMessage, ServerResponse, L
 
 export function buildApp(deps: AppDependencies): HoltApp {
   const startedAtMs = deps.startedAtMs ?? Date.now();
-  const signInGate = deps.signInGate ?? denyAllUntilSignIn;
+  const gate = deps.signInGate ?? denyAllUntilSignIn;
+  const checked = new WeakSet<FastifyRequest>();
+  const signInGate: SignInGate = async (request, reply) => {
+    if (!checked.has(request)) {
+      checked.add(request);
+      await gate(request, reply);
+    }
+  };
 
   const app = Fastify({
     loggerInstance: deps.logger,

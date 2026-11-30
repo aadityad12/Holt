@@ -5,7 +5,7 @@ import pino, { type DestinationStream, type Logger } from "pino";
 import type { LogLevel } from "./config.js";
 import { HTTP_PARSER_ERROR_CODES } from "./http-parser-codes.js";
 import { sanitizeReferer, sanitizeUrlPath } from "./safe-url.js";
-import { redact, REDACTED, SECRET_KEYS } from "./redact.js";
+import { redact, redactText, REDACTED, SECRET_KEYS } from "./redact.js";
 import { SQLITE_RESULT_CODES } from "./sqlite-codes.js";
 
 /**
@@ -304,6 +304,8 @@ export function createLogger(level: LogLevel, stream?: DestinationStream): Logge
       formatters: { level: (label) => ({ level: label }), log: redactLogObject },
       redact: REDACT_PATHS,
       serializers: {
+        // Pino passes the final message here after expanding format placeholders.
+        msg: (value: unknown) => (typeof value === "string" ? redactText(value) : value),
         req: serializeRequest,
         res: serializeResponse,
         err: serializeError,

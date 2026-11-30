@@ -10,9 +10,8 @@ import { sanitizeUrlPath } from "../safe-url.js";
  * request is authenticated. #6 replaces this with the real check (owner
  * Tailscale login plus pairing cookie).
  *
- * Two hooks use it. The /api plugin in http.ts adds it to its own routes, and
- * `denyApiPathUntilSignIn` below adds it for every request under /api/, so a
- * route registered anywhere else under that prefix is closed as well.
+ * The root path guard and the API and page plugins share this gate. The
+ * root guard also covers API routes registered outside the API plugin.
  */
 export async function denyAllUntilSignIn(
   _request: FastifyRequest,
@@ -54,9 +53,3 @@ export function guardApiPaths(gate: SignInGate): SignInGate {
     }
   };
 }
-
-/**
- * Answers 401 to every request under the /api path prefix until sign-in (#6)
- * exists. #6 replaces the gate with the real check.
- */
-export const denyApiPathUntilSignIn: SignInGate = guardApiPaths(denyAllUntilSignIn);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createAudit, type AuditEntry, type AuditRow } from "../src/audit.js";
 import { AUDIT_PAGE_CSP, MAX_AUDIT_LIMIT } from "../src/audit-routes.js";
 import { openDatabase, type Db } from "../src/db.js";
@@ -14,6 +14,7 @@ const allowAll = async (): Promise<void> => undefined;
 interface Setup {
   app: HoltApp;
   db: Db;
+  gate: ReturnType<typeof vi.fn<typeof allowAll>>;
   audit: (entry: AuditEntry) => void;
 }
 
@@ -32,11 +33,13 @@ function setup(signedIn: boolean): Setup {
   const db = openDatabase(makeTempDir());
   migrate(db);
   const logger = createLogger("info", createLogCapture().stream);
-  const app = buildApp(signedIn ? { db, logger, signInGate: allowAll } : { db, logger });
+  const gate = vi.fn(allowAll);
+  const app = buildApp(signedIn ? { db, logger, signInGate: gate } : { db, logger });
   const write = createAudit({ db, logger, now: () => new Date("2026-11-29T08:15:30.123Z") });
   return {
     app,
     db,
+    gate,
     audit: (entry) => {
       expect(write(entry).ok).toBe(true);
     },
@@ -84,6 +87,16 @@ describe("without sign-in", () => {
 });
 
 describe("the route table", () => {
+  it("runs the sign-in gate exactly once per protected request", async () => {
+    await withSetup(true, async ({ app, gate }) => {
+      for (const url of ["/api/status", "/api/audit", "/audit"]) {
+        gate.mockClear();
+        expect((await app.inject({ url })).statusCode).toBe(200);
+        expect(gate, url).toHaveBeenCalledOnce();
+      }
+    });
+  });
+
   it("has no route under /api/audit, or at /audit, that is not GET (or the HEAD Fastify adds)", async () => {
     await withSetup(true, async (s) => {
       await s.app.ready();
@@ -319,6 +332,7 @@ describe("GET /audit", () => {
       s.audit({ actor: "system", action: "x.refused", result: "refused" });
       s.audit({ actor: "system", action: "x.error", result: "error" });
       const page = (await s.app.inject({ method: "GET", url: "/audit" })).body;
+      expect(page).toContain("Choose a time zone to see local times too.");
       expect(page).toContain(
         '<time datetime="2026-11-29T08:15:30.123Z">2026-11-29 08:15:30.123 UTC</time>',
       );
@@ -344,6 +358,40 @@ describe("GET /audit", () => {
       expect(second).toContain('<a href="/audit?limit=2&amp;action=test.">newest</a>');
     });
   });
+
+  it("shows UTC and the selected local time together and keeps the zone in both links", async () => {
+    await withSetup(true, async (s) => {
+      many(s, 3);
+      const { statusCode, body } = await s.app.inject({
+        url: "/audit?before=3&limit=1&tz=America%2FLos_Angeles",
+      });
+      expect(statusCode).toBe(200);
+      expect(body).toContain(
+        '<time datetime="2026-11-29T08:15:30.123Z">2026-11-29 08:15:30.123 UTC (29 Nov 2026, 00:15:30 America/Los_Angeles)</time>',
+      );
+      expect(body).toContain('<option value="America/Los_Angeles" selected>');
+      expect(body).toContain(
+        '<a href="/audit?limit=1&amp;before=2&amp;tz=America%2FLos_Angeles">older</a>',
+      );
+      expect(body).toContain('<a href="/audit?limit=1&amp;tz=America%2FLos_Angeles">newest</a>');
+      const utc = await s.app.inject({ url: "/audit?tz=UTC" });
+      expect(utc.statusCode).toBe(200);
+      expect(utc.body).toContain('<option value="UTC" selected>');
+    });
+  });
+
+  it.each(["tz=%3Cx%3E", "tz=america%2Flos_angeles", "tz=UTC&tz=UTC", "tz="])(
+    "rejects invalid page zone %s without echoing it",
+    async (query) => {
+      await withSetup(true, async (s) => {
+        const response = await s.app.inject({ url: `/audit?${query}` });
+        expect(response.statusCode).toBe(400);
+        expect(response.body).toContain("Choose a time zone from the list.");
+        expect(response.body).not.toContain("<x>");
+        expect((await s.app.inject({ url: `/api/audit?${query}` })).statusCode).toBe(200);
+      });
+    },
+  );
 
   it("allows no script and only its own style, by hash", async () => {
     await withSetup(true, async (s) => {

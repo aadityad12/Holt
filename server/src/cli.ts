@@ -90,9 +90,8 @@ function cliAudit(io: CliIo, db: Db): AuditFn {
   return createAudit({
     db,
     logger: {
-      error: (fields) => {
-        const error = (fields as { err?: unknown }).err;
-        io.stderr.write(`holt-admin: could not write the audit log entry: ${errorText(error)}\n`);
+      error: ({ reason }) => {
+        io.stderr.write(`holt-admin: could not write the audit log entry: ${reason}\n`);
       },
     },
   });
@@ -498,7 +497,9 @@ function runAuditVerify(io: CliIo): number {
   assertDataDirUsable(dataDir);
   const path = join(dataDir, DB_FILE_NAME);
   try {
-    lstatSync(path);
+    if (!lstatSync(path).isFile()) {
+      throw new Error(`${path} is not a regular file`);
+    }
   } catch (error) {
     if (isMissingFile(error)) {
       io.stderr.write(`holt-admin ${command}: ${path} does not exist\n`);
@@ -506,7 +507,7 @@ function runAuditVerify(io: CliIo): number {
     }
     throw error;
   }
-  const db = openDatabase(dataDir);
+  const db = openDatabase(dataDir, { fileMustExist: true });
   try {
     if (!hasAuditTable(db)) {
       io.stderr.write(

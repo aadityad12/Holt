@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
+import { types } from "node:util";
 import type Database from "better-sqlite3";
 import type { Db } from "./db.js";
+import { knownErrorCode } from "./logger.js";
 import { redact, redactText } from "./redact.js";
 
 /**
@@ -119,7 +121,7 @@ export type AuditFn = (entry: AuditEntry) => AuditOutcome;
 
 /** The part of a logger audit() needs. A pino logger fits. */
 export interface AuditLogger {
-  error: (fields: object, message: string) => void;
+  error: (fields: { reason: string }, message: string) => void;
 }
 
 export interface AuditDependencies {
@@ -304,15 +306,6 @@ function statementsFor(db: Db): Statements {
   return statements;
 }
 
-/** The action as it may appear in a log line: only when it is a valid name. */
-function loggableAction(action: unknown): string | undefined {
-  return typeof action === "string" &&
-    action.length <= MAX_ACTION_CHARS &&
-    ACTION_PATTERN.test(action)
-    ? action
-    : undefined;
-}
-
 /**
  * Writes one row and returns its id. Throws on any problem; `audit()` catches.
  *
@@ -322,8 +315,13 @@ function loggableAction(action: unknown): string | undefined {
  * onto the row the other committed, so the chain cannot fork.
  */
 function appendRow(db: Db, entry: AuditEntry, now: Date): number {
-  const action = loggableAction(entry.action);
-  if (action === undefined) {
+  const action = entry.action;
+  if (
+    typeof action !== "string" ||
+    action.length > MAX_ACTION_CHARS ||
+    !ACTION_PATTERN.test(action) ||
+    redactText(action) !== action
+  ) {
     throw new TypeError("audit entry has an invalid action name");
   }
   if (!(AUDIT_RESULTS as readonly unknown[]).includes(entry.result)) {
@@ -375,10 +373,11 @@ export function createAudit(deps: AuditDependencies): AuditFn {
       return { ok: true, id: appendRow(deps.db, entry, now()) };
     } catch (error) {
       try {
-        deps.logger.error(
-          { err: error, audit: { action: loggableAction(entry.action) } },
-          "audit write failed",
-        );
+        // A caller's getter may throw private text, or even an object with getters.
+        const code = types.isNativeError(error)
+          ? Object.getOwnPropertyDescriptor(error, "code")?.value
+          : undefined;
+        deps.logger.error({ reason: knownErrorCode(code) ?? "write_failed" }, "audit write failed");
       } catch {
         // The logger failing too must still not throw into the caller.
       }
@@ -399,13 +398,8 @@ export type VerifyResult =
   { ok: true; rows: number } | { ok: false; rows: number; brokenId: number; reason: string };
 
 /**
- * Walks the chain from the first row and stops at the first row whose
- * prev_hash is not the previous row's hash, or whose hash does not match its
- * contents. Reads in one transaction, so rows appended meanwhile by the
- * server are not half seen.
- *
- * It cannot see rows removed from the end of the table, and anyone who can
- * write the database file can recompute every hash (see docs/operations.md).
+ * Checks consecutive ids and hash links from genesis, then compares the last
+ * id with SQLite's recorded sequence. Both reads share one snapshot.
  */
 export function verifyAuditChain(db: Db): VerifyResult {
   const rows = db.prepare(
@@ -415,6 +409,9 @@ export function verifyAuditChain(db: Db): VerifyResult {
     let expected = GENESIS_HASH;
     let count = 0;
     for (const row of rows.iterate() as IterableIterator<AuditRow>) {
+      if (row.id !== count + 1) {
+        return { ok: false, rows: count, brokenId: row.id, reason: `expected row id ${count + 1}` };
+      }
       if (row.prev_hash !== expected) {
         return {
           ok: false,
@@ -433,6 +430,18 @@ export function verifyAuditChain(db: Db): VerifyResult {
       }
       expected = row.hash;
       count += 1;
+    }
+    const sequence = db
+      .prepare("SELECT seq FROM sqlite_sequence WHERE name = 'audit'")
+      .pluck()
+      .get();
+    if (typeof sequence === "number" && sequence > count) {
+      return {
+        ok: false,
+        rows: count,
+        brokenId: count + 1,
+        reason: `rows after id ${count} were removed`,
+      };
     }
     return { ok: true, rows: count };
   })();

@@ -115,8 +115,9 @@ depth, and so is any part of a string that looks like a token (`ghp_`, `gho_`,
 `ghu_`, `ghs_`, `ghr_` or `github_pat_` GitHub tokens, `tk_` ntfy tokens). Both
 rules live in `server/src/redact.ts`, which the audit log uses too. They also
 apply to the fields given to a child logger (`logger.child({...})`), to
-bindings added later (`logger.setBindings({...})`), and to an error. A child
-logger can only be created with the option `level`. Any other option to
+bindings added later (`logger.setBindings({...})`), and to an error. Token-looking
+text is also redacted in the formatted log message. A child logger can only be
+created with the option `level`. Any other option to
 `logger.child(bindings, options)` (`redact`, `serializers`, `formatters`,
 `customLevels`, `hooks`, `mixin`, `msgPrefix`) throws a `TypeError`, because
 each of them can change what reaches the log. (Fastify also passes the logger's
@@ -356,9 +357,9 @@ sudo systemctl stop holt
 
 On SIGTERM or SIGINT the server stops accepting connections, waits up to 9
 seconds for open requests, closes what is left, closes the database and exits
-with `0`. The last second is kept for that cleanup, so a stop never takes
-longer than 10 seconds in total. The unit allows 15 (`TimeoutStopSec=15`). An
-idle server stops in well under a second. Afterwards the database should be intact:
+with `0`. Closing the listeners and waiting for the final audit write share
+the last second of the 10-second shutdown budget. The unit allows 15 seconds
+(`TimeoutStopSec=15`). Afterwards the database should be intact:
 
 ```bash
 sudo -u holt sqlite3 /var/lib/holt/holt.db 'pragma integrity_check'   # ok
@@ -386,8 +387,10 @@ Later issues add their own actions (`login.ok`, `pair.create`,
 `publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
 caller sets it. A failed write never stops the server or a command: the server
 logs `audit write failed`, and `holt-admin` prints a warning on `stderr` and
-keeps its exit status. Actions that must not happen without a record, such as
-dispatches, check the result of the write and refuse when it failed.
+keeps its exit status. Both report only a diagnostic code for the failure. The
+stop write can wait for a lock only within the remaining cleanup budget.
+Actions that must not happen without a record, such as dispatches, check the
+result of the write and refuse when it failed.
 
 Each row has `id`, `ts` (UTC, ISO 8601 with milliseconds), `actor`, `peer`
 (tailnet node, or empty), `action`, `target` (such as `owner/repo#12`, or
@@ -401,7 +404,8 @@ empty), `result` (`ok`, `refused` or `error`), `detail`, `prev_hash` and
   action: callers store a length and a SHA-256 instead (`body_bytes`,
   `body_sha256`).
 - `detail`, `actor`, `peer` and `target` go through the same redaction as the
-  log, so a secret key or a token-looking value becomes `[Redacted]`.
+  log, so a secret key or a token-looking value becomes `[Redacted]`. An
+  action name containing token-looking text is rejected.
 - A `detail` longer than 1024 bytes is replaced by
   `{"_truncated":true,"_bytes":<original size>,"_head":"<start of the JSON>"}`,
   which is still valid JSON. `actor` and `peer` are cut to 200 characters and
@@ -411,7 +415,9 @@ empty), `result` (`ok`, `refused` or `error`), `detail`, `prev_hash` and
 
 Triggers refuse every `UPDATE` and `DELETE` of `audit` (`audit is append-only:
 UPDATE is not allowed`), and an `INSERT OR REPLACE` that would replace a row.
-This holds for the server and for anyone else who goes through SQLite.
+The installed triggers apply to row operations on every connection. A connection
+with schema-write access can drop the triggers or the table. `VACUUM` preserves
+the audit rows.
 
 Every row is chained to the one before it. `hash` is the lowercase hex
 SHA-256 of the UTF-8 bytes of `prev_hash` followed by the canonical JSON of the
@@ -445,10 +451,11 @@ broken: row 3: its hash does not match its contents (2 rows before it are intact
 or audit table is an error (exit `1`). It records its own run after the walk,
 so the next run counts one more row.
 
-A hash chain on one machine does not stop someone who controls the database
-file and recomputes every hash, and it cannot show that rows were removed from
-the end. It does catch accidental edits and casual tampering, and `UPDATE` and
-`DELETE` are blocked for the server itself.
+Verification expects consecutive ids starting at 1. It detects removal from
+the end while `sqlite_sequence` still remembers a higher id, including when
+a later append leaves a gap. Someone who controls the database can conceal a
+removed suffix by resetting the sequence, or rewrite the chain and recompute
+its hashes.
 
 ### Reading it
 
@@ -464,7 +471,10 @@ no route that writes or deletes audit rows.
 `GET /audit` takes the same parameters and shows a table with the time (in a
 `<time>` element), actor, peer, action, target, result (`refused` and `error`
 in red) and detail, a filter form, and an `older` link. Every value is
-HTML-escaped. The page has no script, and its `Content-Security-Policy` allows
+HTML-escaped. Times default to UTC. Choose a time zone in the form to show
+both UTC and local time. The page accepts `tz=UTC` and exact zone names from
+its list (for example, `tz=America/Los_Angeles`). An invalid or repeated zone
+returns `400`. Both paging links keep the selection. The page has no script, and its `Content-Security-Policy` allows
 none: `default-src 'none'`, its one style by hash, `form-action 'self'`.
 
 ## Config reference

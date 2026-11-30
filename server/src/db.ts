@@ -117,11 +117,13 @@ export function assertDataDirUsable(dataDir: string): void {
  * Opens `${dataDir}/holt.db` with the Holt pragmas. Does not run migrations.
  * `dataDir` should already be resolved (see `resolveDataDir`).
  */
-export function openDatabase(dataDir: string): Db {
+export function openDatabase(dataDir: string, { fileMustExist = false } = {}): Db {
   const path = join(dataDir, DB_FILE_NAME);
-  prepareDatabaseFile(path);
+  if (!fileMustExist) {
+    prepareDatabaseFile(path);
+  }
 
-  const db = new Database(path);
+  const db = new Database(path, { fileMustExist });
   try {
     // First, so that the WAL switch below waits for a lock another process
     // holds (a second first start) instead of failing at once with SQLITE_BUSY.

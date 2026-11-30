@@ -42,6 +42,19 @@ describe("redact", () => {
     expect(redact(token)).toBe("[Redacted]");
   });
 
+  it("redacts tokens from plain and formatted log messages", () => {
+    const token = tokenLike("ghp");
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    logger.info(`plain ${token}`);
+    logger.child({ service: "child" }).info({ n: 1 }, "formatted %s", token);
+    expect(capture.text().includes(token)).toBe(false);
+    expect(capture.entries().map((line) => line["msg"])).toEqual([
+      "plain [Redacted]",
+      "formatted [Redacted]",
+    ]);
+  });
+
   it("is what the logger uses: a token-looking value never reaches a log line", () => {
     const token = tokenLike("gho");
     const capture = createLogCapture();
