@@ -4,7 +4,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
-import { createLogCapture, makeTempDir } from "./helpers.js";
+import { loadConfig } from "../src/config.js";
+import { startServer } from "../src/runtime.js";
+import { acquireSocketLock } from "../src/sockets.js";
+import { createLogCapture, getOverSocket, makeTempDir } from "./helpers.js";
 
 const VALID_TOML = (root: string): string => `
 public_origin = "https://holt.example.ts.net"
@@ -53,6 +56,32 @@ describe("holt-admin check", () => {
     await run(["check"], { HOLT_CONFIG: config });
     const leftovers = readdirNames(root).filter((name) => name.startsWith(".hc-"));
     expect(leftovers).toEqual([]);
+  });
+
+  it("passes while a server runs, without taking its start-up lock or touching its files", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    const server = await startServer(loadConfig(config, {}), {
+      env: {},
+      logStream: createLogCapture().stream,
+    });
+    try {
+      const before = readdirNames(root).sort();
+      expect(before).toContain("web.sock.lock");
+      const lockBefore = statSync(join(root, "web.sock.lock"));
+
+      const result = await run(["check"], { HOLT_CONFIG: config });
+      expect(result.code).toBe(0);
+      expect(result.stdout).toMatch(/^PASS web_socket:/m);
+      expect(readdirNames(root).sort()).toEqual(before);
+      const lockAfter = statSync(join(root, "web.sock.lock"));
+      expect([lockAfter.ino, lockAfter.mtimeMs]).toEqual([lockBefore.ino, lockBefore.mtimeMs]);
+      // The server still holds its lock and still answers.
+      expect(() => acquireSocketLock(join(root, "web.sock"))).toThrow(/already running/);
+      expect((await getOverSocket(join(root, "web.sock"), "/healthz")).status).toBe(200);
+    } finally {
+      await server.close();
+    }
   });
 
   it("exits 78 and prints one readable line per problem on a broken config", async () => {
@@ -155,16 +184,15 @@ describe("holt-admin check", () => {
     expect(readdirNames(longDir)).toEqual([]);
   });
 
-  it("fails only when no probe socket could fit next to a path the server accepts", async () => {
+  it("passes when the directory leaves only 4 bytes for a file name", async () => {
     const root = makeTempDir();
-    // The directory leaves 4 bytes for a file name, one short of the 5 a probe needs.
     const longDir = join(root, "d".repeat(102 - Buffer.byteLength(root) - 1));
     mkdirSync(longDir);
     expect(Buffer.byteLength(longDir)).toBe(102);
     const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/w`);
     const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
-    expect(result.code).toBe(1);
-    expect(result.stdout).toMatch(/^FAIL web_socket: .*leaves 4 bytes for a file name/m);
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/^PASS web_socket:/m);
     expect(readdirNames(longDir)).toEqual([]);
   });
 

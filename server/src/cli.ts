@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { accessSync, constants, lstatSync, statSync, unlinkSync } from "node:fs";
 import { createServer } from "node:net";
-import { randomBytes } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { randomInt } from "node:crypto";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   ConfigError,
   EXIT_CONFIG,
@@ -92,17 +92,52 @@ function isMissingFile(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-/** A hex run shorter than this makes a collision with a leftover file likely. */
-const PROBE_MIN_HEX = 4;
-const PROBE_MAX_HEX = 8;
+/** Characters a probe name is made of. No `.`, `/` or case, so every name is plain and portable. */
+const PROBE_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 /** Tries with a new name when the chosen one is already taken. */
-const PROBE_ATTEMPTS = 5;
+const PROBE_ATTEMPTS = 8;
+/** The most random characters in a probe name. */
+const PROBE_MAX_RANDOM = 8;
+/** A name this long or longer gets the readable `.hc-` prefix. */
+const PROBE_PREFIX_ROOM = ".hc-".length + PROBE_MAX_RANDOM;
+
+/** `length` random characters from PROBE_ALPHABET. */
+function randomChars(length: number): string {
+  let text = "";
+  for (let index = 0; index < length; index += 1) {
+    text += PROBE_ALPHABET.charAt(randomInt(PROBE_ALPHABET.length));
+  }
+  return text;
+}
+
+/**
+ * Picks a probe file name of at most `room` bytes (at least 1) that is not in
+ * `skip`: `.hc-` and 8 random characters when there is space, `.` and what
+ * fits when tight, and a single character when only one byte is left. Returns
+ * undefined when no name is left to try.
+ */
+function pickProbeName(room: number, skip: ReadonlySet<string>): string | undefined {
+  const prefix = room >= PROBE_PREFIX_ROOM ? ".hc-" : room >= 2 ? "." : "";
+  const length = Math.min(PROBE_MAX_RANDOM, room - prefix.length);
+  // A 1-byte name has only a few dozen values, so draw a bounded number of times.
+  for (let draw = 0; draw < 200; draw += 1) {
+    const name = `${prefix}${randomChars(length)}`;
+    if (!skip.has(name)) {
+      return name;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Binds a throwaway socket next to the real one, so a running server's socket
  * is never touched. The probe name is sized to fit wherever the real path fits.
  */
-async function checkSocket(label: string, socketPath: string): Promise<CheckResult> {
+async function checkSocket(
+  label: string,
+  socketPath: string,
+  reserved: ReadonlySet<string>,
+): Promise<CheckResult> {
   const name = label;
   const dir = dirname(socketPath);
   try {
@@ -131,42 +166,31 @@ async function checkSocket(label: string, socketPath: string): Promise<CheckResu
   }
 
   // The probe name is sized to the room the path limit leaves next to the real
-  // socket, so every path the server accepts can also be checked.
+  // socket, so every path the server accepts can also be checked. It can be as
+  // short as one byte.
   const room = MAX_SOCKET_PATH_BYTES - Buffer.byteLength(join(dir, "x")) + 1;
-  const probeName = probeNamePattern(room);
-  if (probeName === undefined) {
+  if (room < 1) {
     return {
       status: "FAIL",
       name,
-      detail: `${dir} leaves ${room} bytes for a file name; a probe socket needs ${PROBE_MIN_HEX + 1}, and a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES}`,
+      detail: `${dir} leaves no room for a file name; a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES} bytes`,
     };
   }
+  const skip = new Set(reserved);
   let result: CheckResult = { status: "FAIL", name, detail: "no probe socket could be created" };
   for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt += 1) {
-    const attemptResult = await tryProbe(name, dir, join(dir, probeName()));
+    const probeName = pickProbeName(room, skip);
+    if (probeName === undefined) {
+      break;
+    }
+    skip.add(probeName);
+    const attemptResult = await tryProbe(name, dir, join(dir, probeName));
     result = attemptResult.result;
     if (!attemptResult.collided) {
       break;
     }
   }
   return result;
-}
-
-/**
- * Returns a function that makes probe file names that fit in `room` bytes:
- * `.hc-` and random hex when there is space, `.` and random hex when tight.
- * Undefined when even the short form leaves under PROBE_MIN_HEX hex characters.
- */
-function probeNamePattern(room: number): (() => string) | undefined {
-  const prefix = room - PROBE_MIN_HEX >= ".hc-".length ? ".hc-" : ".";
-  const hexLength = Math.min(PROBE_MAX_HEX, room - prefix.length);
-  if (hexLength < PROBE_MIN_HEX) {
-    return undefined;
-  }
-  return () =>
-    `${prefix}${randomBytes(Math.ceil(hexLength / 2))
-      .toString("hex")
-      .slice(0, hexLength)}`;
 }
 
 /** Binds and removes one probe socket. `collided` is true when the name was already taken. */
@@ -284,8 +308,15 @@ async function runCheck(io: CliIo): Promise<number> {
   if (results[1]?.status === "PASS") {
     results.push(checkDatabase(config));
   }
-  results.push(await checkSocket("web_socket", config.listen.web_socket));
-  results.push(await checkSocket("agent_socket", config.listen.agent_socket));
+  // A probe must never get the name of a real socket, or of the lock file next
+  // to one, so a running server's files are never touched.
+  const reserved = new Set<string>();
+  for (const socket of [config.listen.web_socket, config.listen.agent_socket]) {
+    reserved.add(basename(socket));
+    reserved.add(`${basename(socket)}.lock`);
+  }
+  results.push(await checkSocket("web_socket", config.listen.web_socket, reserved));
+  results.push(await checkSocket("agent_socket", config.listen.agent_socket, reserved));
 
   for (const result of results) {
     printCheck(io, result);

@@ -107,12 +107,15 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
     clearInterval(sweep);
     clearTimeout(timer);
     cleanup.abort();
-    if (db.open) {
-      db.close();
+    try {
+      if (db.open) {
+        db.close();
+      }
+    } finally {
+      // Last, so no new instance can bind the socket path while this one is
+      // still closing it. Closing the lock's handle cannot wait on anyone.
+      lock?.release();
     }
-    // Last, so no new instance can bind the socket path while this one is
-    // still closing it.
-    await lock?.release();
   }
 }
 
@@ -142,7 +145,7 @@ export async function startServer(
   const logger = createLogger(config.log_level, options.logStream);
   logger.info("starting");
 
-  const lock = await acquireSocketLock(config.listen.web_socket);
+  const lock = acquireSocketLock(config.listen.web_socket);
   const extraServers: Server[] = [];
   let db: Db | undefined;
   let app: HoltApp | undefined;
@@ -216,7 +219,7 @@ export async function startServer(
     if (db?.open === true) {
       db.close();
     }
-    await lock.release();
+    lock.release();
     throw error;
   }
 }

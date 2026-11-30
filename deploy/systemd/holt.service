@@ -10,6 +10,12 @@ Group=holt
 Environment=NODE_ENV=production
 Environment=HOLT_CONFIG=/etc/holt/config.toml
 WorkingDirectory=/opt/holt/app/server
+# Runs the full `holt-admin check` inside this unit's own sandbox before every
+# start. /run/holt exists by then (RuntimeDirectory=), so the socket checks
+# really run, which they cannot on a first install done by hand. A failing
+# check stops the start. The check takes no start-up lock and uses probe
+# sockets with their own names, so it never touches the server's files.
+ExecStartPre=/usr/bin/node /opt/holt/app/server/dist/cli.js check
 ExecStart=/usr/bin/node /opt/holt/app/server/dist/index.js
 Restart=on-failure
 RestartSec=2

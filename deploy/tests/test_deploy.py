@@ -207,8 +207,19 @@ class HoltServiceUnitTest(unittest.TestCase):
     def test_does_not_run_as_root_or_open_a_tcp_port_by_itself(self) -> None:
         settings = unit_settings()
         self.assertNotEqual(settings["User"], ["root"])
-        self.assertNotIn("ExecStartPre", settings)
         self.assertNotIn("Socket", settings)
+
+    def test_runs_the_full_check_before_every_start_with_the_same_node_and_cli(self) -> None:
+        settings = unit_settings()
+        (exec_start,) = settings["ExecStart"]
+        node, _, server_script = exec_start.partition(" ")
+        self.assertEqual(
+            settings.get("ExecStartPre"),
+            [f"{node} {server_script.rsplit('/', 1)[0]}/cli.js check"],
+        )
+        # No "-" prefix: a failing check must stop the start.
+        for line in settings["ExecStartPre"]:
+            self.assertFalse(line.startswith(("-", "+", "!", ":")), line)
 
     def test_exec_start_runs_the_installed_app_not_a_home_directory(self) -> None:
         (exec_start,) = unit_settings()["ExecStart"]

@@ -1,8 +1,16 @@
-import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  openSync,
+  realpathSync,
+  unlinkSync,
+} from "node:fs";
 import type { Server as HttpServer } from "node:http";
-import { connect, createServer, type Server } from "node:net";
-import { basename, dirname, join, resolve } from "node:path";
+import { connect, type Server } from "node:net";
+import { basename, dirname, join } from "node:path";
+import Database from "better-sqlite3";
 
 const SOCKET_MODE = 0o600;
 
@@ -29,18 +37,74 @@ export function closeServer(server: Server): Promise<void> {
 
 /** What `acquireSocketLock` returns. */
 export interface SocketLock {
-  /** Releases the lock. Safe to call more than once. */
-  release: () => Promise<void>;
+  /** The lock file, `<real directory>/<socket name>.lock`. */
+  path: string;
+  /** Releases the lock. Synchronous, cannot wait on anyone, and safe to call more than once. */
+  release: () => void;
 }
 
-/** The same path however it is spelled (relative, with `..`, through a symlinked directory). */
-function canonicalSocketPath(socketPath: string): string {
-  const full = resolve(socketPath);
+const LOCK_MODE = 0o600;
+
+/** SQLITE_BUSY, and its extended codes such as SQLITE_BUSY_RECOVERY and SQLITE_BUSY_SNAPSHOT. */
+function isBusy(error: unknown): boolean {
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && (code === "SQLITE_BUSY" || code.startsWith("SQLITE_BUSY_"));
+}
+
+/**
+ * The lock file for a socket path: `<name>.lock` in the socket's own directory.
+ * The directory is resolved by the operating system's realpath(3), so every
+ * spelling of the path (a symlinked directory, a `..` that crosses a symlink, a
+ * relative path) names the same file. Node's non-native `realpathSync` and
+ * `path.resolve` collapse `..` before following symlinks and so get that wrong.
+ */
+function lockFilePath(socketPath: string): string {
+  let directory: string;
   try {
-    return join(realpathSync(dirname(full)), basename(full));
-  } catch {
-    return full;
+    directory = realpathSync.native(dirname(socketPath));
+  } catch (error) {
+    throw new Error(
+      `cannot take the start-up lock for ${socketPath}: ${(error as NodeJS.ErrnoException).code ?? "unknown error"} on ${dirname(socketPath)}`,
+      { cause: error },
+    );
   }
+  return join(directory, `${basename(socketPath)}.lock`);
+}
+
+/**
+ * Makes sure the lock file exists, is a regular file (never a symlink), and has
+ * mode 0600. Returns its identity so it can be checked again after it is opened.
+ */
+function prepareLockFile(path: string): { dev: number; ino: number } {
+  try {
+    // O_NOFOLLOW: a symlink planted at the path is never created through.
+    closeSync(
+      openSync(
+        path,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        LOCK_MODE,
+      ),
+    );
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      throw error;
+    }
+  }
+  const stat = lstatSync(path);
+  if (stat.isSymbolicLink()) {
+    throw new Error(`${path} is a symlink; refusing to use it as the start-up lock`);
+  }
+  if (!stat.isFile()) {
+    throw new Error(`${path} is not a regular file; refusing to use it as the start-up lock`);
+  }
+  if ((stat.mode & 0o777) !== LOCK_MODE) {
+    chmodSync(path, LOCK_MODE);
+    const mode = lstatSync(path).mode & 0o777;
+    if (mode !== LOCK_MODE) {
+      throw new Error(`${path} has mode ${mode.toString(8)}, expected 600`);
+    }
+  }
+  return { dev: stat.dev, ino: stat.ino };
 }
 
 /**
@@ -49,37 +113,59 @@ function canonicalSocketPath(socketPath: string): string {
  * socket would otherwise race, and the slower one would delete the socket the
  * faster one had just bound.
  *
- * The lock is a Linux abstract-namespace Unix socket named after a hash of the
- * path. It is exclusive, leaves no file, and the kernel drops it when the
- * process dies for any reason, so a crash can never leave a lock behind. Hold
- * it for the life of the process and release it at shutdown.
+ * The lock is an exclusive SQLite transaction on `<socket>.lock`, a regular
+ * file in the socket's own directory (`/run/holt`, which only the holt user can
+ * write). SQLite takes a kernel file lock for it, so the kernel drops the lock
+ * when the process dies for any reason, a crash or SIGKILL included, and a
+ * crash can never leave a lock behind. The file stays on disk: it is created
+ * with mode 0600, never removed, and holds no data. Nobody who cannot write the
+ * directory can create, replace or open it, and nobody can hold it open to
+ * delay `release()`, which only closes the handle. (A Linux abstract Unix
+ * socket was used before. It ignores file permissions, so any local user could
+ * bind the name or hold a connection to it.)
  *
- * Throws "holt is already running" when another process holds it. On systems
- * without abstract sockets (macOS, used only for development) there is no lock
- * and the returned one does nothing.
+ * Hold it for the life of the process and release it at shutdown. It works on
+ * Linux and macOS alike. Throws "holt is already running" when another process
+ * holds it.
  */
-export async function acquireSocketLock(socketPath: string): Promise<SocketLock> {
-  if (process.platform !== "linux") {
-    return { release: () => Promise.resolve() };
-  }
-  const digest = createHash("sha256").update(canonicalSocketPath(socketPath)).digest("hex");
-  const server = createServer();
-  await new Promise<void>((resolveListen, reject) => {
-    server.once("error", reject);
-    server.listen({ path: `\0holt-lock-${digest.slice(0, 32)}` }, () => {
-      server.off("error", reject);
-      resolveListen();
-    });
-  }).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
-      throw new Error(
-        `holt is already running: another process holds the start-up lock for ${socketPath}`,
-        { cause: error },
-      );
+export function acquireSocketLock(socketPath: string): SocketLock {
+  const path = lockFilePath(socketPath);
+  const identity = prepareLockFile(path);
+
+  const db = new Database(path, { fileMustExist: true });
+  let held = false;
+  try {
+    // Fail at once instead of waiting for the other holder.
+    db.pragma("busy_timeout = 0");
+    // No journal file: nothing is ever written, only the lock matters.
+    db.pragma("journal_mode = MEMORY");
+    db.exec("BEGIN EXCLUSIVE");
+    held = true;
+    // The path must still be the file that was checked, not one swapped in meanwhile.
+    const after = lstatSync(path);
+    if (!after.isFile() || after.dev !== identity.dev || after.ino !== identity.ino) {
+      throw new Error(`${path} changed while it was being locked; refusing to use it`);
+    }
+  } catch (error) {
+    db.close();
+    if (!held && isBusy(error)) {
+      throw new Error(`holt is already running: another process holds the start-up lock ${path}`, {
+        cause: error,
+      });
     }
     throw error;
-  });
-  return { release: () => closeServer(server) };
+  }
+
+  let released = false;
+  return {
+    path,
+    release: () => {
+      if (!released) {
+        released = true;
+        db.close();
+      }
+    },
+  };
 }
 
 type Probe = "refused" | "listening" | "gone";

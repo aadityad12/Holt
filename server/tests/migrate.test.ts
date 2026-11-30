@@ -1,11 +1,10 @@
-import { spawn } from "node:child_process";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { loadMigrations, migrate, schemaVersion } from "../src/migrate.js";
+import { fixture, startChild, type Child } from "./child-helper.js";
 import { makeTempDir } from "./helpers.js";
 
 describe("database", () => {
@@ -49,123 +48,6 @@ describe("database", () => {
   });
 });
 
-const fixture = (name: string): string =>
-  fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
-
-/** How long a child may take to print its ready line. Includes starting tsx. */
-const READY_TIMEOUT_MS = 20_000;
-
-interface Child {
-  stdout: () => string;
-  stderr: () => string;
-  /** The exit code. null when the child was killed by a signal. */
-  exited: Promise<number | null>;
-  waitForOutput: (text: string) => Promise<void>;
-  /** Kills the child if it still runs, and waits until it is gone. */
-  dispose: () => Promise<void>;
-}
-
-/**
- * Starts a child process and resolves once it printed `readyText`. Rejects if
- * the child cannot be spawned, exits (or is killed by a signal) before that,
- * or takes longer than READY_TIMEOUT_MS. A child that failed to become ready
- * is killed and reaped before the rejection.
- */
-async function startChild(
-  script: string,
-  args: string[],
-  withTsx: boolean,
-  readyText: string,
-  readyTimeoutMs = READY_TIMEOUT_MS,
-): Promise<Child> {
-  const child = spawn(
-    process.execPath,
-    [...(withTsx ? ["--import", "tsx"] : []), script, ...args],
-    {
-      env: { PATH: process.env["PATH"] ?? "" },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
-  let stdout = "";
-  let stderr = "";
-  let spawnError: Error | undefined;
-  let finished = false;
-  const waiters: (() => void)[] = [];
-  const wakeAll = (): void => {
-    for (const wake of waiters.splice(0)) {
-      wake();
-    }
-  };
-  child.stdout.setEncoding("utf8");
-  child.stderr.setEncoding("utf8");
-  child.stdout.on("data", (chunk: string) => {
-    stdout += chunk;
-    wakeAll();
-  });
-  child.stderr.on("data", (chunk: string) => {
-    stderr += chunk;
-  });
-  const exited = new Promise<number | null>((resolve) => {
-    // "close" fires after exit and after stdio has drained. It fires with a
-    // null code when a signal ended the child, and after a failed spawn.
-    child.on("close", (code) => {
-      finished = true;
-      wakeAll();
-      resolve(code);
-    });
-    child.on("error", (error) => {
-      spawnError = error;
-      finished = true;
-      wakeAll();
-      resolve(null);
-    });
-  });
-
-  const waitForOutput = async (text: string): Promise<void> => {
-    const deadline = Date.now() + readyTimeoutMs;
-    while (!stdout.includes(text)) {
-      if (spawnError !== undefined) {
-        throw new Error(`child could not start: ${spawnError.message}`);
-      }
-      if (finished) {
-        throw new Error(`child exited before printing ${text}: ${stderr}`);
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new Error(`child did not print ${text} within ${readyTimeoutMs} ms: ${stderr}`);
-      }
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, remaining);
-        waiters.push(() => {
-          clearTimeout(timer);
-          resolve();
-        });
-      });
-    }
-  };
-  const dispose = async (): Promise<void> => {
-    if (!finished) {
-      child.kill("SIGKILL");
-    }
-    await exited;
-  };
-
-  const handle: Child = {
-    stdout: () => stdout,
-    stderr: () => stderr,
-    exited,
-    waitForOutput,
-    dispose,
-  };
-  try {
-    await waitForOutput(readyText);
-  } catch (error) {
-    await dispose();
-    throw error;
-  }
-  return handle;
-}
-
 describe("test child helper", () => {
   function script(body: string): string {
     const path = join(makeTempDir(), "child.js");
@@ -207,7 +89,45 @@ describe("test child helper", () => {
   });
 });
 
+/** How long the concurrent children may take to finish once released. */
+const EXIT_DEADLINE_MS = 15_000;
+
+/** Rejects with `message` if `work` is still pending after `ms`. The timer never outlives the call. */
+async function withDeadline<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`${message} within ${ms} ms`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work, expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe("database start-up races", () => {
+  it("withDeadline rejects early when the work never finishes, and passes results through", async () => {
+    await expect(withDeadline(Promise.resolve(7), 1000, "late")).resolves.toBe(7);
+    await expect(withDeadline(new Promise<void>(() => undefined), 50, "stuck")).rejects.toThrow(
+      "stuck within 50 ms",
+    );
+  });
+
+  it("a child that never exits is killed and reaped by the cleanup after the deadline", async () => {
+    const dir = makeTempDir();
+    const hang = join(dir, "hang.js");
+    writeFileSync(hang, "process.stdout.write('ready\\n'); setInterval(() => undefined, 1000);");
+    const child = await startChild(hang, [], false, "ready");
+    try {
+      await expect(withDeadline(child.exited, 100, "no exit")).rejects.toThrow(/no exit within/);
+    } finally {
+      await child.dispose();
+    }
+    expect(await child.exited).toBeNull();
+  });
+
   it("sets busy_timeout before it switches to WAL", () => {
     const pragma = vi.spyOn(Database.prototype, "pragma");
     try {
@@ -307,7 +227,13 @@ describe("database start-up races", () => {
       }
       writeFileSync(go, "");
 
-      const codes = await Promise.all(children.map((child) => child.exited));
+      // A child that never exits must fail the test here, early enough for the
+      // finally block to kill and reap every child before the vitest timeout.
+      const codes = await withDeadline(
+        Promise.all(children.map((child) => child.exited)),
+        EXIT_DEADLINE_MS,
+        "the children did not all exit",
+      );
       expect(codes).toEqual([0, 0, 0, 0]);
       for (const child of children) {
         expect(child.stdout()).toContain("opened wal");

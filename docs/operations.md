@@ -14,6 +14,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/etc/holt/config.toml`              | `root:holt` | `0640` | the config file                                                    |
 | `/var/lib/holt/holt.db`              | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`) |
 | `/run/holt/web.sock`                 | `holt`      | `0600` | the web socket, reached through `tailscale serve`                  |
+| `/run/holt/web.sock.lock`            | `holt`      | `0600` | the start-up lock (empty file, never removed, see below)           |
 | `/run/holt/agent.sock` (later issue) | `holt`      | `0660` | the agent hook socket, added with the agent hooks issue            |
 
 The server listens on Unix sockets only. In production it opens no TCP port.
@@ -54,6 +55,13 @@ Run these from a checkout of the repository on the mini PC.
    sudo -u holt holt-admin check
    sudo systemctl enable --now holt
    ```
+
+   Before the first start, `/run/holt` does not exist yet (systemd creates it
+   when the service starts), so this manual check prints `SKIP` for the socket
+   checks and does not test them. The socket checks run in full at every
+   service start: the unit runs `holt-admin check` as `ExecStartPre=`, inside
+   the service's own sandbox where `/run/holt` exists. If that check fails, the
+   service does not start. Read the reason with `journalctl -u holt`.
 
 To update later, repeat step 3 and run `sudo systemctl restart holt`. Pending
 database migrations run when the server starts. You can also apply them without
@@ -101,8 +109,10 @@ fragment, so `GET http://user:pass@host/x?token=1` is logged as `/x`. A
 and left out when it is not an absolute http or https URL.
 
 Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
-depth, including in the fields given to a child logger (`logger.child({...})`)
-and in an error. There is no exception for `code`, because an opaque value such
+depth, including in the fields given to a child logger (`logger.child({...})`),
+in bindings added later (`logger.setBindings({...})`), and in an error. A child
+that supplies its own `formatters.log`, `formatters.bindings` or `serializers`
+cannot get around this: the redactor runs after them. There is no exception for `code`, because an opaque value such
 as a pairing code could be thrown under that name. To keep failures
 diagnosable, an error whose `code` is a known identifier gets a separate
 `errno_code` field: a system error name such as `ENOENT` or `EACCES`, or a
@@ -117,13 +127,26 @@ logged only as a parser error identifier and a status.
 
 Starting a second server on a socket that a running instance uses fails with
 `holt is already running`, before it opens or migrates the database. The
-running instance is not disturbed. Each instance holds a start-up lock for its
-whole life: a Linux abstract Unix socket named after a hash of the web socket
-path. It creates no file, and the kernel drops it when the process dies, so a
-crash cannot leave it behind. Only a socket file that nobody listens on (left
-by a crash) is replaced, and only by the instance that holds the lock, so two
-instances that start at once cannot delete each other's socket. (On macOS,
-which is only for development, there is no lock.)
+running instance is not disturbed.
+
+Each instance holds a start-up lock for its whole life. The lock is an
+exclusive SQLite transaction on `<web socket>.lock`, a regular file in the
+socket's own directory (`/run/holt/web.sock.lock`). SQLite takes a kernel file
+lock for it, and the kernel drops that lock when the process dies for any
+reason, `SIGKILL` included, so a crash cannot leave a lock behind. Only the
+`holt` user can write `/run/holt`, so no other local user, the `agent` user
+included, can create, replace or hold the lock file. The file is created with
+mode `0600`, is never removed (it holds no data), is tightened to `0600` if it
+has another mode, and is refused when it is a symlink or not a regular file.
+The directory is resolved with the operating system's `realpath`, so every
+spelling of one socket path (a symlinked directory, a `..` that crosses a
+symlink) uses the same lock file. Releasing the lock only closes a handle, so
+shutdown cannot be held up by another process. The lock works the same on Linux
+and macOS.
+
+Only a socket file that nobody listens on (left by a crash) is replaced, and
+only by the instance that holds the lock, so two instances that start at once
+cannot delete each other's socket.
 
 A SIGTERM or SIGINT that arrives while the server is still starting is not
 lost: start-up finishes, then the server shuts down and exits `0`.
@@ -145,20 +168,32 @@ PASS agent_socket: a socket can be created in /run/holt
 ```
 
 The database check also applies pending migrations and runs
-`PRAGMA quick_check`. The socket checks create a short-lived socket
-(`.hc-<hex>`) next to the real one and remove it, so they are safe while the
-service is running. The name shrinks (to `.<hex>`, at least 4 hex digits) when
-the socket directory is so long that the longer name would not fit, so every
-socket path the server accepts (at most 107 bytes) also passes `check`. A name
-that is already taken is skipped and another is tried. If even the short name
-cannot fit (the directory leaves fewer than 5 bytes for a file name), the check
-prints `FAIL`. A socket path that exists but is not a socket (a file, or a
-dangling symlink) is a `FAIL`, because the server would refuse it too.
+`PRAGMA quick_check`. The socket checks create a short-lived socket next to the
+real one and remove it, so they are safe while the service is running. `check`
+never takes the start-up lock, never touches the real sockets or the
+`.lock` file, and never gives a probe the name of a configured socket or of its
+`.lock` file.
+
+The probe name is sized to the room the 107-byte path limit leaves in the
+socket's directory, so every socket path the server can bind also passes
+`check`. It is `.hc-` and 8 random characters when there is room, `.` and as
+many random characters as fit when there is less, and a single random character
+(`0-9`, `a-z`) when the directory leaves only 1 byte. A name that is already
+taken is skipped and another is tried, up to 8 times. A socket path that exists
+but is not a socket (a file, or a dangling symlink) is a `FAIL`, because the
+server would refuse it too.
 
 A socket directory that does not exist is a `FAIL`, with one exception: if it
-is `/run/holt` (the default), the socket check prints `SKIP`, because systemd
-creates that directory when the service starts and it is missing before the
-first start. A missing or unreadable custom directory is always a `FAIL`.
+is `/run/holt` (the default), a manual `check` prints `SKIP` for that socket,
+because systemd creates the directory when the service starts and it is missing
+before the first start. A `SKIP` means the socket was not tested. That gap is
+closed by the unit: `ExecStartPre=` runs `holt-admin check` before every start,
+inside the service's sandbox, where `/run/holt` exists, so the socket checks run
+in full each time the service starts and a `FAIL` stops the start. A missing or
+unreadable custom directory is always a `FAIL`. systemd applies
+`RestartPreventExitStatus=` to the main process only, so a failing `ExecStartPre=`
+is retried by `Restart=on-failure`, limited by systemd's start rate limit
+(`StartLimitBurst=`); the unit then stays `failed` until fixed.
 
 `check` and `migrate` refuse to run as root, or as any user other than the owner
 of `data_dir`, and exit `1` before creating anything. Otherwise they would

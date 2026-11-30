@@ -1,11 +1,15 @@
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { describe, expect, it } from "vitest";
+import { fixture, startChild } from "./child-helper.js";
 import { getOverSocket, makeTempDir } from "./helpers.js";
+import { closeServer } from "../src/sockets.js";
 
 const entry = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
@@ -145,46 +149,71 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
   it("exits 0 when SIGTERM arrives while it is still starting", async () => {
     const root = makeTempDir();
     const config = writeConfig(root);
-    // Another process holds the database locked, so start-up waits in openDatabase.
+    // Another process holds holt.db locked, so start-up waits in openDatabase,
+    // which is after the signal handlers are installed and before the server
+    // listens. (The start-up lock is a different file, web.sock.lock.)
     const dbPath = join(root, "holt.db");
     writeFileSync(dbPath, "", { mode: 0o600 });
-    const holder = spawn(
-      process.execPath,
-      [
-        "--import",
-        "tsx",
-        fileURLToPath(new URL("./fixtures/lock-child.ts", import.meta.url)),
-        dbPath,
-        "1500",
-      ],
-      { env: { PATH: process.env["PATH"] ?? "" }, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    const run = startEntry(config);
+    const holder = await startChild(fixture("lock-child.ts"), [dbPath, "20000"], true, "locked");
+    let run: ReturnType<typeof startEntry> | undefined;
     try {
-      await new Promise<void>((resolve, reject) => {
-        holder.stdout.on("data", (chunk: Buffer) => {
-          if (chunk.toString().includes("locked")) {
-            resolve();
-          }
-        });
-        holder.on("exit", () => {
-          reject(new Error("lock holder exited early"));
-        });
-      });
+      // The holder holds the lock before the server exists.
+      run = startEntry(config);
       // "starting" is logged after the signal handlers are installed.
       await waitForLogMessage(run, "starting");
+      // Start-up cannot have finished: the database is locked.
+      expect(run.stdout()).not.toContain("listening on unix socket");
+      expect(run.child.exitCode).toBeNull();
       run.child.kill("SIGTERM");
+      // Let go only now. The server finishes starting, sees the signal and stops.
+      holder.send("release");
 
       const result = await run.exited;
       expect(result).toEqual({ code: 0, signal: null });
       expect(run.stdout()).toContain('"msg":"shutting down"');
       expect(run.stdout()).toContain('"signal":"SIGTERM"');
       expect(existsSync(join(root, "web.sock"))).toBe(false);
+      expect(await holder.exited).toBe(0);
     } finally {
-      run.child.kill("SIGKILL");
-      holder.kill("SIGKILL");
+      run?.child.kill("SIGKILL");
+      await holder.dispose();
     }
   }, 30_000);
+
+  it.skipIf(process.platform !== "linux")(
+    "is not blocked or delayed by another user on the old abstract-socket lock name",
+    async () => {
+      const root = makeTempDir();
+      const config = writeConfig(root);
+      const socket = join(root, "web.sock");
+      const digest = createHash("sha256")
+        .update(join(realpathSync(root), "web.sock"))
+        .digest("hex")
+        .slice(0, 32);
+      const name = `\0holt-lock-${digest}`;
+      const squatter = createServer();
+      await new Promise<void>((resolve, reject) => {
+        squatter.once("error", reject);
+        squatter.listen({ path: name }, resolve);
+      });
+      const held = connect({ path: name });
+      await new Promise<void>((resolve) => held.once("connect", resolve));
+      const run = startEntry(config);
+      try {
+        await waitForHealth(socket);
+        const sent = Date.now();
+        run.child.kill("SIGTERM");
+        const result = await run.exited;
+        expect(Date.now() - sent).toBeLessThan(10_000);
+        expect(result).toEqual({ code: 0, signal: null });
+      } finally {
+        run.child.kill("SIGKILL");
+        held.destroy();
+        await closeServer(squatter);
+      }
+    },
+    30_000,
+  );
 
   it("lets exactly one of several processes start against a stale socket", async () => {
     const root = makeTempDir();

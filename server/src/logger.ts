@@ -237,23 +237,80 @@ function redactLogObject(object: Record<string, unknown>): Record<string, unknow
   return copy;
 }
 
+type Formatter = (...args: never[]) => unknown;
+
+/** A formatter's result as an object, redacted. Anything that is not an object becomes empty. */
+function redactResult(result: unknown): Record<string, unknown> {
+  return typeof result === "object" && result !== null
+    ? redactLogObject(result as Record<string, unknown>)
+    : {};
+}
+
 /**
- * pino's `formatters.log` runs on the fields of a log call, but not on the
- * bindings of a child logger, and a child resets `formatters.bindings`. So the
- * bindings are redacted here, by wrapping `child`. Children inherit the
- * wrapper from their parent, so chained children are covered too.
+ * Child options that cannot weaken redaction. pino lets a child replace the
+ * `log` and `bindings` formatters and any serializer. Each one a
+ * caller supplies is composed with the redactor, which always runs last, so it
+ * sees what the caller's code produced. Options that are not objects are passed
+ * on unchanged, for pino to reject.
  */
-function redactChildBindings(logger: Logger): void {
+function safeChildOptions(options: unknown): unknown {
+  if (typeof options !== "object" || options === null) {
+    return options;
+  }
+  const safe: Record<string, unknown> = { ...(options as Record<string, unknown>) };
+
+  const formatters = safe["formatters"];
+  if (typeof formatters === "object" && formatters !== null) {
+    const composed: Record<string, unknown> = { ...(formatters as Record<string, unknown>) };
+    for (const name of ["log", "bindings"]) {
+      const custom = composed[name];
+      if (typeof custom === "function") {
+        composed[name] = (...args: never[]) => redactResult((custom as Formatter)(...args));
+      }
+    }
+    safe["formatters"] = composed;
+  }
+
+  const serializers = safe["serializers"];
+  if (typeof serializers === "object" && serializers !== null) {
+    const composed: Record<string | symbol, unknown> = {};
+    for (const key of Reflect.ownKeys(serializers)) {
+      const custom = (serializers as Record<string | symbol, unknown>)[key];
+      composed[key] =
+        typeof custom === "function"
+          ? (value: unknown) => redactSecrets((custom as (v: unknown) => unknown)(value))
+          : custom;
+    }
+    safe["serializers"] = composed;
+  }
+  return safe;
+}
+
+/**
+ * pino's `formatters.log` runs on the fields of a log call, but not on
+ * bindings. Bindings come in three ways, and each is redacted here:
+ *  - `child(bindings, options)`: the bindings are redacted, and the options
+ *    are made safe (see safeChildOptions).
+ *  - `setBindings(bindings)`, which adds bindings to an existing logger.
+ * The methods are replaced on the root logger. Every child is created with
+ * `Object.create(parent)`, so it inherits them and chained children are covered.
+ */
+function redactBindings(logger: Logger): void {
   const target = logger as unknown as {
     child: (this: unknown, bindings: unknown, options?: unknown) => unknown;
+    setBindings: (this: unknown, bindings: unknown) => unknown;
   };
   const baseChild = target.child;
+  const baseSetBindings = target.setBindings;
+  const safeBindings = (bindings: unknown): unknown =>
+    typeof bindings === "object" && bindings !== null
+      ? redactLogObject(bindings as Record<string, unknown>)
+      : bindings;
   target.child = function redactedChild(this: unknown, bindings: unknown, options?: unknown) {
-    const safe =
-      typeof bindings === "object" && bindings !== null
-        ? redactLogObject(bindings as Record<string, unknown>)
-        : bindings;
-    return baseChild.call(this, safe, options);
+    return baseChild.call(this, safeBindings(bindings), safeChildOptions(options));
+  };
+  target.setBindings = function redactedSetBindings(this: unknown, bindings: unknown) {
+    return baseSetBindings.call(this, safeBindings(bindings));
   };
 }
 
@@ -274,6 +331,6 @@ export function createLogger(level: LogLevel, stream?: DestinationStream): Logge
     },
     stream,
   );
-  redactChildBindings(logger);
+  redactBindings(logger);
   return logger;
 }

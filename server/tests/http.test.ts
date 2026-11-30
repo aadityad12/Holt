@@ -457,6 +457,86 @@ describe("child logger bindings", () => {
     const incoming = capture.entries().find((entry) => entry["msg"] === "incoming request");
     expect(incoming?.["reqId"]).toBe(line?.["reqId"]);
   });
+
+  it("redacts bindings added with setBindings on the root, a child and a grandchild", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    logger.setBindings({ token: "root-token-1", nested: { password: "root-pass-2" }, keep: "a" });
+    logger.info("root");
+
+    const child = logger.child({ part: "db" });
+    child.setBindings({ secret: "child-secret-3", deeper: [{ code: "child-code-4" }] });
+    child.info("child");
+
+    const grandchild = child.child({ part: "tx" });
+    grandchild.setBindings({ Password: "grand-pass-5" });
+    grandchild.info("grandchild");
+
+    expect(capture.text()).not.toMatch(/(root|child|grand)-(token|pass|secret|code)-\d/);
+    const [first, second, third] = capture.entries();
+    expect(first).toMatchObject({
+      token: "[Redacted]",
+      nested: { password: "[Redacted]" },
+      keep: "a",
+    });
+    expect(second).toMatchObject({
+      secret: "[Redacted]",
+      deeper: [{ code: "[Redacted]" }],
+      part: "db",
+    });
+    expect(third).toMatchObject({ Password: "[Redacted]", part: "tx" });
+  });
+
+  it("runs the redactor after a child's own formatters.log", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    const child = logger.child(
+      { part: "db" },
+      {
+        formatters: {
+          log: (object) => ({ ...object, token: "formatter-token-1", extra: { secret: "fmt-2" } }),
+        },
+      },
+    );
+    child.info({ keep: "visible", password: "call-pass-3" }, "formatted");
+    child.child({ more: 1 }).info({ code: "call-code-4" }, "grandchild keeps it");
+
+    expect(capture.text()).not.toMatch(/(formatter-token|fmt|call-pass|call-code)-\d/);
+    const [first, second] = capture.entries();
+    expect(first).toMatchObject({
+      keep: "visible",
+      token: "[Redacted]",
+      extra: { secret: "[Redacted]" },
+      password: "[Redacted]",
+    });
+    expect(second).toMatchObject({ code: "[Redacted]", more: 1 });
+  });
+
+  it("redacts the output of a child's own bindings formatter and serializers", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    const child = logger.child(
+      { part: "db" },
+      {
+        formatters: {
+          bindings: (bindings) => ({ ...bindings, password: "binding-pass-1" }),
+        },
+        serializers: {
+          err: () => ({ message: "custom", secret: "serializer-secret-3" }),
+          note: (value: unknown) => ({ value, token: "serializer-token-4" }),
+        },
+      },
+    );
+    child.info({ err: new Error("x"), note: "n" }, "custom");
+
+    expect(capture.text()).not.toMatch(/(binding-pass|serializer-secret|serializer-token)-\d/);
+    expect(capture.entries()[0]).toMatchObject({
+      part: "db",
+      password: "[Redacted]",
+      err: { message: "custom", secret: "[Redacted]" },
+      note: { value: "n", token: "[Redacted]" },
+    });
+  });
 });
 
 /** Starts the app on a Unix socket, because inject() rewrites the request target. */
