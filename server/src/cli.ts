@@ -92,9 +92,15 @@ function isMissingFile(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
+/** A hex run shorter than this makes a collision with a leftover file likely. */
+const PROBE_MIN_HEX = 4;
+const PROBE_MAX_HEX = 8;
+/** Tries with a new name when the chosen one is already taken. */
+const PROBE_ATTEMPTS = 5;
+
 /**
  * Binds a throwaway socket next to the real one, so a running server's socket
- * is never touched. The probe name is short so it fits where the real path fits.
+ * is never touched. The probe name is sized to fit wherever the real path fits.
  */
 async function checkSocket(label: string, socketPath: string): Promise<CheckResult> {
   const name = label;
@@ -124,25 +130,64 @@ async function checkSocket(label: string, socketPath: string): Promise<CheckResu
     }
   }
 
-  const probe = join(dir, `.hc-${randomBytes(3).toString("hex")}`);
-  const probeLength = Buffer.byteLength(probe);
-  if (probeLength > MAX_SOCKET_PATH_BYTES) {
+  // The probe name is sized to the room the path limit leaves next to the real
+  // socket, so every path the server accepts can also be checked.
+  const room = MAX_SOCKET_PATH_BYTES - Buffer.byteLength(join(dir, "x")) + 1;
+  const probeName = probeNamePattern(room);
+  if (probeName === undefined) {
     return {
       status: "FAIL",
       name,
-      detail: `${probe} is ${probeLength} bytes; a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES}`,
+      detail: `${dir} leaves ${room} bytes for a file name; a probe socket needs ${PROBE_MIN_HEX + 1}, and a Unix socket path can be at most ${MAX_SOCKET_PATH_BYTES}`,
     };
   }
+  let result: CheckResult = { status: "FAIL", name, detail: "no probe socket could be created" };
+  for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt += 1) {
+    const attemptResult = await tryProbe(name, dir, join(dir, probeName()));
+    result = attemptResult.result;
+    if (!attemptResult.collided) {
+      break;
+    }
+  }
+  return result;
+}
+
+/**
+ * Returns a function that makes probe file names that fit in `room` bytes:
+ * `.hc-` and random hex when there is space, `.` and random hex when tight.
+ * Undefined when even the short form leaves under PROBE_MIN_HEX hex characters.
+ */
+function probeNamePattern(room: number): (() => string) | undefined {
+  const prefix = room - PROBE_MIN_HEX >= ".hc-".length ? ".hc-" : ".";
+  const hexLength = Math.min(PROBE_MAX_HEX, room - prefix.length);
+  if (hexLength < PROBE_MIN_HEX) {
+    return undefined;
+  }
+  return () =>
+    `${prefix}${randomBytes(Math.ceil(hexLength / 2))
+      .toString("hex")
+      .slice(0, hexLength)}`;
+}
+
+/** Binds and removes one probe socket. `collided` is true when the name was already taken. */
+async function tryProbe(
+  name: string,
+  dir: string,
+  probe: string,
+): Promise<{ result: CheckResult; collided: boolean }> {
   const server = createServer();
   let bound = false;
   server.once("listening", () => {
     bound = true;
   });
   let result: CheckResult;
+  let collided = false;
   try {
     await listenOnUnixSocket(server, probe);
     result = { status: "PASS", name, detail: `a socket can be created in ${dir}` };
   } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    collided = code === "EADDRINUSE" || code === "EEXIST";
     result = { status: "FAIL", name, detail: errorText(error) };
   } finally {
     await closeServer(server);
@@ -157,7 +202,7 @@ async function checkSocket(label: string, socketPath: string): Promise<CheckResu
       }
     }
   }
-  return result;
+  return { result, collided };
 }
 
 function printCheck(io: CliIo, result: CheckResult): void {

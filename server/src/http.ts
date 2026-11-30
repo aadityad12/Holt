@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from "fastify";
 import type { Logger } from "pino";
-import { denyAllUntilSignIn } from "./auth/deny-all.js";
+import { denyAllUntilSignIn, denyApiPathUntilSignIn } from "./auth/deny-all.js";
 import type { Db } from "./db.js";
+import { knownErrorCode } from "./logger.js";
+import { sanitizeUrlPath } from "./safe-url.js";
 import { collectStatus } from "./status.js";
 
 export interface AppDependencies {
@@ -15,7 +17,6 @@ export interface AppDependencies {
 }
 
 const CLIENT_ERROR_BODY = '{"error":"bad_request"}';
-const SAFE_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 
 /**
  * Answers a request that Node's HTTP parser rejected (garbage bytes, bad
@@ -36,8 +37,7 @@ export function rejectClientError(log: Logger, error: NodeJS.ErrnoException, soc
   } else if (error.code === "HPE_HEADER_OVERFLOW") {
     status = 431;
   }
-  const reason =
-    typeof error.code === "string" && SAFE_CODE.test(error.code) ? error.code : "other";
+  const reason = knownErrorCode(error.code) ?? "other";
   // The key is not called `code`: the logger redacts that name.
   log.trace({ clientError: { reason, status } }, "client error");
   if (socket.writable) {
@@ -63,13 +63,32 @@ export function buildApp(deps: AppDependencies): HoltApp {
     clientErrorHandler: (error, socket) => {
       rejectClientError(deps.logger, error, socket);
     },
+    // Fastify's own answer to a URL it cannot decode (`/a%ZZ`) echoes the
+    // request target, query string included. Send a fixed body instead.
+    frameworkErrors: (error, request, reply) => {
+      request.log.info(
+        {
+          method: request.method,
+          path: sanitizeUrlPath(request.raw.url),
+          reason: knownErrorCode((error as { code?: unknown }).code) ?? "other",
+        },
+        "bad request",
+      );
+      const plain: FastifyReply = reply;
+      return plain.code(400).type("application/json; charset=utf-8").send(CLIENT_ERROR_BODY);
+    },
   });
+
+  // Until sign-in exists (#6), nothing under /api/ is reachable, whichever
+  // plugin or file registered the route. This runs for every request, so a
+  // route added at the root as app.get("/api/x") is closed too.
+  app.addHook("onRequest", denyApiPathUntilSignIn);
 
   // Fastify's default 404 handler puts the raw URL, query string included, in
   // its log line and its response body. Log the path only and send a fixed body.
   app.setNotFoundHandler((request, reply) => {
     request.log.info(
-      { method: request.method, path: request.url.split("?")[0] },
+      { method: request.method, path: sanitizeUrlPath(request.url) },
       "route not found",
     );
     return reply.code(404).send({ error: "not_found" });
@@ -104,8 +123,8 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
   );
 
-  // Everything under /api sits behind the auth hook, which denies all until
-  // sign-in (#6) exists.
+  // Routes meant for signed-in users go in this plugin, behind the auth hook.
+  // Until sign-in (#6) exists the hook, like the root hook above, denies all.
   void app.register(
     async (api) => {
       api.addHook("onRequest", denyAllUntilSignIn);

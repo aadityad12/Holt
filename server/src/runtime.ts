@@ -6,7 +6,13 @@ import { openDatabase, type Db } from "./db.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
-import { closeServer, listenOnUnixSocket, removeStaleSocket } from "./sockets.js";
+import {
+  acquireSocketLock,
+  closeServer,
+  listenOnUnixSocket,
+  removeStaleSocket,
+  type SocketLock,
+} from "./sockets.js";
 
 /**
  * The most time shutdown may take from the signal to the end of cleanup. The
@@ -48,6 +54,8 @@ interface ShutdownParts {
   app: { close: () => PromiseLike<unknown>; server: Server };
   db: Db;
   extraServers: Server[];
+  /** The start-up lock for the web socket, released last. */
+  lock?: SocketLock;
   /** How long open requests may keep running before they are closed. */
   timeoutMs: number;
   /** How long to wait for the servers to finish closing after that. Defaults to CLEANUP_RESERVE_MS. */
@@ -61,7 +69,7 @@ interface ShutdownParts {
  * closing, then close the database. Takes at most `timeoutMs + cleanupMs`.
  */
 export async function shutdown(parts: ShutdownParts): Promise<void> {
-  const { app, db, extraServers, timeoutMs, cleanupMs = CLEANUP_RESERVE_MS, log } = parts;
+  const { app, db, extraServers, lock, timeoutMs, cleanupMs = CLEANUP_RESERVE_MS, log } = parts;
   // The web server is bound by hand (see sockets.ts), and the development
   // listener is not Fastify's at all. Close them explicitly, and below drop
   // their connections, instead of relying on what app.close() does.
@@ -102,6 +110,9 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
     if (db.open) {
       db.close();
     }
+    // Last, so no new instance can bind the socket path while this one is
+    // still closing it.
+    await lock?.release();
   }
 }
 
@@ -113,8 +124,13 @@ function assertDevTcpAllowed(config: HoltConfig, env: NodeJS.ProcessEnv): void {
 }
 
 /**
- * Opens and migrates the database, then listens on the web socket (mode 0600)
- * and, in development only, on 127.0.0.1. Never listens on any other address.
+ * Takes the start-up lock and checks the web socket, then opens and migrates
+ * the database, then listens on the web socket (mode 0600) and, in development
+ * only, on 127.0.0.1. Never listens on any other address.
+ *
+ * The lock and the socket check come first, so a second instance fails with
+ * "already running" before it touches the database: it never migrates under
+ * the running one. The lock is held until `close()`.
  */
 export async function startServer(
   config: HoltConfig,
@@ -124,11 +140,16 @@ export async function startServer(
   assertDevTcpAllowed(config, env);
 
   const logger = createLogger(config.log_level, options.logStream);
-  const db = openDatabase(config.data_dir);
+  logger.info("starting");
+
+  const lock = await acquireSocketLock(config.listen.web_socket);
   const extraServers: Server[] = [];
+  let db: Db | undefined;
   let app: HoltApp | undefined;
 
   try {
+    await removeStaleSocket(config.listen.web_socket);
+    db = openDatabase(config.data_dir);
     const result =
       options.migrationsDir === undefined ? migrate(db) : migrate(db, options.migrationsDir);
     if (result.applied.length > 0) {
@@ -138,7 +159,6 @@ export async function startServer(
     app = buildApp({ db, logger });
     await app.ready();
 
-    await removeStaleSocket(config.listen.web_socket);
     await listenOnUnixSocket(app.server, config.listen.web_socket);
     logger.info({ socket: config.listen.web_socket }, "listening on unix socket");
 
@@ -164,19 +184,21 @@ export async function startServer(
     }
 
     const runningApp = app;
+    const runningDb = db;
     const { drainMs, cleanupMs } = splitShutdownBudget(
       options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS,
     );
     let closing: Promise<void> | undefined;
     return {
       app: runningApp,
-      db,
+      db: runningDb,
       devTcpAddress,
       close: () =>
         (closing ??= shutdown({
           app: runningApp,
-          db,
+          db: runningDb,
           extraServers,
+          lock,
           timeoutMs: drainMs,
           cleanupMs,
           log: runningApp.log,
@@ -191,9 +213,10 @@ export async function startServer(
     for (const server of extraServers) {
       await closeServer(server);
     }
-    if (db.open) {
+    if (db?.open === true) {
       db.close();
     }
+    await lock.release();
     throw error;
   }
 }

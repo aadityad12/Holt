@@ -1,6 +1,8 @@
-import { chmodSync, lstatSync, unlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, lstatSync, realpathSync, unlinkSync } from "node:fs";
 import type { Server as HttpServer } from "node:http";
-import { connect, type Server } from "node:net";
+import { connect, createServer, type Server } from "node:net";
+import { basename, dirname, join, resolve } from "node:path";
 
 const SOCKET_MODE = 0o600;
 
@@ -23,6 +25,61 @@ export function closeServer(server: Server): Promise<void> {
     // Only an HTTP server has idle connections to drop.
     (server as Partial<HttpServer>).closeIdleConnections?.();
   });
+}
+
+/** What `acquireSocketLock` returns. */
+export interface SocketLock {
+  /** Releases the lock. Safe to call more than once. */
+  release: () => Promise<void>;
+}
+
+/** The same path however it is spelled (relative, with `..`, through a symlinked directory). */
+function canonicalSocketPath(socketPath: string): string {
+  const full = resolve(socketPath);
+  try {
+    return join(realpathSync(dirname(full)), basename(full));
+  } catch {
+    return full;
+  }
+}
+
+/**
+ * Takes the lock that serializes start-up for one socket path: the stale
+ * socket check, its removal and the bind. Two instances that both saw a stale
+ * socket would otherwise race, and the slower one would delete the socket the
+ * faster one had just bound.
+ *
+ * The lock is a Linux abstract-namespace Unix socket named after a hash of the
+ * path. It is exclusive, leaves no file, and the kernel drops it when the
+ * process dies for any reason, so a crash can never leave a lock behind. Hold
+ * it for the life of the process and release it at shutdown.
+ *
+ * Throws "holt is already running" when another process holds it. On systems
+ * without abstract sockets (macOS, used only for development) there is no lock
+ * and the returned one does nothing.
+ */
+export async function acquireSocketLock(socketPath: string): Promise<SocketLock> {
+  if (process.platform !== "linux") {
+    return { release: () => Promise.resolve() };
+  }
+  const digest = createHash("sha256").update(canonicalSocketPath(socketPath)).digest("hex");
+  const server = createServer();
+  await new Promise<void>((resolveListen, reject) => {
+    server.once("error", reject);
+    server.listen({ path: `\0holt-lock-${digest.slice(0, 32)}` }, () => {
+      server.off("error", reject);
+      resolveListen();
+    });
+  }).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      throw new Error(
+        `holt is already running: another process holds the start-up lock for ${socketPath}`,
+        { cause: error },
+      );
+    }
+    throw error;
+  });
+  return { release: () => closeServer(server) };
 }
 
 type Probe = "refused" | "listening" | "gone";

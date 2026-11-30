@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { join } from "node:path";
@@ -11,6 +19,116 @@ import { openDatabase } from "../src/db.js";
 import { shutdown, splitShutdownBudget, startServer } from "../src/runtime.js";
 import { listenOnUnixSocket } from "../src/sockets.js";
 import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
+
+describe("startServer start-up lock", () => {
+  /** A socket file left by a process that died without closing its server. */
+  function leaveStaleSocket(path: string): void {
+    execFileSync(process.execPath, [
+      "-e",
+      "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
+      path,
+    ]);
+  }
+
+  it("lets exactly one of several simultaneous starts win a stale socket, which stays reachable", async () => {
+    for (let round = 0; round < 5; round += 1) {
+      const config = makeConfig(makeTempDir());
+      leaveStaleSocket(config.listen.web_socket);
+
+      const results = await Promise.allSettled(
+        Array.from({ length: 4 }, () =>
+          startServer(config, { env: {}, logStream: createLogCapture().stream }),
+        ),
+      );
+      const winners = results.filter((result) => result.status === "fulfilled");
+      const losers = results.filter((result) => result.status === "rejected");
+      try {
+        expect(winners).toHaveLength(1);
+        expect(losers).toHaveLength(3);
+        for (const loser of losers) {
+          expect(String(loser.reason)).toMatch(/already running/);
+        }
+        const health = await getOverSocket(config.listen.web_socket, "/healthz");
+        expect(health.body).toBe('{"ok":true}');
+      } finally {
+        for (const winner of winners) {
+          await winner.value.close();
+        }
+      }
+    }
+  });
+
+  it("does not open or migrate the database when another instance is running", async () => {
+    const root = makeTempDir();
+    const config = makeConfig(root);
+    const migrations = join(root, "migrations");
+    mkdirSync(migrations);
+    copyFileSync(
+      new URL("../migrations/0001_init.sql", import.meta.url),
+      join(migrations, "0001_init.sql"),
+    );
+    const first = await startServer(config, {
+      env: {},
+      logStream: createLogCapture().stream,
+      migrationsDir: migrations,
+    });
+    try {
+      // A new migration appears, as after an upgrade. Only the running
+      // instance's database may change, and it must not change here.
+      writeFileSync(join(migrations, "0002_extra.sql"), "CREATE TABLE extra (id INTEGER);");
+      const versionBefore = first.db
+        .prepare("SELECT MAX(version) AS v FROM schema_migrations")
+        .get();
+      const dataVersionBefore = first.db.pragma("data_version", { simple: true });
+
+      await expect(
+        startServer(config, {
+          env: {},
+          logStream: createLogCapture().stream,
+          migrationsDir: migrations,
+        }),
+      ).rejects.toThrow(/already running/);
+
+      expect(first.db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get()).toEqual(
+        versionBefore,
+      );
+      expect(
+        first.db.prepare("SELECT name FROM sqlite_master WHERE name = 'extra'").get(),
+      ).toBeUndefined();
+      // data_version changes when another connection writes to the file.
+      expect(first.db.pragma("data_version", { simple: true })).toBe(dataVersionBefore);
+    } finally {
+      await first.close();
+    }
+  });
+
+  it("does not create the database when the socket check fails", async () => {
+    const root = makeTempDir();
+    const config = makeConfig(root);
+    writeFileSync(config.listen.web_socket, "not a socket");
+    await expect(
+      startServer(config, { env: {}, logStream: createLogCapture().stream }),
+    ).rejects.toThrow(/not a socket/);
+    expect(existsSync(join(root, "holt.db"))).toBe(false);
+  });
+
+  it("releases the lock on close and when start-up fails", async () => {
+    const config = makeConfig(makeTempDir());
+    const first = await startServer(config, { env: {}, logStream: createLogCapture().stream });
+    await first.close();
+    const second = await startServer(config, { env: {}, logStream: createLogCapture().stream });
+    await second.close();
+
+    // A failed start gives the lock back too.
+    writeFileSync(config.listen.web_socket, "not a socket");
+    await expect(
+      startServer(config, { env: {}, logStream: createLogCapture().stream }),
+    ).rejects.toThrow(/not a socket/);
+    unlinkSync(config.listen.web_socket);
+    const third = await startServer(config, { env: {}, logStream: createLogCapture().stream });
+    await third.close();
+  });
+});
 
 describe("startServer", () => {
   it("serves /healthz on the web socket; db and socket have mode 0600", async () => {

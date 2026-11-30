@@ -1,5 +1,8 @@
+import { constants } from "node:os";
+import { types } from "node:util";
 import pino, { type DestinationStream, type Logger } from "pino";
 import type { LogLevel } from "./config.js";
+import { sanitizeReferer, sanitizeUrlPath } from "./safe-url.js";
 
 /** Keys whose values never reach the log, at any depth, in objects and arrays. */
 const SECRET_KEYS: ReadonlySet<string> = new Set(["token", "secret", "password", "code"]);
@@ -64,13 +67,19 @@ function walk(value: unknown, depth: number, state: WalkState): unknown {
     if (Array.isArray(value)) {
       return value.map((entry: unknown) => walk(entry, depth + 1, state));
     }
-    const toJson = (value as { toJSON?: unknown }).toJSON;
-    if (typeof toJson === "function") {
-      // Dates, URLs and similar: walk what JSON.stringify would write.
-      return walk((toJson as () => unknown).call(value), depth + 1, state);
+    let json: { value: unknown } | undefined;
+    try {
+      const toJson = (value as { toJSON?: unknown }).toJSON;
+      if (typeof toJson === "function") {
+        json = { value: (toJson as () => unknown).call(value) };
+      }
+    } catch {
+      // A getter or a toJSON that throws must not break the log call.
+      return "[Unreadable]";
     }
-    if (value instanceof Map || value instanceof Set) {
-      return value;
+    if (json !== undefined) {
+      // Dates, URLs and similar: walk what JSON.stringify would write.
+      return walk(json.value, depth + 1, state);
     }
     const copy: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
@@ -99,61 +108,96 @@ export function redactSecrets(value: unknown): unknown {
   return walk(value, 0, { ancestors: new Set(), nodes: 0 });
 }
 
-interface LoggedRequest {
-  method?: string;
-  url?: string;
-  host?: string;
-  headers?: Record<string, string | string[] | undefined>;
-  socket?: { remoteAddress?: string; remotePort?: number };
+function headerText(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    return value.filter((entry): entry is string => typeof entry === "string").join(", ");
+  }
+  return typeof value === "string" ? value : undefined;
 }
 
-function headerText(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value.join(", ") : value;
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
-/** The request fields that reach the log. Query strings are dropped everywhere. */
-function serializeRequest(request: LoggedRequest): Record<string, unknown> {
+function textOrUndefined(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+/**
+ * The request fields that reach the log. The URL is reduced to its path (no
+ * userinfo, host, query string or fragment) and a Referer to origin and path.
+ * Input that is not an object gives an empty record instead of an exception.
+ */
+function serializeRequest(input: unknown): Record<string, unknown> {
+  const request = asRecord(input);
+  const requestHeaders = asRecord(request["headers"]);
+  const socket = asRecord(request["socket"]);
   const headers: Record<string, string> = {};
   for (const name of LOGGED_HEADERS) {
-    const value = headerText(request.headers?.[name]);
-    if (value !== undefined) {
-      // A Referer can carry an OAuth `code` or a token in its query string.
-      headers[name] = name === "referer" ? (value.split(/[?#]/, 1)[0] ?? "") : value;
+    const value = headerText(requestHeaders[name]);
+    if (value === undefined) {
+      continue;
+    }
+    if (name === "referer") {
+      // A Referer can carry an OAuth `code` or a token, and userinfo.
+      const safe = sanitizeReferer(value);
+      if (safe !== undefined) {
+        headers[name] = safe;
+      }
+    } else {
+      headers[name] = value;
     }
   }
   for (const name of REDACTED_HEADERS) {
-    if (request.headers?.[name] !== undefined) {
+    if (requestHeaders[name] !== undefined) {
       headers[name] = REDACTED;
     }
   }
+  const remotePort = socket["remotePort"];
   return {
-    method: request.method,
-    url: request.url?.split("?")[0],
-    host: request.host,
-    remoteAddress: request.socket?.remoteAddress,
-    remotePort: request.socket?.remotePort,
+    method: textOrUndefined(request["method"]),
+    url: request["url"] === undefined ? undefined : sanitizeUrlPath(request["url"]),
+    host: textOrUndefined(request["host"]),
+    remoteAddress: textOrUndefined(socket["remoteAddress"]),
+    remotePort: typeof remotePort === "number" ? remotePort : undefined,
     headers,
   };
 }
 
-function serializeResponse(reply: { statusCode?: number }): Record<string, unknown> {
-  return { statusCode: reply.statusCode };
+function serializeResponse(input: unknown): Record<string, unknown> {
+  const statusCode = asRecord(input)["statusCode"];
+  return { statusCode: typeof statusCode === "number" ? statusCode : undefined };
 }
 
-/** Error identifiers such as ENOENT, SQLITE_BUSY or FST_ERR_BAD_URL. */
-const ERROR_IDENTIFIER = /^[A-Z][A-Z0-9_]{1,63}$/;
+/** Error identifiers from libraries that tag their errors: SQLITE_BUSY, FST_ERR_BAD_URL, HPE_*. */
+const LIBRARY_ERROR_CODE = /^(?:SQLITE|FST|ERR|HPE)_[A-Z0-9_]{1,56}$/;
+
+/**
+ * Returns `code` when it is a known error identifier: a system error name from
+ * the operating system (ENOENT, EACCES) or a library prefix listed above.
+ * Anything else, such as an opaque uppercase value like a pairing code, gives
+ * undefined. Only call this for the code of an Error, never for a plain object.
+ */
+export function knownErrorCode(code: unknown): string | undefined {
+  if (typeof code !== "string") {
+    return undefined;
+  }
+  if (Object.hasOwn(constants.errno, code) || LIBRARY_ERROR_CODE.test(code)) {
+    return code;
+  }
+  return undefined;
+}
 
 /**
  * The std error fields plus any extra properties, redacted like any other
  * logged object, with two differences:
  *  - `rawPacket` (the bytes of a malformed HTTP request, attached by Node's
  *    parser) is dropped, because it can hold anything the client sent.
- *  - `code` is kept when it looks like an error identifier (ENOENT,
- *    SQLITE_BUSY). The issue asks to redact keys named `code` because OAuth
- *    codes use that name, but on an Error the field is the error identifier,
- *    and without it a failure cannot be diagnosed from the log. An OAuth code
- *    is opaque and lower or mixed case, and a value that does not look like an
- *    identifier is still redacted.
+ *  - A key named `code` is always `[Redacted]`, on an Error too, because an
+ *    opaque credential (an OAuth or pairing code) can be thrown under that
+ *    name. For diagnosis, an Error whose `code` is a known identifier (see
+ *    knownErrorCode) also gets a separate `errno_code` field. A plain object
+ *    passed as `err` never does.
  */
 function serializeError(error: unknown): unknown {
   const serialized = pino.stdSerializers.err(error as Error) as unknown;
@@ -163,9 +207,11 @@ function serializeError(error: unknown): unknown {
   const fields = { ...(serialized as Record<string, unknown>) };
   delete fields["rawPacket"];
   const redacted = redactSecrets(fields) as Record<string, unknown>;
-  const code = fields["code"];
-  if (typeof code === "string" && ERROR_IDENTIFIER.test(code)) {
-    redacted["code"] = code;
+  if (types.isNativeError(error) || error instanceof Error) {
+    const identifier = knownErrorCode((error as { code?: unknown }).code);
+    if (identifier !== undefined) {
+      redacted["errno_code"] = identifier;
+    }
   }
   return redacted;
 }
@@ -181,15 +227,39 @@ function redactLogObject(object: Record<string, unknown>): Record<string, unknow
     } else if (SECRET_KEYS.has(key.toLowerCase())) {
       copy[key] = REDACTED;
     } else {
-      copy[key] = redactSecrets(object[key]);
+      try {
+        copy[key] = redactSecrets(object[key]);
+      } catch {
+        copy[key] = "[Unreadable]";
+      }
     }
   }
   return copy;
 }
 
+/**
+ * pino's `formatters.log` runs on the fields of a log call, but not on the
+ * bindings of a child logger, and a child resets `formatters.bindings`. So the
+ * bindings are redacted here, by wrapping `child`. Children inherit the
+ * wrapper from their parent, so chained children are covered too.
+ */
+function redactChildBindings(logger: Logger): void {
+  const target = logger as unknown as {
+    child: (this: unknown, bindings: unknown, options?: unknown) => unknown;
+  };
+  const baseChild = target.child;
+  target.child = function redactedChild(this: unknown, bindings: unknown, options?: unknown) {
+    const safe =
+      typeof bindings === "object" && bindings !== null
+        ? redactLogObject(bindings as Record<string, unknown>)
+        : bindings;
+    return baseChild.call(this, safe, options);
+  };
+}
+
 /** JSON logs for journald. Writes to stdout unless a stream is given (tests). */
 export function createLogger(level: LogLevel, stream?: DestinationStream): Logger {
-  return pino(
+  const logger = pino(
     {
       level,
       base: { service: "holt" },
@@ -204,4 +274,6 @@ export function createLogger(level: LogLevel, stream?: DestinationStream): Logge
     },
     stream,
   );
+  redactChildBindings(logger);
+  return logger;
 }

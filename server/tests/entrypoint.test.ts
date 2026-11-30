@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -64,6 +64,20 @@ async function waitForHealth(socketPath: string): Promise<void> {
   throw new Error("the server did not become healthy");
 }
 
+/** Waits until the process has printed a log line with this message. */
+async function waitForLogMessage(
+  run: ReturnType<typeof startEntry>,
+  message: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    if (run.stdout().includes(`"msg":"${message}"`)) {
+      return;
+    }
+    await sleep(50);
+  }
+  throw new Error(`no "${message}" log line; stderr: ${run.stderr()}`);
+}
+
 describe("the server entrypoint (src/index.ts) as a real process", () => {
   it("exits 78 with one line per problem on a bad config", async () => {
     const root = makeTempDir();
@@ -127,4 +141,112 @@ describe("the server entrypoint (src/index.ts) as a real process", () => {
       first.child.kill("SIGKILL");
     }
   }, 30_000);
+
+  it("exits 0 when SIGTERM arrives while it is still starting", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root);
+    // Another process holds the database locked, so start-up waits in openDatabase.
+    const dbPath = join(root, "holt.db");
+    writeFileSync(dbPath, "", { mode: 0o600 });
+    const holder = spawn(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        fileURLToPath(new URL("./fixtures/lock-child.ts", import.meta.url)),
+        dbPath,
+        "1500",
+      ],
+      { env: { PATH: process.env["PATH"] ?? "" }, stdio: ["ignore", "pipe", "pipe"] },
+    );
+    const run = startEntry(config);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.on("data", (chunk: Buffer) => {
+          if (chunk.toString().includes("locked")) {
+            resolve();
+          }
+        });
+        holder.on("exit", () => {
+          reject(new Error("lock holder exited early"));
+        });
+      });
+      // "starting" is logged after the signal handlers are installed.
+      await waitForLogMessage(run, "starting");
+      run.child.kill("SIGTERM");
+
+      const result = await run.exited;
+      expect(result).toEqual({ code: 0, signal: null });
+      expect(run.stdout()).toContain('"msg":"shutting down"');
+      expect(run.stdout()).toContain('"signal":"SIGTERM"');
+      expect(existsSync(join(root, "web.sock"))).toBe(false);
+    } finally {
+      run.child.kill("SIGKILL");
+      holder.kill("SIGKILL");
+    }
+  }, 30_000);
+
+  it("lets exactly one of several processes start against a stale socket", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root);
+    const socket = join(root, "web.sock");
+    execFileSync(process.execPath, [
+      "-e",
+      "require('node:net').createServer().listen(process.argv[1], () => process.exit(0))",
+      socket,
+    ]);
+    const runs = Array.from({ length: 3 }, () => startEntry(config));
+    try {
+      // The winner keeps running; wait for the two losers to exit.
+      for (let attempt = 0; runs.filter((run) => run.child.exitCode !== null).length < 2;) {
+        attempt += 1;
+        if (attempt > 300) {
+          throw new Error("two of the three processes did not exit");
+        }
+        await sleep(100);
+      }
+      const losers = runs.filter((run) => run.child.exitCode !== null);
+      const winners = runs.filter((run) => run.child.exitCode === null);
+      expect(losers).toHaveLength(2);
+      expect(winners).toHaveLength(1);
+      for (const loser of losers) {
+        expect(loser.child.exitCode).toBe(1);
+        expect(loser.stderr()).toContain("already running");
+      }
+      await waitForHealth(socket);
+      expect((await getOverSocket(socket, "/healthz")).body).toBe('{"ok":true}');
+      winners[0]?.child.kill("SIGTERM");
+      expect((await winners[0]?.exited)?.code).toBe(0);
+    } finally {
+      for (const run of runs) {
+        run.child.kill("SIGKILL");
+      }
+    }
+  }, 60_000);
+
+  it("a crashed process leaves nothing that stops the next start", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root);
+    const socket = join(root, "web.sock");
+    const first = startEntry(config);
+    try {
+      await waitForHealth(socket);
+      first.child.kill("SIGKILL");
+      await first.exited;
+      // The socket file is still there, and the lock is gone with the process.
+      expect(existsSync(socket)).toBe(true);
+
+      const second = startEntry(config);
+      try {
+        await waitForHealth(socket);
+        expect((await getOverSocket(socket, "/healthz")).body).toBe('{"ok":true}');
+        second.child.kill("SIGTERM");
+        expect((await second.exited).code).toBe(0);
+      } finally {
+        second.child.kill("SIGKILL");
+      }
+    } finally {
+      first.child.kill("SIGKILL");
+    }
+  }, 60_000);
 });

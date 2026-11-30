@@ -1,9 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { closeServer, listenOnUnixSocket, removeStaleSocket } from "../src/sockets.js";
+import {
+  acquireSocketLock,
+  closeServer,
+  listenOnUnixSocket,
+  removeStaleSocket,
+} from "../src/sockets.js";
 import { startServer } from "../src/runtime.js";
 import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
 
@@ -43,6 +48,50 @@ describe("removeStaleSocket", () => {
     await expect(removeStaleSocket(join(dir, "file"))).rejects.toThrow(/not a socket/);
     await expect(removeStaleSocket(join(dir, "link"))).rejects.toThrow(/not a socket/);
     expect(existsSync(join(dir, "file"))).toBe(true);
+  });
+});
+
+describe("acquireSocketLock", () => {
+  it("is exclusive per socket path and leaves no file behind", async () => {
+    const dir = makeTempDir();
+    const path = join(dir, "web.sock");
+    const first = await acquireSocketLock(path);
+    try {
+      await expect(acquireSocketLock(path)).rejects.toThrow(/holt is already running/);
+      expect(existsSync(path)).toBe(false);
+      expect(readdirSync(dir)).toEqual([]);
+      // Another path has its own lock.
+      const other = await acquireSocketLock(join(dir, "other.sock"));
+      await other.release();
+    } finally {
+      await first.release();
+    }
+  });
+
+  it("treats two spellings of one path as the same lock", async () => {
+    const dir = makeTempDir();
+    mkdirSync(join(dir, "sub"));
+    symlinkSync(join(dir, "sub"), join(dir, "link"));
+    const first = await acquireSocketLock(join(dir, "sub", "web.sock"));
+    try {
+      await expect(acquireSocketLock(join(dir, "sub", "..", "sub", "web.sock"))).rejects.toThrow(
+        /already running/,
+      );
+      await expect(acquireSocketLock(join(dir, "link", "web.sock"))).rejects.toThrow(
+        /already running/,
+      );
+    } finally {
+      await first.release();
+    }
+  });
+
+  it("can be taken again after release, and release is safe to repeat", async () => {
+    const path = join(makeTempDir(), "web.sock");
+    const first = await acquireSocketLock(path);
+    await first.release();
+    await first.release();
+    const second = await acquireSocketLock(path);
+    await second.release();
   });
 });
 

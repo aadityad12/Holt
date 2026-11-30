@@ -130,17 +130,41 @@ describe("holt-admin check", () => {
     expect(result.stdout).toMatch(/^FAIL web_socket: .*not a socket/m);
   });
 
-  it("fails when the probe socket would not fit in the socket path limit", async () => {
+  it("passes for a socket path of 102 bytes, which the server accepts, and leaves no probe behind", async () => {
     const root = makeTempDir();
     const longDir = join(root, "d".repeat(100 - Buffer.byteLength(root) - 1));
     mkdirSync(longDir);
     expect(Buffer.byteLength(longDir)).toBe(100);
-    // The real socket path (102 bytes) is valid, but a probe next to it is not.
     const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/w`);
+    expect(Buffer.byteLength(`${longDir}/w`)).toBe(102);
     const config = writeConfig(root, toml);
     const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/^PASS web_socket:/m);
+    expect(readdirNames(longDir)).toEqual([]);
+  });
+
+  it("passes for a socket path of exactly 107 bytes, the longest the server accepts", async () => {
+    const root = makeTempDir();
+    const longDir = join(root, "d".repeat(100 - Buffer.byteLength(root) - 1));
+    mkdirSync(longDir);
+    const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/${"w".repeat(6)}`);
+    expect(Buffer.byteLength(`${longDir}/wwwwww`)).toBe(107);
+    const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
+    expect(result.stdout).toMatch(/^PASS web_socket:/m);
+    expect(readdirNames(longDir)).toEqual([]);
+  });
+
+  it("fails only when no probe socket could fit next to a path the server accepts", async () => {
+    const root = makeTempDir();
+    // The directory leaves 4 bytes for a file name, one short of the 5 a probe needs.
+    const longDir = join(root, "d".repeat(102 - Buffer.byteLength(root) - 1));
+    mkdirSync(longDir);
+    expect(Buffer.byteLength(longDir)).toBe(102);
+    const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/w`);
+    const result = await run(["check"], { HOLT_CONFIG: writeConfig(root, toml) });
     expect(result.code).toBe(1);
-    expect(result.stdout).toMatch(/^FAIL web_socket: .*at most 107/m);
+    expect(result.stdout).toMatch(/^FAIL web_socket: .*leaves 4 bytes for a file name/m);
     expect(readdirNames(longDir)).toEqual([]);
   });
 

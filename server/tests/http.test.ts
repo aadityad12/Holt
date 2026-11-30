@@ -1,10 +1,18 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { buildApp } from "../src/http.js";
-import { createLogger, LOGGED_HEADERS, REDACT_PATHS, redactSecrets } from "../src/logger.js";
+import {
+  createLogger,
+  knownErrorCode,
+  LOGGED_HEADERS,
+  REDACT_PATHS,
+  redactSecrets,
+} from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
+import { listenOnUnixSocket } from "../src/sockets.js";
 import { collectStatus } from "../src/status.js";
-import { createLogCapture, makeTempDir } from "./helpers.js";
+import { createLogCapture, getOverSocket, makeTempDir } from "./helpers.js";
 
 function setup() {
   const db = openDatabase(makeTempDir());
@@ -308,21 +316,59 @@ describe("logging", () => {
     expect(output.bytes).toBe("[Binary 21 bytes]");
   });
 
-  it("keeps an error's identifier code so failures can be diagnosed, but not other codes", () => {
+  it("always redacts `code`, and adds errno_code only for a known identifier on an Error", () => {
     const capture = createLogCapture();
     const logger = createLogger("info", capture.stream);
-    logger.error({ err: Object.assign(new Error("missing"), { code: "ENOENT" }) }, "a");
-    logger.error({ err: Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }) }, "b");
+    logger.error({ err: Object.assign(new Error("odd"), { code: "K3MQ9XD4HTA7" }) }, "pairing");
+    logger.error({ err: Object.assign(new Error("missing"), { code: "ENOENT" }) }, "errno");
+    logger.error({ err: Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }) }, "sqlite");
     logger.error({ err: Object.assign(new Error("odd"), { code: "4/0AbCdEf-oauth-code" }) }, "c");
     logger.error({ err: Object.assign(new Error("odd"), { token: "err-token-1" }) }, "d");
-    logger.info({ code: "plain-code-2" }, "e");
+    logger.error({ err: { code: "QTAX7M3K9DHE" } }, "plain");
+    logger.info({ code: "plain-code-2" }, "g");
 
     const entries = capture.entries();
-    expect((entries[0]?.["err"] as { code: string }).code).toBe("ENOENT");
-    expect((entries[1]?.["err"] as { code: string }).code).toBe("SQLITE_BUSY");
-    expect((entries[2]?.["err"] as { code: string }).code).toBe("[Redacted]");
-    expect(entries[4]?.["code"]).toBe("[Redacted]");
-    expect(capture.text()).not.toMatch(/oauth-code|err-token-1|plain-code-2/);
+    const err = (index: number) => entries[index]?.["err"] as Record<string, unknown>;
+
+    expect(err(0)["code"]).toBe("[Redacted]");
+    expect(err(0)).not.toHaveProperty("errno_code");
+
+    expect(err(1)["code"]).toBe("[Redacted]");
+    expect(err(1)["errno_code"]).toBe("ENOENT");
+    expect(err(2)["code"]).toBe("[Redacted]");
+    expect(err(2)["errno_code"]).toBe("SQLITE_BUSY");
+
+    expect(err(3)["code"]).toBe("[Redacted]");
+    expect(err(3)).not.toHaveProperty("errno_code");
+
+    expect(err(5)["code"]).toBe("[Redacted]");
+    expect(err(5)).not.toHaveProperty("errno_code");
+
+    expect(entries[6]?.["code"]).toBe("[Redacted]");
+    expect(capture.text()).not.toMatch(
+      /K3MQ9XD4HTA7|oauth-code|err-token-1|plain-code-2|QTAX7M3K9DHE/,
+    );
+  });
+
+  it.each([
+    ["ENOENT", true],
+    ["EACCES", true],
+    ["SQLITE_BUSY_RECOVERY", true],
+    ["FST_ERR_BAD_URL", true],
+    ["HPE_INVALID_METHOD", true],
+    ["ERR_HTTP_REQUEST_TIMEOUT", true],
+    ["K3MQ9XD4HTA7", false],
+    ["enoent", false],
+    ["constructor", false],
+    ["SQLITE_", false],
+    ["ERR_" + "A".repeat(80), false],
+  ])("knownErrorCode(%s) is %s", (code, known) => {
+    expect(knownErrorCode(code)).toBe(known ? code : undefined);
+  });
+
+  it("knownErrorCode ignores values that are not strings", () => {
+    expect(knownErrorCode(42)).toBeUndefined();
+    expect(knownErrorCode(undefined)).toBeUndefined();
   });
 
   it("drops rawPacket from logged errors", () => {
@@ -342,5 +388,261 @@ describe("logging", () => {
     const capture = createLogCapture();
     createLogger("info", capture.stream).info("hello");
     expect(capture.entries()[0]).toMatchObject({ level: "info", msg: "hello", service: "holt" });
+  });
+});
+
+describe("child logger bindings", () => {
+  it("redacts secret keys in top-level, nested and chained child bindings", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+
+    const child = logger.child({
+      token: "child-token-1",
+      nested: { password: "child-pass-2" },
+      keep: "visible",
+    });
+    child.info("child");
+    const grandchild = child.child({
+      secret: "grand-secret-3",
+      deeper: [{ a: { code: "grand-4" } }],
+    });
+    grandchild.info("grandchild");
+    grandchild.child({ Password: "great-5" }).info("great-grandchild");
+
+    expect(capture.text()).not.toMatch(/(child-token|child-pass|grand-secret|grand|great)-\d/);
+    const [first, second, third] = capture.entries();
+    expect(first).toMatchObject({
+      token: "[Redacted]",
+      nested: { password: "[Redacted]" },
+      keep: "visible",
+    });
+    expect(second).toMatchObject({
+      token: "[Redacted]",
+      secret: "[Redacted]",
+      deeper: [{ a: { code: "[Redacted]" } }],
+      keep: "visible",
+    });
+    expect(third).toMatchObject({ Password: "[Redacted]", secret: "[Redacted]" });
+  });
+
+  it("passes options through and survives bindings that are not plain objects", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    const quiet = logger.child({ part: "db" }, { level: "error" });
+    quiet.info("hidden");
+    quiet.error("shown");
+    expect(capture.entries()).toHaveLength(1);
+    expect(capture.entries()[0]).toMatchObject({ part: "db", msg: "shown" });
+    expect(() => logger.child(undefined as never)).toThrow();
+  });
+
+  it("redacts bindings of Fastify's per-request logger and keeps reqId", async () => {
+    const { app, db, capture } = setup();
+    app.get("/with-child", (request) => {
+      request.log
+        .child({ token: "request-token-1", nested: { password: "request-pass-2" } })
+        .info("from child");
+      return { ok: true };
+    });
+    try {
+      await app.inject({ method: "GET", url: "/with-child" });
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(capture.text()).not.toMatch(/request-(token|pass)-\d/);
+    const line = capture.entries().find((entry) => entry["msg"] === "from child");
+    expect(line).toMatchObject({ token: "[Redacted]", nested: { password: "[Redacted]" } });
+    expect(line?.["reqId"]).toMatch(/^[0-9a-f-]{36}$/);
+    const incoming = capture.entries().find((entry) => entry["msg"] === "incoming request");
+    expect(incoming?.["reqId"]).toBe(line?.["reqId"]);
+  });
+});
+
+/** Starts the app on a Unix socket, because inject() rewrites the request target. */
+async function listening(app: ReturnType<typeof setup>["app"]): Promise<string> {
+  await app.ready();
+  const socket = join(makeTempDir(), "s.sock");
+  await listenOnUnixSocket(app.server, socket);
+  return socket;
+}
+
+describe("URL sanitizing in logs", () => {
+  it("logs only the path of an absolute-form request target (no userinfo, host or query)", async () => {
+    const { app, db, capture } = setup();
+    let response;
+    try {
+      const socket = await listening(app);
+      response = await getOverSocket(
+        socket,
+        "http://user-name:pass-word-1@evil.example:8080/some/path?token=abs-token-2",
+      );
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(response.status).toBe(404);
+    expect(capture.text()).not.toMatch(/user-name|pass-word-1|evil\.example|abs-token-2|frag-3/);
+    expect(
+      capture
+        .entries()
+        .some((entry) => (entry["req"] as { url?: string } | undefined)?.url === "/some/path"),
+    ).toBe(true);
+    const notFound = capture.entries().find((entry) => entry["msg"] === "route not found");
+    expect(notFound?.["path"]).toBe("/some/path");
+  });
+
+  it("keeps userinfo and fragment out of the log when the target is rejected as a bad URL", async () => {
+    const { app, db, capture } = setup();
+    let response;
+    try {
+      const socket = await listening(app);
+      response = await getOverSocket(
+        socket,
+        "http://user-name:pass-word-1@evil.example/some/path?token=abs-token-2#frag-3",
+      );
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(response.body).toMatch(/^\{"error":"(bad_request|not_found)"\}$/);
+    expect(capture.text()).not.toMatch(/user-name|pass-word-1|evil\.example|abs-token-2|frag-3/);
+  });
+
+  it("logs a network-path target without its authority", async () => {
+    const { app, db, capture } = setup();
+    try {
+      const socket = await listening(app);
+      await getOverSocket(socket, "//user-name:pass-word-1@evil.example/x?token=net-token-2");
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(capture.text()).not.toMatch(/user-name|pass-word-1|evil\.example|net-token-2/);
+  });
+
+  it("logs a Referer as origin and path only: no userinfo, query or fragment", async () => {
+    const { app, db, capture } = setup();
+    try {
+      await app.inject({
+        method: "GET",
+        url: "/healthz",
+        headers: {
+          referer:
+            "https://ref-user:ref-pass-1@holt.example.ts.net:8443/page?code=ref-code-2#ref-frag-3",
+        },
+      });
+      await app.inject({
+        method: "GET",
+        url: "/healthz",
+        headers: { referer: "not a url ref-junk-4" },
+      });
+      await app.inject({
+        method: "GET",
+        url: "/healthz",
+        headers: { referer: "javascript:ref-js-5" },
+      });
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(capture.text()).not.toMatch(
+      /ref-user|ref-pass-1|ref-code-2|ref-frag-3|ref-junk-4|ref-js-5/,
+    );
+    const incoming = capture.entries().filter((entry) => entry["msg"] === "incoming request") as {
+      req: { headers: Record<string, string> };
+    }[];
+    expect(incoming[0]?.req.headers["referer"]).toBe("https://holt.example.ts.net:8443/page");
+    // An unparseable or non-http Referer is dropped.
+    expect(incoming[1]?.req.headers).not.toHaveProperty("referer");
+    expect(incoming[2]?.req.headers).not.toHaveProperty("referer");
+  });
+
+  it("answers an undecodable URL with a fixed 400 body and logs no query string", async () => {
+    const { app, db, capture } = setup();
+    let response;
+    try {
+      const socket = await listening(app);
+      response = await getOverSocket(socket, "/a%ZZ?token=PCTSECRET&code=PCTCODE");
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(response.status).toBe(400);
+    expect(response.body).toBe('{"error":"bad_request"}');
+    expect(response.body).not.toContain("PCTSECRET");
+    expect(capture.text()).not.toMatch(/PCTSECRET|PCTCODE/);
+    const line = capture.entries().find((entry) => entry["msg"] === "bad request");
+    expect(line).toMatchObject({ method: "GET", path: "/a%ZZ", reason: "FST_ERR_BAD_URL" });
+  });
+});
+
+describe("redactor robustness", () => {
+  it("returns [Unreadable] for a toJSON that throws or cannot be read", () => {
+    const throwing = {
+      toJSON() {
+        throw new Error("boom");
+      },
+    };
+    const unreadable = {};
+    Object.defineProperty(unreadable, "toJSON", {
+      get() {
+        throw new Error("getter boom");
+      },
+    });
+    expect(redactSecrets(throwing)).toBe("[Unreadable]");
+    expect(redactSecrets({ nested: unreadable, token: "x" })).toEqual({
+      nested: "[Unreadable]",
+      token: "[Redacted]",
+    });
+
+    const capture = createLogCapture();
+    createLogger("info", capture.stream).info({ throwing, unreadable }, "x");
+    expect(capture.entries()[0]).toMatchObject({
+      throwing: "[Unreadable]",
+      unreadable: "[Unreadable]",
+    });
+  });
+
+  it("redacts own enumerable properties of a Map or a Set", () => {
+    const map = new Map([["a", 1]]);
+    Object.assign(map, { token: "map-secret-1", info: "map-info" });
+    const set = new Set([1]);
+    Object.assign(set, { password: "set-secret-2" });
+    expect(redactSecrets({ map, set })).toEqual({
+      map: { token: "[Redacted]", info: "map-info" },
+      set: { password: "[Redacted]" },
+    });
+  });
+
+  it("does not throw when req or res is null or not an object", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    logger.info({ req: null, res: null }, "nulls");
+    logger.info({ req: "text", res: 5 }, "primitives");
+    logger.info({ req: { url: 7, method: {}, headers: "x", socket: null }, res: {} }, "odd fields");
+    const entries = capture.entries();
+    expect(entries).toHaveLength(3);
+    expect(entries[0]).toMatchObject({ req: { headers: {} }, res: {} });
+    expect(entries[2]).toMatchObject({ req: { url: "[unparseable]", headers: {} } });
+  });
+});
+
+describe("/api path prefix", () => {
+  it("answers 401 for a route registered at the root under /api/", async () => {
+    const { app, db } = setup();
+    app.get("/api/x", async () => ({ leaked: true }));
+    app.get("/api", async () => ({ leaked: true }));
+    try {
+      for (const url of ["/api/x", "/api", "/api/x?y=1", "/api/not-a-route", "/API/x"]) {
+        const response = await app.inject({ method: "GET", url });
+        expect(response.statusCode, url).toBe(401);
+        expect(response.body).not.toContain("leaked");
+      }
+      expect((await app.inject({ method: "GET", url: "/healthz" })).statusCode).toBe(200);
+    } finally {
+      await app.close();
+      db.close();
+    }
   });
 });

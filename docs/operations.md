@@ -93,21 +93,44 @@ sudo ss -ltnp | grep "pid=$pid,"           # prints nothing: no TCP listener
 
 Every log line is JSON. Each request has a `reqId`. Only these request headers
 are logged: `host`, `user-agent`, `content-type`, `content-length`, `origin`
-and `referer` (without its query string). `Cookie` and `Authorization` appear
-as `[Redacted]` when a request sends them, and every other header is left out.
+and `referer`. `Cookie` and `Authorization` appear as `[Redacted]` when a
+request sends them, and every other header is left out. A request URL is logged
+as its path only: no scheme, user name, password, host, query string or
+fragment, so `GET http://user:pass@host/x?token=1` is logged as `/x`. A
+`referer` is logged as origin and path (`https://holt.example.ts.net/page`),
+and left out when it is not an absolute http or https URL.
+
 Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
-depth. The one exception is the `code` of a logged error when it is an error
-identifier such as `ENOENT` or `SQLITE_BUSY`, so that failures stay
-diagnosable. The query string is never logged, including for unknown routes
-(they answer `404` with `{"error":"not_found"}`). A request that is not valid
-HTTP gets `400` and is logged only as a parser error identifier and a status.
+depth, including in the fields given to a child logger (`logger.child({...})`)
+and in an error. There is no exception for `code`, because an opaque value such
+as a pairing code could be thrown under that name. To keep failures
+diagnosable, an error whose `code` is a known identifier gets a separate
+`errno_code` field: a system error name such as `ENOENT` or `EACCES`, or a
+name starting with `SQLITE_`, `FST_`, `ERR_` or `HPE_`. A plain object logged as
+`err` never gets one.
+
+The query string is never logged or sent back, including for unknown routes
+(they answer `404` with `{"error":"not_found"}`) and for a URL that cannot be
+decoded, such as `/a%ZZ?token=x`, which answers `400` with
+`{"error":"bad_request"}`. A request that is not valid HTTP gets `400` and is
+logged only as a parser error identifier and a status.
 
 Starting a second server on a socket that a running instance uses fails with
-`holt is already running`. The running instance is not disturbed. Only a socket
-file that nobody listens on (left by a crash) is replaced.
+`holt is already running`, before it opens or migrates the database. The
+running instance is not disturbed. Each instance holds a start-up lock for its
+whole life: a Linux abstract Unix socket named after a hash of the web socket
+path. It creates no file, and the kernel drops it when the process dies, so a
+crash cannot leave it behind. Only a socket file that nobody listens on (left
+by a crash) is replaced, and only by the instance that holds the lock, so two
+instances that start at once cannot delete each other's socket. (On macOS,
+which is only for development, there is no lock.)
+
+A SIGTERM or SIGINT that arrives while the server is still starting is not
+lost: start-up finishes, then the server shuts down and exits `0`.
 
 `GET /api/status` (version, uptime, database state) answers `401` to everyone
-until sign-in exists (#6).
+until sign-in exists (#6). So does every other request whose path starts with
+`/api/`, whichever file registers the route.
 
 ## Check
 
@@ -124,7 +147,12 @@ PASS agent_socket: a socket can be created in /run/holt
 The database check also applies pending migrations and runs
 `PRAGMA quick_check`. The socket checks create a short-lived socket
 (`.hc-<hex>`) next to the real one and remove it, so they are safe while the
-service is running. A socket path that exists but is not a socket (a file, or a
+service is running. The name shrinks (to `.<hex>`, at least 4 hex digits) when
+the socket directory is so long that the longer name would not fit, so every
+socket path the server accepts (at most 107 bytes) also passes `check`. A name
+that is already taken is skipped and another is tried. If even the short name
+cannot fit (the directory leaves fewer than 5 bytes for a file name), the check
+prints `FAIL`. A socket path that exists but is not a socket (a file, or a
 dangling symlink) is a `FAIL`, because the server would refuse it too.
 
 A socket directory that does not exist is a `FAIL`, with one exception: if it
@@ -219,7 +247,7 @@ sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
 unit's sandbox settings):
 
 ```bash
-sudo systemd-run --wait --pipe -p User=holt -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths=/var/lib/holt -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
 ```
 
 It must print `agent`.

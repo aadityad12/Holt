@@ -50,6 +50,12 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+/** SQLITE_BUSY, and its extended codes such as SQLITE_BUSY_RECOVERY and SQLITE_BUSY_SNAPSHOT. */
+function isBusy(error: unknown): boolean {
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && (code === "SQLITE_BUSY" || code.startsWith("SQLITE_BUSY_"));
+}
+
 /**
  * Switches the database to WAL. When two processes do this on a new database
  * at once, SQLite fails the loser with SQLITE_BUSY straight away: it does not
@@ -62,8 +68,7 @@ function enableWal(db: Db): unknown {
     try {
       return db.pragma("journal_mode = WAL", { simple: true });
     } catch (error) {
-      const busy = (error as { code?: unknown }).code === "SQLITE_BUSY";
-      if (!busy || Date.now() >= deadline) {
+      if (!isBusy(error) || Date.now() >= deadline) {
         throw error;
       }
       sleepSync(10 + Math.floor(Math.random() * 20));

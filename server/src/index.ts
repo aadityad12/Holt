@@ -22,18 +22,22 @@ function fail(error: unknown, configPath: string): never {
   process.exit(1);
 }
 
-/** Starts the server and shuts it down cleanly on SIGTERM or SIGINT. */
+/**
+ * Starts the server and shuts it down cleanly on SIGTERM or SIGINT.
+ *
+ * The handlers are installed before start-up, because Node's default action
+ * for these signals is to kill the process at once. A signal that arrives
+ * while the server is still starting is remembered; start-up finishes, then
+ * the server shuts down and the process exits 0. A start-up failure still
+ * exits with its own status.
+ */
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const configPath = resolveConfigPath(env);
-  let server: RunningServer;
-  try {
-    server = await startServer(loadConfig(configPath, env), { env });
-  } catch (error) {
-    fail(error, configPath);
-  }
-
+  let running: RunningServer | undefined;
+  let pendingSignal: string | undefined;
   let stopping = false;
-  const stop = (signal: string): void => {
+
+  const stop = (server: RunningServer, signal: string): void => {
     if (stopping) {
       return;
     }
@@ -49,12 +53,28 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> 
       },
     );
   };
+  const onSignal = (signal: string): void => {
+    if (running === undefined) {
+      pendingSignal ??= signal;
+    } else {
+      stop(running, signal);
+    }
+  };
   process.on("SIGTERM", () => {
-    stop("SIGTERM");
+    onSignal("SIGTERM");
   });
   process.on("SIGINT", () => {
-    stop("SIGINT");
+    onSignal("SIGINT");
   });
+
+  try {
+    running = await startServer(loadConfig(configPath, env), { env });
+  } catch (error) {
+    fail(error, configPath);
+  }
+  if (pendingSignal !== undefined) {
+    stop(running, pendingSignal);
+  }
 }
 
 if (isEntrypoint(import.meta.url)) {
