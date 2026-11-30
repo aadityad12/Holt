@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -15,10 +15,10 @@ web_socket = "${root}/web.sock"
 agent_socket = "${root}/agent.sock"
 `;
 
-async function run(args: string[], env: NodeJS.ProcessEnv) {
+async function run(args: string[], env: NodeJS.ProcessEnv, euid?: number) {
   const out = createLogCapture();
   const err = createLogCapture();
-  const code = await runCli(args, { env, stdout: out.stream, stderr: err.stream });
+  const code = await runCli(args, { env, euid, stdout: out.stream, stderr: err.stream });
   return { code, stdout: out.text(), stderr: err.text() };
 }
 
@@ -51,7 +51,7 @@ describe("holt-admin check", () => {
     const root = makeTempDir();
     const config = writeConfig(root, VALID_TOML(root));
     await run(["check"], { HOLT_CONFIG: config });
-    const leftovers = readdirNames(root).filter((name) => name.startsWith(".holt-check"));
+    const leftovers = readdirNames(root).filter((name) => name.startsWith(".hc-"));
     expect(leftovers).toEqual([]);
   });
 
@@ -98,14 +98,50 @@ describe("holt-admin check", () => {
     expect(result.stdout).not.toMatch(/database/);
   });
 
-  it("skips the socket checks when the socket directory does not exist yet", async () => {
+  it("fails when a custom socket directory does not exist", async () => {
     const root = makeTempDir();
     const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${root}/missing/web.sock`);
     const config = writeConfig(root, toml);
     const result = await run(["check"], { HOLT_CONFIG: config });
-    expect(result.code).toBe(0);
-    expect(result.stdout).toMatch(/^SKIP web_socket:/m);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/^FAIL web_socket: .*missing/m);
     expect(result.stdout).toMatch(/^PASS agent_socket:/m);
+  });
+
+  it.skipIf(existsSync("/run/holt"))(
+    "skips the socket check when /run/holt (made by systemd at service start) is missing",
+    async () => {
+      const root = makeTempDir();
+      const toml = VALID_TOML(root).replace(`${root}/web.sock`, "/run/holt//web.sock");
+      const config = writeConfig(root, toml);
+      const result = await run(["check"], { HOLT_CONFIG: config });
+      expect(result.code).toBe(0);
+      expect(result.stdout).toMatch(/^SKIP web_socket: .*systemd creates it/m);
+      expect(result.stdout).toMatch(/^PASS agent_socket:/m);
+    },
+  );
+
+  it("fails when the socket path is a dangling symlink", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    symlinkSync(join(root, "nowhere"), join(root, "web.sock"));
+    const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/^FAIL web_socket: .*not a socket/m);
+  });
+
+  it("fails when the probe socket would not fit in the socket path limit", async () => {
+    const root = makeTempDir();
+    const longDir = join(root, "d".repeat(100 - Buffer.byteLength(root) - 1));
+    mkdirSync(longDir);
+    expect(Buffer.byteLength(longDir)).toBe(100);
+    // The real socket path (102 bytes) is valid, but a probe next to it is not.
+    const toml = VALID_TOML(root).replace(`${root}/web.sock`, `${longDir}/w`);
+    const config = writeConfig(root, toml);
+    const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toMatch(/^FAIL web_socket: .*at most 107/m);
+    expect(readdirNames(longDir)).toEqual([]);
   });
 
   it("fails when the socket path holds a regular file", async () => {
@@ -115,6 +151,53 @@ describe("holt-admin check", () => {
     const result = await run(["check"], { HOLT_CONFIG: config });
     expect(result.code).toBe(1);
     expect(result.stdout).toMatch(/^FAIL web_socket:/m);
+  });
+});
+
+describe("holt-admin user checks", () => {
+  const ownUid = process.geteuid?.() ?? 1000;
+
+  it.each(["check", "migrate"])(
+    "refuses to run %s as root and creates nothing",
+    async (command) => {
+      const root = makeTempDir();
+      const config = writeConfig(root, VALID_TOML(root));
+      const result = await run([command], { HOLT_CONFIG: config }, 0);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("refusing to run as root");
+      expect(result.stderr).toContain(`sudo -u holt holt-admin ${command}`);
+      expect(result.stdout).toBe("");
+      expect(existsSync(join(root, "holt.db"))).toBe(false);
+    },
+  );
+
+  it.each(["check", "migrate"])(
+    "refuses to run %s as a user who does not own data_dir and creates nothing",
+    async (command) => {
+      const root = makeTempDir();
+      const config = writeConfig(root, VALID_TOML(root));
+      const result = await run([command], { HOLT_CONFIG: config }, ownUid + 1);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        `owned by uid ${ownUid} but this process runs as uid ${ownUid + 1}`,
+      );
+      expect(result.stderr).toContain(`sudo -u holt holt-admin ${command}`);
+      expect(result.stdout).toBe("");
+      expect(existsSync(join(root, "holt.db"))).toBe(false);
+    },
+  );
+
+  it("runs when the user owns data_dir", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(root));
+    expect((await run(["migrate"], { HOLT_CONFIG: config }, ownUid)).code).toBe(0);
+  });
+
+  it("does not run the owner check when data_dir does not exist yet", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(root, VALID_TOML(join(root, "absent")));
+    const result = await run(["check"], { HOLT_CONFIG: config }, ownUid + 1);
+    expect(result.stdout).toMatch(/^FAIL data_dir:/m);
   });
 });
 

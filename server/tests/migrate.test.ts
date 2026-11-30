@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process";
 import { mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { loadMigrations, migrate, schemaVersion } from "../src/migrate.js";
 import { makeTempDir } from "./helpers.js";
@@ -44,6 +47,106 @@ describe("database", () => {
     mkdirSync(join(dir, "holt.db"));
     expect(() => openDatabase(dir)).toThrow(/not a regular file/);
   });
+});
+
+const fixture = (name: string): string =>
+  fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
+
+/** A child process with stdout lines and its exit status. */
+function startChild(script: string, args: string[], withTsx: boolean) {
+  const child = spawn(
+    process.execPath,
+    [...(withTsx ? ["--import", "tsx"] : []), script, ...args],
+    {
+      env: { PATH: process.env["PATH"] ?? "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  let stdout = "";
+  let stderr = "";
+  const waiters: (() => void)[] = [];
+  child.stdout.setEncoding("utf8");
+  child.stderr.setEncoding("utf8");
+  child.stdout.on("data", (chunk: string) => {
+    stdout += chunk;
+    for (const wake of waiters.splice(0)) {
+      wake();
+    }
+  });
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const exited = new Promise<number | null>((resolve) => {
+    child.on("close", (code) => {
+      resolve(code);
+    });
+  });
+  const waitForOutput = async (text: string): Promise<void> => {
+    while (!stdout.includes(text)) {
+      await new Promise<void>((resolve) => {
+        waiters.push(resolve);
+        void exited.then(() => {
+          resolve();
+        });
+      });
+      if (!stdout.includes(text) && child.exitCode !== null) {
+        throw new Error(`child exited before printing ${text}: ${stderr}`);
+      }
+    }
+  };
+  return { stdout: () => stdout, stderr: () => stderr, exited, waitForOutput };
+}
+
+describe("database start-up races", () => {
+  it("sets busy_timeout before it switches to WAL", () => {
+    const pragma = vi.spyOn(Database.prototype, "pragma");
+    try {
+      openDatabase(makeTempDir()).close();
+      const order = pragma.mock.calls.map(([text]) => String(text).split(" ")[0]);
+      expect(order.indexOf("busy_timeout")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("busy_timeout")).toBeLessThan(order.indexOf("journal_mode"));
+    } finally {
+      pragma.mockRestore();
+    }
+  });
+
+  it("waits for a lock held by another process while switching to WAL (busy_timeout is set first)", async () => {
+    const dir = makeTempDir();
+    const path = join(dir, "holt.db");
+    writeFileSync(path, "", { mode: 0o600 });
+    const holder = startChild(fixture("lock-child.ts"), [path, "600"], true);
+    await holder.waitForOutput("locked");
+
+    // Blocks until the other process commits. Without a busy timeout this
+    // would throw SQLITE_BUSY at once.
+    const started = Date.now();
+    const db = openDatabase(dir);
+    try {
+      expect(Date.now() - started).toBeGreaterThanOrEqual(200);
+      expect(db.pragma("journal_mode", { simple: true })).toBe("wal");
+    } finally {
+      db.close();
+    }
+    expect(await holder.exited).toBe(0);
+  });
+
+  it("lets several processes initialise an empty data directory at the same moment", async () => {
+    const dir = makeTempDir();
+    const go = join(makeTempDir(), "go");
+    const children = Array.from({ length: 4 }, () =>
+      startChild(fixture("db-child.ts"), [dir, go], true),
+    );
+    await Promise.all(children.map((child) => child.waitForOutput("ready")));
+    writeFileSync(go, "");
+
+    const codes = await Promise.all(children.map((child) => child.exited));
+    expect(codes).toEqual([0, 0, 0, 0]);
+    for (const child of children) {
+      expect(child.stdout()).toContain("opened wal");
+      expect(child.stderr()).toBe("");
+    }
+    expect(statSync(join(dir, "holt.db")).mode & 0o777).toBe(0o600);
+  }, 30_000);
 });
 
 describe("migrations", () => {

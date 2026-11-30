@@ -1,14 +1,30 @@
 import { createServer, type Server } from "node:http";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
 import { openDatabase, type Db } from "./db.js";
-import { buildApp, type HoltApp } from "./http.js";
+import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
-import { listenOnUnixSocket, removeStaleSocket } from "./sockets.js";
+import { closeServer, listenOnUnixSocket, removeStaleSocket } from "./sockets.js";
 
-/** How long shutdown waits for open requests before closing them. */
+/**
+ * The most time shutdown may take from the signal to the end of cleanup. The
+ * systemd unit allows 15 seconds (TimeoutStopSec), so this leaves margin.
+ */
 export const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+/** The part of the total kept for closing sockets and the database after the drain. */
+export const CLEANUP_RESERVE_MS = 1_000;
+
+/**
+ * Splits a total shutdown budget into the time open requests may take and the
+ * time kept back for cleanup. Short budgets (tests) keep a tenth for cleanup.
+ */
+export function splitShutdownBudget(totalMs: number): { drainMs: number; cleanupMs: number } {
+  const cleanupMs = Math.min(CLEANUP_RESERVE_MS, Math.floor(totalMs / 10));
+  return { drainMs: totalMs - cleanupMs, cleanupMs };
+}
 
 export interface RunningServer {
   app: HoltApp;
@@ -24,6 +40,7 @@ export interface StartOptions {
   /** Where log lines go. Defaults to stdout. */
   logStream?: DestinationStream;
   migrationsDir?: string;
+  /** Total time shutdown may take, drain and cleanup together. Defaults to SHUTDOWN_TIMEOUT_MS. */
   shutdownTimeoutMs?: number;
 }
 
@@ -31,31 +48,23 @@ interface ShutdownParts {
   app: { close: () => PromiseLike<unknown>; server: Server };
   db: Db;
   extraServers: Server[];
+  /** How long open requests may keep running before they are closed. */
   timeoutMs: number;
+  /** How long to wait for the servers to finish closing after that. Defaults to CLEANUP_RESERVE_MS. */
+  cleanupMs?: number;
   log: { warn: (fields: object, message: string) => void };
-}
-
-function closeServer(server: Server): Promise<void> {
-  return new Promise((resolve) => {
-    if (!server.listening) {
-      resolve();
-      return;
-    }
-    server.close(() => {
-      resolve();
-    });
-    server.closeIdleConnections();
-  });
 }
 
 /**
  * Stop accepting connections, give open requests up to `timeoutMs` to finish,
- * force-close what is left, then close the database.
+ * force-close what is left, give the servers up to `cleanupMs` to finish
+ * closing, then close the database. Takes at most `timeoutMs + cleanupMs`.
  */
 export async function shutdown(parts: ShutdownParts): Promise<void> {
-  const { app, db, extraServers, timeoutMs, log } = parts;
-  // Fastify only closes a server it started itself with app.listen(), and
-  // this one is bound by hand (see sockets.ts), so close it here too.
+  const { app, db, extraServers, timeoutMs, cleanupMs = CLEANUP_RESERVE_MS, log } = parts;
+  // The web server is bound by hand (see sockets.ts), and the development
+  // listener is not Fastify's at all. Close them explicitly, and below drop
+  // their connections, instead of relying on what app.close() does.
   const servers = [app.server, ...extraServers];
   const closing = Promise.all([app.close(), ...servers.map(closeServer)]);
 
@@ -67,6 +76,7 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
     }
   }, 50);
 
+  const cleanup = new AbortController();
   let timer: NodeJS.Timeout | undefined;
   const timedOut = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => {
@@ -81,11 +91,14 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
       for (const server of servers) {
         server.closeAllConnections();
       }
-      await closing;
+      // Sockets are destroyed, so the servers close at once. Do not let a
+      // stuck close hold up the database close and the exit.
+      await Promise.race([closing, sleep(cleanupMs, undefined, { signal: cleanup.signal })]);
     }
   } finally {
     clearInterval(sweep);
     clearTimeout(timer);
+    cleanup.abort();
     if (db.open) {
       db.close();
     }
@@ -125,7 +138,7 @@ export async function startServer(
     app = buildApp({ db, logger });
     await app.ready();
 
-    removeStaleSocket(config.listen.web_socket);
+    await removeStaleSocket(config.listen.web_socket);
     await listenOnUnixSocket(app.server, config.listen.web_socket);
     logger.info({ socket: config.listen.web_socket }, "listening on unix socket");
 
@@ -134,6 +147,9 @@ export async function startServer(
       const port = Number(config.listen.dev_tcp.split(":")[1]);
       const tcp = createServer((request, response) => {
         app?.routing(request, response);
+      });
+      tcp.on("clientError", (error, socket) => {
+        rejectClientError(logger, error, socket);
       });
       extraServers.push(tcp);
       await new Promise<void>((resolve, reject) => {
@@ -148,6 +164,9 @@ export async function startServer(
     }
 
     const runningApp = app;
+    const { drainMs, cleanupMs } = splitShutdownBudget(
+      options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS,
+    );
     let closing: Promise<void> | undefined;
     return {
       app: runningApp,
@@ -158,12 +177,17 @@ export async function startServer(
           app: runningApp,
           db,
           extraServers,
-          timeoutMs: options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS,
+          timeoutMs: drainMs,
+          cleanupMs,
           log: runningApp.log,
         })),
     };
   } catch (error) {
     await app?.close().catch(() => undefined);
+    // The web server is bound by hand: close it explicitly, whatever app.close() did.
+    if (app !== undefined) {
+      await closeServer(app.server);
+    }
     for (const server of extraServers) {
       await closeServer(server);
     }

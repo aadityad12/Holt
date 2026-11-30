@@ -13,9 +13,24 @@ afterEach(() => {
   }
 });
 
+/** The longest Unix socket path Linux accepts. */
+const MAX_SOCKET_PATH_BYTES = 107;
+
+/**
+ * Where temp dirs go: os.tmpdir(), unless a socket path inside it (the longest
+ * name a test uses, plus a subdirectory) would be too long to bind. A long
+ * $TMPDIR is common in CI and nix shells.
+ */
+function tempRoot(): string {
+  const longest = (base: string): number =>
+    Buffer.byteLength(join(base, "holt-test-XXXXXX", "missing", "agent.sock"));
+  const base = tmpdir();
+  return longest(base) <= MAX_SOCKET_PATH_BYTES ? base : "/tmp";
+}
+
 /** A fresh temp directory, removed after the test. Never /var/lib/holt or /run/holt. */
 export function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "holt-test-"));
+  const dir = mkdtempSync(join(tempRoot(), "holt-test-"));
   tempDirs.push(dir);
   return dir;
 }

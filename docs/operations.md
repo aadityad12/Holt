@@ -78,13 +78,33 @@ Check the file modes and that nothing listens on a TCP port:
 
 ```bash
 sudo stat -c '%a %U' /var/lib/holt/holt.db /run/holt/web.sock   # 600 holt, 600 holt
-sudo ss -ltnp | grep -i holt                                    # prints nothing
 sudo ss -lxp | grep holt                                        # shows /run/holt/web.sock
 ```
 
-Every log line is JSON. Each request has a `reqId`. The `Cookie` and
-`Authorization` headers, and any field named `token`, `secret`, `password` or
-`code`, appear as `[Redacted]`. The query string is never logged.
+`ss` shows the process as `node`, not `holt`, so match on the service's main
+process id instead. The id must not be `0` (that means the service is not
+running, and the check would pass for the wrong reason):
+
+```bash
+pid=$(systemctl show -p MainPID --value holt)
+echo "$pid"                                # a nonzero number
+sudo ss -ltnp | grep "pid=$pid,"           # prints nothing: no TCP listener
+```
+
+Every log line is JSON. Each request has a `reqId`. Only these request headers
+are logged: `host`, `user-agent`, `content-type`, `content-length`, `origin`
+and `referer` (without its query string). `Cookie` and `Authorization` appear
+as `[Redacted]` when a request sends them, and every other header is left out.
+Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
+depth. The one exception is the `code` of a logged error when it is an error
+identifier such as `ENOENT` or `SQLITE_BUSY`, so that failures stay
+diagnosable. The query string is never logged, including for unknown routes
+(they answer `404` with `{"error":"not_found"}`). A request that is not valid
+HTTP gets `400` and is logged only as a parser error identifier and a status.
+
+Starting a second server on a socket that a running instance uses fails with
+`holt is already running`. The running instance is not disturbed. Only a socket
+file that nobody listens on (left by a crash) is replaced.
 
 `GET /api/status` (version, uptime, database state) answers `401` to everyone
 until sign-in exists (#6).
@@ -102,15 +122,25 @@ PASS agent_socket: a socket can be created in /run/holt
 ```
 
 The database check also applies pending migrations and runs
-`PRAGMA quick_check`. The socket checks create a short-lived socket next to the
-real one, so they are safe while the service is running. If `/run/holt` does not
-exist (the service has not started yet, so systemd has not created it), the
-socket checks print `SKIP` instead of `PASS`.
+`PRAGMA quick_check`. The socket checks create a short-lived socket
+(`.hc-<hex>`) next to the real one and remove it, so they are safe while the
+service is running. A socket path that exists but is not a socket (a file, or a
+dangling symlink) is a `FAIL`, because the server would refuse it too.
+
+A socket directory that does not exist is a `FAIL`, with one exception: if it
+is `/run/holt` (the default), the socket check prints `SKIP`, because systemd
+creates that directory when the service starts and it is missing before the
+first start. A missing or unreadable custom directory is always a `FAIL`.
+
+`check` and `migrate` refuse to run as root, or as any user other than the owner
+of `data_dir`, and exit `1` before creating anything. Otherwise they would
+create `holt.db`, `holt.db-wal` and `holt.db-shm` owned by the wrong user, and
+the service could not open them. Use `sudo -u holt holt-admin check`.
 
 | Exit code | Meaning                                                                  |
 | --------- | ------------------------------------------------------------------------ |
 | `0`       | every check passed or was skipped                                        |
-| `1`       | a check printed `FAIL`                                                   |
+| `1`       | a check printed `FAIL`, or the command ran as the wrong user             |
 | `64`      | bad command line                                                         |
 | `78`      | the config file is missing or invalid (one line per problem on `stderr`) |
 
@@ -124,9 +154,11 @@ cannot fix a config file.
 sudo systemctl stop holt
 ```
 
-On SIGTERM or SIGINT the server stops accepting connections, waits up to 10
-seconds for open requests, closes the database and exits with `0`. An idle
-server stops in well under a second. Afterwards the database should be intact:
+On SIGTERM or SIGINT the server stops accepting connections, waits up to 9
+seconds for open requests, closes what is left, closes the database and exits
+with `0`. The last second is kept for that cleanup, so a stop never takes
+longer than 10 seconds in total. The unit allows 15 (`TimeoutStopSec=15`). An
+idle server stops in well under a second. Afterwards the database should be intact:
 
 ```bash
 sudo -u holt sqlite3 /var/lib/holt/holt.db 'pragma integrity_check'   # ok
@@ -137,15 +169,15 @@ sudo -u holt sqlite3 /var/lib/holt/holt.db 'pragma integrity_check'   # ok
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                | Notes                                                          |
-| ----------------------- | ---------------------- | -------------------------------------------------------------- |
-| `public_origin`         | required               | exact origin browsers use: `https`, no path, no trailing slash |
-| `data_dir`              | `/var/lib/holt`        | absolute path. Holds `holt.db`                                 |
-| `log_level`             | `info`                 | `fatal`, `error`, `warn`, `info`, `debug` or `trace`           |
-| `listen.web_socket`     | `/run/holt/web.sock`   | absolute path, at most 107 bytes                               |
-| `listen.agent_socket`   | `/run/holt/agent.sock` | must differ from `web_socket`. Not served yet                  |
-| `listen.dev_tcp`        | `""`                   | development only, see below                                    |
-| `owner.tailscale_login` | `""`                   | used by the sign-in issue                                      |
+| Key                     | Default                | Notes                                                                        |
+| ----------------------- | ---------------------- | ---------------------------------------------------------------------------- |
+| `public_origin`         | required               | exact origin browsers use: `https`, no path, no trailing slash               |
+| `data_dir`              | `/var/lib/holt`        | absolute path. Holds `holt.db`                                               |
+| `log_level`             | `info`                 | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                         |
+| `listen.web_socket`     | `/run/holt/web.sock`   | absolute path, at most 107 bytes                                             |
+| `listen.agent_socket`   | `/run/holt/agent.sock` | must differ from `web_socket` (compared as normalised paths). Not served yet |
+| `listen.dev_tcp`        | `""`                   | development only, see below                                                  |
+| `owner.tailscale_login` | `""`                   | used by the sign-in issue                                                    |
 
 `listen.dev_tcp` is refused (exit `78`) unless `HOLT_DEV=1` is set, unless the
 value starts with `127.0.0.1:`, and whenever `NODE_ENV=production`. The unit
@@ -164,7 +196,7 @@ dev_tcp = "127.0.0.1:8787"
 EOF
 mkdir -p /tmp/holt-dev
 HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server dev
-HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server admin check
+HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server admin check
 ```
 
 ## systemd hardening
@@ -178,20 +210,130 @@ with `ReadWritePaths=/var/lib/holt`.
 `sudo agentctl` (#2), and `NoNewPrivileges=yes` would stop `sudo` from working.
 The sudoers rule limits `holt` to that one program.
 
+`ProtectHome=yes` and `PrivateTmp=yes` also apply to the `sudo agentctl`
+children that Holt starts: they see an empty `/home` and holt's private `/tmp`.
+The agent-sessions issue (#14) must revisit both.
+
+After installing, check on the box that `sudo` still works inside the same
+sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
+unit's sandbox settings):
+
+```bash
+sudo systemd-run --wait --pipe -p User=holt -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+```
+
+It must print `agent`.
+
 `StateDirectoryMode=0700` keeps `/var/lib/holt` private. Without it, systemd
 would use its default of `0755`.
 
-### Output of `systemd-analyze security holt.service`
+### Output of `systemd-analyze security`
 
-**To be filled from the mini PC.** This needs the installed unit and the real
-systemd, and the account that builds the repo has no `sudo`. After the first
-successful start, run the command below, paste the complete output into the
-block, and add the date and the output of `systemctl --version | head -1`.
+This is an **offline analysis** of `deploy/systemd/holt.service`, recorded on
+2026-11-30 with `systemd 259 (259.5-0ubuntu3.4)` (`systemctl --version | head -1`):
+
+```bash
+systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
+```
+
+```text
+  NAME                                                        DESCRIPTION                                                                   EXPOSURE
+✗ RemoveIPC=                                                  Service user may leave SysV IPC objects around                                     0.1
+✗ RootDirectory=/RootImage=                                   Service runs within the host's root directory                                      0.1
+✓ User=/DynamicUser=                                          Service runs under a static non-root user identity
+✗ CapabilityBoundingSet=~CAP_SYS_TIME                         Service processes may change the system clock                                      0.2
+✗ NoNewPrivileges=                                            Service processes may acquire new privileges                                       0.2
+✓ AmbientCapabilities=                                        Service process does not receive ambient capabilities
+✗ PrivateDevices=                                             Service potentially has access to hardware devices                                 0.2
+✗ ProtectClock=                                               Service may write to the hardware clock or system clock                            0.2
+✗ CapabilityBoundingSet=~CAP_SYS_PACCT                        Service may use acct()                                                             0.1
+✗ CapabilityBoundingSet=~CAP_KILL                             Service may send UNIX signals to arbitrary processes                               0.1
+✗ ProtectKernelLogs=                                          Service may read from or write to the kernel log ring buffer                       0.2
+✗ CapabilityBoundingSet=~CAP_WAKE_ALARM                       Service may program timers that wake up the system                                 0.1
+✗ CapabilityBoundingSet=~CAP_(DAC_*|FOWNER|IPC_OWNER)         Service may override UNIX file/IPC permission checks                               0.2
+✗ ProtectControlGroups=                                       Service may modify the control group file system                                   0.2
+✗ CapabilityBoundingSet=~CAP_LINUX_IMMUTABLE                  Service may mark files immutable                                                   0.1
+✗ CapabilityBoundingSet=~CAP_IPC_LOCK                         Service may lock memory into RAM                                                   0.1
+✗ ProtectKernelModules=                                       Service may load or read kernel modules                                            0.2
+✗ CapabilityBoundingSet=~CAP_SYS_MODULE                       Service may load kernel modules                                                    0.2
+✗ CapabilityBoundingSet=~CAP_BPF                              Service may load BPF programs                                                      0.1
+✗ CapabilityBoundingSet=~CAP_SYS_TTY_CONFIG                   Service may issue vhangup()                                                        0.1
+✗ CapabilityBoundingSet=~CAP_SYS_BOOT                         Service may issue reboot()                                                         0.1
+✗ CapabilityBoundingSet=~CAP_SYS_CHROOT                       Service may issue chroot()                                                         0.1
+✗ SystemCallArchitectures=                                    Service may execute system calls with all ABIs                                     0.2
+✗ CapabilityBoundingSet=~CAP_BLOCK_SUSPEND                    Service may establish wake locks                                                   0.1
+✗ MemoryDenyWriteExecute=                                     Service may create writable executable memory mappings                             0.1
+✗ RestrictNamespaces=~user                                    Service may create user namespaces                                                 0.3
+✗ RestrictNamespaces=~pid                                     Service may create process namespaces                                              0.1
+✗ RestrictNamespaces=~net                                     Service may create network namespaces                                              0.1
+✗ RestrictNamespaces=~uts                                     Service may create hostname namespaces                                             0.1
+✗ RestrictNamespaces=~mnt                                     Service may create file system namespaces                                          0.1
+✗ CapabilityBoundingSet=~CAP_LEASE                            Service may create file leases                                                     0.1
+✗ CapabilityBoundingSet=~CAP_MKNOD                            Service may create device nodes                                                    0.1
+✗ RestrictNamespaces=~cgroup                                  Service may create cgroup namespaces                                               0.1
+✗ RestrictSUIDSGID=                                           Service may create SUID/SGID files                                                 0.2
+✗ RestrictNamespaces=~ipc                                     Service may create IPC namespaces                                                  0.1
+✗ ProtectHostname=                                            Service may change system host/domainname                                          0.1
+✗ CapabilityBoundingSet=~CAP_(CHOWN|FSETID|SETFCAP)           Service may change file ownership/access mode/capabilities unrestricted            0.2
+✗ CapabilityBoundingSet=~CAP_SET(UID|GID|PCAP)                Service may change UID/GID identities/capabilities                                 0.3
+✗ RestrictAddressFamilies=~AF_UNIX                            Service may allocate local sockets                                                 0.1
+✗ RestrictAddressFamilies=~AF_(INET|INET6)                    Service may allocate Internet sockets                                              0.3
+✗ CapabilityBoundingSet=~CAP_MAC_*                            Service may adjust SMACK MAC                                                       0.1
+✗ RestrictRealtime=                                           Service may acquire realtime scheduling                                            0.1
+✓ ProtectSystem=                                              Service has strict read-only access to the OS file hierarchy
+✗ CapabilityBoundingSet=~CAP_SYS_RAWIO                        Service has raw I/O access                                                         0.2
+✗ CapabilityBoundingSet=~CAP_SYS_PTRACE                       Service has ptrace() debugging abilities                                           0.3
+✗ CapabilityBoundingSet=~CAP_SYS_(NICE|RESOURCE)              Service has privileges to change resource use parameters                           0.1
+✓ SupplementaryGroups=                                        Service has no supplementary groups
+✗ DeviceAllow=                                                Service has no device ACL                                                          0.2
+✓ PrivateTmp=                                                 Service has no access to other software's temporary files
+✓ ProtectHome=                                                Service has no access to home directories
+✗ CapabilityBoundingSet=~CAP_NET_ADMIN                        Service has network configuration privileges                                       0.2
+✗ ProtectProc=                                                Service has full access to process tree (/proc hidepid=)                           0.2
+✗ ProcSubset=                                                 Service has full access to non-process /proc files (/proc subset=)                 0.1
+✗ CapabilityBoundingSet=~CAP_NET_(BIND_SERVICE|BROADCAST|RAW) Service has elevated networking privileges                                         0.1
+✗ CapabilityBoundingSet=~CAP_AUDIT_*                          Service has audit subsystem access                                                 0.1
+✗ CapabilityBoundingSet=~CAP_SYS_ADMIN                        Service has administrator privileges                                               0.3
+✗ PrivateNetwork=                                             Service has access to the host's network                                           0.5
+✗ PrivateUsers=                                               Service has access to other users                                                  0.2
+✗ CapabilityBoundingSet=~CAP_SYSLOG                           Service has access to kernel logging                                               0.1
+✓ KeyringMode=                                                Service doesn't share key material with other services
+✓ Delegate=                                                   Service does not maintain its own delegated control group subtree
+✗ SystemCallFilter=~@clock                                    Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@cpu-emulation                            Service does not filter system calls                                               0.1
+✗ SystemCallFilter=~@debug                                    Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@module                                   Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@mount                                    Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@obsolete                                 Service does not filter system calls                                               0.1
+✗ SystemCallFilter=~@privileged                               Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@raw-io                                   Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@reboot                                   Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@resources                                Service does not filter system calls                                               0.2
+✗ SystemCallFilter=~@swap                                     Service does not filter system calls                                               0.2
+✗ IPAddressDeny=                                              Service does not define an IP address allow list                                   0.2
+✓ NotifyAccess=                                               Service child processes cannot alter service state
+✓ PrivateMounts=                                              Service cannot install system mounts
+✓ LockPersonality=                                            Service cannot change ABI personality
+✓ ProtectKernelTunables=                                      Service cannot alter kernel tunables (/proc/sys, …)
+✓ RestrictAddressFamilies=~AF_PACKET                          Service cannot allocate packet sockets
+✓ RestrictAddressFamilies=~AF_NETLINK                         Service cannot allocate netlink sockets
+✓ RestrictAddressFamilies=~…                                  Service cannot allocate exotic sockets
+✓ UMask=                                                      Files created by service are accessible only by service's own user by default
+
+→ Overall exposure level for holt.service: 7.8 EXPOSED :-(
+```
+
+Offline mode reads the unit file only. It does not see the installed unit, the
+real users, or the running service. **Re-run it on the mini PC after the
+install**, and replace the block above with the new output, its date and its
+`systemctl --version | head -1`:
 
 ```bash
 systemd-analyze security holt.service
 ```
 
-```text
-(not recorded yet)
-```
+The exposure is 7.8 because this unit sets only the options listed under
+`systemd hardening` above. It sets no capability bounding set, system call
+filter or namespace restriction, and `NoNewPrivileges` is left off on purpose
+(see the note above). Any of those added later must be tested with the `sudo`
+check above, because `sudo agentctl` has to keep working.

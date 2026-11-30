@@ -1,12 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect, type Socket } from "node:net";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import Fastify from "fastify";
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "../src/config.js";
 import { openDatabase } from "../src/db.js";
-import { shutdown, startServer } from "../src/runtime.js";
+import { shutdown, splitShutdownBudget, startServer } from "../src/runtime.js";
+import { listenOnUnixSocket } from "../src/sockets.js";
 import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
 
 describe("startServer", () => {
@@ -140,43 +143,235 @@ describe("startServer", () => {
   });
 });
 
+/** Opens a connection to a Unix socket and collects everything the server sends until it closes. */
+function rawExchange(
+  socketPath: string,
+  firstWrite: string | Buffer,
+): { socket: Socket; received: () => string; closed: Promise<void> } {
+  const socket = connect(socketPath);
+  let received = "";
+  socket.setEncoding("utf8");
+  socket.on("data", (chunk: string) => {
+    received += chunk;
+  });
+  socket.on("error", () => undefined);
+  socket.on("connect", () => {
+    socket.write(firstWrite);
+  });
+  const closed = new Promise<void>((resolve) => {
+    socket.on("close", () => {
+      resolve();
+    });
+  });
+  return { socket, received: () => received, closed };
+}
+
+describe("malformed requests", () => {
+  it("rejects garbage bytes at trace level without crashing or logging them, and keeps serving", async () => {
+    const config = makeConfig(makeTempDir(), { log_level: "trace" });
+    const capture = createLogCapture();
+    const server = await startServer(config, { env: {}, logStream: capture.stream });
+    try {
+      const garbage =
+        "\x00\x01\x02 NOT-HTTP\r\nAuthorization: Bearer garbage-credential-1234\r\n" +
+        "Cookie: holt_session=garbage-cookie-5678\r\n\r\n";
+      const exchange = rawExchange(config.listen.web_socket, garbage);
+      await exchange.closed;
+
+      expect(exchange.received()).toMatch(/^HTTP\/1\.1 400 Bad Request/);
+      expect(exchange.received()).toContain('{"error":"bad_request"}');
+
+      const health = await getOverSocket(config.listen.web_socket, "/healthz");
+      expect(health.body).toBe('{"ok":true}');
+    } finally {
+      await server.close();
+    }
+
+    expect(capture.text()).not.toContain("garbage-credential-1234");
+    expect(capture.text()).not.toContain("garbage-cookie-5678");
+    expect(capture.text()).not.toContain("rawPacket");
+    const clientErrors = capture.entries().filter((entry) => entry["msg"] === "client error");
+    expect(clientErrors).toHaveLength(1);
+    expect(clientErrors[0]?.["clientError"]).toEqual({
+      reason: expect.stringMatching(/^HPE_/) as unknown,
+      status: 400,
+    });
+  });
+
+  it("answers an oversized header with 431", async () => {
+    const config = makeConfig(makeTempDir(), { log_level: "trace" });
+    const server = await startServer(config, { env: {}, logStream: createLogCapture().stream });
+    try {
+      const request = `GET /healthz HTTP/1.1\r\nHost: x\r\nX-Big: ${"a".repeat(70_000)}\r\n\r\n`;
+      const exchange = rawExchange(config.listen.web_socket, request);
+      await exchange.closed;
+      expect(exchange.received()).toMatch(/^HTTP\/1\.1 431 /);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
+describe("shutdown budget", () => {
+  it("keeps the drain and cleanup parts inside the total", () => {
+    expect(splitShutdownBudget(10_000)).toEqual({ drainMs: 9_000, cleanupMs: 1_000 });
+    expect(splitShutdownBudget(500)).toEqual({ drainMs: 450, cleanupMs: 50 });
+  });
+});
+
+describe("startServer cleanup", () => {
+  it("closes the hand-bound web socket when a later listener fails to start", async () => {
+    const root = makeTempDir();
+    // Hold a port so the development listener cannot bind it.
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
+    const address = blocker.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    try {
+      const config = makeConfig(root, {
+        listen: {
+          web_socket: join(root, "web.sock"),
+          agent_socket: join(root, "agent.sock"),
+          dev_tcp: `127.0.0.1:${port}`,
+        },
+      });
+      await expect(
+        startServer(config, { env: { HOLT_DEV: "1" }, logStream: createLogCapture().stream }),
+      ).rejects.toThrow(/EADDRINUSE/);
+      // The web socket was bound before the failure, so it must be closed again.
+      expect(existsSync(config.listen.web_socket)).toBe(false);
+      await expect(getOverSocket(config.listen.web_socket, "/healthz")).rejects.toThrow();
+    } finally {
+      await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    }
+  });
+});
+
 describe("shutdown", () => {
+  /** A Fastify app on a hand-bound socket (as in production) with a route that is slow or hangs. */
   async function appWithSlowRoute(delayMs: number | "never") {
     const root = makeTempDir();
     const db = openDatabase(root);
     const app = Fastify({ logger: false });
+    let reached: () => void = () => undefined;
+    const handlerReached = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
     app.get("/slow", async () => {
-      if (delayMs !== "never") {
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      reached();
+      if (delayMs === "never") {
+        await new Promise(() => undefined);
+      } else {
+        await sleep(delayMs);
       }
       return { done: true };
     });
+    await app.ready();
     const socket = join(root, "s.sock");
-    await app.listen({ path: socket });
-    return { app, db, socket };
+    await listenOnUnixSocket(app.server, socket);
+    return { app, db, socket, handlerReached };
   }
 
   it("lets an open request finish, then closes the database", async () => {
-    const { app, db, socket } = await appWithSlowRoute(300);
+    const { app, db, socket, handlerReached } = await appWithSlowRoute(300);
     const pending = getOverSocket(socket, "/slow");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await handlerReached;
 
     await shutdown({ app, db, extraServers: [], timeoutMs: 5000, log: app.log });
 
     expect((await pending).body).toBe('{"done":true}');
     expect(db.open).toBe(false);
+    expect(existsSync(socket)).toBe(false);
   });
 
-  it("gives up on a request that never finishes after the timeout", async () => {
-    const { app, db, socket } = await appWithSlowRoute("never");
-    const pending = getOverSocket(socket, "/slow").catch((error: unknown) => error);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  it("force-closes a request that never finishes once the drain time is up", async () => {
+    const { app, db, socket, handlerReached } = await appWithSlowRoute("never");
+    const pending = getOverSocket(socket, "/slow").then(
+      () => "answered",
+      (error: unknown) => error,
+    );
+    await handlerReached;
+
+    const warnings: string[] = [];
+    const started = Date.now();
+    await shutdown({
+      app,
+      db,
+      extraServers: [],
+      timeoutMs: 300,
+      cleanupMs: 200,
+      log: { warn: (_fields, message) => warnings.push(message) },
+    });
+    const elapsed = Date.now() - started;
+
+    // It waited for the whole drain time, and no longer than drain plus cleanup.
+    expect(elapsed).toBeGreaterThanOrEqual(290);
+    expect(elapsed).toBeLessThan(300 + 200 + 500);
+    expect(warnings).toEqual(["open requests did not finish in time; closing them"]);
+
+    // The client saw its connection dropped, not an answer.
+    const outcome = await pending;
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as NodeJS.ErrnoException).code).toBe("ECONNRESET");
+    expect(db.open).toBe(false);
+    expect(existsSync(socket)).toBe(false);
+  });
+});
+
+describe("RunningServer.close() with a request in flight", () => {
+  /** Starts a POST whose body is not finished, so the request stays open. */
+  function openUpload(socketPath: string) {
+    const head =
+      "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n" +
+      "Content-Length: 2\r\nConnection: close\r\n\r\n{";
+    return rawExchange(socketPath, head);
+  }
+
+  it("waits for the request to finish when it ends inside the drain time", async () => {
+    const config = makeConfig(makeTempDir());
+    const capture = createLogCapture();
+    const server = await startServer(config, {
+      env: {},
+      logStream: capture.stream,
+      shutdownTimeoutMs: 5000,
+    });
+    const upload = openUpload(config.listen.web_socket);
+    await sleep(100);
+
+    const closing = server.close();
+    await sleep(100);
+    expect(server.db.open).toBe(true);
+    upload.socket.write("}");
+    await closing;
+    await upload.closed;
+
+    expect(upload.received()).toMatch(/^HTTP\/1\.1 404 /);
+    expect(server.db.open).toBe(false);
+    expect(capture.text()).not.toContain("did not finish in time");
+  });
+
+  it("force-closes it after the drain time and finishes inside the total budget", async () => {
+    const config = makeConfig(makeTempDir());
+    const capture = createLogCapture();
+    const server = await startServer(config, {
+      env: {},
+      logStream: capture.stream,
+      shutdownTimeoutMs: 1000,
+    });
+    const upload = openUpload(config.listen.web_socket);
+    await sleep(100);
 
     const started = Date.now();
-    await shutdown({ app, db, extraServers: [], timeoutMs: 300, log: app.log });
+    await server.close();
+    const elapsed = Date.now() - started;
+    await upload.closed;
 
-    expect(Date.now() - started).toBeLessThan(3000);
-    expect(db.open).toBe(false);
-    expect(await pending).toBeDefined();
+    // 900 ms drain, then at most 100 ms of cleanup, inside the 1000 ms total.
+    expect(elapsed).toBeGreaterThanOrEqual(850);
+    expect(elapsed).toBeLessThan(1000 + 400);
+    expect(upload.received()).toBe("");
+    expect(server.db.open).toBe(false);
+    expect(existsSync(config.listen.web_socket)).toBe(false);
+    expect(capture.text()).toContain("did not finish in time");
   });
 });

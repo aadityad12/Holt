@@ -15,7 +15,9 @@ Restart=on-failure
 RestartSec=2
 # Exit status 78 means the config file is wrong. Restarting cannot fix that.
 RestartPreventExitStatus=78
-# The server waits up to 10 seconds for open requests when it stops.
+# On SIGTERM the server finishes within 10 seconds in total: up to 9 for open
+# requests, then 1 to close sockets and the database. systemd waits 15 before
+# it sends SIGKILL, so a clean stop is never cut short. Keep this above 10.
 TimeoutStopSec=15
 
 # /var/lib/holt and /run/holt, created and owned by holt. The state directory
@@ -29,6 +31,10 @@ UMask=0077
 # the agent user (see #2), and NoNewPrivileges=yes would stop sudo from
 # working. The sudoers rule limits holt to that one program instead.
 ProtectSystem=strict
+# ProtectHome=yes and PrivateTmp=yes also apply to the `sudo agentctl` children
+# Holt starts: they see an empty /home and holt's private /tmp, not the real
+# ones. The agent-sessions issue (#14) must revisit both before agent sessions
+# need files under /home/agent or /tmp.
 ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/holt

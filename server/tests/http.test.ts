@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { openDatabase } from "../src/db.js";
 import { buildApp } from "../src/http.js";
-import { createLogger, REDACT_PATHS } from "../src/logger.js";
+import { createLogger, LOGGED_HEADERS, REDACT_PATHS, redactSecrets } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
 import { collectStatus } from "../src/status.js";
 import { createLogCapture, makeTempDir } from "./helpers.js";
@@ -195,6 +195,147 @@ describe("logging", () => {
   it("lists the paths named in the issue", () => {
     expect(REDACT_PATHS).toContain("req.headers.cookie");
     expect(REDACT_PATHS).toContain("req.headers.authorization");
+  });
+
+  it("logs only allowlisted request headers, and Cookie and Authorization as [Redacted]", async () => {
+    const { app, db, capture } = setup();
+    try {
+      await app.inject({
+        method: "GET",
+        url: "/healthz",
+        headers: {
+          host: "holt.example.ts.net",
+          "user-agent": "holt-test",
+          "content-type": "application/json",
+          origin: "https://holt.example.ts.net",
+          referer:
+            "https://holt.example.ts.net/page?code=referer-code-1111&token=referer-token-2222",
+          cookie: "__Host-holt_session=cookie-value-1234",
+          authorization: "Bearer bearer-value-5678",
+          "proxy-authorization": "Basic proxy-value-9999",
+          "x-api-key": "api-key-value-3333",
+          "sec-websocket-protocol": "holt, ws-protocol-token-4444",
+          "x-holt-token": "holt-token-value-7777",
+        },
+      });
+    } finally {
+      await app.close();
+      db.close();
+    }
+
+    const output = capture.text();
+    for (const leaked of [
+      "cookie-value-1234",
+      "bearer-value-5678",
+      "proxy-value-9999",
+      "api-key-value-3333",
+      "ws-protocol-token-4444",
+      "holt-token-value-7777",
+      "referer-code-1111",
+      "referer-token-2222",
+    ]) {
+      expect(output).not.toContain(leaked);
+    }
+
+    const incoming = capture.entries().find((entry) => entry["msg"] === "incoming request") as {
+      req: { headers: Record<string, string> };
+    };
+    expect(Object.keys(incoming.req.headers).sort()).toEqual(
+      [
+        ...LOGGED_HEADERS.filter((name) => name !== "content-length"),
+        "cookie",
+        "authorization",
+      ].sort(),
+    );
+    expect(incoming.req.headers["cookie"]).toBe("[Redacted]");
+    expect(incoming.req.headers["authorization"]).toBe("[Redacted]");
+    expect(incoming.req.headers["referer"]).toBe("https://holt.example.ts.net/page");
+  });
+
+  it("does not log a 404 URL or query string, and does not echo it back", async () => {
+    const { app, db, capture } = setup();
+    let response;
+    try {
+      response = await app.inject({
+        method: "GET",
+        url: "/no/such/route?token=query-token-1234&code=query-code-5678",
+      });
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(response.statusCode).toBe(404);
+    expect(response.body).toBe('{"error":"not_found"}');
+    expect(capture.text()).not.toContain("query-token-1234");
+    expect(capture.text()).not.toContain("query-code-5678");
+    expect(capture.text()).toContain("/no/such/route");
+    expect(capture.entries().some((entry) => entry["msg"] === "route not found")).toBe(true);
+  });
+
+  it("redacts secret keys at any depth, inside arrays, and survives cycles", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+
+    let deep: Record<string, unknown> = { token: "deep-value-1" };
+    for (let level = 0; level < 20; level += 1) {
+      deep = { level: { ...deep } };
+    }
+    const cyclic: Record<string, unknown> = { password: "cycle-value-2", name: "loop" };
+    cyclic["self"] = cyclic;
+
+    logger.info(
+      { deep, list: [{ secret: "array-value-3" }, [{ a: { code: "array-value-4" } }]] },
+      "x",
+    );
+    logger.info({ cyclic }, "cycle");
+    logger.info({ Token: "mixed-case-value-5" }, "case");
+
+    expect(capture.text()).not.toMatch(/(deep|cycle|array|mixed-case)-value-\d/);
+    const [first, second] = capture.entries();
+    expect(first?.["list"]).toEqual([{ secret: "[Redacted]" }, [{ a: { code: "[Redacted]" } }]]);
+    expect(second?.["cyclic"]).toMatchObject({
+      password: "[Redacted]",
+      name: "loop",
+      self: "[Circular]",
+    });
+  });
+
+  it("redactSecrets leaves the input unchanged and replaces binary data", () => {
+    const input = { nested: { token: "keep-me" }, bytes: Buffer.from("Authorization: secret") };
+    const output = redactSecrets(input) as { nested: { token: string }; bytes: string };
+    expect(input.nested.token).toBe("keep-me");
+    expect(output.nested.token).toBe("[Redacted]");
+    expect(output.bytes).toBe("[Binary 21 bytes]");
+  });
+
+  it("keeps an error's identifier code so failures can be diagnosed, but not other codes", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    logger.error({ err: Object.assign(new Error("missing"), { code: "ENOENT" }) }, "a");
+    logger.error({ err: Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }) }, "b");
+    logger.error({ err: Object.assign(new Error("odd"), { code: "4/0AbCdEf-oauth-code" }) }, "c");
+    logger.error({ err: Object.assign(new Error("odd"), { token: "err-token-1" }) }, "d");
+    logger.info({ code: "plain-code-2" }, "e");
+
+    const entries = capture.entries();
+    expect((entries[0]?.["err"] as { code: string }).code).toBe("ENOENT");
+    expect((entries[1]?.["err"] as { code: string }).code).toBe("SQLITE_BUSY");
+    expect((entries[2]?.["err"] as { code: string }).code).toBe("[Redacted]");
+    expect(entries[4]?.["code"]).toBe("[Redacted]");
+    expect(capture.text()).not.toMatch(/oauth-code|err-token-1|plain-code-2/);
+  });
+
+  it("drops rawPacket from logged errors", () => {
+    const capture = createLogCapture();
+    const logger = createLogger("trace", capture.stream);
+    const error = Object.assign(new Error("Parse Error"), {
+      code: "HPE_INVALID_METHOD",
+      rawPacket: Buffer.from("GARBAGE Authorization: Bearer packet-secret-1"),
+    });
+    logger.trace({ err: error }, "client error");
+    expect(capture.text()).not.toContain("packet-secret-1");
+    expect(capture.text()).not.toContain("rawPacket");
+    expect(capture.text()).toContain("HPE_INVALID_METHOD");
   });
 
   it("writes JSON lines with a level name", () => {

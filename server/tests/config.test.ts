@@ -120,6 +120,17 @@ describe("config parsing", () => {
     expect(problems).toEqual(["listen.agent_socket: must differ from listen.web_socket"]);
   });
 
+  it("rejects two spellings of the same socket path", () => {
+    for (const same of [
+      "/run/holt//web.sock",
+      "/run/holt/./web.sock",
+      "/run/holt/sub/../web.sock",
+    ]) {
+      const problems = problemsOf(VALID.replace("/run/holt/agent.sock", same));
+      expect(problems).toEqual(["listen.agent_socket: must differ from listen.web_socket"]);
+    }
+  });
+
   it("rejects a socket path longer than the Unix limit", () => {
     const long = `/run/holt/${"a".repeat(120)}.sock`;
     const problems = problemsOf(VALID.replace("/run/holt/web.sock", long));

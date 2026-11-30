@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
 import { z } from "zod";
 
@@ -96,7 +96,9 @@ export const configSchema = z
     listen: listenSchema.prefault({}),
     owner: ownerSchema.prefault({}),
   })
-  .refine((config) => config.listen.web_socket !== config.listen.agent_socket, {
+  // Compare normalised paths, so /run/holt//web.sock and /run/holt/web.sock
+  // (the same file) count as equal.
+  .refine((config) => resolve(config.listen.web_socket) !== resolve(config.listen.agent_socket), {
     path: ["listen", "agent_socket"],
     error: "must differ from listen.web_socket",
   });

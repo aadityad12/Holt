@@ -6,6 +6,7 @@ export type Db = Database.Database;
 
 export const DB_FILE_NAME = "holt.db";
 const DB_MODE = 0o600;
+const BUSY_TIMEOUT_MS = 5000;
 
 function isMissing(error: unknown): boolean {
   return (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -24,7 +25,16 @@ function prepareDatabaseFile(path: string): void {
     if (!isMissing(error)) {
       throw error;
     }
-    closeSync(openSync(path, "wx", DB_MODE));
+    try {
+      closeSync(openSync(path, "wx", DB_MODE));
+    } catch (createError) {
+      // Another process created the file between our lstat and open (two
+      // first starts at once). That is fine: look at what it made, and run the
+      // same checks as for a file that was already there.
+      if ((createError as NodeJS.ErrnoException).code !== "EEXIST") {
+        throw createError;
+      }
+    }
     stat = lstatSync(path);
   }
   if (!stat.isFile()) {
@@ -35,6 +45,32 @@ function prepareDatabaseFile(path: string): void {
   }
 }
 
+/** Blocks the thread for `ms` milliseconds. Only used while starting up. */
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Switches the database to WAL. When two processes do this on a new database
+ * at once, SQLite fails the loser with SQLITE_BUSY straight away: it does not
+ * call the busy handler here, because waiting could deadlock. So retry for as
+ * long as the busy timeout would have waited.
+ */
+function enableWal(db: Db): unknown {
+  const deadline = Date.now() + BUSY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      return db.pragma("journal_mode = WAL", { simple: true });
+    } catch (error) {
+      const busy = (error as { code?: unknown }).code === "SQLITE_BUSY";
+      if (!busy || Date.now() >= deadline) {
+        throw error;
+      }
+      sleepSync(10 + Math.floor(Math.random() * 20));
+    }
+  }
+}
+
 /** Opens `${dataDir}/holt.db` with the Holt pragmas. Does not run migrations. */
 export function openDatabase(dataDir: string): Db {
   const path = join(dataDir, DB_FILE_NAME);
@@ -42,11 +78,13 @@ export function openDatabase(dataDir: string): Db {
 
   const db = new Database(path);
   try {
-    const mode = db.pragma("journal_mode = WAL", { simple: true });
+    // First, so that the WAL switch below waits for a lock another process
+    // holds (a second first start) instead of failing at once with SQLITE_BUSY.
+    db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    const mode = enableWal(db);
     if (mode !== "wal") {
       throw new Error(`could not enable WAL journal mode (got ${String(mode)})`);
     }
-    db.pragma("busy_timeout = 5000");
     db.pragma("foreign_keys = ON");
     db.pragma("synchronous = NORMAL");
   } catch (error) {

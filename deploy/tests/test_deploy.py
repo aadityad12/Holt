@@ -192,6 +192,15 @@ class HoltServiceUnitTest(unittest.TestCase):
             "the unit needs a comment explaining why NoNewPrivileges is not set",
         )
 
+    def test_explains_that_home_and_tmp_isolation_reach_agentctl_children(self) -> None:
+        text = UNIT.read_text()
+        self.assertIn("sudo agentctl", text)
+        self.assertIn("#14", text)
+
+    def test_waits_longer_to_stop_than_the_servers_own_shutdown_budget(self) -> None:
+        # The server finishes inside 10 seconds (src/runtime.ts SHUTDOWN_TIMEOUT_MS).
+        self.assertGreater(int(unit_settings()["TimeoutStopSec"][0]), 10)
+
     def test_does_not_restart_on_a_bad_config(self) -> None:
         self.assertEqual(unit_settings()["RestartPreventExitStatus"], ["78"])
 

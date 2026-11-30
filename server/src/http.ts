@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Duplex } from "node:stream";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { Logger } from "pino";
 import { denyAllUntilSignIn } from "./auth/deny-all.js";
@@ -13,6 +14,42 @@ export interface AppDependencies {
   startedAtMs?: number;
 }
 
+const CLIENT_ERROR_BODY = '{"error":"bad_request"}';
+const SAFE_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
+
+/**
+ * Answers a request that Node's HTTP parser rejected (garbage bytes, bad
+ * framing, a header that is too large) and drops the connection.
+ *
+ * Fastify's default handler logs the whole parser error. That error carries
+ * `rawPacket`, the raw bytes the client sent, which may hold credentials. This
+ * handler logs only the parser error identifier (reason) and the status it answered with.
+ */
+export function rejectClientError(log: Logger, error: NodeJS.ErrnoException, socket: Duplex): void {
+  // A reset connection is already gone; there is nothing to answer.
+  if (error.code === "ECONNRESET" || socket.destroyed) {
+    return;
+  }
+  let status = 400;
+  if (error.code === "ERR_HTTP_REQUEST_TIMEOUT") {
+    status = 408;
+  } else if (error.code === "HPE_HEADER_OVERFLOW") {
+    status = 431;
+  }
+  const reason =
+    typeof error.code === "string" && SAFE_CODE.test(error.code) ? error.code : "other";
+  // The key is not called `code`: the logger redacts that name.
+  log.trace({ clientError: { reason, status } }, "client error");
+  if (socket.writable) {
+    socket.write(
+      `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? "Bad Request"}\r\n` +
+        `Content-Type: application/json\r\nContent-Length: ${CLIENT_ERROR_BODY.length}\r\n` +
+        `Connection: close\r\n\r\n${CLIENT_ERROR_BODY}`,
+    );
+  }
+  socket.destroy();
+}
+
 export type HoltApp = FastifyInstance<Server, IncomingMessage, ServerResponse, Logger>;
 
 export function buildApp(deps: AppDependencies): HoltApp {
@@ -23,6 +60,19 @@ export function buildApp(deps: AppDependencies): HoltApp {
     // Every request gets a fresh id. A client-supplied id is never trusted.
     genReqId: () => randomUUID(),
     requestIdHeader: false,
+    clientErrorHandler: (error, socket) => {
+      rejectClientError(deps.logger, error, socket);
+    },
+  });
+
+  // Fastify's default 404 handler puts the raw URL, query string included, in
+  // its log line and its response body. Log the path only and send a fixed body.
+  app.setNotFoundHandler((request, reply) => {
+    request.log.info(
+      { method: request.method, path: request.url.split("?")[0] },
+      "route not found",
+    );
+    return reply.code(404).send({ error: "not_found" });
   });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
