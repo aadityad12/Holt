@@ -179,6 +179,8 @@ describe("acquireSocketLock", () => {
     expect(existsSync(target)).toBe(false);
 
     writeFileSync(target, "keep", { mode: 0o644 });
+    // The mode given to writeFileSync is filtered by the umask.
+    chmodSync(target, 0o644);
     symlinkSync(target, join(dir, "live.sock.lock"));
     expect(() => acquireSocketLock(join(dir, "live.sock"))).toThrow(/symlink/);
     expect(readFileSync(target, "utf8")).toBe("keep");

@@ -46,8 +46,10 @@ function exitOf(
   return withDeadline(run.exited, EXIT_TIMEOUT_MS, "the server process did not exit");
 }
 
-function startEntry(configPath: string) {
-  const child = spawn(process.execPath, ["--import", "tsx", entry], {
+/** Starts src/index.ts through tsx, or with `plain`, as plain JavaScript (see buildPlainEntrypoint). */
+function startEntry(configPath: string, { plain = false }: { plain?: boolean } = {}) {
+  const args = plain ? [buildPlainEntrypoint()] : ["--import", "tsx", entry];
+  const child = spawn(process.execPath, args, {
     env: { PATH: process.env["PATH"] ?? "", HOLT_CONFIG: configPath },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -377,6 +379,20 @@ agent_socket = "${root}/link/../web.sock.lock"
     for (const line of run.stdout().split("\n").filter(Boolean)) {
       expect(() => JSON.parse(line) as unknown).not.toThrow();
     }
+  }, 30_000);
+
+  it("runs as plain JavaScript, as dist/ does: serves /healthz and exits 0 on SIGTERM", async () => {
+    const root = makeTempDir();
+    const run = startEntry(writeConfig(root), { plain: true });
+    const socket = join(root, "web.sock");
+    try {
+      await waitForHealth(socket);
+      run.child.kill("SIGTERM");
+      expect(await exitOf(run)).toEqual({ code: 0, signal: null });
+    } finally {
+      run.child.kill("SIGKILL");
+    }
+    expect(run.stderr()).toBe("");
   }, 30_000);
 
   it("a second process on the same socket exits 1 and leaves the first running", async () => {

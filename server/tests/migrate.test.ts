@@ -1,4 +1,4 @@
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
@@ -46,6 +46,8 @@ describe("database", () => {
   it("tightens the mode of an existing database file", () => {
     const dir = makeTempDir();
     writeFileSync(join(dir, "holt.db"), "", { mode: 0o644 });
+    // The mode given to writeFileSync is filtered by the umask.
+    chmodSync(join(dir, "holt.db"), 0o644);
     openDatabase(dir).close();
     expect(statSync(join(dir, "holt.db")).mode & 0o777).toBe(0o600);
   });

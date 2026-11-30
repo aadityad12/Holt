@@ -53,5 +53,7 @@ export function buildPlainEntrypoint(): string {
   // "type": "module", the version, and the dependencies, found as from server/.
   copyFileSync(join(serverDir, "package.json"), join(root, "package.json"));
   symlinkSync(join(serverDir, "node_modules"), join(root, "node_modules"));
+  // src/migrate.ts finds migrations at ../migrations, as dist/ does.
+  symlinkSync(join(serverDir, "migrations"), join(root, "migrations"));
   return join(root, "src", "index.js");
 }
