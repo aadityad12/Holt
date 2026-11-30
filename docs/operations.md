@@ -265,7 +265,10 @@ preflight instead, in this order, and stops at the first problem:
    ownership check, preflight and database.
 4. The start-up lock is taken. The socket directory must exist and be usable
    for that.
-5. `holt.db` is opened and migrated.
+5. `holt.db` is prepared, opened and migrated. Before SQLite opens the database,
+   Holt tightens `holt.db` and any existing `-wal`, `-shm`, and `-journal` files
+   to mode `0600`. A symlink at a sidecar path causes an error naming that path.
+   `holt-admin check` and `holt-admin migrate` use the same preparation.
 6. The server binds the web socket and any enabled development TCP listener.
    The agent socket is reserved for the agent hooks issue.
 7. The server sends readiness through `/usr/bin/systemd-notify`. With

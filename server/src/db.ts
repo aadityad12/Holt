@@ -26,7 +26,7 @@ function isMissing(error: unknown): boolean {
 /**
  * Makes sure the database file exists with mode 0600 before SQLite touches it,
  * so it is never readable by other users, whatever the process umask is. SQLite
- * gives the -wal and -shm files the mode of the main file.
+ * gives new -wal and -shm files the mode of the main file.
  */
 function prepareDatabaseFile(path: string): void {
   let stat;
@@ -57,7 +57,7 @@ function prepareDatabaseFile(path: string): void {
 }
 
 /** Check write access before SQLite can fall back to a read-only connection.
- * Never follow a symlink or recreate a file removed during verification. */
+ * Open without following symlinks or creating files. */
 function secureExistingFile(path: string): void {
   let fd;
   try {
@@ -153,15 +153,15 @@ export function openDatabase(dataDir: string, { fileMustExist = false } = {}): D
   const path = join(dataDir, DB_FILE_NAME);
   if (fileMustExist) {
     secureExistingFile(path);
-    for (const suffix of ["-wal", "-shm", "-journal"]) {
-      try {
-        secureExistingFile(path + suffix);
-      } catch (error) {
-        if (!isMissing(error)) throw error;
-      }
-    }
   } else {
     prepareDatabaseFile(path);
+  }
+  for (const suffix of ["-wal", "-shm", "-journal"]) {
+    try {
+      secureExistingFile(path + suffix);
+    } catch (error) {
+      if (!isMissing(error)) throw error;
+    }
   }
 
   const db = new Database(path, { fileMustExist });

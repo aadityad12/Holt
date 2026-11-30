@@ -3,7 +3,9 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
+  readFileSync,
   renameSync,
   statSync,
   symlinkSync,
@@ -44,8 +46,8 @@ import {
 } from "./child-helper.js";
 import { createLogCapture, makeTempDir } from "./helpers.js";
 
-// Expose a configurable constructor so the rollback-journal test can inspect
-// its permissions immediately before the native SQLite open.
+// Expose a configurable constructor so tests can inspect file permissions
+// immediately before the native SQLite open.
 vi.mock("better-sqlite3", async (importOriginal) => ({
   ...(await importOriginal<typeof import("better-sqlite3")>()),
 }));
@@ -738,39 +740,6 @@ describe("holt-admin audit verify", () => {
     CHILD_TEST_TIMEOUT_MS,
   );
 
-  it("secures a retained rollback journal before SQLite opens the database", async () => {
-    const { root, config } = dataDirWithRows(1);
-    const path = join(root, "holt.db");
-    const journal = path + "-journal";
-    const original = new Database(path);
-    try {
-      expect(original.pragma("journal_mode = PERSIST", { simple: true })).toBe("persist");
-      original.pragma("user_version = 1");
-    } finally {
-      original.close();
-    }
-    expect(statSync(journal).size).toBeGreaterThan(0);
-    chmodSync(journal, 0o644);
-
-    const RealDatabase = Database;
-    let modeAtOpen: number | undefined;
-    const spy = vi.spyOn(sqlite, "default").mockImplementationOnce(function (...args) {
-      modeAtOpen = statSync(journal).mode & 0o7777;
-      return new RealDatabase(...args);
-    });
-    try {
-      expect(await cli(["audit", "verify"], { HOLT_CONFIG: config })).toEqual({
-        code: 0,
-        stdout: "ok: 1 rows\n",
-        stderr: "",
-      });
-      expect(modeAtOpen).toBe(0o600);
-      if (existsSync(journal)) expect(statSync(journal).mode & 0o7777).toBe(0o600);
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
   it("keeps DELETE journal mode when it records a successful verification", async () => {
     const { root, config } = dataDirWithRows(1);
     const path = join(root, "holt.db");
@@ -943,6 +912,109 @@ describe("holt-admin records its commands", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe("opening restored databases", () => {
+  it.each(["server startup", "migrate", "check"] as const)(
+    "secures restored WAL files before SQLite opens during %s",
+    async (entrypoint) => {
+      const root = makeTempDir();
+      chmodSync(root, 0o755);
+      const config = configIn(root);
+      const path = join(database.resolveDataDir(root), "holt.db");
+      const files = [path, path + "-wal", path + "-shm"];
+      const source = makeTempDir();
+      const db = migratedDb(source);
+      try {
+        // Copy while the source connection still holds the WAL files open.
+        for (const suffix of ["", "-wal", "-shm"]) {
+          copyFileSync(join(source, "holt.db" + suffix), path + suffix);
+          chmodSync(path + suffix, 0o644);
+        }
+      } finally {
+        db.close();
+      }
+
+      const modes = () => files.map((file) => statSync(file).mode & 0o7777);
+      let modesAtOpen: number[] | undefined;
+      const RealDatabase = Database;
+      const spy = vi.spyOn(sqlite, "default").mockImplementation(function (...args) {
+        if (args[0] === path) modesAtOpen = modes();
+        return new RealDatabase(...args);
+      });
+      try {
+        if (entrypoint === "server startup") {
+          const server = await startServer(loadConfig(config, {}), {
+            env: {},
+            logStream: createLogCapture().stream,
+          });
+          try {
+            expect(modes()).toEqual([0o600, 0o600, 0o600]);
+          } finally {
+            await server.close();
+          }
+        } else {
+          expect((await cli([entrypoint], { HOLT_CONFIG: config })).code).toBe(0);
+        }
+        expect(modesAtOpen).toEqual([0o600, 0o600, 0o600]);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    { command: ["audit", "verify"], stdout: "ok: 1 rows\n" },
+    { command: ["migrate"], stdout: "applied 0 migration(s), schema version 2\n" },
+  ])("secures a retained rollback journal before SQLite opens during $command", async (entry) => {
+    const { root, config } = dataDirWithRows(1);
+    const path = join(root, "holt.db");
+    const journal = path + "-journal";
+    const original = new Database(path);
+    try {
+      expect(original.pragma("journal_mode = PERSIST", { simple: true })).toBe("persist");
+      original.pragma("user_version = 1");
+    } finally {
+      original.close();
+    }
+    expect(statSync(journal).size).toBeGreaterThan(0);
+    chmodSync(journal, 0o644);
+
+    const RealDatabase = Database;
+    let modeAtOpen: number | undefined;
+    const spy = vi.spyOn(sqlite, "default").mockImplementationOnce(function (...args) {
+      modeAtOpen = statSync(journal).mode & 0o7777;
+      return new RealDatabase(...args);
+    });
+    try {
+      expect(await cli(entry.command, { HOLT_CONFIG: config })).toEqual({
+        code: 0,
+        stdout: entry.stdout,
+        stderr: "",
+      });
+      expect(modeAtOpen).toBe(0o600);
+      if (existsSync(journal)) expect(statSync(journal).mode & 0o7777).toBe(0o600);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("refuses a symlinked sidecar during server startup without touching its target", async () => {
+    const { root, config: configPath } = dataDirWithRows(1);
+    const config = loadConfig(configPath, {});
+    const target = join(root, "other");
+    const sidecar = join(database.resolveDataDir(root), "holt.db-shm");
+    writeFileSync(target, "untouched");
+    chmodSync(target, 0o644);
+    symlinkSync(target, sidecar);
+
+    const startup = startServer(config, { env: {}, logStream: createLogCapture().stream });
+    await expect(startup.then((server) => server.close())).rejects.toThrow(sidecar);
+    expect(existsSync(config.listen.web_socket)).toBe(false);
+    expect(lstatSync(sidecar).isSymbolicLink()).toBe(true);
+    expect(statSync(target).mode & 0o7777).toBe(0o644);
+    expect(readFileSync(target, "utf8")).toBe("untouched");
   });
 });
 
