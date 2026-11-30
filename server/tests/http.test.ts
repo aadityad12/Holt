@@ -760,6 +760,28 @@ async function listening(app: ReturnType<typeof setup>["app"]): Promise<string> 
 }
 
 describe("URL sanitizing in logs", () => {
+  it("redacts token-shaped text in incoming request headers after sanitizing the Referer", async () => {
+    const { app, db, capture } = setup();
+    const token = ["ghp", "Q7x".repeat(10)].join("_");
+    try {
+      const response = await app.inject({
+        method: "GET",
+        url: "/healthz",
+        headers: { "user-agent": `test/${token}`, referer: `https://example.org/${token}?q=omit` },
+      });
+      expect(response.statusCode).toBe(200);
+    } finally {
+      await app.close();
+      db.close();
+    }
+    expect(capture.text().includes(token)).toBe(false);
+    expect(capture.entries().find((entry) => entry["msg"] === "incoming request")).toMatchObject({
+      req: {
+        headers: { "user-agent": "test/[Redacted]", referer: "https://example.org/[Redacted]" },
+      },
+    });
+  });
+
   it("logs only the path of an absolute-form request target (no userinfo, host or query)", async () => {
     const { app, db, capture } = setup();
     let response;

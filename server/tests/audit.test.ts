@@ -6,10 +6,12 @@ import {
   mkdirSync,
   renameSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { userInfo } from "node:os";
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildDetail,
@@ -221,6 +223,27 @@ describe("the hash chain", () => {
       db.close();
     }
   });
+
+  it(
+    "prints the diagnostic reason when a child cannot write an audit row",
+    async () => {
+      const dir = makeTempDir(); // No audit table.
+      const child = await startChild(
+        fixture("audit-child.ts"),
+        [dir, dir, "1", "a"],
+        true,
+        "ready",
+      );
+      try {
+        expect(await withDeadline(child.exited, EXIT_TIMEOUT_MS, "the child did not exit")).toBe(0);
+        expect(child.stdout()).toContain("appended 0");
+        expect(child.stderr()).toBe("audit-child: SQLITE_ERROR\n");
+      } finally {
+        await child.dispose();
+      }
+    },
+    CHILD_TEST_TIMEOUT_MS,
+  );
 
   it(
     "does not fork when two processes append at the same moment",
@@ -667,13 +690,93 @@ describe("holt-admin audit verify", () => {
     );
   });
 
-  it("verifies an existing database without changing its file permissions", async () => {
+  it.each([false, true])(
+    "secures a restored database while open (existing sidecars: %s)",
+    async (existing) => {
+      const { root, config } = dataDirWithRows(1);
+      const path = join(root, "holt.db");
+      chmodSync(root, 0o755);
+      const files = [path, path + "-wal", path + "-shm"];
+      const holder = existing ? openDatabase(root) : undefined;
+      const open = database.openDatabase;
+      try {
+        holder?.prepare("SELECT id FROM audit").get();
+        for (const file of existing ? files : [path]) chmodSync(file, 0o644);
+        const modes: number[] = [];
+        const spy = vi.spyOn(database, "openDatabase").mockImplementationOnce((...args) => {
+          const db = open(...args);
+          db.prepare("SELECT id FROM audit").get();
+          for (const file of files) modes.push(statSync(file).mode & 0o777);
+          return db;
+        });
+        try {
+          expect(await cli(["audit", "verify"], { HOLT_CONFIG: config })).toEqual({
+            code: 0,
+            stdout: "ok: 1 rows\n",
+            stderr: "",
+          });
+          expect(modes).toEqual([0o600, 0o600, 0o600]);
+        } finally {
+          spy.mockRestore();
+        }
+      } finally {
+        holder?.close();
+      }
+    },
+  );
+
+  it("keeps DELETE journal mode when it records a successful verification", async () => {
     const { root, config } = dataDirWithRows(1);
     const path = join(root, "holt.db");
-    chmodSync(path, 0o700);
+    const original = new Database(path);
+    try {
+      expect(original.pragma("journal_mode = DELETE", { simple: true })).toBe("delete");
+    } finally {
+      original.close();
+    }
     const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
-    expect(result.code).toBe(0);
-    expect(statSync(path).mode & 0o777).toBe(0o700);
+    expect(result).toEqual({ code: 0, stdout: "ok: 1 rows\n", stderr: "" });
+    const restored = new Database(path);
+    try {
+      expect(restored.pragma("journal_mode", { simple: true })).toBe("delete");
+    } finally {
+      restored.close();
+    }
+  });
+
+  it("leaves a zero-byte database empty", async () => {
+    const root = makeTempDir();
+    const path = join(root, "holt.db");
+    writeFileSync(path, "");
+    const result = await cli(["audit", "verify"], { HOLT_CONFIG: configIn(root) });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("no audit table");
+    expect(statSync(path).size).toBe(0);
+  });
+
+  it("refuses a read-only database before creating sidecars", async () => {
+    const { root, config } = dataDirWithRows(1);
+    const path = join(root, "holt.db");
+    chmodSync(path, 0o400);
+    const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain(`${path} must be readable and writable`);
+    expect(result.stdout).toBe("");
+    expect(statSync(path).mode & 0o777).toBe(0o400);
+    expect(existsSync(path + "-wal")).toBe(false);
+    expect(existsSync(path + "-shm")).toBe(false);
+  });
+
+  it("refuses a symlinked sidecar before changing its target", async () => {
+    const { root, config } = dataDirWithRows(1);
+    const target = join(root, "other");
+    writeFileSync(target, "");
+    chmodSync(target, 0o644);
+    symlinkSync(target, join(root, "holt.db-shm"));
+    const result = await cli(["audit", "verify"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("holt.db-shm");
+    expect(statSync(target).mode & 0o777).toBe(0o644);
   });
 
   it("does not recreate a database moved just before open", async () => {

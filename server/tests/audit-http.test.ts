@@ -380,7 +380,37 @@ describe("GET /audit", () => {
     });
   });
 
-  it.each(["tz=%3Cx%3E", "tz=america%2Flos_angeles", "tz=UTC&tz=UTC", "tz="])(
+  it.each(["Asia/Kolkata", "Asia/Calcutta", "Europe/Kyiv", "+0530"])(
+    "uses the resolved name for %s in times, the form and paging links",
+    async (timeZone) => {
+      await withSetup(true, async (s) => {
+        many(s, 3);
+        const resolved = new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone;
+        const { statusCode, body } = await s.app.inject({
+          url: `/audit?limit=1&before=3&tz=${encodeURIComponent(timeZone)}`,
+        });
+        expect(statusCode).toBe(200);
+        expect(body).toContain(` ${resolved})</time>`);
+        expect(body).toContain(`<option value="${resolved}" selected>`);
+        const encoded = encodeURIComponent(resolved);
+        expect(body).toContain(`href="/audit?limit=1&amp;before=2&amp;tz=${encoded}"`);
+        expect(body).toContain(`href="/audit?limit=1&amp;tz=${encoded}"`);
+        expect((await s.app.inject({ url: `/audit?tz=${encoded}` })).statusCode).toBe(200);
+      });
+    },
+  );
+
+  it("uses the default UTC page for an empty zone", async () => {
+    await withSetup(true, async (s) => {
+      many(s, 2);
+      const page = await s.app.inject({ url: "/audit?limit=1" });
+      const empty = await s.app.inject({ url: "/audit?limit=1&tz=" });
+      expect(empty.statusCode).toBe(200);
+      expect(empty.body).toBe(page.body);
+    });
+  });
+
+  it.each(["tz=%3Cx%3E", "tz=unknown%2Fzone", "tz=UTC&tz=UTC", "tz=&tz=", `tz=${"a".repeat(65)}`])(
     "rejects invalid page zone %s without echoing it",
     async (query) => {
       await withSetup(true, async (s) => {
@@ -388,6 +418,9 @@ describe("GET /audit", () => {
         expect(response.statusCode).toBe(400);
         expect(response.body).toContain("Choose a time zone from the list.");
         expect(response.body).not.toContain("<x>");
+        expect(response.body).not.toContain("&lt;x&gt;");
+        expect(response.body).not.toContain("unknown/zone");
+        expect(response.body).not.toContain("a".repeat(65));
         expect((await s.app.inject({ url: `/api/audit?${query}` })).statusCode).toBe(200);
       });
     },

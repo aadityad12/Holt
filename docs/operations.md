@@ -447,9 +447,11 @@ It prints `ok: N rows` and exits `0`, or names the first broken row and exits
 broken: row 3: its hash does not match its contents (2 rows before it are intact)
 ```
 
-`audit verify` does not create `holt.db` or run migrations. A missing database
-or audit table is an error (exit `1`). It records its own run after the walk,
-so the next run counts one more row.
+`audit verify` opens an existing, writable `holt.db` and preserves its journal
+mode. Before SQLite opens, the command tightens the database and any existing
+`-wal` and `-shm` files to mode `0600`. A missing or read-only database, or a
+missing audit table, is an error (exit `1`). Verify never runs migrations. It
+records its own run after the walk, so the next run counts one more row.
 
 Verification expects consecutive ids starting at 1. It detects removal from
 the end while `sqlite_sequence` still remembers a higher id, including when
@@ -471,10 +473,11 @@ no route that writes or deletes audit rows.
 `GET /audit` takes the same parameters and shows a table with the time (in a
 `<time>` element), actor, peer, action, target, result (`refused` and `error`
 in red) and detail, a filter form, and an `older` link. Every value is
-HTML-escaped. Times default to UTC. Choose a time zone in the form to show
-both UTC and local time. The page accepts `tz=UTC` and exact zone names from
-its list (for example, `tz=America/Los_Angeles`). An invalid or repeated zone
-returns `400`. Both paging links keep the selection. The page has no script, and its `Content-Security-Policy` allows
+HTML-escaped. Times default to UTC, including when `tz=` is empty. Choose a
+time zone in the form to show both UTC and local time. The page accepts time
+zones the server recognizes, including aliases such as `Asia/Kolkata` and
+`Asia/Calcutta`. The table, form and paging links use the name resolved by the
+server. An invalid or repeated zone returns `400`. The page has no script, and its `Content-Security-Policy` allows
 none: `default-src 'none'`, its one style by hash, `form-action 'self'`.
 
 ## Config reference

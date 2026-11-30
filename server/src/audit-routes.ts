@@ -20,6 +20,8 @@ const ACTION_PREFIX = /^[a-z0-9_.]{0,64}$/;
 const WHOLE_NUMBER = /^[0-9]{1,15}$/;
 
 const TIME_ZONES = new Set(["UTC", ...Intl.supportedValuesOf("timeZone")]);
+// Include ":" so a resolved numeric offset such as "+05:30" works in paging links.
+const TIME_ZONE_NAME = /^[A-Za-z0-9_+/:-]{1,64}$/;
 
 export interface ParsedAuditQuery {
   limit: number;
@@ -82,12 +84,16 @@ export function parseAuditQuery(raw: unknown, page = false): AuditQueryParse {
     return { ok: false, problem: "result must be ok, refused or error" };
   }
   const query: ParsedAuditQuery = { limit, before, action, result: result as AuditResult | "" };
-  if (page && Object.hasOwn(source, "tz")) {
+  if (page && Object.hasOwn(source, "tz") && source["tz"] !== "") {
     const tz = source["tz"];
-    if (typeof tz !== "string" || !TIME_ZONES.has(tz)) {
+    if (typeof tz !== "string" || !TIME_ZONE_NAME.test(tz)) {
       return { ok: false, problem: "Choose a time zone from the list." };
     }
-    query.tz = tz;
+    try {
+      query.tz = new Intl.DateTimeFormat("en", { timeZone: tz }).resolvedOptions().timeZone;
+    } catch {
+      return { ok: false, problem: "Choose a time zone from the list." };
+    }
   }
   return { ok: true, query };
 }
@@ -221,6 +227,7 @@ export function renderAuditPage(
   const options = (["", ...AUDIT_RESULTS] as const).map((value) => option(value, query.result));
   const zone = query.tz ?? "UTC";
   const zones = Array.from(TIME_ZONES, (value) => option(value, zone));
+  if (!TIME_ZONES.has(zone)) zones.push(option(zone, zone));
   const localTime =
     zone === "UTC"
       ? undefined

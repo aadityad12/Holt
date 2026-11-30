@@ -3,6 +3,8 @@ import {
   chmodSync,
   closeSync,
   constants,
+  fchmodSync,
+  fstatSync,
   lstatSync,
   openSync,
   realpathSync,
@@ -51,6 +53,32 @@ function prepareDatabaseFile(path: string): void {
   }
   if ((stat.mode & 0o777) !== DB_MODE) {
     chmodSync(path, DB_MODE);
+  }
+}
+
+/** Check write access before SQLite can fall back to a read-only connection.
+ * Never follow a symlink or recreate a file removed during verification. */
+function secureExistingFile(path: string): void {
+  let fd;
+  try {
+    fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
+      throw new Error(`${path} must be readable and writable`, { cause: error });
+    }
+    throw error;
+  }
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error(`${path} is not a regular file`);
+    }
+    if ((stat.mode & 0o7777) !== DB_MODE) {
+      fchmodSync(fd, DB_MODE);
+    }
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -119,7 +147,16 @@ export function assertDataDirUsable(dataDir: string): void {
  */
 export function openDatabase(dataDir: string, { fileMustExist = false } = {}): Db {
   const path = join(dataDir, DB_FILE_NAME);
-  if (!fileMustExist) {
+  if (fileMustExist) {
+    secureExistingFile(path);
+    for (const suffix of ["-wal", "-shm"]) {
+      try {
+        secureExistingFile(path + suffix);
+      } catch (error) {
+        if (!isMissing(error)) throw error;
+      }
+    }
+  } else {
     prepareDatabaseFile(path);
   }
 
@@ -128,9 +165,13 @@ export function openDatabase(dataDir: string, { fileMustExist = false } = {}): D
     // First, so that the WAL switch below waits for a lock another process
     // holds (a second first start) instead of failing at once with SQLITE_BUSY.
     db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    const mode = enableWal(db);
-    if (mode !== "wal") {
-      throw new Error(`could not enable WAL journal mode (got ${String(mode)})`);
+    if (fileMustExist) {
+      db.pragma("journal_mode", { simple: true });
+    } else {
+      const mode = enableWal(db);
+      if (mode !== "wal") {
+        throw new Error(`could not enable WAL journal mode (got ${String(mode)})`);
+      }
     }
     db.pragma("foreign_keys = ON");
     db.pragma("synchronous = NORMAL");

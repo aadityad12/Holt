@@ -21,7 +21,7 @@ const audit = createAudit({
   db,
   logger: {
     error: (fields) => {
-      process.stderr.write(`audit-child: ${String((fields as { err?: unknown }).err)}\n`);
+      process.stderr.write(`audit-child: ${fields.reason}\n`);
     },
   },
 });

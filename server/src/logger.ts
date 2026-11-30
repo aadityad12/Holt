@@ -44,8 +44,8 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
 }
 
-function textOrUndefined(value: unknown): string | undefined {
-  return typeof value === "string" ? value : undefined;
+function redactedText(value: unknown): string | undefined {
+  return typeof value === "string" ? redactText(value) : undefined;
 }
 
 /**
@@ -63,14 +63,9 @@ function serializeRequest(input: unknown): Record<string, unknown> {
     if (value === undefined) {
       continue;
     }
-    if (name === "referer") {
-      // A Referer can carry an OAuth `code` or a token, and userinfo.
-      const safe = sanitizeReferer(value);
-      if (safe !== undefined) {
-        headers[name] = safe;
-      }
-    } else {
-      headers[name] = value;
+    const safe = name === "referer" ? sanitizeReferer(value) : value;
+    if (safe !== undefined) {
+      headers[name] = redactText(safe);
     }
   }
   for (const name of REDACTED_HEADERS) {
@@ -80,10 +75,10 @@ function serializeRequest(input: unknown): Record<string, unknown> {
   }
   const remotePort = socket["remotePort"];
   return {
-    method: textOrUndefined(request["method"]),
-    url: request["url"] === undefined ? undefined : sanitizeUrlPath(request["url"]),
-    host: textOrUndefined(request["host"]),
-    remoteAddress: textOrUndefined(socket["remoteAddress"]),
+    method: redactedText(request["method"]),
+    url: request["url"] === undefined ? undefined : redactText(sanitizeUrlPath(request["url"])),
+    host: redactedText(request["host"]),
+    remoteAddress: redactedText(socket["remoteAddress"]),
     remotePort: typeof remotePort === "number" ? remotePort : undefined,
     headers,
   };
