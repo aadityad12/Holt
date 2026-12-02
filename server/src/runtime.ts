@@ -5,6 +5,8 @@ import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
 import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
+import type { IdentityCheck } from "./identity/identity.js";
+import { createTailnetIdentity } from "./identity/tailscale.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
@@ -63,6 +65,11 @@ export interface StartOptions {
   shutdownTimeoutMs?: number;
   /** Runs systemd-notify once the server listens. Defaults to execFile; tests inject one. */
   notifyExec?: ExecFn;
+  /**
+   * Decides whether a caller is the owner. Defaults to the tailnet check for
+   * `owner.tailscale_login`. Tests inject a fake.
+   */
+  identity?: IdentityCheck;
 }
 
 interface ShutdownParts {
@@ -220,7 +227,14 @@ export async function startServer(
     // that need a record before they may happen.
     const audit = createAudit({ db, logger });
 
-    app = buildApp({ db, logger, startedAtMs });
+    const identity =
+      options.identity ?? createTailnetIdentity({ ownerLogin: config.owner.tailscale_login });
+    app = buildApp({
+      db,
+      logger,
+      startedAtMs,
+      signIn: { publicOrigin: config.public_origin, identity, audit },
+    });
     await app.ready();
 
     await listenOnUnixSocket(app.server, config.listen.web_socket);
@@ -229,6 +243,8 @@ export async function startServer(
     let devTcpAddress: string | undefined;
     if (config.listen.dev_tcp !== "") {
       const port = Number(config.listen.dev_tcp.split(":")[1]);
+      // The same app, so the same request rules: without a forwarded peer
+      // address the identity rule refuses every request but /healthz.
       const tcp = createServer((request, response) => {
         app?.routing(request, response);
       });

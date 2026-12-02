@@ -20,7 +20,13 @@ import type { Db } from "../src/db.js";
 import { shutdown, splitShutdownBudget, startServer } from "../src/runtime.js";
 import { acquireSocketLock, listenOnUnixSocket } from "../src/sockets.js";
 import { leaveStaleSocket } from "./child-helper.js";
-import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
+import {
+  allowEveryone,
+  createLogCapture,
+  getOverSocket,
+  makeConfig,
+  makeTempDir,
+} from "./helpers.js";
 
 // Every database handle the server opens is recorded here, so a test can look
 // at the handle of a start-up that failed and was never returned to the caller.
@@ -169,8 +175,9 @@ describe("startServer", () => {
       expect(health.status).toBe(200);
       expect(health.body).toBe('{"ok":true}');
 
+      // No forwarded peer address, so the identity rule refuses it.
       const status = await getOverSocket(config.listen.web_socket, "/api/status");
-      expect(status.status).toBe(401);
+      expect(status.status).toBe(403);
 
       expect(server.devTcpAddress).toBeUndefined();
       expect(existsSync(config.listen.agent_socket)).toBe(false);
@@ -605,10 +612,15 @@ describe("shutdown", () => {
 });
 
 describe("RunningServer.close() with a request in flight", () => {
-  /** Starts a POST whose body is not finished, so the request stays open. */
+  /**
+   * Starts a POST whose body is not finished, so the request stays open. It
+   * passes the request rules (the test's identity check allows everyone), so
+   * the server waits for the body.
+   */
   function openUpload(socketPath: string) {
     const head =
-      "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n" +
+      "POST /api/pair HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n" +
+      "Origin: https://holt.example.ts.net\r\n" +
       "Content-Length: 2\r\nConnection: close\r\n\r\n{";
     return rawExchange(socketPath, head);
   }
@@ -620,6 +632,7 @@ describe("RunningServer.close() with a request in flight", () => {
       env: {},
       logStream: capture.stream,
       shutdownTimeoutMs: 5000,
+      identity: allowEveryone,
     });
     const upload = openUpload(config.listen.web_socket);
     await sleep(100);
@@ -631,7 +644,8 @@ describe("RunningServer.close() with a request in flight", () => {
     await closing;
     await upload.closed;
 
-    expect(upload.received()).toMatch(/^HTTP\/1\.1 404 /);
+    // The body `{}` has no code: a bad request, answered once the body arrived.
+    expect(upload.received()).toMatch(/^HTTP\/1\.1 400 /);
     expect(server.db.open).toBe(false);
     expect(capture.text()).not.toContain("did not finish in time");
   });
@@ -643,6 +657,7 @@ describe("RunningServer.close() with a request in flight", () => {
       env: {},
       logStream: capture.stream,
       shutdownTimeoutMs: 1000,
+      identity: allowEveryone,
     });
     const upload = openUpload(config.listen.web_socket);
     await sleep(100);

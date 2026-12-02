@@ -19,12 +19,19 @@ const REVIEW_SAMPLES = [
   "FST_REVIEW_SAMPLE",
 ];
 
-function setup() {
+/**
+ * An app with a database. `signedIn` lets every request through the sign-in
+ * gate, standing in for a signed-in owner, so a test reaches its routes. Without
+ * it the app has no sign-in dependencies and refuses everything but /healthz.
+ */
+function setup({ signedIn = true }: { signedIn?: boolean } = {}) {
   const db = openDatabase(makeTempDir());
   migrate(db);
   const capture = createLogCapture();
   const logger = createLogger("info", capture.stream);
-  const app = buildApp({ db, logger });
+  const app = buildApp(
+    signedIn ? { db, logger, signInGate: async () => undefined } : { db, logger },
+  );
   return { db, capture, app };
 }
 
@@ -45,7 +52,7 @@ describe("GET /healthz", () => {
 
 describe("GET /api/status", () => {
   it("is not reachable without sign-in: every request is denied", async () => {
-    const { app, db } = setup();
+    const { app, db } = setup({ signedIn: false });
     try {
       for (const headers of [
         {},
@@ -65,7 +72,7 @@ describe("GET /api/status", () => {
   });
 
   it("denies other methods too", async () => {
-    const { app, db } = setup();
+    const { app, db } = setup({ signedIn: false });
     try {
       const response = await app.inject({ method: "POST", url: "/api/status" });
       expect([401, 404, 405]).toContain(response.statusCode);
@@ -85,7 +92,7 @@ describe("collectStatus", () => {
       const status = collectStatus(db, 1_000, 66_500);
       expect(status.version).toMatch(/^\d+\.\d+\.\d+/);
       expect(status.uptime_seconds).toBe(65);
-      expect(status.database).toEqual({ state: "ok", schema_version: 2 });
+      expect(status.database).toEqual({ state: "ok", schema_version: 3 });
     } finally {
       db.close();
     }
@@ -943,12 +950,25 @@ describe("redactor robustness", () => {
 });
 
 describe("/api path prefix", () => {
-  it("answers 401 for a route registered at the root under /api/", async () => {
-    const { app, db } = setup();
+  it("answers 401 for a route registered at the root under /api/, or anywhere else", async () => {
+    const { app, db } = setup({ signedIn: false });
+    app.get("/elsewhere", async () => ({ leaked: true }));
     app.get("/api/x", async () => ({ leaked: true }));
     app.get("/api", async () => ({ leaked: true }));
     try {
-      for (const url of ["/api/x", "/api", "/api/x?y=1", "/api/not-a-route", "/API/x"]) {
+      for (const url of [
+        "/api/x",
+        "/api",
+        "/api/x?y=1",
+        "/api/not-a-route",
+        "/API/x",
+        "/%61pi/x",
+        "/elsewhere",
+        "/not-a-route",
+        "/audit",
+        "/pair",
+        "/pair.js",
+      ]) {
         const response = await app.inject({ method: "GET", url });
         expect(response.statusCode, url).toBe(401);
         expect(response.body).not.toContain("leaked");

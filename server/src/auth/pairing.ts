@@ -1,0 +1,157 @@
+import type { AuditFn } from "../audit.js";
+import type { Db } from "../db.js";
+import { newPairingCode, normalizePairingCode, sha256Hex } from "./codes.js";
+import { insertSession } from "./sessions.js";
+
+/**
+ * One-time pairing codes. `holt-admin pair` creates one and prints it once;
+ * `POST /api/pair` trades it for a session. The table holds only the code's
+ * SHA-256 (of the normalized code, see normalizePairingCode).
+ */
+
+/** How long a pairing code works after it is printed. */
+export const PAIRING_CODE_TTL_MS = 5 * 60 * 1000;
+/** Failed attempts allowed within PAIRING_WINDOW_MS, across all callers, before refusing. */
+export const PAIRING_MAX_FAILURES = 5;
+export const PAIRING_WINDOW_MS = 60 * 1000;
+/** How long every attempt is refused once the limit is reached. */
+export const PAIRING_LOCKOUT_MS = 10 * 60 * 1000;
+/** Used and expired codes are deleted this long after they expire. */
+const CODE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+function iso(ms: number): string {
+  return new Date(ms).toISOString();
+}
+
+/** True when the database has the sign-in tables (migration 0003 has run). */
+export function hasSignInTables(db: Db): boolean {
+  const count = db
+    .prepare(
+      "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('pairing_codes', 'sessions')",
+    )
+    .pluck()
+    .get();
+  return count === 2;
+}
+
+export interface CreatedCode {
+  /** The code, unformatted. Print it once; it is stored nowhere. */
+  code: string;
+  expiresAt: string;
+}
+
+/**
+ * Stores the digest of a new code and returns the code. The row and its
+ * `pair.create` audit row commit together: when the audit write fails, no
+ * code is created (the caller prints nothing) and this throws.
+ */
+export function createPairingCode(
+  db: Db,
+  audit: AuditFn,
+  actor: string,
+  detail: Readonly<Record<string, unknown>>,
+  nowMs: number = Date.now(),
+): CreatedCode {
+  return db
+    .transaction((): CreatedCode => {
+      db.prepare("DELETE FROM pairing_codes WHERE expires_at < ?").run(
+        iso(nowMs - CODE_RETENTION_MS),
+      );
+      const code = newPairingCode();
+      const expiresAt = iso(nowMs + PAIRING_CODE_TTL_MS);
+      db.prepare(
+        "INSERT INTO pairing_codes (code_hash, created_at, expires_at, used_at) VALUES (?, ?, ?, NULL)",
+      ).run(sha256Hex(code), iso(nowMs), expiresAt);
+      const written = audit({
+        actor,
+        action: "pair.create",
+        result: "ok",
+        detail: { ...detail, expires_at: expiresAt },
+      });
+      if (!written.ok) {
+        throw new Error("the audit log entry could not be written, so no code was created");
+      }
+      return { code, expiresAt };
+    })
+    .immediate();
+}
+
+export type RedeemResult = { ok: true; sessionId: number; secret: string } | { ok: false };
+
+/**
+ * Marks the code used and creates a session, in one transaction with the
+ * audit row `record` writes: when `record` returns false, nothing changes and
+ * this throws. Fails the
+ * same way, after the same single lookup by digest, for a code that does not
+ * exist, has expired, was used already, or cannot be a code at all.
+ */
+export function redeemPairingCode(
+  db: Db,
+  input: string,
+  deviceLabel: string,
+  nowMs: number,
+  record: (sessionId: number) => boolean = () => true,
+): RedeemResult {
+  const normalized = normalizePairingCode(input);
+  // A malformed code is hashed and looked up like any other, so it takes as long.
+  const hash = sha256Hex(normalized ?? `invalid:${input}`);
+  return db
+    .transaction((): RedeemResult => {
+      const now = iso(nowMs);
+      const used = db
+        .prepare(
+          "UPDATE pairing_codes SET used_at = ? " +
+            "WHERE code_hash = ? AND used_at IS NULL AND expires_at > ? RETURNING id",
+        )
+        .get(now, hash, now);
+      if (used === undefined || normalized === undefined) {
+        return { ok: false };
+      }
+      const session = insertSession(db, deviceLabel, nowMs);
+      if (!record(session.id)) {
+        throw new Error("the audit log entry could not be written, so no session was created");
+      }
+      return { ok: true, sessionId: session.id, secret: session.secret };
+    })
+    .immediate();
+}
+
+/**
+ * The pairing rate limit, shared by every caller: at most
+ * PAIRING_MAX_FAILURES failed attempts within PAIRING_WINDOW_MS. The failure
+ * that reaches the limit starts PAIRING_LOCKOUT_MS during which every attempt
+ * is refused before its code is looked at, a correct one included.
+ *
+ * It lives in memory: a restart of the server clears it, which only the
+ * holt user can cause.
+ */
+export class PairingLimiter {
+  private failures: number[] = [];
+  private lockedUntil = 0;
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** Milliseconds until attempts are allowed again, or 0 when they are. */
+  lockedForMs(): number {
+    return Math.max(0, this.lockedUntil - this.now());
+  }
+
+  /** Counts a failed attempt. Returns true when this failure started a lockout. */
+  recordFailure(): boolean {
+    const now = this.now();
+    this.failures = this.failures.filter((at) => now - at < PAIRING_WINDOW_MS);
+    this.failures.push(now);
+    if (this.failures.length >= PAIRING_MAX_FAILURES) {
+      this.failures = [];
+      this.lockedUntil = now + PAIRING_LOCKOUT_MS;
+      return true;
+    }
+    return false;
+  }
+
+  /** Failed attempts in the current window. */
+  recentFailures(): number {
+    const now = this.now();
+    return this.failures.filter((at) => now - at < PAIRING_WINDOW_MS).length;
+  }
+}

@@ -226,6 +226,64 @@ else
   fi
 fi
 
+# --- holt web socket and sign-in (#6) ----------------------------------------
+# begin check_holt_web
+HOLT_WEB_SOCKET=/run/holt/web.sock
+check_holt_web() {
+  local code dns pid listeners
+  if ! sudo test -S "$HOLT_WEB_SOCKET"; then
+    fail "holt web socket exists ($HOLT_WEB_SOCKET; is the holt service running?)"
+    return
+  fi
+  if [[ $(as_holt curl -s --max-time 5 --unix-socket "$HOLT_WEB_SOCKET" http://localhost/healthz 2>/dev/null) == '{"ok":true}' ]]; then
+    pass "holt can reach its web socket"
+  else
+    fail "holt can reach its web socket"
+  fi
+  # The socket is 0600 and owned by holt, so connect(2) fails with EACCES and
+  # curl exits 7 ("could not connect") before any HTTP is sent.
+  as_agent curl -s -o /dev/null --max-time 5 --unix-socket "$HOLT_WEB_SOCKET" \
+    http://localhost/api/status >/dev/null 2>&1
+  code=$?
+  if [[ $code == 7 ]]; then
+    pass "agent cannot connect to the holt web socket (file permissions)"
+  else
+    fail "agent cannot connect to the holt web socket (curl exit $code, expected 7)"
+  fi
+  if tailscale serve status --json 2>/dev/null |
+    jq -e --arg target "unix:$HOLT_WEB_SOCKET" '[.Web[]?.Handlers[]?.Proxy] | index($target) != null' >/dev/null 2>&1; then
+    pass "tailscale serve proxies HTTPS to unix:$HOLT_WEB_SOCKET"
+  else
+    fail "tailscale serve proxies HTTPS to unix:$HOLT_WEB_SOCKET (see deploy/README.md, Holt over Tailscale)"
+  fi
+  # From the box itself the request arrives from the box's own tailnet
+  # address, which holt refuses (own-node rule), whoever is logged in.
+  dns=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty | rtrimstr(".")')
+  if [[ -z $dns ]]; then
+    fail "the box's own tailnet name is known (tailscale status)"
+  else
+    code=$(as_agent curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$dns/api/status" 2>/dev/null)
+    if [[ $code == 403 ]]; then
+      pass "a request from the box to https://$dns/api/status gets 403 (own-node rule)"
+    else
+      fail "a request from the box to https://$dns/api/status gets 403 (got ${code:-no answer})"
+    fi
+  fi
+  pid=$(systemctl show -p MainPID --value holt 2>/dev/null)
+  if [[ -z $pid || $pid == 0 ]]; then
+    fail "holt is running (MainPID is ${pid:-unknown})"
+  else
+    listeners=$(sudo ss -ltnpH 2>/dev/null | grep "pid=$pid,")
+    if [[ -z $listeners ]]; then
+      pass "holt listens on no TCP port"
+    else
+      fail "holt listens on a TCP port: $(tr '\n' ' ' <<<"$listeners")"
+    fi
+  fi
+}
+# end check_holt_web
+check_holt_web
+
 echo
 if ((FAILED)); then
   echo "Some checks FAILED."

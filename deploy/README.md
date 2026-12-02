@@ -81,6 +81,33 @@ and run `deploy/verify-boundary.sh`).
 If `provision.sh` lists anything under "Needs your attention", fix it and run it
 again.
 
+## Holt over Tailscale
+
+Holt listens only on the Unix socket `/run/holt/web.sock` (mode `0600`, owned
+by `holt`). Never on `0.0.0.0`, never through Funnel, and the server does not
+embed Tailscale (no `tsnet`). `tailscaled` runs as root, so it can connect to
+the socket and publish it on the tailnet only:
+
+```bash
+sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock
+tailscale serve status
+```
+
+Check first that your Tailscale version accepts `unix:` targets:
+`tailscale serve --help` must mention `unix:`. Do not use `tailscale funnel`.
+
+If `unix:` is not accepted, fall back to a `127.0.0.1:<port>` listener (loopback
+only, never `0.0.0.0`) and point serve at it:
+`sudo tailscale serve --bg --https=443 http://127.0.0.1:<port>`. Any local
+process on the box can reach loopback and forge the identity headers, so the
+identity check alone no longer protects Holt there. The pairing cookie does: a
+request without a valid `__Host-holt_session` cookie is refused whatever its
+headers say, and a local process cannot get a cookie without a pairing code.
+
+Then sign a browser in: `sudo -u holt holt-admin pair`, and open
+`https://<box>.<tailnet>.ts.net/pair`. See `docs/operations.md` for sessions,
+revocation and the on-box test checklist.
+
 ## Phone notifications (ntfy)
 
 ntfy runs on the box on `127.0.0.1:2586` and is reachable only over Tailscale at

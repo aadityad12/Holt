@@ -13,6 +13,14 @@ import {
   resolveConfigPath,
   type HoltConfig,
 } from "./config.js";
+import { formatPairingCode } from "./auth/codes.js";
+import { createPairingCode, hasSignInTables, PAIRING_CODE_TTL_MS } from "./auth/pairing.js";
+import {
+  listLiveSessions,
+  revokeAllSessions,
+  revokeSession,
+  type SessionRow,
+} from "./auth/sessions.js";
 import { assertDataDirUsable, DB_FILE_NAME, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { migrate } from "./migrate.js";
@@ -44,6 +52,9 @@ commands:
   check          check the config, data directory, database and sockets
   migrate        apply pending database migrations
   audit verify   check the audit log's hash chain, row by row
+  pair           print a one-time code that signs a browser in (valid 5 minutes)
+  sessions       list the signed-in browsers
+  revoke <id>    sign one browser out now (revoke --all: every browser)
 
 The config file is read from $HOLT_CONFIG (default /etc/holt/config.toml).
 Run as the holt user: sudo -u holt holt-admin check
@@ -543,6 +554,183 @@ function runAuditVerify(io: CliIo): number {
   }
 }
 
+type SignInCommand = "pair" | "sessions" | "revoke";
+
+/**
+ * Opens the existing database for a sign-in command, after the same user and
+ * data directory checks as the other commands. It neither creates holt.db nor
+ * migrates. Returns the open database and the config, or prints why not and
+ * returns the exit code.
+ */
+function openForSignIn(
+  io: CliIo,
+  command: string,
+): { db: Db; config: HoltConfig } | { exitCode: number } {
+  const loaded = loadConfigOrReport(io);
+  if ("exitCode" in loaded) {
+    return { exitCode: loaded.exitCode };
+  }
+  const dataDir = resolveDataDir(loaded.config.data_dir);
+  const wrongUser = wrongUserMessage(io, command, dataDir);
+  if (wrongUser !== undefined) {
+    io.stderr.write(`${wrongUser}\n`);
+    return { exitCode: 1 };
+  }
+  assertDataDirUsable(dataDir);
+  const path = join(dataDir, DB_FILE_NAME);
+  try {
+    if (!lstatSync(path).isFile()) {
+      throw new Error(`${path} is not a regular file`);
+    }
+  } catch (error) {
+    if (isMissingFile(error)) {
+      io.stderr.write(`holt-admin ${command}: ${path} does not exist. Start the server first.\n`);
+      return { exitCode: 1 };
+    }
+    throw error;
+  }
+  const db = openDatabase(dataDir, { fileMustExist: true });
+  if (!hasSignInTables(db) || !hasAuditTable(db)) {
+    db.close();
+    io.stderr.write(
+      `holt-admin ${command}: the database has no sign-in tables yet. ` +
+        "Run: sudo -u holt holt-admin migrate\n",
+    );
+    return { exitCode: 1 };
+  }
+  return { db, config: loaded.config };
+}
+
+/**
+ * Prints a new pairing code once, grouped (7K3M-Q9XD-4HTA), and the pairing
+ * URL. Only its digest is stored. Refuses when no owner login is configured,
+ * because sign-in would refuse every request anyway, and when the audit row
+ * cannot be written (no code is created then).
+ */
+function runPair(io: CliIo): number {
+  const opened = openForSignIn(io, "pair");
+  if ("exitCode" in opened) {
+    return opened.exitCode;
+  }
+  const { db, config } = opened;
+  try {
+    if (config.owner.tailscale_login.trim() === "") {
+      io.stderr.write(
+        "holt-admin pair: owner.tailscale_login is empty in the config, so sign-in refuses " +
+          "every request. Set it to your login first.\n",
+      );
+      return 1;
+    }
+    const created = createPairingCode(db, cliAudit(io, db), adminActor(io), sudoUser(io));
+    const minutes = Math.round(PAIRING_CODE_TTL_MS / 60_000);
+    io.stdout.write(
+      `Pairing code (works once, for ${minutes} minutes, until ${created.expiresAt}):\n\n` +
+        `    ${formatPairingCode(created.code)}\n\n` +
+        `Open ${config.public_origin}/pair on the device and enter the code.\n`,
+    );
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+/** A device label as printed: control characters (which a terminal would act on) as U+FFFD. */
+function printableLabel(label: string): string {
+  return label.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD");
+}
+
+function sessionTable(rows: readonly SessionRow[]): string {
+  const header = ["ID", "DEVICE", "CREATED", "LAST SEEN"];
+  const cells = rows.map((row) => [
+    String(row.id),
+    printableLabel(row.device_label),
+    row.created_at,
+    row.last_seen_at,
+  ]);
+  const widths = header.map((title, column) =>
+    Math.max(
+      Array.from(title).length,
+      ...cells.map((line) => Array.from(line[column] ?? "").length),
+    ),
+  );
+  const line = (values: readonly string[]): string =>
+    values
+      .map((value, column) =>
+        column === values.length - 1
+          ? value
+          : value + " ".repeat((widths[column] ?? 0) - Array.from(value).length),
+      )
+      .join("  ");
+  return [header, ...cells].map(line).join("\n") + "\n";
+}
+
+/** Lists the live sessions: id, device label, created, last seen (UTC). */
+function runSessions(io: CliIo): number {
+  const opened = openForSignIn(io, "sessions");
+  if ("exitCode" in opened) {
+    return opened.exitCode;
+  }
+  try {
+    const rows = listLiveSessions(opened.db, Date.now());
+    io.stdout.write(rows.length === 0 ? "no active sessions\n" : sessionTable(rows));
+    return 0;
+  } finally {
+    opened.db.close();
+  }
+}
+
+const SESSION_ID = /^[1-9][0-9]{0,14}$/;
+
+/**
+ * Revokes one session, or all of them. The server refuses the session's next
+ * request and closes its WebSockets within a second. The revocation happens
+ * even when the audit row cannot be written (a warning says so).
+ */
+function runRevoke(io: CliIo, target: string): number {
+  const all = target === "--all";
+  if (!all && !SESSION_ID.test(target)) {
+    io.stderr.write(USAGE);
+    return EXIT_USAGE;
+  }
+  const opened = openForSignIn(io, "revoke");
+  if ("exitCode" in opened) {
+    return opened.exitCode;
+  }
+  const { db } = opened;
+  try {
+    const now = Date.now();
+    const audit = cliAudit(io, db);
+    if (all) {
+      const count = revokeAllSessions(db, now);
+      io.stdout.write(`revoked ${count} session(s)\n`);
+      audit({
+        actor: adminActor(io),
+        action: "session.revoke",
+        result: "ok",
+        target: "all",
+        detail: { all: true, count, ...sudoUser(io) },
+      });
+      return 0;
+    }
+    const id = Number(target);
+    if (!revokeSession(db, id, now)) {
+      io.stderr.write(`holt-admin revoke: no active session with id ${id}\n`);
+      return 1;
+    }
+    io.stdout.write(`revoked session ${id}\n`);
+    audit({
+      actor: adminActor(io),
+      action: "session.revoke",
+      result: "ok",
+      target: `session:${id}`,
+      detail: { session_id: id, count: 1, ...sudoUser(io) },
+    });
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 /** Runs one holt-admin command and returns the process exit code. */
 export async function runCli(args: readonly string[], io: CliIo): Promise<number> {
   const [first, ...rest] = args;
@@ -550,11 +738,18 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     io.stdout.write(USAGE);
     return 0;
   }
-  let command: "check" | "migrate" | "audit verify";
-  if ((first === "check" || first === "migrate") && rest.length === 0) {
+  let command: "check" | "migrate" | "audit verify" | SignInCommand;
+  let revokeTarget = "";
+  if (
+    (first === "check" || first === "migrate" || first === "pair" || first === "sessions") &&
+    rest.length === 0
+  ) {
     command = first;
   } else if (first === "audit" && rest.length === 1 && rest[0] === "verify") {
     command = "audit verify";
+  } else if (first === "revoke" && rest.length === 1 && rest[0] !== undefined) {
+    command = "revoke";
+    revokeTarget = rest[0];
   } else {
     io.stderr.write(USAGE);
     return EXIT_USAGE;
@@ -567,10 +762,20 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     return 1;
   }
   try {
-    if (command === "check") {
-      return await runCheck(io);
+    switch (command) {
+      case "check":
+        return await runCheck(io);
+      case "migrate":
+        return runMigrate(io);
+      case "audit verify":
+        return runAuditVerify(io);
+      case "pair":
+        return runPair(io);
+      case "sessions":
+        return runSessions(io);
+      case "revoke":
+        return runRevoke(io, revokeTarget);
     }
-    return command === "migrate" ? runMigrate(io) : runAuditVerify(io);
   } catch (error) {
     io.stderr.write(`holt-admin ${command}: ${errorText(error)}\n`);
     return 1;

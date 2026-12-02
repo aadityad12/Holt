@@ -7,6 +7,7 @@ import getpass
 import importlib.machinery
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -20,6 +21,7 @@ SUDOERS = FILES / "holt-agentctl.sudoers"
 PROVISION = DEPLOY / "provision.sh"
 UNIT = DEPLOY / "systemd" / "holt.service"
 HOLT_ADMIN = FILES / "holt-admin"
+VERIFY_BOUNDARY = DEPLOY / "verify-boundary.sh"
 
 
 def load_script_module(name: str, path: Path):
@@ -273,6 +275,140 @@ class HoltServiceProvisionTest(unittest.TestCase):
             if stripped.startswith("#"):
                 continue
             self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt\b")
+
+
+def holt_web_block() -> str:
+    """The check_holt_web function of verify-boundary.sh, between its markers."""
+    text = VERIFY_BOUNDARY.read_text()
+    start = text.index("# begin check_holt_web")
+    end = text.index("# end check_holt_web")
+    return text[start:end]
+
+
+# Stand-ins for the commands check_holt_web runs. Each scenario sets these
+# variables to choose what the stand-ins answer.
+WEB_STUBS = r"""
+FAILED=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
+sudo() {
+  case "$1" in
+    test) return "$SOCKET_EXISTS" ;;
+    ss) printf '%s\n' "$SS_OUTPUT" ;;
+    *) return 99 ;;
+  esac
+}
+as_holt() { printf '%s' "$HOLT_HEALTH"; }
+as_agent() {
+  local arg
+  for arg in "$@"; do
+    if [[ $arg == --unix-socket ]]; then return "$AGENT_SOCKET_EXIT"; fi
+  done
+  for arg in "$@"; do
+    if [[ $arg == "https://holt.example.ts.net/api/status" ]]; then
+      printf '%s' "$OWN_NODE_STATUS"
+      return 0
+    fi
+  done
+  return 98
+}
+tailscale() {
+  if [[ $1 == status ]]; then printf '%s' '{"Self":{"DNSName":"holt.example.ts.net."}}'; fi
+  if [[ $1 == serve ]]; then printf '%s' "$SERVE_JSON"; fi
+}
+systemctl() { printf '%s\n' "$MAIN_PID"; }
+"""
+
+GOOD_SERVE = '{"TCP":{"443":{"HTTPS":true}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/":{"Proxy":"unix:/run/holt/web.sock"}}}}}'
+GOOD_WEB = {
+    "SOCKET_EXISTS": "0",
+    "HOLT_HEALTH": '{"ok":true}',
+    "AGENT_SOCKET_EXIT": "7",
+    "OWN_NODE_STATUS": "403",
+    "SERVE_JSON": GOOD_SERVE,
+    "MAIN_PID": "1234",
+    "SS_OUTPUT": 'LISTEN 0 4096 127.0.0.1:2586 0.0.0.0:* users:(("ntfy",pid=99,fd=3))',
+}
+
+
+def run_holt_web(**overrides: str) -> list[str]:
+    env = {**os.environ, **GOOD_WEB, **overrides}
+    script = WEB_STUBS + holt_web_block() + "\ncheck_holt_web\n"
+    result = subprocess.run(
+        ["bash", "-c", "set -uo pipefail\n" + script],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    return result.stdout.splitlines()
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is needed, as on the box")
+class VerifyBoundaryWebTest(unittest.TestCase):
+    def test_passes_when_every_wall_holds(self) -> None:
+        lines = run_holt_web()
+        self.assertEqual(
+            lines,
+            [
+                "PASS  holt can reach its web socket",
+                "PASS  agent cannot connect to the holt web socket (file permissions)",
+                "PASS  tailscale serve proxies HTTPS to unix:/run/holt/web.sock",
+                "PASS  a request from the box to https://holt.example.ts.net/api/status gets 403 (own-node rule)",
+                "PASS  holt listens on no TCP port",
+            ],
+        )
+
+    def test_fails_when_agent_can_connect_to_the_socket(self) -> None:
+        for code in ["0", "22", "52"]:
+            with self.subTest(code=code):
+                lines = run_holt_web(AGENT_SOCKET_EXIT=code)
+                self.assertIn(
+                    f"FAIL  agent cannot connect to the holt web socket (curl exit {code}, expected 7)",
+                    lines,
+                )
+
+    def test_fails_when_the_own_node_request_is_not_refused(self) -> None:
+        for status in ["200", "401", ""]:
+            with self.subTest(status=status):
+                lines = run_holt_web(OWN_NODE_STATUS=status)
+                self.assertTrue(
+                    any(
+                        line.startswith("FAIL  a request from the box to https://holt.example.ts.net/api/status gets 403")
+                        for line in lines
+                    ),
+                    lines,
+                )
+
+    def test_fails_when_tailscale_serve_points_elsewhere(self) -> None:
+        other = GOOD_SERVE.replace("unix:/run/holt/web.sock", "http://127.0.0.1:8080")
+        lines = run_holt_web(SERVE_JSON=other)
+        self.assertTrue(any(line.startswith("FAIL  tailscale serve proxies") for line in lines))
+
+    def test_fails_when_holt_listens_on_tcp(self) -> None:
+        lines = run_holt_web(
+            SS_OUTPUT='LISTEN 0 511 127.0.0.1:3000 0.0.0.0:* users:(("node",pid=1234,fd=20))'
+        )
+        self.assertTrue(any(line.startswith("FAIL  holt listens on a TCP port") for line in lines))
+        self.assertTrue(
+            any(line.startswith("FAIL  holt is running") for line in run_holt_web(MAIN_PID="0"))
+        )
+
+    def test_stops_when_the_socket_is_missing(self) -> None:
+        lines = run_holt_web(SOCKET_EXISTS="1")
+        self.assertEqual(
+            lines,
+            ["FAIL  holt web socket exists (/run/holt/web.sock; is the holt service running?)"],
+        )
+
+    def test_runs_the_checks_and_documents_them(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("\ncheck_holt_web\n", text)
+        self.assertIn(
+            'as_agent curl -s -o /dev/null --max-time 5 --unix-socket "$HOLT_WEB_SOCKET"', text
+        )
+        readme = (DEPLOY / "README.md").read_text()
+        self.assertIn("sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock", readme)
 
 
 if __name__ == "__main__":
