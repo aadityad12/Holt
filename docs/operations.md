@@ -33,7 +33,9 @@ Run these from a checkout of the repository on the mini PC.
    ```
 
 2. Create the config file. Set `public_origin` to the exact address you open
-   Holt at (`https://<box>.<tailnet>.ts.net`, no trailing slash):
+   Holt at (`https://<box>.<tailnet>.ts.net`, no trailing slash), and
+   `owner.tailscale_login` to your Tailscale login (it is empty in the example,
+   and an empty login refuses every sign-in):
 
    ```bash
    sudo install -o root -g holt -m 0640 server/config.example.toml /etc/holt/config.toml
@@ -392,7 +394,8 @@ refused (`403`, recorded as `request.refused`) when:
 - `tailscaled` does not know the address, the node is tagged or has no user,
   or the user is not `owner.tailscale_login`;
 - the node is a **subnet router or exit node** (it announces routes of its own,
-  `PrimaryRoutes` in the answer of `tailscaled`), because it can forward the
+  `PrimaryRoutes` in the answer of `tailscaled`, or, for a backup router or
+  exit node, `AllowedIPs` beyond its own `Addresses`), because it can forward the
   traffic of other hosts on its LAN under its own tailnet address, and those
   hosts are not the owner's devices;
 - `tailscaled` does not answer in time, answers an error, or answers something
@@ -438,7 +441,7 @@ under `/api/` also has `Cache-Control: no-store`.
 ### On-box test checklist
 
 1. `sudo tailscale serve status` shows HTTPS on 443 proxying `/` to `unix:/run/holt/web.sock`, and no Funnel.
-2. `deploy/verify-boundary.sh` passes.
+2. `deploy/verify-boundary.sh` passes (run it now, with Holt started and Serve set up).
 3. From the phone on the tailnet, open `<public_origin>/pair`: the page loads, and a wrong code is refused. (`/` answers `401` until the web app shell lands in #10; it does not redirect.)
 4. `holt-admin pair`, redeem the code on `/pair`, and the browser lands on `/audit`. Reusing the code fails.
 5. `holt-admin sessions` lists the device. `holt-admin revoke <id>`, then reload: `401`.
@@ -484,8 +487,9 @@ so a request without a valid session answers `401`.
 | `session.revoke`     | `admin:<user>` | after `holt-admin revoke`                                                                                                  | `session_id`, `all`, `count`, `sudo_user`           |
 | `request.refused`    | `system`       | the identity check or the Origin check refused a request (a missing or bad cookie is a plain `401` and is not recorded)    | `check`, `reason`, `method`, `route`, `suppressed`  |
 
-The actor of the pairing rows is always `owner`: nothing the caller sends
-becomes an actor. `pair.failed` has `reason` `invalid_code`, `error` (the code
+The actor of the `pair.ok` and `pair.failed` rows is always `owner`: nothing
+the caller sends becomes an actor (`pair.create` is written by `holt-admin`,
+as `admin:<user>`). `pair.failed` has `reason` `invalid_code`, `error` (the code
 may have been valid, but the redemption was rolled back because its audit row
 could not be written; the caller sees the same `401` as for a wrong code) or
 `locked_out` (one row when a lockout starts refusing attempts, however many

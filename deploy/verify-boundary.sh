@@ -229,8 +229,9 @@ fi
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web
 HOLT_WEB_SOCKET=/run/holt/web.sock
+HOLT_DB=/var/lib/holt/holt.db
 check_holt_web() {
-  local code curl_exit dns response headers body url pid sockets ss_exit listeners
+  local code curl_exit dns audited response headers body url pid sockets ss_exit listeners
   if ! sudo test -S "$HOLT_WEB_SOCKET"; then
     fail "holt web socket exists ($HOLT_WEB_SOCKET; is the holt service running?)"
     return
@@ -250,25 +251,25 @@ check_holt_web() {
   else
     fail "agent cannot connect to the holt web socket (curl exit $code, expected 7)"
   fi
-  # HTTPS on 443 (not plain HTTP, not another port) must reach the socket at "/".
-  if tailscale serve status --json 2>/dev/null |
-    jq -e --arg target "unix:$HOLT_WEB_SOCKET" '
-      (.TCP["443"].HTTPS == true) and
-      ((.Web // {}) | to_entries | any(
-        (.key | endswith(":443")) and (.value.Handlers["/"].Proxy == $target)
-      ))' >/dev/null 2>&1; then
-    pass "tailscale serve proxies HTTPS on 443 to unix:$HOLT_WEB_SOCKET"
-  else
-    fail "tailscale serve proxies HTTPS on 443 to unix:$HOLT_WEB_SOCKET (see deploy/README.md, Holt over Tailscale)"
-  fi
-  # From the box itself the request arrives from the box's own tailnet
-  # address, which holt refuses (own-node rule), whoever is logged in. The 403
-  # must be holt's own, not another proxy's: holt's refusal has the
-  # X-Content-Type-Options: nosniff header and the body {"error":"forbidden"}.
   dns=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty | rtrimstr(".")')
   if [[ -z $dns ]]; then
     fail "the box's own tailnet name is known (tailscale status)"
   else
+    # HTTPS on 443 of this box's own name (not plain HTTP, not another port,
+    # not another host name) must reach the socket at "/".
+    if tailscale serve status --json 2>/dev/null |
+      jq -e --arg host "$dns:443" --arg target "unix:$HOLT_WEB_SOCKET" '
+        (.TCP["443"].HTTPS == true) and
+        (((.Web // {})[$host].Handlers // {})["/"].Proxy == $target)' >/dev/null 2>&1; then
+      pass "tailscale serve proxies HTTPS on $dns:443 to unix:$HOLT_WEB_SOCKET"
+    else
+      fail "tailscale serve proxies HTTPS on $dns:443 to unix:$HOLT_WEB_SOCKET (see deploy/README.md, Holt over Tailscale)"
+    fi
+    # From the box itself the request arrives from the box's own tailnet
+    # address, which holt refuses (own-node rule), whoever is logged in. The 403
+    # must be holt's own, not another proxy's: holt's refusal has the
+    # X-Content-Type-Options: nosniff header and the body {"error":"forbidden"},
+    # and holt must have audited it as request.refused with the reason own_node.
     url="https://$dns/api/status"
     response=$(as_agent curl -s -i --max-time 10 "$url" 2>/dev/null)
     curl_exit=$?
@@ -283,6 +284,15 @@ check_holt_web() {
     elif grep -qiE '^x-content-type-options:[[:space:]]*nosniff[[:space:]]*$' <<<"$headers" &&
       [[ $body == '{"error":"forbidden"}' ]]; then
       pass "a request from the box to $url gets 403 from holt (own-node rule)"
+      # Holt writes at most one such row a minute for this peer, so a row from
+      # the last minute covers this request or the one that made it.
+      audited=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+        "SELECT count(*) FROM audit WHERE action = 'request.refused' AND json_extract(detail, '\$.reason') = 'own_node' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds')" 2>/dev/null)
+      if [[ $audited =~ ^[1-9][0-9]*$ ]]; then
+        pass "holt audited the refusal as request.refused with reason own_node"
+      else
+        fail "holt audited the refusal as request.refused with reason own_node (no such row in the last minute of $HOLT_DB)"
+      fi
     else
       fail "a request from the box to $url gets 403, but not from holt (no nosniff header and {\"error\":\"forbidden\"} body)"
     fi

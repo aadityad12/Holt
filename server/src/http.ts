@@ -26,7 +26,11 @@ import type { Db } from "./db.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { knownErrorCode } from "./logger.js";
 import { sanitizeUrlPath } from "./safe-url.js";
-import { applySecurityHeaders, rawSecurityHeaderLines } from "./security-headers.js";
+import {
+  applySecurityHeaders,
+  enforceSecurityHeadersAtWrite,
+  rawSecurityHeaderLines,
+} from "./security-headers.js";
 import { collectStatus } from "./status.js";
 
 /** What sign-in needs. See auth/rules.ts and docs/operations.md, "Sign-in". */
@@ -206,6 +210,9 @@ export function buildApp(deps: AppDependencies): HoltApp {
   // is sent next to it, never in its place.
   app.addHook("onRequest", async (request, reply) => {
     applySecurityHeaders(reply, isApiRequest(request));
+    // Route-scoped onSend hooks run after the one below, and a raw reply skips
+    // it, so the headers are also enforced where they are written.
+    enforceSecurityHeadersAtWrite(reply.raw, isApiRequest(request));
   });
   app.addHook("onSend", async (request, reply, payload) => {
     applySecurityHeaders(reply, isApiRequest(request));

@@ -298,7 +298,10 @@ sudo() {
     *) return 99 ;;
   esac
 }
-as_holt() { printf '%s' "$HOLT_HEALTH"; }
+as_holt() {
+  if [[ $1 == sqlite3 ]]; then printf '%s\n' "$AUDIT_COUNT"; return "$AUDIT_EXIT"; fi
+  printf '%s' "$HOLT_HEALTH"
+}
 as_agent() {
   local arg
   for arg in "$@"; do
@@ -337,6 +340,8 @@ GOOD_WEB = {
     "OWN_NODE_RESPONSE": raw_response(),
     "OWN_NODE_EXIT": "0",
     "SERVE_JSON": GOOD_SERVE,
+    "AUDIT_COUNT": "1",
+    "AUDIT_EXIT": "0",
     "MAIN_PID": "1234",
     "SS_OUTPUT": 'LISTEN 0 4096 127.0.0.1:2586 0.0.0.0:* users:(("ntfy",pid=99,fd=3))',
     "SS_EXIT": "0",
@@ -365,8 +370,9 @@ class VerifyBoundaryWebTest(unittest.TestCase):
             [
                 "PASS  holt can reach its web socket",
                 "PASS  agent cannot connect to the holt web socket (file permissions)",
-                "PASS  tailscale serve proxies HTTPS on 443 to unix:/run/holt/web.sock",
+                "PASS  tailscale serve proxies HTTPS on holt.example.ts.net:443 to unix:/run/holt/web.sock",
                 "PASS  a request from the box to https://holt.example.ts.net/api/status gets 403 from holt (own-node rule)",
+                "PASS  holt audited the refusal as request.refused with reason own_node",
                 "PASS  holt listens on no TCP port",
             ],
         )
@@ -447,6 +453,7 @@ class VerifyBoundaryWebTest(unittest.TestCase):
             "a path that is not /": '{"TCP":{"443":{"HTTPS":true}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/holt":%s}}}}',
             "HTTPS on 443 and the socket only on 8443": '{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:1"}}},"holt.example.ts.net:8443":{"Handlers":{"/":%s}}}}',
             "no Web section": '{"TCP":{"443":{"HTTPS":true}}}',
+            "another host name on 443": '{"TCP":{"443":{"HTTPS":true}},"Web":{"other.example.ts.net:443":{"Handlers":{"/":%s}}}}',
             "no TCP section": '{"Web":{"holt.example.ts.net:443":{"Handlers":{"/":%s}}}}',
             "nothing served": "{}",
         }
@@ -455,7 +462,7 @@ class VerifyBoundaryWebTest(unittest.TestCase):
                 serve = template % target if "%s" in template else template
                 lines = run_holt_web(SERVE_JSON=serve)
                 self.assertIn(
-                    "FAIL  tailscale serve proxies HTTPS on 443 to unix:/run/holt/web.sock "
+                    "FAIL  tailscale serve proxies HTTPS on holt.example.ts.net:443 to unix:/run/holt/web.sock "
                     "(see deploy/README.md, Holt over Tailscale)",
                     lines,
                 )
@@ -466,9 +473,34 @@ class VerifyBoundaryWebTest(unittest.TestCase):
             f'"holt.example.ts.net:443":{{"Handlers":{{"/":{target}}}}}}}}}'
         )
         self.assertIn(
-            "PASS  tailscale serve proxies HTTPS on 443 to unix:/run/holt/web.sock",
+            "PASS  tailscale serve proxies HTTPS on holt.example.ts.net:443 to unix:/run/holt/web.sock",
             run_holt_web(SERVE_JSON=extra),
         )
+
+    def test_requires_holt_to_have_audited_the_refusal_as_own_node(self) -> None:
+        # Holt's 403 whose reason was another one (or none was recorded) is not the own-node rule.
+        for count in ["0", "", "x"]:
+            with self.subTest(count=count):
+                lines = run_holt_web(AUDIT_COUNT=count)
+                self.assertTrue(
+                    any(
+                        line.startswith(
+                            "FAIL  holt audited the refusal as request.refused with reason own_node"
+                        )
+                        for line in lines
+                    ),
+                    lines,
+                )
+        lines = run_holt_web(AUDIT_COUNT="", AUDIT_EXIT="1")
+        self.assertTrue(any(line.startswith("FAIL  holt audited the refusal") for line in lines))
+        # No audit check when the 403 was not holt's.
+        lines = run_holt_web(OWN_NODE_RESPONSE=raw_response("403", ("content-type: text/html",), "x"), AUDIT_COUNT="1")
+        self.assertFalse(any("audited" in line for line in lines), lines)
+
+    def test_queries_the_audit_log_for_own_node_refusals_as_holt(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("as_holt sqlite3 -readonly", text)
+        self.assertIn("json_extract(detail, '\\$.reason') = 'own_node'", text)
 
     def test_fails_when_ss_fails_instead_of_passing_for_no_listeners(self) -> None:
         for exit_code in ["1", "127"]:

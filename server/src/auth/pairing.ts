@@ -1,6 +1,6 @@
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
-import { newPairingCode, normalizePairingCode, sha256Hex } from "./codes.js";
+import { newPairingCode, normalizePairingCode, PAIRING_CODE_LENGTH, sha256Hex } from "./codes.js";
 import { insertSession } from "./sessions.js";
 
 /**
@@ -83,22 +83,35 @@ export const REDACTED_DEVICE_LABEL = "unnamed device";
 
 /**
  * The device label to store. A label that holds the pairing code being
- * redeemed (in any case, with or without separators, with look-alike letters)
- * or that, as a whole, reads as any pairing code (another live code, say), is replaced
- * by REDACTED_DEVICE_LABEL: the label goes into the sessions table, the audit
+ * redeemed or any other stored code (in any case, with or without separators,
+ * with look-alike letters, inside longer text) is replaced by
+ * REDACTED_DEVICE_LABEL: the label goes into the sessions table, the audit
  * log and `holt-admin sessions`, and a code that was typed in the wrong field
- * must not end up there. Only the code's digest is ever stored.
+ * must not end up there. Only the code's digest is ever stored, so every
+ * 12-character window of the label, read as a code, is hashed and looked up.
  */
-export function storableDeviceLabel(label: string, normalizedCode: string): string {
+export function storableDeviceLabel(db: Db, label: string, normalizedCode: string): string {
   // The label the way a code is read: upper case, only letters and digits, I and L as 1, O as 0.
   const folded = label
     .toUpperCase()
     .replace(/[^0-9A-Z]/g, "")
     .replace(/[IL]/g, "1")
     .replace(/O/g, "0");
-  return folded.includes(normalizedCode) || normalizePairingCode(label) !== undefined
-    ? REDACTED_DEVICE_LABEL
-    : label;
+  if (folded.includes(normalizedCode)) {
+    return REDACTED_DEVICE_LABEL;
+  }
+  const hashes = new Set<string>();
+  for (let start = 0; start + PAIRING_CODE_LENGTH <= folded.length; start += 1) {
+    hashes.add(sha256Hex(folded.slice(start, start + PAIRING_CODE_LENGTH)));
+  }
+  if (hashes.size === 0) {
+    return label;
+  }
+  const marks = Array.from(hashes, () => "?").join(", ");
+  const known = db
+    .prepare(`SELECT 1 FROM pairing_codes WHERE code_hash IN (${marks}) LIMIT 1`)
+    .get(...hashes);
+  return known === undefined ? label : REDACTED_DEVICE_LABEL;
 }
 
 /**
@@ -131,7 +144,7 @@ export function redeemPairingCode(
       if (used === undefined || normalized === undefined) {
         return { ok: false };
       }
-      const storedLabel = storableDeviceLabel(deviceLabel, normalized);
+      const storedLabel = storableDeviceLabel(db, deviceLabel, normalized);
       const session = insertSession(db, storedLabel, nowMs);
       if (!record(session.id, storedLabel)) {
         throw new Error("the audit log entry could not be written, so no session was created");

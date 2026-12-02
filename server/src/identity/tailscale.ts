@@ -24,7 +24,8 @@ import type { IdentityCheck, IdentityRefusal, IdentityVerdict } from "./identity
  *     process calling the box's own tailnet name would otherwise reach the
  *     server as the owner), and whois does not name this box's own node;
  *   - whois knows the node, it is not tagged, it has a user, and it is not a
- *     subnet router or exit node (a non-empty `PrimaryRoutes`), because such a
+ *     subnet router or exit node (a non-empty `PrimaryRoutes`, or `AllowedIPs`
+ *     beyond its own `Addresses`, which a backup router has), because such a
  *     node can forward traffic of other LAN hosts under its own tailnet
  *     address, so the owner's login would vouch for hosts that are not the
  *     owner's devices (tag them; see docs/operations.md);
@@ -251,6 +252,24 @@ function optionalList(value: unknown): unknown[] {
   return value;
 }
 
+/**
+ * `address/length` in canonical form (a bare address is a host route: /32 or
+ * /128), or undefined when it is not one.
+ */
+function canonicalPrefix(text: string): string | undefined {
+  const [address = "", length, ...rest] = text.split("/");
+  const ip = canonicalIp(address);
+  if (ip === undefined || rest.length > 0) {
+    return undefined;
+  }
+  const bits = isIP(ip) === 4 ? 32 : 128;
+  if (length !== undefined && !/^\d{1,3}$/.test(length)) {
+    return undefined;
+  }
+  const size = length === undefined ? bits : Number(length);
+  return size <= bits ? `${ip}/${size}` : undefined;
+}
+
 function parseWhois(body: unknown): WhoisAnswer {
   const root = record(body);
   const node = record(root?.["Node"]);
@@ -262,12 +281,27 @@ function parseWhois(body: unknown): WhoisAnswer {
     throw new LocalApiError("shape");
   }
   const routes = optionalList(node["PrimaryRoutes"]);
+  const allowed = optionalList(node["AllowedIPs"]);
+  const addresses = optionalList(node["Addresses"]);
+  if (!allowed.every((entry) => typeof entry === "string")) {
+    throw new LocalApiError("shape");
+  }
+  // A backup subnet router or exit node has no PrimaryRoutes (another node
+  // holds them) but is still allowed to carry routes: its AllowedIPs list more
+  // than its own addresses.
+  const own = new Set(
+    addresses.map((entry) => (typeof entry === "string" ? canonicalPrefix(entry) : undefined)),
+  );
+  const carriesRoutes = allowed.some((entry) => {
+    const prefix = canonicalPrefix(entry as string);
+    return prefix === undefined || !own.has(prefix);
+  });
   const login = optionalString(record(root["UserProfile"])?.["LoginName"]);
   return {
     known: true,
     login,
     tagged: tags.length > 0,
-    routes: routes.length > 0,
+    routes: routes.length > 0 || carriesRoutes,
     stableId: requiredString(node["StableID"]),
   };
 }

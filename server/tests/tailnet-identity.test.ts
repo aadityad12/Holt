@@ -114,6 +114,21 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
     }),
     "100.64.0.9:0": whoisBody(OWNER_LOGIN, { stableId: "nEMPTYROUTES", primaryRoutes: [] }),
     "[fd7a:115c:a1e0::2]:0": whoisBody(OWNER_LOGIN),
+    "100.64.0.10:0": whoisBody(OWNER_LOGIN, {
+      stableId: "nNORMAL",
+      node: {
+        Addresses: ["100.64.0.10/32", "fd7a:115c:a1e0::a/128"],
+        AllowedIPs: ["fd7a:115c:a1e0:0::a/128", "100.64.0.10/32"],
+      },
+    }),
+    "100.64.0.11:0": whoisBody(OWNER_LOGIN, {
+      stableId: "nBACKUP",
+      node: { Addresses: ["100.64.0.11/32"], AllowedIPs: ["100.64.0.11/32", "192.168.1.0/24"] },
+    }),
+    "100.64.0.12:0": whoisBody(OWNER_LOGIN, {
+      stableId: "nEXIT",
+      node: { Addresses: ["100.64.0.12/32"], AllowedIPs: ["100.64.0.12/32", "0.0.0.0/0", "::/0"] },
+    }),
   };
 
   it("allows the owner's login, compared without regard to case", async () => {
@@ -157,6 +172,8 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
     ["the box's own IPv6 address", "fd7a:115c:a1e0:0::1", "own_node"],
     ["an address whois says is the box's own node", "100.64.0.7", "own_node"],
     ["a subnet router or exit node (PrimaryRoutes)", "100.64.0.8", "routing_node"],
+    ["a backup subnet router (AllowedIPs beyond its addresses)", "100.64.0.11", "routing_node"],
+    ["an exit node (AllowedIPs holds 0.0.0.0/0)", "100.64.0.12", "routing_node"],
     ["the box's own IPv4 address spelled IPv4-mapped", "::ffff:100.64.0.1", "own_node"],
     ["the box's own IPv4 address spelled as hex groups", "::ffff:6440:1", "own_node"],
     ["the box's own IPv4 address in upper-case mapped form", "::FFFF:6440:0001", "own_node"],
@@ -178,9 +195,11 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
         socketPath: fake.socketPath,
       });
       expect(await identity.check(from("100.64.0.9"))).toEqual({ ok: true, peer: "100.64.0.9" });
+      // AllowedIPs equal to Addresses (IPv6 spelled differently) is an ordinary node.
+      expect(await identity.check(from("100.64.0.10"))).toEqual({ ok: true, peer: "100.64.0.10" });
       // The mapped spelling is looked up, and reported, as the plain IPv4 address.
       expect(await identity.check(from("::ffff:100.64.0.2"))).toEqual({ ok: true, peer: PHONE });
-      expect(fake.whoisAddrs()).toEqual(["100.64.0.9:0", `${PHONE}:0`]);
+      expect(fake.whoisAddrs()).toEqual(["100.64.0.9:0", "100.64.0.10:0", `${PHONE}:0`]);
     });
   });
 
@@ -297,6 +316,18 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
     [
       "whois answers PrimaryRoutes that is not a list",
       { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { primaryRoutes: "10.0.0.0/8" }) } },
+    ],
+    [
+      "whois answers AllowedIPs that is not a list",
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { node: { AllowedIPs: "0.0.0.0/0" } }) } },
+    ],
+    [
+      "whois answers AllowedIPs with something that is not a string",
+      {
+        nodes: {
+          [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { node: { AllowedIPs: ["100.64.0.2/32", 7] } }),
+        },
+      },
     ],
     ["status answers no ID", { self: { TailscaleIPs: ["100.64.0.1"] }, nodes }],
     ["status answers an empty ID", { self: { ID: "", TailscaleIPs: ["100.64.0.1"] }, nodes }],

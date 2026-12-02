@@ -54,10 +54,12 @@ sudo -u agent -i
 claude    # follow the login prompts, then /exit
 codex     # follow the login prompts, then exit
 exit
-
-# 4. Check the walls
-deploy/verify-boundary.sh
 ```
+
+Run `deploy/verify-boundary.sh` last, after Holt is installed and started
+(`docs/operations.md`, "Install") and `tailscale serve` publishes its socket
+(see "Holt over Tailscale" below). It also checks the live web socket and the
+Serve configuration, so its Holt checks FAIL before those exist.
 
 ### On a fresh box (Tailscale not installed yet)
 
@@ -75,8 +77,9 @@ sudo deploy/provision.sh
 sudo deploy/provision.sh
 ```
 
-Then continue with steps 3 and 4 above (log in `claude` and `codex` as `agent`,
-and run `deploy/verify-boundary.sh`).
+Then continue with step 3 above (log in `claude` and `codex` as `agent`), and
+run `deploy/verify-boundary.sh` once Holt is running and `tailscale serve` is
+set up (see "Holt over Tailscale").
 
 If `provision.sh` lists anything under "Needs your attention", fix it and run it
 again.
@@ -107,10 +110,11 @@ pairing cookie alone would be left. See `docs/operations.md`, "Who counts as the
 owner".
 
 Tag every subnet router and exit node on your tailnet (for example
-`tag:router`). Holt refuses requests that come from a node announcing routes,
-because it can forward other hosts' traffic as itself.
+`tag:router`), backups included. Holt refuses requests that come from a node
+announcing routes or allowed to carry more than its own addresses, because it
+can forward other hosts' traffic as itself.
 
-Then sign a browser in: `sudo -u holt holt-admin pair`, and open
+Then run `deploy/verify-boundary.sh`, and sign a browser in: `sudo -u holt holt-admin pair`, and open
 `https://<box>.<tailnet>.ts.net/pair`. See `docs/operations.md` for sessions,
 revocation and the on-box test checklist.
 

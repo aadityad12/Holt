@@ -1,4 +1,4 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import { markup } from "../html.js";
@@ -169,68 +169,89 @@ function pairBody(body: unknown): { code: string; label: string } | undefined {
 export function registerPairApi(api: FastifyInstance, deps: PairingRouteDependencies): void {
   // The lockout whose first refusal was audited, so a lockout writes one row, not one per attempt.
   let auditedLockout = 0;
-  api.post("/pair", { config: { access: "pairing" }, bodyLimit: 1024 }, async (request, reply) => {
-    const peer = peerOf(request);
-    // Before the body is read, so every caller is refused the same way while locked out.
+  // Answers 429 (and audits the first refusal of a lockout) when locked out.
+  const refuseWhileLocked = (request: FastifyRequest, reply: FastifyReply): boolean => {
     const lockedMs = deps.limiter.lockedForMs();
-    if (lockedMs > 0) {
-      const lockout = deps.limiter.lockoutCount();
-      if (lockout !== auditedLockout) {
-        auditedLockout = lockout;
+    if (lockedMs <= 0) {
+      return false;
+    }
+    const lockout = deps.limiter.lockoutCount();
+    if (lockout !== auditedLockout) {
+      auditedLockout = lockout;
+      deps.audit({
+        actor: PAIRING_ACTOR,
+        action: "pair.failed",
+        result: "refused",
+        peer: peerOf(request),
+        detail: { reason: "locked_out", locked: true },
+      });
+    }
+    void reply
+      .code(429)
+      .header("retry-after", String(Math.ceil(lockedMs / 1000)))
+      .send({ error: "too_many_attempts" });
+    return true;
+  };
+  api.post(
+    "/pair",
+    {
+      config: { access: "pairing" },
+      bodyLimit: 1024,
+      // Runs after the identity and Origin rules (onRequest) and before the
+      // body is read, parsed or measured, so a malformed or oversized body is
+      // refused as 429, not 400 or 413, while locked out.
+      preParsing: async (request, reply) => {
+        refuseWhileLocked(request, reply);
+      },
+    },
+    async (request, reply) => {
+      const peer = peerOf(request);
+      // Also here, for a request that was already past preParsing when the lockout began.
+      if (refuseWhileLocked(request, reply)) {
+        return reply;
+      }
+      const parsed = pairBody(request.body);
+      if (parsed === undefined) {
+        return reply.code(400).send({ error: "bad_request" });
+      }
+      let result: RedeemResult;
+      let failure: "invalid_code" | "error" = "invalid_code";
+      try {
+        result = redeemPairingCode(
+          deps.db,
+          parsed.code,
+          parsed.label,
+          deps.now(),
+          (id, deviceLabel) =>
+            deps.audit({
+              actor: PAIRING_ACTOR,
+              action: "pair.ok",
+              result: "ok",
+              peer,
+              target: `session:${id}`,
+              detail: { session_id: id, device_label: deviceLabel },
+            }).ok,
+        );
+      } catch (error) {
+        // The redemption was rolled back: the code is unused and there is no
+        // session. Answer as for any wrong code, so a 500 does not show that the
+        // code was valid.
+        request.log.error({ err: error }, "pairing failed");
+        result = { ok: false };
+        failure = "error";
+      }
+      if (!result.ok) {
+        const locked = deps.limiter.recordFailure();
         deps.audit({
           actor: PAIRING_ACTOR,
           action: "pair.failed",
           result: "refused",
           peer,
-          detail: { reason: "locked_out", locked: true },
+          detail: { reason: failure, locked },
         });
+        return reply.code(401).send(PAIRING_FAILED);
       }
-      return reply
-        .code(429)
-        .header("retry-after", String(Math.ceil(lockedMs / 1000)))
-        .send({ error: "too_many_attempts" });
-    }
-    const parsed = pairBody(request.body);
-    if (parsed === undefined) {
-      return reply.code(400).send({ error: "bad_request" });
-    }
-    let result: RedeemResult;
-    let failure: "invalid_code" | "error" = "invalid_code";
-    try {
-      result = redeemPairingCode(
-        deps.db,
-        parsed.code,
-        parsed.label,
-        deps.now(),
-        (id, deviceLabel) =>
-          deps.audit({
-            actor: PAIRING_ACTOR,
-            action: "pair.ok",
-            result: "ok",
-            peer,
-            target: `session:${id}`,
-            detail: { session_id: id, device_label: deviceLabel },
-          }).ok,
-      );
-    } catch (error) {
-      // The redemption was rolled back: the code is unused and there is no
-      // session. Answer as for any wrong code, so a 500 does not show that the
-      // code was valid.
-      request.log.error({ err: error }, "pairing failed");
-      result = { ok: false };
-      failure = "error";
-    }
-    if (!result.ok) {
-      const locked = deps.limiter.recordFailure();
-      deps.audit({
-        actor: PAIRING_ACTOR,
-        action: "pair.failed",
-        result: "refused",
-        peer,
-        detail: { reason: failure, locked },
-      });
-      return reply.code(401).send(PAIRING_FAILED);
-    }
-    return reply.header("set-cookie", sessionCookie(result.secret)).send({ paired: true });
-  });
+      return reply.header("set-cookie", sessionCookie(result.secret)).send({ paired: true });
+    },
+  );
 }

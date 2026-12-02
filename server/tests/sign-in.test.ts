@@ -579,6 +579,28 @@ describe("pairing without leaking a code", () => {
     });
   });
 
+  it("redacts a second live code inside a longer label, and stores neither anywhere", async () => {
+    await withSignIn(async (s) => {
+      const a = s.newCode();
+      const b = s.newCode();
+      const response = await s.pair({ code: a, device_label: `my phone ${b}` });
+      expect(response.statusCode).toBe(200);
+      expect(s.db.prepare("SELECT device_label FROM sessions").pluck().get()).toBe(
+        "unnamed device",
+      );
+      const text = everything(s.db).toLowerCase();
+      expect(text).not.toContain(plain(a).toLowerCase());
+      expect(text).not.toContain(plain(b).toLowerCase());
+      expect(text).not.toContain(b.toLowerCase());
+      // A label with no stored code is kept.
+      const c = s.newCode();
+      expect((await s.pair({ code: c, device_label: "kitchen tablet 2" })).statusCode).toBe(200);
+      expect(s.db.prepare("SELECT device_label FROM sessions WHERE id = 2").pluck().get()).toBe(
+        "kitchen tablet 2",
+      );
+    });
+  });
+
   it("redacts every spelling of the code it redeems, and any label that reads as a code", async () => {
     await withSignIn(async (s) => {
       const labelOf = async (
@@ -687,6 +709,21 @@ describe("the pairing lockout in the audit log", () => {
         expect(response.statusCode, JSON.stringify(body)).toBe(429);
         expect(response.json()).toEqual({ error: "too_many_attempts" });
       }
+      // Malformed and oversized bodies are 429 too, not 400 or 413, but a bad Origin is still 403.
+      const raw = (payload: string, headers: Record<string, string> = {}) =>
+        s.request({
+          method: "POST",
+          url: "/api/pair",
+          headers: { origin: ORIGIN, "content-type": "application/json", ...headers },
+          payload,
+        });
+      expect((await raw("{not json")).statusCode).toBe(429);
+      expect((await raw(JSON.stringify({ code: "x".repeat(2000) }))).statusCode).toBe(429);
+      expect((await raw("{not json", { origin: "https://evil.example" })).statusCode).toBe(403);
+      expect(
+        (await raw(JSON.stringify({ code: "x".repeat(2000) }), { origin: "https://evil.example" }))
+          .statusCode,
+      ).toBe(403);
       const refused = lockedRows(s);
       expect(refused).toHaveLength(1);
       expect(refused[0]).toMatchObject({ actor: "owner", result: "refused", peer: PHONE });
@@ -1044,6 +1081,58 @@ describe("response headers", () => {
       const failed = await s.request({ url: "/api/test-csp-error", headers: { cookie } });
       expect(failed.statusCode).toBe(500);
       expect(policies(failed)[0]).toBe(CONTENT_SECURITY_POLICY);
+    });
+  });
+
+  it("keeps the baseline policy and fixed headers when a route-scoped onSend hook or a raw reply changes them", async () => {
+    await withSignIn(async (s) => {
+      s.app.get(
+        "/api/test-onsend-overwrite",
+        {
+          onSend: async (_request, reply, payload) => {
+            void reply.header("content-security-policy", "default-src *");
+            void reply.header("x-content-type-options", "sniff");
+            return payload;
+          },
+        },
+        async () => ({ ok: true }),
+      );
+      s.app.get(
+        "/api/test-onsend-remove",
+        {
+          onSend: async (_request, reply, payload) => {
+            void reply.removeHeader("content-security-policy");
+            void reply.removeHeader("strict-transport-security");
+            void reply.removeHeader("cache-control");
+            return payload;
+          },
+        },
+        async () => ({ ok: true }),
+      );
+      s.app.get("/api/test-raw", async (_request, reply) => {
+        reply.hijack();
+        reply.raw.writeHead(200, { "Content-Type": "text/plain", "Content-Security-Policy": "x" });
+        reply.raw.end("raw");
+      });
+      const cookie = await s.signIn();
+      const policies = (response: LightMyRequestResponse): string[] =>
+        [response.headers["content-security-policy"] ?? []].flat();
+      const overwritten = await s.request({
+        url: "/api/test-onsend-overwrite",
+        headers: { cookie },
+      });
+      expect(overwritten.statusCode).toBe(200);
+      expect(policies(overwritten)).toEqual([CONTENT_SECURITY_POLICY, "default-src *"]);
+      expect(overwritten.headers["x-content-type-options"]).toBe("nosniff");
+      const removed = await s.request({ url: "/api/test-onsend-remove", headers: { cookie } });
+      expect(removed.statusCode).toBe(200);
+      expect(removed.headers["content-security-policy"]).toBe(CONTENT_SECURITY_POLICY);
+      expect(removed.headers["strict-transport-security"]).toBeDefined();
+      expect(removed.headers["cache-control"]).toBe("no-store");
+      const raw = await s.request({ url: "/api/test-raw", headers: { cookie } });
+      expect(raw.body).toBe("raw");
+      expect(policies(raw)).toEqual([CONTENT_SECURITY_POLICY, "x"]);
+      expect(raw.headers["x-content-type-options"]).toBe("nosniff");
     });
   });
 
