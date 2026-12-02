@@ -87,9 +87,43 @@ function isReservedPath(rawPath: string, decodedPath: string): boolean {
   );
 }
 
+/**
+ * True when a path looks like a static asset rather than an HTML SPA route:
+ * `/manifest.webmanifest`, `/sw.js`, `/assets/*`, `/icons/*`, or a known asset
+ * extension (excluding known SPA routes such as `/work/foo.js`).
+ */
+export function isStaticAssetPath(rawPath: string): boolean {
+  const pathOnly = rawPath.split(/[?#]/, 1)[0] ?? "";
+  const decoded = safeDecode(pathOnly) ?? pathOnly;
+  for (const candidate of [pathOnly, decoded]) {
+    const normalized = candidate.replace(/\/+/g, "/").toLowerCase();
+    if (isKnownSpaRoute(normalized)) {
+      continue;
+    }
+    if (
+      normalized === "/manifest.webmanifest" ||
+      normalized === "/sw.js" ||
+      normalized.startsWith("/sw.js/") ||
+      normalized.startsWith("/assets/") ||
+      normalized.startsWith("/icons/") ||
+      KNOWN_ASSET_EXTENSIONS.has(extname(normalized))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isMissingOrInaccessibleError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EISDIR";
+  return (
+    code === "ENOENT" ||
+    code === "ENOTDIR" ||
+    code === "EACCES" ||
+    code === "EISDIR" ||
+    code === "ENAMETOOLONG" ||
+    code === "ELOOP"
+  );
 }
 
 function resolveSafeStaticFile(
@@ -238,13 +272,7 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
         return sendStaticBuffer(reply, file.body, file.relPath, file.contentType);
       }
 
-      const lower = decoded.toLowerCase();
-      if (
-        !isKnownSpaRoute(lower) &&
-        (lower.startsWith("/assets/") ||
-          lower.startsWith("/icons/") ||
-          KNOWN_ASSET_EXTENSIONS.has(extname(lower)))
-      ) {
+      if (isStaticAssetPath(decoded)) {
         return undefined;
       }
 

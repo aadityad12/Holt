@@ -96,6 +96,33 @@ function rehypeStripImages() {
   };
 }
 
+/** Normalizes valid hrefs (including uppercase `HTTPS://`) and drops disallowed ones before sanitize. */
+function normalizeHrefNodes(node: HastNode): void {
+  if (
+    node.type === "element" &&
+    node.tagName === "a" &&
+    typeof node.properties?.["href"] === "string"
+  ) {
+    const classified = classifyHref(node.properties["href"]);
+    if (classified.kind === "disallowed") {
+      delete node.properties["href"];
+    } else {
+      node.properties["href"] = classified.href;
+    }
+  }
+  if (Array.isArray(node.children)) {
+    for (const child of node.children) {
+      normalizeHrefNodes(child);
+    }
+  }
+}
+
+function rehypeNormalizeHrefs() {
+  return (tree: HastNode): void => {
+    normalizeHrefNodes(tree);
+  };
+}
+
 const STRIPPED_TAGS = new Set(["img", "picture", "source"]);
 
 const SAFE_SANITIZE_SCHEMA = {
@@ -104,6 +131,8 @@ const SAFE_SANITIZE_SCHEMA = {
   protocols: {
     cite: ["https"],
     href: ["https"],
+    longDesc: ["https"],
+    src: ["https"],
   },
 };
 
@@ -131,7 +160,11 @@ export function SafeMarkdown({ children, className }: SafeMarkdownProps) {
   return (
     <div className={className ? `safe-markdown ${className}` : "safe-markdown"}>
       <Markdown
-        rehypePlugins={[rehypeStripImages, [rehypeSanitize, SAFE_SANITIZE_SCHEMA]]}
+        rehypePlugins={[
+          rehypeStripImages,
+          rehypeNormalizeHrefs,
+          [rehypeSanitize, SAFE_SANITIZE_SCHEMA],
+        ]}
         urlTransform={(url) => {
           const classified = classifyHref(url);
           return classified.kind === "disallowed" ? "" : classified.href;

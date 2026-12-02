@@ -76,7 +76,7 @@ function serviceWorkerManifestPlugin(): Plugin {
       const outDir = resolve(resolvedConfig.root, resolvedConfig.build.outDir);
       const swPath = join(outDir, "sw.js");
       if (!existsSync(swPath)) {
-        return;
+        throw new Error(`Expected built service worker at ${swPath}`);
       }
       const assets = collectStaticAssets(outDir);
       const hash = createHash("sha256");

@@ -3,6 +3,7 @@ import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import type { IdentityCheck, IdentityRefusal } from "../identity/identity.js";
 import { sanitizeUrlPath } from "../safe-url.js";
+import { isStaticAssetPath } from "../web-static.js";
 import { findSession, sessionSecretFromCookies, type SessionRow } from "./sessions.js";
 
 /**
@@ -117,22 +118,33 @@ export function isApiRequest(request: FastifyRequest): boolean {
 
 /**
  * True for /api/* or /ws/* requests, including repeated-slash variants like //api/status
- * or percent-encoded forms.
+ * or percent-encoded forms like /%2fapi/status.
  */
 export function isApiOrWsRequest(request: FastifyRequest): boolean {
   if (isApiRequest(request)) {
     return true;
   }
   const path = sanitizeUrlPath(request.url);
-  const rawTarget = (request.url.split(/[?#]/, 1)[0] ?? "").replace(/\/+/g, "/");
+  const rawTarget = request.url.split(/[?#]/, 1)[0] ?? "";
   const candidates = [
     request.routeOptions.url,
     path,
-    decodedPath(path),
-    rawTarget,
-    decodedPath(rawTarget),
+    decodedPath(path).replace(/\/+/g, "/"),
+    rawTarget.replace(/\/+/g, "/"),
+    decodedPath(rawTarget).replace(/\/+/g, "/"),
   ];
   return candidates.some((candidate) => isApiPath(candidate) || isWsPath(candidate));
+}
+
+/** True when a request targets a static web asset rather than an HTML document route. */
+export function isStaticAssetRequest(request: FastifyRequest): boolean {
+  const path = sanitizeUrlPath(request.url);
+  const rawTarget = request.url.split(/[?#]/, 1)[0] ?? "";
+  return (
+    isStaticAssetPath(rawTarget) ||
+    isStaticAssetPath(path) ||
+    (request.routeOptions.url !== undefined && isStaticAssetPath(request.routeOptions.url))
+  );
 }
 
 function isNavigateFetchMode(header: string | string[] | undefined): boolean {
@@ -159,11 +171,17 @@ function acceptsHtml(header: string | string[] | undefined): boolean {
   );
 }
 
-/** True when request headers indicate a browser document navigation expecting HTML. */
+/**
+ * True when request headers indicate a browser document navigation expecting HTML.
+ * If `sec-fetch-mode` is present, it is authoritative (`=== "navigate"`);
+ * otherwise falls back to `Accept: text/html`.
+ */
 export function isBrowserDocumentNavigation(request: FastifyRequest): boolean {
-  return (
-    isNavigateFetchMode(request.headers["sec-fetch-mode"]) || acceptsHtml(request.headers.accept)
-  );
+  const secFetchMode = request.headers["sec-fetch-mode"];
+  if (secFetchMode !== undefined) {
+    return isNavigateFetchMode(secFetchMode);
+  }
+  return acceptsHtml(request.headers.accept);
 }
 
 /** True when the Content-Type's media type is application/json (parameters such as charset allowed). */
@@ -356,6 +374,7 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
           isSafeMethod(request.method) &&
           !isUpgrade(request) &&
           !isApiOrWsRequest(request) &&
+          !isStaticAssetRequest(request) &&
           isBrowserDocumentNavigation(request)
         ) {
           await reply

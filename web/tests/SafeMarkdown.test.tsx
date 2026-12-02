@@ -84,14 +84,21 @@ describe("SafeMarkdown", () => {
     expect(link?.textContent).toBe("alt");
   });
 
-  it("renders https: links with target=_blank and rel=noopener noreferrer nofollow", () => {
-    const { container } = render(<SafeMarkdown>{"[ok](https://example.com)"}</SafeMarkdown>);
-    const link = container.querySelector("a");
-    expect(link).not.toBeNull();
-    expect(link?.getAttribute("href")).toBe("https://example.com/");
-    expect(link?.getAttribute("target")).toBe("_blank");
-    expect(link?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
-    expect(link?.textContent).toBe("ok");
+  it("renders https: and uppercase HTTPS: links with target=_blank and rel=noopener noreferrer nofollow", () => {
+    const { container } = render(
+      <SafeMarkdown>{"[ok](https://example.com) [upper](HTTPS://EXAMPLE.COM/path)"}</SafeMarkdown>,
+    );
+    const links = [...container.querySelectorAll("a")];
+    expect(links).toHaveLength(2);
+    expect(links[0]?.getAttribute("href")).toBe("https://example.com/");
+    expect(links[0]?.getAttribute("target")).toBe("_blank");
+    expect(links[0]?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+    expect(links[0]?.textContent).toBe("ok");
+
+    expect(links[1]?.getAttribute("href")).toBe("https://example.com/path");
+    expect(links[1]?.getAttribute("target")).toBe("_blank");
+    expect(links[1]?.getAttribute("rel")).toBe("noopener noreferrer nofollow");
+    expect(links[1]?.textContent).toBe("upper");
   });
 
   it("allows relative in-app links including bare paths and queries without target=_blank", () => {

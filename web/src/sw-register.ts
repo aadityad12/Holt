@@ -40,8 +40,7 @@ export async function registerServiceWorker(
       }
     });
 
-  const hadController = Boolean(container.controller);
-  let updateTriggered = false;
+  let hasController = Boolean(container.controller);
   let refreshing = false;
   let disposed = false;
   const cleanups: (() => void)[] = [];
@@ -54,7 +53,11 @@ export async function registerServiceWorker(
   };
 
   const onControllerChange = (): void => {
-    if ((!hadController && !updateTriggered) || refreshing) {
+    if (!hasController) {
+      hasController = true;
+      return;
+    }
+    if (refreshing) {
       return;
     }
     refreshing = true;
@@ -71,7 +74,6 @@ export async function registerServiceWorker(
       return;
     }
     onUpdateAvailable(() => {
-      updateTriggered = true;
       worker.postMessage({ type: "SKIP_WAITING" });
     });
   };

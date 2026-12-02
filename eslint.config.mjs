@@ -26,38 +26,37 @@ function sinkSelectorRules() {
     );
   }
   const docWriteMsg =
-    "document.write is forbidden in web/src; use SafeMarkdown or React JSX rendering.";
+    "document.write and document.writeln are forbidden in web/src; use SafeMarkdown or React JSX rendering.";
   rules.push(
     {
-      selector: "MemberExpression[object.name='document'][property.name='write']",
+      selector: "MemberExpression[property.name=/^(write|writeln)$/]",
       message: docWriteMsg,
     },
     {
-      selector: "MemberExpression[object.name='document'][property.value='write']",
+      selector: "MemberExpression[property.value=/^(write|writeln)$/]",
       message: docWriteMsg,
     },
     {
-      selector:
-        "MemberExpression[object.name='document'][property.type='TemplateLiteral'][property.quasis.length=1][property.quasis.0.value.cooked='write']",
+      selector: "Property[key.name=/^(write|writeln)$/]",
       message: docWriteMsg,
     },
     {
-      selector:
-        "MemberExpression[object.name='document'][property.type='TemplateLiteral'][property.quasis.length=1][property.quasis.0.value.raw='write']",
+      selector: "Property[key.value=/^(write|writeln)$/]",
+      message: docWriteMsg,
+    },
+    { selector: "Literal[value=/^(write|writeln)$/]", message: docWriteMsg },
+    { selector: "TemplateElement[value.cooked=/^(write|writeln)$/]", message: docWriteMsg },
+    { selector: "TemplateElement[value.raw=/^(write|writeln)$/]", message: docWriteMsg },
+    { selector: "Property[key.value=/^document\\.(write|writeln)$/]", message: docWriteMsg },
+    { selector: "Literal[value=/^document\\.(write|writeln)$/]", message: docWriteMsg },
+    {
+      selector: "TemplateElement[value.cooked=/^document\\.(write|writeln)$/]",
       message: docWriteMsg,
     },
     {
-      selector: "MemberExpression[object.property.name='document'][property.name='write']",
+      selector: "TemplateElement[value.raw=/^document\\.(write|writeln)$/]",
       message: docWriteMsg,
     },
-    {
-      selector: "MemberExpression[object.property.name='document'][property.value='write']",
-      message: docWriteMsg,
-    },
-    { selector: "Property[key.value='document.write']", message: docWriteMsg },
-    { selector: "Literal[value='document.write']", message: docWriteMsg },
-    { selector: "TemplateElement[value.cooked='document.write']", message: docWriteMsg },
-    { selector: "TemplateElement[value.raw='document.write']", message: docWriteMsg },
   );
   return rules;
 }

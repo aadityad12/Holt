@@ -199,10 +199,53 @@ describe("Server static asset and SPA serving", () => {
         ["Accept application/json", { url: "/", headers: { accept: "application/json" } }],
         ["Accept text/html;q=0", { url: "/", headers: { accept: "text/html;q=0" } }],
         ["Sec-Fetch-Mode cors", { url: "/", headers: { "sec-fetch-mode": "cors" } }],
+        [
+          "Sec-Fetch-Mode cors with Accept text/html",
+          { url: "/", headers: { "sec-fetch-mode": "cors", accept: "text/html" } },
+        ],
+        [
+          "encoded-slash api",
+          { url: "/%2fapi/status", headers: { "sec-fetch-mode": "navigate", accept: "text/html" } },
+        ],
+        [
+          "encoded-slash ws",
+          { url: "/%2fws/x", headers: { "sec-fetch-mode": "navigate", accept: "text/html" } },
+        ],
+        [
+          "manifest navigate",
+          {
+            url: "/manifest.webmanifest",
+            headers: { "sec-fetch-mode": "navigate", accept: "text/html" },
+          },
+        ],
+        [
+          "icon navigate",
+          {
+            url: "/icons/icon-192.png",
+            headers: { "sec-fetch-mode": "navigate", accept: "text/html" },
+          },
+        ],
+        [
+          "HEAD sw.js navigate",
+          {
+            method: "HEAD",
+            url: "/sw.js",
+            headers: { "sec-fetch-mode": "navigate", accept: "text/html" },
+          },
+        ],
+        [
+          "asset navigate",
+          {
+            url: "/assets/index-abc123.js",
+            headers: { "sec-fetch-mode": "navigate", accept: "text/html" },
+          },
+        ],
       ] as const) {
         const res = await request({ ...opts });
         expect(res.statusCode, label).toBe(401);
-        expect(res.json(), label).toEqual({ error: "unauthorized" });
+        if (opts.method !== "HEAD") {
+          expect(res.json(), label).toEqual({ error: "unauthorized" });
+        }
       }
     });
   });

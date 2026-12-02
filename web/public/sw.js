@@ -66,8 +66,8 @@ function isCacheableResponse(response, requireHtml) {
     return false;
   }
   if (requireHtml) {
-    const contentType = headerValue(response, "content-type").trim().toLowerCase();
-    if (!contentType.startsWith("text/html")) {
+    const mediaType = headerValue(response, "content-type").split(";", 1)[0].trim().toLowerCase();
+    if (mediaType !== "text/html") {
       return false;
     }
   }
@@ -75,14 +75,10 @@ function isCacheableResponse(response, requireHtml) {
 }
 
 async function networkFirstShell(request, cacheKey) {
-  const cache = await caches.open(CACHE_NAME);
   try {
-    const response = await fetch(request);
-    if (isCacheableResponse(response, true)) {
-      await cache.put(cacheKey, response.clone());
-    }
-    return response;
+    return await fetch(request);
   } catch (error) {
+    const cache = await caches.open(CACHE_NAME);
     const cached =
       (await cache.match(cacheKey)) ||
       (await cache.match("/index.html")) ||
@@ -122,8 +118,8 @@ async function networkOnlyWithOfflineShell(request) {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      await Promise.all(
+    (async () => {
+      const entries = await Promise.all(
         PRECACHE_ASSETS.map(async (asset) => {
           if (isExcludedPath(asset)) {
             throw new Error(`Refusing to precache excluded path: ${asset}`);
@@ -132,10 +128,17 @@ self.addEventListener("install", (event) => {
           if (!isCacheableResponse(response, isHtmlShellPath(asset))) {
             throw new Error(`Precache fetch failed for ${asset}: status ${response.status}`);
           }
-          await cache.put(asset, response);
+          return [asset, response];
         }),
       );
-    }),
+      const cache = await caches.open(CACHE_NAME);
+      try {
+        await Promise.all(entries.map(([asset, response]) => cache.put(asset, response)));
+      } catch (error) {
+        await caches.delete(CACHE_NAME);
+        throw error;
+      }
+    })(),
   );
 });
 

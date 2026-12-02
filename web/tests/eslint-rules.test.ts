@@ -98,6 +98,15 @@ export function Bad({ html }: { html: string }) {
         `export function f(el: Element, s: string) { el.insertAdjacentHTML("beforeend", s); }`,
       ],
       ["document.write", `export function f(s: string) { document.write(s); }`],
+      ["document.writeln", `export function f(s: string) { document.writeln(s); }`],
+      [
+        "aliased document.write",
+        `export function f(s: string) { const d = document; d.write(s); }`,
+      ],
+      [
+        "computed document[w]",
+        `export function f(s: string) { const w = "write"; (document as unknown as Record<string, (x: string) => void>)[w](s); }`,
+      ],
       [
         "createContextualFragment",
         `export function f(r: Range, s: string) { return r.createContextualFragment(s); }`,

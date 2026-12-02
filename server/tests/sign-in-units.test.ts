@@ -17,6 +17,7 @@ import {
   isApiOrWsRequest,
   isBrowserDocumentNavigation,
   isJsonContentType,
+  isStaticAssetRequest,
   RefusalAudit,
 } from "../src/auth/rules.js";
 import {
@@ -536,11 +537,14 @@ describe("auth request classification helpers", () => {
       "/API/status",
       "/%61pi/status",
       "//api/status",
+      "/%2fapi/status",
+      "/%2f/api/status",
       "/ws",
       "/ws/session-1",
       "/WS/session-1",
       "/%77s/session-1",
       "//ws/session-1",
+      "/%2fws/x",
     ]) {
       expect(isApiOrWsRequest(fakeRequest(url)), url).toBe(true);
     }
@@ -550,7 +554,24 @@ describe("auth request classification helpers", () => {
     }
   });
 
-  it("detects browser document navigations via Sec-Fetch-Mode or Accept", () => {
+  it("identifies static asset requests including encoded slashes and extensions", () => {
+    for (const url of [
+      "/manifest.webmanifest",
+      "/sw.js",
+      "/%73w.js",
+      "/icons/icon-192.png",
+      "/assets/index-abc123.js",
+      "/%2fassets/index-abc123.js",
+      "/favicon.ico",
+    ]) {
+      expect(isStaticAssetRequest(fakeRequest(url)), url).toBe(true);
+    }
+    for (const url of ["/", "/picks", "/work/foo.js", "/audit", "/pair"]) {
+      expect(isStaticAssetRequest(fakeRequest(url)), url).toBe(false);
+    }
+  });
+
+  it("detects browser document navigations via Sec-Fetch-Mode or Accept fallback", () => {
     expect(isBrowserDocumentNavigation(fakeRequest("/", { "sec-fetch-mode": "navigate" }))).toBe(
       true,
     );
@@ -570,6 +591,11 @@ describe("auth request classification helpers", () => {
 
     expect(isBrowserDocumentNavigation(fakeRequest("/", {}))).toBe(false);
     expect(isBrowserDocumentNavigation(fakeRequest("/", { "sec-fetch-mode": "cors" }))).toBe(false);
+    expect(
+      isBrowserDocumentNavigation(
+        fakeRequest("/", { "sec-fetch-mode": "cors", accept: "text/html" }),
+      ),
+    ).toBe(false);
     expect(isBrowserDocumentNavigation(fakeRequest("/", { accept: "application/json, */*" }))).toBe(
       false,
     );

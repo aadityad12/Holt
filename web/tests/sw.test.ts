@@ -340,10 +340,48 @@ describe("Service worker (sw.js)", () => {
     expect(offlineQueryNav.response?.body).toBe("<html>cached-shell</html>");
     expect(sw.putSpy).not.toHaveBeenCalled();
 
-    // Canonical / request keys strictly by pathname.
+    // Runtime navigation responses never overwrite the precached offline HTML shell.
     const cleanRoot = await sw.dispatchFetch("/", { mode: "navigate" });
     expect(cleanRoot.response?.body).toBe("<html>/</html>");
-    expect(sw.putSpy).toHaveBeenCalledWith("holt-shell-dev-v1", `${ORIGIN}/`, 200);
+    expect(sw.putSpy).not.toHaveBeenCalled();
+    expect(sw.store.get("holt-shell-dev-v1")?.get(`${ORIGIN}/index.html`)?.body).toBe(
+      "<html>cached-shell</html>",
+    );
+
+    // Offline fallback on / still serves the paired precached shell.
+    sw.fetchSpy.mockRejectedValueOnce(new Error("offline"));
+    const offlineRoot = await sw.dispatchFetch("/", { mode: "navigate" });
+    expect(offlineRoot.response?.body).toBe("<html>cached-shell</html>");
+  });
+
+  it("rejects text/html-extra and cleans up cache on mid-install failure", async () => {
+    const badMimeSw = createSwHarness({
+      precacheAssets: ["/"],
+      fetchHandler: async () =>
+        makeResponse("<html>bad-mime</html>", {
+          status: 200,
+          headers: { "content-type": "text/html-extra; charset=utf-8" },
+        }),
+    });
+    await expect(badMimeSw.dispatchLifecycle("install")).rejects.toThrow();
+    expect(badMimeSw.store.has("holt-shell-dev-v1")).toBe(false);
+
+    const sw = createSwHarness({
+      initialCaches: {
+        "holt-shell-prev": { "/": makeResponse("<html>working</html>") },
+      },
+      fetchHandler: async (url) => {
+        if (url.pathname === "/manifest.webmanifest") {
+          return makeResponse('{"error":"unauthorized"}', { status: 401 });
+        }
+        return makeResponse("<html>ok</html>", {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+      },
+    });
+    await expect(sw.dispatchLifecycle("install")).rejects.toThrow();
+    expect(sw.store.has("holt-shell-dev-v1")).toBe(false);
+    expect(sw.store.has("holt-shell-prev")).toBe(true);
   });
 
   it("fails install if any precache fetch returns 401, redirected, or no-store, preserving old cache", async () => {
@@ -435,10 +473,17 @@ describe("Service worker (sw.js)", () => {
       reload: reloadFirst,
       container: firstContainer,
     });
+    // First controllerchange (initial clients.claim()) must not reload.
     for (const fn of firstListeners.get("controllerchange") ?? []) {
       fn();
     }
     expect(reloadFirst).not.toHaveBeenCalled();
+
+    // Subsequent controllerchange (later SW activation, e.g. from another tab) must reload.
+    for (const fn of firstListeners.get("controllerchange") ?? []) {
+      fn();
+    }
+    expect(reloadFirst).toHaveBeenCalledOnce();
     disposeFirst();
     expect(firstListeners.get("controllerchange")?.size ?? 0).toBe(0);
 
