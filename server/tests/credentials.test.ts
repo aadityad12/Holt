@@ -253,7 +253,7 @@ describe("loadCredentials", () => {
     expect(loaded.githubDispatch.reveal()).toBe(DISPATCH);
     expect(loaded.ntfyToken.reveal()).toBe(NTFY);
     expect(redact(`see ${LITERAL} and ${READ} and ${DISPATCH} and ${NTFY}`)).toBe(
-      "see [Redacted] and [Redacted] and [Redacted] and [Redacted]",
+      "see [redacted] and [redacted] and [redacted] and [redacted]",
     );
   });
 
@@ -365,7 +365,7 @@ describe("checkCredentials", () => {
     expect(named(report, "github-read")).toEqual({
       name: "github-read",
       state: "pass",
-      detail: "contents 200, actions 403",
+      detail: "contents GET returned 200, actions GET returned 403",
     });
     expect(named(report, "github-dispatch").state).toBe("pass");
     expect(named(report, "github-dispatch").detail).toContain(
@@ -446,9 +446,9 @@ describe("checkCredentials", () => {
     const detail = named(report, "github-read").detail;
     expect(named(report, "github-read").state).toBe("fail");
     expect(detail).toContain("request failed");
-    expect(detail).toContain("[Redacted]");
+    expect(detail).toContain("[redacted]");
     assertNoSecrets(detail);
-    expect(redact(message)).toBe("boom [Redacted] [Redacted] [Redacted] [Redacted]");
+    expect(redact(message)).toBe("boom [redacted] [redacted] [redacted] [redacted]");
   });
 
   it("redacts a health failure and a publish failure", async () => {
@@ -664,7 +664,9 @@ describe("holt-admin credentials check", () => {
     writeFileSync(join(root, "config.toml"), configText(root));
     const result = await cli(["credentials", "check"], { HOLT_CONFIG: join(root, "config.toml") });
     expect(result.code).toBe(1);
-    expect(result.stdout).toContain("FAIL credentials: CREDENTIALS_DIRECTORY is not set");
+    expect(result.stdout).toContain(
+      "FAIL credentials: CREDENTIALS_DIRECTORY cannot be read (ENOENT)",
+    );
     assertNoSecrets(result.stdout + result.stderr);
   });
 
@@ -673,7 +675,9 @@ describe("holt-admin credentials check", () => {
     const quiet = scripted();
     const result = await cli(["credentials", "check"], env, { fetch: quiet.fetch, now: () => NOW });
     expect(result.code).toBe(0);
-    expect(result.stdout).toContain("PASS github-read: contents 200, actions 403");
+    expect(result.stdout).toContain(
+      "PASS github-read: contents GET returned 200, actions GET returned 403",
+    );
     expect(result.stdout).toContain("SKIP ntfy-publish:");
     expect(quiet.calls.some((call) => call.init.method === "POST")).toBe(false);
     assertNoSecrets(result.stdout);

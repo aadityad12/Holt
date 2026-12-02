@@ -217,7 +217,7 @@ class HoltServiceUnitTest(unittest.TestCase):
         self.assertGreater(int(settings["TimeoutStartSec"][0]), 10)  # SQLite and notify each allow 5s
 
     def test_does_not_restart_on_a_bad_config(self) -> None:
-        self.assertEqual(unit_settings()["RestartPreventExitStatus"], ["78"])
+        self.assertEqual(unit_settings()["RestartPreventExitStatus"], ["78 243"])
 
     def test_does_not_run_as_root_or_open_a_tcp_port_by_itself(self) -> None:
         settings = unit_settings()
@@ -232,7 +232,7 @@ class HoltServiceUnitTest(unittest.TestCase):
         for key in ["ExecStartPre", "ExecStartPost", "ExecCondition"]:
             with self.subTest(key=key):
                 self.assertNotIn(key, settings)
-        self.assertEqual(settings["RestartPreventExitStatus"], ["78"])
+        self.assertEqual(settings["RestartPreventExitStatus"], ["78 243"])
         self.assertEqual(len(settings["ExecStart"]), 1)
 
     def test_limits_start_attempts_as_a_backstop(self) -> None:
@@ -625,17 +625,31 @@ class HoltAskpassTest(unittest.TestCase):
         self.assertEqual(result.stdout, self.read + "\n")
         self.assertNotIn(self.read, result.stderr)
 
-    def test_a_git_password_prompt_still_reads_github_read(self) -> None:
-        prompt = "Password for 'https://github.com': "
-        result = run_askpass(self.directory, prompt)
+    def test_username_prompt_returns_fixed_non_secret_without_reading(self) -> None:
+        result = run_askpass(self.directory, "Username for 'https://github.com': ")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "x-access-token\n")
+        self.assertNotIn(self.read, result.stdout)
+
+    def test_password_prompt_reads_github_read(self) -> None:
+        result = run_askpass(self.directory, "Password for 'https://x-access-token@github.com': ")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, self.read + "\n")
-        self.assertNotIn(self.dispatch, result.stdout)
 
-    def test_a_named_credential_is_trimmed(self) -> None:
+    def test_non_github_prompt_is_refused(self) -> None:
+        result = run_askpass(self.directory, "Password for 'https://evil.example': ")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def test_only_exact_github_read_name_is_accepted(self) -> None:
         result = run_askpass(self.directory, "github-dispatch")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, self.dispatch + "\n")
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_empty_github_read_file_is_refused(self) -> None:
+        (self.directory / "github-read").write_text("\n")
+        result = run_askpass(self.directory, "github-read")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
 
     def test_refuses_a_path_and_does_not_read_it(self) -> None:
         for arg in ["../github-read", "/etc/passwd", "github-read/../github-dispatch", ".."]:
@@ -645,7 +659,7 @@ class HoltAskpassTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertNotIn(self.read, result.stderr)
                 self.assertNotIn(self.dispatch, result.stderr)
-                self.assertIn("single file", result.stderr)
+                self.assertIn("unrecognized prompt or credential name", result.stderr)
 
     def test_missing_directory_names_no_value(self) -> None:
         result = run_askpass(None)
@@ -665,12 +679,12 @@ class HoltAskpassTest(unittest.TestCase):
         (self.directory / "github-read").unlink()
         result = run_askpass(self.directory)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("credential file github-read is missing", result.stderr)
+        self.assertIn("credential file github-read is a symlink or missing", result.stderr)
         self.assertNotIn(self.dispatch, result.stderr)
         self.assertEqual(result.stdout, "")
 
     def test_empty_file_is_refused(self) -> None:
-        (self.directory / "github-read").write_text(" \n\t")
+        (self.directory / "github-read").write_text(" \t\n")
         result = run_askpass(self.directory)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("credential file github-read is empty", result.stderr)
@@ -683,6 +697,12 @@ class HoltAskpassTest(unittest.TestCase):
         self.assertIn("not a single line", result.stderr)
         self.assertNotIn("one", result.stdout)
         self.assertNotIn("two", result.stderr)
+
+    def test_an_internal_carriage_return_is_refused(self) -> None:
+        (self.directory / "github-read").write_text("one\rtwo\n")
+        result = run_askpass(self.directory)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
 
     def test_a_symlink_file_is_refused(self) -> None:
         target = self.directory / "real-secret"
@@ -744,14 +764,15 @@ sudo() {
     local path="${@: -1}"
     case $path in
       /etc/holt/credentials) printf '%s\n' "$DIR_MODE" ;;
-      /etc/holt/credentials/github-read) printf '%s\n' "$READ_MODE" ;;
-      /etc/holt/credentials/github-dispatch) printf '%s\n' "$DISPATCH_MODE" ;;
-      /etc/holt/credentials/ntfy-token) printf '%s\n' "$NTFY_MODE" ;;
+      /etc/holt/credentials/github-read) printf 'regular file %s\n' "$READ_MODE" ;;
+      /etc/holt/credentials/github-dispatch) printf 'regular file %s\n' "$DISPATCH_MODE" ;;
+      /etc/holt/credentials/ntfy-token) printf 'regular file %s\n' "$NTFY_MODE" ;;
       /usr/local/libexec/holt/holt-askpass) printf '%s\n' "$ASK_MODE" ;;
       *) printf '\n' ;;
     esac
     return 0
   fi
+  if [[ $1 == systemctl ]]; then return "$SERVICE_ACTIVE"; fi
   if [[ $1 == test ]]; then
     return "$CRED_DIR_EXISTS"
   fi
@@ -761,6 +782,7 @@ as_agent() {
   case "$1" in
     ls) return "$AGENT_LS" ;;
     cat) return "$AGENT_CAT" ;;
+    env) return "$AGENT_EXEC" ;;
     *) return "$AGENT_EXEC" ;;
   esac
 }
@@ -774,9 +796,10 @@ GOOD_CRED = {
     "NTFY_MODE": "600 root:root",
     "ASK_MODE": "750 root:holt",
     "CRED_DIR_EXISTS": "0",
+    "SERVICE_ACTIVE": "0",
     "AGENT_LS": "1",
     "AGENT_CAT": "1",
-    "AGENT_EXEC": "1",
+    "AGENT_EXEC": "126",
     "HOLT_EXEC": "0",
 }
 
@@ -801,13 +824,17 @@ class VerifyBoundaryCredentialsTest(unittest.TestCase):
             lines,
             [
                 "PASS  /etc/holt/credentials is 0700 root:root",
-                "PASS  github-read is 0600 root:root",
+                "PASS  github-read is a regular file, 0600 root:root",
                 "PASS  agent cannot read github-read",
-                "PASS  github-dispatch is 0600 root:root",
+                "PASS  github-dispatch is a regular file, 0600 root:root",
                 "PASS  agent cannot read github-dispatch",
-                "PASS  ntfy-token is 0600 root:root",
+                "PASS  ntfy-token is a regular file, 0600 root:root",
                 "PASS  agent cannot read ntfy-token",
+                "PASS  holt is running with /run/credentials/holt.service present",
                 "PASS  agent cannot list /run/credentials/holt.service",
+                "PASS  agent cannot read runtime github-read",
+                "PASS  agent cannot read runtime github-dispatch",
+                "PASS  agent cannot read runtime ntfy-token",
                 "PASS  holt-askpass is 0750 root:holt",
                 "PASS  holt can run holt-askpass",
                 "PASS  agent cannot read holt-askpass",
@@ -817,7 +844,7 @@ class VerifyBoundaryCredentialsTest(unittest.TestCase):
 
     def test_fails_when_a_token_file_is_not_private(self) -> None:
         lines = run_credentials(READ_MODE="644 root:root")
-        self.assertIn("FAIL  github-read is 0600 root:root (got 644 root:root)", lines)
+        self.assertIn("FAIL  github-read is a regular file, 0600 root:root (got regular file 644 root:root)", lines)
 
     def test_fails_when_agent_can_list_the_runtime_credentials(self) -> None:
         lines = run_credentials(AGENT_LS="0")
@@ -825,18 +852,16 @@ class VerifyBoundaryCredentialsTest(unittest.TestCase):
 
     def test_skips_the_runtime_directory_when_the_service_is_not_running(self) -> None:
         lines = run_credentials(CRED_DIR_EXISTS="1")
-        self.assertIn(
-            "PASS  agent listing /run/credentials/holt.service is not applicable (directory absent)",
-            lines,
-        )
-        self.assertFalse(
-            any("list /run/credentials/holt.service" in line and line.startswith("FAIL") for line in lines)
-        )
+        self.assertIn("FAIL  holt is running with /run/credentials/holt.service present", lines)
 
     def test_fails_when_agent_can_run_askpass(self) -> None:
         lines = run_credentials(AGENT_EXEC="0", ASK_MODE="755 root:root")
         self.assertTrue(any(line.startswith("FAIL  holt-askpass is 0750") for line in lines))
-        self.assertIn("FAIL  agent cannot run holt-askpass", lines)
+        self.assertIn("FAIL  agent cannot run holt-askpass (exit 0, expected 126)", lines)
+
+    def test_fails_when_askpass_exits_for_another_reason(self) -> None:
+        lines = run_credentials(AGENT_EXEC="1")
+        self.assertIn("FAIL  agent cannot run holt-askpass (exit 1, expected 126)", lines)
 
     def test_runs_the_check(self) -> None:
         self.assertIn("\ncheck_credentials\n", VERIFY_BOUNDARY.read_text())

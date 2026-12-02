@@ -99,7 +99,8 @@ function isRepoName(value: string): boolean {
       part.length > 0 &&
       part.length <= 100 &&
       /^[A-Za-z0-9_.-]+$/.test(part) &&
-      !part.includes(".."),
+      !part.includes("..") &&
+      part !== ".",
   );
 }
 
@@ -134,9 +135,13 @@ export function isNtfyBaseUrl(value: string): boolean {
     return false;
   }
   if (url.protocol === "https:") {
+    const host = url.hostname.toLowerCase();
+    if (host === "localhost" || host.endsWith(".localhost")) return false;
+    if (host.endsWith(".ts.net")) return true;
+    if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(":")) return false;
     return true;
   }
-  return url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
+  return url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "[::1]");
 }
 
 const githubSchema = z.strictObject({
@@ -152,7 +157,7 @@ const ntfySchema = z.strictObject({
   base_url: str()
     .refine(isNtfyBaseUrl, {
       error:
-        "must be an http://127.0.0.1 or http://localhost origin, or an https origin, " +
+        "must be a loopback http origin (127.0.0.1 or [::1]) or an https host name, " +
         "with no path, user or query",
     })
     .default(DEFAULT_NTFY_BASE_URL),

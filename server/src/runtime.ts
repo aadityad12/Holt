@@ -198,7 +198,7 @@ function resolveCredentials(
     return options.credentials;
   }
   const dir = env["CREDENTIALS_DIRECTORY"];
-  if (options.requireCredentials !== true && (dir === undefined || dir === "")) {
+  if (options.requireCredentials !== true && env["NODE_ENV"] !== "production" && !dir?.trim()) {
     return undefined;
   }
   return loadCredentials(env);

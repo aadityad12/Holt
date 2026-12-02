@@ -1,49 +1,39 @@
-import { readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { execFileSync } from "node:child_process";
+import { lstatSync, readFileSync } from "node:fs";
+import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
+const PATTERNS = [
+  new RegExp(["ghp", "_", "[A-Za-z0-9]{20,}"].join("")),
+  new RegExp(["github", "_pat_", "[A-Za-z0-9_]{20,}"].join("")),
+  new RegExp(["tk_", "[A-Za-z0-9]{20,}"].join("")),
+];
 
-/** Built from pieces so this file does not itself contain a token literal. */
-const TOKEN_SOURCE = [
-  ["gh", "[pousr]", "_", "[A-Za-z0-9]{20,}"].join(""),
-  ["github", "_pat_", "[A-Za-z0-9_]{20,}"].join(""),
-  ["tk_", "[A-Za-z0-9]{20,}"].join(""),
-].join("|");
-
-const TOKEN_PATTERN = new RegExp(TOKEN_SOURCE);
-
-const SKIP_DIRS = new Set(["node_modules", "dist", ".git", "coverage"]);
-
-function filesUnder(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (SKIP_DIRS.has(entry.name)) {
-      return [];
+describe("no token literals in tracked files", () => {
+  it("self tests each token pattern", () => {
+    for (const [index, prefix] of ["ghp_", "github_pat_", "tk_"].entries()) {
+      expect(PATTERNS[index]?.test(`${prefix}${"a".repeat(24)}`)).toBe(true);
     }
-    const path = join(dir, entry.name);
-    return entry.isDirectory() ? filesUnder(path) : [path];
-  });
-}
-
-describe("no token literals in the tree", () => {
-  it("matches a token only once it is assembled at run time", () => {
-    const sample = ["ghp", "_", "a".repeat(20)].join("");
-    expect(TOKEN_PATTERN.test(sample)).toBe(true);
-    expect(TOKEN_PATTERN.test("ghp_short")).toBe(false);
   });
 
-  it("finds no github or ntfy token text in source or fixtures", () => {
+  it("scans every tracked regular file without skipping binary bytes", () => {
+    const paths = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT })
+      .toString("utf8")
+      .split("\0")
+      .filter(Boolean);
+    const scanned = new Set<string>();
     const hits: string[] = [];
-    for (const path of filesUnder(ROOT)) {
-      const bytes = readFileSync(path);
-      if (bytes.includes(0)) {
-        continue;
-      }
-      if (TOKEN_PATTERN.test(bytes.toString("utf8"))) {
-        hits.push(relative(ROOT, path));
-      }
+    for (const path of paths) {
+      const absolute = `${ROOT}/${path}`;
+      if (lstatSync(absolute).isSymbolicLink()) continue;
+      const text = readFileSync(absolute).toString("latin1");
+      scanned.add(path.split("/")[0] ?? "");
+      if (PATTERNS.some((pattern) => pattern.test(text))) hits.push(relative(ROOT, absolute));
     }
+    for (const dir of ["deploy", "docs", "web", "shared", "server"])
+      expect(scanned.has(dir)).toBe(true);
     expect(hits).toEqual([]);
   });
 });

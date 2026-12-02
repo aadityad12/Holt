@@ -15,6 +15,7 @@ import {
 } from "./config.js";
 import { formatPairingCode } from "./auth/codes.js";
 import { checkCredentials, loadCredentials, type FetchLike, type Probe } from "./credentials.js";
+import { redactText } from "./redact.js";
 import { createPairingCode, hasSignInTables, PAIRING_CODE_TTL_MS } from "./auth/pairing.js";
 import {
   listLiveSessions,
@@ -237,7 +238,7 @@ async function checkSocket(
         detail: `${dir} does not exist yet (systemd creates it when the service starts)`,
       };
     }
-    return { status: "FAIL", name, detail: `${dir}: ${errorText(error)}` };
+    return { status: "FAIL", name, detail: `${dir}: ${redactText(errorText(error))}` };
   }
 
   if (label === "web_socket") {
@@ -256,7 +257,7 @@ async function checkSocket(
     }
   } catch (error) {
     if (!isMissingFile(error)) {
-      return { status: "FAIL", name, detail: `${socketPath}: ${errorText(error)}` };
+      return { status: "FAIL", name, detail: `${socketPath}: ${redactText(errorText(error))}` };
     }
   }
 
@@ -753,9 +754,12 @@ async function runCredentialsCheck(io: CliIo, sendTest: boolean): Promise<number
   }
   let credentials;
   try {
-    credentials = loadCredentials(io.env);
+    credentials = loadCredentials({
+      ...io.env,
+      CREDENTIALS_DIRECTORY: io.env["CREDENTIALS_DIRECTORY"] ?? "/run/credentials/holt.service",
+    });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = redactText(error instanceof Error ? error.message : String(error));
     io.stdout.write(`FAIL credentials: ${message}\n`);
     return 1;
   }
@@ -829,7 +833,7 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
         return runRevoke(io, revokeTarget);
     }
   } catch (error) {
-    io.stderr.write(`holt-admin ${command}: ${errorText(error)}\n`);
+    io.stderr.write(`holt-admin ${command}: ${redactText(errorText(error))}\n`);
     return 1;
   }
 }
@@ -844,7 +848,7 @@ if (isEntrypoint(import.meta.url)) {
       process.exitCode = code;
     },
     (error: unknown) => {
-      console.error(`holt-admin: ${errorText(error)}`);
+      console.error(`holt-admin: ${redactText(errorText(error))}`);
       process.exitCode = 1;
     },
   );

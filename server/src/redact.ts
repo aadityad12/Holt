@@ -9,7 +9,7 @@
 export const SECRET_KEYS: ReadonlySet<string> = new Set(["token", "secret", "password", "code"]);
 
 /** What replaces a redacted value. Matches pino's own censor text. */
-export const REDACTED = "[Redacted]";
+export const REDACTED = "[redacted]";
 
 /**
  * Values that look like a credential, wherever they appear in a string:
@@ -28,7 +28,7 @@ const exactSecrets: string[] = [];
 
 /** Remembers one loaded credential so later log and error text loses it. */
 export function rememberSecret(value: string): void {
-  if (value.length === 0 || exactSecrets.includes(value)) {
+  if (value.length < 8 || exactSecrets.includes(value)) {
     return;
   }
   exactSecrets.push(value);
@@ -43,7 +43,7 @@ export function setExactSecrets(values: readonly string[]): void {
   }
 }
 
-/** `text` with every loaded secret and token-looking value replaced by "[Redacted]". */
+/** `text` with every loaded secret and token-looking value replaced by "[redacted]". */
 export function redactText(text: string): string {
   let result = text;
   for (const secret of exactSecrets) {
@@ -105,14 +105,15 @@ function walk(value: unknown, depth: number, state: WalkState): unknown {
     }
     const copy: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
+      const safeKey = redactText(key);
       if (SECRET_KEYS.has(key.toLowerCase())) {
-        copy[key] = REDACTED;
+        copy[safeKey] = REDACTED;
         continue;
       }
       try {
-        copy[key] = walk((value as Record<string, unknown>)[key], depth + 1, state);
+        copy[safeKey] = walk((value as Record<string, unknown>)[key], depth + 1, state);
       } catch {
-        copy[key] = "[Unreadable]";
+        copy[safeKey] = "[Unreadable]";
       }
     }
     return copy;
@@ -124,9 +125,9 @@ function walk(value: unknown, depth: number, state: WalkState): unknown {
 /**
  * Returns a copy of `value` in which:
  *  - every key named token, secret, password or code (any case) holds
- *    "[Redacted]", at any depth and inside arrays;
+ *    "[redacted]", at any depth and inside arrays;
  *  - every loaded credential value, and every token-looking substring of a
- *    string (see TOKEN_PATTERN), is "[Redacted]";
+ *    string (see TOKEN_PATTERN), is "[redacted]";
  *  - cycles are "[Circular]" and buffers are replaced by their length.
  * The input is not changed.
  */

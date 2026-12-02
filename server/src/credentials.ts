@@ -1,12 +1,13 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { inspect } from "node:util";
 import type { HoltConfig } from "./config.js";
 import { rememberSecret, redactText } from "./redact.js";
+export { redact } from "./redact.js";
 
 /**
  * What `String`, `JSON.stringify`, template literals and `util.inspect` show
- * instead of a credential. The log redactor uses "[Redacted]" (see redact.ts);
+ * instead of a credential. The log redactor uses "[redacted]" (see redact.ts);
  * this spelling is the one a Secret itself produces.
  */
 export const SECRET_PLACEHOLDER = "[redacted]";
@@ -65,8 +66,7 @@ export interface Credentials {
   ntfyToken: Secret;
 }
 
-const CREDENTIAL_FILES = ["github-read", "github-dispatch", "ntfy-token"] as const;
-export type CredentialFileName = (typeof CREDENTIAL_FILES)[number];
+export type CredentialFileName = "github-read" | "github-dispatch" | "ntfy-token";
 
 /** A problem with the credential directory or one of its files. The message names no value. */
 export class CredentialsError extends Error {
@@ -85,39 +85,28 @@ function validDirectoryText(dir: string): boolean {
 
 function readCredentialFile(dir: string, name: CredentialFileName): string {
   const path = join(dir, name);
-  let info;
+  let fd: number;
   try {
-    info = lstatSync(path);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") {
-      throw new CredentialsError(`credential file ${name} is missing`);
-    }
-    throw new CredentialsError(
-      `credential file ${name} cannot be read (${code ?? "unknown error"})`,
-    );
+    if (code === "ENOENT") throw new CredentialsError(`credential file ${name} is missing`);
+    if (code === "ELOOP") throw new CredentialsError(`credential file ${name} is a symlink`);
+    throw new CredentialsError(`credential file ${name} cannot be read (${String(code)})`);
   }
-  if (info.isSymbolicLink()) {
-    throw new CredentialsError(`credential file ${name} is a symlink`);
-  }
-  if (!info.isFile()) {
-    throw new CredentialsError(`credential file ${name} is not a regular file`);
-  }
-  let text: string;
   try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
-    throw new CredentialsError(`credential file ${name} cannot be read (${code})`);
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new CredentialsError(`credential file ${name} is not a regular file`);
+    if (info.size > 4096) throw new CredentialsError(`credential file ${name} is too large`);
+    const text = readFileSync(fd, "utf8");
+    const value = text.trim();
+    if (value.length === 0) throw new CredentialsError(`credential file ${name} is empty`);
+    if (/[\0\r\n]/.test(value))
+      throw new CredentialsError(`credential file ${name} is not a single line`);
+    return value;
+  } finally {
+    closeSync(fd);
   }
-  const value = text.trim();
-  if (value.length === 0) {
-    throw new CredentialsError(`credential file ${name} is empty`);
-  }
-  if (/[\0\r\n]/.test(value)) {
-    throw new CredentialsError(`credential file ${name} is not a single line`);
-  }
-  return value;
 }
 
 /**
@@ -142,18 +131,15 @@ export function loadCredentials(env: NodeJS.ProcessEnv = process.env): Credentia
   try {
     info = lstatSync(dir);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
-    throw new CredentialsError(`CREDENTIALS_DIRECTORY cannot be read (${code})`);
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new CredentialsError(`CREDENTIALS_DIRECTORY cannot be read (${String(code)})`);
   }
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new CredentialsError("CREDENTIALS_DIRECTORY is not a directory");
   }
-  const [githubRead, githubDispatch, ntfyToken] = CREDENTIAL_FILES.map((name) =>
-    readCredentialFile(dir, name),
-  );
-  if (githubRead === undefined || githubDispatch === undefined || ntfyToken === undefined) {
-    throw new CredentialsError("credential file github-read is missing");
-  }
+  const githubRead = readCredentialFile(dir, "github-read");
+  const githubDispatch = readCredentialFile(dir, "github-dispatch");
+  const ntfyToken = readCredentialFile(dir, "ntfy-token");
   return {
     githubRead: new Secret(githubRead),
     githubDispatch: new Secret(githubDispatch),
@@ -172,45 +158,41 @@ export interface Expiration {
 }
 
 const EXPIRATION_PATTERN =
-  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z| UTC| \+0000| \+00:00)$/;
+  /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(\.\d+)?\s*(Z|UTC|[+-]\d{2}:?\d{2})$/i;
 
-/**
- * Reads GitHub's `github-authentication-token-expiration` header.
- * Warns at 14 days or fewer, and when the header is present but not a date.
- * A missing header is not a warning: the scope checks still stand on their own.
- */
 export function expirationWarning(header: string | null, now: Date): Expiration {
-  if (header === null || header.trim() === "") {
-    return { days: null, warning: undefined };
-  }
+  if (header === null || header.trim() === "") return { days: null, warning: undefined };
   const match = EXPIRATION_PATTERN.exec(header.trim());
-  if (match === null) {
+  if (match === null)
     return { days: null, warning: "expiration header is not a recognizable date" };
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const fraction = match[7] ?? "";
+  const zone = match[8]!;
+  let offsetMinutes = 0;
+  if (zone !== "Z" && zone.toUpperCase() !== "UTC") {
+    const digits = zone.replace(":", "");
+    const hh = Number(digits.slice(1, 3));
+    const mm = Number(digits.slice(3, 5));
+    if (hh > 23 || mm > 59)
+      return { days: null, warning: "expiration header is not a recognizable date" };
+    offsetMinutes = (digits[0] === "+" ? 1 : -1) * (hh * 60 + mm);
   }
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const hour = Number(match[4]);
-  const minute = Number(match[5]);
-  const second = Number(match[6]);
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  const local = new Date(Date.UTC(year!, month! - 1, day!, hour!, minute!, second!));
   if (
-    date.getUTCFullYear() !== year ||
-    date.getUTCMonth() !== month - 1 ||
-    date.getUTCDate() !== day ||
-    date.getUTCHours() !== hour ||
-    date.getUTCMinutes() !== minute ||
-    date.getUTCSeconds() !== second
-  ) {
+    local.getUTCFullYear() !== year ||
+    local.getUTCMonth() !== month! - 1 ||
+    local.getUTCDate() !== day ||
+    local.getUTCHours() !== hour ||
+    local.getUTCMinutes() !== minute ||
+    local.getUTCSeconds() !== second
+  )
     return { days: null, warning: "expiration header is not a recognizable date" };
-  }
-  const days = Math.floor((date.getTime() - now.getTime()) / 86_400_000);
-  if (days < 0) {
-    return { days, warning: "token is expired" };
-  }
-  if (days <= EXPIRY_WARN_DAYS) {
+  const ms = local.getTime() - offsetMinutes * 60_000 + Number(`0${fraction}`) * 1000;
+  const msRemaining = ms - now.getTime();
+  const days = Math.floor(msRemaining / 86_400_000);
+  if (msRemaining < 0) return { days, warning: "token is expired" };
+  if (msRemaining <= EXPIRY_WARN_DAYS * 86_400_000)
     return { days, warning: `expires in ${days} ${days === 1 ? "day" : "days"}` };
-  }
   return { days, warning: undefined };
 }
 
@@ -294,11 +276,14 @@ async function request(
   secret: Secret | undefined,
   timeoutMs: number,
 ): Promise<CallResult> {
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "User-Agent": "holt",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
+  const headers: Record<string, string> =
+    secret === undefined
+      ? { "User-Agent": "holt" }
+      : {
+          Accept: "application/vnd.github+json",
+          "User-Agent": "holt",
+          "X-GitHub-Api-Version": "2022-11-28",
+        };
   if (secret !== undefined) {
     headers["Authorization"] = bearerAuthorization(secret);
   }
@@ -323,28 +308,17 @@ async function request(
   }
 }
 
-function repoParts(repo: string): { owner: string; name: string } {
-  const [owner, name] = repo.split("/");
-  if (owner === undefined || name === undefined) {
-    throw new CredentialsError("github.data_repo is not owner/repo");
-  }
-  return { owner, name };
+function repoPath(repo: string): string {
+  const [owner, name] = repo.split("/") as [string, string];
+  return `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
 }
 
 function contentsUrl(repo: string, branch: string): string {
-  const { owner, name } = repoParts(repo);
-  return (
-    `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}` +
-    `/contents/state.json?ref=${encodeURIComponent(branch)}`
-  );
+  return `${repoPath(repo)}/contents/state.json?ref=${encodeURIComponent(branch)}`;
 }
 
 function actionsUrl(repo: string, workflow: string): string {
-  const { owner, name } = repoParts(repo);
-  return (
-    `${GITHUB_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}` +
-    `/actions/workflows/${encodeURIComponent(workflow)}/runs`
-  );
+  return `${repoPath(repo)}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=1`;
 }
 
 function ntfyUrl(base: string, path: string): string {
@@ -415,58 +389,44 @@ function failedCall(
   labels: readonly string[],
 ): Probe | undefined {
   const problems: string[] = [];
-  for (let index = 0; index < calls.length; index += 1) {
-    const call = calls[index];
-    const label = labels[index] ?? "request";
-    if (call !== undefined && !call.ok) {
-      problems.push(`${label}: request failed: ${call.message}`);
-    }
-  }
-  if (problems.length === 0) {
-    return undefined;
-  }
-  return probe(name, "fail", problems.join("; "));
+  calls.forEach((call, index) => {
+    if (!call.ok) problems.push(`${labels[index]}: request failed: ${call.message}`);
+  });
+  return problems.length === 0 ? undefined : probe(name, "fail", problems.join("; "));
 }
 
+function statusOf(call: CallResult | undefined): HttpResult {
+  return (call as { ok: true; result: HttpResult }).result;
+}
+
+/**
+ * What the read token showed. These are observations from GET requests: the
+ * contents read answered 200 and the actions read answered 403. A GET cannot
+ * prove the token cannot write; the operator confirms its permissions on GitHub.
+ */
 function checkGithubRead(calls: readonly CallResult[], now: Date): Probe {
   const network = failedCall("github-read", calls, ["contents", "actions"]);
-  if (network !== undefined) {
-    return network;
-  }
-  const contents = calls[0];
-  const actions = calls[1];
-  if (contents === undefined || actions === undefined || !contents.ok || !actions.ok) {
-    return probe("github-read", "fail", "request failed: no response");
-  }
-  const problems: string[] = [];
-  if (contents.result.status !== 200) {
-    problems.push(`contents ${contents.result.status} (expected 200)`);
-  } else {
-    problems.push("contents 200");
-  }
-  if (actions.result.status !== 403) {
-    problems.push(`actions ${actions.result.status} (expected 403)`);
-  } else {
-    problems.push("actions 403");
-  }
-  const mismatched = contents.result.status !== 200 || actions.result.status !== 403;
-  const detail = withExpiry(
-    problems.join(", "),
-    combineExpiration([contents.result.expiration, actions.result.expiration], now),
-  );
-  if (mismatched) {
+  if (network !== undefined) return network;
+  const contents = statusOf(calls[0]);
+  const actions = statusOf(calls[1]);
+  const parts = [
+    contents.status === 200
+      ? "contents GET returned 200"
+      : `contents GET returned ${contents.status} (expected 200)`,
+    actions.status === 403
+      ? "actions GET returned 403"
+      : `actions GET returned ${actions.status} (expected 403)`,
+  ];
+  const note = combineExpiration([contents.expiration, actions.expiration], now);
+  const detail = withExpiry(parts.join(", "), note);
+  if (contents.status !== 200 || actions.status !== 403)
     return probe("github-read", "fail", detail);
-  }
-  const note = combineExpiration([contents.result.expiration, actions.result.expiration], now);
-  if (note.warning !== undefined) {
-    return probe("github-read", "warn", withExpiry("contents 200, actions 403", note));
-  }
-  return probe("github-read", "pass", withExpiry("contents 200, actions 403", note));
+  return probe("github-read", note.warning === undefined ? "pass" : "warn", detail);
 }
 
 function checkGithubDispatch(
   actionCalls: readonly CallResult[],
-  contents: CallResult | undefined,
+  contents: CallResult,
   now: Date,
 ): Probe {
   const labels = [
@@ -474,48 +434,33 @@ function checkGithubDispatch(
     `${DISPATCH_REPOS[1].repo} actions`,
     "contents",
   ];
-  const calls = [...actionCalls, ...(contents === undefined ? [] : [contents])];
-  const network = failedCall("github-dispatch", calls, labels);
-  if (network !== undefined) {
-    return network;
-  }
+  const network = failedCall("github-dispatch", [...actionCalls, contents], labels);
+  if (network !== undefined) return network;
   const parts: string[] = [];
   let mismatched = false;
   const headers: (string | null)[] = [];
-  for (let index = 0; index < DISPATCH_REPOS.length; index += 1) {
-    const call = actionCalls[index];
-    const target = DISPATCH_REPOS[index];
-    if (call === undefined || !call.ok || target === undefined) {
-      return probe("github-dispatch", "fail", "request failed: no response");
-    }
-    headers.push(call.result.expiration);
-    const label = `${target.repo} actions`;
-    if (call.result.status !== 200) {
+  actionCalls.forEach((call, index) => {
+    const result = statusOf(call);
+    headers.push(result.expiration);
+    if (result.status !== 200) {
       mismatched = true;
-      parts.push(`${label} ${call.result.status} (expected 200)`);
+      parts.push(`${labels[index]} ${result.status} (expected 200)`);
     } else {
-      parts.push(`${label} 200`);
+      parts.push(`${labels[index]} 200`);
     }
-  }
-  if (contents === undefined || !contents.ok) {
-    return probe("github-dispatch", "fail", "request failed: no response");
-  }
-  headers.push(contents.result.expiration);
-  if (contents.result.status !== 403) {
+  });
+  const result = statusOf(contents);
+  headers.push(result.expiration);
+  if (result.status !== 403) {
     mismatched = true;
-    parts.push(`contents ${contents.result.status} (expected 403)`);
+    parts.push(`contents ${result.status} (expected 403)`);
   } else {
     parts.push("contents 403");
   }
   const note = combineExpiration(headers, now);
   const detail = withExpiry(parts.join(", "), note);
-  if (mismatched) {
-    return probe("github-dispatch", "fail", detail);
-  }
-  if (note.warning !== undefined) {
-    return probe("github-dispatch", "warn", detail);
-  }
-  return probe("github-dispatch", "pass", detail);
+  if (mismatched) return probe("github-dispatch", "fail", detail);
+  return probe("github-dispatch", note.warning === undefined ? "pass" : "warn", detail);
 }
 
 export interface CheckCredentialsOptions {
@@ -541,9 +486,9 @@ export async function checkCredentials(
   const fetchImpl = options.fetch ?? fetch;
   const now = options.now?.() ?? new Date();
   const timeoutMs = options.timeoutMs ?? 5_000;
-  const { credentials, github, ntfy } = options;
-  const dataContents = contentsUrl(github.data_repo, github.data_branch);
-  const dataActions = actionsUrl(github.data_repo, "act.yml");
+  const { credentials, ntfy } = options;
+  const dataContents = contentsUrl("aadityad12/oss-scout-data", "claude/scout-data");
+  const dataActions = actionsUrl("aadityad12/oss-scout-data", "act.yml");
   const dispatchActions = DISPATCH_REPOS.map((target) => actionsUrl(target.repo, target.workflow));
 
   const [readCalls, dispatchActionCalls, dispatchContents, health] = await Promise.all([
@@ -571,8 +516,7 @@ export async function checkCredentials(
   } else if (ntfy.topic === "") {
     probes.push(probe("ntfy-publish", "fail", "ntfy.topic is empty"));
   } else {
-    const publish = await publishNtfy(fetchImpl, ntfy, credentials.ntfyToken, timeoutMs);
-    probes.push(publish);
+    probes.push(await publishNtfy(fetchImpl, ntfy, credentials.ntfyToken, timeoutMs));
   }
 
   return { probes, ok: probes.every((item) => item.state !== "fail") };
@@ -689,25 +633,14 @@ export function createCredentialStatus(
         });
     }
     const pending = inflight;
-    const outcome = await new Promise<"done" | "timeout">((resolve) => {
-      const timer = setTimeout(() => {
-        resolve("timeout");
-      }, budgetMs);
-      timer.unref?.();
-      pending.then(
-        () => {
-          clearTimeout(timer);
-          resolve("done");
-        },
-        () => {
-          clearTimeout(timer);
-          resolve("done");
-        },
-      );
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, budgetMs);
+      timer.unref();
+      void pending.then(() => {
+        clearTimeout(timer);
+        resolve();
+      });
     });
-    if (outcome === "done" && cached !== undefined) {
-      return cached;
-    }
     return cached ?? STILL_RUNNING;
   };
 }

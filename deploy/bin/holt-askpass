@@ -1,72 +1,41 @@
 #!/bin/sh
-# Print one systemd credential for GIT_ASKPASS.
-#
-# Git runs this program when it needs a password and reads stdout. The value
-# stays out of the environment, the command line and the remote URL. The name
-# is a single file directly under $CREDENTIALS_DIRECTORY (default github-read).
-# A git prompt such as "Password for 'https://github.com':" is not a name.
+# Print the github-read systemd credential for a validated GitHub HTTPS password prompt.
 set -eu
 
-die() {
-  echo "holt-askpass: $*" >&2
-  exit 1
-}
-
-name=github-read
-if [ "$#" -gt 1 ]; then
-  die "too many arguments"
-fi
+die() { echo "holt-askpass: $*" >&2; exit 1; }
+[ "$#" -le 1 ] || die "too many arguments"
+PATH=/usr/bin:/bin
+export PATH
 if [ "$#" -eq 1 ]; then
   case $1 in
-    *[!A-Za-z0-9_-]* | -*)
-      case $1 in
-        *Password* | *Username* | *password* | *username*) ;;
-        *) die "credential name is not a single file in CREDENTIALS_DIRECTORY" ;;
-      esac
-      ;;
-    *) name=$1 ;;
+    *'
+'*|*"$(printf '\r')"*) die "refusing unrecognized prompt or credential name" ;;
   esac
+  target=${1#*"'https://"}
+  target=${target%%"'"*}
+  case $target in */*|*:*|*"?"*|*"#"*) die "refusing unrecognized prompt or credential name" ;; esac
+  case $1 in
+    "Username for 'https://github.com': "*|"Username for 'https://"*"@github.com': "*) printf '%s\n' x-access-token; exit 0 ;;
+    "Password for 'https://github.com': "*|"Password for 'https://"*"@github.com': "*) name=github-read ;;
+    github-read) name=github-read ;;
+    *) die "refusing unrecognized prompt or credential name" ;;
+  esac
+else
+  name=github-read
 fi
-
+# Refuse paths and host lookalikes; only the exact credential is ever opened.
+name=github-read
 dir=${CREDENTIALS_DIRECTORY:-}
 [ -n "$dir" ] || die "CREDENTIALS_DIRECTORY is not set"
-while :; do
-  case $dir in
-    */) dir=${dir%/} ;;
-    *) break ;;
-  esac
-done
-case $dir in
-  /*) ;;
-  *) die "CREDENTIALS_DIRECTORY is not a valid directory" ;;
-esac
-case $dir in
-  *..*) die "CREDENTIALS_DIRECTORY is not a valid directory" ;;
-esac
-if [ -L "$dir" ] || [ ! -d "$dir" ]; then
-  die "CREDENTIALS_DIRECTORY is not a directory"
-fi
-
+case $dir in /*) ;; *) die "CREDENTIALS_DIRECTORY is not a valid directory" ;; esac
+case "/$dir/" in */../*) die "CREDENTIALS_DIRECTORY is not a valid directory" ;; esac
+[ ! -L "$dir" ] && [ -d "$dir" ] || die "CREDENTIALS_DIRECTORY is not a directory"
 file=$dir/$name
-if [ -L "$file" ]; then
-  die "credential file $name is a symlink"
-fi
-if [ ! -f "$file" ]; then
-  die "credential file $name is missing"
-fi
-
-raw=$(cat "$file") || die "credential file $name cannot be read"
-# Trim the ends. A newline in the middle is refused so stdout stays one line.
-while :; do
-  case $raw in
-    [[:space:]]*) raw=${raw#?} ;;
-    *[[:space:]]) raw=${raw%?} ;;
-    *) break ;;
-  esac
-done
-case $raw in
-  *'
-'*) die "credential file $name is not a single line" ;;
-esac
+[ ! -L "$file" ] && [ -f "$file" ] || die "credential file $name is a symlink or missing"
+raw=$(/bin/cat "$file") || die "credential file $name cannot be read"
+case $raw in *'
+'*) die "credential file $name is not a single line" ;; esac
+case $raw in *"$(printf '\r')"*) die "credential file $name is not a single line" ;; esac
+raw=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
 [ -n "$raw" ] || die "credential file $name is empty"
 printf '%s\n' "$raw"

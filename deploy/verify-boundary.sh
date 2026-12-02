@@ -231,36 +231,33 @@ fi
 # The directory is 0700 so it can be searched. Each token file is 0600 root:root.
 # /run/credentials/holt.service exists only while the service is running.
 check_credentials() {
-  local mode name ask=/usr/local/libexec/holt/holt-askpass
+  local mode name ask=/usr/local/libexec/holt/holt-askpass file metadata cred_tmp rc
   mode=$(sudo stat -c '%a %U:%G' /etc/holt/credentials 2>/dev/null || true)
-  if [[ $mode == "700 root:root" ]]; then
-    pass "/etc/holt/credentials is 0700 root:root"
-  else
-    fail "/etc/holt/credentials is 0700 root:root (got ${mode:-missing})"
-  fi
+  if [[ $mode == "700 root:root" ]]; then pass "/etc/holt/credentials is 0700 root:root"; else fail "/etc/holt/credentials is 0700 root:root (got ${mode:-missing})"; fi
   for name in github-read github-dispatch ntfy-token; do
-    mode=$(sudo stat -c '%a %U:%G' "/etc/holt/credentials/$name" 2>/dev/null || true)
-    if [[ $mode == "600 root:root" ]]; then
-      pass "$name is 0600 root:root"
-    else
-      fail "$name is 0600 root:root (got ${mode:-missing})"
-    fi
-    expect_fail "agent cannot read $name" as_agent cat "/etc/holt/credentials/$name"
+    file=/etc/holt/credentials/$name
+    metadata=$(sudo stat -c '%F %a %U:%G' "$file" 2>/dev/null || true)
+    if [[ $metadata == "regular file 600 root:root" ]]; then pass "$name is a regular file, 0600 root:root"; else fail "$name is a regular file, 0600 root:root (got ${metadata:-missing})"; fi
+    expect_fail "agent cannot read $name" as_agent cat "$file"
   done
-  if sudo test -d /run/credentials/holt.service; then
-    expect_fail "agent cannot list /run/credentials/holt.service" as_agent ls /run/credentials/holt.service
+  if ! sudo systemctl is-active --quiet holt || ! sudo test -d /run/credentials/holt.service; then
+    fail "holt is running with /run/credentials/holt.service present"
   else
-    pass "agent listing /run/credentials/holt.service is not applicable (directory absent)"
+    pass "holt is running with /run/credentials/holt.service present"
+    expect_fail "agent cannot list /run/credentials/holt.service" as_agent ls /run/credentials/holt.service
+    for name in github-read github-dispatch ntfy-token; do expect_fail "agent cannot read runtime $name" as_agent cat "/run/credentials/holt.service/$name"; done
   fi
   mode=$(sudo stat -c '%a %U:%G' "$ask" 2>/dev/null || true)
-  if [[ $mode == "750 root:holt" ]]; then
-    pass "holt-askpass is 0750 root:holt"
-  else
-    fail "holt-askpass is 0750 root:holt (got ${mode:-missing})"
-  fi
+  if [[ $mode == "750 root:holt" ]]; then pass "holt-askpass is 0750 root:holt"; else fail "holt-askpass is 0750 root:holt (got ${mode:-missing})"; fi
   expect_ok "holt can run holt-askpass" as_holt test -x "$ask"
   expect_fail "agent cannot read holt-askpass" as_agent cat "$ask"
-  expect_fail "agent cannot run holt-askpass" as_agent "$ask"
+  # A real, searchable directory, so exit 126 can only come from the 0750 root:holt mode.
+  cred_tmp=$(mktemp -d)
+  chmod 0755 "$cred_tmp"
+  rc=0
+  as_agent env CREDENTIALS_DIRECTORY="$cred_tmp" "$ask" "Password for 'https://github.com': " >/dev/null 2>&1 || rc=$?
+  rmdir "$cred_tmp"
+  if [[ $rc -eq 126 ]]; then pass "agent cannot run holt-askpass"; else fail "agent cannot run holt-askpass (exit $rc, expected 126)"; fi
 }
 # end check_credentials
 check_credentials

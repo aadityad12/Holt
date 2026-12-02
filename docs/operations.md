@@ -150,7 +150,20 @@ sudoedit /etc/holt/config.toml   # set ntfy.topic to that name
 ### Check the scopes
 
 Start the service first, so systemd has created
-`/run/credentials/holt.service`. Then:
+`/run/credentials/holt.service`. That directory is only visible in the service's
+private mount namespace: `ProtectSystem=strict` implies `PrivateMounts=yes`.
+For a direct check outside systemd, use a transient unit that loads the same
+credentials:
+
+```sh
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
+  -p LoadCredential=github-read:/etc/holt/credentials/github-read \
+  -p LoadCredential=github-dispatch:/etc/holt/credentials/github-dispatch \
+  -p LoadCredential=ntfy-token:/etc/holt/credentials/ntfy-token \
+  /usr/local/bin/holt-admin credentials check
+```
+
+Then:
 
 ```bash
 sudo -u holt env CREDENTIALS_DIRECTORY=/run/credentials/holt.service \
@@ -166,6 +179,11 @@ of `nightly.yml` on `aadityad12/oss-scout`, and 403 for the contents call. A
 answer `/v1/health`. The command prints `PASS`, `WARN`, `SKIP` or `FAIL` and
 exits `1` when something failed. A warning (14 days or fewer, or an unreadable
 expiration header) does not by itself fail the command.
+
+The GET probes report observed HTTP status codes; a `200` or `403` does not
+prove the token's complete permissions. Confirm in GitHub token settings that
+the dispatch token has Actions write access on both named repositories and
+that neither GitHub token has Contents write access.
 
 `--send-test` also publishes one message, `holt credentials check`, to
 `ntfy.topic`. Without the flag, nothing is published:
@@ -241,14 +259,14 @@ sudo ss -ltnp | grep "pid=$pid,"           # prints nothing: no TCP listener
 
 Every log line is JSON. Each request has a `reqId`. Only these request headers
 are logged: `host`, `user-agent`, `content-type`, `content-length`, `origin`
-and `referer`. `Cookie` and `Authorization` appear as `[Redacted]` when a
+and `referer`. `Cookie` and `Authorization` appear as `[redacted]` when a
 request sends them, and every other header is left out. A request URL is logged
 as its path only: no scheme, user name, password, host, query string or
 fragment, so `GET http://user:pass@host/x?token=1` is logged as `/x`. A
 `referer` is logged as origin and path (`https://holt.example.ts.net/page`),
 and left out when it is not an absolute http or https URL.
 
-Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
+Any field named `token`, `secret`, `password` or `code` is `[redacted]` at any
 depth, and so is any part of a string that looks like a token (`ghp_`, `gho_`,
 `ghu_`, `ghs_`, `ghr_` or `github_pat_` GitHub tokens, `tk_` ntfy tokens). The
 exact values loaded from the credential files are removed the same way, even
@@ -429,7 +447,7 @@ preflight instead, in this order, and stops at the first problem:
 
 Config problems (steps 1 and 2) and credential problems (step 3) exit with
 `78` before anything is created, and
-the unit does not restart the process (`RestartPreventExitStatus=78`). The
+the unit does not restart the process (`RestartPreventExitStatus=78 243`). The
 server waits up to three seconds for the problem lines to reach `stderr`, then
 exits `78` even if the reader has gone or stopped reading, and also when a
 `SIGTERM` arrives meanwhile. Lines that did not fit in that time are lost. Other
@@ -437,6 +455,12 @@ failures, such as an unwritable `data_dir` or a second instance, exit `1`. They
 are restarted by `Restart=on-failure`. The unit allows five starts in 60 seconds.
 Manual `systemctl start holt` and `systemctl restart holt` also count toward
 `StartLimitBurst`, and `sudo systemctl reset-failed holt` clears the counter.
+
+systemd itself stops the unit with status `243/CREDENTIALS` when it cannot load
+a `LoadCredential=` file (for example `/etc/holt/credentials/github-read` is
+missing or unreadable). That happens before Holt runs, so it never reaches the
+`78` path; `RestartPreventExitStatus=78 243` keeps the unit stopped for both.
+Fix the file, then `sudo systemctl reset-failed holt && sudo systemctl start holt`.
 
 ### Verify readiness with a user service
 
@@ -670,7 +694,7 @@ empty), `result` (`ok`, `refused` or `error`), `detail`, `prev_hash` and
   action: callers store a length and a SHA-256 instead (`body_bytes`,
   `body_sha256`).
 - `detail`, `actor`, `peer` and `target` go through the same redaction as the
-  log, so a secret key or a token-looking value becomes `[Redacted]`. An
+  log, so a secret key or a token-looking value becomes `[redacted]`. An
   action name containing token-looking text is rejected.
 - A `detail` longer than 1024 bytes is replaced by
   `{"_truncated":true,"_bytes":<original size>,"_head":"<start of the JSON>"}`,

@@ -342,8 +342,8 @@ describe("detail", () => {
       });
       const [row] = rows(db);
       expect(JSON.stringify(row)).not.toContain(token);
-      expect(JSON.parse(row?.detail ?? "")).toEqual({ version: "before [Redacted] after" });
-      expect(row?.target).toBe("owner/repo with [Redacted] in it");
+      expect(JSON.parse(row?.detail ?? "")).toEqual({ version: "before [redacted] after" });
+      expect(row?.target).toBe("owner/repo with [redacted] in it");
     } finally {
       db.close();
     }

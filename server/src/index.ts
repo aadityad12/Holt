@@ -6,6 +6,7 @@ import {
   resolveConfigPath,
 } from "./config.js";
 import { CredentialsError } from "./credentials.js";
+import { redactText } from "./redact.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { startServer, type RunningServer } from "./runtime.js";
 
@@ -60,7 +61,9 @@ async function reportStartFailure(error: unknown, configPath: string): Promise<n
   const isCredentials = error instanceof CredentialsError;
   const lines = isConfig
     ? formatConfigProblems(error, configPath)
-    : [`holt: failed to start: ${error instanceof Error ? error.message : String(error)}`];
+    : [
+        `holt: failed to start: ${redactText(error instanceof Error ? error.message : String(error))}`,
+      ];
   // process.exit can discard buffered writes when stderr is a pipe, so wait
   // for them, but only as long as REPORT_TIMEOUT_MS.
   await writeDiagnostics(`${lines.join("\n")}\n`);

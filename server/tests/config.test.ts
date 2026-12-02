@@ -105,6 +105,33 @@ describe("config parsing", () => {
     );
   });
 
+  it.each([
+    "http://localhost:2586",
+    "https://localhost",
+    "https://app.localhost",
+    "https://10.0.0.5",
+    "https://192.168.1.2:8443",
+    "https://[::1]",
+    "http://[::2]:2586",
+  ])("rejects ntfy base_url %j", (url) => {
+    expect(problemsOf(`${VALID}\n[ntfy]\nbase_url = "${url}"`)[0]).toMatch(/^ntfy\.base_url:/);
+  });
+
+  it.each([
+    "http://127.0.0.1:2586",
+    "http://[::1]:2586",
+    "https://ntfy.sh",
+    "https://ntfy.example.ts.net",
+  ])("accepts ntfy base_url %j", (url) => {
+    expect(accepted(`${VALID}\n[ntfy]\nbase_url = "${url}"`).ntfy.base_url).toBe(url);
+  });
+
+  it.each([".", "./x", "x/.", "owner/.", "./."])("rejects dot repo name %j", (repo) => {
+    expect(problemsOf(`${VALID}\n[github]\ndata_repo = "${repo}"`)[0]).toMatch(
+      /^github\.data_repo:/,
+    );
+  });
+
   it("fails when public_origin is missing", () => {
     expect(problemsOf('data_dir = "/var/lib/holt"')).toEqual(["public_origin: is required"]);
   });
