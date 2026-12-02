@@ -1,6 +1,23 @@
-import { StrictMode } from "react";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.js";
+import "./styles/app.css";
+import { registerServiceWorker } from "./sw-register.js";
+import { initTheme } from "./theme.js";
+
+initTheme();
+
+function Root() {
+  const [applyUpdate, setApplyUpdate] = useState<(() => void) | null>(null);
+
+  useEffect(() => {
+    void registerServiceWorker((apply) => {
+      setApplyUpdate(() => apply);
+    });
+  }, []);
+
+  return <App updateAvailable={applyUpdate !== null} onApplyUpdate={() => applyUpdate?.()} />;
+}
 
 const container = document.getElementById("root");
 if (!container) {
@@ -9,6 +26,6 @@ if (!container) {
 
 createRoot(container).render(
   <StrictMode>
-    <App />
+    <Root />
   </StrictMode>,
 );

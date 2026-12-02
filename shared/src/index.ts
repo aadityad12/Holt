@@ -1,2 +1,12 @@
-// Shared types and zod schemas used by both server and web live here.
-export {};
+export {
+  apiErrorSchema,
+  auditEntrySchema,
+  auditResponseSchema,
+  auditResultSchema,
+  databaseStatusSchema,
+  statusResponseSchema,
+  type ApiErrorBody,
+  type AuditEntryDto,
+  type AuditResponse,
+  type StatusResponse,
+} from "./schemas.js";
