@@ -77,9 +77,9 @@ sudo deploy/provision.sh
 sudo deploy/provision.sh
 ```
 
-Then continue with step 3 above (log in `claude` and `codex` as `agent`), and
-run `deploy/verify-boundary.sh` once Holt is running and `tailscale serve` is
-set up (see "Holt over Tailscale").
+Then log in `claude` and `codex` as `agent` (step 3 of the previous section),
+and run `deploy/verify-boundary.sh` once Holt is running and `tailscale serve`
+is set up (see "Holt over Tailscale").
 
 If `provision.sh` lists anything under "Needs your attention", fix it and run it
 again.

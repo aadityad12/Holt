@@ -203,6 +203,43 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
     });
   });
 
+  it("preserves address family and rejects non-host prefixes in Addresses and AllowedIPs", async () => {
+    const cases = {
+      // An IPv6 /32 prefix on an IPv4-mapped address must never compare equal to an IPv4 /32 host route.
+      mappedPrefix: whoisBody(OWNER_LOGIN, {
+        node: {
+          Addresses: [`${PHONE}/32`],
+          AllowedIPs: [`::ffff:${PHONE}/32`],
+        },
+      }),
+      // A subnet or default route placed inside Addresses must never exempt the same route in AllowedIPs.
+      subnetInAddresses: whoisBody(OWNER_LOGIN, {
+        node: {
+          Addresses: [`${PHONE}/32`, "192.168.1.0/24"],
+          AllowedIPs: [`${PHONE}/32`, "192.168.1.0/24"],
+        },
+      }),
+      defaultRouteInAddresses: whoisBody(OWNER_LOGIN, {
+        node: {
+          Addresses: [`${PHONE}/32`, "0.0.0.0/0"],
+          AllowedIPs: [`${PHONE}/32`, "0.0.0.0/0"],
+        },
+      }),
+    };
+    for (const [label, body] of Object.entries(cases)) {
+      await withFake({ nodes: { [`${PHONE}:0`]: body } }, async (fake) => {
+        const identity = createTailnetIdentity({
+          ownerLogin: OWNER_LOGIN,
+          socketPath: fake.socketPath,
+        });
+        expect(await identity.check(from(PHONE)), label).toMatchObject({
+          ok: false,
+          reason: "routing_node",
+        });
+      });
+    }
+  });
+
   it("unmaps IPv4-mapped addresses on the box's own side as well", async () => {
     await withFake(
       { nodes, self: { ID: BOX_ID, TailscaleIPs: ["::ffff:100.64.0.1", "fd7a:115c:a1e0::1"] } },

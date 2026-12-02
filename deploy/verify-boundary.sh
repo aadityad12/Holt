@@ -231,7 +231,8 @@ fi
 HOLT_WEB_SOCKET=/run/holt/web.sock
 HOLT_DB=/var/lib/holt/holt.db
 check_holt_web() {
-  local code curl_exit dns audited response headers body url pid sockets ss_exit listeners
+  local code curl_exit dns response headers body url pid sockets ss_exit listeners
+  local status_json before_id probe_row dedup_row peer_ok self_ips ip reason peer
   if ! sudo test -S "$HOLT_WEB_SOCKET"; then
     fail "holt web socket exists ($HOLT_WEB_SOCKET; is the holt service running?)"
     return
@@ -251,7 +252,9 @@ check_holt_web() {
   else
     fail "agent cannot connect to the holt web socket (curl exit $code, expected 7)"
   fi
-  dns=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty | rtrimstr(".")')
+  status_json=$(tailscale status --json 2>/dev/null)
+  dns=$(jq -r '.Self.DNSName // empty | rtrimstr(".")' <<<"$status_json" 2>/dev/null)
+  self_ips=$(jq -r '(.Self.TailscaleIPs // [])[]' <<<"$status_json" 2>/dev/null)
   if [[ -z $dns ]]; then
     fail "the box's own tailnet name is known (tailscale status)"
   else
@@ -269,7 +272,9 @@ check_holt_web() {
     # address, which holt refuses (own-node rule), whoever is logged in. The 403
     # must be holt's own, not another proxy's: holt's refusal has the
     # X-Content-Type-Options: nosniff header and the body {"error":"forbidden"},
-    # and holt must have audited it as request.refused with the reason own_node.
+    # and holt must have audited this probe as request.refused with own_node.
+    before_id=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+      "SELECT COALESCE(MAX(id), 0) FROM audit" 2>/dev/null)
     url="https://$dns/api/status"
     response=$(as_agent curl -s -i --max-time 10 "$url" 2>/dev/null)
     curl_exit=$?
@@ -284,14 +289,44 @@ check_holt_web() {
     elif grep -qiE '^x-content-type-options:[[:space:]]*nosniff[[:space:]]*$' <<<"$headers" &&
       [[ $body == '{"error":"forbidden"}' ]]; then
       pass "a request from the box to $url gets 403 from holt (own-node rule)"
-      # Holt writes at most one such row a minute for this peer, so a row from
-      # the last minute covers this request or the one that made it.
-      audited=$(as_holt sqlite3 -readonly "$HOLT_DB" \
-        "SELECT count(*) FROM audit WHERE action = 'request.refused' AND json_extract(detail, '\$.reason') = 'own_node' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds')" 2>/dev/null)
-      if [[ $audited =~ ^[1-9][0-9]*$ ]]; then
-        pass "holt audited the refusal as request.refused with reason own_node"
+      if [[ ! $before_id =~ ^[0-9]+$ ]]; then
+        fail "holt audited the refusal as request.refused with reason own_node (could not read $HOLT_DB before probe)"
       else
-        fail "holt audited the refusal as request.refused with reason own_node (no such row in the last minute of $HOLT_DB)"
+        # First check any new request.refused row written for /api/status by
+        # this probe. If holt wrote a row with another reason (for example
+        # lookup_failed or no_owner), fail immediately even if an older
+        # own_node row exists. Only when no new row was written (60s refusal
+        # deduplication for the same peer and reason) fall back to the newest
+        # row from the last 60s for /api/status from one of this box's own IPs.
+        probe_row=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+          "SELECT COALESCE(json_extract(detail, '\$.reason'), '') || '|' || COALESCE(peer, '') FROM audit WHERE id > $before_id AND action = 'request.refused' AND json_extract(detail, '\$.route') = '/api/status' ORDER BY id DESC LIMIT 1" 2>/dev/null)
+        if [[ $? -ne 0 ]]; then
+          fail "holt audited the refusal as request.refused with reason own_node (could not read $HOLT_DB)"
+        else
+          if [[ -z $probe_row ]]; then
+            dedup_row=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+              "SELECT COALESCE(json_extract(detail, '\$.reason'), '') || '|' || COALESCE(peer, '') FROM audit WHERE action = 'request.refused' AND json_extract(detail, '\$.route') = '/api/status' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds') ORDER BY id DESC LIMIT 1" 2>/dev/null)
+            probe_row=$dedup_row
+          fi
+          reason=${probe_row%%|*}
+          peer=${probe_row#*|}
+          peer_ok=0
+          if [[ -n $self_ips && -n $peer ]]; then
+            while IFS= read -r ip; do
+              if [[ -n $ip && $ip == "$peer" ]]; then
+                peer_ok=1
+                break
+              fi
+            done <<<"$self_ips"
+          fi
+          if [[ $reason == own_node && $peer_ok == 1 ]]; then
+            pass "holt audited the refusal as request.refused with reason own_node"
+          elif [[ -n $reason ]]; then
+            fail "holt audited the refusal as request.refused with reason own_node (got reason=$reason peer=${peer:-none})"
+          else
+            fail "holt audited the refusal as request.refused with reason own_node (no matching row in $HOLT_DB)"
+          fi
+        fi
       fi
     else
       fail "a request from the box to $url gets 403, but not from holt (no nosniff header and {\"error\":\"forbidden\"} body)"

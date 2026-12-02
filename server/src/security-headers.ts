@@ -68,35 +68,64 @@ export function applySecurityHeaders(reply: FastifyReply, api: boolean): void {
 const CSP_HEADER = "content-security-policy";
 const enforced = new WeakSet<ServerResponse>();
 
-/** Removes `names` (lower case) from the headers a writeHead call passes; returns what it held of CSP. */
-function takeHeaders(headers: unknown, names: ReadonlySet<string>): unknown[] {
-  // Returns the values taken for the Content-Security-Policy header only.
+/**
+ * Returns a shallow copy of a writeHead headers argument with `names` (lower
+ * case) omitted, without mutating caller-owned objects or arrays, plus any CSP
+ * values found inside it.
+ */
+function filterHeaders(
+  headers: unknown,
+  names: ReadonlySet<string>,
+): { value: unknown; taken: unknown[] } {
   const taken: unknown[] = [];
   if (Array.isArray(headers)) {
     // Flat [name, value, name, value] or [[name, value], ...].
     const nested = headers.length > 0 && Array.isArray(headers[0]);
-    const step = nested ? 1 : 2;
-    for (let index = headers.length - step; index >= 0; index -= step) {
-      const name = nested ? (headers[index] as unknown[])[0] : headers[index];
-      if (typeof name === "string" && names.has(name.toLowerCase())) {
-        const removed = headers.splice(index, step) as unknown[];
-        if (name.toLowerCase() === CSP_HEADER) {
-          taken.push(nested ? (removed[0] as unknown[])[1] : removed[1]);
+    const filtered: unknown[] = [];
+    if (nested) {
+      for (const pair of headers) {
+        const entry = Array.isArray(pair) ? (pair as unknown[]) : [];
+        const name = entry[0];
+        if (typeof name === "string" && names.has(name.toLowerCase())) {
+          if (name.toLowerCase() === CSP_HEADER) {
+            taken.push(entry[1]);
+          }
+        } else {
+          filtered.push(pair);
+        }
+      }
+    } else {
+      for (let index = 0; index < headers.length; index += 2) {
+        const name = headers[index];
+        if (typeof name === "string" && names.has(name.toLowerCase())) {
+          if (name.toLowerCase() === CSP_HEADER) {
+            taken.push(headers[index + 1]);
+          }
+        } else {
+          filtered.push(name);
+          if (index + 1 < headers.length) {
+            filtered.push(headers[index + 1]);
+          }
         }
       }
     }
-  } else if (typeof headers === "object" && headers !== null) {
+    return { value: filtered, taken };
+  }
+  if (typeof headers === "object" && headers !== null) {
     const bag = headers as Record<string, unknown>;
+    const filtered: Record<string, unknown> = {};
     for (const name of Object.keys(bag)) {
       if (names.has(name.toLowerCase())) {
         if (name.toLowerCase() === CSP_HEADER) {
           taken.push(bag[name]);
         }
-        delete bag[name];
+      } else {
+        filtered[name] = bag[name];
       }
     }
+    return { value: filtered, taken };
   }
-  return taken;
+  return { value: headers, taken };
 }
 
 /**
@@ -120,8 +149,11 @@ export function enforceSecurityHeadersAtWrite(res: ServerResponse, api: boolean)
   ]);
   res.writeHead = ((...args: unknown[]): ServerResponse => {
     const held: unknown[] = [res.getHeader(CSP_HEADER)];
+    const nextArgs: unknown[] = [args[0]];
     for (const argument of args.slice(1)) {
-      held.push(...takeHeaders(argument, names));
+      const { value, taken } = filterHeaders(argument, names);
+      nextArgs.push(value);
+      held.push(...taken);
     }
     const policies = enforcedPolicies(
       held.flatMap((value) => (Array.isArray(value) ? value : [value])),
@@ -133,6 +165,6 @@ export function enforceSecurityHeadersAtWrite(res: ServerResponse, api: boolean)
     if (api) {
       res.setHeader("cache-control", "no-store");
     }
-    return original(...args);
+    return original(...nextArgs);
   }) as ServerResponse["writeHead"];
 }

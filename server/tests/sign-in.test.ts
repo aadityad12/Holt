@@ -1114,6 +1114,29 @@ describe("response headers", () => {
         reply.raw.writeHead(200, { "Content-Type": "text/plain", "Content-Security-Policy": "x" });
         reply.raw.end("raw");
       });
+      const frozenHeaders = Object.freeze({
+        "Content-Type": "text/plain",
+        "Content-Security-Policy": "default-src *",
+        "X-Custom": "kept",
+      });
+      const frozenArray = Object.freeze([
+        "Content-Type",
+        "text/plain",
+        "Content-Security-Policy",
+        "default-src *",
+        "X-Custom",
+        "kept",
+      ]);
+      s.app.get("/api/test-raw-frozen-obj", async (_request, reply) => {
+        reply.hijack();
+        reply.raw.writeHead(200, frozenHeaders);
+        reply.raw.end("frozen-obj");
+      });
+      s.app.get("/api/test-raw-frozen-arr", async (_request, reply) => {
+        reply.hijack();
+        reply.raw.writeHead(200, frozenArray as unknown as Record<string, string>);
+        reply.raw.end("frozen-arr");
+      });
       const cookie = await s.signIn();
       const policies = (response: LightMyRequestResponse): string[] =>
         [response.headers["content-security-policy"] ?? []].flat();
@@ -1133,6 +1156,15 @@ describe("response headers", () => {
       expect(raw.body).toBe("raw");
       expect(policies(raw)).toEqual([CONTENT_SECURITY_POLICY, "x"]);
       expect(raw.headers["x-content-type-options"]).toBe("nosniff");
+      for (const route of ["/api/test-raw-frozen-obj", "/api/test-raw-frozen-arr"]) {
+        const res = await s.request({ url: route, headers: { cookie } });
+        expect(res.statusCode, route).toBe(200);
+        expect(policies(res), route).toEqual([CONTENT_SECURITY_POLICY, "default-src *"]);
+        expect(res.headers["x-custom"], route).toBe("kept");
+        expect(res.headers["x-content-type-options"], route).toBe("nosniff");
+      }
+      expect(frozenHeaders["Content-Security-Policy"]).toBe("default-src *");
+      expect(frozenArray).toContain("Content-Security-Policy");
     });
   });
 

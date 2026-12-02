@@ -299,7 +299,19 @@ sudo() {
   esac
 }
 as_holt() {
-  if [[ $1 == sqlite3 ]]; then printf '%s\n' "$AUDIT_COUNT"; return "$AUDIT_EXIT"; fi
+  if [[ $1 == sqlite3 ]]; then
+    local query="${*: -1}"
+    if [[ $query == *"MAX(id)"* ]]; then
+      printf '%s\n' "$AUDIT_BEFORE_ID"
+      return "$AUDIT_BEFORE_EXIT"
+    elif [[ $query == *"WHERE id >"* ]]; then
+      printf '%s\n' "$AUDIT_PROBE_ROW"
+      return "$AUDIT_EXIT"
+    else
+      printf '%s\n' "$AUDIT_DEDUP_ROW"
+      return "$AUDIT_EXIT"
+    fi
+  fi
   printf '%s' "$HOLT_HEALTH"
 }
 as_agent() {
@@ -316,7 +328,9 @@ as_agent() {
   return 98
 }
 tailscale() {
-  if [[ $1 == status ]]; then printf '%s' '{"Self":{"DNSName":"holt.example.ts.net."}}'; fi
+  if [[ $1 == status ]]; then
+    printf '%s' '{"Self":{"DNSName":"holt.example.ts.net.","TailscaleIPs":["100.64.0.1","fd7a:115c:a1e0::1"]}}'
+  fi
   if [[ $1 == serve ]]; then printf '%s' "$SERVE_JSON"; fi
 }
 systemctl() { printf '%s\n' "$MAIN_PID"; }
@@ -340,7 +354,10 @@ GOOD_WEB = {
     "OWN_NODE_RESPONSE": raw_response(),
     "OWN_NODE_EXIT": "0",
     "SERVE_JSON": GOOD_SERVE,
-    "AUDIT_COUNT": "1",
+    "AUDIT_BEFORE_ID": "10",
+    "AUDIT_BEFORE_EXIT": "0",
+    "AUDIT_PROBE_ROW": "own_node|100.64.0.1",
+    "AUDIT_DEDUP_ROW": "",
     "AUDIT_EXIT": "0",
     "MAIN_PID": "1234",
     "SS_OUTPUT": 'LISTEN 0 4096 127.0.0.1:2586 0.0.0.0:* users:(("ntfy",pid=99,fd=3))',
@@ -479,9 +496,21 @@ class VerifyBoundaryWebTest(unittest.TestCase):
 
     def test_requires_holt_to_have_audited_the_refusal_as_own_node(self) -> None:
         # Holt's 403 whose reason was another one (or none was recorded) is not the own-node rule.
-        for count in ["0", "", "x"]:
-            with self.subTest(count=count):
-                lines = run_holt_web(AUDIT_COUNT=count)
+        bad_cases = [
+            ("no probe or dedup row", {"AUDIT_PROBE_ROW": "", "AUDIT_DEDUP_ROW": ""}),
+            (
+                "new probe row has another reason even when an older own_node row exists",
+                {"AUDIT_PROBE_ROW": "lookup_failed|100.64.0.1", "AUDIT_DEDUP_ROW": "own_node|100.64.0.1"},
+            ),
+            ("new probe row is for another peer", {"AUDIT_PROBE_ROW": "own_node|100.64.0.99"}),
+            ("dedup row has another reason", {"AUDIT_PROBE_ROW": "", "AUDIT_DEDUP_ROW": "no_owner|100.64.0.1"}),
+            ("dedup row is for another peer", {"AUDIT_PROBE_ROW": "", "AUDIT_DEDUP_ROW": "own_node|100.64.0.99"}),
+            ("before_id unreadable", {"AUDIT_BEFORE_ID": "", "AUDIT_BEFORE_EXIT": "1"}),
+            ("probe query failed", {"AUDIT_PROBE_ROW": "", "AUDIT_EXIT": "1"}),
+        ]
+        for label, overrides in bad_cases:
+            with self.subTest(label=label):
+                lines = run_holt_web(**overrides)
                 self.assertTrue(
                     any(
                         line.startswith(
@@ -491,16 +520,18 @@ class VerifyBoundaryWebTest(unittest.TestCase):
                     ),
                     lines,
                 )
-        lines = run_holt_web(AUDIT_COUNT="", AUDIT_EXIT="1")
-        self.assertTrue(any(line.startswith("FAIL  holt audited the refusal") for line in lines))
+        # Deduplicated re-run within 60s (no new row written, recent own_node row for box's own IP) passes.
+        lines = run_holt_web(AUDIT_PROBE_ROW="", AUDIT_DEDUP_ROW="own_node|fd7a:115c:a1e0::1")
+        self.assertIn("PASS  holt audited the refusal as request.refused with reason own_node", lines)
         # No audit check when the 403 was not holt's.
-        lines = run_holt_web(OWN_NODE_RESPONSE=raw_response("403", ("content-type: text/html",), "x"), AUDIT_COUNT="1")
+        lines = run_holt_web(OWN_NODE_RESPONSE=raw_response("403", ("content-type: text/html",), "x"))
         self.assertFalse(any("audited" in line for line in lines), lines)
 
     def test_queries_the_audit_log_for_own_node_refusals_as_holt(self) -> None:
         text = VERIFY_BOUNDARY.read_text()
         self.assertIn("as_holt sqlite3 -readonly", text)
-        self.assertIn("json_extract(detail, '\\$.reason') = 'own_node'", text)
+        self.assertIn("WHERE id > $before_id", text)
+        self.assertIn("json_extract(detail, '\\$.route') = '/api/status'", text)
 
     def test_fails_when_ss_fails_instead_of_passing_for_no_listeners(self) -> None:
         for exit_code in ["1", "127"]:

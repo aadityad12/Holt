@@ -253,21 +253,35 @@ function optionalList(value: unknown): unknown[] {
 }
 
 /**
- * `address/length` in canonical form (a bare address is a host route: /32 or
- * /128), or undefined when it is not one.
+ * A canonical host prefix (`<ipv4>/32` or `<ipv6>/128`, with a bare address
+ * treated as a host route), preserving address family without unmapping
+ * IPv4-mapped IPv6 addresses. Non-host CIDR prefixes return undefined so a
+ * subnet or default route can never be exempted as a node's own address.
  */
-function canonicalPrefix(text: string): string | undefined {
+function canonicalHostPrefix(text: string): string | undefined {
   const [address = "", length, ...rest] = text.split("/");
-  const ip = canonicalIp(address);
-  if (ip === undefined || rest.length > 0) {
+  if (rest.length > 0 || !/^[0-9A-Fa-f:.]{2,45}$/.test(address)) {
     return undefined;
   }
-  const bits = isIP(ip) === 4 ? 32 : 128;
-  if (length !== undefined && !/^\d{1,3}$/.test(length)) {
+  const family = isIP(address);
+  if (family !== 4 && family !== 6) {
     return undefined;
   }
-  const size = length === undefined ? bits : Number(length);
-  return size <= bits ? `${ip}/${size}` : undefined;
+  const hostBits = family === 4 ? 32 : 128;
+  if (length !== undefined) {
+    if (!/^\d{1,3}$/.test(length) || Number(length) !== hostBits) {
+      return undefined;
+    }
+  }
+  if (family === 4) {
+    return `${address}/32`;
+  }
+  try {
+    const compressed = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+    return `${compressed}/128`;
+  } catch {
+    return undefined;
+  }
 }
 
 function parseWhois(body: unknown): WhoisAnswer {
@@ -287,14 +301,20 @@ function parseWhois(body: unknown): WhoisAnswer {
     throw new LocalApiError("shape");
   }
   // A backup subnet router or exit node has no PrimaryRoutes (another node
-  // holds them) but is still allowed to carry routes: its AllowedIPs list more
-  // than its own addresses.
-  const own = new Set(
-    addresses.map((entry) => (typeof entry === "string" ? canonicalPrefix(entry) : undefined)),
-  );
+  // holds them) but is still allowed to carry routes: its AllowedIPs list
+  // prefixes beyond its own valid host addresses.
+  const own = new Set<string>();
+  for (const entry of addresses) {
+    if (typeof entry === "string") {
+      const host = canonicalHostPrefix(entry);
+      if (host !== undefined) {
+        own.add(host);
+      }
+    }
+  }
   const carriesRoutes = allowed.some((entry) => {
-    const prefix = canonicalPrefix(entry as string);
-    return prefix === undefined || !own.has(prefix);
+    const host = canonicalHostPrefix(entry as string);
+    return host === undefined || !own.has(host);
   });
   const login = optionalString(record(root["UserProfile"])?.["LoginName"]);
   return {
