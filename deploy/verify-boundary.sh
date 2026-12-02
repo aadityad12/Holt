@@ -298,9 +298,8 @@ check_holt_web() {
         # own_node row exists. Only when no new row was written (60s refusal
         # deduplication for the same peer and reason) fall back to the newest
         # row from the last 60s for /api/status from one of this box's own IPs.
-        probe_row=$(as_holt sqlite3 -readonly "$HOLT_DB" \
-          "SELECT COALESCE(json_extract(detail, '\$.reason'), '') || '|' || COALESCE(peer, '') FROM audit WHERE id > $before_id AND action = 'request.refused' AND json_extract(detail, '\$.route') = '/api/status' ORDER BY id DESC LIMIT 1" 2>/dev/null)
-        if [[ $? -ne 0 ]]; then
+        if ! probe_row=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+          "SELECT COALESCE(json_extract(detail, '\$.reason'), '') || '|' || COALESCE(peer, '') FROM audit WHERE id > $before_id AND action = 'request.refused' AND json_extract(detail, '\$.route') = '/api/status' ORDER BY id DESC LIMIT 1" 2>/dev/null); then
           fail "holt audited the refusal as request.refused with reason own_node (could not read $HOLT_DB)"
         else
           if [[ -z $probe_row ]]; then
