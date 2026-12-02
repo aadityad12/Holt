@@ -22,7 +22,24 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".map": "application/json; charset=utf-8",
 };
 
-const ASSET_EXTENSION = /\.[A-Za-z0-9]{1,12}$/;
+const KNOWN_ASSET_EXTENSIONS: ReadonlySet<string> = new Set([
+  ...Object.keys(CONTENT_TYPES),
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".avif",
+  ".woff",
+  ".ttf",
+  ".otf",
+  ".eot",
+  ".mp3",
+  ".mp4",
+  ".webm",
+  ".wasm",
+  ".xml",
+  ".pdf",
+]);
 
 /** Returns `dir` when it contains a built `index.html`, or undefined otherwise. */
 export function existingWebDistDir(dir: string = DEFAULT_WEB_DIST_DIR): string | undefined {
@@ -48,7 +65,19 @@ function matchesReservedPrefix(lowerPath: string): boolean {
     lowerPath === "/pair" ||
     lowerPath.startsWith("/pair/") ||
     lowerPath === "/pair.js" ||
-    lowerPath === "/healthz"
+    lowerPath.startsWith("/pair.js/") ||
+    lowerPath === "/healthz" ||
+    lowerPath.startsWith("/healthz/") ||
+    lowerPath.startsWith("/sw.js/")
+  );
+}
+
+function isKnownSpaRoute(lowerPath: string): boolean {
+  return (
+    lowerPath === "/" ||
+    lowerPath === "/picks" ||
+    lowerPath === "/work" ||
+    lowerPath.startsWith("/work/")
   );
 }
 
@@ -58,40 +87,50 @@ function isReservedPath(rawPath: string, decodedPath: string): boolean {
   );
 }
 
+function isMissingOrInaccessibleError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "ENOENT" || code === "ENOTDIR" || code === "EACCES" || code === "EISDIR";
+}
+
 function resolveSafeStaticFile(
   rootReal: string,
   decodedPath: string,
-): { filePath: string; relPath: string; contentType: string } | undefined {
+): { body: Buffer; relPath: string; contentType: string } | null {
   if (decodedPath.includes("\0") || decodedPath.includes("\\")) {
-    return undefined;
+    return null;
   }
   const stripped = decodedPath.replace(/^\/+/, "");
   const relPath = stripped === "" ? "index.html" : stripped;
   const segments = relPath.split("/");
   if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
-    return undefined;
+    return null;
   }
 
   const candidate = resolve(rootReal, relPath);
   if (candidate !== rootReal && !candidate.startsWith(rootReal + sep)) {
-    return undefined;
-  }
-  if (!existsSync(candidate)) {
-    return undefined;
-  }
-  const stat = lstatSync(candidate);
-  if (!stat.isFile()) {
-    return undefined;
-  }
-  const realCandidate = realpathSync(candidate);
-  if (!realCandidate.startsWith(rootReal + sep)) {
-    return undefined;
+    return null;
   }
   const contentType = CONTENT_TYPES[extname(relPath).toLowerCase()];
   if (contentType === undefined) {
-    return undefined;
+    return null;
   }
-  return { filePath: realCandidate, relPath, contentType };
+  try {
+    const stat = lstatSync(candidate);
+    if (!stat.isFile()) {
+      return null;
+    }
+    const realCandidate = realpathSync(candidate);
+    if (!realCandidate.startsWith(rootReal + sep)) {
+      return null;
+    }
+    const body = readFileSync(realCandidate);
+    return { body, relPath, contentType };
+  } catch (error) {
+    if (isMissingOrInaccessibleError(error)) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 function cacheControlFor(relPath: string): string {
@@ -104,20 +143,29 @@ function cacheControlFor(relPath: string): string {
   return "private, max-age=3600";
 }
 
-function sendStaticFile(
-  request: FastifyRequest,
+function sendStaticBuffer(
   reply: FastifyReply,
-  filePath: string,
+  body: Buffer,
   relPath: string,
   contentType: string,
 ): FastifyReply {
-  const body = readFileSync(filePath);
   void reply
     .code(200)
     .header("content-type", contentType)
     .header("cache-control", cacheControlFor(relPath))
     .header("content-length", String(body.length));
-  return reply.send(request.method === "HEAD" ? undefined : body);
+  return reply.send(body);
+}
+
+function readIndexBuffer(indexReal: string): Buffer | null {
+  try {
+    return readFileSync(indexReal);
+  } catch (error) {
+    if (isMissingOrInaccessibleError(error)) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export interface WebStaticHandler {
@@ -134,14 +182,23 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
   if (!existsSync(webDistDir) || !existsSync(indexCandidate)) {
     return undefined;
   }
-  const rootReal = realpathSync(webDistDir);
-  const indexStat = lstatSync(indexCandidate);
-  if (!indexStat.isFile()) {
-    return undefined;
-  }
-  const indexReal = realpathSync(indexCandidate);
-  if (!indexReal.startsWith(rootReal + sep)) {
-    return undefined;
+  let rootReal: string;
+  let indexReal: string;
+  try {
+    rootReal = realpathSync(webDistDir);
+    const indexStat = lstatSync(indexCandidate);
+    if (!indexStat.isFile()) {
+      return undefined;
+    }
+    indexReal = realpathSync(indexCandidate);
+    if (!indexReal.startsWith(rootReal + sep)) {
+      return undefined;
+    }
+  } catch (error) {
+    if (isMissingOrInaccessibleError(error)) {
+      return undefined;
+    }
+    throw error;
   }
 
   return {
@@ -149,16 +206,25 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
       if (request.method !== "GET" && request.method !== "HEAD") {
         return undefined;
       }
-      return sendStaticFile(request, reply, indexReal, "index.html", "text/html; charset=utf-8");
+      const indexBody = readIndexBuffer(indexReal);
+      if (indexBody === null) {
+        return undefined;
+      }
+      return sendStaticBuffer(reply, indexBody, "index.html", "text/html; charset=utf-8");
     },
     serveNotFoundFallback: (request, reply) => {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return undefined;
       }
-      const rawPath = sanitizeUrlPath(request.raw.url ?? request.url);
+      const rawTarget = request.raw.url ?? request.url;
+      if (rawTarget.startsWith("//")) {
+        return undefined;
+      }
+      const rawPath = sanitizeUrlPath(rawTarget);
       const decoded = safeDecode(rawPath);
       if (
         decoded === undefined ||
+        decoded.startsWith("//") ||
         decoded.includes("\0") ||
         decoded.includes("\\") ||
         decoded.split("/").some((seg) => seg === "." || seg === "..") ||
@@ -168,20 +234,25 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
       }
 
       const file = resolveSafeStaticFile(rootReal, decoded);
-      if (file !== undefined) {
-        return sendStaticFile(request, reply, file.filePath, file.relPath, file.contentType);
+      if (file !== null) {
+        return sendStaticBuffer(reply, file.body, file.relPath, file.contentType);
       }
 
       const lower = decoded.toLowerCase();
       if (
-        lower.startsWith("/assets/") ||
-        lower.startsWith("/icons/") ||
-        ASSET_EXTENSION.test(decoded)
+        !isKnownSpaRoute(lower) &&
+        (lower.startsWith("/assets/") ||
+          lower.startsWith("/icons/") ||
+          KNOWN_ASSET_EXTENSIONS.has(extname(lower)))
       ) {
         return undefined;
       }
 
-      return sendStaticFile(request, reply, indexReal, "index.html", "text/html; charset=utf-8");
+      const indexBody = readIndexBuffer(indexReal);
+      if (indexBody === null) {
+        return undefined;
+      }
+      return sendStaticBuffer(reply, indexBody, "index.html", "text/html; charset=utf-8");
     },
   };
 }

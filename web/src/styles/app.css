@@ -8,6 +8,7 @@
   --red: #c62828;
   --red-bg: #fdecec;
   --blue: #1a56db;
+  --on-blue: #ffffff;
   --blue-bg: #ebf2ff;
   --green: #16794f;
   --green-bg: #e7f6ee;
@@ -29,6 +30,7 @@
     --red: #f87171;
     --red-bg: #2f171a;
     --blue: #60a5fa;
+    --on-blue: #0f1115;
     --blue-bg: #17253d;
     --green: #4ade80;
     --green-bg: #142b1f;
@@ -47,6 +49,7 @@
   --red: #f87171;
   --red-bg: #2f171a;
   --blue: #60a5fa;
+  --on-blue: #0f1115;
   --blue-bg: #17253d;
   --green: #4ade80;
   --green-bg: #142b1f;
@@ -213,7 +216,7 @@ a {
   appearance: none;
   border: 1px solid var(--blue);
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-blue);
   font: inherit;
   font-size: 0.8125rem;
   font-weight: 600;
@@ -324,7 +327,7 @@ a {
   padding: 0.45rem 0.875rem;
   border-radius: 0.5rem;
   background: var(--blue);
-  color: #ffffff;
+  color: var(--on-blue);
   text-decoration: none;
   font-weight: 600;
   font-size: 0.875rem;

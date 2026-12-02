@@ -115,7 +115,7 @@ function expectSecurityHeaders(response: LightMyRequestResponse, label: string):
 }
 
 describe("Server static asset and SPA serving", () => {
-  it("enforces #6 auth on /, SPA routes, and static assets", async () => {
+  it("enforces #6 auth on /, SPA routes, and static assets, redirecting HTML navigations to /pair", async () => {
     await withSignedInStaticApp(async ({ app, request }) => {
       for (const url of [
         "/",
@@ -134,12 +134,91 @@ describe("Server static asset and SPA serving", () => {
         expect(wrongIdentity.statusCode, `wrongIdentity ${url}`).toBe(403);
         expect(wrongIdentity.json()).toEqual({ error: "forbidden" });
       }
+
+      // Signed-out browser document navigations redirect 303 -> /pair when webDistDir is set.
+      for (const [label, opts] of [
+        ["GET / Sec-Fetch-Mode", { url: "/", headers: { "sec-fetch-mode": "navigate" } }],
+        ["GET /picks Accept", { url: "/picks", headers: { accept: "text/html,*/*;q=0.8" } }],
+        ["GET /work/9 Accept", { url: "/work/9", headers: { accept: "text/html" } }],
+        ["GET /audit navigate", { url: "/audit", headers: { "sec-fetch-mode": "navigate" } }],
+        [
+          "HEAD / navigate",
+          { method: "HEAD", url: "/", headers: { "sec-fetch-mode": "navigate" } },
+        ],
+      ] as const) {
+        const res = await request({ ...opts });
+        expect(res.statusCode, label).toBe(303);
+        expect(res.headers["location"], label).toBe("/pair");
+        expect(res.headers["cache-control"], label).toBe("no-store");
+        expect(res.body, label).toBe("");
+        expectSecurityHeaders(res, label);
+      }
+
+      // Wrong identity still gets 403 even on browser document navigation.
+      const badIdentityNav = await app.inject({
+        url: "/",
+        headers: { "x-forwarded-for": OTHER, "sec-fetch-mode": "navigate", accept: "text/html" },
+      });
+      expect(badIdentityNav.statusCode).toBe(403);
+      expect(badIdentityNav.json()).toEqual({ error: "forbidden" });
+
+      // /api/*, /ws/*, upgrades, non-GET/HEAD, and non-HTML fetches still return 401.
+      for (const [label, opts] of [
+        [
+          "api navigate",
+          { url: "/api/status", headers: { "sec-fetch-mode": "navigate", accept: "text/html" } },
+        ],
+        ["double-slash api", { url: "//api/status", headers: { accept: "text/html" } }],
+        ["encoded api", { url: "/%61pi/status", headers: { accept: "text/html" } }],
+        [
+          "ws navigate",
+          { url: "/ws/session-1", headers: { "sec-fetch-mode": "navigate", accept: "text/html" } },
+        ],
+        ["double-slash ws", { url: "//ws/session-1", headers: { accept: "text/html" } }],
+        ["encoded ws", { url: "/%77s/session-1", headers: { accept: "text/html" } }],
+        [
+          "POST navigate",
+          {
+            method: "POST",
+            url: "/picks",
+            headers: { origin: ORIGIN, "sec-fetch-mode": "navigate", accept: "text/html" },
+          },
+        ],
+        [
+          "upgrade navigate",
+          {
+            url: "/picks",
+            headers: {
+              origin: ORIGIN,
+              upgrade: "websocket",
+              "sec-fetch-mode": "navigate",
+              accept: "text/html",
+            },
+          },
+        ],
+        ["Accept application/json", { url: "/", headers: { accept: "application/json" } }],
+        ["Accept text/html;q=0", { url: "/", headers: { accept: "text/html;q=0" } }],
+        ["Sec-Fetch-Mode cors", { url: "/", headers: { "sec-fetch-mode": "cors" } }],
+      ] as const) {
+        const res = await request({ ...opts });
+        expect(res.statusCode, label).toBe(401);
+        expect(res.json(), label).toEqual({ error: "unauthorized" });
+      }
     });
   });
 
   it("serves built assets and SPA fallback with #6 security headers when signed in", async () => {
     await withSignedInStaticApp(async ({ cookie, request }) => {
-      for (const url of ["/", "/picks", "/work", "/work/job-9", "/some/unknown/spa/view"]) {
+      for (const url of [
+        "/",
+        "/picks",
+        "/work",
+        "/work/job-9",
+        "/work/example.name",
+        "/work/v1.2.3",
+        "/work/foo.js",
+        "/some/unknown/spa/view",
+      ]) {
         const res = await request({ url, headers: { cookie } });
         expect(res.statusCode, url).toBe(200);
         expect(res.headers["content-type"], url).toBe("text/html; charset=utf-8");
@@ -148,9 +227,14 @@ describe("Server static asset and SPA serving", () => {
         expectSecurityHeaders(res, url);
       }
 
+      const getRoot = await request({ url: "/", headers: { cookie } });
       const headRoot = await request({ method: "HEAD", url: "/", headers: { cookie } });
       expect(headRoot.statusCode).toBe(200);
       expect(headRoot.body).toBe("");
+      expect(headRoot.headers["content-type"]).toBe(getRoot.headers["content-type"]);
+      expect(headRoot.headers["cache-control"]).toBe(getRoot.headers["cache-control"]);
+      expect(headRoot.headers["content-length"]).toBe(getRoot.headers["content-length"]);
+      expect(Number(headRoot.headers["content-length"])).toBeGreaterThan(0);
       expectSecurityHeaders(headRoot, "HEAD /");
 
       const js = await request({ url: "/assets/index-abc123.js", headers: { cookie } });
@@ -193,6 +277,11 @@ describe("Server static asset and SPA serving", () => {
       expect(pair.statusCode).toBe(200);
       expect(pair.body).toContain('<script src="/pair.js" defer></script>');
 
+      const pairJs = await request({ url: "/pair.js" });
+      expect(pairJs.statusCode).toBe(200);
+      expect(pairJs.body).toContain('window.location.assign("/")');
+      expect(pairJs.body).not.toContain('"/audit"');
+
       const audit = await request({ url: "/audit", headers: { cookie } });
       expect(audit.statusCode).toBe(200);
       expect(audit.headers["content-security-policy"]).toBe(AUDIT_PAGE_CSP);
@@ -205,13 +294,22 @@ describe("Server static asset and SPA serving", () => {
         "/api/missing",
         "/API/missing",
         "/%61pi/missing",
+        "//api/status",
+        "//anything",
         "/ws",
         "/ws/session-1",
         "/WS/session-1",
         "/%77s/session-1",
         "/audit/extra",
         "/pair/extra",
+        "/pair.js/",
+        "/pair.js/extra",
+        "/healthz/",
+        "/healthz/extra",
+        "/sw.js/",
+        "/sw.js/extra",
         "/assets/does-not-exist.js",
+        "/assets/index-abc123.js/sub",
         "/icons/missing.png",
         "/favicon.ico",
         "/escape.txt",

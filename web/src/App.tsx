@@ -7,6 +7,7 @@ import {
   NavLink,
   Route,
   Routes,
+  useLocation,
   useParams,
 } from "react-router-dom";
 import { fetchStatus, UnauthorizedError } from "./api.js";
@@ -137,26 +138,6 @@ function WorkPage() {
   );
 }
 
-function PairPage() {
-  return (
-    <section aria-labelledby="pair-heading">
-      <h1 id="pair-heading" className="page-title">
-        Pair this device
-      </h1>
-      <p className="page-lead">
-        Device pairing uses the server-rendered pairing page with a one-time code from{" "}
-        <code>holt-admin pair</code>.
-      </p>
-      <div className="card">
-        <p>Open the pairing page to enter a new device code.</p>
-        <a href="/pair" className="btn-link">
-          Open pairing page
-        </a>
-      </div>
-    </section>
-  );
-}
-
 function NotFoundPage() {
   return (
     <section aria-labelledby="not-found-heading">
@@ -186,9 +167,11 @@ function AppShell({
   updateAvailable = false,
   onApplyUpdate,
 }: Omit<AppProps, "initialEntries">) {
+  const { pathname } = useLocation();
   const { preference, setPreference } = useTheme();
   const [syncState, setSyncState] = useState<SyncState>("syncing");
   const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [unauthorized, setUnauthorized] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -197,6 +180,7 @@ function AppShell({
     runner(controller.signal).then(
       (nextStatus) => {
         if (!controller.signal.aborted) {
+          setUnauthorized(false);
           setStatus(nextStatus);
           setSyncState("synced");
         }
@@ -206,8 +190,9 @@ function AppShell({
           return;
         }
         if (error instanceof UnauthorizedError) {
-          // Clear any previously rendered status data immediately on 401.
+          // Clear any previously rendered status data and unmount the shell immediately on 401.
           setStatus(null);
+          setUnauthorized(true);
           setSyncState("error");
           return;
         }
@@ -217,7 +202,11 @@ function AppShell({
     return () => {
       controller.abort();
     };
-  }, [loadStatus]);
+  }, [loadStatus, pathname]);
+
+  if (unauthorized) {
+    return null;
+  }
 
   return (
     <div className="app-shell">
@@ -275,7 +264,6 @@ function AppShell({
             <Route path="/picks" element={<PicksPage />} />
             <Route path="/work" element={<WorkPage />} />
             <Route path="/work/:id" element={<WorkPage />} />
-            <Route path="/pair" element={<PairPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </main>

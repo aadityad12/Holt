@@ -10,6 +10,9 @@ const PRECACHE_ASSETS = [
   "/icons/icon-512.png",
   "/icons/icon-512-maskable.png",
 ];
+const PRECACHE_SET = new Set(PRECACHE_ASSETS);
+
+const EXCLUDED_PREFIXES = ["/api", "/ws", "/audit", "/pair", "/pair.js", "/healthz", "/sw.js"];
 
 function safeDecode(pathname) {
   try {
@@ -19,60 +22,69 @@ function safeDecode(pathname) {
   }
 }
 
-function matchesExcludedPrefix(lowerPath) {
-  return (
-    lowerPath === "/api" ||
-    lowerPath.startsWith("/api/") ||
-    lowerPath === "/ws" ||
-    lowerPath.startsWith("/ws/") ||
-    lowerPath === "/audit" ||
-    lowerPath.startsWith("/audit/") ||
-    lowerPath === "/pair" ||
-    lowerPath.startsWith("/pair/") ||
-    lowerPath === "/pair.js" ||
-    lowerPath === "/healthz" ||
-    lowerPath === "/sw.js"
-  );
+function normalizeSlashes(pathname) {
+  return pathname.replace(/\/+/g, "/");
+}
+
+function matchesExcludedPrefix(path) {
+  const lower = normalizeSlashes(path).toLowerCase();
+  return EXCLUDED_PREFIXES.some((prefix) => lower === prefix || lower.startsWith(prefix + "/"));
 }
 
 function isExcludedPath(pathname) {
-  return (
-    matchesExcludedPrefix(pathname.toLowerCase()) ||
-    matchesExcludedPrefix(safeDecode(pathname).toLowerCase())
-  );
+  return matchesExcludedPrefix(pathname) || matchesExcludedPrefix(safeDecode(pathname));
 }
 
 function isHtmlShellPath(pathname) {
   return pathname === "/" || pathname === "/index.html";
 }
 
-function isStaticAssetPath(pathname) {
-  if (isExcludedPath(pathname)) {
+function headerValue(response, name) {
+  if (!response || !response.headers || typeof response.headers.get !== "function") {
+    return "";
+  }
+  return response.headers.get(name) || "";
+}
+
+function hasNoStore(cacheControl) {
+  return cacheControl
+    .toLowerCase()
+    .split(",")
+    .some((directive) => directive.trim() === "no-store");
+}
+
+function isCacheableResponse(response, requireHtml) {
+  if (
+    !response ||
+    response.status !== 200 ||
+    response.redirected === true ||
+    response.type !== "basic"
+  ) {
     return false;
   }
-  return (
-    isHtmlShellPath(pathname) ||
-    pathname === "/manifest.webmanifest" ||
-    pathname.startsWith("/assets/") ||
-    pathname.startsWith("/icons/")
-  );
+  if (hasNoStore(headerValue(response, "cache-control"))) {
+    return false;
+  }
+  if (requireHtml) {
+    const contentType = headerValue(response, "content-type").trim().toLowerCase();
+    if (!contentType.startsWith("text/html")) {
+      return false;
+    }
+  }
+  return true;
 }
 
-function isCacheableResponse(response) {
-  return Boolean(response && response.ok && response.type === "basic");
-}
-
-async function networkFirstShell(request) {
+async function networkFirstShell(request, cacheKey) {
   const cache = await caches.open(CACHE_NAME);
   try {
     const response = await fetch(request);
-    if (isCacheableResponse(response)) {
-      await cache.put(request, response.clone());
+    if (isCacheableResponse(response, true)) {
+      await cache.put(cacheKey, response.clone());
     }
     return response;
   } catch (error) {
     const cached =
-      (await cache.match(request)) ||
+      (await cache.match(cacheKey)) ||
       (await cache.match("/index.html")) ||
       (await cache.match("/"));
     if (cached) {
@@ -82,15 +94,15 @@ async function networkFirstShell(request) {
   }
 }
 
-async function cacheFirstAsset(request) {
+async function cacheFirstAsset(request, cacheKey) {
   const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(request);
+  const cached = await cache.match(cacheKey);
   if (cached) {
     return cached;
   }
   const response = await fetch(request);
-  if (isCacheableResponse(response)) {
-    await cache.put(request, response.clone());
+  if (isCacheableResponse(response, false)) {
+    await cache.put(cacheKey, response.clone());
   }
   return response;
 }
@@ -113,10 +125,14 @@ self.addEventListener("install", (event) => {
     caches.open(CACHE_NAME).then(async (cache) => {
       await Promise.all(
         PRECACHE_ASSETS.map(async (asset) => {
-          const response = await fetch(asset, { cache: "no-cache" });
-          if (isCacheableResponse(response)) {
-            await cache.put(asset, response);
+          if (isExcludedPath(asset)) {
+            throw new Error(`Refusing to precache excluded path: ${asset}`);
           }
+          const response = await fetch(asset, { cache: "no-cache" });
+          if (!isCacheableResponse(response, isHtmlShellPath(asset))) {
+            throw new Error(`Precache fetch failed for ${asset}: status ${response.status}`);
+          }
+          await cache.put(asset, response);
         }),
       );
     }),
@@ -158,13 +174,21 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (isHtmlShellPath(url.pathname)) {
-    event.respondWith(networkFirstShell(request));
+  if (url.search !== "") {
+    if (request.mode === "navigate") {
+      event.respondWith(networkOnlyWithOfflineShell(request));
+    }
     return;
   }
 
-  if (isStaticAssetPath(url.pathname)) {
-    event.respondWith(cacheFirstAsset(request));
+  const cacheKey = url.pathname;
+  if (isHtmlShellPath(cacheKey)) {
+    event.respondWith(networkFirstShell(request, cacheKey));
+    return;
+  }
+
+  if (PRECACHE_SET.has(cacheKey)) {
+    event.respondWith(cacheFirstAsset(request, cacheKey));
     return;
   }
 

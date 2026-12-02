@@ -1,5 +1,7 @@
 import { statusResponseSchema, type StatusResponse } from "@holt/shared";
-import type { z } from "zod";
+import { z } from "zod";
+
+z.config({ jitless: true });
 
 export class UnauthorizedError extends Error {
   constructor() {
@@ -20,7 +22,7 @@ export class ApiResponseError extends Error {
 
 export function redirectToPair(): void {
   if (typeof window !== "undefined") {
-    window.location.assign("/pair");
+    window.location.replace("/pair");
   }
 }
 
@@ -43,8 +45,6 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions<T>)
   if (options.json !== undefined) {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(options.json);
-  } else if (method !== "GET" && method !== "HEAD") {
-    headers["Content-Type"] = "application/json";
   }
 
   const init: RequestInit = {

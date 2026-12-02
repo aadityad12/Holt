@@ -1227,4 +1227,19 @@ describe("response headers", () => {
       }
     });
   });
+
+  it("keeps 401 and /audit redirect when webDistDir is not configured", async () => {
+    await withSignIn(async (s) => {
+      const navAudit = await s.request({
+        url: "/audit",
+        headers: { "sec-fetch-mode": "navigate", accept: "text/html" },
+      });
+      expect(navAudit.statusCode).toBe(401);
+      expect(navAudit.json()).toEqual({ error: "unauthorized" });
+
+      const pairJs = await s.request({ url: "/pair.js" });
+      expect(pairJs.statusCode).toBe(200);
+      expect(pairJs.body).toContain('window.location.assign("/audit")');
+    });
+  });
 });

@@ -86,6 +86,14 @@ function isApiPath(path: string | undefined): boolean {
   return lower === "/api" || lower.startsWith("/api/");
 }
 
+function isWsPath(path: string | undefined): boolean {
+  if (path === undefined) {
+    return false;
+  }
+  const lower = path.toLowerCase();
+  return lower === "/ws" || lower.startsWith("/ws/");
+}
+
 function decodedPath(path: string): string {
   try {
     return decodeURIComponent(path);
@@ -105,6 +113,57 @@ function isApiRoute(request: FastifyRequest): boolean {
 export function isApiRequest(request: FastifyRequest): boolean {
   const path = sanitizeUrlPath(request.url);
   return isApiRoute(request) || isApiPath(path) || isApiPath(decodedPath(path));
+}
+
+/**
+ * True for /api/* or /ws/* requests, including repeated-slash variants like //api/status
+ * or percent-encoded forms.
+ */
+export function isApiOrWsRequest(request: FastifyRequest): boolean {
+  if (isApiRequest(request)) {
+    return true;
+  }
+  const path = sanitizeUrlPath(request.url);
+  const rawTarget = (request.url.split(/[?#]/, 1)[0] ?? "").replace(/\/+/g, "/");
+  const candidates = [
+    request.routeOptions.url,
+    path,
+    decodedPath(path),
+    rawTarget,
+    decodedPath(rawTarget),
+  ];
+  return candidates.some((candidate) => isApiPath(candidate) || isWsPath(candidate));
+}
+
+function isNavigateFetchMode(header: string | string[] | undefined): boolean {
+  if (header === undefined) {
+    return false;
+  }
+  const values = Array.isArray(header) ? header : [header];
+  return values.some((value) => value.trim().toLowerCase() === "navigate");
+}
+
+function acceptsHtml(header: string | string[] | undefined): boolean {
+  if (header === undefined) {
+    return false;
+  }
+  const values = Array.isArray(header) ? header : [header];
+  return values.some((entry) =>
+    entry.split(",").some((part) => {
+      const [mediaType, ...params] = part.split(";");
+      if (mediaType?.trim().toLowerCase() !== "text/html") {
+        return false;
+      }
+      return !params.some((param) => /^q\s*=\s*0+(?:\.0+)?$/i.test(param.trim()));
+    }),
+  );
+}
+
+/** True when request headers indicate a browser document navigation expecting HTML. */
+export function isBrowserDocumentNavigation(request: FastifyRequest): boolean {
+  return (
+    isNavigateFetchMode(request.headers["sec-fetch-mode"]) || acceptsHtml(request.headers.accept)
+  );
 }
 
 /** True when the Content-Type's media type is application/json (parameters such as charset allowed). */
@@ -211,6 +270,11 @@ export interface RequestRulesOptions {
   identity: IdentityCheck;
   refusals: RefusalAudit;
   now?: () => number;
+  /**
+   * When true (web app dist is configured), signed-out GET/HEAD browser document
+   * navigations outside /api/* and /ws/* redirect to /pair with 303 See Other.
+   */
+  redirectUnauthenticatedHtml?: boolean;
 }
 
 /** The route pattern for the audit row: never the raw path, which the caller controls. */
@@ -287,6 +351,20 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
       const secret = sessionSecretFromCookies(request.headers.cookie);
       const session = secret === undefined ? undefined : findSession(options.db, secret, now());
       if (session === undefined) {
+        if (
+          options.redirectUnauthenticatedHtml === true &&
+          isSafeMethod(request.method) &&
+          !isUpgrade(request) &&
+          !isApiOrWsRequest(request) &&
+          isBrowserDocumentNavigation(request)
+        ) {
+          await reply
+            .code(303)
+            .header("location", "/pair")
+            .header("cache-control", "no-store")
+            .send();
+          return;
+        }
         await reply.code(401).send({ error: "unauthorized" });
         return;
       }

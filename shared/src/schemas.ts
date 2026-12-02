@@ -1,5 +1,8 @@
 import { z } from "zod";
 
+// Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
+z.config({ jitless: true });
+
 export const databaseStatusSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("ok"), schema_version: z.number().int().nonnegative() }),
   z.object({ state: z.literal("error") }),

@@ -139,6 +139,10 @@ export function buildApp(deps: AppDependencies): HoltApp {
     });
   const limiter = new PairingLimiter(now);
   const signIn = deps.signIn;
+  const webStatic =
+    deps.webDistDir !== undefined ? createWebStaticHandler(deps.webDistDir) : undefined;
+  const hasWebApp = webStatic !== undefined;
+
   const rules: RequestRules =
     signIn === undefined
       ? DENY_ALL_RULES
@@ -148,6 +152,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
           identity: signIn.identity,
           refusals: new RefusalAudit(signIn.audit, now),
           now,
+          redirectUnauthenticatedHtml: hasWebApp,
         });
   const signedIn = deps.signInGate ?? rules.signedIn;
   // The rules run once per request, from the root hook below, however many
@@ -233,9 +238,6 @@ export function buildApp(deps: AppDependencies): HoltApp {
     connections.closeAll();
   });
 
-  const webStatic =
-    deps.webDistDir !== undefined ? createWebStaticHandler(deps.webDistDir) : undefined;
-
   // Fastify's default 404 handler puts the raw URL, query string included, in
   // its log line and its response body. Log the path only and send a fixed body.
   app.setNotFoundHandler((request, reply) => {
@@ -298,7 +300,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
   void app.register(async (pages) => {
     pages.addHook("onRequest", signInGate);
     registerAuditPage(pages, deps.db);
-    registerPairPage(pages);
+    registerPairPage(pages, { redirectTo: hasWebApp ? "/" : "/audit" });
     if (webStatic !== undefined) {
       pages.get("/", async (request, reply) => {
         return webStatic.serveIndex(request, reply) ?? reply.code(404).send({ error: "not_found" });

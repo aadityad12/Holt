@@ -2,9 +2,10 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { UnauthorizedError } from "../src/api.js";
 import { App } from "../src/App.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -29,15 +30,25 @@ describe("App shell layout, routing, and styles", () => {
     expect(html).toContain('<a href="/audit" class="nav-item">Audit</a>');
   });
 
-  it("routes /, /picks, /work, /work/:id, /pair, and fallback *", async () => {
-    render(<App initialEntries={["/"]} loadStatus={okStatus} />);
+  it("routes /, /picks, /work, /work/:id, and fallback * (no client /pair route)", async () => {
+    const loadSpy = vi.fn(okStatus);
+    render(<App initialEntries={["/"]} loadStatus={loadSpy} />);
     expect(screen.getByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    await waitFor(() => {
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+    });
 
     fireEvent.click(screen.getByRole("link", { name: "Picks" }));
     expect(screen.getByRole("heading", { name: "Picks" })).toBeTruthy();
+    await waitFor(() => {
+      expect(loadSpy).toHaveBeenCalledTimes(2);
+    });
 
     fireEvent.click(screen.getByRole("link", { name: "Work" }));
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
+    await waitFor(() => {
+      expect(loadSpy).toHaveBeenCalledTimes(3);
+    });
 
     cleanup();
     render(<App initialEntries={["/work/job-42"]} loadStatus={okStatus} />);
@@ -46,13 +57,32 @@ describe("App shell layout, routing, and styles", () => {
 
     cleanup();
     render(<App initialEntries={["/pair"]} loadStatus={okStatus} />);
-    expect(screen.getByRole("heading", { name: "Pair this device" })).toBeTruthy();
-    const pairLink = screen.getByRole("link", { name: "Open pairing page" });
-    expect(pairLink.getAttribute("href")).toBe("/pair");
+    expect(screen.getByRole("heading", { name: "Page not found" })).toBeTruthy();
 
     cleanup();
     render(<App initialEntries={["/no-such-page"]} loadStatus={okStatus} />);
     expect(screen.getByRole("heading", { name: "Page not found" })).toBeTruthy();
+  });
+
+  it("renders null immediately when client-side route navigation hits UnauthorizedError", async () => {
+    const loadSpy = vi
+      .fn<() => ReturnType<typeof okStatus>>()
+      .mockResolvedValueOnce({
+        version: "0.1.0",
+        uptime_seconds: 65,
+        database: { state: "ok", schema_version: 3 },
+      })
+      .mockRejectedValueOnce(new UnauthorizedError());
+
+    const { container } = render(<App initialEntries={["/"]} loadStatus={loadSpy} />);
+    await waitFor(() => {
+      expect(screen.getByText("0.1.0")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("link", { name: "Picks" }));
+    await waitFor(() => {
+      expect(container.innerHTML).toBe("");
+    });
   });
 
   it("renders the update-available reload prompt when a new service worker is waiting", () => {
@@ -78,6 +108,7 @@ describe("App shell layout, routing, and styles", () => {
       "--line:",
       "--red:",
       "--blue:",
+      "--on-blue:",
       "--bg:",
       "--surface:",
     ]) {

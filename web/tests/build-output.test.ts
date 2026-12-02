@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { isExcludedAssetPath } from "../vite.config.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -48,7 +49,9 @@ describe("Vite build output (CSP and PWA assets)", () => {
       expect(body.trim()).toBe("");
     }
     expect(html).not.toMatch(/\son[a-z]+=/i);
-    expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest"');
+    expect(html).toContain(
+      '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"',
+    );
   });
 
   it("emits manifest.webmanifest and valid PNG icons", () => {
@@ -92,5 +95,27 @@ describe("Vite build output (CSP and PWA assets)", () => {
     expect(sw).toContain('"/manifest.webmanifest"');
     expect(sw).toMatch(/"\/assets\/[^"]+\.js"/);
     expect(sw).toMatch(/"\/assets\/[^"]+\.css"/);
+    const precacheMatch = sw.match(/const PRECACHE_ASSETS = (\[[\s\S]*?\]);/);
+    expect(precacheMatch?.[1]).toBeDefined();
+    expect(precacheMatch?.[1]).not.toContain('"/sw.js"');
+  });
+
+  it("excludes reserved paths in build-time precache filtering", () => {
+    for (const path of [
+      "/api",
+      "/api/status",
+      "/ws/session",
+      "/audit",
+      "/pair",
+      "/pair.js",
+      "/healthz",
+      "/sw.js",
+      "//audit",
+      "/%61pi/status",
+    ]) {
+      expect(isExcludedAssetPath(path), path).toBe(true);
+    }
+    expect(isExcludedAssetPath("/assets/index-123.js")).toBe(false);
+    expect(isExcludedAssetPath("/manifest.webmanifest")).toBe(false);
   });
 });

@@ -7,46 +7,96 @@ import { registerServiceWorker } from "../src/sw-register.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SW_SOURCE = readFileSync(resolve(WEB_DIR, "public/sw.js"), "utf8");
+const ORIGIN = "https://holt.example.ts.net";
 
 interface FakeResponse {
   status: number;
   ok: boolean;
   type: string;
+  redirected: boolean;
+  headers: { get: (name: string) => string | null };
   body: string;
   clone: () => FakeResponse;
 }
 
-function makeResponse(body: string, status = 200, type = "basic"): FakeResponse {
-  const res: FakeResponse = {
+interface MakeResponseOptions {
+  status?: number;
+  type?: string;
+  redirected?: boolean;
+  headers?: Record<string, string>;
+}
+
+function makeResponse(body: string, opts: MakeResponseOptions = {}): FakeResponse {
+  const status = opts.status ?? 200;
+  const type = opts.type ?? "basic";
+  const redirected = opts.redirected ?? false;
+  const rawHeaders = opts.headers ?? {};
+  const normalized = new Map<string, string>();
+  for (const [key, value] of Object.entries(rawHeaders)) {
+    normalized.set(key.toLowerCase(), value);
+  }
+  return {
     status,
     ok: status >= 200 && status < 300,
     type,
+    redirected,
+    headers: {
+      get: (name: string) => normalized.get(name.toLowerCase()) ?? null,
+    },
     body,
-    clone: () => makeResponse(body, status, type),
+    clone: () => makeResponse(body, { status, type, redirected, headers: rawHeaders }),
   };
-  return res;
 }
 
-function createSwHarness(initialCaches: Record<string, Record<string, FakeResponse>> = {}) {
+function fullUrl(input: string | { url: string }): string {
+  const raw = typeof input === "string" ? input : input.url;
+  return new URL(raw, ORIGIN).href;
+}
+
+function createSwHarness(options?: {
+  initialCaches?: Record<string, Record<string, FakeResponse>>;
+  precacheAssets?: string[];
+  fetchHandler?: (url: URL) => Promise<FakeResponse>;
+}) {
   const listeners = new Map<string, ((event: unknown) => void)[]>();
   const store = new Map<string, Map<string, FakeResponse>>();
-  for (const [name, entries] of Object.entries(initialCaches)) {
-    store.set(name, new Map(Object.entries(entries)));
+  for (const [name, entries] of Object.entries(options?.initialCaches ?? {})) {
+    const map = new Map<string, FakeResponse>();
+    for (const [k, v] of Object.entries(entries)) {
+      map.set(fullUrl(k), v);
+    }
+    store.set(name, map);
+  }
+
+  let source = SW_SOURCE;
+  if (options?.precacheAssets !== undefined) {
+    source = source.replace(
+      /const PRECACHE_ASSETS = \[[\s\S]*?\];/,
+      () => `const PRECACHE_ASSETS = ${JSON.stringify(options.precacheAssets)};`,
+    );
   }
 
   const putSpy = vi.fn();
   const skipWaiting = vi.fn();
   const claim = vi.fn(async () => undefined);
   const fetchSpy = vi.fn(async (input: string | { url: string }) => {
-    const raw = typeof input === "string" ? input : input.url;
-    const pathname = new URL(raw, "https://holt.example.ts.net").pathname;
-    if (pathname === "/api/unauthorized") {
-      return makeResponse('{"error":"unauthorized"}', 401);
+    const url = new URL(typeof input === "string" ? input : input.url, ORIGIN);
+    if (options?.fetchHandler !== undefined) {
+      return options.fetchHandler(url);
     }
-    if (pathname === "/assets/unauthorized.js") {
-      return makeResponse('{"error":"unauthorized"}', 401);
+    if (url.pathname === "/api/unauthorized" || url.pathname === "/assets/unauthorized.js") {
+      return makeResponse('{"error":"unauthorized"}', { status: 401 });
     }
-    return makeResponse(`body:${pathname}`, 200);
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      return makeResponse(`<html>${url.pathname}${url.search}</html>`, {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "private, no-cache",
+        },
+      });
+    }
+    return makeResponse(`body:${url.pathname}${url.search}`, { status: 200 });
   });
 
   const cachesMock = {
@@ -58,15 +108,13 @@ function createSwHarness(initialCaches: Record<string, Record<string, FakeRespon
       }
       return {
         put: async (req: string | { url: string }, res: FakeResponse) => {
-          const raw = typeof req === "string" ? req : req.url;
-          const pathname = new URL(raw, "https://holt.example.ts.net").pathname;
-          putSpy(name, pathname, res.status);
-          map.set(pathname, res);
+          const key = fullUrl(req);
+          putSpy(name, key, res.status);
+          map.set(key, res);
         },
         match: async (req: string | { url: string }) => {
-          const raw = typeof req === "string" ? req : req.url;
-          const pathname = new URL(raw, "https://holt.example.ts.net").pathname;
-          return map.get(pathname);
+          const key = fullUrl(req);
+          return map.get(key);
         },
       };
     },
@@ -75,7 +123,7 @@ function createSwHarness(initialCaches: Record<string, Record<string, FakeRespon
   };
 
   const selfObj = {
-    location: { origin: "https://holt.example.ts.net" },
+    location: { origin: ORIGIN },
     clients: { claim },
     skipWaiting,
     addEventListener: (type: string, fn: (event: unknown) => void) => {
@@ -91,8 +139,10 @@ function createSwHarness(initialCaches: Record<string, Record<string, FakeRespon
     fetch: fetchSpy,
     URL,
     Promise,
+    Set,
+    Error,
   });
-  runInContext(SW_SOURCE, ctx);
+  runInContext(source, ctx);
 
   async function dispatchFetch(
     url: string,
@@ -101,7 +151,7 @@ function createSwHarness(initialCaches: Record<string, Record<string, FakeRespon
     let responsePromise: Promise<FakeResponse> | undefined;
     const event = {
       request: {
-        url: new URL(url, "https://holt.example.ts.net").href,
+        url: new URL(url, ORIGIN).href,
         method: opts.method ?? "GET",
         mode: opts.mode ?? "cors",
       },
@@ -150,7 +200,7 @@ function createSwHarness(initialCaches: Record<string, Record<string, FakeRespon
 }
 
 describe("Service worker (sw.js)", () => {
-  it("never caches /api/*, /ws/*, /audit, /pair, /healthz, cross-origin, or non-GET requests", async () => {
+  it("never caches excluded, repeated-slash, cross-origin, or non-GET requests", async () => {
     const sw = createSwHarness();
     for (const [url, opts] of [
       ["/api/status", {}],
@@ -162,12 +212,19 @@ describe("Service worker (sw.js)", () => {
       ["/%77s/session-1", {}],
       ["/audit", { mode: "navigate" }],
       ["/audit?action=pair", { mode: "navigate" }],
+      ["//audit", { mode: "navigate" }],
+      ["//audit/extra", { mode: "navigate" }],
       ["/pair", { mode: "navigate" }],
+      ["/pair/extra", { mode: "navigate" }],
       ["/pair.js", {}],
+      ["/pair.js/", {}],
       ["/healthz", {}],
+      ["/healthz/", {}],
+      ["/healthz/check", {}],
       ["/sw.js", {}],
+      ["/sw.js/", {}],
       ["https://evil.example/assets/app.js", {}],
-      ["/assets/app.js", { method: "POST" }],
+      ["/manifest.webmanifest", { method: "POST" }],
     ] as const) {
       const result = await sw.dispatchFetch(url, opts);
       expect(result.intercepted, url).toBe(false);
@@ -175,13 +232,32 @@ describe("Service worker (sw.js)", () => {
     expect(sw.putSpy).not.toHaveBeenCalled();
   });
 
-  it("caches static app-shell assets on 200 and refuses to cache 401 responses", async () => {
-    const sw = createSwHarness();
+  it("caches only exact allowlisted PRECACHE_ASSETS and ignores arbitrary /assets/* or /icons/*", async () => {
+    const sw = createSwHarness({
+      precacheAssets: [
+        "/",
+        "/index.html",
+        "/manifest.webmanifest",
+        "/icons/icon-192.png",
+        "/assets/index-123.js",
+        "/assets/unauthorized.js",
+      ],
+    });
+
+    const arbitraryAsset = await sw.dispatchFetch("/assets/arbitrary.js");
+    expect(arbitraryAsset.intercepted).toBe(false);
+    const arbitraryIcon = await sw.dispatchFetch("/icons/arbitrary.png");
+    expect(arbitraryIcon.intercepted).toBe(false);
+    expect(sw.putSpy).not.toHaveBeenCalled();
 
     const okAsset = await sw.dispatchFetch("/assets/index-123.js");
     expect(okAsset.intercepted).toBe(true);
     expect(okAsset.response?.body).toBe("body:/assets/index-123.js");
-    expect(sw.putSpy).toHaveBeenCalledWith("holt-shell-dev-v1", "/assets/index-123.js", 200);
+    expect(sw.putSpy).toHaveBeenCalledWith(
+      "holt-shell-dev-v1",
+      `${ORIGIN}/assets/index-123.js`,
+      200,
+    );
 
     // Second fetch comes from cache without hitting network fetch again.
     const callsBefore = sw.fetchSpy.mock.calls.length;
@@ -189,19 +265,140 @@ describe("Service worker (sw.js)", () => {
     expect(cachedAsset.response?.body).toBe("body:/assets/index-123.js");
     expect(sw.fetchSpy.mock.calls.length).toBe(callsBefore);
 
-    // 401 for a static path is returned as 401 and never stored in cache.
+    // 401 for an allowlisted asset is returned as 401 and never stored in cache.
     const unauth = await sw.dispatchFetch("/assets/unauthorized.js");
     expect(unauth.response?.status).toBe(401);
-    expect(sw.store.get("holt-shell-dev-v1")?.has("/assets/unauthorized.js")).toBe(false);
+    expect(sw.store.get("holt-shell-dev-v1")?.has(`${ORIGIN}/assets/unauthorized.js`)).toBe(false);
+  });
+
+  it("refuses to cache redirected, no-store, or non-HTML shell responses", async () => {
+    const sw = createSwHarness({
+      precacheAssets: [
+        "/",
+        "/index.html",
+        "/manifest.webmanifest",
+        "/assets/redirected.js",
+        "/assets/nostore.js",
+      ],
+      fetchHandler: async (url) => {
+        if (url.pathname === "/assets/redirected.js") {
+          return makeResponse("redirected", { status: 200, redirected: true });
+        }
+        if (url.pathname === "/assets/nostore.js") {
+          return makeResponse("secret", {
+            status: 200,
+            headers: { "cache-control": "private, no-store" },
+          });
+        }
+        if (url.pathname === "/") {
+          return makeResponse('{"error":"not_html"}', {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.pathname === "/index.html") {
+          return makeResponse("<html>ok</html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+          });
+        }
+        return makeResponse("ok", { status: 200 });
+      },
+    });
+
+    await sw.dispatchFetch("/assets/redirected.js");
+    await sw.dispatchFetch("/assets/nostore.js");
+    await sw.dispatchFetch("/", { mode: "navigate" });
+    await sw.dispatchFetch("/index.html", { mode: "navigate" });
+    expect(sw.putSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects caching requests with query strings and keys cache strictly by canonical pathname", async () => {
+    const sw = createSwHarness({
+      initialCaches: {
+        "holt-shell-dev-v1": {
+          "/index.html": makeResponse("<html>cached-shell</html>", {
+            status: 200,
+            headers: { "content-type": "text/html; charset=utf-8" },
+          }),
+        },
+      },
+    });
+
+    const queryAsset = await sw.dispatchFetch("/manifest.webmanifest?v=1");
+    expect(queryAsset.intercepted).toBe(false);
+
+    const queryShell = await sw.dispatchFetch("/?token=secret", { mode: "navigate" });
+    expect(queryShell.intercepted).toBe(true);
+    expect(queryShell.response?.body).toBe("<html>/?token=secret</html>");
+    expect(sw.putSpy).not.toHaveBeenCalled();
+    expect(sw.store.get("holt-shell-dev-v1")?.has(`${ORIGIN}/?token=secret`)).toBe(false);
+
+    // Offline query navigation falls back to cached /index.html without storing query URL.
+    sw.fetchSpy.mockRejectedValueOnce(new Error("offline"));
+    const offlineQueryNav = await sw.dispatchFetch("/?offline=1", { mode: "navigate" });
+    expect(offlineQueryNav.response?.body).toBe("<html>cached-shell</html>");
+    expect(sw.putSpy).not.toHaveBeenCalled();
+
+    // Canonical / request keys strictly by pathname.
+    const cleanRoot = await sw.dispatchFetch("/", { mode: "navigate" });
+    expect(cleanRoot.response?.body).toBe("<html>/</html>");
+    expect(sw.putSpy).toHaveBeenCalledWith("holt-shell-dev-v1", `${ORIGIN}/`, 200);
+  });
+
+  it("fails install if any precache fetch returns 401, redirected, or no-store, preserving old cache", async () => {
+    for (const [label, handler] of [
+      [
+        "401",
+        async (url: URL) =>
+          url.pathname === "/manifest.webmanifest"
+            ? makeResponse('{"error":"unauthorized"}', { status: 401 })
+            : makeResponse("<html>ok</html>", {
+                headers: { "content-type": "text/html; charset=utf-8" },
+              }),
+      ],
+      [
+        "redirected",
+        async (url: URL) =>
+          url.pathname === "/"
+            ? makeResponse("redirect", { status: 200, redirected: true })
+            : makeResponse("ok", { headers: { "content-type": "text/html; charset=utf-8" } }),
+      ],
+      [
+        "no-store",
+        async (url: URL) =>
+          url.pathname === "/index.html"
+            ? makeResponse("<html>ok</html>", {
+                headers: {
+                  "content-type": "text/html; charset=utf-8",
+                  "cache-control": "no-store",
+                },
+              })
+            : makeResponse("<html>ok</html>", {
+                headers: { "content-type": "text/html; charset=utf-8" },
+              }),
+      ],
+    ] as const) {
+      const sw = createSwHarness({
+        initialCaches: {
+          "holt-shell-prev": { "/": makeResponse("<html>working</html>") },
+        },
+        fetchHandler: handler,
+      });
+      await expect(sw.dispatchLifecycle("install"), label).rejects.toThrow();
+      expect(sw.store.has("holt-shell-prev")).toBe(true);
+    }
   });
 
   it("deletes old cache versions on activate and skips waiting on SKIP_WAITING message", async () => {
     const sw = createSwHarness({
-      "holt-shell-old1": { "/": makeResponse("old") },
-      "unrelated-cache": { "/keep": makeResponse("keep") },
+      initialCaches: {
+        "holt-shell-old1": { "/": makeResponse("old") },
+        "unrelated-cache": { "/keep": makeResponse("keep") },
+      },
     });
     await sw.dispatchLifecycle("install");
-    expect(sw.store.get("holt-shell-dev-v1")?.has("/manifest.webmanifest")).toBe(true);
+    expect(sw.store.get("holt-shell-dev-v1")?.has(`${ORIGIN}/manifest.webmanifest`)).toBe(true);
 
     await sw.dispatchLifecycle("activate");
     expect(sw.store.has("holt-shell-old1")).toBe(false);
@@ -213,24 +410,69 @@ describe("Service worker (sw.js)", () => {
     expect(sw.skipWaiting).toHaveBeenCalledOnce();
   });
 
-  it("registers SW and triggers SKIP_WAITING + reload when update prompt callback runs", async () => {
+  it("does not reload on first-time install controllerchange, only on updates, and cleans up listeners", async () => {
+    const reloadFirst = vi.fn();
+    const firstListeners = new Map<string, Set<() => void>>();
+    const firstContainer = {
+      controller: null as ServiceWorker | null,
+      register: async () => ({
+        waiting: null,
+        installing: null,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      }),
+      addEventListener: (type: string, fn: () => void) => {
+        const set = firstListeners.get(type) ?? new Set();
+        set.add(fn);
+        firstListeners.set(type, set);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        firstListeners.get(type)?.delete(fn);
+      },
+    };
+
+    const disposeFirst = await registerServiceWorker(() => undefined, {
+      reload: reloadFirst,
+      container: firstContainer,
+    });
+    for (const fn of firstListeners.get("controllerchange") ?? []) {
+      fn();
+    }
+    expect(reloadFirst).not.toHaveBeenCalled();
+    disposeFirst();
+    expect(firstListeners.get("controllerchange")?.size ?? 0).toBe(0);
+
+    // Update flow when a controller already existed:
     const postMessage = vi.fn();
-    const reload = vi.fn();
+    const reloadUpdate = vi.fn();
     const onUpdate = vi.fn<(apply: () => void) => void>();
-    const listeners = new Map<string, () => void>();
+    const updateListeners = new Map<string, Set<() => void>>();
+    const regListeners = new Map<string, Set<() => void>>();
     const waitingWorker = { postMessage } as unknown as ServiceWorker;
 
-    await registerServiceWorker(onUpdate, {
-      reload,
+    const disposeUpdate = await registerServiceWorker(onUpdate, {
+      reload: reloadUpdate,
       container: {
         controller: {} as ServiceWorker,
         register: async () => ({
           waiting: waitingWorker,
           installing: null,
-          addEventListener: () => undefined,
+          addEventListener: (type, fn) => {
+            const set = regListeners.get(type) ?? new Set();
+            set.add(fn);
+            regListeners.set(type, set);
+          },
+          removeEventListener: (type, fn) => {
+            regListeners.get(type)?.delete(fn);
+          },
         }),
         addEventListener: (type, fn) => {
-          listeners.set(type, fn);
+          const set = updateListeners.get(type) ?? new Set();
+          set.add(fn);
+          updateListeners.set(type, set);
+        },
+        removeEventListener: (type, fn) => {
+          updateListeners.get(type)?.delete(fn);
         },
       },
     });
@@ -240,7 +482,13 @@ describe("Service worker (sw.js)", () => {
     applyUpdate?.();
     expect(postMessage).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
 
-    listeners.get("controllerchange")?.();
-    expect(reload).toHaveBeenCalledOnce();
+    for (const fn of updateListeners.get("controllerchange") ?? []) {
+      fn();
+    }
+    expect(reloadUpdate).toHaveBeenCalledOnce();
+
+    disposeUpdate();
+    expect(updateListeners.get("controllerchange")?.size ?? 0).toBe(0);
+    expect(regListeners.get("updatefound")?.size ?? 0).toBe(0);
   });
 });

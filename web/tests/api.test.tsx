@@ -2,7 +2,7 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { apiRequest, fetchStatus, UnauthorizedError } from "../src/api.js";
+import { apiRequest, fetchStatus, redirectToPair, UnauthorizedError } from "../src/api.js";
 import { App } from "../src/App.js";
 
 describe("API client", () => {
@@ -11,7 +11,9 @@ describe("API client", () => {
     vi.restoreAllMocks();
   });
 
-  it("validates responses with shared zod schemas and sets JSON Content-Type for JSON requests", async () => {
+  it("enables zod jitless mode and sets Content-Type only when a request body is present", async () => {
+    expect(z.config().jitless).toBe(true);
+
     const fetchSpy = vi.fn<typeof fetch>(async () => {
       return new Response(
         JSON.stringify({
@@ -36,6 +38,20 @@ describe("API client", () => {
         credentials: "same-origin",
       }),
     );
+    const getHeaders = fetchSpy.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(getHeaders["Content-Type"]).toBeUndefined();
+
+    const postNoBodySpy = vi.fn<typeof fetch>(async () => {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+    await apiRequest("/api/ping", {
+      method: "POST",
+      schema: z.object({ ok: z.boolean() }),
+      fetchFn: postNoBodySpy,
+    });
+    const postNoBodyInit = postNoBodySpy.mock.calls[0]?.[1];
+    expect(postNoBodyInit?.body).toBeUndefined();
+    expect((postNoBodyInit?.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
 
     const postSpy = vi.fn<typeof fetch>(async () => {
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
@@ -58,6 +74,18 @@ describe("API client", () => {
         body: '{"hello":"world"}',
       }),
     );
+  });
+
+  it("uses window.location.replace('/pair') for redirectToPair", () => {
+    const replaceSpy = vi.fn();
+    const originalLocation = window.location;
+    vi.stubGlobal("location", { ...originalLocation, replace: replaceSpy });
+    try {
+      redirectToPair();
+      expect(replaceSpy).toHaveBeenCalledWith("/pair");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("rejects invalid payloads with zod", async () => {
@@ -109,7 +137,7 @@ describe("API client", () => {
     const loadStatus = (signal: AbortSignal) =>
       fetchStatus({ signal, fetchFn: fetchSpy, onUnauthorized });
 
-    const { rerender } = render(<App initialEntries={["/"]} loadStatus={loadStatus} />);
+    const { container, rerender } = render(<App initialEntries={["/"]} loadStatus={loadStatus} />);
     await waitFor(() => {
       expect(screen.getByText("9.9.9-live")).toBeTruthy();
     });
@@ -124,5 +152,6 @@ describe("API client", () => {
     });
     expect(screen.queryByText("9.9.9-live")).toBeNull();
     expect(screen.queryByText("stale-401-body")).toBeNull();
+    expect(container.innerHTML).toBe("");
   });
 });

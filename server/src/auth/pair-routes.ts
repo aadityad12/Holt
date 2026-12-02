@@ -60,8 +60,9 @@ export function cleanDeviceLabel(value: unknown): string | undefined {
   return label === "" ? DEFAULT_DEVICE_LABEL : label;
 }
 
-/** The page's only script. Kept small; it never writes HTML, only text. */
-export const PAIR_SCRIPT = `"use strict";
+/** Builds /pair.js redirecting to `redirectTarget` after successful pairing. */
+export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): string {
+  return `"use strict";
 (function () {
   var form = document.getElementById("pair");
   var status = document.getElementById("status");
@@ -81,7 +82,7 @@ export const PAIR_SCRIPT = `"use strict";
     }).then(function (response) {
       if (response.ok) {
         status.textContent = "Paired. This browser is signed in.";
-        window.location.assign("/audit");
+        window.location.assign(${JSON.stringify(redirectTarget)});
       } else if (response.status === 429) {
         status.textContent = "Too many failed attempts. Wait 10 minutes, then try again.";
       } else {
@@ -97,6 +98,10 @@ export const PAIR_SCRIPT = `"use strict";
   if (button) button.disabled = false;
 })();
 `;
+}
+
+/** The page's only script. Kept small; it never writes HTML, only text. */
+export const PAIR_SCRIPT = buildPairScript("/audit");
 
 const PAGE_STYLE =
   "body{font:16px/1.5 system-ui,sans-serif;margin:16px;max-width:28rem;color:#1b1b1b;background:#fff}" +
@@ -133,8 +138,14 @@ export function renderPairPage(): string {
 `.text;
 }
 
+export interface PairPageOptions {
+  /** Post-pairing redirect destination for /pair.js. Defaults to "/audit". */
+  redirectTo?: "/" | "/audit";
+}
+
 /** GET /pair and GET /pair.js. */
-export function registerPairPage(app: FastifyInstance): void {
+export function registerPairPage(app: FastifyInstance, options: PairPageOptions = {}): void {
+  const script = buildPairScript(options.redirectTo ?? "/audit");
   app.get("/pair", { config: { access: "pairing" } }, async (_request, reply) => {
     return reply
       .header("content-type", "text/html; charset=utf-8")
@@ -145,7 +156,7 @@ export function registerPairPage(app: FastifyInstance): void {
     return reply
       .header("content-type", "text/javascript; charset=utf-8")
       .header("cache-control", "no-store")
-      .send(PAIR_SCRIPT);
+      .send(script);
   });
 }
 

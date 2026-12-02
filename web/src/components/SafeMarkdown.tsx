@@ -2,43 +2,44 @@ import type { ReactNode } from "react";
 import Markdown from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 
+const DUMMY_BASE = "https://holt.invalid/base/";
+// eslint-disable-next-line no-control-regex
+const RAW_CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
+const ENCODED_CONTROL_CHAR = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+const ENCODED_BACKSLASH = /%5c/i;
+
 function hasControlChars(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
+  return RAW_CONTROL_CHAR.test(value) || ENCODED_CONTROL_CHAR.test(value);
 }
 
 export type HrefClassification =
   { kind: "internal"; href: string } | { kind: "external"; href: string } | { kind: "disallowed" };
 
 /**
- * Allows only `https:` external URLs and relative in-app paths (`/`, `./`, `../`, `#`).
- * Rejects protocol-relative `//` references, `javascript:`, `data:`, `http:`, `vbscript:`, etc.
+ * Allows only `https://` external URLs and same-origin relative in-app destinations
+ * (e.g. `picks`, `?filter=open`, `/picks`, `./x`, `../x`, `#section`).
+ * Rejects protocol-relative `//`, `/\`, backslashes, raw/encoded control characters,
+ * `https:foo`, `https:///foo`, `javascript:`, `data:`, `http:`, `vbscript:`, etc.
  */
 export function classifyHref(rawHref: string | undefined): HrefClassification {
   if (typeof rawHref !== "string" || hasControlChars(rawHref)) {
     return { kind: "disallowed" };
   }
   const trimmed = rawHref.trim();
-  if (trimmed === "") {
+  if (
+    trimmed === "" ||
+    trimmed.includes("\\") ||
+    ENCODED_BACKSLASH.test(trimmed) ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/\\")
+  ) {
     return { kind: "disallowed" };
   }
 
-  if (
-    trimmed === "/" ||
-    (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.startsWith("/\\")) ||
-    trimmed.startsWith("./") ||
-    trimmed.startsWith("../") ||
-    trimmed.startsWith("#")
-  ) {
-    return { kind: "internal", href: trimmed };
-  }
-
   if (/^https:/i.test(trimmed)) {
+    if (!/^https:\/\/[^/\\]/i.test(trimmed)) {
+      return { kind: "disallowed" };
+    }
     try {
       const url = new URL(trimmed);
       if (url.protocol === "https:" && url.hostname !== "") {
@@ -47,6 +48,20 @@ export function classifyHref(rawHref: string | undefined): HrefClassification {
     } catch {
       return { kind: "disallowed" };
     }
+    return { kind: "disallowed" };
+  }
+
+  try {
+    const resolved = new URL(trimmed, DUMMY_BASE);
+    if (
+      resolved.origin === "https://holt.invalid" &&
+      resolved.protocol === "https:" &&
+      resolved.hostname === "holt.invalid"
+    ) {
+      return { kind: "internal", href: trimmed };
+    }
+  } catch {
+    return { kind: "disallowed" };
   }
 
   return { kind: "disallowed" };
@@ -81,11 +96,13 @@ function rehypeStripImages() {
   };
 }
 
+const STRIPPED_TAGS = new Set(["img", "picture", "source"]);
+
 const SAFE_SANITIZE_SCHEMA = {
   ...defaultSchema,
-  tagNames: (defaultSchema.tagNames ?? []).filter((tag) => tag !== "img"),
+  tagNames: (defaultSchema.tagNames ?? []).filter((tag) => !STRIPPED_TAGS.has(tag)),
   protocols: {
-    ...defaultSchema.protocols,
+    cite: ["https"],
     href: ["https"],
   },
 };

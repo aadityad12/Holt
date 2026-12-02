@@ -6,11 +6,14 @@ import { describe, expect, it } from "vitest";
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO_ROOT = resolve(WEB_DIR, "..");
 const ESLINT_BIN = resolve(REPO_ROOT, "node_modules", ".bin", "eslint");
-const FIXTURE_PATH = resolve(WEB_DIR, "src", "__eslint_fixture__.tsx");
 
-function runEslintOnText(source: string): { ok: boolean; output: string } {
+function runEslintOnText(
+  source: string,
+  filename = "__eslint_fixture__.tsx",
+): { ok: boolean; output: string } {
+  const fixturePath = resolve(WEB_DIR, "src", filename);
   try {
-    const stdout = execFileSync(ESLINT_BIN, ["--stdin", "--stdin-filename", FIXTURE_PATH], {
+    const stdout = execFileSync(ESLINT_BIN, ["--stdin", "--stdin-filename", fixturePath], {
       cwd: REPO_ROOT,
       input: source,
       encoding: "utf8",
@@ -24,27 +27,91 @@ function runEslintOnText(source: string): { ok: boolean; output: string } {
 }
 
 describe("ESLint security rules for web/src", () => {
-  it("fails on dangerouslySetInnerHTML in web/src", () => {
-    const result = runEslintOnText(
+  it("fails with no-restricted-syntax on JSX dangerouslySetInnerHTML and quoted prop keys", () => {
+    const jsxResult = runEslintOnText(
       `export function Bad({ html }: { html: string }) {
   return <div dangerouslySetInnerHTML={{ __html: html }} />;
 }
 `,
     );
-    expect(result.ok).toBe(false);
-    expect(result.output).toContain("dangerouslySetInnerHTML");
-  });
+    expect(jsxResult.ok).toBe(false);
+    expect(jsxResult.output).toContain("no-restricted-syntax");
+    expect(jsxResult.output).toContain("dangerouslySetInnerHTML");
 
-  it("fails on innerHTML in web/src", () => {
-    const result = runEslintOnText(
+    const quotedPropResult = runEslintOnText(
+      `import { createElement } from "react";
+export function Bad({ html }: { html: string }) {
+  return createElement("div", { "dangerouslySetInnerHTML": { __html: html } });
+}
+`,
+    );
+    expect(quotedPropResult.ok).toBe(false);
+    expect(quotedPropResult.output).toContain("no-restricted-syntax");
+    expect(quotedPropResult.output).toContain("dangerouslySetInnerHTML");
+  }, 15_000);
+
+  it("fails on direct, template-literal, const-aliased, and .js sink usage", () => {
+    const directResult = runEslintOnText(
       `export function setHtml(el: HTMLElement, html: string): void {
   el.innerHTML = html;
 }
 `,
     );
-    expect(result.ok).toBe(false);
-    expect(result.output).toContain("innerHTML");
-  });
+    expect(directResult.ok).toBe(false);
+    expect(directResult.output).toContain("no-restricted-syntax");
+
+    const templateResult = runEslintOnText(
+      `export function setHtml(el: HTMLElement, html: string): void {
+  (el as unknown as Record<string, string>)[\`innerHTML\`] = html;
+}
+`,
+    );
+    expect(templateResult.ok).toBe(false);
+    expect(templateResult.output).toContain("no-restricted-syntax");
+
+    const aliasResult = runEslintOnText(
+      `export function setHtml(el: HTMLElement, html: string): void {
+  const k = "innerHTML";
+  (el as unknown as Record<string, string>)[k] = html;
+}
+`,
+    );
+    expect(aliasResult.ok).toBe(false);
+    expect(aliasResult.output).toContain("no-restricted-syntax");
+
+    const jsResult = runEslintOnText(
+      `export function setHtml(el, html) {
+  el.innerHTML = html;
+}
+`,
+      "__eslint_fixture__.js",
+    );
+    expect(jsResult.ok).toBe(false);
+    expect(jsResult.output).toContain("no-restricted-syntax");
+  }, 15_000);
+
+  it("bans outerHTML, insertAdjacentHTML, document.write, createContextualFragment, and setHTMLUnsafe", () => {
+    for (const [label, code] of [
+      ["outerHTML", `export function f(el: Element, s: string) { el.outerHTML = s; }`],
+      [
+        "insertAdjacentHTML",
+        `export function f(el: Element, s: string) { el.insertAdjacentHTML("beforeend", s); }`,
+      ],
+      ["document.write", `export function f(s: string) { document.write(s); }`],
+      [
+        "createContextualFragment",
+        `export function f(r: Range, s: string) { return r.createContextualFragment(s); }`,
+      ],
+      [
+        "setHTMLUnsafe",
+        `export function f(el: Element & { setHTMLUnsafe: (s: string) => void }, s: string) { el.setHTMLUnsafe(s); }`,
+      ],
+    ] as const) {
+      const result = runEslintOnText(code);
+      expect(result.ok, label).toBe(false);
+      expect(result.output, label).toContain("no-restricted-syntax");
+    }
+  }, 20_000);
 
   it("passes on safe JSX in web/src", () => {
     const result = runEslintOnText(
