@@ -226,6 +226,133 @@ else
   fi
 fi
 
+# --- holt web socket and sign-in (#6) ----------------------------------------
+# begin check_holt_web
+HOLT_WEB_SOCKET=/run/holt/web.sock
+HOLT_DB=/var/lib/holt/holt.db
+check_holt_web() {
+  local code curl_exit dns response headers body url pid sockets ss_exit listeners
+  local status_json before_id probe_row dedup_row peer_ok self_ips ip reason peer
+  if ! sudo test -S "$HOLT_WEB_SOCKET"; then
+    fail "holt web socket exists ($HOLT_WEB_SOCKET; is the holt service running?)"
+    return
+  fi
+  if [[ $(as_holt curl -s --max-time 5 --unix-socket "$HOLT_WEB_SOCKET" http://localhost/healthz 2>/dev/null) == '{"ok":true}' ]]; then
+    pass "holt can reach its web socket"
+  else
+    fail "holt can reach its web socket"
+  fi
+  # The socket is 0600 and owned by holt, so connect(2) fails with EACCES and
+  # curl exits 7 ("could not connect") before any HTTP is sent.
+  as_agent curl -s -o /dev/null --max-time 5 --unix-socket "$HOLT_WEB_SOCKET" \
+    http://localhost/api/status >/dev/null 2>&1
+  code=$?
+  if [[ $code == 7 ]]; then
+    pass "agent cannot connect to the holt web socket (file permissions)"
+  else
+    fail "agent cannot connect to the holt web socket (curl exit $code, expected 7)"
+  fi
+  status_json=$(tailscale status --json 2>/dev/null)
+  dns=$(jq -r '.Self.DNSName // empty | rtrimstr(".")' <<<"$status_json" 2>/dev/null)
+  self_ips=$(jq -r '(.Self.TailscaleIPs // [])[]' <<<"$status_json" 2>/dev/null)
+  if [[ -z $dns ]]; then
+    fail "the box's own tailnet name is known (tailscale status)"
+  else
+    # HTTPS on 443 of this box's own name (not plain HTTP, not another port,
+    # not another host name) must reach the socket at "/".
+    if tailscale serve status --json 2>/dev/null |
+      jq -e --arg host "$dns:443" --arg target "unix:$HOLT_WEB_SOCKET" '
+        (.TCP["443"].HTTPS == true) and
+        (((.Web // {})[$host].Handlers // {})["/"].Proxy == $target)' >/dev/null 2>&1; then
+      pass "tailscale serve proxies HTTPS on $dns:443 to unix:$HOLT_WEB_SOCKET"
+    else
+      fail "tailscale serve proxies HTTPS on $dns:443 to unix:$HOLT_WEB_SOCKET (see deploy/README.md, Holt over Tailscale)"
+    fi
+    # From the box itself the request arrives from the box's own tailnet
+    # address, which holt refuses (own-node rule), whoever is logged in. The 403
+    # must be holt's own, not another proxy's: holt's refusal has the
+    # X-Content-Type-Options: nosniff header and the body {"error":"forbidden"},
+    # and holt must have audited this probe as request.refused with own_node.
+    before_id=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+      "SELECT COALESCE(MAX(id), 0) FROM audit" 2>/dev/null)
+    url="https://$dns/api/status"
+    response=$(as_agent curl -s -i --max-time 10 "$url" 2>/dev/null)
+    curl_exit=$?
+    response=${response//$'\r'/}
+    code=$(sed -n '1s#^HTTP/[0-9.]* \([0-9][0-9][0-9]\).*#\1#p' <<<"$response")
+    headers=${response%%$'\n\n'*}
+    body=${response#*$'\n\n'}
+    if ((curl_exit != 0)) || [[ -z $code || $code == 000 ]]; then
+      fail "a request from the box to $url got no answer (curl exit $curl_exit; is tailscale serve running?)"
+    elif [[ $code != 403 ]]; then
+      fail "a request from the box to $url gets 403 from holt (own-node rule) (got $code)"
+    elif grep -qiE '^x-content-type-options:[[:space:]]*nosniff[[:space:]]*$' <<<"$headers" &&
+      [[ $body == '{"error":"forbidden"}' ]]; then
+      pass "a request from the box to $url gets 403 from holt (own-node rule)"
+      if [[ ! $before_id =~ ^[0-9]+$ ]]; then
+        fail "holt audited the refusal as request.refused with reason own_node (could not read $HOLT_DB before probe)"
+      else
+        # First check any new request.refused row written for /api/status by
+        # this probe. If holt wrote a row with another reason (for example
+        # lookup_failed or no_owner), fail immediately even if an older
+        # own_node row exists. Only when no new row was written (60s refusal
+        # deduplication for the same peer and reason) fall back to the newest
+        # row from the last 60s for /api/status from one of this box's own IPs.
+        if ! probe_row=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+          "SELECT COALESCE(json_extract(detail, '\$.reason'), '') || '|' || COALESCE(peer, '') FROM audit WHERE id > $before_id AND action = 'request.refused' AND json_extract(detail, '\$.route') = '/api/status' ORDER BY id DESC LIMIT 1" 2>/dev/null); then
+          fail "holt audited the refusal as request.refused with reason own_node (could not read $HOLT_DB)"
+        else
+          if [[ -z $probe_row ]]; then
+            dedup_row=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+              "SELECT COALESCE(json_extract(detail, '\$.reason'), '') || '|' || COALESCE(peer, '') FROM audit WHERE action = 'request.refused' AND json_extract(detail, '\$.route') = '/api/status' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds') ORDER BY id DESC LIMIT 1" 2>/dev/null)
+            probe_row=$dedup_row
+          fi
+          reason=${probe_row%%|*}
+          peer=${probe_row#*|}
+          peer_ok=0
+          if [[ -n $self_ips && -n $peer ]]; then
+            while IFS= read -r ip; do
+              if [[ -n $ip && $ip == "$peer" ]]; then
+                peer_ok=1
+                break
+              fi
+            done <<<"$self_ips"
+          fi
+          if [[ $reason == own_node && $peer_ok == 1 ]]; then
+            pass "holt audited the refusal as request.refused with reason own_node"
+          elif [[ -n $reason ]]; then
+            fail "holt audited the refusal as request.refused with reason own_node (got reason=$reason peer=${peer:-none})"
+          else
+            fail "holt audited the refusal as request.refused with reason own_node (no matching row in $HOLT_DB)"
+          fi
+        fi
+      fi
+    else
+      fail "a request from the box to $url gets 403, but not from holt (no nosniff header and {\"error\":\"forbidden\"} body)"
+    fi
+  fi
+  pid=$(systemctl show -p MainPID --value holt 2>/dev/null)
+  if [[ -z $pid || $pid == 0 ]]; then
+    fail "holt is running (MainPID is ${pid:-unknown})"
+  else
+    # An ss that fails lists nothing, which must not read as "no listeners".
+    sockets=$(sudo ss -ltnpH 2>/dev/null)
+    ss_exit=$?
+    if ((ss_exit != 0)); then
+      fail "holt listens on no TCP port (could not list listening sockets: ss exit $ss_exit)"
+    else
+      listeners=$(grep "pid=$pid," <<<"$sockets")
+      if [[ -z $listeners ]]; then
+        pass "holt listens on no TCP port"
+      else
+        fail "holt listens on a TCP port: $(tr '\n' ' ' <<<"$listeners")"
+      fi
+    fi
+  fi
+}
+# end check_holt_web
+check_holt_web
+
 echo
 if ((FAILED)); then
   echo "Some checks FAILED."

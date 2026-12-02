@@ -1,0 +1,300 @@
+import type { FastifyReply, FastifyRequest } from "fastify";
+import type { AuditFn } from "../audit.js";
+import type { Db } from "../db.js";
+import type { IdentityCheck, IdentityRefusal } from "../identity/identity.js";
+import { sanitizeUrlPath } from "../safe-url.js";
+import { findSession, sessionSecretFromCookies, type SessionRow } from "./sessions.js";
+
+/**
+ * The request rules every route but /healthz runs first (docs/operations.md,
+ * "Sign-in"), in this order:
+ *
+ *   1. Identity: the caller is the owner's login on another tailnet device
+ *      (identity/identity.ts). Otherwise 403.
+ *   2. Origin: every request that is not GET (HEAD included), and every
+ *      WebSocket upgrade (any request with an `Upgrade` header), must carry an
+ *      `Origin` equal to
+ *      `public_origin`, exactly. Otherwise 403. This runs before the session
+ *      lookup, so a refused request changes nothing, not even last_seen_at.
+ *   3. Session: a live `__Host-holt_session` cookie. Otherwise 401. Pairing
+ *      routes (/pair, /pair.js, /api/pair) skip this step: they create the
+ *      cookie.
+ *   4. JSON: a request that is not GET or HEAD to a route under /api/ must say
+ *      `Content-Type: application/json`. Otherwise 415.
+ *
+ * Nothing about the caller is read from the body, the query string, or any
+ * header other than `X-Forwarded-For` (identity), `Origin` and `Cookie`.
+ */
+
+/** Which rules a route needs. Set as `config: { access }` on the route; the default is "signed_in". */
+export type RouteAccess = "public" | "pairing" | "signed_in";
+
+declare module "fastify" {
+  interface FastifyContextConfig {
+    access?: RouteAccess;
+  }
+}
+
+/** An onRequest hook that answers a request that may not continue and lets the rest through. */
+export type SignInGate = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
+
+export interface RequestRules {
+  /** For pairing routes: identity, Origin and JSON, no cookie. */
+  pairing: SignInGate;
+  /** For every other route except public ones: all four rules. */
+  signedIn: SignInGate;
+}
+
+/** What the rules found out about a request that passed them. */
+interface RequestState {
+  peer: string;
+  session?: SessionRow;
+}
+
+const states = new WeakMap<FastifyRequest, RequestState>();
+
+/** The session of a request that passed the signed-in rules. Undefined otherwise. */
+export function sessionOf(request: FastifyRequest): SessionRow | undefined {
+  return states.get(request)?.session;
+}
+
+/** The forwarded peer address of a request that passed the identity rule, or "". */
+export function peerOf(request: FastifyRequest): string {
+  return states.get(request)?.peer ?? "";
+}
+
+/** The route's access level. Unknown routes (the 404 handler) need sign-in. */
+export function routeAccess(request: FastifyRequest): RouteAccess {
+  const access = (request.routeOptions.config as { access?: unknown } | undefined)?.access;
+  return access === "public" || access === "pairing" ? access : "signed_in";
+}
+
+function isSafeMethod(method: string): boolean {
+  return method === "GET" || method === "HEAD";
+}
+
+/** True when the request asks for a protocol upgrade (a WebSocket). */
+export function isUpgrade(request: FastifyRequest): boolean {
+  return request.headers.upgrade !== undefined;
+}
+
+function isApiPath(path: string | undefined): boolean {
+  if (path === undefined) {
+    return false;
+  }
+  const lower = path.toLowerCase();
+  return lower === "/api" || lower.startsWith("/api/");
+}
+
+function decodedPath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+function isApiRoute(request: FastifyRequest): boolean {
+  return isApiPath(request.routeOptions.url);
+}
+
+/**
+ * True for a request under /api: by the matched route pattern, or by the
+ * request path as sent or percent-decoded, in any letter case.
+ */
+export function isApiRequest(request: FastifyRequest): boolean {
+  const path = sanitizeUrlPath(request.url);
+  return isApiRoute(request) || isApiPath(path) || isApiPath(decodedPath(path));
+}
+
+/** True when the Content-Type's media type is application/json (parameters such as charset allowed). */
+export function isJsonContentType(header: string | undefined): boolean {
+  return header?.split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+
+/** Refuses every request with 401. The default gate when no rules are configured. */
+export async function denyAll(_request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  await reply.code(401).send({ error: "unauthorized" });
+}
+
+/** Rules that refuse everything, for an app built without sign-in dependencies. */
+export const DENY_ALL_RULES: RequestRules = { pairing: denyAll, signedIn: denyAll };
+
+/** Most refusal rows per key (check, reason, peer) per window. */
+const REFUSAL_WINDOW_MS = 60 * 1000;
+/** Most refusal rows in total per window. */
+const REFUSAL_ROWS_PER_WINDOW = 20;
+/** Most keys remembered; the oldest is forgotten first. */
+const REFUSAL_KEYS_MAX = 256;
+
+export interface RefusalAuditDetail {
+  check: "identity" | "origin";
+  reason: IdentityRefusal | "origin_mismatch" | "origin_missing";
+  peer: string;
+  method: string;
+  route: string;
+}
+
+/**
+ * Writes `request.refused` audit rows without letting a flood of refused
+ * requests flood the audit table: at most one row per minute for each
+ * (check, reason, peer), and at most REFUSAL_ROWS_PER_WINDOW rows per minute
+ * in total. A row's `suppressed` counts the refusals left out before it.
+ */
+export class RefusalAudit {
+  private readonly keys = new Map<string, { lastRow: number; suppressed: number }>();
+  private windowStart = 0;
+  private rowsInWindow = 0;
+  private spilled = 0;
+
+  constructor(
+    private readonly audit: AuditFn,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  record(detail: RefusalAuditDetail): void {
+    const now = this.now();
+    if (now - this.windowStart >= REFUSAL_WINDOW_MS || now < this.windowStart) {
+      this.windowStart = now;
+      this.rowsInWindow = 0;
+    }
+    const key = `${detail.check}\u0000${detail.reason}\u0000${detail.peer}`;
+    let entry = this.keys.get(key);
+    if (entry !== undefined && now - entry.lastRow < REFUSAL_WINDOW_MS && now >= entry.lastRow) {
+      entry.suppressed += 1;
+      return;
+    }
+    if (this.rowsInWindow >= REFUSAL_ROWS_PER_WINDOW) {
+      if (entry === undefined) {
+        this.spilled += 1;
+      } else {
+        entry.suppressed += 1;
+      }
+      return;
+    }
+    if (entry === undefined) {
+      if (this.keys.size >= REFUSAL_KEYS_MAX) {
+        const oldest = this.keys.entries().next();
+        if (oldest.done !== true) {
+          this.spilled += oldest.value[1].suppressed;
+          this.keys.delete(oldest.value[0]);
+        }
+      }
+      entry = { lastRow: now, suppressed: 0 };
+      this.keys.set(key, entry);
+    }
+    const suppressed = entry.suppressed + this.spilled;
+    entry.suppressed = 0;
+    entry.lastRow = now;
+    this.spilled = 0;
+    this.rowsInWindow += 1;
+    this.audit({
+      actor: "system",
+      action: "request.refused",
+      result: "refused",
+      peer: detail.peer,
+      detail: {
+        check: detail.check,
+        reason: detail.reason,
+        method: detail.method,
+        route: detail.route,
+        suppressed,
+      },
+    });
+  }
+}
+
+export interface RequestRulesOptions {
+  db: Db;
+  /** `public_origin` from the config. */
+  publicOrigin: string;
+  identity: IdentityCheck;
+  refusals: RefusalAudit;
+  now?: () => number;
+}
+
+/** The route pattern for the audit row: never the raw path, which the caller controls. */
+function routeLabel(request: FastifyRequest): string {
+  return request.routeOptions.url ?? "(no route)";
+}
+
+/** The request rules as two gates, one for pairing routes and one for the rest. */
+export function createRequestRules(options: RequestRulesOptions): RequestRules {
+  const now = options.now ?? Date.now;
+
+  /** Steps 1 and 2. Returns false when it answered the request. */
+  const identityAndOrigin = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ): Promise<boolean> => {
+    const verdict = await options.identity.check(request.headers);
+    const method = request.method;
+    if (!verdict.ok) {
+      request.log.info({ reason: verdict.reason }, "request refused: identity");
+      options.refusals.record({
+        check: "identity",
+        reason: verdict.reason,
+        peer: verdict.peer,
+        method,
+        route: routeLabel(request),
+      });
+      await reply.code(403).send({ error: "forbidden" });
+      return false;
+    }
+    if (method !== "GET" || isUpgrade(request)) {
+      const origin = request.headers.origin;
+      if (origin !== options.publicOrigin) {
+        const reason = origin === undefined ? "origin_missing" : "origin_mismatch";
+        request.log.info({ reason }, "request refused: origin");
+        options.refusals.record({
+          check: "origin",
+          reason,
+          peer: verdict.peer,
+          method,
+          route: routeLabel(request),
+        });
+        await reply.code(403).send({ error: "forbidden" });
+        return false;
+      }
+    }
+    states.set(request, { peer: verdict.peer });
+    return true;
+  };
+
+  /** Step 4. Returns false when it answered the request. */
+  const jsonBody = async (request: FastifyRequest, reply: FastifyReply): Promise<boolean> => {
+    if (
+      !isSafeMethod(request.method) &&
+      isApiRoute(request) &&
+      !isJsonContentType(request.headers["content-type"])
+    ) {
+      await reply.code(415).send({ error: "unsupported_media_type" });
+      return false;
+    }
+    return true;
+  };
+
+  return {
+    pairing: async (request, reply) => {
+      if (await identityAndOrigin(request, reply)) {
+        await jsonBody(request, reply);
+      }
+    },
+    signedIn: async (request, reply) => {
+      if (!(await identityAndOrigin(request, reply))) {
+        return;
+      }
+      const secret = sessionSecretFromCookies(request.headers.cookie);
+      const session = secret === undefined ? undefined : findSession(options.db, secret, now());
+      if (session === undefined) {
+        await reply.code(401).send({ error: "unauthorized" });
+        return;
+      }
+      const state = states.get(request);
+      if (state !== undefined) {
+        state.session = session;
+      }
+      await jsonBody(request, reply);
+    },
+  };
+}

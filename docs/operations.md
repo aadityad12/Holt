@@ -33,7 +33,9 @@ Run these from a checkout of the repository on the mini PC.
    ```
 
 2. Create the config file. Set `public_origin` to the exact address you open
-   Holt at (`https://<box>.<tailnet>.ts.net`, no trailing slash):
+   Holt at (`https://<box>.<tailnet>.ts.net`, no trailing slash), and
+   `owner.tailscale_login` to your Tailscale login (it is empty in the example,
+   and an empty login refuses every sign-in):
 
    ```bash
    sudo install -o root -g holt -m 0640 server/config.example.toml /etc/holt/config.toml
@@ -187,7 +189,7 @@ A SIGTERM or SIGINT that arrives while the server is still starting is not
 lost: start-up finishes, then the server shuts down and exits `0`.
 
 `GET /api/status` (version, uptime, database state) answers `401` to everyone
-until sign-in exists (#6). So does every other request whose path starts with
+without a valid session. So does every other request whose path starts with
 `/api/`, whichever file registers the route, and the `/audit` page (see
 [Audit log](#audit-log)).
 
@@ -352,6 +354,101 @@ NRestarts=0
 ExecMainStatus=78
 ```
 
+## Sign-in
+
+Holt checks every request three ways: the tailnet peer must be the login in
+`owner.tailscale_login` (asked of the local `tailscaled`), the browser must
+hold the `__Host-holt_session` cookie, and every request that is not `GET`
+(`HEAD` included) and every WebSocket upgrade must carry an `Origin` equal to
+`public_origin`. Responses carry a strict Content-Security-Policy and the other
+security headers.
+
+Pair a browser:
+
+```bash
+sudo -u holt holt-admin pair      # prints a one-time code, valid 5 minutes
+```
+
+Open `<public_origin>/pair` on the device and enter the code. Five wrong codes
+within a minute lock pairing for 10 minutes. Only hashes of codes and cookies
+are stored. A session ends after 30 idle days or 90 days in all.
+
+```bash
+sudo -u holt holt-admin sessions      # id, device, created, last seen
+sudo -u holt holt-admin revoke <id>   # sign one browser out now
+sudo -u holt holt-admin revoke --all  # sign every browser out
+```
+
+### Who counts as the owner
+
+`tailscale serve` forwards each request on the tailnet to the Unix socket and
+puts the address of the sending node in `X-Forwarded-For`. Holt trusts that
+header only because nothing but `tailscaled` can open the socket (mode `0600`,
+owned by `holt`), and asks `tailscaled` who owns that address. A request is
+refused (`403`, recorded as `request.refused`) when:
+
+- the header is missing, or is not exactly one IP address (IPv4-mapped IPv6
+  spellings such as `::ffff:100.64.0.1` count as the IPv4 address);
+- the address is this box's own tailnet address (a local process calling the
+  box's own tailnet name would otherwise arrive as the owner);
+- `tailscaled` does not know the address, the node is tagged or has no user,
+  or the user is not `owner.tailscale_login`;
+- the node is a **subnet router or exit node** (it announces routes of its own,
+  `PrimaryRoutes` in the answer of `tailscaled`, or, for a backup router or
+  exit node, `AllowedIPs` beyond its own `Addresses`), because it can forward the
+  traffic of other hosts on its LAN under its own tailnet address, and those
+  hosts are not the owner's devices;
+- `tailscaled` does not answer in time, answers an error, or answers something
+  unexpected (a node without a `StableID`, malformed `Tags`, a response that is
+  cut short).
+
+**Tag every subnet router and exit node on the tailnet** (for example
+`tag:router`), so that they belong to no person and are never taken for the
+owner. Holt refuses the owner's own routers either way, so a laptop that is
+also a subnet router cannot open Holt: use a different device, or stop
+advertising routes from it.
+
+**No loopback fallback in production.** Holt needs a Tailscale whose
+`tailscale serve` accepts `unix:` targets (`tailscale serve --help` mentions
+`unix:`); if yours does not, upgrade Tailscale. Serving a `127.0.0.1:<port>`
+listener instead is not possible: `listen.dev_tcp` is refused under
+`NODE_ENV=production` (the unit sets it), and `deploy/verify-boundary.sh` fails
+when `holt` listens on any TCP port. The reason is that any local process (the
+`agent` user included) can connect to loopback and send an `X-Forwarded-For` of
+its own, so the forwarded address would prove nothing and the `owner` login
+check would be forgeable. Only the pairing cookie would still stop it (a local
+process cannot get one without a pairing code), which leaves one wall where the
+socket gives two. The development listener (`HOLT_DEV=1`) therefore removes
+`X-Forwarded-For` from every request it receives, and so refuses everything
+but `/healthz`.
+
+A browser that was signed out loses its open WebSockets within a second of
+`holt-admin revoke`. When the server cannot read the sessions table, it closes
+every WebSocket (and logs it) instead of leaving any open.
+
+### Response headers
+
+Every response, errors and refusals included, carries
+`Strict-Transport-Security`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer`, `Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Resource-Policy: same-origin`, and the baseline
+`Content-Security-Policy` (`default-src 'none'`, scripts only from `'self'`,
+no framing, no plugins). No route can drop or replace the baseline. A route may
+add a stricter policy of its own (`/audit` allows no script and only its own
+style, by hash): both headers are sent, and the browser enforces both. Anything
+under `/api/` also has `Cache-Control: no-store`.
+
+### On-box test checklist
+
+1. `sudo tailscale serve status` shows HTTPS on 443 proxying `/` to `unix:/run/holt/web.sock`, and no Funnel.
+2. `deploy/verify-boundary.sh` passes (run it now, with Holt started and Serve set up).
+3. From the phone on the tailnet, open `<public_origin>/pair`: the page loads, and a wrong code is refused. (`/` answers `401` until the web app shell lands in #10; it does not redirect.)
+4. `holt-admin pair`, redeem the code on `/pair`, and the browser lands on `/audit`. Reusing the code fails.
+5. `holt-admin sessions` lists the device. `holt-admin revoke <id>`, then reload: `401`.
+6. From another tailnet device (or another login), requests are refused.
+7. `curl -X POST -H 'Origin: https://evil.example' ...` is refused.
+8. `sudo -u holt holt-admin audit verify` is `ok`, and `/audit` shows the `pair.*` rows.
+
 ## Stop
 
 ```bash
@@ -374,19 +471,34 @@ The audit log is the record of decisions: who did what, when, and how it
 ended. It is the `audit` table in `holt.db`. Debug output stays in the journald
 log. Read it at `https://holt.<tailnet>.ts.net/audit`, a plain page that works
 with JavaScript disabled, or as JSON from `GET /api/audit`. Both need sign-in,
-so until #6 they answer `401` like the rest of `/api/`.
+so a request without a valid session answers `401`.
 
 ### What is recorded
 
-| Action               | Actor          | When                                                                                       | `detail` keys                                       |
-| -------------------- | -------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------- |
-| `server.start`       | `system`       | every listener is up, before systemd is told the server is ready                           | `version`, `schema_version`, `migrations_applied`   |
-| `server.stop`        | `system`       | after open requests are done (or cut off), just before the database closes                 | `signal`, `forced`, `uptime_seconds`                |
-| `admin.migrate`      | `admin:<user>` | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated | `command`, `applied`, `schema_version`, `sudo_user` |
-| `admin.audit_verify` | `admin:<user>` | after `holt-admin audit verify`, `ok` or `error` for a broken chain                        | `rows`, `broken_id`, `sudo_user`                    |
+| Action               | Actor          | When                                                                                                                       | `detail` keys                                       |
+| -------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `server.start`       | `system`       | every listener is up, before systemd is told the server is ready                                                           | `version`, `schema_version`, `migrations_applied`   |
+| `server.stop`        | `system`       | after open requests are done (or cut off), just before the database closes                                                 | `signal`, `forced`, `uptime_seconds`                |
+| `admin.migrate`      | `admin:<user>` | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                 | `command`, `applied`, `schema_version`, `sudo_user` |
+| `admin.audit_verify` | `admin:<user>` | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                        | `rows`, `broken_id`, `sudo_user`                    |
+| `pair.create`        | `admin:<user>` | after `holt-admin pair` prints a code (the code is never stored)                                                           | `expires_at`, `sudo_user`                           |
+| `pair.ok`            | `owner`        | a code was redeemed and a session created                                                                                  | `session_id`, `device_label`                        |
+| `pair.failed`        | `owner`        | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout | `reason`, `locked`                                  |
+| `session.revoke`     | `admin:<user>` | after `holt-admin revoke`                                                                                                  | `session_id`, `all`, `count`, `sudo_user`           |
+| `request.refused`    | `system`       | the identity check or the Origin check refused a request (a missing or bad cookie is a plain `401` and is not recorded)    | `check`, `reason`, `method`, `route`, `suppressed`  |
 
-Later issues add their own actions (`login.ok`, `pair.create`,
-`dispatch.later`, `session.start`, `terminal.open`, `owner_shell.open`,
+The actor of the `pair.ok` and `pair.failed` rows is always `owner`: nothing
+the caller sends becomes an actor (`pair.create` is written by `holt-admin`,
+as `admin:<user>`). `pair.failed` has `reason` `invalid_code`, `error` (the code
+may have been valid, but the redemption was rolled back because its audit row
+could not be written; the caller sees the same `401` as for a wrong code) or
+`locked_out` (one row when a lockout starts refusing attempts, however many
+follow). `pair.ok` records the device name, which is `unnamed device` when the
+name sent would reveal a pairing code. `request.refused` rows are limited to
+one per minute for each check, reason and peer and 20 per minute in all, and
+`suppressed` counts those left out.
+
+Later issues add their own actions (`dispatch.later`, `session.start`, `terminal.open`, `owner_shell.open`,
 `publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
 caller sets it. A failed write never stops the server or a command: the server
 logs `audit write failed`, and `holt-admin` prints a warning on `stderr` and
@@ -498,11 +610,13 @@ an error. A bad file prints one line per problem and exits with `78`.
 | `listen.web_socket`     | `/run/holt/web.sock`   | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
 | `listen.agent_socket`   | `/run/holt/agent.sock` | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
 | `listen.dev_tcp`        | `""`                   | development only, see below                                                         |
-| `owner.tailscale_login` | `""`                   | used by the sign-in issue                                                           |
+| `owner.tailscale_login` | `""`                   | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
 
 `listen.dev_tcp` is refused (exit `78`) unless `HOLT_DEV=1` is set, unless the
 value starts with `127.0.0.1:`, and whenever `NODE_ENV=production`. The unit
-sets `NODE_ENV=production`, so it can never be used on the mini PC.
+sets `NODE_ENV=production`, so it can never be used on the mini PC. Requests
+on it carry no forwarded peer address (Holt removes the header), so every route
+but `/healthz` answers `403` there.
 
 ## Local development
 

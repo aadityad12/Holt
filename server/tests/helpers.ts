@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "vitest";
 import { configSchema, type HoltConfig } from "../src/config.js";
+import type { IdentityCheck } from "../src/identity/identity.js";
 import { MAX_SOCKET_PATH_BYTES } from "../src/socket-path.js";
 import { EXIT_TIMEOUT_MS } from "./child-helper.js";
 
@@ -117,3 +118,8 @@ export function getOverSocket(
     req.end();
   });
 }
+
+/** An identity check that lets every caller through, for tests about something else. */
+export const allowEveryone: IdentityCheck = {
+  check: () => Promise.resolve({ ok: true, peer: "100.64.0.2" }),
+};

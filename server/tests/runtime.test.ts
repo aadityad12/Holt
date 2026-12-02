@@ -20,7 +20,13 @@ import type { Db } from "../src/db.js";
 import { shutdown, splitShutdownBudget, startServer } from "../src/runtime.js";
 import { acquireSocketLock, listenOnUnixSocket } from "../src/sockets.js";
 import { leaveStaleSocket } from "./child-helper.js";
-import { createLogCapture, getOverSocket, makeConfig, makeTempDir } from "./helpers.js";
+import {
+  allowEveryone,
+  createLogCapture,
+  getOverSocket,
+  makeConfig,
+  makeTempDir,
+} from "./helpers.js";
 
 // Every database handle the server opens is recorded here, so a test can look
 // at the handle of a start-up that failed and was never returned to the caller.
@@ -169,8 +175,9 @@ describe("startServer", () => {
       expect(health.status).toBe(200);
       expect(health.body).toBe('{"ok":true}');
 
+      // No forwarded peer address, so the identity rule refuses it.
       const status = await getOverSocket(config.listen.web_socket, "/api/status");
-      expect(status.status).toBe(401);
+      expect(status.status).toBe(403);
 
       expect(server.devTcpAddress).toBeUndefined();
       expect(existsSync(config.listen.agent_socket)).toBe(false);
@@ -258,6 +265,55 @@ describe("startServer", () => {
       await server.close();
     }
     await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
+  });
+
+  it("ignores X-Forwarded-For on the development TCP listener, but not on the web socket", async () => {
+    const root = makeTempDir();
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const address = probe.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(root, "web.sock"),
+        agent_socket: join(root, "agent.sock"),
+        dev_tcp: `127.0.0.1:${port}`,
+      },
+    });
+    // An identity check that takes the forwarded address as the owner, and notes what it saw.
+    const seen: (string | undefined)[] = [];
+    const server = await startServer(config, {
+      env: { HOLT_DEV: "1" },
+      logStream: createLogCapture().stream,
+      identity: {
+        check: (headers) => {
+          const forwarded = headers["x-forwarded-for"];
+          seen.push(typeof forwarded === "string" ? forwarded : undefined);
+          return Promise.resolve(
+            forwarded === "100.64.0.2"
+              ? { ok: true, peer: "100.64.0.2" }
+              : { ok: false, reason: "no_peer", peer: "" },
+          );
+        },
+      },
+    });
+    try {
+      // A local process claims to be the owner's phone: the header is dropped, so it is refused.
+      const forged = await fetch(`http://127.0.0.1:${port}/api/status`, {
+        headers: { "x-forwarded-for": "100.64.0.2" },
+      });
+      expect(forged.status).toBe(403);
+      expect(seen).toEqual([undefined]);
+      // On the web socket (tailscaled's side) the header is the one the rules read.
+      const viaSocket = await getOverSocket(config.listen.web_socket, "/api/status", {
+        "x-forwarded-for": "100.64.0.2",
+      });
+      expect(viaSocket.status).toBe(401);
+      expect(seen).toEqual([undefined, "100.64.0.2"]);
+    } finally {
+      await server.close();
+    }
   });
 
   it("releases the start-up lock when startup fails before the database is opened", async () => {
@@ -605,10 +661,15 @@ describe("shutdown", () => {
 });
 
 describe("RunningServer.close() with a request in flight", () => {
-  /** Starts a POST whose body is not finished, so the request stays open. */
+  /**
+   * Starts a POST whose body is not finished, so the request stays open. It
+   * passes the request rules (the test's identity check allows everyone), so
+   * the server waits for the body.
+   */
   function openUpload(socketPath: string) {
     const head =
-      "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n" +
+      "POST /api/pair HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n" +
+      "Origin: https://holt.example.ts.net\r\n" +
       "Content-Length: 2\r\nConnection: close\r\n\r\n{";
     return rawExchange(socketPath, head);
   }
@@ -620,6 +681,7 @@ describe("RunningServer.close() with a request in flight", () => {
       env: {},
       logStream: capture.stream,
       shutdownTimeoutMs: 5000,
+      identity: allowEveryone,
     });
     const upload = openUpload(config.listen.web_socket);
     await sleep(100);
@@ -631,7 +693,8 @@ describe("RunningServer.close() with a request in flight", () => {
     await closing;
     await upload.closed;
 
-    expect(upload.received()).toMatch(/^HTTP\/1\.1 404 /);
+    // The body `{}` has no code: a bad request, answered once the body arrived.
+    expect(upload.received()).toMatch(/^HTTP\/1\.1 400 /);
     expect(server.db.open).toBe(false);
     expect(capture.text()).not.toContain("did not finish in time");
   });
@@ -643,6 +706,7 @@ describe("RunningServer.close() with a request in flight", () => {
       env: {},
       logStream: capture.stream,
       shutdownTimeoutMs: 1000,
+      identity: allowEveryone,
     });
     const upload = openUpload(config.listen.web_socket);
     await sleep(100);

@@ -8,12 +8,42 @@ import Fastify, {
   type FastifyRequest,
 } from "fastify";
 import type { Logger } from "pino";
+import type { AuditFn } from "./audit.js";
 import { registerAuditApi, registerAuditPage } from "./audit-routes.js";
-import { denyAllUntilSignIn, guardApiPaths, type SignInGate } from "./auth/deny-all.js";
+import { registerPairApi, registerPairPage } from "./auth/pair-routes.js";
+import { PairingLimiter } from "./auth/pairing.js";
+import {
+  createRequestRules,
+  DENY_ALL_RULES,
+  isApiRequest,
+  RefusalAudit,
+  routeAccess,
+  type RequestRules,
+  type SignInGate,
+} from "./auth/rules.js";
+import { SessionConnections } from "./auth/sessions.js";
 import type { Db } from "./db.js";
+import type { IdentityCheck } from "./identity/identity.js";
 import { knownErrorCode } from "./logger.js";
 import { sanitizeUrlPath } from "./safe-url.js";
+import {
+  applySecurityHeaders,
+  enforceSecurityHeadersAtWrite,
+  rawSecurityHeaderLines,
+} from "./security-headers.js";
 import { collectStatus } from "./status.js";
+
+/** What sign-in needs. See auth/rules.ts and docs/operations.md, "Sign-in". */
+export interface SignInDependencies {
+  /** `public_origin` from the config: the only accepted `Origin`. */
+  publicOrigin: string;
+  /** Decides whether the caller is the owner (identity/identity.ts). */
+  identity: IdentityCheck;
+  /** Pairing and refused requests are recorded through it. */
+  audit: AuditFn;
+  /** The clock, in milliseconds. Defaults to Date.now. */
+  now?: () => number;
+}
 
 export interface AppDependencies {
   db: Db;
@@ -21,11 +51,31 @@ export interface AppDependencies {
   /** When the server started, as Date.now() milliseconds. */
   startedAtMs?: number;
   /**
-   * The check every signed-in route runs first: everything under /api and the
-   * pages such as /audit. Defaults to denying every request until sign-in (#6)
-   * exists. Tests pass a gate that lets requests through to reach the routes.
+   * The request rules: identity, Origin and the session cookie. Without it,
+   * every route but /healthz answers 401, so an app built without sign-in is
+   * closed, not open.
+   */
+  signIn?: SignInDependencies;
+  /**
+   * Replaces the rules for signed-in routes (everything but /healthz and the
+   * pairing routes). Tests pass a gate that lets requests through to reach
+   * the routes.
    */
   signInGate?: SignInGate;
+  /** The registry of open WebSockets per session. Defaults to a new one for `db`. */
+  connections?: SessionConnections;
+}
+
+/** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
+const appConnections = new WeakMap<object, SessionConnections>();
+
+/** The open-WebSocket registry of `app`. A WebSocket route tracks every connection in it. */
+export function sessionConnectionsOf(app: HoltApp): SessionConnections {
+  const connections = appConnections.get(app);
+  if (connections === undefined) {
+    throw new Error("not an app built by buildApp");
+  }
+  return connections;
 }
 
 /** The routes each app registered, in order, for tests that audit the route table. */
@@ -64,6 +114,7 @@ export function rejectClientError(log: Logger, error: NodeJS.ErrnoException, soc
     socket.write(
       `HTTP/1.1 ${status} ${STATUS_CODES[status] ?? "Bad Request"}\r\n` +
         `Content-Type: application/json\r\nContent-Length: ${CLIENT_ERROR_BODY.length}\r\n` +
+        rawSecurityHeaderLines() +
         `Connection: close\r\n\r\n${CLIENT_ERROR_BODY}`,
     );
   }
@@ -72,15 +123,43 @@ export function rejectClientError(log: Logger, error: NodeJS.ErrnoException, soc
 
 export type HoltApp = FastifyInstance<Server, IncomingMessage, ServerResponse, Logger>;
 
+/** The audit function of an app without sign-in, where no pairing can succeed anyway. */
+const refuseAudit: AuditFn = () => ({ ok: false });
+
 export function buildApp(deps: AppDependencies): HoltApp {
   const startedAtMs = deps.startedAtMs ?? Date.now();
-  const gate = deps.signInGate ?? denyAllUntilSignIn;
+  const now = deps.signIn?.now ?? Date.now;
+  const connections =
+    deps.connections ??
+    new SessionConnections(deps.db, now, undefined, (error) => {
+      deps.logger.error({ err: error }, "closed every WebSocket: the sessions could not be read");
+    });
+  const limiter = new PairingLimiter(now);
+  const signIn = deps.signIn;
+  const rules: RequestRules =
+    signIn === undefined
+      ? DENY_ALL_RULES
+      : createRequestRules({
+          db: deps.db,
+          publicOrigin: signIn.publicOrigin,
+          identity: signIn.identity,
+          refusals: new RefusalAudit(signIn.audit, now),
+          now,
+        });
+  const signedIn = deps.signInGate ?? rules.signedIn;
+  // The rules run once per request, from the root hook below, however many
+  // plugin hooks also call this. The route's own `access` picks which rules.
   const checked = new WeakSet<FastifyRequest>();
   const signInGate: SignInGate = async (request, reply) => {
-    if (!checked.has(request)) {
-      checked.add(request);
-      await gate(request, reply);
+    if (checked.has(request)) {
+      return;
     }
+    checked.add(request);
+    const access = routeAccess(request);
+    if (access === "public") {
+      return;
+    }
+    await (access === "pairing" ? rules.pairing : signedIn)(request, reply);
   };
 
   const app = Fastify({
@@ -103,6 +182,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
         "bad request",
       );
       const plain: FastifyReply = reply;
+      applySecurityHeaders(plain, true);
       return plain.code(400).type("application/json; charset=utf-8").send(CLIENT_ERROR_BODY);
     },
   });
@@ -112,6 +192,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
   // when the route is registered instead.
   const routes: { method: string; url: string }[] = [];
   registeredRoutes.set(app, routes);
+  appConnections.set(app, connections);
   app.addHook("onRoute", (route) => {
     if (route.logSerializers !== undefined) {
       throw new Error(
@@ -123,11 +204,31 @@ export function buildApp(deps: AppDependencies): HoltApp {
     }
   });
 
-  // Nothing under /api/ is reachable without passing the sign-in gate (until
-  // sign-in exists, #6, nothing at all), whichever plugin or file registered
-  // the route. This runs for every request, so a route added at the root as
-  // app.get("/api/x") is closed too.
-  app.addHook("onRequest", guardApiPaths(signInGate));
+  // Every response carries the security headers (security-headers.ts). They
+  // are set before anything can answer, and again just before sending, so a
+  // route cannot drop them. The baseline CSP is always sent; a route's own CSP
+  // is sent next to it, never in its place.
+  app.addHook("onRequest", async (request, reply) => {
+    applySecurityHeaders(reply, isApiRequest(request));
+    // Route-scoped onSend hooks run after the one below, and a raw reply skips
+    // it, so the headers are also enforced where they are written.
+    enforceSecurityHeadersAtWrite(reply.raw, isApiRequest(request));
+  });
+  app.addHook("onSend", async (request, reply, payload) => {
+    applySecurityHeaders(reply, isApiRequest(request));
+    return payload;
+  });
+
+  // The request rules run before every route, whichever plugin or file
+  // registered it, and before the 404 handler: only /healthz (access
+  // "public") skips them, and the pairing routes skip only the cookie. A
+  // route added at the root as app.get("/api/x") is closed too.
+  app.addHook("onRequest", signInGate);
+
+  // Revoked sessions lose their WebSockets; at shutdown every one is closed.
+  app.addHook("onClose", async () => {
+    connections.closeAll();
+  });
 
   // Fastify's default 404 handler puts the raw URL, query string included, in
   // its log line and its response body. Log the path only and send a fixed body.
@@ -151,6 +252,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
   app.get(
     "/healthz",
     {
+      config: { access: "public" },
       schema: {
         response: {
           200: {
@@ -168,21 +270,23 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
   );
 
-  // Routes meant for signed-in users go in these plugins, behind the sign-in
-  // gate. Until sign-in (#6) exists the gate, like the root hook above, denies
-  // all. A hook belongs to the routes of its plugin, so it runs however the
-  // request path is spelled.
+  // Routes go in these plugins, behind the gate a second time. A hook belongs
+  // to the routes of its plugin, so it runs however the request path is
+  // spelled. (The root hook has already run the rules once; it is not run twice.)
+  const pairing = { db: deps.db, audit: signIn?.audit ?? refuseAudit, limiter, now };
   void app.register(
     async (api) => {
       api.addHook("onRequest", signInGate);
       api.get("/status", async () => collectStatus(deps.db, startedAtMs));
       registerAuditApi(api, deps.db);
+      registerPairApi(api, pairing);
     },
     { prefix: "/api" },
   );
   void app.register(async (pages) => {
     pages.addHook("onRequest", signInGate);
     registerAuditPage(pages, deps.db);
+    registerPairPage(pages);
   });
 
   return app;

@@ -65,6 +65,11 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "server.stop": ["signal", "forced", "uptime_seconds"],
   "admin.migrate": ["command", "applied", "schema_version", "sudo_user"],
   "admin.audit_verify": ["rows", "broken_id", "sudo_user"],
+  "pair.create": ["expires_at", "sudo_user"],
+  "pair.ok": ["session_id", "device_label"],
+  "pair.failed": ["reason", "locked"],
+  "session.revoke": ["session_id", "all", "count", "sudo_user"],
+  "request.refused": ["check", "reason", "method", "route", "suppressed"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {
@@ -76,7 +81,7 @@ for (const [action, keys] of Object.entries(DETAIL_KEYS)) {
 }
 
 export interface AuditEntry {
-  /** owner:<device label>, system, admin:<user>, hook:<session id>. */
+  /** owner, system, admin:<user>, hook:<session id>. */
   actor: string;
   /** A dotted name such as `login.ok`. */
   action: string;

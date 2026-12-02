@@ -54,10 +54,12 @@ sudo -u agent -i
 claude    # follow the login prompts, then /exit
 codex     # follow the login prompts, then exit
 exit
-
-# 4. Check the walls
-deploy/verify-boundary.sh
 ```
+
+Run `deploy/verify-boundary.sh` last, after Holt is installed and started
+(`docs/operations.md`, "Install") and `tailscale serve` publishes its socket
+(see "Holt over Tailscale" below). It also checks the live web socket and the
+Serve configuration, so its Holt checks FAIL before those exist.
 
 ### On a fresh box (Tailscale not installed yet)
 
@@ -75,11 +77,46 @@ sudo deploy/provision.sh
 sudo deploy/provision.sh
 ```
 
-Then continue with steps 3 and 4 above (log in `claude` and `codex` as `agent`,
-and run `deploy/verify-boundary.sh`).
+Then log in `claude` and `codex` as `agent` (step 3 of the previous section),
+and run `deploy/verify-boundary.sh` once Holt is running and `tailscale serve`
+is set up (see "Holt over Tailscale").
 
 If `provision.sh` lists anything under "Needs your attention", fix it and run it
 again.
+
+## Holt over Tailscale
+
+Holt listens only on the Unix socket `/run/holt/web.sock` (mode `0600`, owned
+by `holt`). Never on `0.0.0.0`, never through Funnel, and the server does not
+embed Tailscale (no `tsnet`). `tailscaled` runs as root, so it can connect to
+the socket and publish it on the tailnet only:
+
+```bash
+sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock
+tailscale serve status
+```
+
+Check first that your Tailscale version accepts `unix:` targets:
+`tailscale serve --help` must mention `unix:`. Do not use `tailscale funnel`.
+
+Production needs `unix:` support. If `tailscale serve --help` does not mention
+`unix:`, upgrade Tailscale; do not look for a loopback workaround. A
+`127.0.0.1:<port>` listener is refused in production (`listen.dev_tcp` is
+rejected under `NODE_ENV=production`, which the unit sets), and
+`verify-boundary.sh` fails when `holt` listens on any TCP port. Any local
+process on the box, the `agent` user included, can reach loopback and send its
+own `X-Forwarded-For`, so the identity check would prove nothing there, and the
+pairing cookie alone would be left. See `docs/operations.md`, "Who counts as the
+owner".
+
+Tag every subnet router and exit node on your tailnet (for example
+`tag:router`), backups included. Holt refuses requests that come from a node
+announcing routes or allowed to carry more than its own addresses, because it
+can forward other hosts' traffic as itself.
+
+Then run `deploy/verify-boundary.sh`, and sign a browser in: `sudo -u holt holt-admin pair`, and open
+`https://<box>.<tailnet>.ts.net/pair`. See `docs/operations.md` for sessions,
+revocation and the on-box test checklist.
 
 ## Phone notifications (ntfy)
 
