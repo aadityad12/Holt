@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
@@ -46,11 +46,28 @@ function exitOf(
   return withDeadline(run.exited, EXIT_TIMEOUT_MS, "the server process did not exit");
 }
 
+/** Credential files the real process requires before it will listen. Values are not tokens. */
+function credentialDirectory(configPath: string): string {
+  const dir = join(dirname(configPath), "credentials");
+  mkdirSync(dir, { recursive: true });
+  for (const name of ["github-read", "github-dispatch", "ntfy-token"]) {
+    const path = join(dir, name);
+    if (!existsSync(path)) {
+      writeFileSync(path, `${name}-dev\n`);
+    }
+  }
+  return dir;
+}
+
 /** Starts src/index.ts through tsx, or with `plain`, as plain JavaScript (see buildPlainEntrypoint). */
 function startEntry(configPath: string, { plain = false }: { plain?: boolean } = {}) {
   const args = plain ? [buildPlainEntrypoint()] : ["--import", "tsx", entry];
   const child = spawn(process.execPath, args, {
-    env: { PATH: process.env["PATH"] ?? "", HOLT_CONFIG: configPath },
+    env: {
+      PATH: process.env["PATH"] ?? "",
+      HOLT_CONFIG: configPath,
+      CREDENTIALS_DIRECTORY: credentialDirectory(configPath),
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";

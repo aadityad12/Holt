@@ -17,3 +17,15 @@ dev_tcp = ""
 
 [owner]
 tailscale_login = "" # used by the sign-in issue
+
+[github]
+# Which repo and branch the read token must be able to read. The tokens
+# themselves are files under /etc/holt/credentials, not settings here.
+data_repo = "aadityad12/oss-scout-data"
+data_branch = "claude/scout-data"
+
+[ntfy]
+# The server on this box. The phone uses the tailnet URL instead (deploy/README.md).
+# topic is the name in /etc/holt/ntfy-topic. Empty until you copy it here.
+base_url = "http://127.0.0.1:2586"
+topic = ""

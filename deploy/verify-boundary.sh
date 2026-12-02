@@ -226,6 +226,45 @@ else
   fi
 fi
 
+# --- credential files and the askpass helper (#7) ---------------------------
+# begin check_credentials
+# The directory is 0700 so it can be searched. Each token file is 0600 root:root.
+# /run/credentials/holt.service exists only while the service is running.
+check_credentials() {
+  local mode name ask=/usr/local/libexec/holt/holt-askpass
+  mode=$(sudo stat -c '%a %U:%G' /etc/holt/credentials 2>/dev/null || true)
+  if [[ $mode == "700 root:root" ]]; then
+    pass "/etc/holt/credentials is 0700 root:root"
+  else
+    fail "/etc/holt/credentials is 0700 root:root (got ${mode:-missing})"
+  fi
+  for name in github-read github-dispatch ntfy-token; do
+    mode=$(sudo stat -c '%a %U:%G' "/etc/holt/credentials/$name" 2>/dev/null || true)
+    if [[ $mode == "600 root:root" ]]; then
+      pass "$name is 0600 root:root"
+    else
+      fail "$name is 0600 root:root (got ${mode:-missing})"
+    fi
+    expect_fail "agent cannot read $name" as_agent cat "/etc/holt/credentials/$name"
+  done
+  if sudo test -d /run/credentials/holt.service; then
+    expect_fail "agent cannot list /run/credentials/holt.service" as_agent ls /run/credentials/holt.service
+  else
+    pass "agent listing /run/credentials/holt.service is not applicable (directory absent)"
+  fi
+  mode=$(sudo stat -c '%a %U:%G' "$ask" 2>/dev/null || true)
+  if [[ $mode == "750 root:holt" ]]; then
+    pass "holt-askpass is 0750 root:holt"
+  else
+    fail "holt-askpass is 0750 root:holt (got ${mode:-missing})"
+  fi
+  expect_ok "holt can run holt-askpass" as_holt test -x "$ask"
+  expect_fail "agent cannot read holt-askpass" as_agent cat "$ask"
+  expect_fail "agent cannot run holt-askpass" as_agent "$ask"
+}
+# end check_credentials
+check_credentials
+
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web
 HOLT_WEB_SOCKET=/run/holt/web.sock

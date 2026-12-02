@@ -173,6 +173,9 @@ but cannot patch or downgrade them.
 **Codex has no guard hook here.** For Codex sessions, the user split is the only
 barrier until #29 (a container per session).
 
+Holt's own service tokens are a different set, created in
+`docs/operations.md` (Credentials). They are not stored under `/home/agent`.
+
 ## Optional: a read-only GitHub token for agent
 
 Without a login, `gh` and `git` as `agent` hit GitHub's rate limit for

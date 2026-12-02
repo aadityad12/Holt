@@ -80,6 +80,89 @@ const ownerSchema = z.strictObject({
   tailscale_login: str().default(""),
 });
 
+/** The data repo the read token must be able to read, and nothing wider. */
+export const DEFAULT_DATA_REPO = "aadityad12/oss-scout-data";
+
+/** The branch of that repo that holds `state.json`. */
+export const DEFAULT_DATA_BRANCH = "claude/scout-data";
+
+/** ntfy on the box listens here. The tailnet URL is only for the phone. */
+export const DEFAULT_NTFY_BASE_URL = "http://127.0.0.1:2586";
+
+function isRepoName(value: string): boolean {
+  const parts = value.split("/");
+  if (parts.length !== 2) {
+    return false;
+  }
+  return parts.every(
+    (part) =>
+      part.length > 0 &&
+      part.length <= 100 &&
+      /^[A-Za-z0-9_.-]+$/.test(part) &&
+      !part.includes(".."),
+  );
+}
+
+function isBranchName(value: string): boolean {
+  if (value.length === 0 || value.length > 255) {
+    return false;
+  }
+  if (
+    value.includes("..") ||
+    value.includes("//") ||
+    value.startsWith("/") ||
+    value.endsWith("/") ||
+    value.startsWith("-")
+  ) {
+    return false;
+  }
+  return /^[A-Za-z0-9._/-]+$/.test(value);
+}
+
+/** An origin Holt may call: loopback http, or any https origin, with nothing else on it. */
+export function isNtfyBaseUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.origin !== value || url.username !== "" || url.password !== "") {
+    return false;
+  }
+  if (url.search !== "" || url.hash !== "" || (url.pathname !== "" && url.pathname !== "/")) {
+    return false;
+  }
+  if (url.protocol === "https:") {
+    return true;
+  }
+  return url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
+}
+
+const githubSchema = z.strictObject({
+  data_repo: str()
+    .refine(isRepoName, { error: 'must be "owner/repo" (letters, digits, ".", "_" and "-")' })
+    .default(DEFAULT_DATA_REPO),
+  data_branch: str()
+    .refine(isBranchName, { error: "must be a branch name without .. or a leading slash" })
+    .default(DEFAULT_DATA_BRANCH),
+});
+
+const ntfySchema = z.strictObject({
+  base_url: str()
+    .refine(isNtfyBaseUrl, {
+      error:
+        "must be an http://127.0.0.1 or http://localhost origin, or an https origin, " +
+        "with no path, user or query",
+    })
+    .default(DEFAULT_NTFY_BASE_URL),
+  topic: str()
+    .refine((value) => value === "" || /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value), {
+      error: 'must be empty or a topic name of letters, digits, "_" and "-"',
+    })
+    .default(""),
+});
+
 export const configSchema = z
   .strictObject({
     public_origin: str().refine(isExactOrigin, {
@@ -93,6 +176,8 @@ export const configSchema = z
       .default("info"),
     listen: listenSchema.prefault({}),
     owner: ownerSchema.prefault({}),
+    github: githubSchema.prefault({}),
+    ntfy: ntfySchema.prefault({}),
   })
   // Only identical strings are rejected here. Whether two different spellings
   // name one file depends on the filesystem (symlinks, and a `..` that follows

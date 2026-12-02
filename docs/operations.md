@@ -6,16 +6,21 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 
 ## What gets installed
 
-| Path                                 | Owner       | Mode   | What it is                                                         |
-| ------------------------------------ | ----------- | ------ | ------------------------------------------------------------------ |
-| `/etc/systemd/system/holt.service`   | `root`      | `0644` | the unit, from `deploy/systemd/holt.service`                       |
-| `/usr/local/bin/holt-admin`          | `root`      | `0755` | runs `/opt/holt/app/server/dist/cli.js`                            |
-| `/opt/holt/app/`                     | `root`      | `0755` | the built app. `holt` can read it but cannot change it             |
-| `/etc/holt/config.toml`              | `root:holt` | `0640` | the config file                                                    |
-| `/var/lib/holt/holt.db`              | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`) |
-| `/run/holt/web.sock`                 | `holt`      | `0600` | the web socket, reached through `tailscale serve`                  |
-| `/run/holt/web.sock.lock`            | `holt`      | `0600` | the start-up lock (empty file, never removed, see below)           |
-| `/run/holt/agent.sock` (later issue) | `holt`      | `0660` | the agent hook socket, added with the agent hooks issue            |
+| Path                                    | Owner       | Mode   | What it is                                                         |
+| --------------------------------------- | ----------- | ------ | ------------------------------------------------------------------ |
+| `/etc/systemd/system/holt.service`      | `root`      | `0644` | the unit, from `deploy/systemd/holt.service`                       |
+| `/usr/local/bin/holt-admin`             | `root`      | `0755` | runs `/opt/holt/app/server/dist/cli.js`                            |
+| `/opt/holt/app/`                        | `root`      | `0755` | the built app. `holt` can read it but cannot change it             |
+| `/etc/holt/config.toml`                 | `root:holt` | `0640` | the config file                                                    |
+| `/etc/holt/credentials/`                | `root:root` | `0700` | directory for the three token files                                |
+| `/etc/holt/credentials/github-read`     | `root:root` | `0600` | fine-grained token, Contents read on the data repo                 |
+| `/etc/holt/credentials/github-dispatch` | `root:root` | `0600` | fine-grained token, Actions read and write on two repos            |
+| `/etc/holt/credentials/ntfy-token`      | `root:root` | `0600` | write-only ntfy token for `holtpub`                                |
+| `/usr/local/libexec/holt/holt-askpass`  | `root:holt` | `0750` | prints one credential for git; `agent` cannot read or run it       |
+| `/var/lib/holt/holt.db`                 | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`) |
+| `/run/holt/web.sock`                    | `holt`      | `0600` | the web socket, reached through `tailscale serve`                  |
+| `/run/holt/web.sock.lock`               | `holt`      | `0600` | the start-up lock (empty file, never removed, see below)           |
+| `/run/holt/agent.sock` (later issue)    | `holt`      | `0660` | the agent hook socket, added with the agent hooks issue            |
 
 The server listens on Unix sockets only. In production it opens no TCP port.
 `tailscaled` runs as root, so it can still connect to a socket owned by `holt`
@@ -51,7 +56,11 @@ Run these from a checkout of the repository on the mini PC.
    sudo rsync -a --delete --chown=root:root --exclude /.git --exclude /web ./ /opt/holt/app/
    ```
 
-4. Check the setup, then start the service:
+4. Create the three credential files. The GitHub clicks, the file modes and
+   how to rotate a token are in [Credentials](#credentials). The service
+   refuses to start until every file exists and is non-empty.
+
+5. Check the setup, then start the service:
 
    ```bash
    sudo -u holt holt-admin check
@@ -67,9 +76,136 @@ Run these from a checkout of the repository on the mini PC.
    status `78`, without being restarted, on any config problem. Read the reason
    with `journalctl -u holt`.
 
-To update later, repeat step 3 and run `sudo systemctl restart holt`. Pending
+To update later, repeat step 3 and run `sudo systemctl restart holt`. Replacing a
+token is the same restart, after the file contents change (see
+[Credentials](#credentials)). Pending
 database migrations run when the server starts. You can also apply them without
 starting the server with `sudo -u holt holt-admin migrate`.
+
+## Credentials
+
+Holt holds three tokens, and no others. They are fine-grained GitHub tokens and
+the ntfy write token. There is no classic GitHub token, no Contents write
+permission, and no token for any other repository.
+
+| File                                    | What it may do                                                                                                      |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `/etc/holt/credentials/github-read`     | Contents: read-only, and only on `aadityad12/oss-scout-data`                                                        |
+| `/etc/holt/credentials/github-dispatch` | Actions: read and write, and only on `aadityad12/oss-scout-data` and `aadityad12/oss-scout`                         |
+| `/etc/holt/credentials/ntfy-token`      | Publish to the Holt topic. Created by `deploy/provision.sh` for the `holtpub` user, which can write and cannot read |
+
+Each file is `root:root` mode `0600`. The directory is `root:root` mode `0700`.
+`holt` does not read those paths. systemd does, as root, and puts the bytes in
+`$CREDENTIALS_DIRECTORY` for the service only (`LoadCredential=` in
+`deploy/systemd/holt.service`). A value is never placed in an environment
+variable, a command-line argument, a URL, the database, or a log line.
+
+### Create the GitHub tokens
+
+Do this twice, once for each token. Open
+[Fine-grained personal access tokens](https://github.com/settings/personal-access-tokens/new)
+while logged in as the owner of both repositories. Do not use
+[Tokens (classic)](https://github.com/settings/tokens).
+
+1. Token name: `holt-github-read` or `holt-github-dispatch`.
+2. Resource owner: `aadityad12`.
+3. Expiration: pick a date. Holt warns when 14 days or fewer remain.
+4. Repository access: **Only select repositories**.
+5. For `holt-github-read`, select only `aadityad12/oss-scout-data`. Under
+   Repository permissions set **Contents** to **Read-only**. Every other
+   permission stays **No access**, including Actions and every account permission.
+6. For `holt-github-dispatch`, select `aadityad12/oss-scout-data` and
+   `aadityad12/oss-scout`. Under Repository permissions set **Actions** to
+   **Read and write**. **Contents** stays **No access**. Every other permission
+   stays **No access**.
+7. Generate the token and copy it. GitHub shows it once.
+
+Put each token in its file with an editor, so it is not in the shell history
+or in `ps`:
+
+```bash
+sudo install -o root -g root -m 0600 /dev/null /etc/holt/credentials/github-read
+sudoedit /etc/holt/credentials/github-read
+sudo install -o root -g root -m 0600 /dev/null /etc/holt/credentials/github-dispatch
+sudoedit /etc/holt/credentials/github-dispatch
+```
+
+Paste the token as the only line, save, and check the mode stayed `0600`:
+
+```bash
+sudo stat -c '%a %U:%G' /etc/holt/credentials/github-read /etc/holt/credentials/github-dispatch
+```
+
+`deploy/provision.sh` creates `/etc/holt/credentials/ntfy-token`. If that file
+is missing, run the provision script again; do not invent a second ntfy user.
+
+Copy the topic name into the config (`ntfy.topic`). The server publishes to
+`ntfy.base_url` (default `http://127.0.0.1:2586`), not to the tailnet URL:
+
+```bash
+sudo cat /etc/holt/ntfy-topic
+sudoedit /etc/holt/config.toml   # set ntfy.topic to that name
+```
+
+### Check the scopes
+
+Start the service first, so systemd has created
+`/run/credentials/holt.service`. Then:
+
+```bash
+sudo -u holt env CREDENTIALS_DIRECTORY=/run/credentials/holt.service \
+  holt-admin credentials check
+```
+
+`github-read` must get 200 for `state.json` on `github.data_repo` at
+`github.data_branch` (defaults `aadityad12/oss-scout-data` and
+`claude/scout-data`) and 403 for that repo's Actions runs. `github-dispatch`
+must get 200 for Actions runs of `act.yml` on `aadityad12/oss-scout-data` and
+of `nightly.yml` on `aadityad12/oss-scout`, and 403 for the contents call. A
+403 here is the proof the token is not allowed to do the other job. ntfy must
+answer `/v1/health`. The command prints `PASS`, `WARN`, `SKIP` or `FAIL` and
+exits `1` when something failed. A warning (14 days or fewer, or an unreadable
+expiration header) does not by itself fail the command.
+
+`--send-test` also publishes one message, `holt credentials check`, to
+`ntfy.topic`. Without the flag, nothing is published:
+
+```bash
+sudo -u holt env CREDENTIALS_DIRECTORY=/run/credentials/holt.service \
+  holt-admin credentials check --send-test
+```
+
+`GET /api/status` includes the same summary and never a token value. It reuses
+a check for a minute and does not wait more than a few seconds, so opening the
+page does not publish and does not hang on GitHub. The publish probe there is
+`skip`.
+
+### Rotate a token
+
+Create a replacement with the same permissions, replace the file, and restart.
+Restarting is what makes the running process drop the old value:
+
+```bash
+sudoedit /etc/holt/credentials/github-read   # or github-dispatch, or ntfy-token
+sudo systemctl restart holt
+sudo -u holt env CREDENTIALS_DIRECTORY=/run/credentials/holt.service \
+  holt-admin credentials check
+```
+
+Then revoke the old GitHub token on the same settings page. For the ntfy
+token, add a new one and delete the old one as the `ntfy` user
+(`ntfy token add --label=holt holtpub`, then `ntfy token remove`), and keep the
+new line as the only line of `/etc/holt/credentials/ntfy-token` before the
+restart. `sudoedit` keeps the mode `0600`.
+
+### Askpass
+
+`deploy/provision.sh` installs `deploy/bin/holt-askpass` to
+`/usr/local/libexec/holt/holt-askpass` as `root:holt` mode `0750`. Git will use
+it later as `GIT_ASKPASS`: it reads `$CREDENTIALS_DIRECTORY/github-read` (or
+another single file name in that directory) and prints the value. It does not
+take the value from an argument, the environment, or a URL. `agent` is not in
+group `holt`, so it cannot read or run the program.
 
 ## Run
 
@@ -114,8 +250,12 @@ and left out when it is not an absolute http or https URL.
 
 Any field named `token`, `secret`, `password` or `code` is `[Redacted]` at any
 depth, and so is any part of a string that looks like a token (`ghp_`, `gho_`,
-`ghu_`, `ghs_`, `ghr_` or `github_pat_` GitHub tokens, `tk_` ntfy tokens). Both
-rules live in `server/src/redact.ts`, which the audit log uses too. They also
+`ghu_`, `ghs_`, `ghr_` or `github_pat_` GitHub tokens, `tk_` ntfy tokens). The
+exact values loaded from the credential files are removed the same way, even
+when they do not look like those tokens. The rules live in `server/src/redact.ts`,
+which the audit log uses too. A `Secret` stringifies to `[redacted]`, so a
+value cannot be printed by accident; the raw characters are used only to build
+an `Authorization` header. They also
 apply to the fields given to a child logger (`logger.child({...})`), to
 bindings added later (`logger.setBindings({...})`), and to an error. Token-looking
 text is also redacted in the formatted log message. A child logger can only be
@@ -188,7 +328,8 @@ cannot delete each other's socket.
 A SIGTERM or SIGINT that arrives while the server is still starting is not
 lost: start-up finishes, then the server shuts down and exits `0`.
 
-`GET /api/status` (version, uptime, database state) answers `401` to everyone
+`GET /api/status` (version, uptime, database state, and the credential summary
+from [Credentials](#credentials)) answers `401` to everyone
 without a valid session. So does every other request whose path starts with
 `/api/`, whichever file registers the route, and the `/audit` page (see
 [Audit log](#audit-log)).
@@ -262,18 +403,22 @@ preflight instead, in this order, and stops at the first problem:
 1. The config file is read and validated (exit `78` on any problem).
 2. The two sockets and their `.lock` files are distinct files, judged by the
    filesystem (exit `78`).
-3. The server resolves `data_dir` with the filesystem and checks it can read,
+3. The three credential files are read from `$CREDENTIALS_DIRECTORY` (exit `78`
+   when the directory is missing or unusable, or when any file is missing or
+   empty). The message names the file and never the value. This happens before
+   the lock and the database, so a missing token creates neither.
+4. The server resolves `data_dir` with the filesystem and checks it can read,
    write and enter that directory. The CLI uses the same resolved path for its
    ownership check, preflight and database.
-4. The start-up lock is taken. The socket directory must exist and be usable
+5. The start-up lock is taken. The socket directory must exist and be usable
    for that.
-5. `holt.db` is prepared, opened and migrated. Before SQLite opens the database,
+6. `holt.db` is prepared, opened and migrated. Before SQLite opens the database,
    Holt tightens `holt.db` and any existing `-wal`, `-shm`, and `-journal` files
    to mode `0600`. A symlink at a sidecar path causes an error naming that path.
    `holt-admin check` and `holt-admin migrate` use the same preparation.
-6. The server binds the web socket and any enabled development TCP listener.
+7. The server binds the web socket and any enabled development TCP listener.
    The agent socket is reserved for the agent hooks issue.
-7. The server sends readiness through `/usr/bin/systemd-notify`. With
+8. The server sends readiness through `/usr/bin/systemd-notify`. With
    `Type=notify` and `NotifyAccess=all`, a successful `systemctl start holt`
    means the listeners are ready. `NotifyAccess=all` also lets any process in
    the service cgroup send notifications, so run agent sessions in their own
@@ -282,7 +427,8 @@ preflight instead, in this order, and stops at the first problem:
    If it fails, the server logs a warning. systemd allows 90 seconds from launch
    for migrations, listener setup and readiness before it fails the start.
 
-Config problems (steps 1 and 2) exit with `78` before anything is created, and
+Config problems (steps 1 and 2) and credential problems (step 3) exit with
+`78` before anything is created, and
 the unit does not restart the process (`RestartPreventExitStatus=78`). The
 server waits up to three seconds for the problem lines to reach `stderr`, then
 exits `78` even if the reader has gone or stopped reading, and also when a
@@ -313,11 +459,16 @@ pnpm -r build
   trap cleanup EXIT
   sed -e "s|/var/lib/holt|$tmp|g" -e "s|/run/holt|$tmp|g" \
     server/config.example.toml > "$tmp/config.toml"
+  mkdir -p "$tmp/credentials"
+  printf '%s\n' dev-github-read > "$tmp/credentials/github-read"
+  printf '%s\n' dev-github-dispatch > "$tmp/credentials/github-dispatch"
+  printf '%s\n' dev-ntfy-token > "$tmp/credentials/ntfy-token"
   start() {
     systemd-run --user --quiet --unit="$unit" -p "Type=$1" -p NotifyAccess=all \
       -p TimeoutStartSec=90 -p Restart=on-failure -p RestartSec=2 \
       -p RestartPreventExitStatus=78 -E NODE_ENV=production \
-      -E "HOLT_CONFIG=$tmp/config.toml" "$(command -v node)" "$PWD/server/dist/index.js"
+      -E "HOLT_CONFIG=$tmp/config.toml" -E "CREDENTIALS_DIRECTORY=$tmp/credentials" \
+      "$(command -v node)" "$PWD/server/dist/index.js"
   }
   for mode in notify exec; do
     ready=0
@@ -602,15 +753,19 @@ repeated zone returns `400`. The page has no script, and its
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                | Notes                                                                               |
-| ----------------------- | ---------------------- | ----------------------------------------------------------------------------------- |
-| `public_origin`         | required               | exact origin browsers use: `https`, no path, no trailing slash                      |
-| `data_dir`              | `/var/lib/holt`        | absolute path. Holds `holt.db`                                                      |
-| `log_level`             | `info`                 | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
-| `listen.web_socket`     | `/run/holt/web.sock`   | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
-| `listen.agent_socket`   | `/run/holt/agent.sock` | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
-| `listen.dev_tcp`        | `""`                   | development only, see below                                                         |
-| `owner.tailscale_login` | `""`                   | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
+| Key                     | Default                     | Notes                                                                               |
+| ----------------------- | --------------------------- | ----------------------------------------------------------------------------------- |
+| `public_origin`         | required                    | exact origin browsers use: `https`, no path, no trailing slash                      |
+| `data_dir`              | `/var/lib/holt`             | absolute path. Holds `holt.db`                                                      |
+| `log_level`             | `info`                      | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
+| `listen.web_socket`     | `/run/holt/web.sock`        | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
+| `listen.agent_socket`   | `/run/holt/agent.sock`      | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
+| `listen.dev_tcp`        | `""`                        | development only, see below                                                         |
+| `owner.tailscale_login` | `""`                        | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
+| `github.data_repo`      | `aadityad12/oss-scout-data` | repo the read token must be able to read, and the dispatch token must not           |
+| `github.data_branch`    | `claude/scout-data`         | branch of `state.json` used by the read check                                       |
+| `ntfy.base_url`         | `http://127.0.0.1:2586`     | loopback http, or an https origin. No path, user or query                           |
+| `ntfy.topic`            | `""`                        | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it     |
 
 `listen.dev_tcp` is refused (exit `78`) unless `HOLT_DEV=1` is set, unless the
 value starts with `127.0.0.1:`, and whenever `NODE_ENV=production`. The unit
@@ -628,18 +783,31 @@ data_dir = "/tmp/holt-dev"
 web_socket = "/tmp/holt-dev/web.sock"
 agent_socket = "/tmp/holt-dev/agent.sock"
 dev_tcp = "127.0.0.1:8787"
+[ntfy]
+topic = "holt-dev"
 EOF
-mkdir -p /tmp/holt-dev
-HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server dev
+mkdir -p /tmp/holt-dev/credentials
+printf '%s\n' dev-github-read > /tmp/holt-dev/credentials/github-read
+printf '%s\n' dev-github-dispatch > /tmp/holt-dev/credentials/github-dispatch
+printf '%s\n' dev-ntfy-token > /tmp/holt-dev/credentials/ntfy-token
+HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml \
+  CREDENTIALS_DIRECTORY=/tmp/holt-dev/credentials \
+  pnpm --filter @holt/server dev
 HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server admin check
 ```
+
+`holt-admin check` does not read the tokens. `holt-admin credentials check` does,
+and needs `CREDENTIALS_DIRECTORY` pointing at a directory that holds the three
+files.
 
 ## systemd hardening
 
 The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
 `ProtectHome=yes`, `PrivateTmp=yes`, `ProtectKernelTunables=yes`,
 `LockPersonality=yes` and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`,
-with `ReadWritePaths=/var/lib/holt`.
+with `ReadWritePaths=/var/lib/holt`. `LoadCredential=` mounts the three token
+files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
+`Environment=`.
 
 `NoNewPrivileges` is deliberately not set. Holt reaches the `agent` user with
 `sudo agentctl` (#2), and `NoNewPrivileges=yes` would stop `sudo` from working.

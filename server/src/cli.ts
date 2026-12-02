@@ -14,6 +14,7 @@ import {
   type HoltConfig,
 } from "./config.js";
 import { formatPairingCode } from "./auth/codes.js";
+import { checkCredentials, loadCredentials, type FetchLike, type Probe } from "./credentials.js";
 import { createPairingCode, hasSignInTables, PAIRING_CODE_TTL_MS } from "./auth/pairing.js";
 import {
   listLiveSessions,
@@ -44,12 +45,18 @@ export interface CliIo {
   euid?: number | undefined;
   stdout: { write: (text: string) => unknown };
   stderr: { write: (text: string) => unknown };
+  /** Replaces the network for `credentials check`. Tests set it. */
+  fetch?: FetchLike;
+  /** Clock for token-expiry warnings. Defaults to the current time. */
+  now?: () => Date;
 }
 
 const USAGE = `usage: holt-admin <command>
 
 commands:
   check          check the config, data directory, database and sockets
+  credentials check [--send-test]
+                 check the GitHub token scopes and ntfy (--send-test publishes)
   migrate        apply pending database migrations
   audit verify   check the audit log's hash chain, row by row
   pair           print a one-time code that signs a browser in (valid 5 minutes)
@@ -731,6 +738,41 @@ function runRevoke(io: CliIo, target: string): number {
   }
 }
 
+function printProbe(io: CliIo, item: Probe): void {
+  io.stdout.write(`${item.state.toUpperCase()} ${item.name}: ${item.detail}\n`);
+}
+
+/**
+ * Checks the tokens. It does not open the database. The ntfy token is sent
+ * only when `sendTest` is set, and only as an Authorization header.
+ */
+async function runCredentialsCheck(io: CliIo, sendTest: boolean): Promise<number> {
+  const loaded = loadConfigOrReport(io);
+  if ("exitCode" in loaded) {
+    return loaded.exitCode;
+  }
+  let credentials;
+  try {
+    credentials = loadCredentials(io.env);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    io.stdout.write(`FAIL credentials: ${message}\n`);
+    return 1;
+  }
+  const report = await checkCredentials({
+    credentials,
+    github: loaded.config.github,
+    ntfy: loaded.config.ntfy,
+    sendTest,
+    ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),
+    ...(io.now !== undefined ? { now: io.now } : {}),
+  });
+  for (const item of report.probes) {
+    printProbe(io, item);
+  }
+  return report.ok ? 0 : 1;
+}
+
 /** Runs one holt-admin command and returns the process exit code. */
 export async function runCli(args: readonly string[], io: CliIo): Promise<number> {
   const [first, ...rest] = args;
@@ -738,8 +780,9 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     io.stdout.write(USAGE);
     return 0;
   }
-  let command: "check" | "migrate" | "audit verify" | SignInCommand;
+  let command: "check" | "migrate" | "audit verify" | "credentials check" | SignInCommand;
   let revokeTarget = "";
+  let sendTest = false;
   if (
     (first === "check" || first === "migrate" || first === "pair" || first === "sessions") &&
     rest.length === 0
@@ -747,6 +790,13 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     command = first;
   } else if (first === "audit" && rest.length === 1 && rest[0] === "verify") {
     command = "audit verify";
+  } else if (
+    first === "credentials" &&
+    rest[0] === "check" &&
+    (rest.length === 1 || (rest.length === 2 && rest[1] === "--send-test"))
+  ) {
+    command = "credentials check";
+    sendTest = rest.length === 2;
   } else if (first === "revoke" && rest.length === 1 && rest[0] !== undefined) {
     command = "revoke";
     revokeTarget = rest[0];
@@ -765,6 +815,8 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     switch (command) {
       case "check":
         return await runCheck(io);
+      case "credentials check":
+        return await runCredentialsCheck(io, sendTest);
       case "migrate":
         return runMigrate(io);
       case "audit verify":

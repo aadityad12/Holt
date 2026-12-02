@@ -56,6 +56,11 @@ describe("config parsing", () => {
         dev_tcp: "",
       },
       owner: { tailscale_login: "" },
+      github: {
+        data_repo: "aadityad12/oss-scout-data",
+        data_branch: "claude/scout-data",
+      },
+      ntfy: { base_url: "http://127.0.0.1:2586", topic: "" },
     });
   });
 
@@ -65,6 +70,10 @@ describe("config parsing", () => {
     expect(config.log_level).toBe("info");
     expect(config.listen.web_socket).toBe("/run/holt/web.sock");
     expect(config.listen.dev_tcp).toBe("");
+    expect(config.github.data_repo).toBe("aadityad12/oss-scout-data");
+    expect(config.github.data_branch).toBe("claude/scout-data");
+    expect(config.ntfy.base_url).toBe("http://127.0.0.1:2586");
+    expect(config.ntfy.topic).toBe("");
   });
 
   it("parses the shipped example config", () => {
@@ -81,6 +90,19 @@ describe("config parsing", () => {
     expect(problemsOf(VALID.replace("[owner]", "[owner]\nlogin = 'x'"))).toEqual([
       "owner.login: unknown key",
     ]);
+    expect(problemsOf(`${VALID}\n[github]\ntoken = "x"`)).toEqual(["github.token: unknown key"]);
+  });
+
+  it("rejects an ntfy address that is not loopback http or an https origin", () => {
+    expect(problemsOf(`${VALID}\n[ntfy]\nbase_url = "http://example.com:2586"`)[0]).toMatch(
+      /^ntfy\.base_url:/,
+    );
+    expect(problemsOf(`${VALID}\n[ntfy]\nbase_url = "http://user:pass@127.0.0.1:2586"`)[0]).toMatch(
+      /^ntfy\.base_url:/,
+    );
+    expect(problemsOf(`${VALID}\n[github]\ndata_repo = "not a repo"`)[0]).toMatch(
+      /^github\.data_repo:/,
+    );
   });
 
   it("fails when public_origin is missing", () => {

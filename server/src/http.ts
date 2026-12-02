@@ -22,6 +22,7 @@ import {
   type SignInGate,
 } from "./auth/rules.js";
 import { SessionConnections } from "./auth/sessions.js";
+import { UNCHECKED_CREDENTIALS, type CredentialSummary } from "./credentials.js";
 import type { Db } from "./db.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { knownErrorCode } from "./logger.js";
@@ -64,6 +65,11 @@ export interface AppDependencies {
   signInGate?: SignInGate;
   /** The registry of open WebSockets per session. Defaults to a new one for `db`. */
   connections?: SessionConnections;
+  /**
+   * The credential summary for /api/status. Defaults to "not loaded", so a
+   * test app does not call GitHub. The running server passes a cached check.
+   */
+  credentialStatus?: () => Promise<CredentialSummary>;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -128,6 +134,7 @@ const refuseAudit: AuditFn = () => ({ ok: false });
 
 export function buildApp(deps: AppDependencies): HoltApp {
   const startedAtMs = deps.startedAtMs ?? Date.now();
+  const credentialStatus = deps.credentialStatus ?? (async () => UNCHECKED_CREDENTIALS);
   const now = deps.signIn?.now ?? Date.now;
   const connections =
     deps.connections ??
@@ -277,7 +284,9 @@ export function buildApp(deps: AppDependencies): HoltApp {
   void app.register(
     async (api) => {
       api.addHook("onRequest", signInGate);
-      api.get("/status", async () => collectStatus(deps.db, startedAtMs));
+      api.get("/status", async () =>
+        collectStatus(deps.db, startedAtMs, Date.now(), await credentialStatus()),
+      );
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
     },

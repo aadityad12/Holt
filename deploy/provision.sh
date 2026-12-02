@@ -500,6 +500,9 @@ step_holt_service() {
   ensure_file "$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644
   ((reload == 0)) || systemctl daemon-reload
   ensure_file "$FILES_DIR/holt-admin" /usr/local/bin/holt-admin root root 0755
+  # holt can run it; agent is not in group holt, so agent cannot read or run it.
+  ensure_dir /usr/local/libexec/holt root root 755
+  ensure_file "$SCRIPT_DIR/bin/holt-askpass" /usr/local/libexec/holt/holt-askpass root holt 0750
 }
 
 step_guard() {
