@@ -11,8 +11,9 @@ import { findSession, sessionSecretFromCookies, type SessionRow } from "./sessio
  *
  *   1. Identity: the caller is the owner's login on another tailnet device
  *      (identity/identity.ts). Otherwise 403.
- *   2. Origin: a request that is not GET or HEAD, and every WebSocket upgrade
- *      (any request with an `Upgrade` header), must carry an `Origin` equal to
+ *   2. Origin: every request that is not GET (HEAD included), and every
+ *      WebSocket upgrade (any request with an `Upgrade` header), must carry an
+ *      `Origin` equal to
  *      `public_origin`, exactly. Otherwise 403. This runs before the session
  *      lookup, so a refused request changes nothing, not even last_seen_at.
  *   3. Session: a live `__Host-holt_session` cookie. Otherwise 401. Pairing
@@ -240,7 +241,7 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
       await reply.code(403).send({ error: "forbidden" });
       return false;
     }
-    if (!isSafeMethod(method) || isUpgrade(request)) {
+    if (method !== "GET" || isUpgrade(request)) {
       const origin = request.headers.origin;
       if (origin !== options.publicOrigin) {
         const reason = origin === undefined ? "origin_missing" : "origin_mismatch";

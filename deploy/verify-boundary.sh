@@ -230,7 +230,7 @@ fi
 # begin check_holt_web
 HOLT_WEB_SOCKET=/run/holt/web.sock
 check_holt_web() {
-  local code dns pid listeners
+  local code curl_exit dns response headers body url pid sockets ss_exit listeners
   if ! sudo test -S "$HOLT_WEB_SOCKET"; then
     fail "holt web socket exists ($HOLT_WEB_SOCKET; is the holt service running?)"
     return
@@ -250,34 +250,59 @@ check_holt_web() {
   else
     fail "agent cannot connect to the holt web socket (curl exit $code, expected 7)"
   fi
+  # HTTPS on 443 (not plain HTTP, not another port) must reach the socket at "/".
   if tailscale serve status --json 2>/dev/null |
-    jq -e --arg target "unix:$HOLT_WEB_SOCKET" '[.Web[]?.Handlers[]?.Proxy] | index($target) != null' >/dev/null 2>&1; then
-    pass "tailscale serve proxies HTTPS to unix:$HOLT_WEB_SOCKET"
+    jq -e --arg target "unix:$HOLT_WEB_SOCKET" '
+      (.TCP["443"].HTTPS == true) and
+      ((.Web // {}) | to_entries | any(
+        (.key | endswith(":443")) and (.value.Handlers["/"].Proxy == $target)
+      ))' >/dev/null 2>&1; then
+    pass "tailscale serve proxies HTTPS on 443 to unix:$HOLT_WEB_SOCKET"
   else
-    fail "tailscale serve proxies HTTPS to unix:$HOLT_WEB_SOCKET (see deploy/README.md, Holt over Tailscale)"
+    fail "tailscale serve proxies HTTPS on 443 to unix:$HOLT_WEB_SOCKET (see deploy/README.md, Holt over Tailscale)"
   fi
   # From the box itself the request arrives from the box's own tailnet
-  # address, which holt refuses (own-node rule), whoever is logged in.
+  # address, which holt refuses (own-node rule), whoever is logged in. The 403
+  # must be holt's own, not another proxy's: holt's refusal has the
+  # X-Content-Type-Options: nosniff header and the body {"error":"forbidden"}.
   dns=$(tailscale status --json 2>/dev/null | jq -r '.Self.DNSName // empty | rtrimstr(".")')
   if [[ -z $dns ]]; then
     fail "the box's own tailnet name is known (tailscale status)"
   else
-    code=$(as_agent curl -s -o /dev/null -w '%{http_code}' --max-time 10 "https://$dns/api/status" 2>/dev/null)
-    if [[ $code == 403 ]]; then
-      pass "a request from the box to https://$dns/api/status gets 403 (own-node rule)"
+    url="https://$dns/api/status"
+    response=$(as_agent curl -s -i --max-time 10 "$url" 2>/dev/null)
+    curl_exit=$?
+    response=${response//$'\r'/}
+    code=$(sed -n '1s#^HTTP/[0-9.]* \([0-9][0-9][0-9]\).*#\1#p' <<<"$response")
+    headers=${response%%$'\n\n'*}
+    body=${response#*$'\n\n'}
+    if ((curl_exit != 0)) || [[ -z $code || $code == 000 ]]; then
+      fail "a request from the box to $url got no answer (curl exit $curl_exit; is tailscale serve running?)"
+    elif [[ $code != 403 ]]; then
+      fail "a request from the box to $url gets 403 from holt (own-node rule) (got $code)"
+    elif grep -qiE '^x-content-type-options:[[:space:]]*nosniff[[:space:]]*$' <<<"$headers" &&
+      [[ $body == '{"error":"forbidden"}' ]]; then
+      pass "a request from the box to $url gets 403 from holt (own-node rule)"
     else
-      fail "a request from the box to https://$dns/api/status gets 403 (got ${code:-no answer})"
+      fail "a request from the box to $url gets 403, but not from holt (no nosniff header and {\"error\":\"forbidden\"} body)"
     fi
   fi
   pid=$(systemctl show -p MainPID --value holt 2>/dev/null)
   if [[ -z $pid || $pid == 0 ]]; then
     fail "holt is running (MainPID is ${pid:-unknown})"
   else
-    listeners=$(sudo ss -ltnpH 2>/dev/null | grep "pid=$pid,")
-    if [[ -z $listeners ]]; then
-      pass "holt listens on no TCP port"
+    # An ss that fails lists nothing, which must not read as "no listeners".
+    sockets=$(sudo ss -ltnpH 2>/dev/null)
+    ss_exit=$?
+    if ((ss_exit != 0)); then
+      fail "holt listens on no TCP port (could not list listening sockets: ss exit $ss_exit)"
     else
-      fail "holt listens on a TCP port: $(tr '\n' ' ' <<<"$listeners")"
+      listeners=$(grep "pid=$pid," <<<"$sockets")
+      if [[ -z $listeners ]]; then
+        pass "holt listens on no TCP port"
+      else
+        fail "holt listens on a TCP port: $(tr '\n' ' ' <<<"$listeners")"
+      fi
     fi
   fi
 }

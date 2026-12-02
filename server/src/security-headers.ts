@@ -4,10 +4,12 @@ import type { FastifyReply } from "fastify";
  * Headers on every response (docs/operations.md, "Response headers").
  *
  * `style-src 'unsafe-inline'` is there for the terminal library, which sets
- * inline styles. It does not allow scripts. A route may send a stricter policy
- * of its own instead (the /audit page allows no script at all and only its own
- * style, by hash); a test checks that every such policy is at least as strict
- * as this one.
+ * inline styles. It does not allow scripts. This policy is sent with every
+ * response and no route can drop or replace it. A route may add a stricter
+ * policy of its own (the /audit page allows no script at all and only its
+ * own style, by hash): both are sent, and a browser enforces every policy it
+ * receives, so the result is their intersection. A route that sets a looser
+ * policy changes nothing.
  */
 export const CONTENT_SECURITY_POLICY =
   "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
@@ -37,13 +39,23 @@ export function rawSecurityHeaderLines(): string {
 }
 
 /**
+ * The Content-Security-Policy header lines to send: the baseline first, then
+ * the policies a route set, each once. `current` is what the response holds.
+ */
+export function enforcedPolicies(current: unknown): string[] {
+  const routeSet = (Array.isArray(current) ? current : [current]).filter(
+    (value): value is string => typeof value === "string" && value !== "",
+  );
+  return [...new Set([CONTENT_SECURITY_POLICY, ...routeSet])];
+}
+
+/**
  * Sets the response headers. `api` is true for a request under /api/, which
- * also gets `Cache-Control: no-store`.
+ * also gets `Cache-Control: no-store`. Safe to call more than once.
  */
 export function applySecurityHeaders(reply: FastifyReply, api: boolean): void {
-  if (!reply.hasHeader("content-security-policy")) {
-    void reply.header("content-security-policy", CONTENT_SECURITY_POLICY);
-  }
+  const policies = enforcedPolicies(reply.getHeader("content-security-policy"));
+  void reply.header("content-security-policy", policies.length === 1 ? policies[0] : policies);
   for (const [name, value] of Object.entries(FIXED_HEADERS)) {
     void reply.header(name, value);
   }

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createAudit, type AuditEntry, type AuditRow } from "../src/audit.js";
 import { AUDIT_PAGE_CSP, MAX_AUDIT_LIMIT } from "../src/audit-routes.js";
+import { CONTENT_SECURITY_POLICY } from "../src/security-headers.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { buildApp, listRoutes, type HoltApp } from "../src/http.js";
 import { createLogger } from "../src/logger.js";
@@ -429,8 +430,12 @@ describe("GET /audit", () => {
   it("allows no script and only its own style, by hash", async () => {
     await withSetup(true, async (s) => {
       const response = await s.app.inject({ method: "GET", url: "/audit" });
-      const csp = String(response.headers["content-security-policy"]);
-      expect(csp).toBe(AUDIT_PAGE_CSP);
+      // The page's own policy comes next to the baseline, never in its place.
+      expect(response.headers["content-security-policy"]).toEqual([
+        CONTENT_SECURITY_POLICY,
+        AUDIT_PAGE_CSP,
+      ]);
+      const csp = AUDIT_PAGE_CSP;
       expect(csp).toMatch(/^default-src 'none'; /);
       expect(csp).not.toContain("script-src");
       expect(csp).not.toContain("unsafe");
@@ -448,7 +453,10 @@ describe("GET /audit", () => {
     await withSetup(true, async (s) => {
       const response = await s.app.inject({ method: "GET", url: "/audit?action=%3Cx%3E" });
       expect(response.statusCode).toBe(400);
-      expect(response.headers["content-security-policy"]).toBe(AUDIT_PAGE_CSP);
+      expect(response.headers["content-security-policy"]).toEqual([
+        CONTENT_SECURITY_POLICY,
+        AUDIT_PAGE_CSP,
+      ]);
       expect(response.body).toContain("the action prefix may only use");
       expect(response.body).not.toContain("<x>");
     });

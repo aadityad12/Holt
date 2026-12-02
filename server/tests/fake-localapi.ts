@@ -4,13 +4,13 @@ import { closeServer, listenOnUnixSocket } from "../src/sockets.js";
 import { makeTempDir } from "./helpers.js";
 
 /** What the fake answers for one peer address: a whois body, a status code, or never. */
-export type FakeAnswer = Record<string, unknown> | number | "hang" | "garbage";
+export type FakeAnswer = Record<string, unknown> | number | "hang" | "garbage" | "truncated";
 
 export interface FakeLocalApiOptions {
   /** `Self` of /localapi/v0/status. */
-  self?: { ID?: string; TailscaleIPs: string[] };
+  self?: { ID?: unknown; TailscaleIPs: unknown[] };
   /** Status answer override: a status code, "hang" or "garbage". */
-  status?: number | "hang" | "garbage";
+  status?: number | "hang" | "garbage" | "truncated";
   /** Whois answers by the `addr` parameter, such as "100.64.0.2:0". Others get 404. */
   nodes?: Record<string, FakeAnswer>;
 }
@@ -32,7 +32,18 @@ export const BOX_ID = "nBOX";
 /** A whois body as tailscaled returns it, cut to the fields Holt reads and a few more. */
 export function whoisBody(
   login: string | undefined,
-  { tags, stableId = "nPHONE" }: { tags?: string[]; stableId?: string } = {},
+  {
+    tags,
+    stableId = "nPHONE",
+    primaryRoutes,
+    node: extra = {},
+  }: {
+    tags?: unknown;
+    stableId?: unknown;
+    primaryRoutes?: unknown;
+    /** Fields merged into `Node` last, to model a malformed one. */
+    node?: Record<string, unknown>;
+  } = {},
 ): Record<string, unknown> {
   return {
     Node: {
@@ -41,6 +52,8 @@ export function whoisBody(
       Name: "phone.example.ts.net.",
       Addresses: ["100.64.0.2/32"],
       ...(tags === undefined ? {} : { Tags: tags }),
+      ...(primaryRoutes === undefined ? {} : { PrimaryRoutes: primaryRoutes }),
+      ...extra,
     },
     ...(login === undefined
       ? {}
@@ -64,6 +77,13 @@ export async function startFakeLocalApi(options: FakeLocalApiOptions = {}): Prom
     const answer = (value: FakeAnswer): void => {
       if (value === "hang") {
         hanging.add(() => response.destroy());
+        return;
+      }
+      if (value === "truncated") {
+        // Promises a long body, sends part of it and drops the connection.
+        response.writeHead(200, { "content-type": "application/json", "content-length": "5000" });
+        response.write('{"Node":');
+        setTimeout(() => response.destroy(), 10);
         return;
       }
       if (value === "garbage") {

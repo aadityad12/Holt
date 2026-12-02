@@ -14,13 +14,19 @@ import { cleanDeviceLabel } from "../src/auth/pair-routes.js";
 import { PairingLimiter, PAIRING_LOCKOUT_MS, PAIRING_WINDOW_MS } from "../src/auth/pairing.js";
 import { isJsonContentType, RefusalAudit } from "../src/auth/rules.js";
 import {
+  findSession,
   insertSession,
+  LAST_SEEN_WRITE_MS,
   revokeSession,
+  SESSION_ABSOLUTE_MS,
   SESSION_COOKIE,
+  SESSION_IDLE_MS,
+  sessionIsLive,
   sessionSecretFromCookies,
   SessionConnections,
+  type SessionRow,
 } from "../src/auth/sessions.js";
-import { openDatabase } from "../src/db.js";
+import { openDatabase, type Db } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
 import { makeTempDir } from "./helpers.js";
 
@@ -91,6 +97,14 @@ describe("session secrets", () => {
     expect(sessionSecretFromCookies(`${SESSION_COOKIE}=${secret}x`)).toBeUndefined();
     expect(sessionSecretFromCookies(`holt_session=${secret}`)).toBeUndefined();
     expect(sessionSecretFromCookies(`x${SESSION_COOKIE}=${secret}`)).toBeUndefined();
+  });
+
+  it("are read past a Cookie header segment that has no =", () => {
+    const secret = newSessionSecret();
+    expect(sessionSecretFromCookies(`junk; ${SESSION_COOKIE}=${secret}`)).toBe(secret);
+    expect(sessionSecretFromCookies(`${SESSION_COOKIE}=${secret};;  ; bare`)).toBe(secret);
+    expect(sessionSecretFromCookies("junk")).toBeUndefined();
+    expect(sessionSecretFromCookies("")).toBeUndefined();
   });
 });
 
@@ -209,6 +223,98 @@ describe("RefusalAudit", () => {
     expect(written).toHaveLength(21);
     expect(written[20]?.detail).toMatchObject({ suppressed: 980 });
   });
+  describe("branches", () => {
+    const refusal = (peer: string, reason: "wrong_login" | "unknown_peer" = "wrong_login") =>
+      ({ check: "identity", reason, peer, method: "GET", route: "/x" }) as const;
+    const harness = () => {
+      let clock = 0;
+      const written: AuditEntry[] = [];
+      const refusals = new RefusalAudit(
+        (entry) => {
+          written.push(entry);
+          return { ok: true, id: written.length };
+        },
+        () => clock,
+      );
+      return {
+        written,
+        refusals,
+        at: (ms: number) => {
+          clock = ms;
+        },
+        suppressed: (index: number) =>
+          (written[index]?.detail as { suppressed: number }).suppressed,
+      };
+    };
+
+    it("forgets the oldest of 256 keys, folds what it had suppressed into the next row, across windows", () => {
+      const h = harness();
+      // Window 1: the first key is refused twice, so one refusal is left out of its row.
+      h.refusals.record(refusal("100.64.0.1"));
+      h.refusals.record(refusal("100.64.0.1"));
+      for (let index = 1; index < 20; index += 1) {
+        h.refusals.record(refusal(`100.64.1.${index}`));
+      }
+      expect(h.written).toHaveLength(20);
+      // 12 more windows of 20 new keys each: 260 keys in all, so the first is forgotten
+      // as the 257th arrives (in window 13, after 4 of its 20 keys are in).
+      let last = 0;
+      for (let window = 1; window <= 12; window += 1) {
+        h.at(window * 60_000);
+        for (let index = 0; index < 20; index += 1) {
+          h.refusals.record(refusal(`100.65.${window}.${index}`));
+          last = h.written.length - 1;
+        }
+      }
+      expect(h.written).toHaveLength(260);
+      // Rows 0..255 are the first 256 keys; row 256 is the 257th, which evicted the first key.
+      expect(h.suppressed(255)).toBe(0);
+      expect(h.suppressed(256)).toBe(1);
+      expect(h.suppressed(257)).toBe(0);
+      expect(last).toBe(259);
+      // The forgotten key starts over: a new row, with nothing carried.
+      h.at(13 * 60_000);
+      h.refusals.record(refusal("100.64.0.1"));
+      expect(h.written).toHaveLength(261);
+      expect(h.suppressed(260)).toBe(0);
+    });
+
+    it("counts a refusal of a known key in a full window against that key, not as overflow", () => {
+      const h = harness();
+      h.refusals.record(refusal("100.64.0.1"));
+      // A minute and more later a new window opens and fills with other keys.
+      h.at(70_000);
+      for (let index = 0; index < 20; index += 1) {
+        h.refusals.record(refusal(`100.64.2.${index}`));
+      }
+      expect(h.written).toHaveLength(21);
+      // The known key is past its minute but the window is full: counted on the key.
+      h.refusals.record(refusal("100.64.0.1"));
+      expect(h.written).toHaveLength(21);
+      h.at(70_000 + 60_000);
+      h.refusals.record(refusal("100.64.0.1"));
+      expect(h.written).toHaveLength(22);
+      expect(h.suppressed(21)).toBe(1);
+    });
+
+    it("writes a row again when the clock goes back, and restarts the window", () => {
+      const h = harness();
+      h.at(1_000_000);
+      h.refusals.record(refusal("100.64.0.1"));
+      h.refusals.record(refusal("100.64.0.1"));
+      expect(h.written).toHaveLength(1);
+      // The clock steps back (now < windowStart, and now < the key's last row).
+      h.at(400_000);
+      h.refusals.record(refusal("100.64.0.1"));
+      expect(h.written).toHaveLength(2);
+      expect(h.suppressed(1)).toBe(1);
+      // The window restarted at the earlier time: it holds the full 20 rows again.
+      for (let index = 0; index < 25; index += 1) {
+        h.refusals.record(refusal(`100.64.3.${index}`, "unknown_peer"));
+      }
+      expect(h.written).toHaveLength(2 + 19);
+    });
+  });
 });
 
 describe("SessionConnections", () => {
@@ -250,23 +356,154 @@ describe("SessionConnections", () => {
     }
   });
 
-  it("keeps connections open when the sessions table cannot be read for a moment", () => {
+  it("closes every connection when the sessions table cannot be read, and reports it", () => {
+    const db = openDatabase(makeTempDir());
+    try {
+      migrate(db);
+      const now = Date.now();
+      const a = insertSession(db, "a", now).id;
+      const b = insertSession(db, "b", now).id;
+      const errors: unknown[] = [];
+      const connections = new SessionConnections(
+        db,
+        () => now,
+        60_000,
+        (error) => errors.push(error),
+      );
+      const closed: string[] = [];
+      connections.track(a, { close: () => closed.push("a") });
+      connections.track(b, { close: () => closed.push("b") });
+      db.exec("ALTER TABLE sessions RENAME TO sessions_moved");
+      connections.sweep();
+      // Fail closed: nothing is left open, though neither session is known to be revoked.
+      expect(closed.sort()).toEqual(["a", "b"]);
+      expect(connections.size()).toBe(0);
+      expect(errors).toHaveLength(1);
+      expect(String(errors[0])).toMatch(/sessions/);
+
+      // The registry still works afterwards: later connections are accepted, and swept again.
+      db.exec("ALTER TABLE sessions_moved RENAME TO sessions");
+      const later: string[] = [];
+      connections.track(a, { close: () => later.push("a2") });
+      connections.sweep();
+      expect(later).toEqual([]);
+      expect(connections.size()).toBe(1);
+      connections.closeAll();
+      expect(later).toEqual(["a2"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("closes the connections even when the error report throws, and when one will not close", () => {
     const db = openDatabase(makeTempDir());
     try {
       migrate(db);
       const id = insertSession(db, "a", Date.now()).id;
-      const connections = new SessionConnections(db, Date.now, 60_000);
-      let closed = false;
+      const connections = new SessionConnections(db, Date.now, 60_000, () => {
+        throw new Error("the report failed");
+      });
+      const closed: string[] = [];
       connections.track(id, {
         close: () => {
-          closed = true;
+          closed.push("first");
+          throw new Error("will not close");
         },
       });
+      connections.track(id, { close: () => closed.push("second") });
       db.exec("ALTER TABLE sessions RENAME TO sessions_moved");
-      connections.sweep();
-      expect(closed).toBe(false);
+      expect(() => connections.sweep()).not.toThrow();
+      expect(closed).toEqual(["first", "second"]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("does nothing for an unknown session, an empty registry, or without reading the database", () => {
+    // A database that fails on any use shows the empty sweep never touches it.
+    const untouched = new Proxy(
+      {},
+      {
+        get: () => {
+          throw new Error("the database was used");
+        },
+      },
+    ) as unknown as Db;
+    const connections = new SessionConnections(untouched, Date.now, 60_000);
+    expect(() => connections.sweep()).not.toThrow();
+    expect(() => connections.closeSession(404)).not.toThrow();
+    expect(connections.size()).toBe(0);
+  });
+
+  it("closes a connection at once when it is added after closeAll", () => {
+    const db = openDatabase(makeTempDir());
+    try {
+      migrate(db);
+      const connections = new SessionConnections(db, Date.now, 60_000);
       connections.closeAll();
-      expect(closed).toBe(true);
+      const closed: string[] = [];
+      const untrack = connections.track(1, { close: () => closed.push("late") });
+      expect(closed).toEqual(["late"]);
+      expect(connections.size()).toBe(0);
+      expect(() => untrack()).not.toThrow();
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe("sessionIsLive", () => {
+  const base = (over: Partial<SessionRow> = {}): SessionRow => ({
+    id: 1,
+    device_label: "phone",
+    created_at: "2026-11-29T08:00:00.000Z",
+    last_seen_at: "2026-11-29T08:00:00.000Z",
+    expires_at: "2027-02-27T08:00:00.000Z",
+    ...over,
+  });
+  const at = Date.parse("2026-11-29T08:00:00.000Z");
+
+  it("is true inside both lifetimes and false past either", () => {
+    expect(sessionIsLive(base(), at)).toBe(true);
+    expect(sessionIsLive(base(), at + SESSION_IDLE_MS)).toBe(false);
+    expect(sessionIsLive(base(), at + SESSION_ABSOLUTE_MS)).toBe(false);
+  });
+
+  it("is false when a stored date is not a date", () => {
+    for (const bad of ["", "not a date", "2026-13-45T99:99:99Z", "NaN"]) {
+      expect(sessionIsLive(base({ expires_at: bad }), at), `expires ${bad}`).toBe(false);
+      expect(sessionIsLive(base({ last_seen_at: bad }), at), `last seen ${bad}`).toBe(false);
+    }
+  });
+});
+
+describe("findSession", () => {
+  it("returns undefined when the session is revoked between the lookup and the last-seen write", () => {
+    const db = openDatabase(makeTempDir());
+    try {
+      migrate(db);
+      const now = Date.now();
+      const { id, secret } = insertSession(db, "phone", now);
+      // A holt-admin in another process revokes just after this one has read the row.
+      const racing = {
+        prepare: (sql: string) => {
+          const statement = db.prepare(sql);
+          if (!sql.startsWith("SELECT id, secret_hash")) {
+            return statement;
+          }
+          return {
+            get: (...args: unknown[]) => {
+              const row = statement.get(...args);
+              revokeSession(db, id, now);
+              return row;
+            },
+          };
+        },
+      } as unknown as Db;
+      expect(findSession(racing, secret, now + LAST_SEEN_WRITE_MS)).toBeUndefined();
+      // Without the race the same lookup succeeds, so the revocation is what refused it.
+      const other = insertSession(db, "laptop", now);
+      expect(findSession(db, other.secret, now + LAST_SEEN_WRITE_MS)?.id).toBe(other.id);
     } finally {
       db.close();
     }

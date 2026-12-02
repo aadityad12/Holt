@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createAudit, type AuditRow } from "../src/audit.js";
 import { sha256Hex } from "../src/auth/codes.js";
@@ -13,6 +16,7 @@ import { buildApp, sessionConnectionsOf, type HoltApp } from "../src/http.js";
 import { createLogger } from "../src/logger.js";
 import { DEFAULT_MIGRATIONS_DIR, migrate } from "../src/migrate.js";
 import { closeServer, listenOnUnixSocket } from "../src/sockets.js";
+import { withDeadline } from "./child-helper.js";
 import { allowEveryone, createLogCapture, makeTempDir } from "./helpers.js";
 
 const ORIGIN = "https://holt.example.ts.net";
@@ -373,4 +377,118 @@ describe("revoking closes the session's WebSockets", () => {
     db.close();
     expect(closed).toBe(1);
   });
+});
+
+/** Node's WebSocket client takes request headers (an undici option the DOM typings lack). */
+const HeaderWebSocket = WebSocket as unknown as new (
+  url: string,
+  options: { headers: Record<string, string> },
+) => WebSocket;
+
+describe("revoking from another process closes a real WebSocket", () => {
+  const cliPath = fileURLToPath(new URL("../src/cli.ts", import.meta.url));
+
+  /** Runs `holt-admin <args>` as its own process, as an administrator at a shell would. */
+  function spawnAdmin(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number | null }> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, ["--import", "tsx", cliPath, ...args], {
+        env: { PATH: process.env["PATH"] ?? "", ...env },
+        stdio: "ignore",
+      });
+      child.on("error", reject);
+      child.on("close", (code) => {
+        resolve({ code });
+      });
+    });
+  }
+
+  it("closes the revoked session's connection promptly, and not another session's", async () => {
+    const { root, env } = prepared();
+    const db = openDatabase(root);
+    const app = appFor(db);
+    // A stand-in for a WebSocket route: the RFC 6455 handshake, then the connection is tracked.
+    app.get("/api/test-ws", (request, reply) => {
+      const session = sessionOf(request);
+      const key = request.headers["sec-websocket-key"];
+      if (session === undefined || typeof key !== "string") {
+        throw new Error("not a signed-in WebSocket upgrade");
+      }
+      reply.hijack();
+      const socket = request.raw.socket;
+      const accept = createHash("sha1")
+        .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
+        .digest("base64");
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+          `Sec-WebSocket-Accept: ${accept}\r\n\r\n`,
+      );
+      const untrack = sessionConnectionsOf(app).track(session.id, {
+        close: () => socket.destroy(),
+      });
+      socket.on("close", untrack);
+    });
+    await app.ready();
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const address = app.server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    const sockets: WebSocket[] = [];
+    try {
+      const cookies: string[] = [];
+      for (const label of ["phone", "laptop"]) {
+        const code = PRINTED_CODE.exec((await run(["pair"], env)).stdout)?.[1] ?? "";
+        const response = await pairWith(app, code, label);
+        expect(response.statusCode).toBe(200);
+        cookies.push(String(response.headers["set-cookie"]).split(";")[0] ?? "");
+      }
+      const open = async (cookie: string) => {
+        const socket = new HeaderWebSocket(`ws://127.0.0.1:${port}/api/test-ws`, {
+          headers: { origin: ORIGIN, cookie },
+        });
+        sockets.push(socket);
+        const closed = new Promise<void>((resolve) => {
+          socket.addEventListener("close", () => {
+            resolve();
+          });
+        });
+        await withDeadline(
+          new Promise<void>((resolve, reject) => {
+            socket.addEventListener("open", () => {
+              resolve();
+            });
+            socket.addEventListener("error", () => {
+              reject(new Error("the WebSocket did not open"));
+            });
+          }),
+          5000,
+          "the WebSocket did not open",
+        );
+        return { socket, closed };
+      };
+      const phone = await open(cookies[0] ?? "");
+      const laptop = await open(cookies[1] ?? "");
+      expect(phone.socket.readyState).toBe(WebSocket.OPEN);
+      expect(sessionConnectionsOf(app).size()).toBe(2);
+
+      // Revoke from a separate process against the same database file.
+      const started = Date.now();
+      expect(await spawnAdmin(["revoke", "1"], env)).toEqual({ code: 0 });
+      await withDeadline(phone.closed, 3000, "the revoked WebSocket was not closed");
+      // Within the sweep interval (1 s) of the revocation, not of the process start.
+      expect(Date.now() - started).toBeLessThan(6000);
+      expect(phone.socket.readyState).toBe(WebSocket.CLOSED);
+      expect(laptop.socket.readyState).toBe(WebSocket.OPEN);
+      expect(sessionConnectionsOf(app).size()).toBe(1);
+
+      expect(await spawnAdmin(["revoke", "--all"], env)).toEqual({ code: 0 });
+      await withDeadline(laptop.closed, 3000, "the second WebSocket was not closed");
+      expect(sessionConnectionsOf(app).size()).toBe(0);
+    } finally {
+      for (const socket of sockets) {
+        socket.close();
+      }
+      await app.close();
+      await closeServer(app.server);
+      db.close();
+    }
+  }, 30_000);
 });

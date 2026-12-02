@@ -23,15 +23,20 @@ import type { IdentityCheck, IdentityRefusal, IdentityVerdict } from "./identity
  *   - that address is not one of this box's own tailnet addresses (a local
  *     process calling the box's own tailnet name would otherwise reach the
  *     server as the owner), and whois does not name this box's own node;
- *   - whois knows the node, it is not tagged, and it has a user;
+ *   - whois knows the node, it is not tagged, it has a user, and it is not a
+ *     subnet router or exit node (a non-empty `PrimaryRoutes`), because such a
+ *     node can forward traffic of other LAN hosts under its own tailnet
+ *     address, so the owner's login would vouch for hosts that are not the
+ *     owner's devices (tag them; see docs/operations.md);
  *   - the user's login equals `owner.tailscale_login`, compared without
  *     regard to letter case. An empty configured login refuses everyone.
  *
  * The `Tailscale-User-Login`, `Tailscale-User-Name` and
  * `Tailscale-User-Profile-Pic` headers are never read: a client can send them.
  *
- * Every failure (a timeout, a refused connection, an unexpected status, a body
- * that is not JSON or too big) refuses the request. Whois answers (also "no
+ * Every failure (a timeout, a refused connection, a response cut short, an
+ * unexpected status, a body that is not JSON, too big or not shaped as
+ * expected) refuses the request. Whois answers (also "no
  * such node") are cached for at most WHOIS_CACHE_MS, in a cache of at most
  * WHOIS_CACHE_MAX entries; failures are not cached. The box's own addresses are
  * cached for the same time.
@@ -69,19 +74,41 @@ export interface TailnetIdentityOptions {
 /** What whois said about one address, reduced to the fields the check uses. */
 type WhoisAnswer =
   | { known: false }
-  | { known: true; login: string | undefined; tagged: boolean; stableId: string | undefined };
+  | {
+      known: true;
+      login: string | undefined;
+      tagged: boolean;
+      /** True when the node announces routes for other hosts (a subnet router or exit node). */
+      routes: boolean;
+      stableId: string;
+    };
 
 interface OwnNode {
   addresses: ReadonlySet<string>;
-  stableId: string | undefined;
+  stableId: string;
 }
 
 class LocalApiError extends Error {}
 
+const IPV4_MAPPED = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/;
+
+/** The IPv4 address an IPv4-mapped IPv6 address (`::ffff:a.b.c.d`, as compressed) stands for. */
+function unmapIpv4(ipv6: string): string | undefined {
+  const match = IPV4_MAPPED.exec(ipv6);
+  if (match === null) {
+    return undefined;
+  }
+  const high = Number.parseInt(match[1] ?? "", 16);
+  const low = Number.parseInt(match[2] ?? "", 16);
+  return `${String(high >> 8)}.${String(high & 0xff)}.${String(low >> 8)}.${String(low & 0xff)}`;
+}
+
 /**
  * The canonical text of an IP address, or undefined when `text` is not exactly
  * one plain IPv4 or IPv6 address. IPv6 is lowercased and compressed, so two
- * spellings of one address compare equal.
+ * spellings of one address compare equal, and an IPv4-mapped IPv6 address
+ * (`::ffff:100.64.0.1` or `::ffff:6440:1`) becomes the IPv4 address it maps, so
+ * that every spelling of one node's address compares equal.
  */
 export function canonicalIp(text: string): string | undefined {
   if (!/^[0-9A-Fa-f:.]{2,45}$/.test(text)) {
@@ -93,7 +120,8 @@ export function canonicalIp(text: string): string | undefined {
   }
   if (family === 6) {
     try {
-      return new URL(`http://[${text}]/`).hostname.slice(1, -1);
+      const compressed = new URL(`http://[${text}]/`).hostname.slice(1, -1);
+      return unmapIpv4(compressed) ?? compressed;
     } catch {
       return undefined;
     }
@@ -164,6 +192,11 @@ function localApiGet(
         res.on("error", () => {
           finish(() => reject(new LocalApiError("response")));
         });
+        // A response cut short ends with "close" and no "end": fail now instead
+        // of waiting for the timeout. After a complete one, "close" changes nothing.
+        res.on("close", () => {
+          finish(() => reject(new LocalApiError("response")));
+        });
         res.on("end", () => {
           const status = res.statusCode ?? 0;
           if (status !== 200) {
@@ -198,16 +231,45 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" && value !== "" ? value : undefined;
 }
 
+/** A required non-empty string. Anything else is a shape error, which refuses the request. */
+function requiredString(value: unknown): string {
+  const text = optionalString(value);
+  if (text === undefined) {
+    throw new LocalApiError("shape");
+  }
+  return text;
+}
+
+/** An optional list of values: absent (or null, which Go writes for an empty list) is empty. */
+function optionalList(value: unknown): unknown[] {
+  if (value === undefined || value === null) {
+    return [];
+  }
+  if (!Array.isArray(value)) {
+    throw new LocalApiError("shape");
+  }
+  return value;
+}
+
 function parseWhois(body: unknown): WhoisAnswer {
   const root = record(body);
   const node = record(root?.["Node"]);
   if (root === undefined || node === undefined) {
     throw new LocalApiError("shape");
   }
-  const tags = node["Tags"];
-  const tagged = Array.isArray(tags) && tags.length > 0;
+  const tags = optionalList(node["Tags"]);
+  if (!tags.every((tag) => typeof tag === "string")) {
+    throw new LocalApiError("shape");
+  }
+  const routes = optionalList(node["PrimaryRoutes"]);
   const login = optionalString(record(root["UserProfile"])?.["LoginName"]);
-  return { known: true, login, tagged, stableId: optionalString(node["StableID"]) };
+  return {
+    known: true,
+    login,
+    tagged: tags.length > 0,
+    routes: routes.length > 0,
+    stableId: requiredString(node["StableID"]),
+  };
 }
 
 function parseStatus(body: unknown): OwnNode {
@@ -224,7 +286,7 @@ function parseStatus(body: unknown): OwnNode {
     }
     addresses.add(canonical);
   }
-  return { addresses, stableId: optionalString(self["ID"]) };
+  return { addresses, stableId: requiredString(self["ID"]) };
 }
 
 /** The identity check for requests that arrive through `tailscale serve`. */
@@ -234,7 +296,7 @@ export function createTailnetIdentity(options: TailnetIdentityOptions): Identity
   const cacheMs = Math.min(options.cacheMs ?? WHOIS_CACHE_MS, WHOIS_CACHE_MS);
   const cacheMax = Math.max(1, options.cacheMax ?? WHOIS_CACHE_MAX);
   const now = options.now ?? Date.now;
-  const ownerLogin = options.ownerLogin.toLowerCase();
+  const ownerLogin = options.ownerLogin.trim().toLowerCase();
 
   const whoisCache = new Map<string, { answer: WhoisAnswer; at: number }>();
   const whoisInFlight = new Map<string, Promise<WhoisAnswer>>();
@@ -331,7 +393,7 @@ export function createTailnetIdentity(options: TailnetIdentityOptions): Identity
         if (!answer.known) {
           return refuse("unknown_peer", peer);
         }
-        if (answer.stableId !== undefined && answer.stableId === self.stableId) {
+        if (answer.stableId === self.stableId) {
           return refuse("own_node", peer);
         }
         if (
@@ -340,6 +402,9 @@ export function createTailnetIdentity(options: TailnetIdentityOptions): Identity
           answer.login.toLowerCase() === TAGGED_DEVICES_LOGIN
         ) {
           return refuse("no_user", peer);
+        }
+        if (answer.routes) {
+          return refuse("routing_node", peer);
         }
         if (answer.login.toLowerCase() !== ownerLogin) {
           return refuse("wrong_login", peer);

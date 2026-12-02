@@ -243,9 +243,12 @@ export async function startServer(
     let devTcpAddress: string | undefined;
     if (config.listen.dev_tcp !== "") {
       const port = Number(config.listen.dev_tcp.split(":")[1]);
-      // The same app, so the same request rules: without a forwarded peer
-      // address the identity rule refuses every request but /healthz.
+      // The same app, so the same request rules. Any local process can connect
+      // here, so nothing it sends may stand for the tailnet peer the rules
+      // read from X-Forwarded-For: the header is removed, and with no forwarded
+      // peer address the identity rule refuses every request but /healthz.
       const tcp = createServer((request, response) => {
+        delete request.headers["x-forwarded-for"];
         app?.routing(request, response);
       });
       tcp.on("clientError", (error, socket) => {

@@ -267,6 +267,55 @@ describe("startServer", () => {
     await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow();
   });
 
+  it("ignores X-Forwarded-For on the development TCP listener, but not on the web socket", async () => {
+    const root = makeTempDir();
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const address = probe.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const config = makeConfig(root, {
+      listen: {
+        web_socket: join(root, "web.sock"),
+        agent_socket: join(root, "agent.sock"),
+        dev_tcp: `127.0.0.1:${port}`,
+      },
+    });
+    // An identity check that takes the forwarded address as the owner, and notes what it saw.
+    const seen: (string | undefined)[] = [];
+    const server = await startServer(config, {
+      env: { HOLT_DEV: "1" },
+      logStream: createLogCapture().stream,
+      identity: {
+        check: (headers) => {
+          const forwarded = headers["x-forwarded-for"];
+          seen.push(typeof forwarded === "string" ? forwarded : undefined);
+          return Promise.resolve(
+            forwarded === "100.64.0.2"
+              ? { ok: true, peer: "100.64.0.2" }
+              : { ok: false, reason: "no_peer", peer: "" },
+          );
+        },
+      },
+    });
+    try {
+      // A local process claims to be the owner's phone: the header is dropped, so it is refused.
+      const forged = await fetch(`http://127.0.0.1:${port}/api/status`, {
+        headers: { "x-forwarded-for": "100.64.0.2" },
+      });
+      expect(forged.status).toBe(403);
+      expect(seen).toEqual([undefined]);
+      // On the web socket (tailscaled's side) the header is the one the rules read.
+      const viaSocket = await getOverSocket(config.listen.web_socket, "/api/status", {
+        "x-forwarded-for": "100.64.0.2",
+      });
+      expect(viaSocket.status).toBe(401);
+      expect(seen).toEqual([undefined, "100.64.0.2"]);
+    } finally {
+      await server.close();
+    }
+  });
+
   it("releases the start-up lock when startup fails before the database is opened", async () => {
     const config = makeConfig(makeTempDir());
     writeFileSync(config.listen.web_socket, "not a socket");

@@ -96,13 +96,19 @@ tailscale serve status
 Check first that your Tailscale version accepts `unix:` targets:
 `tailscale serve --help` must mention `unix:`. Do not use `tailscale funnel`.
 
-If `unix:` is not accepted, fall back to a `127.0.0.1:<port>` listener (loopback
-only, never `0.0.0.0`) and point serve at it:
-`sudo tailscale serve --bg --https=443 http://127.0.0.1:<port>`. Any local
-process on the box can reach loopback and forge the identity headers, so the
-identity check alone no longer protects Holt there. The pairing cookie does: a
-request without a valid `__Host-holt_session` cookie is refused whatever its
-headers say, and a local process cannot get a cookie without a pairing code.
+Production needs `unix:` support. If `tailscale serve --help` does not mention
+`unix:`, upgrade Tailscale; do not look for a loopback workaround. A
+`127.0.0.1:<port>` listener is refused in production (`listen.dev_tcp` is
+rejected under `NODE_ENV=production`, which the unit sets), and
+`verify-boundary.sh` fails when `holt` listens on any TCP port. Any local
+process on the box, the `agent` user included, can reach loopback and send its
+own `X-Forwarded-For`, so the identity check would prove nothing there, and the
+pairing cookie alone would be left. See `docs/operations.md`, "Who counts as the
+owner".
+
+Tag every subnet router and exit node on your tailnet (for example
+`tag:router`). Holt refuses requests that come from a node announcing routes,
+because it can forward other hosts' traffic as itself.
 
 Then sign a browser in: `sudo -u holt holt-admin pair`, and open
 `https://<box>.<tailnet>.ts.net/pair`. See `docs/operations.md` for sessions,

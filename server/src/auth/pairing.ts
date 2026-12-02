@@ -78,10 +78,34 @@ export function createPairingCode(
 
 export type RedeemResult = { ok: true; sessionId: number; secret: string } | { ok: false };
 
+/** What a device label becomes when it would reveal a pairing code. */
+export const REDACTED_DEVICE_LABEL = "unnamed device";
+
+/**
+ * The device label to store. A label that holds the pairing code being
+ * redeemed (in any case, with or without separators, with look-alike letters)
+ * or that, as a whole, reads as any pairing code (another live code, say), is replaced
+ * by REDACTED_DEVICE_LABEL: the label goes into the sessions table, the audit
+ * log and `holt-admin sessions`, and a code that was typed in the wrong field
+ * must not end up there. Only the code's digest is ever stored.
+ */
+export function storableDeviceLabel(label: string, normalizedCode: string): string {
+  // The label the way a code is read: upper case, only letters and digits, I and L as 1, O as 0.
+  const folded = label
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, "")
+    .replace(/[IL]/g, "1")
+    .replace(/O/g, "0");
+  return folded.includes(normalizedCode) || normalizePairingCode(label) !== undefined
+    ? REDACTED_DEVICE_LABEL
+    : label;
+}
+
 /**
  * Marks the code used and creates a session, in one transaction with the
- * audit row `record` writes: when `record` returns false, nothing changes and
- * this throws. Fails the
+ * audit row `record` writes (it gets the session id and the label as
+ * stored, see storableDeviceLabel): when `record` returns false, nothing
+ * changes (the code stays unused, no session exists) and this throws. Fails the
  * same way, after the same single lookup by digest, for a code that does not
  * exist, has expired, was used already, or cannot be a code at all.
  */
@@ -90,7 +114,7 @@ export function redeemPairingCode(
   input: string,
   deviceLabel: string,
   nowMs: number,
-  record: (sessionId: number) => boolean = () => true,
+  record: (sessionId: number, storedLabel: string) => boolean = () => true,
 ): RedeemResult {
   const normalized = normalizePairingCode(input);
   // A malformed code is hashed and looked up like any other, so it takes as long.
@@ -107,8 +131,9 @@ export function redeemPairingCode(
       if (used === undefined || normalized === undefined) {
         return { ok: false };
       }
-      const session = insertSession(db, deviceLabel, nowMs);
-      if (!record(session.id)) {
+      const storedLabel = storableDeviceLabel(deviceLabel, normalized);
+      const session = insertSession(db, storedLabel, nowMs);
+      if (!record(session.id, storedLabel)) {
         throw new Error("the audit log entry could not be written, so no session was created");
       }
       return { ok: true, sessionId: session.id, secret: session.secret };
@@ -128,12 +153,18 @@ export function redeemPairingCode(
 export class PairingLimiter {
   private failures: number[] = [];
   private lockedUntil = 0;
+  private lockouts = 0;
 
   constructor(private readonly now: () => number = Date.now) {}
 
   /** Milliseconds until attempts are allowed again, or 0 when they are. */
   lockedForMs(): number {
     return Math.max(0, this.lockedUntil - this.now());
+  }
+
+  /** How many lockouts have started, so a caller can tell a new one from one it has seen. */
+  lockoutCount(): number {
+    return this.lockouts;
   }
 
   /** Counts a failed attempt. Returns true when this failure started a lockout. */
@@ -144,6 +175,7 @@ export class PairingLimiter {
     if (this.failures.length >= PAIRING_MAX_FAILURES) {
       this.failures = [];
       this.lockedUntil = now + PAIRING_LOCKOUT_MS;
+      this.lockouts += 1;
       return true;
     }
     return false;

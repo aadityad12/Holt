@@ -125,7 +125,11 @@ const refuseAudit: AuditFn = () => ({ ok: false });
 export function buildApp(deps: AppDependencies): HoltApp {
   const startedAtMs = deps.startedAtMs ?? Date.now();
   const now = deps.signIn?.now ?? Date.now;
-  const connections = deps.connections ?? new SessionConnections(deps.db, now);
+  const connections =
+    deps.connections ??
+    new SessionConnections(deps.db, now, undefined, (error) => {
+      deps.logger.error({ err: error }, "closed every WebSocket: the sessions could not be read");
+    });
   const limiter = new PairingLimiter(now);
   const signIn = deps.signIn;
   const rules: RequestRules =
@@ -198,7 +202,8 @@ export function buildApp(deps: AppDependencies): HoltApp {
 
   // Every response carries the security headers (security-headers.ts). They
   // are set before anything can answer, and again just before sending, so a
-  // route cannot drop them. A route may send a stricter CSP of its own.
+  // route cannot drop them. The baseline CSP is always sent; a route's own CSP
+  // is sent next to it, never in its place.
   app.addHook("onRequest", async (request, reply) => {
     applySecurityHeaders(reply, isApiRequest(request));
   });

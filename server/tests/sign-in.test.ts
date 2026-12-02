@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
-import { createAudit, type AuditRow } from "../src/audit.js";
+import { createAudit, type AuditFn, type AuditRow } from "../src/audit.js";
 import { AUDIT_PAGE_CSP } from "../src/audit-routes.js";
 import { formatPairingCode } from "../src/auth/codes.js";
 import {
@@ -23,7 +23,7 @@ import { buildApp, type HoltApp } from "../src/http.js";
 import { createTailnetIdentity } from "../src/identity/tailscale.js";
 import { createLogger } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
-import { CONTENT_SECURITY_POLICY } from "../src/security-headers.js";
+import { CONTENT_SECURITY_POLICY, enforcedPolicies } from "../src/security-headers.js";
 import { OWNER_LOGIN, startFakeLocalApi, whoisBody, type FakeLocalApi } from "./fake-localapi.js";
 import { createLogCapture, makeTempDir } from "./helpers.js";
 
@@ -49,6 +49,8 @@ interface SignIn {
   /** A request from the owner's phone (identity passes) with extra headers. */
   request: (options: InjectOptions & { url: string }) => Promise<LightMyRequestResponse>;
   rows: () => AuditRow[];
+  /** Audit actions whose writes fail (as if the disk were full) while they are in this set. */
+  failingAudit: Set<string>;
 }
 
 async function withSignIn(test: (s: SignIn) => Promise<void>): Promise<void> {
@@ -64,7 +66,10 @@ async function withSignIn(test: (s: SignIn) => Promise<void>): Promise<void> {
   let clock = START;
   const now = (): number => clock;
   const logger = createLogger("info", createLogCapture().stream);
-  const audit = createAudit({ db, logger, now: () => new Date(clock) });
+  const failingAudit = new Set<string>();
+  const realAudit = createAudit({ db, logger, now: () => new Date(clock) });
+  const audit: AuditFn = (entry) =>
+    failingAudit.has(entry.action) ? { ok: false } : realAudit(entry);
   const identity = createTailnetIdentity({
     ownerLogin: OWNER_LOGIN,
     socketPath: fake.socketPath,
@@ -100,6 +105,7 @@ async function withSignIn(test: (s: SignIn) => Promise<void>): Promise<void> {
     },
     request,
     rows: () => db.prepare("SELECT * FROM audit ORDER BY id").all() as AuditRow[],
+    failingAudit,
   };
   try {
     await test(s);
@@ -287,6 +293,27 @@ describe("pairing", () => {
     });
   });
 
+  it("cannot send a code in a GET query string: the form posts, and its button waits for the script", async () => {
+    await withSignIn(async (s) => {
+      const page = await s.request({ url: "/pair" });
+      const form = /<form [^>]*>/.exec(page.body)?.[0] ?? "";
+      expect(form).toContain('id="pair"');
+      expect(form).toContain('method="post"');
+      expect(form).toContain('action="/api/pair"');
+      expect(form).not.toMatch(/method="get"/i);
+      // Disabled in the HTML, so neither a click nor Enter submits before the script runs.
+      const buttons = page.body.match(/<button [^>]*>/g) ?? [];
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]).toContain("disabled");
+      // The script turns it on only once its own submit listener is attached.
+      const script = (await s.request({ url: "/pair.js" })).body;
+      const listener = script.indexOf('form.addEventListener("submit"');
+      const enable = script.indexOf("button.disabled = false");
+      expect(listener).toBeGreaterThan(-1);
+      expect(enable).toBeGreaterThan(listener);
+    });
+  });
+
   it("accepts the code in any case, with or without dashes, and with look-alike letters", async () => {
     await withSignIn(async (s) => {
       const variants = [
@@ -331,7 +358,7 @@ describe("pairing", () => {
     });
   });
 
-  it("locks out the 7th attempt, even with a correct code, after 6 wrong ones in a minute", async () => {
+  it("refuses every attempt, even with a correct code, once 5 wrong ones in a minute have locked it", async () => {
     await withSignIn(async (s) => {
       const good = s.newCode();
       const statuses: number[] = [];
@@ -341,11 +368,11 @@ describe("pairing", () => {
       }
       // Five failures are allowed; the limit then refuses every attempt.
       expect(statuses).toEqual([401, 401, 401, 401, 401, 429]);
-      const seventh = await s.pair({ code: good });
-      expect(seventh.statusCode).toBe(429);
-      expect(seventh.json()).toEqual({ error: "too_many_attempts" });
-      expect(Number(seventh.headers["retry-after"])).toBeGreaterThan(0);
-      expect(seventh.headers["set-cookie"]).toBeUndefined();
+      const correct = await s.pair({ code: good });
+      expect(correct.statusCode).toBe(429);
+      expect(correct.json()).toEqual({ error: "too_many_attempts" });
+      expect(Number(correct.headers["retry-after"])).toBeGreaterThan(0);
+      expect(correct.headers["set-cookie"]).toBeUndefined();
       expect(s.db.prepare("SELECT count(*) FROM sessions").pluck().get()).toBe(0);
 
       // Refusal lasts 10 minutes from the fifth failure.
@@ -374,7 +401,9 @@ describe("pairing", () => {
   it("refuses bad bodies with 400 and does not count them as attempts", async () => {
     await withSignIn(async (s) => {
       for (const body of [
+        null,
         {},
+        { code: "x".repeat(65) },
         { code: 1 },
         { code: "x", extra: true },
         { code: "x", device_label: 5 },
@@ -472,13 +501,205 @@ describe("pairing", () => {
         ["pair.failed", "refused"],
         ["pair.ok", "ok"],
       ]);
-      expect(rows[1]).toMatchObject({ actor: "owner:phone", peer: PHONE });
+      // The actor is fixed; the device name the caller sent is not in a failed attempt's row.
+      expect(rows[1]).toMatchObject({ actor: "owner", peer: PHONE });
       expect(JSON.parse(rows[1]?.detail ?? "")).toEqual({ reason: "invalid_code", locked: false });
-      expect(rows[2]).toMatchObject({ actor: "owner:phone", peer: PHONE, target: "session:1" });
+      expect(rows[1]?.detail).not.toContain("phone");
+      expect(rows[2]).toMatchObject({ actor: "owner", peer: PHONE, target: "session:1" });
+      expect(JSON.parse(rows[2]?.detail ?? "")).toEqual({
+        session_id: 1,
+        device_label: "phone",
+      });
       const text = JSON.stringify(rows);
       expect(text).not.toContain(code.replace(/-/g, ""));
       expect(text).not.toContain(secret);
       expect(text).not.toContain("ZZZZ");
+    });
+  });
+});
+
+/** Every row of the sign-in tables and the audit log, every column, as one string. */
+function everything(db: Db): string {
+  const tables = ["sessions", "pairing_codes", "audit"];
+  return JSON.stringify(tables.map((table) => db.prepare(`SELECT * FROM ${table}`).all()));
+}
+
+describe("pairing without leaking a code", () => {
+  const plain = (code: string): string => code.replace(/-/g, "");
+
+  it("never stores a live pairing code sent as the device label, whether the attempt works or not", async () => {
+    await withSignIn(async (s) => {
+      const live = s.newCode();
+      const other = s.newCode();
+      const spellings = [
+        live,
+        plain(live),
+        live.toLowerCase(),
+        ` ${live.replace(/-/g, " ")} `,
+        `phone ${plain(live)}`,
+        live.replace(/1/g, "l").replace(/0/g, "O"),
+      ].map((label) => label.slice(0, 64));
+
+      // Invalid attempts (a wrong code field): nothing of the label is kept anywhere.
+      for (const label of spellings.slice(0, 4)) {
+        const failed = await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ", device_label: label });
+        expect(failed.statusCode).toBe(401);
+      }
+      expect(s.db.prepare("SELECT count(*) FROM sessions").pluck().get()).toBe(0);
+      expect(everything(s.db)).not.toContain(plain(live));
+      expect(everything(s.db)).not.toContain(plain(live).toLowerCase());
+      expect(s.rows().filter((row) => row.action === "pair.failed")).toHaveLength(4);
+      expect(s.rows().find((row) => row.action === "pair.failed")?.actor).toBe("owner");
+
+      // The live code, as its own label: stored as a placeholder, in the session and the audit row.
+      const ok = await s.pair({ code: live, device_label: live });
+      expect(ok.statusCode).toBe(200);
+      const secret = String(ok.headers["set-cookie"]).split(";")[0]?.split("=")[1] ?? "";
+      expect(s.db.prepare("SELECT device_label FROM sessions").pluck().get()).toBe(
+        "unnamed device",
+      );
+      // A spelling of the first code as the label of a session paired with the second.
+      const second = await s.pair({ code: other, device_label: spellings[2] });
+      expect(second.statusCode).toBe(200);
+      expect(s.db.prepare("SELECT device_label FROM sessions WHERE id = 2").pluck().get()).toBe(
+        "unnamed device",
+      );
+
+      const text = everything(s.db);
+      expect(text).not.toContain(plain(live));
+      expect(text).not.toContain(plain(live).toLowerCase());
+      expect(text).not.toContain(live);
+      expect(text).not.toContain(secret);
+      const okRow = s.rows().find((row) => row.action === "pair.ok");
+      expect(okRow).toMatchObject({ actor: "owner" });
+      expect(JSON.parse(okRow?.detail ?? "")).toEqual({
+        session_id: 1,
+        device_label: "unnamed device",
+      });
+    });
+  });
+
+  it("redacts every spelling of the code it redeems, and any label that reads as a code", async () => {
+    await withSignIn(async (s) => {
+      const labelOf = async (
+        label: string,
+        codeFor: (code: string) => string,
+      ): Promise<unknown> => {
+        const code = s.newCode();
+        const response = await s.pair({ code: codeFor(code), device_label: label });
+        expect(response.statusCode).toBe(200);
+        return s.db.prepare("SELECT device_label FROM sessions ORDER BY id DESC").pluck().get();
+      };
+      const spellings: ((code: string) => string)[] = [
+        (code) => code,
+        (code) => plain(code),
+        (code) => code.toLowerCase(),
+        (code) => `my ${code.toLowerCase()} phone`,
+        (code) => code.replace(/-/g, "/"),
+      ];
+      for (const spell of spellings) {
+        const code = s.newCode();
+        const response = await s.pair({ code, device_label: spell(code) });
+        expect(response.statusCode).toBe(200);
+        expect(
+          s.db.prepare("SELECT device_label FROM sessions ORDER BY id DESC").pluck().get(),
+        ).toBe("unnamed device");
+      }
+      // Another live code as the label is redacted too, and a normal label is kept.
+      const other = s.newCode();
+      expect(await labelOf(other, (code) => code)).toBe("unnamed device");
+      expect(await labelOf("Aadi's phone", (code) => code)).toBe("Aadi's phone");
+      expect(await labelOf("device", (code) => plain(code))).toBe("device");
+      expect(everything(s.db)).not.toContain(plain(other));
+    });
+  });
+
+  it("records an invalid attempt under the fixed actor owner, never what the caller sent", async () => {
+    await withSignIn(async (s) => {
+      await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ", device_label: "root; DROP" });
+      await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ", device_label: "system" });
+      const failed = s.rows().filter((row) => row.action === "pair.failed");
+      expect(failed.map((row) => row.actor)).toEqual(["owner", "owner"]);
+      expect(JSON.stringify(failed)).not.toContain("DROP");
+      expect(JSON.stringify(failed)).not.toContain("system");
+    });
+  });
+});
+
+describe("pairing when the audit log cannot be written", () => {
+  it("answers 401 like any wrong code, with no cookie and no session, and leaves the code unused", async () => {
+    await withSignIn(async (s) => {
+      const wrong = await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ", device_label: "phone" });
+      const code = s.newCode();
+      s.failingAudit.add("pair.ok");
+      const response = await s.pair({ code, device_label: "phone" });
+      expect(response.statusCode).toBe(401);
+      expect(response.body).toBe(wrong.body);
+      expect(response.headers["set-cookie"]).toBeUndefined();
+      expect(Object.keys(response.headers).sort()).toEqual(Object.keys(wrong.headers).sort());
+      expect(s.db.prepare("SELECT count(*) FROM sessions").pluck().get()).toBe(0);
+      expect(s.db.prepare("SELECT used_at FROM pairing_codes").pluck().get()).toBeNull();
+      expect(s.rows().some((row) => row.action === "pair.ok")).toBe(false);
+      expect(s.rows().filter((row) => row.action === "pair.failed")).toHaveLength(2);
+
+      // Once the audit log works again the same code still redeems: nothing was spent.
+      s.failingAudit.clear();
+      expect((await s.pair({ code, device_label: "phone" })).statusCode).toBe(200);
+      expect(s.db.prepare("SELECT count(*) FROM sessions").pluck().get()).toBe(1);
+    });
+  });
+
+  it("counts that attempt as a failure, so it can lock the limit like a wrong code", async () => {
+    await withSignIn(async (s) => {
+      const code = s.newCode();
+      s.failingAudit.add("pair.ok");
+      expect((await s.pair({ code })).statusCode).toBe(401);
+      s.failingAudit.clear();
+      // That was failure 1 of 5: three more wrong codes still answer 401 ...
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        expect((await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ" })).statusCode).toBe(401);
+      }
+      // ... the fifth failure answers 401 and starts the lockout ...
+      expect((await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ" })).statusCode).toBe(401);
+      // ... and the next attempt is refused with 429, a correct code included.
+      expect((await s.pair({ code })).statusCode).toBe(429);
+    });
+  });
+});
+
+describe("the pairing lockout in the audit log", () => {
+  const lockedRows = (s: SignIn) =>
+    s
+      .rows()
+      .filter((row) => row.action === "pair.failed")
+      .filter((row) => (JSON.parse(row.detail) as { reason: string }).reason === "locked_out");
+
+  it("answers 429 to every caller first, a malformed body included, and records one row per lockout", async () => {
+    await withSignIn(async (s) => {
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        s.advance(1000);
+        expect((await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ" })).statusCode).toBe(401);
+      }
+      expect(lockedRows(s)).toHaveLength(0);
+      // Bad bodies, a correct code and a code that is too long: all 429 while locked out.
+      for (const body of [{}, null, { code: "x".repeat(65) }, { code: s.newCode() }, { code: 1 }]) {
+        const response = await s.pair(body);
+        expect(response.statusCode, JSON.stringify(body)).toBe(429);
+        expect(response.json()).toEqual({ error: "too_many_attempts" });
+      }
+      const refused = lockedRows(s);
+      expect(refused).toHaveLength(1);
+      expect(refused[0]).toMatchObject({ actor: "owner", result: "refused", peer: PHONE });
+      expect(JSON.parse(refused[0]?.detail ?? "")).toEqual({ reason: "locked_out", locked: true });
+
+      // A second lockout is a second row.
+      s.advance(PAIRING_LOCKOUT_MS);
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        expect((await s.pair({ code: "ZZZZ-ZZZZ-ZZZZ" })).statusCode).toBe(401);
+      }
+      await s.pair({});
+      await s.pair({});
+      expect(lockedRows(s)).toHaveLength(2);
     });
   });
 });
@@ -594,13 +815,30 @@ describe("the Origin rule", () => {
     });
   });
 
-  it("does not require an Origin on GET and HEAD", async () => {
+  it("does not require an Origin on GET", async () => {
     await withSignIn(async (s) => {
       const cookie = await s.signIn();
-      for (const method of ["GET", "HEAD"] as const) {
-        const response = await s.request({ method, url: "/api/status", headers: { cookie } });
-        expect(response.statusCode).toBe(200);
-      }
+      const response = await s.request({ url: "/api/status", headers: { cookie } });
+      expect(response.statusCode).toBe(200);
+    });
+  });
+
+  it("requires the exact Origin on HEAD, as on every request that is not GET", async () => {
+    await withSignIn(async (s) => {
+      const cookie = await s.signIn();
+      const head = (origin?: string): Promise<LightMyRequestResponse> =>
+        s.request({
+          method: "HEAD",
+          url: "/api/status",
+          headers: origin === undefined ? { cookie } : { cookie, origin },
+        });
+      expect((await head()).statusCode).toBe(403);
+      expect((await head("https://evil.example")).statusCode).toBe(403);
+      expect((await head(`${ORIGIN}/`)).statusCode).toBe(403);
+      expect((await head(ORIGIN)).statusCode).toBe(200);
+      // Refused before the cookie is looked at: it makes no difference to the answer.
+      const noCookie = await s.request({ method: "HEAD", url: "/api/status" });
+      expect(noCookie.statusCode).toBe(403);
     });
   });
 });
@@ -761,6 +999,65 @@ describe("response headers", () => {
     });
   });
 
+  it("sends the baseline policy however a route sets its own, so none can weaken it", async () => {
+    await withSignIn(async (s) => {
+      s.app.get("/api/test-csp-loose", async (_request, reply) => {
+        void reply.header("content-security-policy", "default-src *");
+        return { ok: true };
+      });
+      s.app.get("/api/test-csp-list", async (_request, reply) => {
+        void reply.header("content-security-policy", [
+          "default-src * 'unsafe-inline' 'unsafe-eval'",
+          CONTENT_SECURITY_POLICY,
+        ]);
+        return { ok: true };
+      });
+      s.app.get("/api/test-csp-empty", async (_request, reply) => {
+        void reply.header("content-security-policy", "");
+        return { ok: true };
+      });
+      s.app.get("/api/test-csp-removed", async (_request, reply) => {
+        void reply.removeHeader("content-security-policy");
+        return { ok: true };
+      });
+      s.app.get("/api/test-csp-error", async (_request, reply) => {
+        void reply.header("content-security-policy", "default-src *");
+        throw new Error("boom");
+      });
+      const cookie = await s.signIn();
+      const policies = (response: LightMyRequestResponse): string[] =>
+        [response.headers["content-security-policy"] ?? []].flat();
+      const loose = await s.request({ url: "/api/test-csp-loose", headers: { cookie } });
+      expect(loose.statusCode).toBe(200);
+      // Both are sent: a browser enforces each, so the looser one adds nothing.
+      expect(policies(loose)).toEqual([CONTENT_SECURITY_POLICY, "default-src *"]);
+      const list = await s.request({ url: "/api/test-csp-list", headers: { cookie } });
+      expect(policies(list)).toEqual([
+        CONTENT_SECURITY_POLICY,
+        "default-src * 'unsafe-inline' 'unsafe-eval'",
+      ]);
+      for (const route of ["empty", "removed"]) {
+        const response = await s.request({ url: `/api/test-csp-${route}`, headers: { cookie } });
+        expect(response.statusCode, route).toBe(200);
+        expect(response.headers["content-security-policy"], route).toBe(CONTENT_SECURITY_POLICY);
+      }
+      const failed = await s.request({ url: "/api/test-csp-error", headers: { cookie } });
+      expect(failed.statusCode).toBe(500);
+      expect(policies(failed)[0]).toBe(CONTENT_SECURITY_POLICY);
+    });
+  });
+
+  it("lists the baseline first, once, and each route policy once", () => {
+    expect(enforcedPolicies(undefined)).toEqual([CONTENT_SECURITY_POLICY]);
+    expect(enforcedPolicies(CONTENT_SECURITY_POLICY)).toEqual([CONTENT_SECURITY_POLICY]);
+    expect(enforcedPolicies(["a", "a", CONTENT_SECURITY_POLICY, "b", 5, ""])).toEqual([
+      CONTENT_SECURITY_POLICY,
+      "a",
+      "b",
+    ]);
+    expect(enforcedPolicies(7)).toEqual([CONTENT_SECURITY_POLICY]);
+  });
+
   it("uses exactly the policy from the issue", () => {
     expect(CONTENT_SECURITY_POLICY).toBe(
       "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
@@ -775,7 +1072,10 @@ describe("response headers", () => {
       const response = await s.request({ url: "/audit", headers: { cookie } });
       expect(response.statusCode).toBe(200);
       expectHeaders(response, false, "audit page");
-      expect(response.headers["content-security-policy"]).toBe(AUDIT_PAGE_CSP);
+      expect(response.headers["content-security-policy"]).toEqual([
+        CONTENT_SECURITY_POLICY,
+        AUDIT_PAGE_CSP,
+      ]);
       const directives = [
         "default-src",
         "script-src",

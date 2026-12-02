@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import { markup } from "../html.js";
-import { PairingLimiter, redeemPairingCode } from "./pairing.js";
+import { PairingLimiter, redeemPairingCode, type RedeemResult } from "./pairing.js";
 import { peerOf } from "./rules.js";
 import { sessionCookie } from "./sessions.js";
 
@@ -13,6 +13,12 @@ import { sessionCookie } from "./sessions.js";
  *   GET  /pair      a small static page with one form
  *   GET  /pair.js   the page's only script, which posts the form as JSON
  *   POST /api/pair  {code, device_label} -> a session cookie
+ *
+ * Every refusal of POST /api/pair that is not a malformed request is the same
+ * 401 (or 429 while locked out), so none tells whether a code was valid: a
+ * wrong, expired or used code, and a valid code whose audit row could not be
+ * written (the redemption is rolled back and counts as a failed attempt).
+ * Audit rows name the actor "owner", never anything the caller sent.
  */
 
 export interface PairingRouteDependencies {
@@ -25,6 +31,8 @@ export interface PairingRouteDependencies {
 /** The longest device label. Longer ones are refused. */
 export const MAX_DEVICE_LABEL_CHARS = 64;
 const DEFAULT_DEVICE_LABEL = "device";
+/** The actor of pairing rows. Fixed: nothing the caller sends becomes an actor. */
+const PAIRING_ACTOR = "owner";
 
 /** The answer to every failed attempt, whatever the reason, so none reveals whether a code exists. */
 const PAIRING_FAILED = { error: "pairing_failed" } as const;
@@ -83,6 +91,10 @@ export const PAIR_SCRIPT = `"use strict";
       status.textContent = "Holt could not be reached. Try again.";
     });
   });
+  // The button starts disabled, so the form cannot be sent (and the code
+  // cannot end up in a GET query string) before this listener is in place.
+  var button = form.querySelector("button");
+  if (button) button.disabled = false;
 })();
 `;
 
@@ -107,12 +119,12 @@ export function renderPairPage(): string {
 <body>
 <h1>Pair this device</h1>
 <p>On the mini PC, run <code>sudo -u holt holt-admin pair</code> and enter the code it prints. A code works once, for 5 minutes.</p>
-<form id="pair">
+<form id="pair" method="post" action="/api/pair">
 <label for="code">Pairing code</label>
 <input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="32" placeholder="7K3M-Q9XD-4HTA">
 <label for="device_label">Name for this device</label>
 <input id="device_label" name="device_label" maxlength="${MAX_DEVICE_LABEL_CHARS}" placeholder="phone">
-<button type="submit">Pair</button>
+<button type="submit" disabled>Pair</button>
 </form>
 <p id="status" role="status"></p>
 <noscript><p>This page needs JavaScript to send the code.</p></noscript>
@@ -155,39 +167,67 @@ function pairBody(body: unknown): { code: string; label: string } | undefined {
 
 /** POST /api/pair, registered inside the /api plugin. */
 export function registerPairApi(api: FastifyInstance, deps: PairingRouteDependencies): void {
+  // The lockout whose first refusal was audited, so a lockout writes one row, not one per attempt.
+  let auditedLockout = 0;
   api.post("/pair", { config: { access: "pairing" }, bodyLimit: 1024 }, async (request, reply) => {
-    const parsed = pairBody(request.body);
-    if (parsed === undefined) {
-      return reply.code(400).send({ error: "bad_request" });
-    }
+    const peer = peerOf(request);
+    // Before the body is read, so every caller is refused the same way while locked out.
     const lockedMs = deps.limiter.lockedForMs();
     if (lockedMs > 0) {
+      const lockout = deps.limiter.lockoutCount();
+      if (lockout !== auditedLockout) {
+        auditedLockout = lockout;
+        deps.audit({
+          actor: PAIRING_ACTOR,
+          action: "pair.failed",
+          result: "refused",
+          peer,
+          detail: { reason: "locked_out", locked: true },
+        });
+      }
       return reply
         .code(429)
         .header("retry-after", String(Math.ceil(lockedMs / 1000)))
         .send({ error: "too_many_attempts" });
     }
-    const peer = peerOf(request);
-    const actor = `owner:${parsed.label}`;
-    const result = redeemPairingCode(deps.db, parsed.code, parsed.label, deps.now(), (id) => {
-      const written = deps.audit({
-        actor,
-        action: "pair.ok",
-        result: "ok",
-        peer,
-        target: `session:${id}`,
-        detail: { session_id: id },
-      });
-      return written.ok;
-    });
+    const parsed = pairBody(request.body);
+    if (parsed === undefined) {
+      return reply.code(400).send({ error: "bad_request" });
+    }
+    let result: RedeemResult;
+    let failure: "invalid_code" | "error" = "invalid_code";
+    try {
+      result = redeemPairingCode(
+        deps.db,
+        parsed.code,
+        parsed.label,
+        deps.now(),
+        (id, deviceLabel) =>
+          deps.audit({
+            actor: PAIRING_ACTOR,
+            action: "pair.ok",
+            result: "ok",
+            peer,
+            target: `session:${id}`,
+            detail: { session_id: id, device_label: deviceLabel },
+          }).ok,
+      );
+    } catch (error) {
+      // The redemption was rolled back: the code is unused and there is no
+      // session. Answer as for any wrong code, so a 500 does not show that the
+      // code was valid.
+      request.log.error({ err: error }, "pairing failed");
+      result = { ok: false };
+      failure = "error";
+    }
     if (!result.ok) {
       const locked = deps.limiter.recordFailure();
       deps.audit({
-        actor,
+        actor: PAIRING_ACTOR,
         action: "pair.failed",
         result: "refused",
         peer,
-        detail: { reason: "invalid_code", locked },
+        detail: { reason: failure, locked },
       });
       return reply.code(401).send(PAIRING_FAILED);
     }

@@ -82,6 +82,22 @@ describe("forwardedPeer", () => {
     expect(canonicalIp("::1")).toBe("::1");
     expect(canonicalIp("1.2.3.4/32")).toBeUndefined();
   });
+
+  it("canonicalIp turns IPv4-mapped IPv6 addresses into the IPv4 address", () => {
+    for (const mapped of [
+      "::ffff:100.64.0.1",
+      "::FFFF:100.64.0.1",
+      "::ffff:6440:1",
+      "0:0:0:0:0:ffff:6440:0001",
+    ]) {
+      expect(canonicalIp(mapped), mapped).toBe("100.64.0.1");
+    }
+    expect(canonicalIp("::ffff:255.255.255.255")).toBe("255.255.255.255");
+    expect(canonicalIp("::ffff:0.0.0.0")).toBe("0.0.0.0");
+    // Other addresses that look similar stay as they are.
+    expect(canonicalIp("::fffe:6440:1")).toBe("::fffe:6440:1");
+    expect(canonicalIp("64:ff9b::6440:1")).toBe("64:ff9b::6440:1");
+  });
 });
 
 describe("the tailnet identity check, against a fake LocalAPI", () => {
@@ -92,6 +108,11 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
     "100.64.0.5:0": whoisBody(undefined, { stableId: "nNOUSER" }),
     "100.64.0.6:0": whoisBody(OWNER_LOGIN, { tags: ["tag:ci"], stableId: "nTAGGEDOWNER" }),
     "100.64.0.7:0": whoisBody(OWNER_LOGIN, { stableId: BOX_ID }),
+    "100.64.0.8:0": whoisBody(OWNER_LOGIN, {
+      stableId: "nROUTER",
+      primaryRoutes: ["192.168.1.0/24"],
+    }),
+    "100.64.0.9:0": whoisBody(OWNER_LOGIN, { stableId: "nEMPTYROUTES", primaryRoutes: [] }),
     "[fd7a:115c:a1e0::2]:0": whoisBody(OWNER_LOGIN),
   };
 
@@ -135,6 +156,10 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
     ["the box's own address", "100.64.0.1", "own_node"],
     ["the box's own IPv6 address", "fd7a:115c:a1e0:0::1", "own_node"],
     ["an address whois says is the box's own node", "100.64.0.7", "own_node"],
+    ["a subnet router or exit node (PrimaryRoutes)", "100.64.0.8", "routing_node"],
+    ["the box's own IPv4 address spelled IPv4-mapped", "::ffff:100.64.0.1", "own_node"],
+    ["the box's own IPv4 address spelled as hex groups", "::ffff:6440:1", "own_node"],
+    ["the box's own IPv4 address in upper-case mapped form", "::FFFF:6440:0001", "own_node"],
   ])("refuses %s", async (_label, ip, reason) => {
     await withFake({ nodes }, async (fake) => {
       const identity = createTailnetIdentity({
@@ -143,6 +168,46 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
       });
       const verdict = await identity.check(from(ip));
       expect(verdict).toMatchObject({ ok: false, reason });
+    });
+  });
+
+  it("allows a node whose PrimaryRoutes is empty, and the owner's phone spelled IPv4-mapped", async () => {
+    await withFake({ nodes }, async (fake) => {
+      const identity = createTailnetIdentity({
+        ownerLogin: OWNER_LOGIN,
+        socketPath: fake.socketPath,
+      });
+      expect(await identity.check(from("100.64.0.9"))).toEqual({ ok: true, peer: "100.64.0.9" });
+      // The mapped spelling is looked up, and reported, as the plain IPv4 address.
+      expect(await identity.check(from("::ffff:100.64.0.2"))).toEqual({ ok: true, peer: PHONE });
+      expect(fake.whoisAddrs()).toEqual(["100.64.0.9:0", `${PHONE}:0`]);
+    });
+  });
+
+  it("unmaps IPv4-mapped addresses on the box's own side as well", async () => {
+    await withFake(
+      { nodes, self: { ID: BOX_ID, TailscaleIPs: ["::ffff:100.64.0.1", "fd7a:115c:a1e0::1"] } },
+      async (fake) => {
+        const identity = createTailnetIdentity({
+          ownerLogin: OWNER_LOGIN,
+          socketPath: fake.socketPath,
+        });
+        expect(await identity.check(from("100.64.0.1"))).toMatchObject({ reason: "own_node" });
+        expect(await identity.check(from("::ffff:6440:1"))).toMatchObject({ reason: "own_node" });
+        expect(fake.whoisAddrs()).toEqual([]);
+      },
+    );
+  });
+
+  it("trims the configured owner login", async () => {
+    await withFake({ nodes }, async (fake) => {
+      const identity = createTailnetIdentity({
+        ownerLogin: `  ${OWNER_LOGIN}\n`,
+        socketPath: fake.socketPath,
+      });
+      expect((await identity.check(from(PHONE))).ok).toBe(true);
+      const blank = createTailnetIdentity({ ownerLogin: "  ", socketPath: fake.socketPath });
+      expect(await blank.check(from(PHONE))).toMatchObject({ reason: "no_owner" });
     });
   });
 
@@ -209,6 +274,37 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
     ["whois answers text that is not JSON", { nodes: { [`${PHONE}:0`]: "garbage" } }],
     ["whois answers JSON without a Node", { nodes: { [`${PHONE}:0`]: { UserProfile: {} } } }],
     ["whois never answers", { nodes: { [`${PHONE}:0`]: "hang" } }],
+    [
+      "whois answers a Node without a StableID",
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { node: { StableID: undefined } }) } },
+    ],
+    [
+      "whois answers an empty StableID",
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { stableId: "" }) } },
+    ],
+    [
+      "whois answers a StableID that is not a string",
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { stableId: 7 }) } },
+    ],
+    [
+      "whois answers Tags that is not a list",
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { tags: "tag:server" }) } },
+    ],
+    [
+      "whois answers Tags with something that is not a string",
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { tags: ["tag:ci", 7] }) } },
+    ],
+    [
+      "whois answers PrimaryRoutes that is not a list",
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { primaryRoutes: "10.0.0.0/8" }) } },
+    ],
+    ["status answers no ID", { self: { TailscaleIPs: ["100.64.0.1"] }, nodes }],
+    ["status answers an empty ID", { self: { ID: "", TailscaleIPs: ["100.64.0.1"] }, nodes }],
+    [
+      "status answers an ID that is not a string",
+      { self: { ID: 5, TailscaleIPs: ["100.64.0.1"] }, nodes },
+    ],
+    ["whois answers a body cut short", { nodes: { [`${PHONE}:0`]: "truncated" } }],
     ["status answers 500", { status: 500, nodes }],
     ["status never answers", { status: "hang", nodes }],
     ["status answers no addresses", { self: { TailscaleIPs: [] }, nodes }],
@@ -226,6 +322,32 @@ describe("the tailnet identity check, against a fake LocalAPI", () => {
         peer: PHONE,
       });
     });
+  });
+
+  it("refuses a response cut short at once, without waiting for the timeout", async () => {
+    await withFake({ nodes: { [`${PHONE}:0`]: "truncated" } }, async (fake) => {
+      // The default timeout is 2 seconds; the dropped connection must not wait for it.
+      const identity = createTailnetIdentity({
+        ownerLogin: OWNER_LOGIN,
+        socketPath: fake.socketPath,
+      });
+      const started = Date.now();
+      expect(await identity.check(from(PHONE))).toMatchObject({ reason: "lookup_failed" });
+      expect(Date.now() - started).toBeLessThan(1000);
+    });
+  });
+
+  it("accepts a Node whose Tags is null, as Go writes an empty list", async () => {
+    await withFake(
+      { nodes: { [`${PHONE}:0`]: whoisBody(OWNER_LOGIN, { tags: null, primaryRoutes: null }) } },
+      async (fake) => {
+        const identity = createTailnetIdentity({
+          ownerLogin: OWNER_LOGIN,
+          socketPath: fake.socketPath,
+        });
+        expect((await identity.check(from(PHONE))).ok).toBe(true);
+      },
+    );
   });
 
   it("refuses when the LocalAPI socket does not exist", async () => {

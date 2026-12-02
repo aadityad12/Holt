@@ -294,7 +294,7 @@ fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
 sudo() {
   case "$1" in
     test) return "$SOCKET_EXISTS" ;;
-    ss) printf '%s\n' "$SS_OUTPUT" ;;
+    ss) printf '%s\n' "$SS_OUTPUT"; return "$SS_EXIT" ;;
     *) return 99 ;;
   esac
 }
@@ -306,8 +306,8 @@ as_agent() {
   done
   for arg in "$@"; do
     if [[ $arg == "https://holt.example.ts.net/api/status" ]]; then
-      printf '%s' "$OWN_NODE_STATUS"
-      return 0
+      printf '%s' "$OWN_NODE_RESPONSE"
+      return "$OWN_NODE_EXIT"
     fi
   done
   return 98
@@ -319,15 +319,27 @@ tailscale() {
 systemctl() { printf '%s\n' "$MAIN_PID"; }
 """
 
+def raw_response(
+    status: str = "403",
+    headers: tuple[str, ...] = ("content-type: application/json; charset=utf-8", "x-content-type-options: nosniff"),
+    body: str = '{"error":"forbidden"}',
+) -> str:
+    """A response as `curl -i` prints it: CRLF line endings, a blank line, then the body."""
+    head = "\r\n".join([f"HTTP/2 {status} ", *headers])
+    return f"{head}\r\n\r\n{body}"
+
+
 GOOD_SERVE = '{"TCP":{"443":{"HTTPS":true}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/":{"Proxy":"unix:/run/holt/web.sock"}}}}}'
 GOOD_WEB = {
     "SOCKET_EXISTS": "0",
     "HOLT_HEALTH": '{"ok":true}',
     "AGENT_SOCKET_EXIT": "7",
-    "OWN_NODE_STATUS": "403",
+    "OWN_NODE_RESPONSE": raw_response(),
+    "OWN_NODE_EXIT": "0",
     "SERVE_JSON": GOOD_SERVE,
     "MAIN_PID": "1234",
     "SS_OUTPUT": 'LISTEN 0 4096 127.0.0.1:2586 0.0.0.0:* users:(("ntfy",pid=99,fd=3))',
+    "SS_EXIT": "0",
 }
 
 
@@ -353,8 +365,8 @@ class VerifyBoundaryWebTest(unittest.TestCase):
             [
                 "PASS  holt can reach its web socket",
                 "PASS  agent cannot connect to the holt web socket (file permissions)",
-                "PASS  tailscale serve proxies HTTPS to unix:/run/holt/web.sock",
-                "PASS  a request from the box to https://holt.example.ts.net/api/status gets 403 (own-node rule)",
+                "PASS  tailscale serve proxies HTTPS on 443 to unix:/run/holt/web.sock",
+                "PASS  a request from the box to https://holt.example.ts.net/api/status gets 403 from holt (own-node rule)",
                 "PASS  holt listens on no TCP port",
             ],
         )
@@ -369,21 +381,106 @@ class VerifyBoundaryWebTest(unittest.TestCase):
                 )
 
     def test_fails_when_the_own_node_request_is_not_refused(self) -> None:
-        for status in ["200", "401", ""]:
+        for status in ["200", "401", "500"]:
             with self.subTest(status=status):
-                lines = run_holt_web(OWN_NODE_STATUS=status)
+                lines = run_holt_web(OWN_NODE_RESPONSE=raw_response(status))
+                self.assertIn(
+                    "FAIL  a request from the box to https://holt.example.ts.net/api/status "
+                    f"gets 403 from holt (own-node rule) (got {status})",
+                    lines,
+                )
+
+    def test_reports_no_answer_distinctly(self) -> None:
+        # curl prints nothing and exits non-zero (7: could not connect, 28: timed out).
+        for exit_code in ["7", "28"]:
+            with self.subTest(exit_code=exit_code):
+                lines = run_holt_web(OWN_NODE_RESPONSE="", OWN_NODE_EXIT=exit_code)
+                self.assertIn(
+                    "FAIL  a request from the box to https://holt.example.ts.net/api/status "
+                    f"got no answer (curl exit {exit_code}; is tailscale serve running?)",
+                    lines,
+                )
+        # A "000" status (curl's write-out for no HTTP answer) is no answer either.
+        lines = run_holt_web(OWN_NODE_RESPONSE=raw_response("000"), OWN_NODE_EXIT="0")
+        self.assertTrue(any("got no answer (curl exit 0;" in line for line in lines), lines)
+
+    def test_fails_a_403_that_is_not_holts(self) -> None:
+        not_holt = {
+            "a proxy's page": raw_response("403", ("content-type: text/html",), "<h1>Forbidden</h1>"),
+            "no nosniff header": raw_response("403", ("content-type: application/json",)),
+            "another body": raw_response(body='{"error":"nope"}'),
+            "another nosniff value": raw_response(headers=("x-content-type-options: sniff",)),
+            "nosniff only in the body": raw_response(
+                headers=("content-type: text/plain",), body="x-content-type-options: nosniff"
+            ),
+        }
+        for label, response in not_holt.items():
+            with self.subTest(label=label):
+                lines = run_holt_web(OWN_NODE_RESPONSE=response)
                 self.assertTrue(
                     any(
-                        line.startswith("FAIL  a request from the box to https://holt.example.ts.net/api/status gets 403")
+                        line.startswith("FAIL  a request from the box to https://holt.example.ts.net/api/status gets 403, but not from holt")
                         for line in lines
                     ),
                     lines,
                 )
+                self.assertFalse(any(line.startswith("PASS  a request from the box") for line in lines))
+
+    def test_accepts_holts_403_whatever_the_header_case_and_line_endings(self) -> None:
+        for headers in [("X-Content-Type-Options: NoSniff",), ("x-content-type-options:nosniff",)]:
+            with self.subTest(headers=headers):
+                lines = run_holt_web(OWN_NODE_RESPONSE=raw_response(headers=headers))
+                self.assertTrue(any(line.startswith("PASS  a request from the box") for line in lines), lines)
 
     def test_fails_when_tailscale_serve_points_elsewhere(self) -> None:
         other = GOOD_SERVE.replace("unix:/run/holt/web.sock", "http://127.0.0.1:8080")
         lines = run_holt_web(SERVE_JSON=other)
         self.assertTrue(any(line.startswith("FAIL  tailscale serve proxies") for line in lines))
+
+    def test_fails_unless_serve_is_https_on_443_at_the_root(self) -> None:
+        target = '{"Proxy":"unix:/run/holt/web.sock"}'
+        bad = {
+            "plain HTTP on 443": '{"TCP":{"443":{"HTTP":true}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/":%s}}}}',
+            "HTTPS false": '{"TCP":{"443":{"HTTPS":false}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/":%s}}}}',
+            "HTTP on port 80": '{"TCP":{"80":{"HTTP":true}},"Web":{"holt.example.ts.net:80":{"Handlers":{"/":%s}}}}',
+            "HTTPS on another port": '{"TCP":{"8443":{"HTTPS":true}},"Web":{"holt.example.ts.net:8443":{"Handlers":{"/":%s}}}}',
+            "a path that is not /": '{"TCP":{"443":{"HTTPS":true}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/holt":%s}}}}',
+            "HTTPS on 443 and the socket only on 8443": '{"TCP":{"443":{"HTTPS":true},"8443":{"HTTPS":true}},"Web":{"holt.example.ts.net:443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:1"}}},"holt.example.ts.net:8443":{"Handlers":{"/":%s}}}}',
+            "no Web section": '{"TCP":{"443":{"HTTPS":true}}}',
+            "no TCP section": '{"Web":{"holt.example.ts.net:443":{"Handlers":{"/":%s}}}}',
+            "nothing served": "{}",
+        }
+        for label, template in bad.items():
+            with self.subTest(label=label):
+                serve = template % target if "%s" in template else template
+                lines = run_holt_web(SERVE_JSON=serve)
+                self.assertIn(
+                    "FAIL  tailscale serve proxies HTTPS on 443 to unix:/run/holt/web.sock "
+                    "(see deploy/README.md, Holt over Tailscale)",
+                    lines,
+                )
+        # The right setup among other served things still passes.
+        extra = (
+            '{"TCP":{"443":{"HTTPS":true},"8080":{"HTTP":true}},"Web":{'
+            '"holt.example.ts.net:8080":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:1"}}},'
+            f'"holt.example.ts.net:443":{{"Handlers":{{"/":{target}}}}}}}}}'
+        )
+        self.assertIn(
+            "PASS  tailscale serve proxies HTTPS on 443 to unix:/run/holt/web.sock",
+            run_holt_web(SERVE_JSON=extra),
+        )
+
+    def test_fails_when_ss_fails_instead_of_passing_for_no_listeners(self) -> None:
+        for exit_code in ["1", "127"]:
+            with self.subTest(exit_code=exit_code):
+                # ss prints nothing, so a grep alone would find no listener.
+                lines = run_holt_web(SS_OUTPUT="", SS_EXIT=exit_code)
+                self.assertIn(
+                    "FAIL  holt listens on no TCP port (could not list listening sockets: "
+                    f"ss exit {exit_code})",
+                    lines,
+                )
+                self.assertNotIn("PASS  holt listens on no TCP port", lines)
 
     def test_fails_when_holt_listens_on_tcp(self) -> None:
         lines = run_holt_web(

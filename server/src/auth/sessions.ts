@@ -106,10 +106,13 @@ export function findSession(db: Db, secret: string, nowMs: number): SessionRow |
   }
   if (nowMs - Date.parse(row.last_seen_at) >= LAST_SEEN_WRITE_MS) {
     const now = iso(nowMs);
-    db.prepare("UPDATE sessions SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL").run(
-      now,
-      row.id,
-    );
+    const updated = db
+      .prepare("UPDATE sessions SET last_seen_at = ? WHERE id = ? AND revoked_at IS NULL")
+      .run(now, row.id);
+    // Revoked (by holt-admin, in another process) since the lookup above.
+    if (updated.changes === 0) {
+      return undefined;
+    }
     row.last_seen_at = now;
   }
   return {
@@ -170,7 +173,9 @@ export interface Closable {
  * `sessionOf` in rules.ts). Sessions are revoked by `holt-admin`, another
  * process, so while any connection is open the registry checks the sessions
  * table every CONNECTION_SWEEP_MS and closes the connections of every session
- * that was revoked or has run out. Revoking from inside the server can call
+ * that was revoked or has run out. When the table cannot be read, every
+ * connection is closed (fail closed): a revocation could be hiding in it, and
+ * the clients reconnect. Revoking from inside the server can call
  * `closeSession` directly.
  */
 export class SessionConnections {
@@ -182,6 +187,8 @@ export class SessionConnections {
     private readonly db: Db,
     private readonly now: () => number = Date.now,
     private readonly sweepMs: number = CONNECTION_SWEEP_MS,
+    /** Told why a sweep that could not read the sessions table closed every connection. */
+    private readonly onSweepError: (error: unknown) => void = () => undefined,
   ) {}
 
   /** Registers an open connection of a session. Returns the function that unregisters it. */
@@ -230,8 +237,10 @@ export class SessionConnections {
 
   /**
    * Closes the connections of every tracked session that is no longer live.
-   * A database error closes nothing and is retried on the next sweep, except
-   * when the database is closed, which closes everything.
+   * When the sessions table cannot be read, or the database is closed, it
+   * closes every connection instead: it cannot tell which sessions were
+   * revoked. After an error, later connections are accepted again and checked
+   * on the next sweep; after the database was closed they are closed at once.
    */
   sweep(): void {
     if (this.bySession.size === 0) {
@@ -244,7 +253,15 @@ export class SessionConnections {
     let live: Set<number>;
     try {
       live = new Set(listLiveSessions(this.db, this.now()).map((row) => row.id));
-    } catch {
+    } catch (error) {
+      for (const id of [...this.bySession.keys()]) {
+        this.closeSession(id);
+      }
+      try {
+        this.onSweepError(error);
+      } catch {
+        // Reporting must not undo the closing.
+      }
       return;
     }
     for (const id of [...this.bySession.keys()]) {
