@@ -9,6 +9,7 @@ import type { AuditRow } from "../src/audit.js";
 import { runCli } from "../src/cli.js";
 import { listRoutes } from "../src/http.js";
 import { startServer } from "../src/runtime.js";
+import { PENDING_TIMEOUT_MS } from "../src/dispatch/pending.js";
 import { ActiveWorkStore } from "../src/workspaces/active-work.js";
 import {
   AgentctlError,
@@ -411,7 +412,7 @@ describe("ensureWorkspace", () => {
 });
 
 /** A dispatch that waits until it is let go, to run something meanwhile. */
-function holdDispatch(h: Harness) {
+function holdDispatch(h: Harness, status = 204) {
   let letGo: () => void = () => {};
   const held = new Promise<void>((resolve) => (letGo = resolve));
   let reached: () => void = () => {};
@@ -419,7 +420,7 @@ function holdDispatch(h: Harness) {
   h.answer(async () => {
     reached();
     await held;
-    return new Response(null, { status: 204 });
+    return new Response(null, { status });
   });
   return { sent, letGo };
 }
@@ -471,13 +472,14 @@ describe("startWork", () => {
     },
   );
 
-  it.each([
-    [422, 502, "GitHub refused the request (422)"],
-    [500, 502, "GitHub refused the request (500)"],
-  ])("creates no session when GitHub answers %i", async (github, status, error) => {
+  it("creates no session when GitHub refuses pair", async () => {
     await withWorkspaces(async ({ h, start, activeRows, audited }) => {
-      h.answer(async () => new Response(null, { status: github }));
-      expect(await start()).toEqual({ ok: false, status, error });
+      h.answer(async () => new Response(null, { status: 422 }));
+      expect(await start()).toEqual({
+        ok: false,
+        status: 502,
+        error: "GitHub refused the request (422)",
+      });
       expect(activeRows()).toEqual([]);
       expect(audited()).toMatchObject([{ action: "workspace.refused", result: "error" }]);
     });
@@ -643,6 +645,111 @@ describe("startWork", () => {
       dispatch.letGo();
       expect(await starting).toMatchObject({ ok: false, status: 409 });
       expect(activeRows()).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["no answer", () => Promise.reject(new Error("socket hang up"))],
+    ["a server error", async () => new Response(null, { status: 502 })],
+  ])("holds the project after %s to pair, until the item is dropped", async (_label, reply) => {
+    await withWorkspaces(async ({ h, manager, start, activeRows, finishPending }) => {
+      h.answer(reply);
+      expect(await start({ sessionId: "first" })).toMatchObject({
+        ok: false,
+        status: 502,
+        session: { id: "first", key: KEY },
+      });
+      expect(activeRows()).toMatchObject([{ state: "reserved", pending_id: "1" }]);
+      h.answer(async () => new Response(null, { status: 204 }));
+      expect(await start({ key: "o/r#8" })).toMatchObject({ ok: false, status: 409 });
+      // Still pending: nothing more can be sent for the item yet.
+      expect(await manager.dropWork({ key: KEY, actor: "owner" })).toMatchObject({ status: 409 });
+      // Its run was found and succeeded, so the project stays held.
+      finishPending();
+      expect(await start({ key: "o/r#8" })).toMatchObject({ ok: false, status: 409 });
+      expect(await manager.dropWork({ key: "o/r#007", actor: "owner" })).toMatchObject({
+        ok: true,
+        released: { id: "first", key: KEY },
+      });
+      expect(activeRows()).toEqual([]);
+    });
+  });
+
+  it.each(["failed", "timed out"])(
+    "frees the project when an unconfirmed pair has %s",
+    async (end) => {
+      await withWorkspaces(async ({ h, start, activeRows }) => {
+        h.answer(() => Promise.reject(new Error("socket hang up")));
+        await start({ sessionId: "first" });
+        expect(activeRows()).toHaveLength(1);
+        if (end === "failed") {
+          h.store.finish(1, "failed", "workflow failure");
+        } else {
+          h.advance(PENDING_TIMEOUT_MS);
+          h.store.sweep();
+        }
+        const sessions = new ActiveWorkStore(h.db);
+        expect(sessions.find(REPO)).toBeUndefined();
+        expect(activeRows()).toEqual([]);
+        h.answer(async () => new Response(null, { status: 204 }));
+        expect(await start({ key: "o/r#8" })).toMatchObject({ ok: true });
+      });
+    },
+  );
+
+  it("clears a stale reservation on drop, even when unpair is refused", async () => {
+    await withWorkspaces(async ({ h, manager, start, activeRows }) => {
+      h.answer(() => Promise.reject(new Error("socket hang up")));
+      await start();
+      h.store.finish(1, "failed", "workflow failure");
+      h.answer(async () => new Response(null, { status: 422 }));
+      expect(await manager.dropWork({ key: KEY, actor: "owner" })).toMatchObject({ ok: false });
+      expect(activeRows()).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["GitHub refuses it", 422, undefined],
+    ["it is not allowed", 204, ["later"]],
+  ])("frees the project at once when pair fails for good: %s", async (_label, status, enabled) => {
+    await withWorkspaces(
+      async ({ h, start, activeRows }) => {
+        h.answer(async () => new Response(null, { status }));
+        const outcome = await start();
+        expect(outcome).toMatchObject({ ok: false });
+        expect(outcome).not.toHaveProperty("session");
+        expect(activeRows()).toEqual([]);
+        expect(h.store.unfinished()).toEqual([]);
+      },
+      enabled === undefined ? {} : { enabled },
+    );
+  });
+
+  it("reports no session when an unconfirmed pair's reservation was released", async () => {
+    await withWorkspaces(async ({ h, start, activeRows }) => {
+      const dispatch = holdDispatch(h, 502);
+      const starting = start({ sessionId: "first" });
+      await dispatch.sent;
+      new ActiveWorkStore(h.db).release(KEY, "first");
+      dispatch.letGo();
+      const outcome = await starting;
+      expect(outcome).toMatchObject({ ok: false, status: 502 });
+      expect(outcome).not.toHaveProperty("session");
+      expect(activeRows()).toEqual([]);
+    });
+  });
+
+  it.each([
+    [{ id: "agent-1", key: "o/other#1", repo: "o/other" }, "session id agent-1 is already in use"],
+    [{ id: "other", key: KEY, repo: "o/other" }, "this item is already active"],
+  ])("says why %j stops the reservation", async (work, error) => {
+    await withWorkspaces(async ({ h, start, runner }) => {
+      runner.clone.mockImplementationOnce(async () => {
+        new ActiveWorkStore(h.db).register(work);
+        return "exists";
+      });
+      expect(await start({ sessionId: "agent-1" })).toEqual({ ok: false, status: 409, error });
+      expect(h.github).not.toHaveBeenCalled();
     });
   });
 

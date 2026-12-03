@@ -9,7 +9,7 @@ import { basename, dirname, join } from "node:path";
 import type { AuditFinding, WorkspaceStatus, WorkspaceSummary } from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
 import type { Db } from "../db.js";
-import { isActKey } from "../dispatch/contract.js";
+import { canonicalItemKey, isActKey } from "../dispatch/contract.js";
 import type { ActionDispatcher, DispatchContext } from "../dispatch/dispatcher.js";
 import { redactText } from "../redact.js";
 import type { ActiveWork, SessionRegistry } from "./active-work.js";
@@ -214,7 +214,9 @@ export class WorkspaceManager {
   /**
    * Prepares the clone, reserves the project, tells the scout (`pair`, for a
    * status it accepts) and then marks the work active. When any step is refused,
-   * nothing stays reserved or active.
+   * nothing stays reserved or active. The one exception is a `pair` GitHub did
+   * not confirm: the project stays reserved, as `session` in the outcome says,
+   * until that pending action fails or times out, or the item is dropped.
    */
   async startWork(request: StartWorkRequest): Promise<StartWorkOutcome> {
     const { key, repo } = request;
@@ -265,11 +267,17 @@ export class WorkspaceManager {
     // crash after the scout was told must not leave the project looking free.
     if (!this.options.sessions.reserve(session)) {
       const taken = this.options.sessions.find(repo);
-      return taken === undefined
-        ? this.refuseStart(request, 409, "this item is already active")
-        : this.refuseActive(request, taken);
+      if (taken !== undefined) {
+        return this.refuseActive(request, taken);
+      }
+      const error =
+        this.options.sessions.findById(session.id) === undefined
+          ? "this item is already active"
+          : `session id ${session.id} is already in use`;
+      return this.refuseStart(request, 409, error);
     }
     let committed = false;
+    let held = false;
     try {
       if (pair) {
         const sent = await this.options.dispatcher.dispatchAction(
@@ -277,7 +285,12 @@ export class WorkspaceManager {
           contextOf(request),
         );
         if (!sent.ok) {
-          return this.refuseStart(request, sent.status, sent.error);
+          // GitHub may be running an unconfirmed `pair`: the project stays held.
+          if (sent.pendingId !== undefined) {
+            held = this.options.sessions.holdUnconfirmed(session, sent.pendingId);
+          }
+          const refused = this.refuseStart(request, sent.status, sent.error);
+          return held ? { ...refused, session } : refused;
         }
       }
       committed = this.options.sessions.commit(session);
@@ -285,7 +298,7 @@ export class WorkspaceManager {
         return this.refuseStart(request, 409, "the start of this item was cancelled");
       }
     } finally {
-      if (!committed) {
+      if (!committed && !held) {
         this.options.sessions.release(session.key, session.id);
       }
     }
@@ -320,7 +333,8 @@ export class WorkspaceManager {
     const { key } = request;
     // Read before the dispatch: work registered while it runs is not this drop's to end.
     const held = this.options.sessions.find(repo);
-    const dropped = held?.key.toLowerCase() === key.toLowerCase() ? held : undefined;
+    const dropped =
+      held !== undefined && canonicalItemKey(held.key) === canonicalItemKey(key) ? held : undefined;
     // The key is sent as the work was started with it, however it is spelled now.
     const sent = await this.options.dispatcher.dispatchAction(
       { key: dropped?.key ?? key, action: "unpair" },

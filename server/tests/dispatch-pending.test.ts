@@ -6,11 +6,13 @@ import {
   hasPendingTable,
   PendingStore,
   PendingTracker,
+  PENDING_TIMEOUT_MS,
   SWEEP_INTERVAL_MS,
   type PendingTrackerOptions,
 } from "../src/dispatch/pending.js";
+import { canonicalItemKey } from "../src/dispatch/contract.js";
 import { ActionDispatcher } from "../src/dispatch/dispatcher.js";
-import { migrate } from "../src/migrate.js";
+import { loadMigrations, migrate } from "../src/migrate.js";
 import { RunsPoller, type RunsListener } from "../src/scout/runs.js";
 import { setExactSecrets } from "../src/redact.js";
 import { Secret } from "../src/credentials.js";
@@ -109,12 +111,66 @@ function setup(options: Partial<PendingTrackerOptions> = {}, root = makeTempDir(
 }
 
 describe("PendingStore", () => {
+  it.each([
+    ["o/r#7", "o/r#007"],
+    ["o/r#007", "o/r#7"],
+    ["Owner/Repo#7", "owner/repo#7"],
+    ["Owner/Repo#007", "oWNER/rEPO#07"],
+  ])("takes %s and %s for one item, whatever the action", (first, second) => {
+    const { store, db } = setup();
+    expect(store.insert(first, "pair")).toMatchObject({ key: first });
+    expect(store.insert(second, "pair")).toBeUndefined();
+    expect(store.insert(second, "unpair", true)).toBeUndefined();
+    // Stored as it was sent.
+    expect(db.prepare("SELECT key, canonical_item_key FROM pending_actions").all()).toEqual([
+      { key: first, canonical_item_key: canonicalItemKey(second) },
+    ]);
+    store.finish(1, "succeeded", null);
+    expect(store.insert(second, "pair")).toMatchObject({ key: second });
+  });
+
+  it("is stopped by the index over a row with no canonical key, as an older build writes", () => {
+    const { store, db } = setup();
+    db.prepare(
+      "INSERT INTO pending_actions (key, action, dispatched_at, status) " +
+        "VALUES ('o/r#7', 'later', ?, 'dispatched')",
+    ).run(iso(START));
+    expect(store.insert("o/r#7", "later")).toBeUndefined();
+  });
+
+  it("keeps items apart that differ in more than their spelling", () => {
+    const { store } = setup();
+    for (const key of ["o/r#7", "o/r#70", "o/r#700", "o/r7#7", "o/r#0"]) {
+      expect(store.insert(key, "pair")).toBeDefined();
+    }
+  });
+
+  it("looks for an earlier timeout under every spelling of the item", () => {
+    const { store, advance } = setup();
+    store.insert("Owner/Repo#007", "pair");
+    advance(PENDING_TIMEOUT_MS);
+    store.sweep();
+    const next = store.insert("owner/repo#7", "pair")!;
+    expect(store.lastTimedOutBefore(next)).toBe(iso(START + PENDING_TIMEOUT_MS));
+    expect(store.lastTimedOutBefore({ ...next, action: "unpair" })).toBeNull();
+    expect(store.lastTimedOutBefore({ ...next, key: "owner/repo#70" })).toBeNull();
+  });
+
   it("knows whether the table is there", () => {
     const db = openDatabase(makeTempDir());
     dbs.push(db);
     expect(hasPendingTable(db)).toBe(false);
     migrate(db);
     expect(hasPendingTable(db)).toBe(true);
+  });
+
+  it("does not count the table from before its items had one spelling", () => {
+    const db = openDatabase(makeTempDir());
+    dbs.push(db);
+    for (const { version, sql } of loadMigrations()) {
+      if (version < 7) db.exec(sql);
+    }
+    expect(hasPendingTable(db)).toBe(false);
   });
 
   it("cannot hold two unfinished actions for one key, whoever writes", () => {
@@ -151,7 +207,7 @@ describe("PendingStore", () => {
         )
         .run(),
     ).toThrow(/CHECK/);
-    expect(() => new PendingStore(db).insert(null as unknown as string, "later")).toThrow(
+    expect(() => new PendingStore(db).insert("o/r#1", null as unknown as string)).toThrow(
       /NOT NULL/,
     );
     expect(() =>

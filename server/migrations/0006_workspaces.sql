@@ -18,5 +18,8 @@ CREATE TABLE active_work (
   key TEXT NOT NULL UNIQUE COLLATE NOCASE,
   session_id TEXT NOT NULL UNIQUE,
   state TEXT NOT NULL CHECK (state IN ('reserved', 'active')),
-  started_at TEXT NOT NULL
+  started_at TEXT NOT NULL,
+  -- the pending_actions row of a `pair` GitHub did not confirm. The reservation
+  -- ends if that action fails or times out.
+  pending_id TEXT
 ) STRICT;

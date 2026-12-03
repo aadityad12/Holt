@@ -166,8 +166,8 @@ const TRAPS: [string, string, string][] = [
   ["core.sshCommand", "[core]\n\tsshCommand = sh -c x\n", "core.sshcommand"],
   ["core.pager", "[CORE]\n\tPAGER = sh -c x\n", "core.pager"],
   ["core.editor", "[core] editor = vi\n", "core.editor"],
-  ["a shell alias", "[alias]\n\tst = !sh -c x\n", "alias.st"],
-  ["a shell alias after spaces and quotes", '[alias]\n\tst = "  !sh -c x"\n', "alias.st"],
+  ["a shell alias", "[alias]\n\tst = !sh -c x\n", "alias.<name>"],
+  ["a shell alias after spaces and quotes", '[alias]\n\tst = "  !sh -c x"\n', "alias.<name>"],
   ["a shell alias in a subsection", '[alias "st"]\n\tcommand = !x\n', "alias.<name>.command"],
   ["filter smudge", '[filter "lfs"]\n\tsmudge = x\n', "filter.<name>.smudge"],
   ["filter clean", '[filter "My.Filter"]\n\tclean = x\n', "filter.<name>.clean"],
@@ -196,7 +196,7 @@ const TRAPS: [string, string, string][] = [
   ["a remote helper URL", '[remote "x"]\n\turl = ext::sh -c x\n', "remote.<name>.url"],
   ["a merge driver", '[merge "m"]\n\tdriver = x\n', "merge.<name>.driver"],
   ["a signing program", "[gpg]\n\tprogram = x\n", "gpg.program"],
-  ["a pager for one command", "[pager]\n\tlog = sh -c x\n", "pager.log"],
+  ["a pager for one command", "[pager]\n\tlog = sh -c x\n", "pager.<name>"],
   ["a rebase editor", "[sequence]\n\teditor = x\n", "sequence.editor"],
   ["a diff filter", "[interactive]\n\tdiffFilter = x\n", "interactive.difffilter"],
   ["an ssh-like proxy", "[core]\n\tgitProxy = x\n", "core.gitproxy"],
@@ -208,11 +208,11 @@ const TRAPS: [string, string, string][] = [
   ["a shell submodule update", '[submodule "s"]\n\tupdate = !x\n', "submodule.<name>.update"],
   ["a work tree elsewhere", "[core]\n\tworktree = /home\n", "core.worktree"],
   ["a work tree inside the clone", "[core]\n\tworktree = .\n", "core.worktree"],
-  ["an alias with no !", "[alias]\n\tst = status\n", "alias.st"],
+  ["an alias with no !", "[alias]\n\tst = status\n", "alias.<name>"],
   [
     "an alias that sets a program with -c",
     "[alias]\n\tyy = -c core.fsmonitor=/tmp/x status\n",
-    "alias.yy",
+    "alias.<name>",
   ],
   [
     "http.curloptResolve",
@@ -231,8 +231,6 @@ const TRAPS: [string, string, string][] = [
   ["an LFS transfer program", '[lfs "customtransfer.x"]\n\tpath = /tmp/x\n', "lfs.<name>.path"],
   ["a hook in the config", '[hook "pre-push"]\n\tcommand = x\n', "hook.<name>.command"],
   ["a remote helper for a branch", '[branch "main"]\n\tremote = ext::x\n', "branch.<name>.remote"],
-  ["a setting nothing is known about", "[core]\n\tsomethingNew = 1\n", "core.somethingnew"],
-  ["an unknown extension", "[extensions]\n\tsomethingNew = 1\n", "extensions.somethingnew"],
   ["an allowed name in a subsection", '[core "x"]\n\tbare = true\n', "core.<name>.bare"],
   ["an allowed name with no subsection", "[remote]\n\turl = x\n", "remote.url"],
   ["a relative work tree elsewhere", "[core]\n\tworktree = ../..\n", "core.worktree"],
@@ -244,7 +242,7 @@ describe("auditClone: settings", () => {
     config(clone, '[http]\n\tproxy = p\n[user]\n\tname = n\n[remote "o"]\n\tproxy = p\n');
     expect((await findings(clone)).map((finding) => finding.detail)).toEqual([
       "changes how git connects: the proxy, the certificates or the address",
-      "disallowed git config key",
+      "unrecognized config setting",
       "sends the connection through a proxy",
     ]);
   });
@@ -475,7 +473,7 @@ describe("auditClone: includes", () => {
     write(second, "[alias]\n\tx = !x\n");
     write(first, `[include]\n\tpath = ${second}\n`);
     config(clone, '[includeIf "gitdir:/nowhere/"]\n\tpath = docs/first\n');
-    expect(await findings(clone)).toMatchObject([{ path: second, key: "alias.x" }]);
+    expect(await findings(clone)).toMatchObject([{ path: second, key: "alias.<name>" }]);
   });
 
   it("follows an include from config.worktree", async () => {
@@ -1009,5 +1007,197 @@ describe("auditClone: the layout of the repository", () => {
       { kind: "limit" },
     ]);
     expect(readFileSync(join(clone, "README"), "utf8")).toBe("hello\n");
+  });
+});
+
+const MISSING = "is missing, so the clone does not say which project it is";
+const INTERRUPTED = "an interrupted rebase or cherry-pick whose to-do list can run commands";
+const URL_SECTION = '[remote "origin"]\n\turl = https://github.com/o/r\n';
+
+describe("auditClone: the address git always reads", () => {
+  function withoutOrigin(): string {
+    const clone = makeClone();
+    git(clone, "config", "--unset", "remote.origin.url");
+    return clone;
+  }
+  const details = async (clone: string) => (await findings(clone)).map((finding) => finding.detail);
+
+  it("does not count config.worktree while it is switched off", async () => {
+    const clone = withoutOrigin();
+    write(join(clone, ".git", "config.worktree"), URL_SECTION);
+    expect(await details(clone)).toEqual([MISSING]);
+    config(clone, "[extensions]\n\tworktreeConfig = false\n");
+    expect(await details(clone)).toEqual([MISSING]);
+  });
+
+  it.each(["worktreeConfig = true", "worktreeConfig", "worktreeConfig = 1"])(
+    "counts config.worktree with %s",
+    async (line) => {
+      const clone = withoutOrigin();
+      write(join(clone, ".git", "config.worktree"), URL_SECTION);
+      config(clone, `[extensions]\n\t${line}\n`);
+      expect(await details(clone)).toEqual([]);
+    },
+  );
+
+  it("is not switched on by an included file, as git reads extensions without them", async () => {
+    const clone = withoutOrigin();
+    write(join(clone, ".git", "config.worktree"), URL_SECTION);
+    write(join(clone, ".git", "extra"), "[extensions]\n\tworktreeConfig = true\n");
+    config(clone, "[include]\n\tpath = extra\n");
+    expect(await details(clone)).toEqual([MISSING]);
+  });
+
+  it("does not count an address behind a condition, even below a plain include", async () => {
+    const clone = withoutOrigin();
+    write(join(clone, ".git", "url"), URL_SECTION);
+    config(clone, '[includeIf "onbranch:x"]\n\tpath = url\n');
+    expect(await details(clone)).toEqual([MISSING]);
+
+    const nested = withoutOrigin();
+    write(join(nested, ".git", "url"), URL_SECTION);
+    write(join(nested, ".git", "middle"), "[include]\n\tpath = url\n");
+    config(nested, '[includeIf "onbranch:x"]\n\tpath = middle\n');
+    expect(await details(nested)).toEqual([MISSING]);
+
+    const behind = withoutOrigin();
+    write(join(behind, ".git", "url"), URL_SECTION);
+    write(join(behind, ".git", "middle"), '[includeIf "onbranch:x"]\n\tpath = url\n');
+    config(behind, "[include]\n\tpath = middle\n");
+    expect(await details(behind)).toEqual([MISSING]);
+  });
+
+  it("counts an address through plain includes, and still checks the others", async () => {
+    const clone = withoutOrigin();
+    write(join(clone, ".git", "url"), URL_SECTION);
+    write(join(clone, ".git", "middle"), "[include]\n\tpath = url\n");
+    config(clone, "[include]\n\tpath = middle\n");
+    expect(await details(clone)).toEqual([]);
+    config(clone, '[includeIf "onbranch:x"]\n\tpath = url\n');
+    expect(await details(clone)).toEqual([SECOND]);
+  });
+});
+
+describe("auditClone: an interrupted rebase or cherry-pick", () => {
+  it.each([["rebase-merge"], ["rebase-apply"], ["sequencer"]])(
+    "finds %s, whatever it is",
+    async (name) => {
+      const clone = makeClone();
+      const path = join(clone, ".git", name);
+      const expected = [{ kind: "git_dir", path, detail: INTERRUPTED }];
+      mkdirSync(path);
+      expect(await findings(clone)).toEqual(expected);
+      rmSync(path, { recursive: true });
+      writeFileSync(path, "exec x\n");
+      expect(await findings(clone)).toEqual(expected);
+      rmSync(path);
+      symlinkSync("/nonexistent-holt", path);
+      expect(await findings(clone)).toEqual(expected);
+    },
+  );
+
+  it("looks in submodules and linked worktrees too", async () => {
+    const clone = makeClone();
+    const module = join(clone, ".git", "modules", "lib");
+    git(clone, "init", "-q", "--bare", module);
+    write(join(module, "config"), "");
+    rmSync(join(module, "hooks"), { recursive: true, force: true });
+    mkdirSync(join(module, "rebase-merge"));
+    mkdirSync(join(clone, ".git", "worktrees", "w", "sequencer"), { recursive: true });
+    expect((await findings(clone)).map((finding) => finding.path).sort()).toEqual([
+      join(module, "rebase-merge"),
+      join(clone, ".git", "worktrees", "w", "sequencer"),
+    ]);
+  });
+});
+
+describe("auditClone: bounds on the way to an included file", () => {
+  it.each([
+    ["are missing", "later"],
+    ["go in a circle", "config"],
+  ])("counts includes that %s against the budget", async (_label, target) => {
+    const clone = makeClone();
+    config(clone, "[include]\n" + `\tpath = ${target}\n`.repeat(MAX_INCLUDES + 1));
+    const found = await findings(clone);
+    expect(found).toHaveLength(MAX_INCLUDES + 1);
+    expect(found.at(-1)).toMatchObject({
+      detail: "the included file is one include too many to check",
+    });
+  });
+
+  it("holds no more folders open however often a path steps in and out", async () => {
+    const clone = makeClone();
+    write(join(clone, ".git", "extra"), "[core]\n\tpager = x\n");
+    config(clone, `[include]\n\tpath = ${"hooks/../".repeat((MAX_FOLDER_DEPTH - 1) / 2)}extra\n`);
+    const opened = vi.mocked(fsPromises.open);
+    const real = (await vi.importActual<typeof fsPromises>("node:fs/promises")).open;
+    const before = readdirSync("/proc/self/fd").length;
+    let most = 0;
+    opened.mockImplementation(async (...args) => {
+      const handle = await real(...args);
+      most = Math.max(most, readdirSync("/proc/self/fd").length - before);
+      return handle;
+    });
+    try {
+      expect(await keys(clone)).toEqual(["core.pager"]);
+    } finally {
+      opened.mockImplementation(real);
+    }
+    expect(most).toBeLessThan(15);
+    expect(readdirSync("/proc/self/fd").length).toBe(before);
+  });
+
+  it.each([
+    ["has too many parts", "hooks/../".repeat(MAX_FOLDER_DEPTH / 2) + "extra"],
+    ["goes too deep", "d/".repeat(MAX_FOLDER_DEPTH - 1) + "extra"],
+  ])("does not follow a path that %s", async (_label, target) => {
+    const clone = makeClone();
+    write(join(clone, ".git", "d/".repeat(MAX_FOLDER_DEPTH - 1), "extra"), "");
+    write(join(clone, ".git", "extra"), "");
+    config(clone, `[include]\n\tpath = ${target}\n`);
+    expect((await findings(clone)).filter((finding) => finding.kind === "include")).toMatchObject([
+      { detail: "the included file is too many folders deep to be followed" },
+    ]);
+  });
+});
+
+describe("auditClone: names the clone chose", () => {
+  it("spells out no section or name it does not know", async () => {
+    const clone = makeClone();
+    config(
+      clone,
+      "[SecretSection]\n\tx = 1\n[core]\n\tSecretName = 1\n" +
+        '[SecretSection "SecretMiddle"]\n\tSecretName = 1\n[http]\n\tSecretName = 1\n' +
+        '[filter "a"]\n\tSecretName = 1\n[pager "a"]\n\tSecretName = 1\n' +
+        "[alias]\n\tSecretName = x\n[pager]\n\tSecretName = x\n" +
+        "[constructor]\n\ttoString = 1\n",
+    );
+    const found = await findings(clone);
+    expect(JSON.stringify(found).toLowerCase()).not.toContain("secret");
+    expect(found.map((finding) => finding.key ?? finding.detail)).toEqual([
+      ...Array<string>(6).fill("unrecognized config setting"),
+      "alias.<name>",
+      "pager.<name>",
+      "unrecognized config setting",
+    ]);
+    for (const finding of found) expect(finding.path).toBe(join(clone, ".git", "config"));
+  });
+
+  it("names the .git file, not where it points, for what is found through it", async () => {
+    const clone = makeClone();
+    // Neither HEAD nor config, so only the gitfile leads git here.
+    const module = join(clone, ".git", "modules", "SecretModule");
+    write(join(module, "hooks", "post-checkout"), "x", 0o755);
+    write(join(module, "config.worktree"), "[core]\n\tfsmonitor = x\n");
+    write(join(clone, "sub", ".git"), "gitdir: ../.git/modules/SecretModule\n");
+    config(clone, "[core]\n\tpager = x\n");
+    const found = await findings(clone);
+    expect(JSON.stringify(found)).not.toContain("SecretModule");
+    const gitfile = join(clone, "sub", ".git");
+    expect(found.map((finding) => [finding.kind, finding.path])).toEqual([
+      ["config", join(clone, ".git", "config")],
+      ["hook", gitfile],
+      ["config", gitfile],
+    ]);
   });
 });

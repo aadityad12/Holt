@@ -9,9 +9,8 @@ export function isValidGitRefname(name: string): boolean {
     name !== "" &&
     name !== "@" &&
     !FORBIDDEN.test(name) &&
-    name
-      .split("/")
-      .every((part) => !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock"))
+    !name.endsWith(".") &&
+    name.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"))
   );
 }
 
@@ -31,9 +30,11 @@ export function isOriginFetchRefspec(refspec: string): boolean {
   if (source.endsWith("/*") !== wildcard) return false;
   const from = wildcard ? source.slice(0, -2) : source;
   const to = wildcard ? destination.slice(0, -2) : destination;
+  // Before a `/*`, the last part is not the end of the name.
+  const whole = (side: string): string => (wildcard ? `${side}/x` : side);
   return (
-    isValidGitRefname(from) &&
-    isValidGitRefname(to) &&
+    isValidGitRefname(whole(from)) &&
+    isValidGitRefname(whole(to)) &&
     below(from, "refs/heads", wildcard) &&
     below(to, "refs/remotes/origin", wildcard)
   );

@@ -9,7 +9,7 @@
  * symlink is followed at any step. Only the settings a fresh clone has are
  * accepted, with values that keep it to `origin` on github.com; every other one
  * is a finding. A finding says which kind of setting it is but quotes neither
- * its value nor a name inside the key, either of which may be a secret. What
+ * its value nor any name the clone chose, either of which may be a secret. What
  * cannot be checked is a finding, so an empty list means everything was read and
  * nothing was found. The result is about the clone as it was when it was read.
  */
@@ -35,6 +35,9 @@ export const MAX_FOLDER_DEPTH = 100;
 
 const MAX_PATH_CHARS = 1000;
 const MAX_KEY_CHARS = 200;
+const TOO_DEEP = "is too many folders deep to be followed";
+/** Where git keeps the to-do list of an unfinished rebase, am or cherry-pick. */
+const INTERRUPTED = ["rebase-merge", "rebase-apply", "sequencer"];
 
 export interface AuditCloneOptions {
   /** The most files and folders looked at while searching for nested repositories. */
@@ -322,6 +325,14 @@ interface Repository {
   expected: Expected | undefined;
   /** The remotes that have an address already. */
   addressed: Set<string>;
+  /**
+   * How many addresses of `origin` are in config git always reads here: the main
+   * file and what it includes without a condition, and `config.worktree` when it
+   * is switched on. Only these say which project a clone is.
+   */
+  effectiveOrigins: number;
+  /** Set when the main config file switches `config.worktree` on. */
+  worktreeConfig: boolean;
   /** Set when a part of the config could not be read. */
   incomplete: boolean;
 }
@@ -388,10 +399,56 @@ function distrusted(entry: ConfigEntry, repository: Repository): string | undefi
 const ADDRESS_SECTIONS: ReadonlySet<string> = new Set(["credential", "http", "includeif", "url"]);
 
 /**
- * The shape of a key. Its middle part is the clone's own text, which may hold an
- * address with a password or a token in it, so only `origin` is spelled out.
+ * The settings whose section and name are spelled out in a finding: the ones a
+ * clone has, and the ones known to be traps. Any other name is the clone's own
+ * text, which may be a secret.
  */
-function shownKey({ section, subsection, name }: ConfigEntry): string {
+const SHOWN_NAMES: Readonly<Record<string, string>> = {
+  alias: "command",
+  branch: "remote merge pushremote rebase",
+  core:
+    "repositoryformatversion filemode bare logallrefupdates ignorecase precomposeunicode " +
+    "worktree " +
+    Object.keys(CORE_SETTINGS).join(" "),
+  credential: "helper username usehttppath",
+  diff: "textconv command external",
+  difftool: "cmd path",
+  extensions: "partialclone worktreeconfig objectformat refstorage",
+  filter: "clean smudge process required",
+  gpg: "program defaultkeycommand",
+  hook: "command event",
+  http:
+    "proxy proxyauthmethod sslverify sslcainfo sslcapath sslcert sslkey extraheader " +
+    "cookiefile savecookies curloptresolve followredirects",
+  include: "path",
+  includeif: "path",
+  interactive: "difffilter",
+  lfs: "url pushurl path args standalonetransferagent",
+  merge: "driver",
+  mergetool: "cmd path",
+  protocol: "allow",
+  remote: "url fetch promisor partialclonefilter pushurl push proxy receivepack uploadpack vcs",
+  sequence: "editor",
+  submodule: "url update active",
+  trailer: "command cmd",
+  url: "insteadof pushinsteadof",
+};
+
+/** Sections where, with no middle part, the name itself is chosen by the clone. */
+const OWN_NAMES: ReadonlySet<string> = new Set(["alias", "pager"]);
+
+const UNRECOGNIZED = "unrecognized config setting";
+
+/**
+ * The shape of a key, or undefined when it is not one to spell out. Its middle
+ * part is the clone's own text, which may hold an address with a password or a
+ * token in it, so only `origin` is spelled out.
+ */
+function shownKey({ section, subsection, name }: ConfigEntry): string | undefined {
+  if (subsection === undefined && OWN_NAMES.has(section)) return `${section}.<name>`;
+  if (!Object.hasOwn(SHOWN_NAMES, section) || !SHOWN_NAMES[section]!.split(" ").includes(name)) {
+    return undefined;
+  }
   if (subsection === undefined) return `${section}.${name}`;
   const middle =
     section === "remote" && subsection === REMOTE
@@ -409,6 +466,16 @@ function isInclude(entry: ConfigEntry): boolean {
       (entry.section === "includeif" && entry.subsection !== undefined))
   );
 }
+
+const isOriginAddress = ({ section, subsection, name }: ConfigEntry): boolean =>
+  section === "remote" && subsection === REMOTE && name === "url";
+
+const isWorktreeConfig = ({ section, subsection, name }: ConfigEntry): boolean =>
+  section === "extensions" && subsection === undefined && name === "worktreeconfig";
+
+/** True for what git reads as true. */
+const isTrue = (value: string | undefined): boolean =>
+  value === undefined || /^(true|yes|on|[1-9][0-9]*)$/i.test(value);
 
 /** Where a path in a setting leads: the last folder held, and the name in it. */
 interface End {
@@ -429,6 +496,11 @@ class CloneScan {
   private includeBytes = 0;
   private seen = 0;
   private tooMany = false;
+  /**
+   * Set while reading what a nested `.git` file points to. Findings name that
+   * file: where it points is text of the clone's.
+   */
+  private reportAs: string | undefined;
 
   constructor(
     private readonly root: string,
@@ -450,7 +522,7 @@ class CloneScan {
     }
     this.findings.push({
       kind,
-      path: cleanAuditText(path),
+      path: cleanAuditText(this.reportAs ?? path),
       ...(key === undefined ? {} : { key: cleanAuditText(key, MAX_KEY_CHARS) }),
       detail: cleanAuditText(detail),
     });
@@ -530,17 +602,20 @@ class CloneScan {
     }
     await this.objects(dir);
     await this.hooks(dir);
+    await this.interrupted(dir);
     const repository: Repository = {
       chain,
       expected: main ? this.expected : undefined,
       addressed: new Set(),
+      effectiveOrigins: 0,
+      worktreeConfig: false,
       incomplete: false,
     };
-    for (const name of ["config", "config.worktree"]) {
-      await this.configFile(chain, name, repository);
-    }
-    // The clone's own origin must be there to say which project it is.
-    if (main && !repository.incomplete && !repository.addressed.has(REMOTE)) {
+    await this.configFile(chain, "config", repository, true);
+    await this.configFile(chain, "config.worktree", repository, repository.worktreeConfig);
+    // The clone's own origin must be there to say which project it is. A second
+    // address is a finding of its own, so there is exactly one when neither is.
+    if (main && !repository.incomplete && repository.effectiveOrigins === 0) {
       this.add(
         "config",
         join(dir.path, "config"),
@@ -560,6 +635,19 @@ class CloneScan {
     await this.lookInto(dir, "modules", "git_dir", (modules, names) =>
       this.modules([...chain, modules], names),
     );
+  }
+
+  /** A to-do list of `agent`'s runs its `exec` lines when you carry on. */
+  private async interrupted(dir: Folder): Promise<void> {
+    for (const name of INTERRUPTED) {
+      if (await dir.has(name)) {
+        this.add(
+          "git_dir",
+          join(dir.path, name),
+          "an interrupted rebase or cherry-pick whose to-do list can run commands",
+        );
+      }
+    }
   }
 
   /** git must find its objects here: no symlink, and no list of other places. */
@@ -632,12 +720,14 @@ class CloneScan {
         await this.enter(worktrees, name, async (entry) => {
           const entryChain = [...chain, worktrees, entry];
           await this.objects(entry);
+          await this.interrupted(entry);
           // Read by git after the repository's own config, so an address adds to its.
-          await this.configFile(entryChain, "config.worktree", {
-            ...repository,
-            chain: entryChain,
-            addressed: new Set(repository.addressed),
-          });
+          await this.configFile(
+            entryChain,
+            "config.worktree",
+            { ...repository, chain: entryChain, addressed: new Set(repository.addressed) },
+            false,
+          );
           if (!(await entry.has("commondir"))) return;
           const commondir = join(entry.path, "commondir");
           try {
@@ -705,12 +795,14 @@ class CloneScan {
 
   /**
    * Checks the config file `name` in the last folder of `chain`, and the files it
-   * includes. `active` holds the files being read now, which include this one.
+   * includes. `effective` says git always reads it here. `active` holds the files
+   * being read now, which include this one.
    */
   private async configFile(
     chain: Chain,
     name: string,
     repository: Repository,
+    effective: boolean,
     depth = 0,
     active = new Set<string>(),
   ): Promise<void> {
@@ -759,28 +851,41 @@ class CloneScan {
       this.unreadable(path, error);
     }
     active.add(file.id);
-    for (const entry of entries) {
-      // An include is judged by where it points and by what it brings in.
-      if (isInclude(entry)) {
-        await this.include(chain, path, repository, entry, depth, active);
-        continue;
+    try {
+      for (const entry of entries) {
+        // An include is judged by where it points and by what it brings in.
+        if (isInclude(entry)) {
+          // Whether a condition holds depends on where git is run from.
+          const always = effective && entry.section === "include";
+          await this.include(chain, path, repository, entry, always, depth, active);
+          continue;
+        }
+        if (effective && isOriginAddress(entry)) {
+          repository.effectiveOrigins += 1;
+        }
+        // git reads extensions from the main config file alone.
+        if (name === "config" && depth === 0 && isWorktreeConfig(entry)) {
+          repository.worktreeConfig = isTrue(entry.value);
+        }
+        let why = distrusted(entry, repository);
+        if (
+          entry.section === "core" &&
+          entry.subsection === undefined &&
+          entry.name === "worktree" &&
+          (await this.follow(repository.chain, entry.value ?? "", false, async () => {})) !==
+            undefined
+        ) {
+          // What is out there would be staged and pushed.
+          why = "moves the work tree out of the clone";
+        }
+        if (why !== undefined) {
+          const key = shownKey(entry);
+          this.add("config", path, key === undefined ? UNRECOGNIZED : why, key);
+        }
       }
-      let why = distrusted(entry, repository);
-      if (
-        entry.section === "core" &&
-        entry.subsection === undefined &&
-        entry.name === "worktree" &&
-        (await this.follow(repository.chain, entry.value ?? "", false, async () => {})) !==
-          undefined
-      ) {
-        // What is out there would be staged and pushed.
-        why = "moves the work tree out of the clone";
-      }
-      if (why !== undefined) {
-        this.add("config", path, why, shownKey(entry));
-      }
+    } finally {
+      active.delete(file.id);
     }
-    active.delete(file.id);
   }
 
   /**
@@ -792,6 +897,7 @@ class CloneScan {
     from: string,
     repository: Repository,
     entry: ConfigEntry,
+    effective: boolean,
     depth: number,
     active: Set<string>,
   ): Promise<void> {
@@ -808,6 +914,12 @@ class CloneScan {
       report("is named with spacing that git versions read differently");
       return;
     }
+    // Counted before the way is followed: a missing or circular target costs too.
+    if (depth >= MAX_INCLUDE_DEPTH || this.includes >= MAX_INCLUDES) {
+      report("is one include too many to check");
+      return;
+    }
+    this.includes += 1;
     const problem = await this.follow(chain, target, true, async (end) => {
       if (end.name === undefined) {
         repository.incomplete = true;
@@ -819,12 +931,7 @@ class CloneScan {
         report("includes itself again");
         return;
       }
-      this.includes += 1;
-      if (depth >= MAX_INCLUDE_DEPTH || this.includes > MAX_INCLUDES) {
-        report("is one include too many to check");
-        return;
-      }
-      await this.configFile(end.chain, end.name, repository, depth + 1, active);
+      await this.configFile(end.chain, end.name, repository, effective, depth + 1, active);
     });
     if (problem !== undefined) report(problem);
   }
@@ -856,6 +963,7 @@ class CloneScan {
       !withinGit || path === git || path.startsWith(git + sep);
     const left = "points outside .git";
     const parts = rest.split("/").filter((part) => part !== "" && part !== ".");
+    if (parts.length > MAX_FOLDER_DEPTH) return TOO_DEEP;
     const opened: Folder[] = [];
     try {
       let name: string | undefined;
@@ -863,7 +971,12 @@ class CloneScan {
         if (part === "..") {
           // The clone itself is the first folder; nothing is above it.
           if (chain.length === 1) return outside;
-          chain.pop();
+          const popped = chain.pop();
+          // Closed at once, so that `a/../a/..` cannot hold many open.
+          if (popped !== undefined && popped === opened.at(-1)) {
+            opened.pop();
+            await popped.close();
+          }
           continue;
         }
         const parent = last(chain);
@@ -878,6 +991,7 @@ class CloneScan {
           continue;
         }
         if (found.state !== "directory") return "does not exist";
+        if (chain.length >= MAX_FOLDER_DEPTH) return TOO_DEEP;
         try {
           const folder = await parent.child(part);
           opened.push(folder);
@@ -920,16 +1034,21 @@ class CloneScan {
     const modules = join(this.root, ".git", "modules") + sep;
     let inside = false;
     if (target !== undefined) {
-      await this.follow(chain, target, false, async (end) => {
-        if (!end.path.startsWith(modules)) return;
-        inside = true;
-        // git reads whatever the gitfile names; a repository checked already is skipped.
-        if (end.name === undefined) {
-          await this.gitDir(end.chain);
-        } else {
-          await this.enter(last(end.chain), end.name, (git) => this.gitDir([...end.chain, git]));
-        }
-      });
+      this.reportAs = path;
+      try {
+        await this.follow(chain, target, false, async (end) => {
+          if (!end.path.startsWith(modules)) return;
+          inside = true;
+          // git reads whatever the gitfile names; a repository checked already is skipped.
+          if (end.name === undefined) {
+            await this.gitDir(end.chain);
+          } else {
+            await this.enter(last(end.chain), end.name, (git) => this.gitDir([...end.chain, git]));
+          }
+        });
+      } finally {
+        this.reportAs = undefined;
+      }
     }
     if (!inside) {
       this.add("git_dir", path, "is a gitfile that does not point into .git/modules");

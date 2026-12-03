@@ -269,6 +269,47 @@ check_credentials
 # agent clones into the folder, group contrib (the owner) shares it, and holt
 # only reads it, writing there through agentctl alone. Run as the owner, whose
 # git config is read.
+
+# The folder check_agent_writes has agent make, while it may be there.
+AGENT_PROBE=""
+remove_agent_probe() {
+  [[ -n $AGENT_PROBE ]] || return 0
+  # As agent, which made it. Never as root: agent chooses what the name leads to.
+  as_agent rm -rf -- "$AGENT_PROBE" >/dev/null 2>&1
+  AGENT_PROBE=""
+}
+
+# check_agent_writes CLONES    What agent makes under the service's sandbox and
+# umask must come out readable by holt, and by no more than that, and writable by
+# you: the default ACL does this. The probe is removed however the script ends.
+check_agent_writes() {
+  local clones=$1 seen
+  # A new name every time, so nothing that is there already is touched.
+  AGENT_PROBE=$clones/.verify-agent-probe.$$.$RANDOM$RANDOM
+  trap remove_agent_probe EXIT
+  trap 'exit 130' INT TERM
+  # shellcheck disable=SC2016 # $1 expands inside sh -c, not here
+  seen=$(sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no \
+    -p User=agent -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes \
+    -p PrivateTmp=yes -p "ReadWritePaths=$clones" \
+    sh -c 'mkdir -- "$1" && echo probe >"$1/file" && echo made' _ "$AGENT_PROBE" 2>/dev/null || true)
+  if ! grep -qx made <<<"$seen"; then
+    fail "in a sandbox like the service's agent can create files in $clones"
+  else
+    pass "in a sandbox like the service's agent can create files in $clones"
+    expect_ok "holt can read what agent makes in $clones" as_holt cat -- "$AGENT_PROBE/file"
+    # shellcheck disable=SC2016 # $1 expands inside sh -c, not here
+    expect_fail "holt cannot write what agent makes in $clones" \
+      as_holt sh -c 'echo holt >>"$1"' _ "$AGENT_PROBE/file"
+    expect_fail "holt cannot delete what agent makes in $clones" as_holt rm -f -- "$AGENT_PROBE/file"
+    # shellcheck disable=SC2016 # $1 expands inside sh -c, not here
+    expect_ok "you can read and write what agent makes in $clones" \
+      sh -c 'cat -- "$1/file" && echo owner >>"$1/file" && : >"$1/owner"' _ "$AGENT_PROBE"
+  fi
+  remove_agent_probe
+  trap - EXIT INT TERM
+}
+
 check_workspaces() {
   local parent=/srv/holt clones=/srv/holt/oss-contrib wrapper=/usr/local/bin/holtgit
   local mode directories clone shown reason probe acl entry missing seen answer
@@ -279,7 +320,8 @@ check_workspaces() {
   if [[ $mode == "directory 2770 agent:contrib" ]]; then pass "$clones is 2770 agent:contrib"; else fail "$clones is 2770 agent:contrib (got ${mode:-missing})"; fi
   acl=$(sudo getfacl -cp "$clones" 2>/dev/null || true)
   missing=""
-  for entry in user:holt:r-x default:user:holt:r-x group:contrib:rwx default:group:contrib:rwx; do
+  for entry in user:holt:r-x group:contrib:rwx mask::rwx default:user:holt:r-x \
+    default:group:contrib:rwx default:mask::rwx default:other::---; do
     grep -qx "$entry" <<<"$acl" || missing+=" $entry"
   done
   if [[ -z $missing ]]; then pass "$clones has the ACL for holt and contrib"; else fail "$clones has the ACL for holt and contrib (missing:$missing)"; fi
@@ -322,6 +364,7 @@ check_workspaces() {
   else
     fail "in the service sandbox agentctl works"
   fi
+  check_agent_writes "$clones"
 
   if ls "$clones" >/dev/null 2>&1; then
     pass "you can list $clones"

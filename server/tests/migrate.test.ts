@@ -3,6 +3,7 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import { describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/db.js";
+import { canonicalItemKey } from "../src/dispatch/contract.js";
 import { loadMigrations, migrate, schemaVersion } from "../src/migrate.js";
 import {
   CHILD_TEST_TIMEOUT_MS,
@@ -347,8 +348,9 @@ describe("migrations", () => {
         "0004_pending_actions.sql",
         "0005_nightly_dispatches.sql",
         "0006_workspaces.sql",
+        "0007_pending_canonical_key.sql",
       ]);
-      expect(result.version).toBe(6);
+      expect(result.version).toBe(7);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -373,11 +375,75 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(6);
+      expect(migrate(db).applied).toHaveLength(7);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(6);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 6 });
+      expect(second.version).toBe(7);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 7 });
+    } finally {
+      db.close();
+    }
+  });
+
+  it("gives earlier pending actions one spelling of their item", () => {
+    const dir = makeTempDir();
+    const migrations = join(dir, "migrations");
+    mkdirSync(migrations);
+    const shipped = loadMigrations();
+    for (const { name, sql } of shipped.filter((migration) => migration.version < 7)) {
+      writeFileSync(join(migrations, name), sql);
+    }
+    const db = openDatabase(dir);
+    try {
+      migrate(db, migrations);
+      const insert = db.prepare(
+        "INSERT INTO pending_actions (key, action, dispatched_at, status) VALUES (?, ?, 'x', ?)",
+      );
+      const keys = [
+        "Owner/Repo#007",
+        "o/r#0",
+        "o/r#000",
+        "o/r#100",
+        "o/0r#010",
+        "É/R#1",
+        "no-number",
+      ];
+      for (const key of keys) insert.run(key, "later", "succeeded");
+      // Two spellings of one item, both unfinished, which the new index forbids.
+      insert.run("o/r#7", "pair", "dispatched");
+      insert.run("O/R#07", "pair", "running");
+      insert.run("O/R#007", "unpair", "dispatched");
+      migrate(db);
+      const rows = db
+        .prepare("SELECT key, canonical_item_key AS item, status FROM pending_actions ORDER BY id")
+        .all() as { key: string; item: string; status: string }[];
+      expect(rows.map((row) => row.item)).toEqual([
+        "owner/repo#7",
+        "o/r#0",
+        "o/r#0",
+        "o/r#100",
+        "o/0r#10",
+        "É/r#1",
+        "no-number",
+        "o/r#7",
+        "o/r#7",
+        "o/r#7",
+      ]);
+      // The migration and the code agree.
+      expect(rows.map((row) => row.item)).toEqual(rows.map((row) => canonicalItemKey(row.key)));
+      expect(rows.slice(-3).map((row) => row.status)).toEqual([
+        "dispatched",
+        "timed_out",
+        "dispatched",
+      ]);
+      expect(() =>
+        db
+          .prepare(
+            "INSERT INTO pending_actions (key, canonical_item_key, action, dispatched_at, status) " +
+              "VALUES ('o/r#0007', 'o/r#7', 'pair', 'x', 'dispatched')",
+          )
+          .run(),
+      ).toThrow(/UNIQUE/);
     } finally {
       db.close();
     }

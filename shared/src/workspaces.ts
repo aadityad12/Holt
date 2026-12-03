@@ -4,6 +4,18 @@ import { z } from "zod";
 // Set here too, so importing only this module is safe. It must run before any schema is built.
 z.config({ jitless: true });
 
+const MAX_REF_CHARS = 255;
+
+/**
+ * A branch name from a clone, which `agent` chose: control, bidirectional and
+ * other invisible characters are replaced, and a long one is cut. Replaced and
+ * not removed, so a changed name does not read as another branch.
+ */
+const refName = z.string().transform((name) => {
+  const clean = name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "\uFFFD");
+  return clean.length <= MAX_REF_CHARS ? clean : `${clean.slice(0, MAX_REF_CHARS - 1)}…`;
+});
+
 /** What `agentctl workspace-status` prints. */
 export const workspaceStatusSchema = z.object({
   exists: z.boolean(),
@@ -19,11 +31,11 @@ export const workspaceStatusSchema = z.object({
    */
   origin_url: z.string().nullable(),
   /** The checked-out branch; null when HEAD is detached or there is no clone. */
-  branch: z.string().nullable(),
+  branch: refName.nullable(),
   dirty: z.boolean(),
   /** Local branches with commits that no remote-tracking ref reaches. */
-  unpushed_branches: z.array(z.string()),
-  default_branch: z.string().nullable(),
+  unpushed_branches: z.array(refName),
+  default_branch: refName.nullable(),
   size_kb: z.number().int().nonnegative(),
 });
 

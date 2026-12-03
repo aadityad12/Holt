@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { configKey, parseGitConfig } from "../src/workspaces/git-config.js";
+import { isBranchRef, isOriginFetchRefspec, isValidGitRefname } from "../src/workspaces/refname.js";
 import { makeTempDir } from "./helpers.js";
 
 /** git's settings, without those before any section: they name nothing git uses. */
@@ -104,5 +105,22 @@ describe("parseGitConfig", () => {
     const parsed = parseGitConfig(Buffer.from("[core]\n\tpager = x\n\t=\n"));
     expect(parsed.entries.map(configKey)).toEqual(["core.pager"]);
     expect(parsed.error).toBe("it is not valid git config (line 3)");
+  });
+});
+
+describe("ref names with dots", () => {
+  it("allows a dot at the end of a part, but not at the end of the name", () => {
+    expect(isValidGitRefname("refs/heads/topic./child")).toBe(true);
+    expect(isBranchRef("refs/heads/topic./child")).toBe(true);
+    for (const name of [
+      "refs/heads/topic.",
+      "refs/heads/.topic/child",
+      "refs/heads/topic.lock/child",
+      "refs/heads/a..b",
+    ]) {
+      expect(isValidGitRefname(name)).toBe(false);
+    }
+    expect(isOriginFetchRefspec("refs/heads/topic./*:refs/remotes/origin/topic./*")).toBe(true);
+    expect(isOriginFetchRefspec("refs/heads/topic.:refs/remotes/origin/topic")).toBe(false);
   });
 });

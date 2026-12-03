@@ -475,7 +475,12 @@ and the item can be used again.
 
 A run takes a minute or more, and runs queue behind each other, so each dispatch
 is a row of `pending_actions`, written before GitHub is asked. An item has at
-most one unfinished action. Holt finds the run in the runs it already polls
+most one unfinished action, however its key is spelled: `Owner/Repo#007` is
+`owner/repo#7` (ASCII case and leading zeros of the number do not count). `key`
+keeps the spelling it was sent with, which the run's title has;
+`canonical_item_key` holds the one compared. Migration `0007` fills it in for
+earlier rows, and marks all but the oldest of two unfinished rows for one item
+and action as `timed_out`. Holt finds the run in the runs it already polls
 (every 15 seconds while an action is unfinished) by its title,
 `act: <action> <key>`, the event `workflow_dispatch`, and a start no earlier
 than 5 seconds before the dispatch. The oldest action takes the oldest such run
@@ -557,11 +562,21 @@ clones cannot be swapped, and `holt.service` can name it directly.
 `provision.sh` stops while `/home/agent/oss-contrib` is a folder that holds
 anything: move your clones from there to `/srv/holt/oss-contrib` and run it
 again. Moved clones keep their old permissions, so give `holt` the read access a
-new clone gets:
+new clone gets. Only a file's owner (or `root`) can change its ACL, so run it
+both as `agent` and, for the files in moved clones that are yours, as yourself:
 
 ```sh
+# agent's files. "Operation not permitted" for yours is expected.
 sudo -u agent setfacl -R -P -m u:holt:rX,d:u:holt:rX /srv/holt/oss-contrib
+# Your own files and folders.
+find /srv/holt/oss-contrib -user "$(id -un)" ! -type l -exec setfacl -m u:holt:rX {} +
+find /srv/holt/oss-contrib -user "$(id -un)" -type d -exec setfacl -m d:u:holt:rX {} +
+holt-admin workspaces audit
 ```
+
+Run the audit again afterwards, and check that no `unreadable` finding is left.
+It runs as you, so also run `deploy/verify-boundary.sh`, which checks what
+`holt` can read.
 
 Holt never writes inside a clone. It asks `agentctl`, as `agent`:
 
@@ -574,10 +589,14 @@ Holt never writes inside a clone. It asks `agentctl`, as `agent`:
   `dir_name` is the folder as spelled on disk, left out when there is no clone,
   and is what Holt records. `origin_url` is the one `remote.origin.url` of the
   clone when it is a plain `https://github.com/<owner>/<repo>` address, and
-  `null` when it is missing, there are several or it is anything else, so no
-  password in an address is printed. An unpushed branch is a local branch with a
-  commit that no remote-tracking ref reaches. Commits on a detached `HEAD` and
-  stashes are not reported.
+  `null` when it is missing, there are several (the same one twice included) or
+  it is anything else, so no password in an address is printed. An unpushed
+  branch is a local branch with a commit that no remote-tracking ref reaches.
+  Commits on a detached `HEAD` and stashes are not reported. `dirty` includes a
+  submodule whose `HEAD` is not the commit the index records or cannot be found,
+  one whose folder was removed, one in a merge conflict, and a submodule added,
+  moved or removed in the index. Holt replaces control, bidirectional and other
+  invisible characters in the branch names, and cuts them at 255 characters.
 
 `agent` writes the clone's config, and could change it, or the whole `.git`,
 while it is being read. So `workspace-status` never gives git the clone's git
@@ -589,14 +608,19 @@ git with a private git directory (mode `0700`, in `/tmp`) that holds:
   (format version, file mode, symlinks, case, object and ref format, partial
   clone), plus no hooks and no file system monitor: no filter, include, helper or
   remote address;
-- a copy of `HEAD`;
-- links to `index`, `objects`, `refs`, `packed-refs`, `info`, `shallow` and
-  `reftable` through the held descriptor.
+- copies of `HEAD`, `index`, `packed-refs`, `shallow` and any `sharedindex.*`,
+  each opened without following a symlink, up to 256 MiB in all, and keeping the
+  time of the original;
+- links to `objects`, `refs`, `info` and `reftable`, each opened once and linked
+  through its own held descriptor, so an entry swapped later leads nowhere.
 
-Submodules are checked one by one the same way. It fails without running git on
-a repository when its config includes another file, there is a `commondir` file,
-one of those linked entries is a symlink or the index names a submodule path
-outside the clone. git also has hooks, external diff, credential helpers and the
+git run in the clone never opens a submodule: even with
+`--ignore-submodules=all` it would read the submodule's config, so each
+submodule is also marked skip-worktree in the copied index. Submodules are then
+checked one by one the same way, and their `HEAD` compared with the recorded
+commit. It fails without running git on a repository when its config includes
+another file, there is a `commondir` file, one of those linked or copied entries
+is a symlink or the index names a submodule path outside the clone. git also has hooks, external diff, credential helpers and the
 user and system settings switched off, runs in the folder that was opened and
 stays offline: no transport is allowed, no missing object of a partial clone is
 fetched, renames are not looked for and `HOME` is empty. Settings that only
@@ -607,8 +631,7 @@ change what `git status` shows, such as `core.excludesFile`, are not applied.
 Starting work on an item prepares the clone, reserves the project, dispatches
 `pair` (see [Scout actions](#scout-actions)) and then marks the work active. The
 reservation holds the project while `pair` is on its way, and stays if the server
-stops in between; drop the item to release it. A start is refused, and nothing
-stays reserved or active, when:
+stops in between; drop the item to release it. A start is refused when:
 
 - the clone's `origin_url` is not `https://github.com/<owner>/<repo>` of the
   project, in any case, with or without `.git` (`409`). `a__b/c` and `a/b__c`
@@ -620,9 +643,15 @@ stays reserved or active, when:
 - the project already has active work (`409`, naming it). One per project.
 - GitHub refuses `pair`, or does not confirm it.
 
+A refused start leaves nothing reserved or active, with one exception. When
+GitHub does not confirm `pair` (no answer, or a status of `500` or above), it may
+still run, so the project stays reserved, tied to that pending action. The
+reservation ends by itself when the action fails or times out. While it is
+pending, or after it succeeded, drop the item to release the project.
+
 `pair` is dispatched for the statuses it accepts: `suggested`, `ready` and
 `approved`. For any other status, such as `claimed`, work starts without it.
-An item has one unfinished action at a time, however the case of its key is
+An item has one unfinished action at a time, however its key is
 spelled. Dropping an item dispatches `unpair` and ends its active work; if the dispatch
 is refused the work stays active. That includes a drop made while the item's
 `pair` run has not finished, which gets `409`. The clone is left as it is. The agent sessions
@@ -660,6 +689,9 @@ It reports:
 - a `.git`, `HEAD`, `commondir` or `config` file directly in the folder of the
   clones, which could make git take that folder for a repository;
 - anything in `.git/hooks` that does not end in `.sample`;
+- `rebase-merge`, `rebase-apply` or `sequencer`, of any type, in a git
+  directory, a submodule's or a linked worktree's: an interrupted rebase or
+  cherry-pick has a to-do list whose `exec` lines run when it is carried on;
 - in `.git/config`, `.git/config.worktree` and every included file (followed 8
   deep, whatever an `includeIf` says), **every setting that is not on this
   list**:
@@ -670,7 +702,9 @@ It reports:
   - `extensions.partialclone`, `worktreeconfig`, `objectformat`, `refstorage`;
 - a listed setting whose value says to connect elsewhere:
   - any remote other than `origin`;
-  - no `url` for `origin` at all;
+  - no `url` for `origin` in what git always reads: `.git/config`, what it
+    includes without a condition, and `config.worktree` only when
+    `.git/config` itself sets `extensions.worktreeConfig`;
   - a second `url` for `origin`, since git pushes to every one, also when it
     comes from a file included twice;
   - a `url` that is not `https://github.com/<owner>/<repo>`, with an optional
@@ -683,8 +717,10 @@ It reports:
 - a file in `.git/remotes` or `.git/branches`, the old places to define a remote;
 - an include that is missing, a symlink, a cycle or outside `.git/`, since a
   checkout could change a file of the work tree after the scan; one whose path has
-  tabs or runs of spaces, which git versions read differently; and more than 64
-  includes or 4 MiB of included text;
+  tabs or runs of spaces, which git versions read differently; one whose path
+  goes more than 100 folders deep or has more than 100 parts; and more than 64
+  includes (counted whether or not they can be followed) or 4 MiB of included
+  text;
 - an `objects` or `objects/info` that is not a plain folder, and
   `objects/info/alternates` or `http-alternates`, which make git read objects
   from elsewhere;
@@ -696,8 +732,12 @@ It reports:
 
 A finding says which kind of setting it is, in which file, and why. It never
 quotes a value, the middle part of a key (shown as `remote.<name>.url` or
-`url.<redacted>.insteadof`) or where a `.git` file points, any of which could
-hold a secret.
+`url.<redacted>.insteadof`), the name of an alias (`alias.<name>`) or of a
+pager command, or where a `.git` file points, any of which could hold a secret.
+A section or name that is neither one a clone has nor a known trap is not shown
+at all: the finding says `unrecognized config setting`. What is found through a
+`.git` file is reported at that file, unless it was already found under
+`.git/modules`.
 
 A fresh clone has only listed settings. Others are findings even when harmless,
 such as your own `user.email`, or what an initialised submodule writes. For
@@ -736,7 +776,9 @@ them**, which can send your push and your credential elsewhere. So run
   when the service starts, so run `provision.sh` first. `/home/agent`, which
   agent sessions need, is left to the agent sessions issue.
 - `agent` owns the folder of the clones, so it can change its permissions. That
-  is why `verify-boundary.sh` checks the mode and ACL.
+  is why `verify-boundary.sh` checks the mode and ACL. It also has `agent`, in a
+  sandbox like the service's, make a probe folder there, checks that `holt` can
+  read but not change it and that you can write it, and removes it.
 - `audit_findings` from the API is `null` wherever the server cannot read a
   clone. `holt-admin workspaces audit`, run as you, does not depend on that.
 - `safe.directory = /srv/holt/oss-contrib/*` needs git 2.46 or newer.
@@ -819,7 +861,7 @@ permission.
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 6, mode 600
+PASS database: holt.db opens, schema version 7, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```

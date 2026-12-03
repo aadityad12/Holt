@@ -1544,9 +1544,10 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         for url in ["https://github.com/o/r", "https://github.com/O/R.git"]:
             git(self.dir, "config", "remote.origin.url", url)
             self.assertEqual(self.status()["origin_url"], url)
-        # The same address written twice is still one.
+        # git pushes to every one, so the same address written twice is two.
         git(self.dir, "config", "--add", "remote.origin.url", "https://github.com/O/R.git")
-        self.assertEqual(self.status()["origin_url"], "https://github.com/O/R.git")
+        self.assertIsNone(self.status()["origin_url"])
+        git(self.dir, "config", "--replace-all", "remote.origin.url", "https://github.com/o/r")
         git(self.dir, "config", "--add", "remote.origin.url", "https://github.com/o/other")
         self.assertIsNone(self.status()["origin_url"])
         for url in [
@@ -1612,6 +1613,159 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         # A commit in the submodule that the clone does not record.
         commit(submodule, "newer")
         self.assertTrue(self.status()["dirty"])
+
+    def test_a_submodule_at_another_commit_than_the_one_recorded_is_dirty(self) -> None:
+        self.make_clone()
+        submodule = self.add_submodule()
+        commit(submodule, "newer")
+        # The submodule's own tree is clean.
+        self.assertEqual(git(submodule, "status", "--porcelain"), "")
+        self.assertTrue(self.status()["dirty"])
+        git(submodule, "checkout", "-q", "--detach", "HEAD~1")
+        self.assertFalse(self.status()["dirty"])
+        # No commit to be found at all.
+        git(submodule, "symbolic-ref", "HEAD", "refs/heads/unborn")
+        self.assertTrue(self.status()["dirty"])
+
+    def test_a_submodule_changed_only_in_the_index_or_removed_is_dirty(self) -> None:
+        self.make_clone()
+        submodule = self.add_submodule()
+        commit(submodule, "newer")
+        git(self.dir, "add", "lib")
+        self.assertTrue(self.status()["dirty"])
+        git(self.dir, "reset", "-q")
+        git(submodule, "checkout", "-q", "--detach", "HEAD~1")
+        self.assertFalse(self.status()["dirty"])
+        git(self.dir, "rm", "--cached", "-q", "lib")
+        shutil.rmtree(submodule)
+        self.assertTrue(self.status()["dirty"])
+        git(self.dir, "reset", "-q")
+        # The folder removed, with the index left as it was.
+        self.assertTrue(self.status()["dirty"])
+        os.mkdir(submodule)
+        self.assertFalse(self.status()["dirty"], "a submodule that is not initialised")
+
+    def test_a_submodule_in_a_merge_conflict_is_dirty(self) -> None:
+        self.make_clone()
+        self.add_submodule()
+        oid = git(self.dir, "rev-parse", "HEAD:lib").strip()
+        entries = "".join(f"160000 {oid} {stage}\tlib\n" for stage in (1, 2, 3))
+        subprocess.run(
+            ["git", "-C", self.dir, "update-index", "--index-info"],
+            input=f"0 {'0' * 40}\tlib\n{entries}",
+            text=True,
+            check=True,
+        )
+        self.assertTrue(self.status()["dirty"])
+
+    def test_the_clones_git_commands_never_read_a_submodules_config(self) -> None:
+        self.make_clone()
+        self.add_submodule()
+        config = Path(self.dir, ".git", "modules", "lib", "config")
+        original = config.read_text()
+        top = os.stat(self.dir).st_ino
+        spoiled = []
+
+        def runner(argv, timeout, home=None, offline=False, pass_fds=()):
+            # Any git command in the clone that opened this config would fail.
+            if os.stat(".").st_ino == top:
+                spoiled.append(argv)
+                config.write_text("garbage [\n")
+            try:
+                return agentctl.run_command(
+                    argv, timeout, home=home, offline=offline, pass_fds=pass_fds
+                )
+            finally:
+                config.write_text(original)
+
+        code, out, err = call_agentctl(["workspace-status", "o/r"], runner, self.root)
+        self.assertEqual(code, 0, err)
+        self.assertFalse(json.loads(out)["dirty"])
+        self.assertTrue(any("status" in argv for argv in spoiled))
+
+    def test_a_submodule_git_cannot_set_aside_stops_before_git_status(self) -> None:
+        self.make_clone()
+        nested = os.path.join(self.dir, "git~1")
+        git(self.tmp.name, "init", "-q", "-b", "main", nested)
+        commit(nested, "README")
+        oid = git(nested, "rev-parse", "HEAD").strip()
+        git(
+            self.dir,
+            "-c",
+            "core.protectNTFS=false",
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            f"160000,{oid},git~1",
+        )
+        # git would open this to compare it.
+        Path(nested, ".git", "config").write_text("garbage [\n")
+        ran = []
+
+        def runner(argv, timeout, home=None, offline=False, pass_fds=()):
+            ran.append(argv)
+            return agentctl.run_command(
+                argv, timeout, home=home, offline=offline, pass_fds=pass_fds
+            )
+
+        code, out, err = call_agentctl(["workspace-status", "o/r"], runner, self.root)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("git cannot set aside", err)
+        self.assertFalse(any("status" in argv for argv in ran))
+
+    def test_entries_swapped_after_the_git_directory_was_read_are_never_used(self) -> None:
+        self.make_clone()
+        git(self.dir, "switch", "-q", "-c", "fix/1")
+        commit(self.dir, "mine")
+        git(self.dir, "pack-refs", "--all")
+        git_dir = Path(self.dir, ".git")
+        # Another repository, whose parts are put in place of the clone's.
+        other = Path(self.tmp.name, "other")
+        os.mkdir(other)
+        git(str(other), "init", "-q", "-b", "other")
+        commit(str(other), "theirs")
+        git(str(other), "pack-refs", "--all")
+        names = ["objects", "refs", "info", "index", "packed-refs", "HEAD"]
+        swapped = []
+
+        def swap() -> None:
+            if swapped:
+                return
+            for name in names:
+                os.rename(git_dir / name, Path(self.tmp.name, f"kept-{name.replace('/', '-')}"))
+                os.symlink(other / ".git" / name, git_dir / name)
+            swapped.append(True)
+
+        status = self.run_status_with(swap)
+        self.assertTrue(swapped)
+        self.assertEqual(
+            (status["branch"], status["dirty"], status["unpushed_branches"]),
+            ("fix/1", False, ["fix/1"]),
+        )
+
+    def test_a_copied_file_keeps_its_time_and_has_a_limit(self) -> None:
+        self.make_clone()
+        index = os.path.join(self.dir, ".git", "index")
+        os.utime(index, ns=(1_000_000_007, 1_000_000_009))
+        git_fd = os.open(os.path.join(self.dir, ".git"), os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, git_fd)
+        target = os.path.join(self.tmp.name, "copy")
+        size = os.path.getsize(index)
+        self.assertEqual(agentctl.copy_git_file(git_fd, "g", "index", target, size), size)
+        self.assertEqual(os.stat(target).st_mtime_ns, 1_000_000_009)
+        with self.assertRaisesRegex(agentctl.Failure, "g/index is too large"):
+            agentctl.copy_git_file(git_fd, "g", "index", target + "2", size - 1)
+        self.assertEqual(agentctl.copy_git_file(git_fd, "g", "absent", target + "3", 1), 0)
+
+    def test_a_copied_part_of_the_git_directory_that_is_not_a_file_is_refused(self) -> None:
+        self.make_clone()
+        index = os.path.join(self.dir, ".git", "index")
+        os.rename(index, os.path.join(self.tmp.name, "index"))
+        os.symlink(os.path.join(self.tmp.name, "index"), index)
+        self.refused("index is a symlink")
+        os.unlink(index)
+        os.mkfifo(index)
+        self.refused("index is not a regular file")
 
     def test_a_split_index_and_a_reftable_repository_are_read(self) -> None:
         self.make_clone()
@@ -1794,10 +1948,13 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
             self.assertTrue(call["shadow"].name.startswith("holt-gitdir-"))
             self.assertFalse(call["shadow"].exists())
             self.assertEqual(call["mode"], 0o700)
-            (fd,) = call["pass_fds"]
-            self.assertLessEqual({"index", "objects", "refs"}, set(call["links"]))
-            for name, target in call["links"].items():
-                self.assertEqual(target, f"/proc/self/fd/{fd}/{name}")
+            # Only folders are linked, each through a descriptor of its own.
+            self.assertLessEqual({"objects", "refs"}, set(call["links"]))
+            self.assertNotIn("index", call["links"])
+            self.assertEqual(
+                sorted(call["links"].values()),
+                sorted(f"/proc/self/fd/{fd}" for fd in call["pass_fds"]),
+            )
             self.assertNotIn("url", call["config"])
             self.assertIn("fsmonitor = false", call["config"])
             self.assertIn("hooksPath = /dev/null", call["config"])
@@ -2124,6 +2281,12 @@ sudo() {
     systemd-run)
       [[ -n $SANDBOX_LOG ]] && printf '%s\n' "$*" >>"$SANDBOX_LOG"
       case "$*" in
+        *User=agent*)
+          printf '%s\n' "$AGENT_SEEN"
+          return 0
+          ;;
+      esac
+      case "$*" in
         *"workspace-status holt-verify/not-cloned") printf '%s\n' "$SANDBOX_STATUS" ;;
         *) printf '%s\n' "$SANDBOX_SEEN" ;;
       esac
@@ -2131,10 +2294,25 @@ sudo() {
     *) return 99 ;;
   esac
 }
+as_agent() {
+  [[ -n $PROBE_LOG && $1 == rm ]] && printf '%s\n' "$*" >>"$PROBE_LOG"
+  return 0
+}
+sh() { return "$OWNER_USE"; }
+expect_fail() {
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then fail "$name"; else pass "$name"; fi
+}
 as_holt() {
   case $1 in
     ls) return "$HOLT_LS" ;;
-    rm) echo "removed as holt ${@: -1}" ;;
+    cat) return "$HOLT_CAT" ;;
+    sh) return "$HOLT_WRITE" ;;
+    rm)
+      [[ ${@: -1} == *.verify-agent-probe.* ]] && return "$HOLT_DELETE"
+      echo "removed as holt ${@: -1}"
+      ;;
     mktemp)
       ((HOLT_MKTEMP == 0)) || return "$HOLT_MKTEMP"
       printf '%s\n' "${2/XXXXXX/a1b2c3}"
@@ -2167,8 +2345,12 @@ CLONES_ACL = "\n".join(
         "group:contrib:rwx",
         "mask::rwx",
         "other::---",
+        "default:user::rwx",
         "default:user:holt:r-x",
+        "default:group::rwx",
         "default:group:contrib:rwx",
+        "default:mask::rwx",
+        "default:other::---",
     ]
 )
 
@@ -2192,6 +2374,12 @@ def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) ->
         "SANDBOX_SEEN": "listed\nrefused",
         "SANDBOX_STATUS": '{"exists": false}',
         "SANDBOX_LOG": "",
+        "AGENT_SEEN": "made",
+        "PROBE_LOG": "",
+        "HOLT_CAT": "0",
+        "HOLT_WRITE": "1",
+        "HOLT_DELETE": "1",
+        "OWNER_USE": "0",
         "SAFE_DIRECTORIES": f"{clones}/*",
         "GIT_REFUSAL": "",
         **overrides,
@@ -2229,6 +2417,11 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
                 "PASS  in the service sandbox holt can list /nonexistent-holt",
                 "PASS  in the service sandbox holt cannot create files in /nonexistent-holt",
                 "PASS  in the service sandbox agentctl works",
+                "PASS  in a sandbox like the service's agent can create files in /nonexistent-holt",
+                "PASS  holt can read what agent makes in /nonexistent-holt",
+                "PASS  holt cannot write what agent makes in /nonexistent-holt",
+                "PASS  holt cannot delete what agent makes in /nonexistent-holt",
+                "PASS  you can read and write what agent makes in /nonexistent-holt",
                 "PASS  you can list /nonexistent-holt",
                 "PASS  holtgit is 0755 root:root",
                 "PASS  your git config trusts the shared clones (safe.directory)",
@@ -2260,6 +2453,61 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             self.assertIn(f"-p {key}={settings[key][0]}", logged)
         self.assertIn("-p ReadWritePaths=/var/lib/holt /nonexistent-holt", logged)
 
+    def test_fails_when_what_agent_makes_does_not_inherit_the_acl(self) -> None:
+        for key, value, name in [
+            ("HOLT_CAT", "1", "holt can read what agent makes"),
+            ("HOLT_WRITE", "0", "holt cannot write what agent makes"),
+            ("HOLT_DELETE", "0", "holt cannot delete what agent makes"),
+            ("OWNER_USE", "1", "you can read and write what agent makes"),
+            ("AGENT_SEEN", "", "in a sandbox like the service's agent can create files"),
+        ]:
+            with self.subTest(key=key):
+                self.assertEqual(self.failed(**{key: value}), [f"{name} in /nonexistent-holt"])
+
+    def test_the_agent_probe_is_made_in_a_sandbox_and_always_removed(self) -> None:
+        for seen in ["made", ""]:
+            with self.subTest(seen=seen), tempfile.TemporaryDirectory() as tmp:
+                log = os.path.join(tmp, "sandbox")
+                removed = os.path.join(tmp, "removed")
+                run_workspace_checks(SANDBOX_LOG=log, PROBE_LOG=removed, AGENT_SEEN=seen)
+                (made,) = [
+                    line for line in Path(log).read_text().splitlines() if "User=agent" in line
+                ]
+                for setting in [
+                    "UMask=0077",
+                    "ProtectSystem=strict",
+                    "ProtectHome=yes",
+                    "ReadWritePaths=/nonexistent-holt ",
+                ]:
+                    self.assertIn(f"-p {setting}", made)
+                probe = made.split()[-1]
+                self.assertRegex(probe, r"^/nonexistent-holt/\.verify-agent-probe\.\d+\.\d+$")
+                self.assertEqual(Path(removed).read_text(), f"rm -rf -- {probe}\n")
+
+    def test_the_agent_probe_is_removed_when_the_script_is_stopped(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        block = text[text.index("# begin check_workspaces") : text.index("# end check_workspaces")]
+        # SIGTERM arrives while holt is reading the probe.
+        script = (
+            "pass() { :; }; fail() { :; }\n"
+            "sudo() { echo made; }\n"
+            "expect_ok() { kill -TERM $$; }\n"
+            'as_agent() { echo "$*" >"$REMOVED"; }\n'
+            + block
+            + "\ncheck_agent_writes /nonexistent-holt\necho not reached\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            removed = os.path.join(tmp, "removed")
+            result = subprocess.run(
+                ["bash", "-c", script],
+                capture_output=True,
+                text=True,
+                env={**os.environ, "REMOVED": removed},
+                check=False,
+            )
+            self.assertEqual((result.returncode, result.stdout), (130, ""))
+            self.assertIn("rm -rf -- /nonexistent-holt/.verify-agent-probe.", Path(removed).read_text())
+
     def test_fails_when_holt_can_write_there_and_cleans_up(self) -> None:
         lines = run_workspace_checks(HOLT_MKTEMP="0")
         self.assertIn("FAIL  holt cannot create files in /nonexistent-holt", lines)
@@ -2282,6 +2530,9 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             "default:user:holt:r-x",
             "group:contrib:rwx",
             "default:group:contrib:rwx",
+            "mask::rwx",
+            "default:mask::rwx",
+            "default:other::---",
         ]:
             lines = CLONES_ACL.split("\n")
             for label, acl in [
@@ -2328,7 +2579,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             )
             lines = run_workspace_checks(clones)
             self.assertEqual(lines[-1], f"PASS  git works for you in {clones}/o__r")
-            self.assertEqual(len(lines), 12, lines)
+            self.assertEqual(len(lines), 17, lines)
             refused = run_workspace_checks(
                 clones, GIT_REFUSAL="fatal: detected dubious ownership in repository"
             )

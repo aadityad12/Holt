@@ -395,7 +395,7 @@ step_users() {
 # agent and group contrib can write there; holt can read, for the clone audit,
 # and every other user is kept out.
 ensure_shared_clones() {
-  local clones=/srv/holt/oss-contrib old=/home/agent/oss-contrib held acl entry missing=0
+  local clones=/srv/holt/oss-contrib old=/home/agent/oss-contrib held acl entry incomplete=0
 
   # Clones from before are not moved by root: the operator moves them.
   if [[ ! -L $old && -d $old ]]; then
@@ -411,9 +411,9 @@ ensure_shared_clones() {
   acl=$(getfacl -cp "$clones")
   for entry in user:holt:r-x group:contrib:rwx mask::rwx default:user:holt:r-x \
     default:group:contrib:rwx default:mask::rwx default:other::---; do
-    grep -qx "$entry" <<<"$acl" || missing=1
+    grep -qx "$entry" <<<"$acl" || incomplete=1
   done
-  if ((missing)); then
+  if ((incomplete)); then
     setfacl -m u:holt:rx,g:contrib:rwx,m:rwx \
       -m d:u:holt:rX,d:g:contrib:rwx,d:m:rwx,d:o::--- "$clones"
     changed

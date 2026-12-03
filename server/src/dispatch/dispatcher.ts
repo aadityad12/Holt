@@ -105,9 +105,15 @@ export interface DispatchContext {
   auditDetail?: Readonly<Record<string, string>>;
 }
 
+/**
+ * A failure with no `pendingId` is definitive: nothing was started and no
+ * pending action was left. With one, the request was sent and GitHub did not
+ * confirm it, so that pending action stays until its run is found or the
+ * timeout, and says how the request ended.
+ */
 export type DispatchOutcome =
   | { ok: true; status: 200; inputs: ActInputs; pending: PendingActionDto | undefined }
-  | { ok: false; status: 400 | 409 | 413 | 502 | 503; error: string };
+  | { ok: false; status: 400 | 409 | 413 | 502 | 503; error: string; pendingId?: number };
 
 export interface ActionDispatcherOptions extends Omit<SendOptions, "credential"> {
   store: PendingStore;
@@ -218,7 +224,10 @@ export class ActionDispatcher {
       // is found or the timeout.
       this.options.onDispatched?.();
       const answer = sent.status === undefined ? UNCONFIRMED_ERROR : sent.error;
-      return this.fail(described, context, "error", 502, answer, id, sent.error);
+      return {
+        ...this.fail(described, context, "error", 502, answer, id, sent.error),
+        pendingId: id,
+      };
     }
     this.record("action.dispatch", described, context, "ok", id);
     this.options.onDispatched?.();
@@ -234,7 +243,7 @@ export class ActionDispatcher {
     pendingId?: number,
     /** What the audit row says, when it knows more than the caller is told. */
     reason: string = error,
-  ): DispatchOutcome {
+  ): DispatchOutcome & { ok: false } {
     this.record("action.dispatch", described, context, result, pendingId, reason);
     return { ok: false, status, error };
   }
