@@ -187,9 +187,11 @@ describe("ActionDispatcher", () => {
       ok: false,
       status: 502,
       error: "GitHub did not confirm the request; check GitHub",
+      // The action that stays says how the request ends.
+      pendingId: 1,
     });
     expect(onDispatched).toHaveBeenCalledOnce();
-    expect(s.store.list()).toMatchObject([{ status: "dispatched", finished_at: null }]);
+    expect(s.store.list()).toMatchObject([{ id: 1, status: "dispatched", finished_at: null }]);
     expect(s.entries.at(-1)).toMatchObject({
       action: "action.dispatch",
       result: "error",
@@ -309,5 +311,23 @@ describe("ActionDispatcher", () => {
       error: "request too large",
     });
     expect(s.entries).toMatchObject([{ action: "action.dispatch", result: "refused", target: "" }]);
+  });
+
+  it("runs onPendingCreated inside the pre-send transaction", async () => {
+    const s = setup();
+    const seen: number[] = [];
+    s.fetchFn.mockImplementation(async () => {
+      // By the time GitHub is called, the hook has already committed.
+      expect(seen).toHaveLength(1);
+      return new Response(null, { status: 204 });
+    });
+    const out = await s.dispatcher.dispatchAction(REQUEST, {
+      actor: "owner",
+      onPendingCreated: (id) => {
+        seen.push(id);
+      },
+    });
+    expect(out).toMatchObject({ ok: true });
+    expect(seen).toEqual([out.ok ? out.pending?.id : -1]);
   });
 });

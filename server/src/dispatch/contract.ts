@@ -19,6 +19,14 @@ export function isActKey(value: string): boolean {
     .every((part) => part !== "." && part !== "..");
 }
 
+/**
+ * One spelling for each item: GitHub ignores case in names, and `#007` is issue
+ * 7. For comparing only; an item is stored and sent as its key was given.
+ */
+export function canonicalItemKey(key: string): string {
+  return key.replace(/[A-Z]/g, (letter) => letter.toLowerCase()).replace(/#0+(?=[0-9])/, "#");
+}
+
 /** The actions Holt accepts: those both the config and the contract list. */
 export function effectiveActions(enabled: readonly string[]): ReadonlySet<string> {
   return new Set(contract.actions.filter((action) => enabled.includes(action)));

@@ -15,17 +15,44 @@ up phone notifications.
 
 ## The two users
 
-| User    | Holds                                                                     | Cannot                                              |
-| ------- | ------------------------------------------------------------------------- | --------------------------------------------------- |
-| `holt`  | the Holt server and every token, in `/etc/holt` and `/var/lib/holt`       | write to `/home/agent`                              |
-| `agent` | the Claude Code and Codex logins, the clones in `/home/agent/oss-contrib` | read anything of `holt`'s, use sudo, push to GitHub |
+| User    | Holds                                                                   | Cannot                                              |
+| ------- | ----------------------------------------------------------------------- | --------------------------------------------------- |
+| `holt`  | the Holt server and every token, in `/etc/holt` and `/var/lib/holt`     | write to `/home/agent`                              |
+| `agent` | the Claude Code and Codex logins, the clones in `/srv/holt/oss-contrib` | read anything of `holt`'s, use sudo, push to GitHub |
 
 `holt` can do exactly one thing as `agent`: run
 `/usr/local/libexec/holt/agentctl`, through the rule in
-`/etc/sudoers.d/holt-agentctl`. Today that program only has `ping`.
+`/etc/sudoers.d/holt-agentctl`. That program has `ping`, `clone <owner/repo>`
+and `workspace-status <owner/repo>`, and checks every argument itself.
 
 Your own login user joins group `contrib`, so you can work in the same clones.
 Log out and back in once for that to take effect.
+
+## The shared clones
+
+`provision.sh` creates `/srv/holt/oss-contrib` (`agent:contrib`, `2770`) under
+`/srv/holt`, which only `root` can change. `agent` and your login user (group
+`contrib`) work there, `holt` can only read through an ACL entry, and every other
+user is kept out. Nothing is mounted. If `/home/agent/oss-contrib` still holds
+files, the script stops: move them to `/srv/holt/oss-contrib` and run it again.
+It also installs `/usr/local/bin/holtgit`, adds
+`OSS_CONTRIB_DIR=/srv/holt/oss-contrib` to your shell files and
+`safe.directory = /srv/holt/oss-contrib/*` to your git config, so git agrees to
+work in clones that `agent` owns. That pattern needs git 2.46 or newer; the
+script warns when git is older.
+
+Because `agent` can write inside `.git/`, check the clones before you run git in
+them, and push with `holtgit`, which turns hooks off but not the `http.*`
+settings. The clones have only `origin`, the upstream project (a `fork` remote is
+planned in #23), so push to your fork by its address, without `-u`:
+
+```bash
+holt-admin workspaces audit      # as your own login user
+holtgit -C /srv/holt/oss-contrib/<owner>__<repo> push https://github.com/<you>/<repo> <branch>
+```
+
+See [docs/operations.md](../docs/operations.md), "Workspaces", for what the audit
+covers and what `holtgit` does not.
 
 ## Before you start
 

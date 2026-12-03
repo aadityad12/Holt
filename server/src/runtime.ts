@@ -28,6 +28,9 @@ import {
 } from "./sockets.js";
 import { getVersion } from "./version.js";
 import { existingWebDistDir } from "./web-static.js";
+import { ActiveWorkStore } from "./workspaces/active-work.js";
+import { createAgentctlRunner, type AgentctlRunner } from "./workspaces/agentctl.js";
+import { WorkspaceManager } from "./workspaces/manager.js";
 
 /**
  * The most time shutdown may take from the signal to the end of cleanup. The
@@ -99,6 +102,8 @@ export interface StartOptions {
   scoutSync?: ScoutSyncService;
   /** Replaces the runs poller. Tests inject one. */
   runsPoller?: RunsService;
+  /** Replaces the calls to `agentctl`. Tests inject one. */
+  agentctl?: AgentctlRunner;
 }
 
 interface ShutdownParts {
@@ -318,6 +323,14 @@ export async function startServer(
       },
       logger,
     });
+    const workspaces = new WorkspaceManager({
+      db,
+      runner: options.agentctl ?? createAgentctlRunner(),
+      dispatcher,
+      audit,
+      sessions: new ActiveWorkStore(db),
+      logger,
+    });
     const nightlyStore = new NightlyDispatchStore(db);
     const runAgainTracker = new RunAgainTracker({
       store: nightlyStore,
@@ -359,6 +372,7 @@ export async function startServer(
         nightlyDispatch: () => nightlyStore.current(),
       },
       actions: { dispatcher, store: pendingStore },
+      workspaces: { manager: workspaces },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

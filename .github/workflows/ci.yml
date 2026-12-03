@@ -34,7 +34,7 @@ jobs:
         run: pnpm -r test
 
       - name: Shellcheck shell scripts
-        run: shellcheck deploy/*.sh scripts/check-contract.sh
+        run: shellcheck deploy/*.sh deploy/bin/holtgit scripts/check-contract.sh
 
       - name: Check the vendored act.yml contract
         run: ./scripts/check-contract.sh

@@ -41,6 +41,7 @@ import {
 } from "./security-headers.js";
 import { collectStatus } from "./status.js";
 import { createWebStaticHandler } from "./web-static.js";
+import { registerWorkspaceApi, type WorkspaceServices } from "./workspaces/routes.js";
 
 /** What sign-in needs. See auth/rules.ts and docs/operations.md, "Sign-in". */
 export interface SignInDependencies {
@@ -84,6 +85,8 @@ export interface AppDependencies {
   scout?: ScoutServices;
   /** The `act.yml` dispatcher and its pending actions. Without them, no action routes. */
   actions?: ActionServices;
+  /** The project clones. Without them, no workspace route. */
+  workspaces?: WorkspaceServices;
   /** The `nightly.yml` run-again dispatcher and its store. Without it, no /api/run-again route. */
   runAgain?: RunAgainServices;
 }
@@ -328,6 +331,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.actions !== undefined) {
         registerActionApi(api, {
           ...deps.actions,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.workspaces !== undefined) {
+        registerWorkspaceApi(api, {
+          ...deps.workspaces,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

@@ -264,6 +264,165 @@ check_credentials() {
 # end check_credentials
 check_credentials
 
+# --- shared project clones (#13) ---------------------------------------------
+# begin check_workspaces
+# agent clones into the folder, group contrib (the owner) shares it, and holt
+# only reads it, writing there through agentctl alone. Run as the owner, whose
+# git config is read.
+
+# The folder check_agent_writes has agent make, while it may be there.
+AGENT_PROBE=""
+remove_agent_probe() {
+  [[ -n $AGENT_PROBE ]] || return 0
+  # As agent, which made it. Never as root: agent chooses what the name leads to.
+  as_agent rm -rf -- "$AGENT_PROBE" >/dev/null 2>&1
+  AGENT_PROBE=""
+}
+
+# check_agent_writes CLONES    What agent makes under the service's sandbox and
+# umask must come out readable by holt, and by no more than that, and writable by
+# you: the default ACL does this. Only agent writes inside the probe folder, so a
+# path swap there can never redirect a write under holt or owner credentials.
+check_agent_writes() {
+  local clones=$1 seen mode acl entry missing
+  # A new name every time, so nothing that is there already is touched.
+  AGENT_PROBE=$clones/.verify-agent-probe.$$.$RANDOM$RANDOM
+  trap remove_agent_probe EXIT
+  trap 'exit 130' INT TERM
+  # shellcheck disable=SC2016 # $1 expands inside sh -c, not here
+  seen=$(sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no \
+    -p User=agent -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes \
+    -p PrivateTmp=yes -p "ReadWritePaths=$clones" \
+    sh -c 'mkdir -- "$1" && echo probe >"$1/file" && echo made' _ "$AGENT_PROBE" 2>/dev/null || true)
+  if ! grep -qx made <<<"$seen"; then
+    fail "in a sandbox like the service's agent can create files in $clones"
+  else
+    pass "in a sandbox like the service's agent can create files in $clones"
+    mode=$(sudo stat -c '%F %U:%G' "$AGENT_PROBE" 2>/dev/null || true)
+    acl=$(sudo getfacl -cp "$AGENT_PROBE" 2>/dev/null || true)
+    missing=""
+    for entry in user:holt:r-x group:contrib:rwx mask::rwx other::--- \
+      default:user:holt:r-x default:group:contrib:rwx default:mask::rwx default:other::---; do
+      grep -qx "$entry" <<<"$acl" || missing+=" $entry"
+    done
+    if [[ $mode == "directory agent:contrib" && -z $missing ]]; then
+      pass "folders agent makes in $clones inherit the ACL for holt and contrib"
+    else
+      fail "folders agent makes in $clones inherit the ACL for holt and contrib (got ${mode:-missing}${missing:+, missing:$missing})"
+    fi
+    mode=$(sudo stat -c '%F %U:%G' "$AGENT_PROBE/file" 2>/dev/null || true)
+    acl=$(sudo getfacl -cp "$AGENT_PROBE/file" 2>/dev/null || true)
+    missing=""
+    for entry in $'user:holt:r-x\t#effective:r--' $'group:contrib:rwx\t#effective:rw-' \
+      mask::rw- other::---; do
+      grep -qx "$entry" <<<"$acl" || missing+=" ${entry%%$'\t'*}"
+    done
+    if [[ $mode == "regular file agent:contrib" && -z $missing ]]; then
+      pass "files agent makes in $clones inherit read-only for holt and read-write for contrib"
+    else
+      fail "files agent makes in $clones inherit read-only for holt and read-write for contrib (got ${mode:-missing}${missing:+, missing:$missing})"
+    fi
+    expect_ok "holt can read what agent makes in $clones" as_holt test -r "$AGENT_PROBE/file"
+    expect_ok "holt cannot write what agent makes in $clones" as_holt test ! -w "$AGENT_PROBE/file"
+    expect_ok "holt cannot delete what agent makes in $clones" as_holt test ! -w "$AGENT_PROBE"
+    expect_ok "you can read what agent makes in $clones" test -r "$AGENT_PROBE/file"
+    expect_ok "you can write what agent makes in $clones" test -w "$AGENT_PROBE/file"
+    expect_ok "you can write in folders agent makes in $clones" test -w "$AGENT_PROBE"
+  fi
+  remove_agent_probe
+  trap - EXIT INT TERM
+}
+
+check_workspaces() {
+  local parent=/srv/holt clones=/srv/holt/oss-contrib wrapper=/usr/local/bin/holtgit
+  local mode directories clone shown reason probe acl entry missing seen answer
+  # %F says "symbolic link" for a symlink, so these also check that neither is one.
+  mode=$(sudo stat -c '%F %a %U:%G' "$parent" 2>/dev/null || true)
+  if [[ $mode == "directory 755 root:root" ]]; then pass "$parent is 0755 root:root"; else fail "$parent is 0755 root:root (got ${mode:-missing})"; fi
+  mode=$(sudo stat -c '%F %a %U:%G' "$clones" 2>/dev/null || true)
+  if [[ $mode == "directory 2770 agent:contrib" ]]; then pass "$clones is 2770 agent:contrib"; else fail "$clones is 2770 agent:contrib (got ${mode:-missing})"; fi
+  acl=$(sudo getfacl -cp "$clones" 2>/dev/null || true)
+  missing=""
+  for entry in user:holt:r-x group:contrib:rwx mask::rwx default:user:holt:r-x \
+    default:group:contrib:rwx default:mask::rwx default:other::---; do
+    grep -qx "$entry" <<<"$acl" || missing+=" $entry"
+  done
+  if [[ -z $missing ]]; then pass "$clones has the ACL for holt and contrib"; else fail "$clones has the ACL for holt and contrib (missing:$missing)"; fi
+  expect_ok "holt can list $clones" as_holt ls "$clones"
+  # A new name every time, so nothing that is there already is touched.
+  if probe=$(as_holt mktemp "$clones/.verify-probe.XXXXXX" 2>/dev/null); then
+    fail "holt cannot create files in $clones"
+    # Not as root: agent owns the folder and chooses what the name leads to.
+    as_holt rm -f -- "$probe"
+  else
+    pass "holt cannot create files in $clones"
+  fi
+
+  # The same from inside the sandbox holt.service runs in. Each result is a word
+  # the probe prints, so a sandbox that did not start passes nothing.
+  local sandbox=(sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no
+    -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes
+    -p PrivateTmp=yes -p ProtectKernelTunables=yes
+    -p "ReadWritePaths=/var/lib/holt $clones"
+    -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes)
+  # shellcheck disable=SC2016 # $1 and $probe expand inside sh -c, not here
+  seen=$("${sandbox[@]}" sh -c '
+    ls "$1" >/dev/null 2>&1 && echo listed
+    if probe=$(mktemp "$1/.verify-probe.XXXXXX" 2>/dev/null); then
+      rm -f -- "$probe"
+      echo wrote
+    else
+      echo refused
+    fi' _ "$clones" 2>/dev/null || true)
+  if grep -qx listed <<<"$seen"; then pass "in the service sandbox holt can list $clones"; else fail "in the service sandbox holt can list $clones"; fi
+  if grep -qx refused <<<"$seen"; then
+    pass "in the service sandbox holt cannot create files in $clones"
+  else
+    fail "in the service sandbox holt cannot create files in $clones"
+  fi
+  # A project that is not cloned: agentctl has to look through the folder as agent.
+  answer=$("${sandbox[@]}" sudo -n -u agent "$AGENTCTL" workspace-status holt-verify/not-cloned 2>/dev/null || true)
+  if [[ $(jq -r '.exists' <<<"$answer" 2>/dev/null) == false ]]; then
+    pass "in the service sandbox agentctl works"
+  else
+    fail "in the service sandbox agentctl works"
+  fi
+  check_agent_writes "$clones"
+
+  if ls "$clones" >/dev/null 2>&1; then
+    pass "you can list $clones"
+  else
+    fail "you can list $clones (log out and back in to join group contrib)"
+  fi
+  mode=$(sudo stat -c '%F %a %U:%G' "$wrapper" 2>/dev/null || true)
+  if [[ $mode == "regular file 755 root:root" ]]; then pass "holtgit is 0755 root:root"; else fail "holtgit is 0755 root:root (got ${mode:-missing})"; fi
+  directories=$(git -C / config --global --get-all safe.directory 2>/dev/null || true)
+  if grep -Fqx -- "$clones/*" <<<"$directories"; then
+    pass "your git config trusts the shared clones (safe.directory)"
+  else
+    fail "your git config trusts the shared clones (safe.directory = $clones/*)"
+  fi
+  # What git itself decides, since before 2.46 the pattern matches nothing.
+  # rev-parse makes the ownership check but, unlike status, runs nothing that
+  # the clone's hooks or config name.
+  for clone in "$clones"/*/; do
+    # Without the slash, so that a symlink is seen as one.
+    clone=${clone%/}
+    [[ ! -L $clone && -d $clone/.git && ! -L $clone/.git ]] || continue
+    # agent chose the name; keep it from steering the terminal.
+    shown=${clone//[^A-Za-z0-9._\/-]/?}
+    if reason=$(git -C "$clone" rev-parse --git-dir 2>&1); then
+      pass "git works for you in $shown"
+    elif [[ $reason == *"dubious ownership"* ]]; then
+      fail "git rejects the ownership of $shown (git older than 2.46 needs each clone: git config --global --add safe.directory $shown)"
+    else
+      fail "git cannot open $shown"
+    fi
+  done
+}
+# end check_workspaces
+check_workspaces
+
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web
 HOLT_WEB_SOCKET=/run/holt/web.sock

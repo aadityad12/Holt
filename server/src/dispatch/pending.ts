@@ -10,7 +10,7 @@ import { redactText } from "../redact.js";
 import { ACTIVE_STATUSES } from "../scout/runs.js";
 import { scheduleTimer, type Schedule } from "../scout/schedule.js";
 import type { RunsService, ScoutSyncService } from "../scout/routes.js";
-import { runName } from "./contract.js";
+import { canonicalItemKey, runName } from "./contract.js";
 
 /** An action with no finished run this long after its dispatch is given up on. */
 export const PENDING_TIMEOUT_MS = 30 * 60 * 1000;
@@ -58,11 +58,16 @@ export function recordRun(
   });
 }
 
-/** True when the database has the pending actions table (migration 0004 has run). */
+/**
+ * True when the database has the pending actions table as this build writes it
+ * (migrations 0004 and 0007 have run).
+ */
 export function hasPendingTable(db: Db): boolean {
   return (
     db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pending_actions'")
+      .prepare(
+        "SELECT 1 FROM pragma_table_info('pending_actions') WHERE name = 'canonical_item_key'",
+      )
       .get() !== undefined
   );
 }
@@ -83,26 +88,37 @@ export class PendingStore {
   }
 
   /**
-   * Records a dispatch about to be made. Returns undefined when `key` already
-   * has an unfinished action, a dry run or a real one: the unique index
-   * decides, so two writers cannot both succeed.
+   * Records a dispatch about to be made. Returns undefined when the item of
+   * `key`, however it is spelled, already has an unfinished action, a dry run or
+   * a real one. The check and the insert are one write transaction, so two
+   * writers cannot both succeed.
    */
   insert(key: string, action: string, dryRun = false): PendingActionDto | undefined {
     this.sweep();
-    try {
-      const result = this.db
-        .prepare(
-          "INSERT INTO pending_actions (key, action, dispatched_at, status, dry_run) " +
-            "VALUES (?, ?, ?, 'dispatched', ?)",
-        )
-        .run(key, action, this.timestamp(), dryRun ? 1 : 0);
-      return this.get(Number(result.lastInsertRowid));
-    } catch (error) {
-      if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
+    return this.transaction(() => {
+      const item = canonicalItemKey(key);
+      const busy = this.db
+        .prepare(`SELECT 1 FROM pending_actions WHERE canonical_item_key = ? AND ${UNFINISHED}`)
+        .get(item);
+      if (busy !== undefined) {
         return undefined;
       }
-      throw error;
-    }
+      try {
+        const result = this.db
+          .prepare(
+            "INSERT INTO pending_actions " +
+              "(key, canonical_item_key, action, dispatched_at, status, dry_run) " +
+              "VALUES (?, ?, ?, ?, 'dispatched', ?)",
+          )
+          .run(key, item, action, this.timestamp(), dryRun ? 1 : 0);
+        return this.get(Number(result.lastInsertRowid));
+      } catch (error) {
+        if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
+          return undefined;
+        }
+        throw error;
+      }
+    });
   }
 
   get(id: number): PendingActionDto | undefined {
@@ -195,14 +211,15 @@ export class PendingStore {
     });
   }
 
-  /** Latest finish time of an earlier unclaimed timed-out row for the same key and action. */
+  /** Latest finish time of an earlier unclaimed timed-out row for the same item and action. */
   lastTimedOutBefore(row: Pick<PendingActionDto, "id" | "key" | "action">): string | null {
     const found = this.db
       .prepare(
         "SELECT MAX(finished_at) AS latest FROM pending_actions " +
-          "WHERE key = ? AND action = ? AND id < ? AND status = 'timed_out' AND run_id IS NULL",
+          "WHERE canonical_item_key = ? AND action = ? AND id < ? " +
+          "AND status = 'timed_out' AND run_id IS NULL",
       )
-      .get(row.key, row.action, row.id) as { latest: string | null };
+      .get(canonicalItemKey(row.key), row.action, row.id) as { latest: string | null };
     return found.latest;
   }
 

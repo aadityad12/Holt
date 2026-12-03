@@ -6,17 +6,169 @@ The holt user may run only this file as agent, through the sudo rule in
 pattern, and nothing is ever passed to a shell.
 
 Subcommands:
-    ping    print the name of the user this runs as (it should be "agent")
+    ping                            print the name of the user this runs as
+                                    (it should be "agent")
+    clone <owner/repo>              clone the project once into the workspace
+                                    folder; print "cloned" or "exists"
+    workspace-status <owner/repo>   print the state of that clone as JSON
+
+Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
 
+import contextlib
+import errno
+import json
 import os
 import pwd
 import re
+import signal
+import stat
+import subprocess
 import sys
+import tempfile
 
-USAGE = "usage: agentctl ping"
+USAGE = (
+    "usage: agentctl ping | agentctl clone <owner/repo> | "
+    "agentctl workspace-status <owner/repo>"
+)
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
+
+WORKSPACE_ROOT = "/srv/holt/oss-contrib"
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+MAX_NAME_CHARS = 100
+
+GIT = "/usr/bin/git"
+# Holt gives up on the whole call a little later than these (workspaces/agentctl.ts).
+CLONE_TIMEOUT_SECONDS = 840
+GIT_TIMEOUT_SECONDS = 60
+STOP_GRACE_SECONDS = 10
+
+# Given to every git command, so no hook or file system monitor runs.
+SAFE_SETTINGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+# For the clone: no submodules, https only, and no credential of any kind.
+CLONE_SETTINGS = [
+    *SAFE_SETTINGS,
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "credential.helper=",
+]
+
+
+# Added for the status of a clone. git never reads the clone's own config (see
+# shadow_git_dir); these stay as a second wall.
+STATUS_SETTINGS = [
+    *SAFE_SETTINGS,
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "diff.external=",
+    "-c",
+    "lfs.standalonetransferagent=",
+    "-c",
+    "core.attributesfile=/dev/null",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "core.askPass=",
+]
+
+# A folder is held open by these, so a symlink put in its place is not followed.
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+CONFIG_FILES = ("config", "config.worktree")
+MAX_CONFIG_BYTES = 1024 * 1024
+MAX_HEAD_BYTES = 4096
+MAX_SUBMODULES = 100
+MAX_SUBMODULE_DEPTH = 8
+# The private git directory git is run with. It links to these folders of the
+# real one and holds copies of these files. A split index keeps its other half in
+# sharedindex.<id>.
+SHADOW_PREFIX = "holt-gitdir-"
+LINKED_DIRECTORIES = ("objects", "refs", "info", "reftable")
+COPIED_FILES = ("index", "packed-refs", "shallow")
+# The most bytes copied out of one git directory.
+MAX_SNAPSHOT_BYTES = 256 * 1024 * 1024
+COPY_CHUNK_BYTES = 1024 * 1024
+# The most paths named to one git command.
+PATHS_PER_COMMAND = 100
+# The only address reported as a clone's origin: no user name, so no password.
+PLAIN_GITHUB_URL = re.compile(
+    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.IGNORECASE
+)
+
+
+class Failure(Exception):
+    """The command could not be carried out. The message is printed."""
+
+
+def git_env(home: str | None = None, offline: bool = False) -> dict[str, str]:
+    """The whole environment of a git command: nothing is inherited.
+
+    `offline` allows no transport at all, and no fetch of an object that a
+    partial clone left out.
+    """
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": home or pwd.getpwuid(os.geteuid()).pw_dir,
+        "LANG": "C.UTF-8",
+        # The agent user's own git settings could rewrite the clone URL.
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        # Beats any protocol.<name>.allow in a clone's config.
+        "GIT_ALLOW_PROTOCOL": "https",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+    }
+    if offline:
+        env["GIT_ALLOW_PROTOCOL"] = ""
+        env["GIT_NO_LAZY_FETCH"] = "1"
+    return env
+
+
+def run_command(
+    argv: list[str],
+    timeout: float,
+    home: str | None = None,
+    offline: bool = False,
+    pass_fds: tuple[int, ...] = (),
+) -> subprocess.CompletedProcess[str]:
+    """Runs one argument list, never through a shell, in the working folder.
+
+    A command that has to stop (the time limit, or SIGTERM sent to agentctl) is
+    asked with SIGTERM first, so git removes a half-made clone.
+    """
+    process = subprocess.Popen(
+        argv,
+        env=git_env(home, offline),
+        cwd=".",
+        pass_fds=pass_fds,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    )
+    previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: process.terminate())
+    try:
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            process.terminate()
+            try:
+                process.communicate(timeout=STOP_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            raise Failure("git did not finish in time") from error
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
 def fail(message: str) -> int:
@@ -25,17 +177,735 @@ def fail(message: str) -> int:
     return 2
 
 
-def cmd_ping(args: list[str]) -> int:
+def is_repo(value: str) -> bool:
+    """True for `owner/repo` where neither part is `.`, `..` or starts with `-`."""
+    if not REPO.fullmatch(value):
+        return False
+    return all(
+        part not in (".", "..") and not part.startswith("-") and len(part) <= MAX_NAME_CHARS
+        for part in value.split("/")
+    )
+
+
+def open_directory(path: str, name: str, dir_fd: int | None = None) -> int | None:
+    """Opens `name` without following a symlink; `path` is its name in messages.
+
+    None when nothing is there. Any other error (such as no access) is raised.
+    """
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno in (errno.ENOTDIR, errno.ELOOP):
+            raise Failure(f"{path} is not a real directory") from error
+        raise
+
+
+@contextlib.contextmanager
+def held_directory(path: str, name: str, dir_fd: int | None = None):
+    """`open_directory`, closed on the way out."""
+    fd = open_directory(path, name, dir_fd)
+    try:
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+@contextlib.contextmanager
+def working_directory(fd: int):
+    """Makes the open folder `fd` the working folder, then goes back.
+
+    git started here runs in the folder that was checked, whatever its path
+    leads to by now.
+    """
+    try:
+        previous = os.open(".", os.O_PATH | os.O_DIRECTORY)
+    except OSError:
+        previous = None  # the caller's folder is closed to agent
+    try:
+        os.fchdir(fd)
+        yield
+    finally:
+        try:
+            if previous is None:
+                os.chdir("/")
+            else:
+                os.fchdir(previous)
+        except OSError:
+            os.chdir("/")
+        finally:
+            if previous is not None:
+                os.close(previous)
+
+
+def find_clone(root: str, root_fd: int, repo: str) -> str | None:
+    """The name of the clone's folder in the root, `<owner>__<repo>`, if there.
+
+    GitHub ignores case in names, so any spelling of it counts. The name has no
+    "/" and cannot be "." or "..", so it stays inside the root.
+    """
+    wanted = repo.replace("/", "__").lower()
+    found = [
+        name for name in os.listdir(root_fd) if name.isascii() and name.lower() == wanted
+    ]
+    if len(found) > 1:
+        raise Failure(
+            f"{root} holds more than one folder for {repo}, differing only in case: "
+            f"{', '.join(sorted(found))}"
+        )
+    return found[0] if found else None
+
+
+def cmd_ping(args: list[str], runner, root: str) -> int:
     if args:
         return fail("ping takes no arguments")
     print(pwd.getpwuid(os.geteuid()).pw_name)
     return 0
 
 
-COMMANDS = {"ping": cmd_ping}
+def cmd_clone(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("clone takes exactly one owner/repo")
+    if not is_repo(args[0]):
+        return fail("bad repository name")
+    repo = args[0]
+    folder = repo.replace("/", "__")
+    with held_directory(root, root) as root_fd:
+        if root_fd is None:
+            raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+        name = find_clone(root, root_fd, repo)
+        if name is not None:
+            with held_directory(os.path.join(root, name), name, root_fd) as clone_fd:
+                if clone_fd is not None:
+                    print("exists")
+                    return 0
+        # Holt's service runs with umask 0077, which would keep group contrib out.
+        os.umask(0o002)
+        # An empty HOME, so no ~/.netrc of agent's is sent along.
+        with (
+            tempfile.TemporaryDirectory(prefix="agentctl-home-") as home,
+            working_directory(root_fd),
+        ):
+            # The command of the /contribute skill: no fork and no extra remote.
+            # The folder is named from inside the root that is held open.
+            result = runner(
+                [
+                    GIT,
+                    *CLONE_SETTINGS,
+                    "clone",
+                    "--filter=blob:none",
+                    "--",
+                    f"https://github.com/{repo}",
+                    folder,
+                ],
+                timeout=CLONE_TIMEOUT_SECONDS,
+                home=home,
+            )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"git clone failed with status {result.returncode}")
+    print("cloned")
+    return 0
 
 
-def main(argv: list[str]) -> int:
+def read_git_file(git_fd: int, path: str, name: str, limit: int) -> bytes | None:
+    """The bytes of a file in the git directory, None when there is none."""
+    shown = os.path.join(path, name)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=git_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise Failure(f"{shown} cannot be opened safely ({error.strerror})") from error
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise Failure(f"{shown} is not a regular file")
+        data = file.read(limit + 1)
+    if len(data) > limit or b"\0" in data:
+        raise Failure(f"{shown} is too large or holds a NUL byte, so it is not trusted")
+    return data
+
+
+def parse_config(data: bytes, shown: str) -> list[tuple[str, str | None]]:
+    """The settings of a config file, parsed by git from stdin.
+
+    git is given the bytes only and runs nowhere near the clone, so nothing in
+    them is run and no included file is read. A key's section and name come back
+    in lower case; a setting with no "=" has the value None.
+    """
+    try:
+        result = subprocess.run(
+            [GIT, "config", "--file=-", "--no-includes", "--null", "--list"],
+            input=data,
+            env=git_env("/nonexistent", offline=True),
+            cwd="/",
+            capture_output=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise Failure("git did not finish in time") from error
+    if result.returncode != 0:
+        raise Failure(f"{shown} is not a config git can read; git status was not run")
+    entries = []
+    for record in result.stdout.decode("utf-8", "surrogateescape").split("\0")[:-1]:
+        key, newline, value = record.partition("\n")
+        entries.append((key, value if newline else None))
+    return entries
+
+
+INT32_MIN = -(1 << 31)
+INT32_MAX = (1 << 31) - 1
+GIT_INT_RE = re.compile(r"^[\t\n\v\f\r ]*([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$")
+GIT_INT_SCALE = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
+
+
+def git_bool(value: str | None) -> bool | None:
+    """A boolean as git reads one (parse.c git_parse_maybe_bool); None otherwise."""
+    if value is None:
+        return True
+    lower = value.lower()
+    if lower in ("true", "yes", "on"):
+        return True
+    if lower in ("false", "no", "off", ""):
+        return False
+    match = GIT_INT_RE.fullmatch(value)
+    if match is None:
+        return None
+    sign, digits, suffix = match.groups()
+    base = 16 if digits.startswith(("0x", "0X")) else (8 if digits.startswith("0") else 10)
+    number = int(digits, base) * GIT_INT_SCALE[suffix.lower()]
+    if sign == "-":
+        number = -number
+    if number < INT32_MIN or number > INT32_MAX:
+        return None
+    return number != 0
+
+
+def read_settings(git_fd: int, path: str) -> list[tuple[str, str | None]]:
+    """The settings in effect in a git directory, read through the open folder.
+
+    Refuses a repository whose settings could be somewhere this does not read.
+    """
+    try:
+        os.stat("commondir", dir_fd=git_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise Failure(f"{path} has a commondir file; git status was not run")
+    found = []
+    for name in CONFIG_FILES:
+        shown = os.path.join(path, name)
+        data = read_git_file(git_fd, path, name, MAX_CONFIG_BYTES)
+        entries = [] if data is None else parse_config(data, shown)
+        for key, _ in entries:
+            if key == "include.path" or (
+                key.startswith("includeif.") and key.endswith(".path")
+            ):
+                raise Failure(f"{shown} includes another file; git status was not run")
+        found.append(entries)
+    settings, worktree = found
+    enabled = False
+    for key, value in settings:
+        if key == "extensions.worktreeconfig":
+            parsed = git_bool(value)
+            if parsed is None:
+                raise Failure(
+                    f"{path}/config has an invalid extensions.worktreeconfig; git status was not run"
+                )
+            enabled = parsed
+    return [*settings, *worktree] if enabled else settings
+
+
+def origin_url(settings: list[tuple[str, str | None]]) -> str | None:
+    """The one address of origin, or None when there is not exactly one.
+
+    git pushes to every one, so the same address written twice is two. Only a
+    plain github.com address is given back, so no credential is printed.
+    """
+    urls = [value for key, value in settings if key == "remote.origin.url"]
+    if len(urls) != 1:
+        return None
+    url = urls[0]
+    return url if url is not None and PLAIN_GITHUB_URL.fullmatch(url) else None
+
+
+def shadow_config(settings: list[tuple[str, str | None]], path: str) -> str:
+    """The config git is given: only what says how the repository is stored.
+
+    Every value written is one of a fixed few, never text from the clone. No
+    filter, include, hook, helper or remote address is carried over.
+    """
+    last = dict(settings)
+    version = last.get("core.repositoryformatversion", "0")
+    if version not in ("0", "1"):
+        raise Failure(f"{path} has a repository format that is not known")
+    core = [f"repositoryformatversion = {version}"]
+    for name in ("filemode", "symlinks", "ignorecase", "precomposeunicode"):
+        if f"core.{name}" in last:
+            value = git_bool(last[f"core.{name}"])
+            if value is not None:
+                core.append(f"{name} = {'true' if value else 'false'}")
+    core += ["bare = false", "fsmonitor = false", "hooksPath = /dev/null"]
+    extensions = []
+    for name, allowed in (("objectformat", ("sha1", "sha256")), ("refstorage", ("files", "reftable"))):
+        value = last.get(f"extensions.{name}")
+        if value in allowed:
+            extensions.append(f"{name} = {value}")
+    partial = last.get("extensions.partialclone") == "origin"
+    if partial:
+        extensions.append("partialclone = origin")
+    sections = [("core", core), ("extensions", extensions)]
+    # A partial clone: objects it left out are expected to be missing. No
+    # address is given and no transport allowed, so nothing is fetched.
+    promisor = "remote.origin.promisor" in last and git_bool(last["remote.origin.promisor"])
+    if partial or promisor:
+        sections.append(('remote "origin"', ["promisor = true"]))
+    return "".join(
+        f"[{header}]\n" + "".join(f"\t{line}\n" for line in lines)
+        for header, lines in sections
+        if lines
+    )
+
+
+def pin_directory(git_fd: int, path: str, name: str) -> int | None:
+    """Opens a folder of the git directory, None when there is none."""
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=git_fd)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno not in (errno.ENOTDIR, errno.ELOOP):
+            raise
+        found = os.stat(name, dir_fd=git_fd, follow_symlinks=False)
+        what = "a symlink" if stat.S_ISLNK(found.st_mode) else "not a folder"
+        raise Failure(f"{os.path.join(path, name)} is {what}; git status was not run") from error
+
+
+def copy_git_file(git_fd: int, path: str, name: str, target: str, limit: int) -> int:
+    """Copies a file of the git directory to `target`; returns the bytes copied.
+
+    The copy keeps the time of the original: git compares the index's time with
+    those of the files to find changes made as the index was written.
+    """
+    shown = os.path.join(path, name)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=git_fd)
+    except FileNotFoundError:
+        return 0
+    except OSError as error:
+        what = "is a symlink" if error.errno == errno.ELOOP else "cannot be opened safely"
+        raise Failure(f"{shown} {what}; git status was not run") from error
+    copied = 0
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise Failure(f"{shown} is not a regular file; git status was not run")
+        with open(target, "xb") as copy:
+            while chunk := source.read(COPY_CHUNK_BYTES):
+                copied += len(chunk)
+                if copied > limit:
+                    raise Failure(f"{shown} is too large; git status was not run")
+                copy.write(chunk)
+    os.utime(target, ns=(info.st_atime_ns, info.st_mtime_ns))
+    return copied
+
+
+@contextlib.contextmanager
+def shadow_git_dir(git_fd: int, path: str, settings: list[tuple[str, str | None]]):
+    """A private git directory standing in for the one held open by `git_fd`.
+
+    agent can change a clone while it is being read, so git is given none of its
+    entries by name: the config is written here, the files are copied, and each
+    folder is opened once and linked through its own descriptor. Replacing the
+    real directory, or any of these entries, afterwards changes nothing git does.
+    Yields the directory and the descriptors git has to be given.
+    """
+    head = read_git_file(git_fd, path, "HEAD", MAX_HEAD_BYTES)
+    if head is None:
+        raise Failure(f"{path} has no HEAD")
+    config = shadow_config(settings, path)
+    pinned: list[int] = []
+    try:
+        with tempfile.TemporaryDirectory(prefix=SHADOW_PREFIX) as shadow:
+            with open(os.path.join(shadow, "config"), "w", encoding="ascii") as file:
+                file.write(config)
+            with open(os.path.join(shadow, "HEAD"), "wb") as file:
+                file.write(head)
+            left = MAX_SNAPSHOT_BYTES
+            for name in os.listdir(git_fd):
+                target = os.path.join(shadow, name)
+                if name in LINKED_DIRECTORIES:
+                    fd = pin_directory(git_fd, path, name)
+                    if fd is not None:
+                        pinned.append(fd)
+                        # A relative path in objects/info/alternates fails safe: it
+                        # is resolved from this link, where there is nothing.
+                        os.symlink(f"/proc/self/fd/{fd}", target)
+                elif name in COPIED_FILES or name.startswith("sharedindex."):
+                    left -= copy_git_file(git_fd, path, name, target, left)
+            yield shadow, tuple(pinned)
+    finally:
+        for fd in pinned:
+            os.close(fd)
+
+
+class Clone:
+    """Read-only git commands in one repository: a clone, or a submodule of it.
+
+    git runs in the work tree held open by `work_fd`, with the shadow git
+    directory `shadow`, which leads to the folders held open as `pinned`.
+    """
+
+    def __init__(
+        self, path: str, work_fd: int, shadow: str, pinned: tuple[int, ...], home: str, runner
+    ) -> None:
+        self.path = path
+        self.work_fd = work_fd
+        self.shadow = shadow
+        self.pinned = pinned
+        self.home = home
+        self.runner = runner
+
+    def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+        argv = [
+            GIT,
+            *STATUS_SETTINGS,
+            "--no-optional-locks",
+            f"--git-dir={self.shadow}",
+            "--work-tree=.",
+            *args,
+        ]
+        with working_directory(self.work_fd):
+            result = self.runner(
+                argv,
+                timeout=GIT_TIMEOUT_SECONDS,
+                home=self.home,
+                offline=True,
+                pass_fds=self.pinned,
+            )
+        if result.returncode not in accept:
+            sys.stderr.write(result.stderr or "")
+            raise Failure(f"git {args[0]} failed with status {result.returncode}")
+        return result
+
+    def branch(self) -> str | None:
+        """The checked-out branch, or None when HEAD is detached."""
+        result = self.run("symbolic-ref", "--quiet", "HEAD", accept=(0, 1))
+        if result.returncode != 0:
+            return None
+        name = result.stdout.removesuffix("\n").removeprefix("refs/heads/")
+        if "\ufffd" in name:
+            raise Failure(f"{self.path} has a branch name that is not UTF-8, so it cannot be checked")
+        return name
+
+    def dirty(self) -> bool:
+        links = self.gitlinks()
+        if None in links.values():
+            return True  # a submodule in a merge conflict
+        # git opens a submodule, and reads its config, to compare it, whatever
+        # --ignore-submodules says. It leaves alone an entry marked skip-worktree.
+        self.set_aside(list(links))
+        # The flags keep the clone's config from hiding untracked files. Looking
+        # for renames reads file contents, which a partial clone would fetch from
+        # its remote. Each submodule is checked by Submodules.
+        result = self.run(
+            "status",
+            "--porcelain",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=all",
+        )
+        if result.stdout.strip() != "":
+            return True
+        # That also hides a submodule added, moved or removed in the index.
+        head = self.run("rev-parse", "--verify", "--quiet", "HEAD", accept=(0, 1))
+        if head.returncode != 0:
+            return bool(links)
+        staged = self.run(
+            "diff-index",
+            "--cached",
+            "--quiet",
+            "--ignore-submodules=none",
+            "HEAD",
+            "--",
+            accept=(0, 1),
+        )
+        return staged.returncode != 0
+
+    def set_aside(self, links: list[str]) -> None:
+        """Marks `links` skip-worktree, in the shadow's copy of the index."""
+        if not links:
+            return
+        index = os.path.join(self.shadow, "index")
+        before = os.stat(index)
+        for start in range(0, len(links), PATHS_PER_COMMAND):
+            batch = links[start : start + PATHS_PER_COMMAND]
+            self.run("update-index", "--skip-worktree", "--", *batch)
+        # git has to go on comparing files with the time the real index was written.
+        os.utime(index, ns=(before.st_atime_ns, before.st_mtime_ns))
+        # update-index passes over a path it takes for invalid, such as "git~1",
+        # and still succeeds. "S" or "s" says an entry is skip-worktree.
+        listed = self.run("ls-files", "-v", "-z").stdout.split("\0")
+        marked = {entry[2:] for entry in listed if entry[:2].lower() == "s "}
+        if not marked.issuperset(links):
+            raise Failure(f"{self.path} has a submodule path that git cannot set aside")
+
+    def gitlinks(self) -> dict[str, str | None]:
+        """The paths in the index that are repositories of their own, each with
+        the commit recorded for it; None for one in a merge conflict."""
+        links: dict[str, str | None] = {}
+        for entry in self.run("ls-files", "--stage", "-z").stdout.split("\0"):
+            if not entry.startswith("160000 "):
+                continue
+            recorded, link = entry.split("\t", 1)
+            _, oid, stage = recorded.split(" ")
+            # git's output is decoded with replacements, so this is not its name.
+            if "\ufffd" in link:
+                path = os.path.join(self.path, link)
+                raise Failure(f"{path} is not a UTF-8 name, so it cannot be checked")
+            # The index is agent's to write: a part such as ".." leads elsewhere.
+            if "\0" in link or any(part in ("", ".", "..") for part in link.split("/")):
+                raise Failure(f"{self.path} has a submodule path that is not inside it")
+            links[link] = oid if stage == "0" else None
+        return dict(sorted(links.items()))
+
+    def head(self) -> str | None:
+        """The checked-out commit, or None when there is none to be found."""
+        result = self.run("rev-parse", "--verify", "--quiet", "HEAD", accept=(0, 1, 128))
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    def unpushed_branches(self) -> list[str]:
+        """Local branches with commits that no remote-tracking ref reaches."""
+        # Split strictly on LF: Python's splitlines() also splits on Unicode line
+        # separators such as U+2028, which git allows inside a refname.
+        raw = self.run("for-each-ref", "--format=%(refname)", "refs/heads").stdout
+        refs = [ref for ref in raw.split("\n") if ref]
+        unpushed = []
+        for ref in refs:
+            if "\ufffd" in ref:
+                raise Failure(
+                    f"{self.path} has a branch name that is not UTF-8, so it cannot be checked"
+                )
+            count = self.run("rev-list", "--count", ref, "--not", "--remotes", "--").stdout
+            if int(count.strip()) > 0:
+                unpushed.append(ref.removeprefix("refs/heads/"))
+        return unpushed
+
+    def default_branch(self) -> str | None:
+        prefix = "refs/remotes/origin/"
+        head = self.run("symbolic-ref", "--quiet", f"{prefix}HEAD", accept=(0, 1, 128))
+        if head.returncode == 0:
+            name = head.stdout.removesuffix("\n").removeprefix(prefix)
+            if "\ufffd" in name:
+                raise Failure(
+                    f"{self.path} has a default branch name that is not UTF-8, so it cannot be checked"
+                )
+            return name
+        for name in ("main", "master"):
+            found = self.run("show-ref", "--verify", "--quiet", prefix + name, accept=(0, 1))
+            if found.returncode == 0:
+                return name
+        return None
+
+
+@contextlib.contextmanager
+def held_below(base_fd: int, base: str, parts: list[str]):
+    """The folder `parts` below an open one, or None when it is not there."""
+    fd = os.dup(base_fd)
+    try:
+        path = base
+        for part in parts:
+            path = os.path.join(path, part)
+            child = None if fd is None else open_directory(path, part, fd)
+            if fd is not None:
+                os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def read_gitfile(folder_fd: int, path: str) -> str:
+    """Where the `.git` file of a submodule points."""
+    fd = os.open(".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd)
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise Failure(f"{path} is neither a folder nor a gitfile")
+        text = os.fsdecode(file.read(4096))
+    if not text.startswith("gitdir: "):
+        raise Failure(f"{path} is not a gitfile")
+    return text.removeprefix("gitdir: ").rstrip("\r\n")
+
+
+class Submodules:
+    """Looks for uncommitted changes in the submodules of one clone."""
+
+    def __init__(self, top: str, top_git_fd: int, home: str, runner) -> None:
+        self.modules = os.path.join(top, ".git", "modules")
+        self.top_git_fd = top_git_fd
+        self.home = home
+        self.runner = runner
+        self.seen = 0
+
+    def dirty(self, parent: Clone, parent_fd: int, depth: int = 1) -> bool:
+        for link, recorded in parent.gitlinks().items():
+            path = os.path.join(parent.path, link)
+            with held_below(parent_fd, parent.path, link.split("/")) as folder_fd:
+                if folder_fd is None:
+                    return True  # its folder was removed
+                try:
+                    found = os.stat(".git", dir_fd=folder_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # not initialised: there is nothing to look at
+                self.seen += 1
+                if depth > MAX_SUBMODULE_DEPTH or self.seen > MAX_SUBMODULES:
+                    raise Failure(f"{parent.path} has too many submodules to check")
+                if stat.S_ISDIR(found.st_mode):
+                    git_dir = os.path.join(path, ".git")
+                    held = held_directory(git_dir, ".git", folder_fd)
+                else:
+                    target = read_gitfile(folder_fd, os.path.join(path, ".git"))
+                    git_dir = os.path.normpath(os.path.join(path, target))
+                    if not git_dir.startswith(self.modules + os.sep):
+                        raise Failure(f"{path}/.git does not point into .git/modules")
+                    below = ["modules", *git_dir[len(self.modules) + 1 :].split(os.sep)]
+                    held = held_below(self.top_git_fd, os.path.dirname(self.modules), below)
+                with held as git_fd:
+                    if git_fd is None:
+                        raise Failure(f"{git_dir} does not exist")
+                    settings = read_settings(git_fd, git_dir)
+                    with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+                        module = Clone(path, folder_fd, shadow, pinned, self.home, self.runner)
+                        if (
+                            module.head() != recorded
+                            or module.dirty()
+                            or self.dirty(module, folder_fd, depth + 1)
+                        ):
+                            return True
+        return False
+
+
+def size_kb(root_fd: int) -> int:
+    """Disk use as `du -sk` counts it. Symlinks are never followed.
+
+    Every folder is opened from the one above it, so one swapped for a symlink
+    during the walk leads nowhere.
+    """
+    seen: set[tuple[int, int]] = set()
+    blocks = os.fstat(root_fd).st_blocks
+
+    def scan(fd: int) -> list[str]:
+        nonlocal blocks
+        folders = []
+        try:
+            with os.scandir(fd) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        folders.append(entry.name)
+                    elif info.st_nlink > 1:
+                        if (info.st_dev, info.st_ino) in seen:
+                            continue
+                        seen.add((info.st_dev, info.st_ino))
+                    blocks += info.st_blocks
+        except OSError:
+            # A folder that cannot be read is left out of the size.
+            pass
+        return folders
+
+    # The folders still to enter, with the open one each is in.
+    pending = [(os.dup(root_fd), scan(root_fd))]
+    while pending:
+        fd, names = pending[-1]
+        if not names:
+            pending.pop()
+            os.close(fd)
+            continue
+        try:
+            child = os.open(names.pop(), DIRECTORY_FLAGS, dir_fd=fd)
+        except OSError:
+            # It went away, is now a symlink or cannot be read.
+            continue
+        pending.append((child, scan(child)))
+    # st_blocks counts 512-byte blocks.
+    return (blocks + 1) // 2
+
+
+def clone_status(
+    path: str, clone_fd: int, git_fd: int, home: str, runner
+) -> dict[str, object]:
+    git_dir = os.path.join(path, ".git")
+    settings = read_settings(git_fd, git_dir)
+    with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+        clone = Clone(path, clone_fd, shadow, pinned, home, runner)
+        submodules = Submodules(path, git_fd, home, runner)
+        return {
+            "exists": True,
+            # The folder as it is spelled on disk.
+            "dir_name": os.path.basename(path),
+            "origin_url": origin_url(settings),
+            "branch": clone.branch(),
+            "dirty": clone.dirty() or submodules.dirty(clone, clone_fd),
+            "unpushed_branches": clone.unpushed_branches(),
+            "default_branch": clone.default_branch(),
+            "size_kb": size_kb(clone_fd),
+        }
+
+
+def cmd_workspace_status(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("workspace-status takes exactly one owner/repo")
+    if not is_repo(args[0]):
+        return fail("bad repository name")
+    status: dict[str, object] = {
+        "exists": False,
+        "origin_url": None,
+        "branch": None,
+        "dirty": False,
+        "unpushed_branches": [],
+        "default_branch": None,
+        "size_kb": 0,
+    }
+    with held_directory(root, root) as root_fd:
+        name = None if root_fd is None else find_clone(root, root_fd, args[0])
+        if name is not None:
+            path = os.path.join(root, name)
+            with held_directory(path, name, root_fd) as clone_fd:
+                if clone_fd is not None:
+                    missing = f"{path} has no real .git directory"
+                    try:
+                        git_fd = open_directory(path, ".git", clone_fd)
+                    except Failure as error:
+                        raise Failure(missing) from error
+                    if git_fd is None:
+                        raise Failure(missing)
+                    try:
+                        # An empty HOME, as for the clone.
+                        with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+                            status = clone_status(path, clone_fd, git_fd, home, runner)
+                    finally:
+                        os.close(git_fd)
+    print(json.dumps(status))
+    return 0
+
+
+COMMANDS = {
+    "ping": cmd_ping,
+    "clone": cmd_clone,
+    "workspace-status": cmd_workspace_status,
+}
+
+
+def main(argv: list[str], runner=run_command, root: str = WORKSPACE_ROOT) -> int:
+    """`runner` and `root` are for unit tests that import this file. The command
+    line and the environment cannot change them."""
     if not argv:
         return fail("missing subcommand")
     if len(argv) > MAX_ARGS:
@@ -43,7 +913,11 @@ def main(argv: list[str]) -> int:
     name, args = argv[0], argv[1:]
     if not SUBCOMMAND.fullmatch(name) or name not in COMMANDS:
         return fail("unknown subcommand")
-    return COMMANDS[name](args)
+    try:
+        return COMMANDS[name](args, runner, root)
+    except (Failure, OSError, ValueError) as error:
+        print(f"agentctl: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

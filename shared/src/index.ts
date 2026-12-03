@@ -63,3 +63,19 @@ export {
   type PendingResponse,
   type PendingStatus,
 } from "./actions.js";
+export {
+  activeSessionSchema,
+  auditFindingKindSchema,
+  auditFindingSchema,
+  sanitizeRefName,
+  sanitizeWorkspaceStatus,
+  workspacesResponseSchema,
+  workspaceStatusSchema,
+  workspaceSummarySchema,
+  type ActiveSessionDto,
+  type AuditFinding,
+  type AuditFindingKind,
+  type WorkspacesResponse,
+  type WorkspaceStatus,
+  type WorkspaceSummary,
+} from "./workspaces.js";

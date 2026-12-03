@@ -1049,6 +1049,14 @@ describe("RunAgainTracker", () => {
     });
   });
 
+  it("takes a refusal with no known attempt for the first attempt's", () => {
+    const t = setup();
+    t.store.insert();
+    t.tracker.apply(snapshot([failed({ id: 500 })]), undefined, new Map([[500, 1]]));
+    t.tracker.apply(snapshot([failed({ id: 500, refusal_reason: "Cooldown active." })]));
+    expect(t.row()).toMatchObject({ refusal_reason: "Cooldown active." });
+  });
+
   it("does not take a run older than an earlier timed-out dispatch", () => {
     const t = setup();
     t.store.insert();
