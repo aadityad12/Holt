@@ -20,6 +20,7 @@ import {
   type SocketLock,
 } from "./sockets.js";
 import { getVersion } from "./version.js";
+import { existingWebDistDir } from "./web-static.js";
 
 /**
  * The most time shutdown may take from the signal to the end of cleanup. The
@@ -79,6 +80,8 @@ export interface StartOptions {
    * `owner.tailscale_login`. Tests inject a fake.
    */
   identity?: IdentityCheck;
+  /** Built web/dist directory to serve. Defaults to existingWebDistDir(). */
+  webDistDir?: string;
 }
 
 interface ShutdownParts {
@@ -265,12 +268,14 @@ export async function startServer(
       ntfy: config.ntfy,
       log: logger,
     });
+    const webDistDir = options.webDistDir ?? existingWebDistDir();
     app = buildApp({
       db,
       logger,
       startedAtMs,
       signIn: { publicOrigin: config.public_origin, identity, audit },
       credentialStatus,
+      ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     await app.ready();
 

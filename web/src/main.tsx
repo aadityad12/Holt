@@ -1,6 +1,40 @@
-import { StrictMode } from "react";
+import "@holt/shared";
+import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { z } from "zod";
 import { App } from "./App.js";
+import "./styles/app.css";
+import { registerServiceWorker } from "./sw-register.js";
+import { initTheme } from "./theme.js";
+
+z.config({ jitless: true });
+initTheme();
+
+function Root() {
+  const [applyUpdate, setApplyUpdate] = useState<(() => void) | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let cleanup: (() => void) | undefined;
+    void registerServiceWorker((apply) => {
+      if (active) {
+        setApplyUpdate(() => apply);
+      }
+    }).then((dispose) => {
+      if (!active) {
+        dispose();
+      } else {
+        cleanup = dispose;
+      }
+    });
+    return () => {
+      active = false;
+      cleanup?.();
+    };
+  }, []);
+
+  return <App updateAvailable={applyUpdate !== null} onApplyUpdate={() => applyUpdate?.()} />;
+}
 
 const container = document.getElementById("root");
 if (!container) {
@@ -9,6 +43,6 @@ if (!container) {
 
 createRoot(container).render(
   <StrictMode>
-    <App />
+    <Root />
   </StrictMode>,
 );

@@ -33,6 +33,7 @@ import {
   rawSecurityHeaderLines,
 } from "./security-headers.js";
 import { collectStatus } from "./status.js";
+import { createWebStaticHandler } from "./web-static.js";
 
 /** What sign-in needs. See auth/rules.ts and docs/operations.md, "Sign-in". */
 export interface SignInDependencies {
@@ -70,6 +71,8 @@ export interface AppDependencies {
    * test app does not call GitHub. The running server passes a cached check.
    */
   credentialStatus?: () => Promise<CredentialSummary>;
+  /** Built web/dist directory to serve static assets and SPA fallback from. */
+  webDistDir?: string;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -143,6 +146,10 @@ export function buildApp(deps: AppDependencies): HoltApp {
     });
   const limiter = new PairingLimiter(now);
   const signIn = deps.signIn;
+  const webStatic =
+    deps.webDistDir !== undefined ? createWebStaticHandler(deps.webDistDir) : undefined;
+  const hasWebApp = webStatic !== undefined;
+
   const rules: RequestRules =
     signIn === undefined
       ? DENY_ALL_RULES
@@ -152,6 +159,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
           identity: signIn.identity,
           refusals: new RefusalAudit(signIn.audit, now),
           now,
+          redirectUnauthenticatedHtml: hasWebApp,
         });
   const signedIn = deps.signInGate ?? rules.signedIn;
   // The rules run once per request, from the root hook below, however many
@@ -240,6 +248,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
   // Fastify's default 404 handler puts the raw URL, query string included, in
   // its log line and its response body. Log the path only and send a fixed body.
   app.setNotFoundHandler((request, reply) => {
+    if (webStatic !== undefined) {
+      const handled = webStatic.serveNotFoundFallback(request, reply);
+      if (handled !== undefined) {
+        return handled;
+      }
+    }
     request.log.info(
       { method: request.method, path: sanitizeUrlPath(request.url) },
       "route not found",
@@ -295,7 +309,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
   void app.register(async (pages) => {
     pages.addHook("onRequest", signInGate);
     registerAuditPage(pages, deps.db);
-    registerPairPage(pages);
+    registerPairPage(pages, { redirectTo: hasWebApp ? "/" : "/audit" });
+    if (webStatic !== undefined) {
+      pages.get("/", async (request, reply) => {
+        return webStatic.serveIndex(request, reply) ?? reply.code(404).send({ error: "not_found" });
+      });
+    }
   });
 
   return app;

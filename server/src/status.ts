@@ -1,15 +1,10 @@
+import type { StatusResponse } from "@holt/shared";
 import { UNCHECKED_CREDENTIALS, type CredentialSummary } from "./credentials.js";
 import type { Db } from "./db.js";
 import { schemaVersion } from "./migrate.js";
 import { getVersion } from "./version.js";
 
-export interface StatusResponse {
-  version: string;
-  uptime_seconds: number;
-  database: { state: "ok"; schema_version: number } | { state: "error" };
-  /** Scope check of the service tokens. Never includes a token value. */
-  credentials: CredentialSummary;
-}
+export type { StatusResponse };
 
 /** The body of GET /api/status. Later issues add the sync info. */
 export function collectStatus(
