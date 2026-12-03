@@ -21,8 +21,13 @@ name=github-read
 dir=${CREDENTIALS_DIRECTORY:-}
 [ -n "$dir" ] || die "CREDENTIALS_DIRECTORY is not set"
 case $dir in /*) ;; *) die "CREDENTIALS_DIRECTORY is not a valid directory" ;; esac
+while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do
+  dir=${dir%/}
+done
 case "/$dir/" in */../*) die "CREDENTIALS_DIRECTORY is not a valid directory" ;; esac
 [ ! -L "$dir" ] && [ -d "$dir" ] || die "CREDENTIALS_DIRECTORY is not a directory"
+real_dir=$(cd -P "$dir" 2>/dev/null && pwd -P) || die "CREDENTIALS_DIRECTORY is not a directory"
+[ "$real_dir" = "$dir" ] || die "CREDENTIALS_DIRECTORY contains a symlink"
 file=$dir/$name
 [ ! -L "$file" ] && [ -f "$file" ] || die "credential file $name is a symlink or missing"
 raw=$(/bin/cat "$file") || die "credential file $name cannot be read"

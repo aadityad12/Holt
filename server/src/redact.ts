@@ -28,7 +28,7 @@ const exactSecrets: string[] = [];
 
 /** Remembers one loaded credential so later log and error text loses it. */
 export function rememberSecret(value: string): void {
-  if (value.length < 8 || exactSecrets.includes(value)) {
+  if (value.length === 0 || exactSecrets.includes(value)) {
     return;
   }
   exactSecrets.push(value);

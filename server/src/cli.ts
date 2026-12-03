@@ -323,7 +323,7 @@ function printCheck(io: CliIo, result: CheckResult): void {
 /** Prints a config problem to stderr, one line each, and returns the exit code for it. */
 function reportConfigError(io: CliIo, error: ConfigError, path: string): number {
   for (const line of formatConfigProblems(error, path)) {
-    io.stderr.write(`${line}\n`);
+    io.stderr.write(`${redactText(line)}\n`);
   }
   return EXIT_CONFIG;
 }

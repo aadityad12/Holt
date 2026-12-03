@@ -60,7 +60,7 @@ async function reportStartFailure(error: unknown, configPath: string): Promise<n
   // A missing credential file is not repaired by restarting, same as a bad config.
   const isCredentials = error instanceof CredentialsError;
   const lines = isConfig
-    ? formatConfigProblems(error, configPath)
+    ? formatConfigProblems(error, configPath).map((line) => redactText(line))
     : [
         `holt: failed to start: ${redactText(error instanceof Error ? error.message : String(error))}`,
       ];

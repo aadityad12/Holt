@@ -229,9 +229,9 @@ fi
 # --- credential files and the askpass helper (#7) ---------------------------
 # begin check_credentials
 # The directory is 0700 so it can be searched. Each token file is 0600 root:root.
-# While holt is running, systemd leaves /run/credentials/holt.service on the host as
-# a 0700 root:root mount point, so root can see it and agent is denied. The files
-# inside live in the service's private mount namespace and are not readable here.
+# While holt is running, systemd exposes /run/credentials/holt.service restricted
+# away from unprivileged users such as agent; verify that root sees the directory
+# and agent is denied access to it and its credential files.
 check_credentials() {
   local mode name ask=/usr/local/libexec/holt/holt-askpass file metadata cred_tmp rc
   mode=$(sudo stat -c '%a %U:%G' /etc/holt/credentials 2>/dev/null || true)

@@ -3,6 +3,8 @@ import { chmodSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "no
 import { join } from "node:path";
 import { inspect } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { runCli } from "../src/cli.js";
+import { loadConfig } from "../src/config.js";
 import {
   CredentialsError,
   Secret,
@@ -16,7 +18,13 @@ import {
   type Credentials,
   type FetchLike,
 } from "../src/credentials.js";
-import { setExactSecrets } from "../src/redact.js";
+import {
+  redact as redactObject,
+  redactText,
+  rememberSecret,
+  setExactSecrets,
+} from "../src/redact.js";
+import { startServer } from "../src/runtime.js";
 import { makeTempDir } from "./helpers.js";
 
 const READ = ["ghp", "_", "a".repeat(24)].join("");
@@ -246,12 +254,29 @@ describe("request behaviour", () => {
     );
   });
 
-  it("uses the soonest expiry across differing dates", async () => {
+  it("uses the soonest expiry across differing dates, including a whole-day tie at 14d+1ms vs 14d", async () => {
     const dates = ["2026-12-20T00:00:00Z", "2026-12-11T00:00:00Z", "2026-12-12T00:00:00Z"];
     const { fetchImpl } = recorder((n) => dates[n % 3]);
     const report = await run(fetchImpl);
     const read = report.probes.find((item) => item.name === "github-read");
     expect(read?.state).toBe("warn");
+
+    // 14 days + 1 ms (no warning) first, then exactly 14 days (warning): warning must win.
+    const tieDates = ["2026-12-15T00:00:00.001Z", "2026-12-15T00:00:00.000Z"];
+    const tie = recorder((n) => tieDates[n % 2]);
+    const tieReport = await run(tie.fetchImpl);
+    const tieRead = tieReport.probes.find((item) => item.name === "github-read");
+    expect(tieRead?.state).toBe("warn");
+    expect(tieRead?.detail).toContain("expires in 14 days");
+  });
+
+  it("registers and redacts short non-empty credentials in both text and object keys", () => {
+    setExactSecrets([]);
+    const shortSecret = "s3cr3t7";
+    rememberSecret(shortSecret);
+    expect(redactText(`failed for ${shortSecret}`)).toBe("failed for [redacted]");
+    expect(redactObject({ [shortSecret]: shortSecret })).toEqual({ "[redacted]": "[redacted]" });
+    setExactSecrets([]);
   });
 
   it("warns about an invalid header next to a valid distant one", async () => {
@@ -374,5 +399,42 @@ describe("createCredentialStatus", () => {
     slow = true;
     const stale = await status();
     expect(stale).toEqual(first);
+  });
+
+  it("redacts token-shaped values in config diagnostics and fails closed in NODE_ENV=production", async () => {
+    const dir = makeTempDir();
+    const badPath = join(dir, `bad-${READ}.toml`);
+    let errText = "";
+    const code = await runCli(["check"], {
+      env: { HOLT_CONFIG: badPath },
+      stdout: { write: () => undefined },
+      stderr: {
+        write: (chunk) => {
+          errText += chunk;
+        },
+      },
+    });
+    expect(code).toBe(78);
+    expect(errText).toContain("[redacted]");
+    expect(errText).not.toContain(READ);
+
+    const cfgPath = join(dir, "config.toml");
+    writeFileSync(
+      cfgPath,
+      [
+        'public_origin = "https://holt.example.ts.net"',
+        `data_dir = "${dir}"`,
+        "[listen]",
+        `web_socket = "${join(dir, "web.sock")}"`,
+        `agent_socket = "${join(dir, "agent.sock")}"`,
+        "[ntfy]",
+        'base_url = "http://127.0.0.1:2586"',
+        'topic = "holt-topic"',
+      ].join("\n"),
+    );
+    const config = loadConfig(cfgPath, {});
+    await expect(startServer(config, { env: { NODE_ENV: "production" } })).rejects.toThrow(
+      CredentialsError,
+    );
   });
 });

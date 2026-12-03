@@ -53,7 +53,7 @@ describe("no token literals in tracked files", () => {
       scanned.add(path.split("/")[0] ?? "");
       if (PATTERNS.some((pattern) => pattern.test(text))) hits.push(relative(ROOT, absolute));
     }
-    for (const dir of ["deploy", "docs", "web", "shared", "server"])
+    for (const dir of [".github", "deploy", "docs", "scripts", "web", "shared", "server"])
       expect(scanned.has(dir)).toBe(true);
     expect(hits).toEqual([]);
   });

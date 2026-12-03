@@ -139,9 +139,16 @@ from the box:
 
 ```bash
 topic=$(sudo cat /etc/holt/ntfy-topic)
-curl -H "Authorization: Bearer $(sudo cat /etc/holt/credentials/ntfy-token)" \
-  -d test "https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):8443/$topic"
+{
+  printf 'header = "Authorization: Bearer '
+  sudo tr -d '\r\n' </etc/holt/credentials/ntfy-token
+  printf '"\n'
+} | curl -K - -d test "https://$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")'):8443/$topic"
 ```
+
+Passing the header through `curl -K -` keeps the token out of `ps` arguments.
+Once Holt is installed, you can also run `holt-admin credentials check --send-test`
+through `systemd-run` (see `docs/operations.md`, "Check the scopes").
 
 The same request without the `Authorization` header must get 401 or 403.
 

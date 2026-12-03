@@ -767,9 +767,18 @@ class HoltAskpassTest(unittest.TestCase):
     def test_a_symlink_directory_is_refused(self) -> None:
         link = self.directory.parent / "cred-link"
         link.symlink_to(self.directory, target_is_directory=True)
-        result = run_askpass(link, PASSWORD_PROMPT)
+        for candidate in [str(link), f"{link}/", f"{link}//"]:
+            with self.subTest(candidate=candidate):
+                result = run_askpass(candidate, PASSWORD_PROMPT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(self.read, result.stdout + result.stderr)
+        # A symlinked parent component is also refused.
+        nested = self.directory / "nested"
+        nested.mkdir()
+        (nested / "github-read").write_text(self.read + "\n")
+        parent_link_child = f"{link}/nested"
+        result = run_askpass(parent_link_child, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("not a directory", result.stderr)
         self.assertNotIn(self.read, result.stdout + result.stderr)
         link.unlink()
 

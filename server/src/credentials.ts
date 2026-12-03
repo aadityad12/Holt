@@ -160,11 +160,20 @@ export interface Expiration {
 const EXPIRATION_PATTERN =
   /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})(\.\d+)?\s*(Z|UTC|[+-]\d{2}:?\d{2})$/i;
 
-export function expirationWarning(header: string | null, now: Date): Expiration {
-  if (header === null || header.trim() === "") return { days: null, warning: undefined };
+interface ParsedExpiration extends Expiration {
+  msRemaining: number | null;
+}
+
+function parseExpiration(header: string | null, now: Date): ParsedExpiration {
+  if (header === null || header.trim() === "")
+    return { days: null, warning: undefined, msRemaining: null };
   const match = EXPIRATION_PATTERN.exec(header.trim());
   if (match === null)
-    return { days: null, warning: "expiration header is not a recognizable date" };
+    return {
+      days: null,
+      warning: "expiration header is not a recognizable date",
+      msRemaining: null,
+    };
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
   const fraction = match[7] ?? "";
   const zone = match[8]!.toUpperCase();
@@ -174,7 +183,11 @@ export function expirationWarning(header: string | null, now: Date): Expiration 
     const hh = Number(digits.slice(1, 3));
     const mm = Number(digits.slice(3, 5));
     if (hh > 23 || mm > 59)
-      return { days: null, warning: "expiration header is not a recognizable date" };
+      return {
+        days: null,
+        warning: "expiration header is not a recognizable date",
+        msRemaining: null,
+      };
     offsetMinutes = (digits[0] === "+" ? 1 : -1) * (hh * 60 + mm);
   }
   const local = new Date(Date.UTC(year!, month! - 1, day!, hour!, minute!, second!));
@@ -186,14 +199,23 @@ export function expirationWarning(header: string | null, now: Date): Expiration 
     local.getUTCMinutes() !== minute ||
     local.getUTCSeconds() !== second
   )
-    return { days: null, warning: "expiration header is not a recognizable date" };
+    return {
+      days: null,
+      warning: "expiration header is not a recognizable date",
+      msRemaining: null,
+    };
   const ms = local.getTime() - offsetMinutes * 60_000 + Number(`0${fraction}`) * 1000;
   const msRemaining = ms - now.getTime();
   const days = Math.floor(msRemaining / 86_400_000);
-  if (msRemaining < 0) return { days, warning: "token is expired" };
+  if (msRemaining < 0) return { days, warning: "token is expired", msRemaining };
   if (msRemaining <= EXPIRY_WARN_DAYS * 86_400_000)
-    return { days, warning: `expires in ${days} ${days === 1 ? "day" : "days"}` };
-  return { days, warning: undefined };
+    return { days, warning: `expires in ${days} ${days === 1 ? "day" : "days"}`, msRemaining };
+  return { days, warning: undefined, msRemaining };
+}
+
+export function expirationWarning(header: string | null, now: Date): Expiration {
+  const { days, warning } = parseExpiration(header, now);
+  return { days, warning };
 }
 
 export type ProbeState = "pass" | "fail" | "warn" | "skip";
@@ -346,18 +368,20 @@ interface ExpiryNote {
 
 function combineExpiration(headers: (string | null)[], now: Date): ExpiryNote {
   let days: number | null = null;
+  let earliestMs: number | null = null;
   let warning: string | undefined;
   let invalid = false;
   for (const header of headers) {
-    const parsed = expirationWarning(header, now);
+    const parsed = parseExpiration(header, now);
     if (parsed.warning === "expiration header is not a recognizable date") {
       invalid = true;
       continue;
     }
-    if (parsed.days === null) {
+    if (parsed.msRemaining === null || parsed.days === null) {
       continue;
     }
-    if (days === null || parsed.days < days) {
+    if (earliestMs === null || parsed.msRemaining < earliestMs) {
+      earliestMs = parsed.msRemaining;
       days = parsed.days;
       warning = parsed.warning;
     }

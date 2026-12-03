@@ -149,16 +149,12 @@ sudoedit /etc/holt/config.toml   # set ntfy.topic to that name
 
 ### Check the scopes
 
-systemd loads the credentials as root and puts them in
-`/run/credentials/holt.service`. Because `ProtectSystem=strict` implies
-`PrivateMounts=yes`, the files inside live in the private mount namespace of
-`holt.service`; no process on the host can list them. On the host, systemd
-only leaves a `0700 root:root` mount point at that path while the service runs.
-So `sudo test -d /run/credentials/holt.service` succeeds, `agent` is refused
-with `Permission denied` when it lists it, and a command started from the host
-namespace (for example `sudo -u holt` with `CREDENTIALS_DIRECTORY` set to that
-path) cannot read the tokens either. Run the check in a transient unit that
-loads the same credentials instead:
+systemd loads the credentials as root and exposes them to `holt.service` at
+`/run/credentials/holt.service`, restricting access away from other users such
+as `agent` (via unit mount permissions and ACLs). Because host-namespace access
+to `/run/credentials/holt.service` depends on the systemd version and mount
+settings, run the scope check in a transient unit that loads the same
+credentials:
 
 ```sh
 sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
@@ -174,15 +170,17 @@ are fixed in the program, not settings, so the check cannot be pointed at a
 different repository. `github-dispatch`
 must get 200 for Actions runs of `act.yml` on `aadityad12/oss-scout-data` and
 of `nightly.yml` on `aadityad12/oss-scout`, and 403 for the contents call. A
-403 here is the proof the token is not allowed to do the other job. ntfy must
-answer `/v1/health`. The command prints `PASS`, `WARN`, `SKIP` or `FAIL` and
-exits `1` when something failed. A warning (14 days or fewer, or an unreadable
-expiration header) does not by itself fail the command.
+403 here is the expected observation when a token is not allowed to do the other
+job. ntfy must answer `/v1/health`. The command prints `PASS`, `WARN`, `SKIP` or
+`FAIL` and exits `1` when something failed. A warning (14 days or fewer, or an
+unreadable expiration header) does not by itself fail the command.
 
 The GET probes report observed HTTP status codes; a `200` or `403` does not
-prove the token's complete permissions. Confirm in GitHub token settings that
-the dispatch token has Actions write access on both named repositories and
-that neither GitHub token has Contents write access.
+prove the token's complete permissions (GitHub can also return `403` on rate
+limits, and `aadityad12/oss-scout` is public so `200` on `nightly.yml` runs is
+expected for any token). Confirm in GitHub token settings that the dispatch
+token has Actions write access on both named repositories and that neither
+GitHub token has Contents write access.
 
 `--send-test` also publishes one message, `holt credentials check`, to
 `ntfy.topic`. Without the flag, nothing is published:
