@@ -11,6 +11,9 @@ import { createTailnetIdentity } from "./identity/tailscale.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
+import type { RunsService, ScoutSyncService } from "./scout/routes.js";
+import { RunsPoller } from "./scout/runs.js";
+import { ScoutSync } from "./scout/sync.js";
 import {
   acquireSocketLock,
   assertDistinctSocketFiles,
@@ -82,12 +85,27 @@ export interface StartOptions {
   identity?: IdentityCheck;
   /** Built web/dist directory to serve. Defaults to existingWebDistDir(). */
   webDistDir?: string;
+  /**
+   * Starts the periodic scout data sync and the runs poller once the server
+   * listens. The process entrypoint sets this. In-process tests leave it unset,
+   * so they run no git and call no GitHub API.
+   */
+  startBackground?: boolean;
+  /** Replaces the scout data sync. Tests inject one. */
+  scoutSync?: ScoutSyncService;
+  /** Replaces the runs poller. Tests inject one. */
+  runsPoller?: RunsService;
 }
 
 interface ShutdownParts {
   app: { close: () => PromiseLike<unknown>; server: Server };
   db: Db;
   extraServers: Server[];
+  /**
+   * Stops timers, git commands and polls. Called first, so a request waiting
+   * for a sync is answered and can drain.
+   */
+  stopBackground?: () => Promise<unknown>;
   /** The start-up lock for the web socket, released last. */
   lock?: SocketLock;
   /** How long open requests may keep running before they are closed. */
@@ -118,6 +136,7 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
     cleanupMs = CLEANUP_RESERVE_MS,
     log,
     beforeDbClose,
+    stopBackground,
   } = parts;
   const deadline = performance.now() + timeoutMs + cleanupMs;
   const remainingCleanupMs = () =>
@@ -126,7 +145,8 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
   // listener is not Fastify's at all. Close them explicitly, and below drop
   // their connections, instead of relying on what app.close() does.
   const servers = [app.server, ...extraServers];
-  const closing = Promise.all([app.close(), ...servers.map(closeServer)]);
+  const background = stopBackground?.();
+  const closing = Promise.all([app.close(), ...servers.map(closeServer), background]);
 
   // A keep-alive connection turns idle only after its last response, so keep
   // closing idle ones until the servers have stopped.
@@ -246,6 +266,7 @@ export async function startServer(
   const extraServers: Server[] = [];
   let db: Db | undefined;
   let app: HoltApp | undefined;
+  let stopBackground: (() => Promise<unknown>) | undefined;
 
   try {
     await removeStaleSocket(config.listen.web_socket);
@@ -269,15 +290,25 @@ export async function startServer(
       log: logger,
     });
     const webDistDir = options.webDistDir ?? existingWebDistDir();
+    const scoutSync =
+      options.scoutSync ?? new ScoutSync({ config: config.scout, dataDir, env, logger });
+    const runsPoller =
+      options.runsPoller ??
+      new RunsPoller({ config: config.scout, credential: credentials?.githubDispatch, logger });
+    stopBackground = () => Promise.all([scoutSync.stop(), runsPoller.stop()]);
     app = buildApp({
       db,
       logger,
       startedAtMs,
       signIn: { publicOrigin: config.public_origin, identity, audit },
       credentialStatus,
+      scout: { sync: scoutSync, runs: runsPoller, dataRepo: config.scout.data_repo },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     await app.ready();
+    // Before anything listens, so the first request already sees the saved data.
+    // Local files and git only: it does not wait on the network.
+    await scoutSync.loadCached();
 
     await listenOnUnixSocket(app.server, config.listen.web_socket);
     logger.info({ socket: config.listen.web_socket }, "listening on unix socket");
@@ -323,8 +354,15 @@ export async function startServer(
 
     await notifyReady(env, logger, options.notifyExec);
 
+    // After readiness: neither waits on the network, and neither delays start-up.
+    if (options.startBackground === true) {
+      scoutSync.start();
+      runsPoller.start();
+    }
+
     const runningApp = app;
     const runningDb = db;
+    const stopRunning = stopBackground;
     const { drainMs, cleanupMs } = splitShutdownBudget(
       options.shutdownTimeoutMs ?? SHUTDOWN_TIMEOUT_MS,
     );
@@ -342,6 +380,7 @@ export async function startServer(
           timeoutMs: drainMs,
           cleanupMs,
           log: runningApp.log,
+          stopBackground: stopRunning,
           beforeDbClose: ({ forced, busyTimeoutMs }) => {
             runningDb.pragma(`busy_timeout = ${busyTimeoutMs}`);
             const detail: Record<string, unknown> = {
@@ -356,6 +395,7 @@ export async function startServer(
         })),
     };
   } catch (error) {
+    await stopBackground?.().catch(() => undefined);
     await app?.close().catch(() => undefined);
     // The web server is bound by hand: close it explicitly, whatever app.close() did.
     if (app !== undefined) {

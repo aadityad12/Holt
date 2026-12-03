@@ -8,7 +8,7 @@ import {
 import { CredentialsError } from "./credentials.js";
 import { redactText } from "./redact.js";
 import { isEntrypoint } from "./entrypoint.js";
-import { startServer, type RunningServer } from "./runtime.js";
+import { startServer, type RunningServer, type StartOptions } from "./runtime.js";
 
 export { getVersion } from "./version.js";
 
@@ -150,10 +150,23 @@ export async function runServer(options: RunServerOptions): Promise<void> {
   }
 }
 
+/**
+ * How the real process starts the server. `HOLT_SCOUT_BACKGROUND=0` turns off
+ * the periodic scout sync and runs poll, for tests and local development. It is
+ * ignored when `NODE_ENV` is `production`.
+ */
+export function entrypointStartOptions(env: NodeJS.ProcessEnv): StartOptions {
+  return {
+    env,
+    requireCredentials: true,
+    startBackground: env["NODE_ENV"] === "production" || env["HOLT_SCOUT_BACKGROUND"] !== "0",
+  };
+}
+
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const configPath = resolveConfigPath(env);
   await runServer({
-    startServer: () => startServer(loadConfig(configPath, env), { env, requireCredentials: true }),
+    startServer: () => startServer(loadConfig(configPath, env), entrypointStartOptions(env)),
     reportStartFailure: (error) => reportStartFailure(error, configPath),
     exit: (code) => process.exit(code),
   });

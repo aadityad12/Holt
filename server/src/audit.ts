@@ -70,6 +70,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "pair.failed": ["reason", "locked"],
   "session.revoke": ["session_id", "all", "count", "sudo_user"],
   "request.refused": ["check", "reason", "method", "route", "suppressed"],
+  "scout.sync": ["commit", "schema", "error"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {

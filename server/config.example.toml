@@ -23,3 +23,11 @@ tailscale_login = "" # used by the sign-in issue
 # topic is the name in /etc/holt/ntfy-topic. Empty until you copy it here.
 base_url = "http://127.0.0.1:2586"
 topic = ""
+
+[scout]
+# The data repository is copied read-only into <data_dir>/data-repo and only
+# dashboard.json is read from it (docs/operations.md, "Scout data").
+data_repo = "aadityad12/oss-scout-data"
+data_branch = "claude/scout-data"
+tool_repo = "aadityad12/oss-scout" # its nightly.yml runs are shown
+sync_interval_seconds = 120         # 10 to 86400

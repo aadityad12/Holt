@@ -27,6 +27,7 @@ import type { Db } from "./db.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { knownErrorCode } from "./logger.js";
 import { sanitizeUrlPath } from "./safe-url.js";
+import { registerScoutApi, type ScoutServices } from "./scout/routes.js";
 import {
   applySecurityHeaders,
   enforceSecurityHeadersAtWrite,
@@ -73,6 +74,8 @@ export interface AppDependencies {
   credentialStatus?: () => Promise<CredentialSummary>;
   /** Built web/dist directory to serve static assets and SPA fallback from. */
   webDistDir?: string;
+  /** The scout data copy and the runs poller. Without it, their routes are not registered. */
+  scout?: ScoutServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -182,6 +185,8 @@ export function buildApp(deps: AppDependencies): HoltApp {
     // Every request gets a fresh id. A client-supplied id is never trusted.
     genReqId: () => randomUUID(),
     requestIdHeader: false,
+    // A scout slug (owner__repo__number) can be longer than the default of 100.
+    routerOptions: { maxParamLength: 256 },
     clientErrorHandler: (error, socket) => {
       rejectClientError(deps.logger, error, socket);
     },
@@ -303,6 +308,13 @@ export function buildApp(deps: AppDependencies): HoltApp {
       );
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
+      if (deps.scout !== undefined) {
+        registerScoutApi(api, {
+          ...deps.scout,
+          audit: signIn?.audit ?? refuseAudit,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
     },
     { prefix: "/api" },
   );
