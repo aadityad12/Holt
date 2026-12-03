@@ -1,15 +1,25 @@
 import { isValidScoutSlug } from "@holt/shared";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import type { AuditFn } from "../audit.js";
-import { peerOf } from "../auth/rules.js";
+import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
 import type { RunsPoller } from "./runs.js";
 import type { ScoutSync } from "./sync.js";
 
 export type ScoutSyncService = Pick<
   ScoutSync,
-  "start" | "stop" | "loadCached" | "syncFromApi" | "summary" | "item" | "status"
+  | "start"
+  | "stop"
+  | "loadCached"
+  | "syncFromApi"
+  | "syncAfterCurrent"
+  | "summary"
+  | "item"
+  | "status"
 >;
-export type RunsService = Pick<RunsPoller, "start" | "stop" | "getSnapshot">;
+export type RunsService = Pick<
+  RunsPoller,
+  "start" | "stop" | "getSnapshot" | "onUpdate" | "pollNow" | "expectRuns"
+>;
 
 export interface ScoutServices {
   sync: ScoutSyncService;
@@ -46,14 +56,7 @@ function isEmptyBody(body: unknown): boolean {
 
 /** The scout routes, under /api. The plugin's hooks require sign-in. */
 export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencies): void {
-  // A same-origin GET sends no Origin. One that does send it must send ours.
-  const onRequest = async (request: FastifyRequest, reply: FastifyReply) => {
-    const { origin } = request.headers;
-    if (origin !== undefined && origin !== deps.publicOrigin) {
-      return reply.code(403).header("cache-control", "no-store").send({ error: "forbidden" });
-    }
-    return undefined;
-  };
+  const onRequest = refuseForeignOrigin(deps.publicOrigin);
 
   api.get("/scout", { onRequest }, async (_request, reply) => {
     reply.header("cache-control", "no-store");

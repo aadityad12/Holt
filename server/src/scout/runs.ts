@@ -15,7 +15,7 @@ const TOO_LARGE_ERROR = "GitHub response exceeded size limit";
 const UNEXPECTED_BODY_ERROR = "GitHub answered with an unexpected body";
 
 /** A run in one of these states is not finished, so polling is faster. */
-const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
+export const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
   "queued",
   "in_progress",
   "waiting",
@@ -134,6 +134,7 @@ export class RunsPoller {
   private inflight: Promise<RunsResponse> | undefined;
   private periodic = false;
   private cancelTimer: (() => void) | undefined;
+  private expecting: () => boolean = () => false;
 
   constructor(private readonly options: RunsPollerOptions) {
     const { data_repo: data, tool_repo: tool } = options.config;
@@ -170,6 +171,14 @@ export class RunsPoller {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  /**
+   * While `expecting` returns true, polls at the active rate even though no
+   * listed run is active yet: a run just dispatched takes a moment to appear.
+   */
+  expectRuns(expecting: () => boolean): void {
+    this.expecting = expecting;
   }
 
   /** Polls, or joins the poll already running. Never rejects. */
@@ -222,9 +231,11 @@ export class RunsPoller {
   }
 
   private intervalMs(): number {
-    const active = this.workflows.some((workflow) =>
-      workflow.runs.some((run) => ACTIVE_STATUSES.has(run.status ?? "")),
-    );
+    const active =
+      this.expecting() ||
+      this.workflows.some((workflow) =>
+        workflow.runs.some((run) => ACTIVE_STATUSES.has(run.status ?? "")),
+      );
     return active ? ACTIVE_POLL_MS : IDLE_POLL_MS;
   }
 

@@ -430,12 +430,12 @@ describe("holt-admin migrate", () => {
     const first = await run(["migrate"], { HOLT_CONFIG: config });
     expect(first).toMatchObject({
       code: 0,
-      stdout: "applied 3 migration(s), schema version 3\n",
+      stdout: "applied 4 migration(s), schema version 4\n",
     });
     const second = await run(["migrate"], { HOLT_CONFIG: config });
     expect(second).toMatchObject({
       code: 0,
-      stdout: "applied 0 migration(s), schema version 3\n",
+      stdout: "applied 0 migration(s), schema version 4\n",
     });
   });
 

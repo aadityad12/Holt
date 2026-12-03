@@ -50,6 +50,12 @@ export function buildPlainEntrypoint(): string {
     mkdirSync(dirname(out), { recursive: true });
     writeFileSync(out, outputText);
   }
+  // The vendored contract, which tsc copies to dist/ because it is imported.
+  mkdirSync(join(root, "src", "contract"), { recursive: true });
+  copyFileSync(
+    join(srcDir, "contract", "act-dispatch.json"),
+    join(root, "src", "contract", "act-dispatch.json"),
+  );
   // "type": "module", the version, and the dependencies, found as from server/.
   copyFileSync(join(serverDir, "package.json"), join(root, "package.json"));
   symlinkSync(join(serverDir, "node_modules"), join(root, "node_modules"));

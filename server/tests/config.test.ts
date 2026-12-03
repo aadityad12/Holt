@@ -64,7 +64,27 @@ describe("config parsing", () => {
         tool_repo: "aadityad12/oss-scout",
         sync_interval_seconds: 120,
       },
+      actions: { enabled: ["later", "skip", "pair", "unpair"] },
     });
+  });
+
+  it("reads [actions] enabled, an empty list included", () => {
+    const enabled = (list: string) =>
+      accepted(`public_origin = "https://holt.example.ts.net"\n[actions]\nenabled = ${list}`)
+        .actions.enabled;
+    expect(enabled('["later", "submit"]')).toEqual(["later", "submit"]);
+    expect(enabled("[]")).toEqual([]);
+    expect(enabled('["merge"]')).toEqual(["merge"]);
+  });
+
+  it.each([
+    ['enabled = "later"', "actions.enabled: must be a list of action names"],
+    ["enabled = [1]", "actions.enabled.0: must be a string"],
+    ['enabled = [""]', "actions.enabled.0: must not be empty"],
+    ["other = true", "actions.other: unknown key"],
+  ])("refuses [actions] %s", (line, problem) => {
+    const text = `public_origin = "https://holt.example.ts.net"\n[actions]\n${line}`;
+    expect(() => parseConfig(text, {})).toThrow(problem);
   });
 
   it("fills defaults when only public_origin is given", () => {

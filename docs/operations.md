@@ -411,6 +411,123 @@ While a sync runs, `ps -eo args | grep '[g]it '` must show no token. To test a
 change end to end, push to the data branch (or wait for the nightly run), call
 `POST /api/sync`, and the new `generated_at` shows in `GET /api/scout`.
 
+## Scout actions
+
+Every GitHub write the owner approves goes through one door: the `act.yml`
+workflow of `scout.data_repo`. Holt only starts that workflow, with the
+`github-dispatch` token. It never writes `state.json` or any other file of the
+data repository.
+
+The contract with `act.yml` (actions, which take no text, the key pattern, the
+limits, the workflow file, ref and input names) is
+`server/src/contract/act-dispatch.json`, a byte-for-byte copy of
+`contract/act-dispatch.json` in `oss-scout`. CI runs `scripts/check-contract.sh`,
+which downloads that file and fails when the copy differs. Holt accepts the
+actions that are both in the contract and in `[actions] enabled`.
+
+Skip turns a suggestion down for good. Later snoozes it for 3 days.
+
+### `POST /api/actions`
+
+The body is `{"key": "owner/repo#12", "action": "later", "title": "...", "body": "..."}`
+with `Content-Type: application/json`, behind sign-in and the Origin check. The
+checks are those of the dashboard Worker in `oss-scout`:
+
+- `key` is `owner/repo#number`, with no `.` or `..` part.
+- `prepare`, `pair`, `unpair`, `feature`, `unfeature` and `refresh` ignore
+  `title` and `body` and send empty strings.
+- `summary` needs a `body` of one line, at most 200 characters (empty removes
+  it), and ignores `title`.
+- Other actions take an optional `title` of at most 256 characters and `body` of
+  at most 60000 characters, whose base64 form is at most 60000 characters too.
+- A `key` that contains a loaded credential or something that looks like a token
+  is a `bad key`. It is not stored, and the audit log has it redacted.
+- `dry_run` is always `"false"`. Nothing in the request can change it, and the
+  actor is the signed-in session.
+
+| Status | `error`                                                 | Meaning                                             |
+| ------ | ------------------------------------------------------- | --------------------------------------------------- |
+| `200`  |                                                         | GitHub accepted it: `{"ok":true,"pending":{...}}`   |
+| `400`  | `bad key`, `bad action`, or which text limit was passed | nothing was sent                                    |
+| `409`  | `an action is already running for this item`            | nothing was sent                                    |
+| `413`  | `request too large`                                     | over 200000 bytes                                   |
+| `415`  | `unsupported_media_type`                                | not sent as JSON                                    |
+| `502`  | `GitHub refused the request (<status>)`, below `500`    | the action is listed as `failed` and can be retried |
+| `502`  | `GitHub refused the request (<status>)`, `500` or above | it may have started: the action stays `dispatched`  |
+| `502`  | `GitHub did not confirm the request; check GitHub`      | it may have started: the action stays `dispatched`  |
+| `503`  | no `github-dispatch` credential, or no audit record     | nothing was sent                                    |
+
+Every refusal has the shape `{"ok":false,"error":"..."}`, except the sign-in,
+Origin and `415` refusals every route shares, and a request whose framing is
+wrong, such as a `Content-Length` that does not match (`400`,
+`{"error":"bad_request"}`). GitHub's response body is never read or passed on.
+
+A `5xx` answer, a timeout or a broken connection does not say whether GitHub
+started the workflow. Holt therefore keeps the item reserved, so a retry answers
+`409`, and looks for the run like for any dispatch. If GitHub did start it, the action
+follows that run. If no run appears, it becomes `timed_out` after 30 minutes
+and the item can be used again.
+
+### Pending actions
+
+A run takes a minute or more, and runs queue behind each other, so each dispatch
+is a row of `pending_actions`, written before GitHub is asked. An item has at
+most one unfinished action. Holt finds the run in the runs it already polls
+(every 15 seconds while an action is unfinished) by its title,
+`act: <action> <key>`, the event `workflow_dispatch`, and a start no earlier
+than 5 seconds before the dispatch. The oldest action takes the oldest such run
+(the lower run id when two started in the same second), and a run belongs to one
+action only.
+
+| Status       | Meaning                                                                 |
+| ------------ | ----------------------------------------------------------------------- |
+| `dispatched` | sent, or possibly sent, and no run seen yet                             |
+| `running`    | the run is queued or running, or it succeeded and Holt is still syncing |
+| `succeeded`  | the run succeeded and the sync that followed has ended                  |
+| `failed`     | GitHub refused with a status below `500`, or the run did not succeed    |
+| `timed_out`  | no finished run after 30 minutes: `check GitHub`                        |
+
+After a successful run Holt syncs the scout data before it ends the action, so
+the item stays reserved while the data on screen is out of date. A sync that
+fails still ends the action, because the run did succeed. If the server stops
+during the sync, the row stays marked as syncing, and the next start syncs again
+after its first runs poll. While it is marked, neither the server nor
+`holt-admin` times it out, however long the sync takes.
+
+A dry run from `holt-admin` has a row too. Its run has the same title as a real
+one, `act: <action> <key>`, so an item has one unfinished action of either kind:
+while a dry run is unfinished a real action on that item answers `409`, and the
+other way round. Once the dry run has ended, its run stays its own and no later
+action can take it. A dry run causes no sync and is not listed.
+
+`GET /api/pending` returns `{"pending":[...]}`: the unfinished actions and those
+finished in the last 24 hours, newest first. Each has `id`, `key`, `action`,
+`dispatched_at`, `run_id`, `run_url` (the run's page, once matched), `status`,
+`finished_at` and `error`.
+
+### Smoke test: `holt-admin dispatch`
+
+`holt-admin dispatch` makes the same checks and the same call. With `--dry-run`
+the workflow is told not to write anything, and the action is not listed, but it
+holds its item until its run ends (see [Pending actions](#pending-actions)).
+Without it the action is real. Either way the running server tracks the run. The
+command needs the credentials, so run it like the scope check:
+
+```sh
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
+  -p LoadCredential=github-read:/etc/holt/credentials/github-read \
+  -p LoadCredential=github-dispatch:/etc/holt/credentials/github-dispatch \
+  -p LoadCredential=ntfy-token:/etc/holt/credentials/ntfy-token \
+  /usr/local/bin/holt-admin dispatch --key '<owner/repo#n>' --action later --dry-run
+```
+
+Use the key of a real suggestion. GitHub should show a run named
+`act: later <key>` that finishes green, and `state.json` should not change.
+`--title` and `--body` are optional. The command exits `0` when GitHub accepted
+the dispatch, `1` when a check or GitHub refused it, `64` for a bad command line
+and `78` for a bad config. After `GitHub did not confirm the request`, or a
+refusal with a status of `500` or above, look at GitHub before you try again.
+
 ## Check
 
 `holt-admin check` runs as the `holt` user and prints one line per check:
@@ -418,7 +535,7 @@ change end to end, push to the data branch (or wait for the nightly run), call
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 2, mode 600
+PASS database: holt.db opens, schema version 4, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```
@@ -709,18 +826,38 @@ so a request without a valid session answers `401`.
 
 ### What is recorded
 
-| Action               | Actor          | When                                                                                                                       | `detail` keys                                       |
-| -------------------- | -------------- | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `server.start`       | `system`       | every listener is up, before systemd is told the server is ready                                                           | `version`, `schema_version`, `migrations_applied`   |
-| `server.stop`        | `system`       | after open requests are done (or cut off), just before the database closes                                                 | `signal`, `forced`, `uptime_seconds`                |
-| `admin.migrate`      | `admin:<user>` | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                 | `command`, `applied`, `schema_version`, `sudo_user` |
-| `admin.audit_verify` | `admin:<user>` | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                        | `rows`, `broken_id`, `sudo_user`                    |
-| `pair.create`        | `admin:<user>` | after `holt-admin pair` prints a code (the code is never stored)                                                           | `expires_at`, `sudo_user`                           |
-| `pair.ok`            | `owner`        | a code was redeemed and a session created                                                                                  | `session_id`, `device_label`                        |
-| `pair.failed`        | `owner`        | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout | `reason`, `locked`                                  |
-| `session.revoke`     | `admin:<user>` | after `holt-admin revoke`                                                                                                  | `session_id`, `all`, `count`, `sudo_user`           |
-| `request.refused`    | `system`       | the identity check or the Origin check refused a request (a missing or bad cookie is a plain `401` and is not recorded)    | `check`, `reason`, `method`, `route`, `suppressed`  |
-| `scout.sync`         | `owner`        | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                          | `commit`, `schema`, `error`                         |
+| Action                  | Actor                              | When                                                                                                                                      | `detail` keys                                       |
+| ----------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `server.start`          | `system`                           | every listener is up, before systemd is told the server is ready                                                                          | `version`, `schema_version`, `migrations_applied`   |
+| `server.stop`           | `system`                           | after open requests are done (or cut off), just before the database closes                                                                | `signal`, `forced`, `uptime_seconds`                |
+| `admin.migrate`         | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                | `command`, `applied`, `schema_version`, `sudo_user` |
+| `admin.audit_verify`    | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                       | `rows`, `broken_id`, `sudo_user`                    |
+| `pair.create`           | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored)                                                                          | `expires_at`, `sudo_user`                           |
+| `pair.ok`               | `owner`                            | a code was redeemed and a session created                                                                                                 | `session_id`, `device_label`                        |
+| `pair.failed`           | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                | `reason`, `locked`                                  |
+| `session.revoke`        | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                 | `session_id`, `all`, `count`, `sudo_user`           |
+| `request.refused`       | `system`                           | the identity or Origin check refused a request, or `POST /api/actions` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`  |
+| `scout.sync`            | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                         | `commit`, `schema`, `error`                         |
+| `action.dispatch_start` | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                       | see below                                           |
+| `action.dispatch`       | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                   | see below                                           |
+| `action.run_matched`    | `system`                           | a pending action was matched to its `act.yml` run                                                                                         | see below                                           |
+| `action.run_finished`   | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                 | see below                                           |
+
+The two dispatch rows have the item's key as `target` and the details `key`,
+`action`, `title_length`, `body_length` (in characters), `body_sha256` and, when
+they apply, `pending_id`, `dry_run` and `sudo_user`. `action.dispatch` also has
+`reason` for a refusal or error, and `run_id`, which is `null` because GitHub
+has not started a run yet when it is written (`pending_actions` gets it later).
+A title or body that is not text counts as empty. `key` and `action` are cut to
+140 and 32 characters of printable ASCII. A request refused by sign-in, the
+Origin check or `415` never reaches these rows: it is a `request.refused` row,
+and its body is never read.
+
+The two `action.run_*` rows have the peer `local`, the item's key as `target`
+and the details `pending_id`, `key`, `action`, `run_id`, `status`, `dry_run`
+and, for a failure or a timeout, `reason`. `run_id` is `null` when an action
+timed out before any run was seen. A dispatch GitHub refused with a status below
+`500` has no run, so its `action.dispatch` row is its record.
 
 The actor of the `pair.ok` and `pair.failed` rows is always `owner`: nothing
 the caller sends becomes an actor (`pair.create` is written by `holt-admin`,
@@ -731,9 +868,10 @@ could not be written; the caller sees the same `401` as for a wrong code) or
 follow). `pair.ok` records the device name, which is `unnamed device` when the
 name sent would reveal a pairing code. `request.refused` rows are limited to
 one per minute for each check, reason and peer and 20 per minute in all, and
-`suppressed` counts those left out.
+`suppressed` counts those left out. For a `401` the `check` is `session`
+(`no_session`), and for a `415` it is `content_type` (`not_json`).
 
-Later issues add their own actions (`dispatch.later`, `session.start`, `terminal.open`, `owner_shell.open`,
+Later issues add their own actions (`session.start`, `terminal.open`, `owner_shell.open`,
 `publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
 caller sets it. A failed write never stops the server or a command: the server
 logs `audit write failed`, and `holt-admin` prints a warning on `stderr` and
@@ -858,6 +996,12 @@ The `[scout]` section (see [Scout data](#scout-data)):
 | `scout.data_branch`           | `claude/scout-data`         | the branch copied                         |
 | `scout.tool_repo`             | `aadityad12/oss-scout`      | `owner/repo` whose `nightly.yml` is shown |
 | `scout.sync_interval_seconds` | `120`                       | whole seconds from 10 to 86400            |
+
+The `[actions]` section (see [Scout actions](#scout-actions)):
+
+| Key               | Default                               | Notes                                                           |
+| ----------------- | ------------------------------------- | --------------------------------------------------------------- |
+| `actions.enabled` | `["later", "skip", "pair", "unpair"]` | names outside the contract are ignored. `[]` refuses everything |
 
 `data_dir` also holds the `data-repo` copy. `holt-admin credentials check`
 always probes the repositories named under [Check the scopes](#check-the-scopes),

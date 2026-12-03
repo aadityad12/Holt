@@ -235,6 +235,18 @@ describe("polling cadence", () => {
   });
 });
 
+describe("expectRuns", () => {
+  it("polls at the active rate while a run is expected, though none is listed", async () => {
+    const { fetchFn } = fakeGitHub(() => json([]));
+    const { poller } = makePoller({ fetchFn });
+    let expected = true;
+    poller.expectRuns(() => expected);
+    expect((await poller.pollNow()).poll_interval_seconds).toBe(ACTIVE_POLL_MS / 1000);
+    expected = false;
+    expect((await poller.pollNow()).poll_interval_seconds).toBe(IDLE_POLL_MS / 1000);
+  });
+});
+
 describe("failures", () => {
   it("keeps the cached runs and never reads or shows an error body", async () => {
     let fail = false;

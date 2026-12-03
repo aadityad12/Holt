@@ -24,6 +24,7 @@ import {
 import { SessionConnections } from "./auth/sessions.js";
 import { UNCHECKED_CREDENTIALS, type CredentialSummary } from "./credentials.js";
 import type { Db } from "./db.js";
+import { registerActionApi, type ActionServices } from "./dispatch/routes.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { knownErrorCode } from "./logger.js";
 import { sanitizeUrlPath } from "./safe-url.js";
@@ -76,6 +77,8 @@ export interface AppDependencies {
   webDistDir?: string;
   /** The scout data copy and the runs poller. Without it, their routes are not registered. */
   scout?: ScoutServices;
+  /** The `act.yml` dispatcher and its pending actions. Without them, no action routes. */
+  actions?: ActionServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -312,6 +315,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
         registerScoutApi(api, {
           ...deps.scout,
           audit: signIn?.audit ?? refuseAudit,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.actions !== undefined) {
+        registerActionApi(api, {
+          ...deps.actions,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }
