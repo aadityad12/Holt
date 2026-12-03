@@ -25,6 +25,9 @@ export const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
 
 const RUNS_PER_WORKFLOW = 10;
 const MAX_ERROR_CHARS = 300;
+const MAX_REFUSAL_CACHE_ENTRIES = 50;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
 
 export const NO_CREDENTIAL_ERROR = "github-dispatch credential is not configured";
 
@@ -37,11 +40,29 @@ const upstreamSchema = z.object({
       // Clients link to it, so nothing but a GitHub page may pass.
       html_url: z.string().startsWith("https://github.com/"),
       created_at: z.string(),
+      updated_at: z.string().nullable().optional(),
       display_title: z.string(),
       event: z.string(),
     }),
   ),
 });
+
+const jobsResponseSchema = z.object({
+  jobs: z.array(
+    z.object({
+      id: z.number().int(),
+      name: z.string(),
+      conclusion: z.string().nullable(),
+    }),
+  ),
+});
+
+const annotationsResponseSchema = z.array(
+  z.object({
+    title: z.string().nullable().optional(),
+    message: z.string().nullable().optional(),
+  }),
+);
 
 interface WorkflowState {
   readonly name: WorkflowName;
@@ -109,6 +130,19 @@ async function readBounded(response: Response, maxBytes: number): Promise<string
   }
 }
 
+function hasFailed(run: WorkflowRun): boolean {
+  return run.status === "completed" && run.conclusion === "failure";
+}
+
+function githubHeaders(credential: Secret): Record<string, string> {
+  return {
+    Accept: "application/vnd.github+json",
+    Authorization: bearerAuthorization(credential),
+    "User-Agent": "holt",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+}
+
 /** The parsed JSON, or undefined when the text is not JSON. */
 function parseJson(text: string): unknown {
   try {
@@ -134,7 +168,9 @@ export class RunsPoller {
   private inflight: Promise<RunsResponse> | undefined;
   private periodic = false;
   private cancelTimer: (() => void) | undefined;
-  private expecting: () => boolean = () => false;
+  private readonly expecting: (() => boolean)[] = [];
+  /** Why the gate refused a nightly run, by run id. Null: it did not. */
+  private readonly refusals = new Map<number, string | null>();
 
   constructor(private readonly options: RunsPollerOptions) {
     const { data_repo: data, tool_repo: tool } = options.config;
@@ -174,11 +210,11 @@ export class RunsPoller {
   }
 
   /**
-   * While `expecting` returns true, polls at the active rate even though no
+   * While any `expecting` returns true, polls at the active rate even though no
    * listed run is active yet: a run just dispatched takes a moment to appear.
    */
   expectRuns(expecting: () => boolean): void {
-    this.expecting = expecting;
+    this.expecting.push(expecting);
   }
 
   /** Polls, or joins the poll already running. Never rejects. */
@@ -232,7 +268,7 @@ export class RunsPoller {
 
   private intervalMs(): number {
     const active =
-      this.expecting() ||
+      this.expecting.some((check) => check()) ||
       this.workflows.some((workflow) =>
         workflow.runs.some((run) => ACTIVE_STATUSES.has(run.status ?? "")),
       );
@@ -256,14 +292,16 @@ export class RunsPoller {
     return snapshot;
   }
 
+  private requestSignal(): AbortSignal {
+    return AbortSignal.any([
+      this.abort.signal,
+      AbortSignal.timeout(this.options.timeoutMs ?? RUNS_TIMEOUT_MS),
+    ]);
+  }
+
   /** One conditional request. On any failure the cached runs are kept. */
   private async poll(workflow: WorkflowState, credential: Secret): Promise<void> {
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      Authorization: bearerAuthorization(credential),
-      "User-Agent": "holt",
-      "X-GitHub-Api-Version": "2022-11-28",
-    };
+    const headers = githubHeaders(credential);
     if (workflow.etag !== undefined) {
       headers["If-None-Match"] = workflow.etag;
     }
@@ -274,16 +312,15 @@ export class RunsPoller {
         headers,
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.any([
-          this.abort.signal,
-          AbortSignal.timeout(this.options.timeoutMs ?? RUNS_TIMEOUT_MS),
-        ]),
+        signal: this.requestSignal(),
       });
       if (response.status !== 200) {
         // The body is not read: GitHub's error text must not reach a log or a client.
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 304) {
           workflow.etag = response.headers.get("etag") || workflow.etag;
+          // A refusal lookup that failed is tried again, though the list is unchanged.
+          workflow.runs = await this.withRefusalReasons(workflow.name, workflow.runs, credential);
           this.record(workflow, undefined);
         } else {
           this.record(workflow, `GitHub answered ${response.status}`);
@@ -303,9 +340,14 @@ export class RunsPoller {
         this.record(workflow, UNEXPECTED_BODY_ERROR);
         return;
       }
-      workflow.runs = body.data.workflow_runs
+      const runs = body.data.workflow_runs
         .slice(0, RUNS_PER_WORKFLOW)
-        .map((run) => ({ ...run, workflow: workflow.name }));
+        .map(({ updated_at: updatedAt, ...run }) => ({
+          ...run,
+          ...(updatedAt === undefined ? {} : { updated_at: updatedAt }),
+          workflow: workflow.name,
+        }));
+      workflow.runs = await this.withRefusalReasons(workflow.name, runs, credential);
       workflow.etag = response.headers.get("etag") ?? undefined;
       this.record(workflow, undefined);
     } catch (error) {
@@ -316,6 +358,110 @@ export class RunsPoller {
       const message = error instanceof Error ? error.message : String(error);
       this.record(workflow, timedOut ? "request timed out" : `request failed: ${message}`);
     }
+  }
+
+  /**
+   * Adds `refusal_reason` to the nightly runs the workflow's gate refused. Only
+   * the newest failed manual run is looked up, once for each run.
+   */
+  private async withRefusalReasons(
+    name: WorkflowName,
+    runs: WorkflowRun[],
+    credential: Secret,
+  ): Promise<WorkflowRun[]> {
+    if (name !== "nightly") {
+      return runs;
+    }
+    const newest = [...runs].sort(newestFirst).find((run) => run.event === "workflow_dispatch");
+    if (newest !== undefined && hasFailed(newest) && !this.refusals.has(newest.id)) {
+      const reason = await this.lookupGateRefusal(newest.id, credential);
+      if (reason !== undefined) {
+        this.cacheRefusal(newest.id, reason);
+      }
+    }
+    return runs.map((run) => {
+      const reason = this.refusals.get(run.id);
+      return typeof reason === "string" && hasFailed(run)
+        ? { ...run, refusal_reason: reason }
+        : run;
+    });
+  }
+
+  private cacheRefusal(runId: number, reason: string | null): void {
+    if (this.refusals.size >= MAX_REFUSAL_CACHE_ENTRIES) {
+      this.refusals.delete(this.refusals.keys().next().value!);
+    }
+    this.refusals.set(runId, reason);
+  }
+
+  /** One bounded GET, or undefined on any failure. GitHub's error text is never read. */
+  private async fetchDetail<T>(
+    path: string,
+    credential: Secret,
+    schema: z.ZodType<T>,
+  ): Promise<T | undefined> {
+    const repo = this.options.config.tool_repo.split("/").map(encodeURIComponent).join("/");
+    const base = this.options.githubApiBase ?? "https://api.github.com";
+    try {
+      const response = await (this.options.fetchFn ?? fetch)(`${base}/repos/${repo}${path}`, {
+        method: "GET",
+        headers: githubHeaders(credential),
+        cache: "no-store",
+        redirect: "error",
+        signal: this.requestSignal(),
+      });
+      if (response.status !== 200) {
+        await response.body?.cancel().catch(() => undefined);
+        return undefined;
+      }
+      const text = await readBounded(
+        response,
+        this.options.maxResponseBytes ?? MAX_RUNS_RESPONSE_BYTES,
+      );
+      if (text === undefined) {
+        return undefined;
+      }
+      return schema.safeParse(parseJson(text)).data;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Why the `gate` job refused a run, from its annotation. Null when the gate did
+   * not refuse it, undefined when GitHub could not say, so it is asked again.
+   */
+  private async lookupGateRefusal(
+    runId: number,
+    credential: Secret,
+  ): Promise<string | null | undefined> {
+    const listed = await this.fetchDetail(
+      `/actions/runs/${runId}/jobs?per_page=10`,
+      credential,
+      jobsResponseSchema,
+    );
+    if (listed === undefined) {
+      return undefined;
+    }
+    const gate = listed.jobs.find((job) => job.name === "gate" && job.conclusion === "failure");
+    if (gate === undefined) {
+      return null;
+    }
+    const annotations = await this.fetchDetail(
+      `/check-runs/${gate.id}/annotations?per_page=10`,
+      credential,
+      annotationsResponseSchema,
+    );
+    if (annotations === undefined) {
+      return undefined;
+    }
+    const message = annotations.find((entry) => entry.title === "Run again refused")?.message;
+    // Redact before cutting, so a cut cannot hide a token from the redactor.
+    const reason = redactText(message ?? "")
+      .replace(CONTROL_CHARS, " ")
+      .trim()
+      .slice(0, MAX_ERROR_CHARS);
+    return reason === "" ? null : reason;
   }
 
   private record(workflow: WorkflowState, error: string | undefined): void {

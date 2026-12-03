@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnauthorizedError } from "../src/api.js";
@@ -172,13 +172,40 @@ describe("App shell layout, routing, and styles", () => {
     ],
   });
 
+  const okRuns = {
+    workflows: { act: [], nightly: [], track: [] },
+    runs: [],
+    polled_at: null,
+    poll_interval_seconds: 60,
+    last_error: null,
+    nightly_dispatch: null,
+  };
+
+  const pendingEntry = (status: "running" | "succeeded") => ({
+    id: 1,
+    key: "o/r#1",
+    action: "later",
+    dispatched_at: "2026-12-03T00:00:00Z",
+    run_id: null,
+    run_url: null,
+    status,
+    finished_at: null,
+    error: null,
+  });
+
   it.each([
     ["/api/status", "/api/scout"],
     ["/api/scout", "/api/status"],
+    ["/api/runs", "/api/scout"],
+    ["/api/pending", "/api/scout"],
+    ["/api/scout", "/api/runs"],
+    ["/api/scout", "/api/pending"],
   ])("stays unmounted when %s answers 401 before %s answers 200", async (denied, delayed) => {
     const bodies: Record<string, unknown> = {
       "/api/status": await okStatus(),
       "/api/scout": await oneItemScout(),
+      "/api/runs": okRuns,
+      "/api/pending": { pending: [] },
     };
     let release = (): void => {};
     const gate = new Promise<void>((done) => {
@@ -195,7 +222,7 @@ describe("App shell layout, routing, and styles", () => {
         status: 200,
         ok: true,
         json: async () => {
-          delayedRead = true;
+          delayedRead ||= url === delayed;
           return bodies[url];
         },
       } as unknown as Response;
@@ -296,5 +323,121 @@ describe("App shell layout, routing, and styles", () => {
     for (const [, init] of fetchSpy.mock.calls) {
       expect((init?.method ?? "GET").toUpperCase()).toBe("GET");
     }
+  });
+
+  const jsonResponse = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  it("marks live pending actions, polls while one runs, and then reloads the feed", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let status: "running" | "succeeded" = "running";
+      const loadPending = vi.fn(async () => ({ pending: [pendingEntry(status)] }));
+      const loadScout = vi.fn(oneItemScout);
+      const loadRuns = vi.fn(async () => okRuns);
+      const { container } = render(
+        <App
+          initialEntries={["/"]}
+          loadStatus={okStatus}
+          loadScout={loadScout}
+          loadRuns={loadRuns}
+          loadPending={loadPending}
+        />,
+      );
+      await waitFor(() => {
+        expect(container.querySelector(".badge--pending")).not.toBeNull();
+      });
+      expect(loadScout).toHaveBeenCalledTimes(1);
+
+      status = "succeeded";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await waitFor(() => {
+        expect(container.querySelector(".badge--pending")).toBeNull();
+      });
+      expect(loadScout).toHaveBeenCalledTimes(2);
+
+      // Idle now: the next look is a minute away.
+      const calls = loadRuns.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(45_000);
+      });
+      expect(loadRuns).toHaveBeenCalledTimes(calls);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(loadRuns).toHaveBeenCalledTimes(calls + 1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [200, { ok: true, dispatch: { ...pendingEntry("running"), dispatched_at: "now" } }],
+    [502, { ok: false, error: "GitHub refused the request (503)" }],
+  ])("reads the runs again after Run again answers %d", async (status, body) => {
+    const requests: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      requests.push(`${init?.method ?? "GET"} ${url}`);
+      if (url === "/api/run-again") return jsonResponse(body, status);
+      if (url === "/api/status") return jsonResponse(await okStatus());
+      if (url === "/api/scout") return jsonResponse(await okScout());
+      if (url === "/api/runs") return jsonResponse(okRuns);
+      return jsonResponse({ pending: [] });
+    });
+    render(<App initialEntries={["/"]} />);
+    const button = screen.getByRole("button", { name: "Run again" }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(button.disabled).toBe(false);
+    });
+    fireEvent.click(button);
+    expect(requests.filter((request) => request.startsWith("POST"))).toEqual([]);
+    const dialog = screen.getByRole("dialog");
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Run again" }));
+    });
+    await waitFor(() => {
+      expect(requests.filter((request) => request === "GET /api/runs")).toHaveLength(2);
+    });
+    expect(requests.filter((request) => request.startsWith("POST"))).toEqual([
+      "POST /api/run-again",
+    ]);
+    if (status === 502) {
+      expect(screen.getByRole("alert").textContent).toBe("GitHub refused the request (503)");
+    }
+  });
+
+  it("unmounts when Run again answers 401", async () => {
+    const onRunAgain = vi.fn(async () => {
+      throw new UnauthorizedError();
+    });
+    const loadRuns = vi.fn(async () => okRuns);
+    const { container } = render(
+      <App
+        initialEntries={["/"]}
+        loadStatus={okStatus}
+        loadScout={okScout}
+        loadRuns={loadRuns}
+        loadPending={async () => ({ pending: [] })}
+        onRunAgain={onRunAgain}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Run again" }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(button.disabled).toBe(false);
+    });
+    fireEvent.click(button);
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Run again" }),
+      );
+    });
+    expect(container.innerHTML).toBe("");
+    expect(loadRuns).toHaveBeenCalledOnce();
   });
 });

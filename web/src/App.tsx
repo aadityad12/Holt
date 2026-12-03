@@ -1,5 +1,11 @@
-import type { ScoutSummaryResponse, StatusResponse } from "@holt/shared";
-import { useEffect, useRef, useState } from "react";
+import type {
+  PendingResponse,
+  RunAgainResponse,
+  RunsResponse,
+  ScoutSummaryResponse,
+  StatusResponse,
+} from "@holt/shared";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BrowserRouter,
   Link,
@@ -10,8 +16,16 @@ import {
   useLocation,
   useParams,
 } from "react-router-dom";
-import { fetchScout, fetchStatus, UnauthorizedError } from "./api.js";
+import {
+  fetchPending,
+  fetchRuns,
+  fetchScout,
+  fetchStatus,
+  postRunAgain,
+  UnauthorizedError,
+} from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
+import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -20,6 +34,9 @@ export interface AppProps {
   initialEntries?: string[];
   loadStatus?: (signal: AbortSignal) => Promise<StatusResponse>;
   loadScout?: (signal: AbortSignal) => Promise<ScoutSummaryResponse>;
+  loadRuns?: (signal: AbortSignal) => Promise<RunsResponse>;
+  loadPending?: (signal: AbortSignal) => Promise<PendingResponse>;
+  onRunAgain?: () => Promise<RunAgainResponse>;
   pendingKeys?: ReadonlySet<string>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
@@ -43,11 +60,38 @@ function formatUptime(seconds: number): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
+const ACTIVE_POLL_INTERVAL_MS = 15_000;
+const IDLE_POLL_INTERVAL_MS = 60_000;
+
+function hasActiveNightlyRun(runs: RunsResponse | null): boolean {
+  if (runs === null) {
+    return false;
+  }
+  if (
+    runs.nightly_dispatch?.status === "dispatched" ||
+    runs.nightly_dispatch?.status === "running"
+  ) {
+    return true;
+  }
+  return runs.workflows.nightly.some((run) => ACTIVE_RUN_STATUSES.has(run.status ?? ""));
+}
+
+function hasActivePendingActions(pending: PendingResponse | null): boolean {
+  if (pending === null) {
+    return false;
+  }
+  return pending.pending.some(
+    (entry) => entry.status === "dispatched" || entry.status === "running",
+  );
+}
+
 function DashboardPage({
   status,
   syncState,
   scout,
   scoutError,
+  runs,
+  onRunAgain,
   hash,
   pendingKeys,
 }: {
@@ -55,6 +99,8 @@ function DashboardPage({
   syncState: SyncState;
   scout: ScoutSummaryResponse | null;
   scoutError: boolean;
+  runs: RunsResponse | null;
+  onRunAgain: () => Promise<void>;
   hash: string;
   pendingKeys?: ReadonlySet<string> | undefined;
 }) {
@@ -64,6 +110,8 @@ function DashboardPage({
         Dashboard
       </h1>
       <p className="page-lead">Activity feed and daemon health.</p>
+
+      <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
 
       {scout !== null ? (
         <>
@@ -185,6 +233,9 @@ function SyncBadge({ syncState }: { syncState: SyncState }) {
 function AppShell({
   loadStatus,
   loadScout,
+  loadRuns,
+  loadPending,
+  onRunAgain,
   pendingKeys,
   updateAvailable = false,
   onApplyUpdate,
@@ -195,9 +246,92 @@ function AppShell({
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [scout, setScout] = useState<ScoutSummaryResponse | null>(null);
   const [scoutError, setScoutError] = useState(false);
+  const [runs, setRuns] = useState<RunsResponse | null>(null);
+  const [pending, setPending] = useState<PendingResponse | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   // Terminal for this shell: a sibling request that settles later must not bring it back.
   const unauthorizedRef = useRef(false);
+  const wasActiveRef = useRef({ nightly: false, pending: false });
+
+  const handleUnauthorized = useCallback(() => {
+    setStatus(null);
+    setScout(null);
+    setRuns(null);
+    setPending(null);
+    unauthorizedRef.current = true;
+    setUnauthorized(true);
+    setSyncState("error");
+  }, []);
+
+  const refreshScout = useCallback(
+    (signal: AbortSignal) => {
+      const runner = loadScout ?? ((s: AbortSignal) => fetchScout({ signal: s }));
+      setScoutError(false);
+      return runner(signal).then(
+        (nextScout) => {
+          if (!signal.aborted && !unauthorizedRef.current) {
+            setScout(nextScout);
+            setScoutError(false);
+          }
+        },
+        (error: unknown) => {
+          if (signal.aborted || unauthorizedRef.current) {
+            return;
+          }
+          if (error instanceof UnauthorizedError) {
+            handleUnauthorized();
+            return;
+          }
+          setScoutError(true);
+        },
+      );
+    },
+    [handleUnauthorized, loadScout],
+  );
+
+  const refreshRuns = useCallback(
+    (signal: AbortSignal) => {
+      const runner = loadRuns ?? ((s: AbortSignal) => fetchRuns({ signal: s }));
+      return runner(signal).then(
+        (nextRuns) => {
+          if (!signal.aborted && !unauthorizedRef.current) {
+            setRuns(nextRuns);
+          }
+        },
+        (error: unknown) => {
+          if (signal.aborted || unauthorizedRef.current) {
+            return;
+          }
+          if (error instanceof UnauthorizedError) {
+            handleUnauthorized();
+          }
+        },
+      );
+    },
+    [handleUnauthorized, loadRuns],
+  );
+
+  const refreshPending = useCallback(
+    (signal: AbortSignal) => {
+      const runner = loadPending ?? ((s: AbortSignal) => fetchPending({ signal: s }));
+      return runner(signal).then(
+        (nextPending) => {
+          if (!signal.aborted && !unauthorizedRef.current) {
+            setPending(nextPending);
+          }
+        },
+        (error: unknown) => {
+          if (signal.aborted || unauthorizedRef.current) {
+            return;
+          }
+          if (error instanceof UnauthorizedError) {
+            handleUnauthorized();
+          }
+        },
+      );
+    },
+    [handleUnauthorized, loadPending],
+  );
 
   useEffect(() => {
     if (unauthorizedRef.current) {
@@ -218,12 +352,7 @@ function AppShell({
           return;
         }
         if (error instanceof UnauthorizedError) {
-          // Clear any previously rendered status data and unmount the shell immediately on 401.
-          setStatus(null);
-          setScout(null);
-          unauthorizedRef.current = true;
-          setUnauthorized(true);
-          setSyncState("error");
+          handleUnauthorized();
           return;
         }
         setSyncState("error");
@@ -232,41 +361,82 @@ function AppShell({
     return () => {
       controller.abort();
     };
-  }, [loadStatus, pathname]);
+  }, [handleUnauthorized, loadStatus, pathname]);
 
   useEffect(() => {
     if (pathname !== "/" || unauthorizedRef.current) {
       return undefined;
     }
     const controller = new AbortController();
-    const runner = loadScout ?? ((signal: AbortSignal) => fetchScout({ signal }));
-    setScoutError(false);
-    runner(controller.signal).then(
-      (nextScout) => {
-        if (!controller.signal.aborted && !unauthorizedRef.current) {
-          setScout(nextScout);
-          setScoutError(false);
-        }
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted || unauthorizedRef.current) {
-          return;
-        }
-        if (error instanceof UnauthorizedError) {
-          setStatus(null);
-          setScout(null);
-          unauthorizedRef.current = true;
-          setUnauthorized(true);
-          setSyncState("error");
-          return;
-        }
-        setScoutError(true);
-      },
-    );
+    void refreshScout(controller.signal);
+    void refreshRuns(controller.signal);
+    void refreshPending(controller.signal);
     return () => {
       controller.abort();
     };
-  }, [loadScout, pathname]);
+  }, [pathname, refreshPending, refreshRuns, refreshScout]);
+
+  const nightlyActive = hasActiveNightlyRun(runs);
+  const pendingActive = hasActivePendingActions(pending);
+
+  // A run or an action that just ended changed the scout data.
+  useEffect(() => {
+    const was = wasActiveRef.current;
+    wasActiveRef.current = { nightly: nightlyActive, pending: pendingActive };
+    const ended = (was.nightly && !nightlyActive) || (was.pending && !pendingActive);
+    if (ended && pathname === "/" && !unauthorizedRef.current) {
+      // Not aborted by the next change: only an unauthorized answer discards it.
+      void refreshScout(new AbortController().signal);
+    }
+  }, [nightlyActive, pathname, pendingActive, refreshScout]);
+
+  // Faster while something runs, but runs started elsewhere must show too.
+  useEffect(() => {
+    if (pathname !== "/" || unauthorized) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = window.setInterval(
+      () => {
+        void refreshRuns(controller.signal);
+        void refreshPending(controller.signal);
+      },
+      nightlyActive || pendingActive ? ACTIVE_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS,
+    );
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [nightlyActive, pathname, pendingActive, refreshPending, refreshRuns, unauthorized]);
+
+  const handleRunAgain = useCallback(async () => {
+    const controller = new AbortController();
+    try {
+      await (onRunAgain !== undefined ? onRunAgain() : postRunAgain({ signal: controller.signal }));
+    } catch (error: unknown) {
+      if (error instanceof UnauthorizedError) {
+        handleUnauthorized();
+      }
+      throw error;
+    } finally {
+      // After a failure too: GitHub may have started the run all the same.
+      if (!unauthorizedRef.current) {
+        await refreshRuns(controller.signal);
+      }
+    }
+  }, [handleUnauthorized, onRunAgain, refreshRuns]);
+
+  const effectivePendingKeys = useMemo(() => {
+    const keys = new Set<string>(pendingKeys);
+    if (pending !== null) {
+      for (const entry of pending.pending) {
+        if (entry.status === "dispatched" || entry.status === "running") {
+          keys.add(entry.key);
+        }
+      }
+    }
+    return keys.size > 0 ? keys : pendingKeys;
+  }, [pending, pendingKeys]);
 
   if (unauthorized) {
     return null;
@@ -332,8 +502,10 @@ function AppShell({
                   syncState={syncState}
                   scout={scout}
                   scoutError={scoutError}
+                  runs={runs}
+                  onRunAgain={handleRunAgain}
                   hash={hash}
-                  pendingKeys={pendingKeys}
+                  pendingKeys={effectivePendingKeys}
                 />
               }
             />

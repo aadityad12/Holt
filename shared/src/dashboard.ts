@@ -187,9 +187,36 @@ export const workflowRunSchema = z.object({
   conclusion: z.string().nullable(),
   html_url: z.string(),
   created_at: z.string(),
+  updated_at: z.string().nullable().optional(),
   display_title: z.string(),
   event: z.string(),
+  refusal_reason: z.string().nullable().optional(),
 });
+
+export const nightlyDispatchStatusSchema = z.enum([
+  "dispatched",
+  "running",
+  "succeeded",
+  "failed",
+  "timed_out",
+]);
+
+export const nightlyDispatchSchema = z.object({
+  id: z.number().int().positive(),
+  dispatched_at: z.string(),
+  run_id: z.number().int().nullable(),
+  run_url: z.string().nullable(),
+  status: nightlyDispatchStatusSchema,
+  finished_at: z.string().nullable(),
+  error: z.string().nullable(),
+  refusal_reason: z.string().nullable().optional(),
+});
+
+/** `POST /api/run-again`: 200 with `ok: true`, otherwise `ok: false` and why. */
+export const runAgainResponseSchema = z.discriminatedUnion("ok", [
+  z.object({ ok: z.literal(true), dispatch: nightlyDispatchSchema }),
+  z.object({ ok: z.literal(false), error: z.string() }),
+]);
 
 /** `GET /api/runs`. `runs` holds every workflow's runs, newest first. */
 export const runsResponseSchema = z.object({
@@ -202,6 +229,7 @@ export const runsResponseSchema = z.object({
   polled_at: z.string().nullable(),
   poll_interval_seconds: z.number().int().positive(),
   last_error: z.string().nullable(),
+  nightly_dispatch: nightlyDispatchSchema.nullable().optional(),
 });
 
 export type ScoutSchemaState = z.infer<typeof scoutSchemaStateSchema>;
@@ -213,4 +241,7 @@ export type SyncResponse = z.infer<typeof syncResponseSchema>;
 export type SyncRateLimitedResponse = z.infer<typeof syncRateLimitedResponseSchema>;
 export type WorkflowName = z.infer<typeof workflowNameSchema>;
 export type WorkflowRun = z.infer<typeof workflowRunSchema>;
+export type NightlyDispatchStatus = z.infer<typeof nightlyDispatchStatusSchema>;
+export type NightlyDispatchDto = z.infer<typeof nightlyDispatchSchema>;
+export type RunAgainResponse = z.infer<typeof runAgainResponseSchema>;
 export type RunsResponse = z.infer<typeof runsResponseSchema>;

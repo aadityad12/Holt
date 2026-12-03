@@ -24,7 +24,12 @@ import {
 import { SessionConnections } from "./auth/sessions.js";
 import { UNCHECKED_CREDENTIALS, type CredentialSummary } from "./credentials.js";
 import type { Db } from "./db.js";
-import { registerActionApi, type ActionServices } from "./dispatch/routes.js";
+import {
+  registerActionApi,
+  registerRunAgainApi,
+  type ActionServices,
+  type RunAgainServices,
+} from "./dispatch/routes.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { knownErrorCode } from "./logger.js";
 import { sanitizeUrlPath } from "./safe-url.js";
@@ -79,6 +84,8 @@ export interface AppDependencies {
   scout?: ScoutServices;
   /** The `act.yml` dispatcher and its pending actions. Without them, no action routes. */
   actions?: ActionServices;
+  /** The `nightly.yml` run-again dispatcher and its store. Without it, no /api/run-again route. */
+  runAgain?: RunAgainServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -323,6 +330,9 @@ export function buildApp(deps: AppDependencies): HoltApp {
           ...deps.actions,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
+      }
+      if (deps.runAgain !== undefined) {
+        registerRunAgainApi(api, deps.runAgain);
       }
     },
     { prefix: "/api" },

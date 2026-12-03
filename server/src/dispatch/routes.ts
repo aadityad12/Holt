@@ -1,9 +1,11 @@
-import type { ActionDispatchResponse, PendingResponse } from "@holt/shared";
+import type { ActionDispatchResponse, PendingResponse, RunAgainResponse } from "@holt/shared";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import { ACT_CONTRACT } from "./contract.js";
 import type { ActionDispatcher, DispatchContext, DispatchOutcome } from "./dispatcher.js";
 import type { PendingStore } from "./pending.js";
+import type { RunAgainDispatcher, RunAgainOutcome } from "./run-again.js";
+import { isJsonObject } from "./validate.js";
 
 export interface ActionServices {
   dispatcher: ActionDispatcher;
@@ -15,7 +17,17 @@ export interface ActionApiDependencies extends ActionServices {
   publicOrigin?: string;
 }
 
+export interface RunAgainServices {
+  dispatcher: RunAgainDispatcher;
+}
+
+const RUN_AGAIN_BODY_LIMIT = 1024;
 const NOT_JSON = Symbol("not JSON");
+
+/** No body, or `{}`. */
+function isEmptyBody(body: unknown): boolean {
+  return body === undefined || (isJsonObject(body) && Object.keys(body).length === 0);
+}
 
 /** Who is asking: the signed-in session and the peer, never anything the request says. */
 function contextOf(request: FastifyRequest): DispatchContext {
@@ -30,6 +42,13 @@ function answer(reply: FastifyReply, outcome: DispatchOutcome) {
   // A tracked dispatch always has its row: only a dry run has none, and the API makes no dry runs.
   const body: ActionDispatchResponse = outcome.ok
     ? { ok: true, pending: outcome.pending! }
+    : { ok: false, error: outcome.error };
+  return reply.code(outcome.status).header("cache-control", "no-store").send(body);
+}
+
+function answerRunAgain(reply: FastifyReply, outcome: RunAgainOutcome) {
+  const body: RunAgainResponse = outcome.ok
+    ? { ok: true, dispatch: outcome.dispatch }
     : { ok: false, error: outcome.error };
   return reply.code(outcome.status).header("cache-control", "no-store").send(body);
 }
@@ -89,6 +108,62 @@ export function registerActionApi(api: FastifyInstance, deps: ActionApiDependenc
             ? deps.dispatcher.refuse(400, "bad JSON", context)
             : await deps.dispatcher.dispatchAction(request.body, context);
         return answer(reply, outcome);
+      },
+    );
+  });
+}
+
+/**
+ * `POST /api/run-again`, under /api. It takes no body and is not an `act.yml`
+ * action. The plugin's hooks require sign-in and check the Origin.
+ */
+export function registerRunAgainApi(api: FastifyInstance, deps: RunAgainServices): void {
+  void api.register(async (scope) => {
+    scope.removeContentTypeParser("application/json");
+    scope.addContentTypeParser(
+      "application/json",
+      { parseAs: "string" },
+      (_request, body, done) => {
+        const text = String(body);
+        try {
+          done(null, text === "" ? undefined : (JSON.parse(text) as unknown));
+        } catch {
+          done(null, NOT_JSON);
+        }
+      },
+    );
+
+    scope.post(
+      "/run-again",
+      {
+        bodyLimit: RUN_AGAIN_BODY_LIMIT,
+        config: { auditRefusals: true },
+        errorHandler: (error: FastifyError, request, reply) => {
+          if (error.statusCode === 413) {
+            return answerRunAgain(
+              reply,
+              deps.dispatcher.refuse(413, "request too large", contextOf(request)),
+            );
+          }
+          if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+            deps.dispatcher.refuse(400, "bad request", contextOf(request));
+          }
+          // The app's own handler answers everything else.
+          throw error;
+        },
+      },
+      async (request, reply) => {
+        const context = contextOf(request);
+        if (request.body === NOT_JSON) {
+          return answerRunAgain(reply, deps.dispatcher.refuse(400, "bad JSON", context));
+        }
+        if (!isEmptyBody(request.body)) {
+          return answerRunAgain(
+            reply,
+            deps.dispatcher.refuse(400, "run again takes no body", context),
+          );
+        }
+        return answerRunAgain(reply, await deps.dispatcher.dispatch(context));
       },
     );
   });
