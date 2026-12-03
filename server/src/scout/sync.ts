@@ -1,0 +1,406 @@
+import { lstat, mkdir, readdir, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type {
+  InboxItem,
+  ScoutSchemaState,
+  ScoutSummaryResponse,
+  ScoutSyncStatus,
+} from "@holt/shared";
+import type { HoltConfig } from "../config.js";
+import { redactText } from "../redact.js";
+import { readDashboardFile } from "./dashboard-file.js";
+import { runGit, type GitRunner } from "./git.js";
+import { scheduleTimer, type Schedule } from "./schedule.js";
+import { buildSummary, emptySummary, itemsBySlug, withSync, type SummaryBody } from "./summary.js";
+
+/** The read-only copy, under `data_dir`. */
+export const DATA_REPO_DIR = "data-repo";
+
+/** Gives git the `github-read` credential, and nothing else (deploy/bin/holt-askpass). */
+export const DEFAULT_ASKPASS = "/usr/local/libexec/holt/holt-askpass";
+
+export const GIT_TIMEOUT_MS = 60_000;
+/** `POST /api/sync` starts at most one sync in this long. */
+export const SYNC_COOLDOWN_MS = 10_000;
+/** After this many failures in a row the periodic sync slows to BACKOFF_MS. */
+export const BACKOFF_AFTER_FAILURES = 5;
+export const BACKOFF_MS = 600_000;
+
+const MAX_ERROR_CHARS = 500;
+
+/** Settings every git command gets. */
+const GIT_SETTINGS = [
+  "core.hooksPath=/dev/null",
+  "core.fsmonitor=false",
+  "submodule.recurse=false",
+  // Maintenance stays in the foreground, inside the timeout and the process group.
+  "gc.autoDetach=false",
+  "maintenance.autoDetach=false",
+];
+/** With the GitHub URL, git may use https and nothing else. */
+const HTTPS_ONLY = ["protocol.allow=never", "protocol.https.allow=always"];
+
+export interface ScoutSyncOptions {
+  config: HoltConfig["scout"];
+  dataDir: string;
+  /** Only `PATH` and `CREDENTIALS_DIRECTORY` are passed on to git. */
+  env?: NodeJS.ProcessEnv;
+  /** Tests only: a local repository instead of GitHub. */
+  remoteUrl?: string;
+  askpass?: string;
+  gitTimeoutMs?: number;
+  runGit?: GitRunner;
+  now?: () => number;
+  schedule?: Schedule;
+  logger?: { warn: (fields: object, message: string) => void };
+}
+
+export type ApiSyncOutcome =
+  | { limited: false; sync: ScoutSyncStatus }
+  | { limited: true; retryAfterSeconds: number; sync: ScoutSyncStatus };
+
+interface Snapshot {
+  commit: string;
+  summary: SummaryBody;
+  items: ReadonlyMap<string, InboxItem>;
+}
+
+function errorText(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  // Redact before cutting, so a cut cannot hide a token from the redactor.
+  return redactText(message).slice(0, MAX_ERROR_CHARS);
+}
+
+async function isRealDirectory(path: string): Promise<boolean> {
+  try {
+    return (await lstat(path)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Lock files an interrupted git leaves behind. Each would fail every later sync. */
+async function removeStaleLocks(gitDir: string): Promise<void> {
+  const locks = [
+    "index.lock",
+    "HEAD.lock",
+    "config.lock",
+    "shallow.lock",
+    "packed-refs.lock",
+    "objects/maintenance.lock",
+  ];
+  const refs = await readdir(join(gitDir, "refs"), { recursive: true });
+  locks.push(...refs.filter((name) => name.endsWith(".lock")).map((name) => join("refs", name)));
+  await Promise.all(locks.map((name) => rm(join(gitDir, name), { force: true })));
+}
+
+/**
+ * Keeps a disposable, read-only copy of the scout's data branch and serves its
+ * `dashboard.json` from memory.
+ *
+ * The scout's workflows are the only writers of that branch, so the copy is
+ * only ever fetched and reset: never pulled, merged or committed to, and its
+ * push URL is disabled. When a sync fails, the last good data stays served.
+ */
+export class ScoutSync {
+  private readonly dir: string;
+  private readonly gitDir: string;
+  private readonly url: string;
+  private readonly settings: readonly string[];
+  private readonly gitEnv: NodeJS.ProcessEnv;
+  private readonly git: GitRunner;
+  private readonly now: () => number;
+  private readonly schedule: Schedule;
+  private readonly abort = new AbortController();
+
+  private snapshot: Snapshot | undefined;
+  private lastOkAt: string | null = null;
+  private lastError: string | null = null;
+  private schema: ScoutSchemaState = "missing";
+  private failures = 0;
+  private lastStartedAt: number | undefined;
+  private inflight: Promise<ScoutSyncStatus> | undefined;
+  private periodic = false;
+  private cancelTimer: (() => void) | undefined;
+
+  constructor(private readonly options: ScoutSyncOptions) {
+    const env = options.env ?? process.env;
+    this.dir = resolve(options.dataDir, DATA_REPO_DIR);
+    this.gitDir = join(this.dir, ".git");
+    this.url = options.remoteUrl ?? `https://github.com/${options.config.data_repo}.git`;
+    this.settings =
+      options.remoteUrl === undefined ? [...GIT_SETTINGS, ...HTTPS_ONLY] : GIT_SETTINGS;
+    this.gitEnv = {
+      GIT_ASKPASS: options.askpass ?? DEFAULT_ASKPASS,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+    };
+    for (const name of ["PATH", "CREDENTIALS_DIRECTORY"]) {
+      const value = env[name];
+      if (value !== undefined) {
+        this.gitEnv[name] = value;
+      }
+    }
+    this.git = options.runGit ?? runGit;
+    this.now = options.now ?? Date.now;
+    this.schedule = options.schedule ?? scheduleTimer;
+  }
+
+  /** Syncs now, in the background, and then periodically until `stop()`. */
+  start(): void {
+    if (this.periodic || this.abort.signal.aborted) {
+      return;
+    }
+    this.periodic = true;
+    void this.syncNow();
+  }
+
+  /** Cancels the timer, aborts a running git command and waits for it to end. */
+  async stop(): Promise<void> {
+    this.periodic = false;
+    this.cancelTimer?.();
+    this.cancelTimer = undefined;
+    this.abort.abort();
+    await this.inflight;
+  }
+
+  /** How long after a sync ends the next periodic one starts. */
+  nextDelayMs(): number {
+    const interval = this.options.config.sync_interval_seconds * 1000;
+    return this.failures >= BACKOFF_AFTER_FAILURES ? Math.max(interval, BACKOFF_MS) : interval;
+  }
+
+  /**
+   * Syncs, or joins the sync already running. No cooldown: for start-up, the
+   * timer and the refresh after an action. Never rejects.
+   */
+  syncNow(): Promise<ScoutSyncStatus> {
+    if (this.inflight !== undefined) {
+      return this.inflight;
+    }
+    if (this.abort.signal.aborted) {
+      return Promise.resolve(this.status());
+    }
+    this.cancelTimer?.();
+    this.cancelTimer = undefined;
+    this.lastStartedAt = this.now();
+    this.inflight = this.perform()
+      .then(() => this.status())
+      .finally(() => {
+        this.inflight = undefined;
+        if (this.periodic) {
+          this.cancelTimer = this.schedule(() => {
+            void this.syncNow();
+          }, this.nextDelayMs());
+        }
+      });
+    return this.inflight;
+  }
+
+  /** `POST /api/sync`: joins a running sync, else at most one start per cooldown. */
+  async syncFromApi(): Promise<ApiSyncOutcome> {
+    if (this.inflight === undefined && this.lastStartedAt !== undefined) {
+      const since = this.now() - this.lastStartedAt;
+      // A clock set backwards (since < 0) must not lock the button.
+      if (since >= 0 && since < SYNC_COOLDOWN_MS) {
+        const retryAfterSeconds = Math.ceil((SYNC_COOLDOWN_MS - since) / 1000);
+        return { limited: true, retryAfterSeconds, sync: this.status() };
+      }
+    }
+    return { limited: false, sync: await this.syncNow() };
+  }
+
+  status(): ScoutSyncStatus {
+    return {
+      last_ok_at: this.lastOkAt,
+      last_error: this.lastError,
+      commit: this.snapshot?.commit ?? null,
+      schema: this.schema,
+    };
+  }
+
+  summary(): ScoutSummaryResponse {
+    return withSync(this.snapshot?.summary ?? emptySummary(), this.status());
+  }
+
+  /** The full item, from memory. The slug is only ever a map key. */
+  item(slug: string): InboxItem | undefined {
+    return this.snapshot?.items.get(slug);
+  }
+
+  private async perform(): Promise<void> {
+    try {
+      await this.refreshCopy();
+      const error = await this.load(await this.head());
+      if (error === null) {
+        this.failures = 0;
+        this.lastOkAt = new Date(this.now()).toISOString();
+        this.lastError = null;
+      } else {
+        this.fail(error);
+      }
+    } catch (error) {
+      if (this.abort.signal.aborted) {
+        // Not a failure of the sync itself, but the data was not refreshed.
+        this.lastError = "sync was stopped";
+        return;
+      }
+      const message = errorText(error);
+      // After a restart with the network down, serve the copy already on disk.
+      if (this.snapshot === undefined) {
+        await this.loadExistingCopy();
+      }
+      this.fail(message);
+    }
+  }
+
+  private fail(message: string): void {
+    this.failures += 1;
+    const redacted = redactText(message).slice(0, MAX_ERROR_CHARS);
+    if (redacted !== this.lastError) {
+      this.options.logger?.warn({ reason: redacted }, "scout sync failed");
+    }
+    this.lastError = redacted;
+  }
+
+  /**
+   * Reads `dashboard.json` at `commit`, unless that commit's data is already
+   * served. Returns why the data could not be used, or null.
+   */
+  private async load(commit: string): Promise<string | null> {
+    if (this.snapshot?.commit !== commit) {
+      const read = await readDashboardFile(join(this.dir, "dashboard.json"));
+      if (read.state !== "ok") {
+        this.schema = read.state;
+        return read.error;
+      }
+      this.snapshot = { commit, summary: buildSummary(read.data), items: itemsBySlug(read.data) };
+    }
+    this.schema = "ok";
+    return null;
+  }
+
+  private async loadExistingCopy(): Promise<void> {
+    try {
+      if (!(await this.hasCopy())) {
+        return;
+      }
+      // Discard local edits first, so what is served is the commit named.
+      await this.resetTo("HEAD");
+      await this.load(await this.head());
+    } catch {
+      // The sync error already being recorded is the one to report.
+    }
+  }
+
+  private run(args: readonly string[]): Promise<string> {
+    return this.git([...this.settings.flatMap((setting) => ["-c", setting]), ...args], {
+      env: this.gitEnv,
+      timeoutMs: this.options.gitTimeoutMs ?? GIT_TIMEOUT_MS,
+      signal: this.abort.signal,
+    });
+  }
+
+  /**
+   * A command in the copy. The git directory and work tree are named, so git
+   * never searches the parent directories for another repository to reset.
+   */
+  private runInCopy(args: readonly string[]): Promise<string> {
+    return this.run([
+      "-C",
+      this.dir,
+      `--git-dir=${this.gitDir}`,
+      `--work-tree=${this.dir}`,
+      ...args,
+    ]);
+  }
+
+  private async head(): Promise<string> {
+    return (await this.runInCopy(["rev-parse", "--verify", "HEAD"])).trim();
+  }
+
+  /** True when there is a clone git can read. Symlinks do not count. */
+  private async hasCopy(): Promise<boolean> {
+    if (!(await isRealDirectory(this.dir)) || !(await isRealDirectory(this.gitDir))) {
+      return false;
+    }
+    try {
+      await this.head();
+      return true;
+    } catch (error) {
+      // A stopped command says nothing about the copy.
+      if (this.abort.signal.aborted) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  private async setRemote(): Promise<void> {
+    await this.runInCopy([
+      "config",
+      "--local",
+      "--replace-all",
+      "remote.origin.pushurl",
+      "DISABLED",
+    ]);
+    await this.runInCopy(["config", "--local", "--replace-all", "remote.origin.url", this.url]);
+  }
+
+  private async resetTo(revision: string): Promise<void> {
+    await removeStaleLocks(this.gitDir);
+    await this.runInCopy(["reset", "--hard", revision]);
+    await this.runInCopy(["clean", "-fdx"]);
+  }
+
+  private async clone(): Promise<void> {
+    await mkdir(resolve(this.options.dataDir), { recursive: true });
+    // rm does not follow symlinks: a link here is removed, not its target.
+    await rm(this.dir, { recursive: true, force: true });
+    const branch = this.options.config.data_branch;
+    try {
+      await this.run([
+        "clone",
+        "--depth",
+        "1",
+        "--branch",
+        branch,
+        "--single-branch",
+        "--",
+        this.url,
+        this.dir,
+      ]);
+    } catch (error) {
+      await rm(this.dir, { recursive: true, force: true });
+      throw error;
+    }
+    await this.setRemote();
+  }
+
+  private async refreshCopy(): Promise<void> {
+    if (!(await this.hasCopy())) {
+      await this.clone();
+      return;
+    }
+    await removeStaleLocks(this.gitDir);
+    await this.setRemote();
+    await this.runInCopy([
+      "fetch",
+      "--depth",
+      "1",
+      "--",
+      "origin",
+      this.options.config.data_branch,
+    ]);
+    try {
+      await this.resetTo("FETCH_HEAD");
+    } catch (error) {
+      // A damaged copy cannot be reset. It is disposable: the next sync clones.
+      if (!this.abort.signal.aborted) {
+        await rm(this.dir, { recursive: true, force: true });
+      }
+      throw error;
+    }
+  }
+}

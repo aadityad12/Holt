@@ -67,6 +67,8 @@ function startEntry(configPath: string, { plain = false }: { plain?: boolean } =
       PATH: process.env["PATH"] ?? "",
       HOLT_CONFIG: configPath,
       CREDENTIALS_DIRECTORY: credentialDirectory(configPath),
+      // No git or GitHub calls from a test process.
+      HOLT_SCOUT_BACKGROUND: "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

@@ -122,6 +122,44 @@ const ntfySchema = z.strictObject({
     .default(""),
 });
 
+/** GitHub `owner/repo`. Neither part may start with `-` or `.`, so `.` and `..` cannot appear. */
+const GITHUB_REPO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+
+const githubRepo = (): z.ZodString =>
+  str().regex(GITHUB_REPO_PATTERN, { error: 'must be a GitHub repository as "owner/repo"' });
+
+/**
+ * A branch name that git accepts and that cannot be read as an option or a
+ * refspec (it is passed to git as an argument).
+ */
+export function isSafeBranchName(value: string): boolean {
+  // Matching control characters is the point of this pattern.
+  // eslint-disable-next-line no-control-regex
+  if (value === "" || /[\s\u0000-\u001f\u007f~^:?*[\\]|\.\.|@\{|\/\//.test(value)) {
+    return false;
+  }
+  if (/^[-/+]|\/$|\.$/.test(value) || value === "@") {
+    return false;
+  }
+  return value.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+const SYNC_INTERVAL_ERROR = "must be a whole number of seconds from 10 to 86400";
+
+const scoutSchema = z.strictObject({
+  data_repo: githubRepo().default("aadityad12/oss-scout-data"),
+  data_branch: str()
+    .refine(isSafeBranchName, { error: "must be a safe git branch name" })
+    .default("claude/scout-data"),
+  tool_repo: githubRepo().default("aadityad12/oss-scout"),
+  sync_interval_seconds: z
+    .number({ error: SYNC_INTERVAL_ERROR })
+    .int({ error: SYNC_INTERVAL_ERROR })
+    .min(10, { error: SYNC_INTERVAL_ERROR })
+    .max(86_400, { error: SYNC_INTERVAL_ERROR })
+    .default(120),
+});
+
 export const configSchema = z
   .strictObject({
     public_origin: str().refine(isExactOrigin, {
@@ -136,6 +174,7 @@ export const configSchema = z
     listen: listenSchema.prefault({}),
     owner: ownerSchema.prefault({}),
     ntfy: ntfySchema.prefault({}),
+    scout: scoutSchema.prefault({}),
   })
   // Only identical strings are rejected here. Whether two different spellings
   // name one file depends on the filesystem (symlinks, and a `..` that follows

@@ -6,21 +6,22 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 
 ## What gets installed
 
-| Path                                    | Owner       | Mode   | What it is                                                         |
-| --------------------------------------- | ----------- | ------ | ------------------------------------------------------------------ |
-| `/etc/systemd/system/holt.service`      | `root`      | `0644` | the unit, from `deploy/systemd/holt.service`                       |
-| `/usr/local/bin/holt-admin`             | `root`      | `0755` | runs `/opt/holt/app/server/dist/cli.js`                            |
-| `/opt/holt/app/`                        | `root`      | `0755` | the built app. `holt` can read it but cannot change it             |
-| `/etc/holt/config.toml`                 | `root:holt` | `0640` | the config file                                                    |
-| `/etc/holt/credentials/`                | `root:root` | `0700` | directory for the three token files                                |
-| `/etc/holt/credentials/github-read`     | `root:root` | `0600` | fine-grained token, Contents read on the data repo                 |
-| `/etc/holt/credentials/github-dispatch` | `root:root` | `0600` | fine-grained token, Actions read and write on two repos            |
-| `/etc/holt/credentials/ntfy-token`      | `root:root` | `0600` | write-only ntfy token for `holtpub`                                |
-| `/usr/local/libexec/holt/holt-askpass`  | `root:holt` | `0750` | prints one credential for git; `agent` cannot read or run it       |
-| `/var/lib/holt/holt.db`                 | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`) |
-| `/run/holt/web.sock`                    | `holt`      | `0600` | the web socket, reached through `tailscale serve`                  |
-| `/run/holt/web.sock.lock`               | `holt`      | `0600` | the start-up lock (empty file, never removed, see below)           |
-| `/run/holt/agent.sock` (later issue)    | `holt`      | `0660` | the agent hook socket, added with the agent hooks issue            |
+| Path                                    | Owner       | Mode   | What it is                                                             |
+| --------------------------------------- | ----------- | ------ | ---------------------------------------------------------------------- |
+| `/etc/systemd/system/holt.service`      | `root`      | `0644` | the unit, from `deploy/systemd/holt.service`                           |
+| `/usr/local/bin/holt-admin`             | `root`      | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                |
+| `/opt/holt/app/`                        | `root`      | `0755` | the built app. `holt` can read it but cannot change it                 |
+| `/etc/holt/config.toml`                 | `root:holt` | `0640` | the config file                                                        |
+| `/etc/holt/credentials/`                | `root:root` | `0700` | directory for the three token files                                    |
+| `/etc/holt/credentials/github-read`     | `root:root` | `0600` | fine-grained token, Contents read on the data repo                     |
+| `/etc/holt/credentials/github-dispatch` | `root:root` | `0600` | fine-grained token, Actions read and write on two repos                |
+| `/etc/holt/credentials/ntfy-token`      | `root:root` | `0600` | write-only ntfy token for `holtpub`                                    |
+| `/usr/local/libexec/holt/holt-askpass`  | `root:holt` | `0750` | prints one credential for git; `agent` cannot read or run it           |
+| `/var/lib/holt/holt.db`                 | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)     |
+| `/var/lib/holt/data-repo/`              | `holt`      | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data) |
+| `/run/holt/web.sock`                    | `holt`      | `0600` | the web socket, reached through `tailscale serve`                      |
+| `/run/holt/web.sock.lock`               | `holt`      | `0600` | the start-up lock (empty file, never removed, see below)               |
+| `/run/holt/agent.sock` (later issue)    | `holt`      | `0660` | the agent hook socket, added with the agent hooks issue                |
 
 The server listens on Unix sockets only. In production it opens no TCP port.
 `tailscaled` runs as root, so it can still connect to a socket owned by `holt`
@@ -222,8 +223,8 @@ restart. `sudoedit` keeps the mode `0600`.
 ### Askpass
 
 `deploy/provision.sh` installs `deploy/bin/holt-askpass` to
-`/usr/local/libexec/holt/holt-askpass` as `root:holt` mode `0750`. Git will use
-it later as `GIT_ASKPASS`. It takes exactly one argument, Git's prompt, and
+`/usr/local/libexec/holt/holt-askpass` as `root:holt` mode `0750`. The data
+sync runs git with it as `GIT_ASKPASS`. It takes exactly one argument, Git's prompt, and
 answers only these four exact strings: the `Username` prompts for
 `'https://github.com'` and `'https://x-access-token@github.com'` print
 `x-access-token` without opening a file, and the matching `Password` prompts
@@ -358,6 +359,37 @@ from [Credentials](#credentials)) answers `401` to everyone
 without a valid session. So does every other request whose path starts with
 `/api/`, whichever file registers the route, and the `/audit` page (see
 [Audit log](#audit-log)).
+
+## Scout data
+
+Holt keeps a disposable copy of `scout.data_branch` of `scout.data_repo` in
+`/var/lib/holt/data-repo` (`<data_dir>/data-repo`) and reads only its
+`dashboard.json`. The scout's workflows are the only writers of that branch, so
+Holt only clones, fetches and runs `reset --hard` and `clean -fdx`: it never
+pulls, merges or commits, and `remote.origin.pushurl` is `DISABLED`. Local
+edits are discarded, and the directory may be deleted at any time.
+
+A sync runs at start, every `scout.sync_interval_seconds` (10 minutes after 5
+failures in a row) and on `POST /api/sync` (body `{}`; one start per 10
+seconds, otherwise `429` with `Retry-After`). When it fails, the last good data
+stays served and `sync.last_error` in `GET /api/scout` says why.
+`sync.schema` is `schema_too_new` when the scout writes a newer format than
+this Holt reads: update Holt. A `dashboard.json` over 20 MB, or one that is a
+symlink, is refused. Git authenticates through [Askpass](#askpass) with the
+`github-read` token. `GET /api/runs` shows the scout's `act`, `nightly` and
+`track` workflow runs, read with the `github-dispatch` token.
+
+Check the copy on the box. The first command must show no token and
+`remote.origin.pushurl=DISABLED`. The second must fail:
+
+```bash
+sudo -u holt git -C /var/lib/holt/data-repo config --list
+sudo -u holt git -C /var/lib/holt/data-repo push
+```
+
+While a sync runs, `ps -eo args | grep '[g]it '` must show no token. To test a
+change end to end, push to the data branch (or wait for the nightly run), call
+`POST /api/sync`, and the new `generated_at` shows in `GET /api/scout`.
 
 ## Check
 
@@ -668,6 +700,7 @@ so a request without a valid session answers `401`.
 | `pair.failed`        | `owner`        | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout | `reason`, `locked`                                  |
 | `session.revoke`     | `admin:<user>` | after `holt-admin revoke`                                                                                                  | `session_id`, `all`, `count`, `sudo_user`           |
 | `request.refused`    | `system`       | the identity check or the Origin check refused a request (a missing or bad cookie is a plain `401` and is not recorded)    | `check`, `reason`, `method`, `route`, `suppressed`  |
+| `scout.sync`         | `owner`        | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                          | `commit`, `schema`, `error`                         |
 
 The actor of the `pair.ok` and `pair.failed` rows is always `owner`: nothing
 the caller sends becomes an actor (`pair.create` is written by `holt-admin`,
@@ -796,6 +829,19 @@ an error. A bad file prints one line per problem and exits with `78`.
 | `ntfy.base_url`         | `http://127.0.0.1:2586` | loopback http, or an https origin. No path, user or query                           |
 | `ntfy.topic`            | `""`                    | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it     |
 
+The `[scout]` section (see [Scout data](#scout-data)):
+
+| Key                           | Default                     | Notes                                     |
+| ----------------------------- | --------------------------- | ----------------------------------------- |
+| `scout.data_repo`             | `aadityad12/oss-scout-data` | `owner/repo` of the private data          |
+| `scout.data_branch`           | `claude/scout-data`         | the branch copied                         |
+| `scout.tool_repo`             | `aadityad12/oss-scout`      | `owner/repo` whose `nightly.yml` is shown |
+| `scout.sync_interval_seconds` | `120`                       | whole seconds from 10 to 86400            |
+
+`data_dir` also holds the `data-repo` copy. `holt-admin credentials check`
+always probes the repositories named under [Check the scopes](#check-the-scopes),
+whatever `[scout]` says.
+
 `listen.dev_tcp` is refused (exit `78`) unless `HOLT_DEV=1` is set, unless the
 value starts with `127.0.0.1:`, and whenever `NODE_ENV=production`. The unit
 sets `NODE_ENV=production`, so it can never be used on the mini PC. Requests
@@ -819,11 +865,14 @@ mkdir -p /tmp/holt-dev/credentials
 printf '%s\n' dev-github-read > /tmp/holt-dev/credentials/github-read
 printf '%s\n' dev-github-dispatch > /tmp/holt-dev/credentials/github-dispatch
 printf '%s\n' dev-ntfy-token > /tmp/holt-dev/credentials/ntfy-token
-HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml \
+HOLT_DEV=1 HOLT_SCOUT_BACKGROUND=0 HOLT_CONFIG=/tmp/holt-dev.toml \
   CREDENTIALS_DIRECTORY=/tmp/holt-dev/credentials \
   pnpm --filter @holt/server dev
 HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server admin check
 ```
+
+The server also syncs the scout data and polls GitHub in the background. Set
+`HOLT_SCOUT_BACKGROUND=0` to turn that off, as with the made-up tokens above.
 
 `holt-admin check` does not read the tokens. `holt-admin credentials check` does,
 and needs `CREDENTIALS_DIRECTORY` pointing at a directory that holds the three

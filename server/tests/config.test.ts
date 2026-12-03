@@ -57,6 +57,12 @@ describe("config parsing", () => {
       },
       owner: { tailscale_login: "" },
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "" },
+      scout: {
+        data_repo: "aadityad12/oss-scout-data",
+        data_branch: "claude/scout-data",
+        tool_repo: "aadityad12/oss-scout",
+        sync_interval_seconds: 120,
+      },
     });
   });
 
@@ -319,5 +325,111 @@ describe("MAX_SOCKET_PATH_BYTES", () => {
 
   it("is the limit of the platform the tests run on", () => {
     expect(MAX_SOCKET_PATH_BYTES).toBe(maxSocketPathBytes(process.platform));
+  });
+});
+
+describe("[scout]", () => {
+  const BASE_SCOUT = 'public_origin = "https://holt.example.ts.net"';
+  const scout = (line: string) => parseConfig(`${BASE_SCOUT}\n[scout]\n${line}\n`, {}).scout;
+
+  it("has defaults, with or without the section", () => {
+    const defaults = {
+      data_repo: "aadityad12/oss-scout-data",
+      data_branch: "claude/scout-data",
+      tool_repo: "aadityad12/oss-scout",
+      sync_interval_seconds: 120,
+    };
+    expect(parseConfig(BASE_SCOUT, {}).scout).toEqual(defaults);
+    expect(scout("")).toEqual(defaults);
+  });
+
+  it("takes valid values", () => {
+    expect(scout('data_repo = "A-1/b_.c-d"').data_repo).toBe("A-1/b_.c-d");
+    expect(scout('tool_repo = "o/r"').tool_repo).toBe("o/r");
+    for (const branch of ["main", "claude/scout-data", "v1.2", "a-b_c/d", "x.locked"]) {
+      expect(scout(`data_branch = "${branch}"`).data_branch).toBe(branch);
+    }
+    expect(scout("sync_interval_seconds = 10").sync_interval_seconds).toBe(10);
+    expect(scout("sync_interval_seconds = 86400").sync_interval_seconds).toBe(86400);
+  });
+
+  it.each(["data_repo", "tool_repo"])("refuses a bad %s", (key) => {
+    for (const value of [
+      "",
+      "owner",
+      "o/r/s",
+      "o/",
+      "/r",
+      "-o/r",
+      "o/-r",
+      "./r",
+      "../r",
+      "o/.",
+      "o/..",
+      "o/r name",
+      "https://github.com/o/r",
+      "o/r\\n",
+      "o@x/r",
+    ]) {
+      expect(() => scout(`${key} = "${value}"`), value).toThrow(
+        `scout.${key}: must be a GitHub repository as "owner/repo"`,
+      );
+    }
+    expect(() => scout(`${key} = 1`)).toThrow(`scout.${key}: must be a string`);
+  });
+
+  it("refuses a branch name that is unsafe to pass to git", () => {
+    for (const value of [
+      "",
+      "-x",
+      "--upload-pack=x",
+      "+main",
+      "/main",
+      "main/",
+      "main.lock",
+      "a.lock/b",
+      "a..b",
+      "a//b",
+      ".hidden",
+      "a/.b",
+      "a.",
+      "@",
+      "a b",
+      "a\\tb",
+      "a\\nb",
+      "a\\u0001b",
+      "a\\u007fb",
+      "a~1",
+      "a^",
+      "a:b",
+      "a?",
+      "a*",
+      "a[0]",
+      "a\\\\b",
+      "a@{1}",
+    ]) {
+      expect(() => scout(`data_branch = "${value}"`), JSON.stringify(value)).toThrow(
+        "scout.data_branch: must be a safe git branch name",
+      );
+    }
+  });
+
+  it.each(["9", "86401", "0", "-120", "10.5", '"120"', "true"])(
+    "refuses sync_interval_seconds = %s",
+    (value) => {
+      expect(() => scout(`sync_interval_seconds = ${value}`)).toThrow(
+        "scout.sync_interval_seconds: must be a whole number of seconds from 10 to 86400",
+      );
+    },
+  );
+
+  it("refuses an unknown key", () => {
+    expect(() => scout('token = "x"')).toThrow("scout.token: unknown key");
+  });
+
+  it("matches the example file", () => {
+    const example = readFileSync(new URL("../config.example.toml", import.meta.url), "utf8");
+    expect(example).toContain("[scout]");
+    expect(parseConfig(example, {}).scout).toEqual(parseConfig(BASE_SCOUT, {}).scout);
   });
 });
