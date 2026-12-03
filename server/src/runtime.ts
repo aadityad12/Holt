@@ -262,7 +262,6 @@ export async function startServer(
       options.identity ?? createTailnetIdentity({ ownerLogin: config.owner.tailscale_login });
     const credentialStatus = createCredentialStatus({
       credentials,
-      github: config.github,
       ntfy: config.ntfy,
       log: logger,
     });

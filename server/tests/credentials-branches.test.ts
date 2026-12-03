@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -22,7 +23,6 @@ const READ = ["ghp", "_", "a".repeat(24)].join("");
 const DISPATCH = ["github", "_pat_", "b".repeat(22)].join("");
 const NTFY = ["tk", "_", "c".repeat(24)].join("");
 const NOW = new Date("2026-12-01T00:00:00Z");
-const GITHUB = { data_repo: "aadityad12/oss-scout-data", data_branch: "claude/scout-data" };
 const NTFY_CONFIG = { base_url: "http://127.0.0.1:2586", topic: "holt-topic" };
 
 afterEach(() => {
@@ -111,6 +111,16 @@ describe("credential file reading", () => {
     expect(message(env)).toBe("credential file github-read is not a regular file");
   });
 
+  it("rejects a FIFO without waiting for a writer", () => {
+    const dir = credentialDir();
+    const read = join(dir, "github-read");
+    unlinkSync(read);
+    execFileSync("mkfifo", [read]);
+    expect(message({ CREDENTIALS_DIRECTORY: dir })).toBe(
+      "credential file github-read is not a regular file",
+    );
+  });
+
   it("names an unreadable file by its code", () => {
     const dir = credentialDir();
     if (process.getuid?.() === 0) return;
@@ -136,6 +146,7 @@ describe("expirationWarning offsets", () => {
     ["2026-12-10T19:00:00-05:00", 10],
     ["2026-12-11 00:00:00.250 UTC", 10],
     ["2026-12-11T00:00:00z", 10],
+    ["2026-12-11 00:00:00 utc", 10],
   ])("reads %s", (header, days) => {
     expect(expirationWarning(header, NOW).days).toBe(days);
   });
@@ -186,7 +197,6 @@ describe("request behaviour", () => {
   function run(fetchImpl: FetchLike, timeoutMs?: number) {
     return checkCredentials({
       credentials: loaded(),
-      github: GITHUB,
       ntfy: NTFY_CONFIG,
       fetch: fetchImpl,
       now: () => NOW,
@@ -279,7 +289,6 @@ describe("request behaviour", () => {
     const credentials = loaded();
     const report = await checkCredentials({
       credentials,
-      github: GITHUB,
       ntfy: NTFY_CONFIG,
       sendTest: true,
       now: () => NOW,
@@ -313,7 +322,6 @@ describe("createCredentialStatus", () => {
     const logged: object[] = [];
     const ok = createCredentialStatus({
       credentials: loaded(),
-      github: GITHUB,
       ntfy: NTFY_CONFIG,
       fetch: healthy(),
       now: () => NOW,
@@ -324,7 +332,6 @@ describe("createCredentialStatus", () => {
 
     const throwing = createCredentialStatus({
       credentials: loaded(),
-      github: GITHUB,
       ntfy: NTFY_CONFIG,
       fetch: healthy(),
       now: () => NOW,
@@ -340,7 +347,6 @@ describe("createCredentialStatus", () => {
   it("turns an unexpected rejection into a redacted failure", async () => {
     const status = createCredentialStatus({
       credentials: loaded(),
-      github: GITHUB,
       ntfy: { base_url: `not a url ${READ}`, topic: "t" },
       fetch: healthy(),
       now: () => NOW,
@@ -356,7 +362,6 @@ describe("createCredentialStatus", () => {
     const inner = healthy();
     const status = createCredentialStatus({
       credentials: loaded(),
-      github: GITHUB,
       ntfy: NTFY_CONFIG,
       now: () => new Date(clock),
       cacheMs: 1_000,

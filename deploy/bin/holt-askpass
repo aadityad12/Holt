@@ -1,29 +1,22 @@
 #!/bin/sh
-# Print the github-read systemd credential for a validated GitHub HTTPS password prompt.
+# Answer Git's exact GitHub HTTPS username and password prompts from the github-read credential.
 set -eu
 
 die() { echo "holt-askpass: $*" >&2; exit 1; }
-[ "$#" -le 1 ] || die "too many arguments"
+[ "$#" -eq 1 ] || die "expected exactly one prompt argument"
 PATH=/usr/bin:/bin
 export PATH
-if [ "$#" -eq 1 ]; then
-  case $1 in
-    *'
-'*|*"$(printf '\r')"*) die "refusing unrecognized prompt or credential name" ;;
-  esac
-  target=${1#*"'https://"}
-  target=${target%%"'"*}
-  case $target in */*|*:*|*"?"*|*"#"*) die "refusing unrecognized prompt or credential name" ;; esac
-  case $1 in
-    "Username for 'https://github.com': "*|"Username for 'https://"*"@github.com': "*) printf '%s\n' x-access-token; exit 0 ;;
-    "Password for 'https://github.com': "*|"Password for 'https://"*"@github.com': "*) name=github-read ;;
-    github-read) name=github-read ;;
-    *) die "refusing unrecognized prompt or credential name" ;;
-  esac
-else
-  name=github-read
-fi
-# Refuse paths and host lookalikes; only the exact credential is ever opened.
+# Only Git's exact HTTPS prompts for github.com are answered. Anything else,
+# including a prompt with trailing text, extra quotes or another host, is refused
+# before any credential file is opened.
+case $1 in
+  "Username for 'https://github.com': " | "Username for 'https://x-access-token@github.com': ")
+    printf '%s\n' x-access-token
+    exit 0
+    ;;
+  "Password for 'https://github.com': " | "Password for 'https://x-access-token@github.com': ") ;;
+  *) die "refusing unrecognized prompt" ;;
+esac
 name=github-read
 dir=${CREDENTIALS_DIRECTORY:-}
 [ -n "$dir" ] || die "CREDENTIALS_DIRECTORY is not set"

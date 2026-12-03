@@ -765,7 +765,6 @@ async function runCredentialsCheck(io: CliIo, sendTest: boolean): Promise<number
   }
   const report = await checkCredentials({
     credentials,
-    github: loaded.config.github,
     ntfy: loaded.config.ntfy,
     sendTest,
     ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),

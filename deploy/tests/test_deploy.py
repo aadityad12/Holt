@@ -604,6 +604,9 @@ def run_askpass(
     )
 
 
+PASSWORD_PROMPT = "Password for 'https://github.com': "
+
+
 class HoltAskpassTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -619,35 +622,80 @@ class HoltAskpassTest(unittest.TestCase):
     def test_is_executable(self) -> None:
         self.assertTrue(os.access(ASKPASS, os.X_OK))
 
-    def test_prints_github_read_by_default_and_trims_it(self) -> None:
-        result = run_askpass(self.directory)
+    def test_password_prompt_prints_github_read_and_trims_it(self) -> None:
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, self.read + "\n")
         self.assertNotIn(self.read, result.stderr)
 
     def test_username_prompt_returns_fixed_non_secret_without_reading(self) -> None:
-        result = run_askpass(self.directory, "Username for 'https://github.com': ")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "x-access-token\n")
-        self.assertNotIn(self.read, result.stdout)
+        (self.directory / "github-read").unlink()
+        for prompt in [
+            "Username for 'https://github.com': ",
+            "Username for 'https://x-access-token@github.com': ",
+        ]:
+            with self.subTest(prompt=prompt):
+                result = run_askpass(self.directory, prompt)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "x-access-token\n")
+                self.assertNotIn(self.read, result.stdout)
 
     def test_password_prompt_reads_github_read(self) -> None:
-        result = run_askpass(self.directory, "Password for 'https://x-access-token@github.com': ")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, self.read + "\n")
+        for prompt in [
+            "Password for 'https://github.com': ",
+            "Password for 'https://x-access-token@github.com': ",
+        ]:
+            with self.subTest(prompt=prompt):
+                result = run_askpass(self.directory, prompt)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, self.read + "\n")
 
-    def test_non_github_prompt_is_refused(self) -> None:
-        result = run_askpass(self.directory, "Password for 'https://evil.example': ")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, "")
+    def test_lookalike_and_malformed_prompts_are_refused_without_reading(self) -> None:
+        prompts = [
+            "Password for 'https://evil.example': ",
+            "Password for 'https://evil.example': u@github.com': ",
+            "Password for 'https://u@github.com': junk@evil.example': ",
+            "Password for 'https://a@b@github.com': ",
+            "Password for 'https://u@github.com': ",
+            "Password for 'https://github.com': trailing",
+            "Password for 'https://github.com':",
+            "Password for 'https://x-access-token@github.com@evil.example': ",
+            "Password for 'https://github.com.evil.example': ",
+            "Password for 'http://github.com': ",
+            "Username for 'https://u@github.com': ",
+            "Username for 'https://github.com': trailing",
+            "Username for 'https://evil.example': ",
+            "Password for 'https://github.com': \nUsername for 'https://github.com': ",
+            "Password for 'https://github.com': \r",
+            "",
+        ]
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                result = run_askpass(self.directory, prompt)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn(self.read, result.stderr)
 
-    def test_only_exact_github_read_name_is_accepted(self) -> None:
-        result = run_askpass(self.directory, "github-dispatch")
+    def test_refused_prompts_never_open_a_credential_file(self) -> None:
+        # With no credentials directory at all, a refused prompt must fail on the
+        # prompt, not on the missing directory, so no file lookup happened.
+        result = run_askpass(None, "Password for 'https://evil.example': ")
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unrecognized prompt", result.stderr)
+        self.assertNotIn("CREDENTIALS_DIRECTORY", result.stderr)
+
+    def test_no_arguments_and_bare_credential_names_are_refused(self) -> None:
+        for args in [(), ("github-read",), ("github-dispatch",), ("ntfy-token",)]:
+            with self.subTest(args=args):
+                result = run_askpass(self.directory, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn(self.read, result.stderr)
+                self.assertNotIn(self.dispatch, result.stderr)
 
     def test_empty_github_read_file_is_refused(self) -> None:
         (self.directory / "github-read").write_text("\n")
-        result = run_askpass(self.directory, "github-read")
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
 
@@ -659,10 +707,10 @@ class HoltAskpassTest(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertNotIn(self.read, result.stderr)
                 self.assertNotIn(self.dispatch, result.stderr)
-                self.assertIn("unrecognized prompt or credential name", result.stderr)
+                self.assertIn("unrecognized prompt", result.stderr)
 
     def test_missing_directory_names_no_value(self) -> None:
-        result = run_askpass(None)
+        result = run_askpass(None, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("CREDENTIALS_DIRECTORY is not set", result.stderr)
         self.assertEqual(result.stdout, "")
@@ -670,14 +718,14 @@ class HoltAskpassTest(unittest.TestCase):
     def test_relative_directory_and_dotdot_are_refused(self) -> None:
         for directory in [Path("relative-creds"), self.directory / ".." / self.directory.name]:
             with self.subTest(directory=str(directory)):
-                result = run_askpass(directory)
+                result = run_askpass(directory, PASSWORD_PROMPT)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("not a valid directory", result.stderr)
 
     def test_missing_file_names_the_file_and_not_the_sibling_value(self) -> None:
         (self.directory / "github-read").unlink()
-        result = run_askpass(self.directory)
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("credential file github-read is a symlink or missing", result.stderr)
         self.assertNotIn(self.dispatch, result.stderr)
@@ -685,14 +733,14 @@ class HoltAskpassTest(unittest.TestCase):
 
     def test_empty_file_is_refused(self) -> None:
         (self.directory / "github-read").write_text(" \t\n")
-        result = run_askpass(self.directory)
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("credential file github-read is empty", result.stderr)
         self.assertEqual(result.stdout, "")
 
     def test_an_internal_newline_is_refused(self) -> None:
         (self.directory / "github-read").write_text("one\ntwo\n")
-        result = run_askpass(self.directory)
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not a single line", result.stderr)
         self.assertNotIn("one", result.stdout)
@@ -700,7 +748,7 @@ class HoltAskpassTest(unittest.TestCase):
 
     def test_an_internal_carriage_return_is_refused(self) -> None:
         (self.directory / "github-read").write_text("one\rtwo\n")
-        result = run_askpass(self.directory)
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
 
@@ -710,7 +758,7 @@ class HoltAskpassTest(unittest.TestCase):
         link = self.directory / "github-read"
         link.unlink()
         link.symlink_to(target)
-        result = run_askpass(self.directory)
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("symlink", result.stderr)
         self.assertNotIn("hidden-target-value", result.stdout)
@@ -719,16 +767,16 @@ class HoltAskpassTest(unittest.TestCase):
     def test_a_symlink_directory_is_refused(self) -> None:
         link = self.directory.parent / "cred-link"
         link.symlink_to(self.directory, target_is_directory=True)
-        result = run_askpass(link)
+        result = run_askpass(link, PASSWORD_PROMPT)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("not a directory", result.stderr)
         self.assertNotIn(self.read, result.stdout + result.stderr)
         link.unlink()
 
     def test_too_many_arguments_are_refused(self) -> None:
-        result = run_askpass(self.directory, "github-read", "extra")
+        result = run_askpass(self.directory, PASSWORD_PROMPT, "extra")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("too many arguments", result.stderr)
+        self.assertIn("exactly one prompt argument", result.stderr)
         self.assertEqual(result.stdout, "")
 
     def test_prints_with_printf_and_does_not_echo_the_value(self) -> None:

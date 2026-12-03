@@ -155,7 +155,6 @@ async function runCheck(script: Script = {}, sendTest = false, topic = "holt-top
   const { fetch, calls } = scripted(script);
   const report = await checkCredentials({
     credentials,
-    github: { data_repo: "aadityad12/oss-scout-data", data_branch: "claude/scout-data" },
     ntfy: { base_url: "http://127.0.0.1:2586", topic },
     sendTest,
     fetch,
@@ -438,7 +437,6 @@ describe("checkCredentials", () => {
     });
     const report = await checkCredentials({
       credentials,
-      github: { data_repo: "aadityad12/oss-scout-data", data_branch: "claude/scout-data" },
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: () => Promise.reject(new Error(message)),
       now: () => NOW,
@@ -497,7 +495,6 @@ describe("checkCredentials", () => {
       credentials: loadCredentials({
         CREDENTIALS_DIRECTORY: fullFiles(join(makeTempDir(), "credentials")),
       }),
-      github: { data_repo: "aadityad12/oss-scout-data", data_branch: "claude/scout-data" },
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: fetchImpl,
       now: () => NOW,
@@ -709,7 +706,6 @@ describe("/api/status credentials", () => {
   it("stays unchecked when no credentials were loaded", async () => {
     const status = createCredentialStatus({
       credentials: undefined,
-      github: { data_repo: "aadityad12/oss-scout-data", data_branch: "claude/scout-data" },
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: () => Promise.reject(new Error(`should not run ${READ}`)),
     });
@@ -733,7 +729,6 @@ describe("/api/status credentials", () => {
     };
     const status = createCredentialStatus({
       credentials,
-      github: { data_repo: "aadityad12/oss-scout-data", data_branch: "claude/scout-data" },
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: fetchImpl,
       now: () => NOW,

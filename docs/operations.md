@@ -149,11 +149,16 @@ sudoedit /etc/holt/config.toml   # set ntfy.topic to that name
 
 ### Check the scopes
 
-Start the service first, so systemd has created
-`/run/credentials/holt.service`. That directory is only visible in the service's
-private mount namespace: `ProtectSystem=strict` implies `PrivateMounts=yes`.
-For a direct check outside systemd, use a transient unit that loads the same
-credentials:
+systemd loads the credentials as root and puts them in
+`/run/credentials/holt.service`. Because `ProtectSystem=strict` implies
+`PrivateMounts=yes`, the files inside live in the private mount namespace of
+`holt.service`; no process on the host can list them. On the host, systemd
+only leaves a `0700 root:root` mount point at that path while the service runs.
+So `sudo test -d /run/credentials/holt.service` succeeds, `agent` is refused
+with `Permission denied` when it lists it, and a command started from the host
+namespace (for example `sudo -u holt` with `CREDENTIALS_DIRECTORY` set to that
+path) cannot read the tokens either. Run the check in a transient unit that
+loads the same credentials instead:
 
 ```sh
 sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
@@ -163,16 +168,10 @@ sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
   /usr/local/bin/holt-admin credentials check
 ```
 
-Then:
-
-```bash
-sudo -u holt env CREDENTIALS_DIRECTORY=/run/credentials/holt.service \
-  holt-admin credentials check
-```
-
-`github-read` must get 200 for `state.json` on `github.data_repo` at
-`github.data_branch` (defaults `aadityad12/oss-scout-data` and
-`claude/scout-data`) and 403 for that repo's Actions runs. `github-dispatch`
+`github-read` must get 200 for `state.json` on `aadityad12/oss-scout-data` at
+`claude/scout-data` and 403 for that repo's Actions runs. These repositories
+are fixed in the program, not settings, so the check cannot be pointed at a
+different repository. `github-dispatch`
 must get 200 for Actions runs of `act.yml` on `aadityad12/oss-scout-data` and
 of `nightly.yml` on `aadityad12/oss-scout`, and 403 for the contents call. A
 403 here is the proof the token is not allowed to do the other job. ntfy must
@@ -188,9 +187,12 @@ that neither GitHub token has Contents write access.
 `--send-test` also publishes one message, `holt credentials check`, to
 `ntfy.topic`. Without the flag, nothing is published:
 
-```bash
-sudo -u holt env CREDENTIALS_DIRECTORY=/run/credentials/holt.service \
-  holt-admin credentials check --send-test
+```sh
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
+  -p LoadCredential=github-read:/etc/holt/credentials/github-read \
+  -p LoadCredential=github-dispatch:/etc/holt/credentials/github-dispatch \
+  -p LoadCredential=ntfy-token:/etc/holt/credentials/ntfy-token \
+  /usr/local/bin/holt-admin credentials check --send-test
 ```
 
 `GET /api/status` includes the same summary and never a token value. It reuses
@@ -206,8 +208,11 @@ Restarting is what makes the running process drop the old value:
 ```bash
 sudoedit /etc/holt/credentials/github-read   # or github-dispatch, or ntfy-token
 sudo systemctl restart holt
-sudo -u holt env CREDENTIALS_DIRECTORY=/run/credentials/holt.service \
-  holt-admin credentials check
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
+  -p LoadCredential=github-read:/etc/holt/credentials/github-read \
+  -p LoadCredential=github-dispatch:/etc/holt/credentials/github-dispatch \
+  -p LoadCredential=ntfy-token:/etc/holt/credentials/ntfy-token \
+  /usr/local/bin/holt-admin credentials check
 ```
 
 Then revoke the old GitHub token on the same settings page. For the ntfy
@@ -220,10 +225,14 @@ restart. `sudoedit` keeps the mode `0600`.
 
 `deploy/provision.sh` installs `deploy/bin/holt-askpass` to
 `/usr/local/libexec/holt/holt-askpass` as `root:holt` mode `0750`. Git will use
-it later as `GIT_ASKPASS`: it reads `$CREDENTIALS_DIRECTORY/github-read` (or
-another single file name in that directory) and prints the value. It does not
-take the value from an argument, the environment, or a URL. `agent` is not in
-group `holt`, so it cannot read or run the program.
+it later as `GIT_ASKPASS`. It takes exactly one argument, Git's prompt, and
+answers only these four exact strings: the `Username` prompts for
+`'https://github.com'` and `'https://x-access-token@github.com'` print
+`x-access-token` without opening a file, and the matching `Password` prompts
+print `$CREDENTIALS_DIRECTORY/github-read`. Anything else (no argument, a bare
+file name, trailing text, another host, a second `@`) exits non-zero before any
+file is opened. It does not take the value from an argument, the environment,
+or a URL. `agent` is not in group `holt`, so it cannot read or run the program.
 
 ## Run
 
@@ -777,19 +786,17 @@ repeated zone returns `400`. The page has no script, and its
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                     | Notes                                                                               |
-| ----------------------- | --------------------------- | ----------------------------------------------------------------------------------- |
-| `public_origin`         | required                    | exact origin browsers use: `https`, no path, no trailing slash                      |
-| `data_dir`              | `/var/lib/holt`             | absolute path. Holds `holt.db`                                                      |
-| `log_level`             | `info`                      | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
-| `listen.web_socket`     | `/run/holt/web.sock`        | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
-| `listen.agent_socket`   | `/run/holt/agent.sock`      | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
-| `listen.dev_tcp`        | `""`                        | development only, see below                                                         |
-| `owner.tailscale_login` | `""`                        | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
-| `github.data_repo`      | `aadityad12/oss-scout-data` | repo the read token must be able to read, and the dispatch token must not           |
-| `github.data_branch`    | `claude/scout-data`         | branch of `state.json` used by the read check                                       |
-| `ntfy.base_url`         | `http://127.0.0.1:2586`     | loopback http, or an https origin. No path, user or query                           |
-| `ntfy.topic`            | `""`                        | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it     |
+| Key                     | Default                 | Notes                                                                               |
+| ----------------------- | ----------------------- | ----------------------------------------------------------------------------------- |
+| `public_origin`         | required                | exact origin browsers use: `https`, no path, no trailing slash                      |
+| `data_dir`              | `/var/lib/holt`         | absolute path. Holds `holt.db`                                                      |
+| `log_level`             | `info`                  | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
+| `listen.web_socket`     | `/run/holt/web.sock`    | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
+| `listen.agent_socket`   | `/run/holt/agent.sock`  | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
+| `listen.dev_tcp`        | `""`                    | development only, see below                                                         |
+| `owner.tailscale_login` | `""`                    | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
+| `ntfy.base_url`         | `http://127.0.0.1:2586` | loopback http, or an https origin. No path, user or query                           |
+| `ntfy.topic`            | `""`                    | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it     |
 
 `listen.dev_tcp` is refused (exit `78`) unless `HOLT_DEV=1` is set, unless the
 value starts with `127.0.0.1:`, and whenever `NODE_ENV=production`. The unit

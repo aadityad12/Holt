@@ -1,20 +1,32 @@
 import { execFileSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, type Stats } from "node:fs";
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const PATTERNS = [
-  new RegExp(["ghp", "_", "[A-Za-z0-9]{20,}"].join("")),
+  new RegExp(["gh[pousr]", "_", "[A-Za-z0-9]{20,}"].join("")),
   new RegExp(["github", "_pat_", "[A-Za-z0-9_]{20,}"].join("")),
   new RegExp(["tk_", "[A-Za-z0-9]{20,}"].join("")),
 ];
 
 describe("no token literals in tracked files", () => {
   it("self tests each token pattern", () => {
-    for (const [index, prefix] of ["ghp_", "github_pat_", "tk_"].entries()) {
-      expect(PATTERNS[index]?.test(`${prefix}${"a".repeat(24)}`)).toBe(true);
+    const samples = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "tk_"];
+    for (const prefix of samples) {
+      const sample = `${prefix}${"a".repeat(24)}`;
+      expect(
+        PATTERNS.some((pattern) => pattern.test(sample)),
+        prefix,
+      ).toBe(true);
+    }
+    for (const prefix of ["ghx_", "gh_", "ghp"]) {
+      const sample = `${prefix}${"a".repeat(24)}`;
+      expect(
+        PATTERNS.some((pattern) => pattern.test(sample)),
+        prefix,
+      ).toBe(false);
     }
   });
 
@@ -27,7 +39,16 @@ describe("no token literals in tracked files", () => {
     const hits: string[] = [];
     for (const path of paths) {
       const absolute = `${ROOT}/${path}`;
-      if (lstatSync(absolute).isSymbolicLink()) continue;
+      let stat: Stats;
+      try {
+        stat = lstatSync(absolute);
+      } catch (error) {
+        // A tracked file deleted from the working tree has nothing to scan.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      // Symlinks, submodule entries and other directories are not regular files.
+      if (!stat.isFile()) continue;
       const text = readFileSync(absolute).toString("latin1");
       scanned.add(path.split("/")[0] ?? "");
       if (PATTERNS.some((pattern) => pattern.test(text))) hits.push(relative(ROOT, absolute));

@@ -87,7 +87,7 @@ function readCredentialFile(dir: string, name: CredentialFileName): string {
   const path = join(dir, name);
   let fd: number;
   try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") throw new CredentialsError(`credential file ${name} is missing`);
@@ -167,9 +167,9 @@ export function expirationWarning(header: string | null, now: Date): Expiration 
     return { days: null, warning: "expiration header is not a recognizable date" };
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
   const fraction = match[7] ?? "";
-  const zone = match[8]!;
+  const zone = match[8]!.toUpperCase();
   let offsetMinutes = 0;
-  if (zone !== "Z" && zone.toUpperCase() !== "UTC") {
+  if (zone !== "Z" && zone !== "UTC") {
     const digits = zone.replace(":", "");
     const hh = Number(digits.slice(1, 3));
     const mm = Number(digits.slice(3, 5));
@@ -240,9 +240,17 @@ export function summarizeReport(report: CredentialReport, checkedAt: string): Cr
   return { state, checked_at: checkedAt, detail, probes: report.probes };
 }
 
+/**
+ * The scope probes are pinned to these repositories on purpose: a check that
+ * could be pointed at a different repository could pass without ever probing
+ * the real one. They are code, not configuration.
+ */
+const DATA_REPO = "aadityad12/oss-scout-data";
+const DATA_BRANCH = "claude/scout-data";
+
 /** Repos the dispatch token must be able to list workflow runs for, and only that. */
 export const DISPATCH_REPOS = [
-  { repo: "aadityad12/oss-scout-data", workflow: "act.yml" },
+  { repo: DATA_REPO, workflow: "act.yml" },
   { repo: "aadityad12/oss-scout", workflow: "nightly.yml" },
 ] as const;
 
@@ -465,7 +473,6 @@ function checkGithubDispatch(
 
 export interface CheckCredentialsOptions {
   credentials: Credentials;
-  github: HoltConfig["github"];
   ntfy: HoltConfig["ntfy"];
   /** Publish a message to the ntfy topic. The status page never does this. */
   sendTest?: boolean;
@@ -487,8 +494,8 @@ export async function checkCredentials(
   const now = options.now?.() ?? new Date();
   const timeoutMs = options.timeoutMs ?? 5_000;
   const { credentials, ntfy } = options;
-  const dataContents = contentsUrl("aadityad12/oss-scout-data", "claude/scout-data");
-  const dataActions = actionsUrl("aadityad12/oss-scout-data", "act.yml");
+  const dataContents = contentsUrl(DATA_REPO, DATA_BRANCH);
+  const dataActions = actionsUrl(DATA_REPO, "act.yml");
   const dispatchActions = DISPATCH_REPOS.map((target) => actionsUrl(target.repo, target.workflow));
 
   const [readCalls, dispatchActionCalls, dispatchContents, health] = await Promise.all([
@@ -561,7 +568,6 @@ const STILL_RUNNING: CredentialSummary = {
 
 export interface CredentialStatusOptions {
   credentials: Credentials | undefined;
-  github: HoltConfig["github"];
   ntfy: HoltConfig["ntfy"];
   fetch?: FetchLike;
   now?: () => Date;
@@ -598,7 +604,6 @@ export function createCredentialStatus(
       const credentials = options.credentials;
       inflight = checkCredentials({
         credentials,
-        github: options.github,
         ntfy: options.ntfy,
         sendTest: false,
         ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
