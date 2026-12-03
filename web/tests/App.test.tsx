@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { StrictMode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnauthorizedError } from "../src/api.js";
@@ -311,6 +312,12 @@ describe("App shell layout, routing, and styles", () => {
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
+      if (url === "/api/runs") {
+        return jsonResponse(okRuns);
+      }
+      if (url === "/api/pending") {
+        return jsonResponse({ pending: [] });
+      }
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
@@ -319,7 +326,12 @@ describe("App shell layout, routing, and styles", () => {
       expect(screen.getByText("Dashboard item")).toBeTruthy();
     });
 
-    expect(fetchSpy).toHaveBeenCalled();
+    expect(fetchSpy.mock.calls.map(([input]) => String(input)).sort()).toEqual([
+      "/api/pending",
+      "/api/runs",
+      "/api/scout",
+      "/api/status",
+    ]);
     for (const [, init] of fetchSpy.mock.calls) {
       expect((init?.method ?? "GET").toUpperCase()).toBe("GET");
     }
@@ -439,5 +451,176 @@ describe("App shell layout, routing, and styles", () => {
     });
     expect(container.innerHTML).toBe("");
     expect(loadRuns).toHaveBeenCalledOnce();
+  });
+
+  /** A loader that never answers, and the signals it was given. */
+  function hanging() {
+    const signals: AbortSignal[] = [];
+    const load = (signal: AbortSignal): Promise<never> => {
+      signals.push(signal);
+      return new Promise<never>(() => {});
+    };
+    return { signals, load };
+  }
+
+  async function confirmRunAgain() {
+    const button = screen.getByRole("button", { name: "Run again" }) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(button.disabled).toBe(false);
+    });
+    fireEvent.click(button);
+    await act(async () => {
+      fireEvent.click(
+        within(screen.getByRole("dialog")).getByRole("button", { name: "Run again" }),
+      );
+    });
+  }
+
+  it("stops polling and unmounts when an interval poll answers 401", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let denied = false;
+      const loadRuns = vi.fn(async () => {
+        if (denied) throw new UnauthorizedError();
+        return okRuns;
+      });
+      const pending = hanging();
+      const loadPending = vi.fn((signal: AbortSignal) =>
+        denied ? pending.load(signal) : Promise.resolve({ pending: [] }),
+      );
+      const { container } = render(
+        <App
+          initialEntries={["/"]}
+          loadStatus={okStatus}
+          loadScout={okScout}
+          loadRuns={loadRuns}
+          loadPending={loadPending}
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.getByText("0.1.0")).toBeTruthy();
+      });
+
+      denied = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(container.innerHTML).toBe("");
+      expect(loadRuns).toHaveBeenCalledTimes(2);
+      expect(pending.signals.map((signal) => signal.aborted)).toEqual([true]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+      });
+      expect(loadRuns).toHaveBeenCalledTimes(2);
+      expect(loadPending).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts the requests still open when it unmounts", async () => {
+    const status = hanging();
+    const scout = hanging();
+    const runs = hanging();
+    const pending = hanging();
+    const view = render(
+      <App
+        initialEntries={["/"]}
+        loadStatus={status.load}
+        loadScout={scout.load}
+        loadRuns={runs.load}
+        loadPending={pending.load}
+      />,
+    );
+    const signals = () =>
+      [status, scout, runs, pending].flatMap((loader) => loader.signals.map((s) => s.aborted));
+    expect(signals()).toEqual([false, false, false, false]);
+    view.unmount();
+    expect(signals()).toEqual([true, true, true, true]);
+  });
+
+  it("aborts an open Run again when it unmounts, and reads no runs after it", async () => {
+    let abandon = (): void => {};
+    const signals: AbortSignal[] = [];
+    const onRunAgain = (signal: AbortSignal) => {
+      signals.push(signal);
+      return new Promise<never>((_done, fail) => {
+        abandon = () => fail(new Error("aborted"));
+      });
+    };
+    const loadRuns = vi.fn(async () => okRuns);
+    const view = render(
+      <App
+        initialEntries={["/"]}
+        loadStatus={okStatus}
+        loadScout={okScout}
+        loadRuns={loadRuns}
+        loadPending={async () => ({ pending: [] })}
+        onRunAgain={onRunAgain}
+      />,
+    );
+    await confirmRunAgain();
+    expect(signals.map((signal) => signal.aborted)).toEqual([false]);
+    view.unmount();
+    expect(signals.map((signal) => signal.aborted)).toEqual([true]);
+    await act(async () => {
+      abandon();
+    });
+    expect(loadRuns).toHaveBeenCalledOnce();
+  });
+
+  it("aborts the reload after a run ended when it unmounts", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let status: "running" | "succeeded" = "running";
+      const reload = hanging();
+      const loadScout = vi.fn((signal: AbortSignal) =>
+        status === "running" ? okScout() : reload.load(signal),
+      );
+      const view = render(
+        <App
+          initialEntries={["/"]}
+          loadStatus={okStatus}
+          loadScout={loadScout}
+          loadRuns={async () => okRuns}
+          loadPending={async () => ({ pending: [pendingEntry(status)] })}
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.getByText("0.1.0")).toBeTruthy();
+      });
+      status = "succeeded";
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(reload.signals.map((signal) => signal.aborted)).toEqual([false]);
+      view.unmount();
+      expect(reload.signals.map((signal) => signal.aborted)).toEqual([true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still loads under StrictMode, which mounts twice", async () => {
+    const signals: AbortSignal[] = [];
+    render(
+      <StrictMode>
+        <App
+          initialEntries={["/"]}
+          loadStatus={(signal) => {
+            signals.push(signal);
+            return okStatus();
+          }}
+          loadScout={okScout}
+          loadRuns={async () => okRuns}
+          loadPending={async () => ({ pending: [] })}
+        />
+      </StrictMode>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("0.1.0")).toBeTruthy();
+    });
+    expect(signals.at(-1)!.aborted).toBe(false);
   });
 });

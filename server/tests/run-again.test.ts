@@ -487,6 +487,77 @@ describe("POST /api/run-again dispatch", () => {
     expect((await h.post("{}")).statusCode).toBe(200);
   });
 
+  it.each([false, true])(
+    "keeps the 409 lock past two hours while the run is seen active (304: %s)",
+    async (etag) => {
+      const h = await harness();
+      await h.post("{}");
+      h.actions.state.nightly = [nightlyRun()];
+      await h.poll();
+      // With an ETag, every later look is answered 304.
+      h.actions.state.etag = etag;
+      await h.poll();
+      for (let i = 0; i < 3; i += 1) {
+        h.advance(NIGHTLY_RUN_TIMEOUT_MS - 1);
+        await h.poll();
+      }
+      h.advance(1);
+      h.store.sweep();
+      const response = await h.post("{}");
+      expect(response.statusCode).toBe(409);
+      expect(response.json()).toEqual({ ok: false, error: NIGHTLY_BUSY_ERROR });
+      expect(h.tableRows()).toMatchObject([{ status: "running", run_id: 500 }]);
+
+      // Gone from the list: it times out two hours after it was last shown.
+      h.actions.state.etag = false;
+      h.actions.state.nightly = [];
+      h.advance(NIGHTLY_RUN_TIMEOUT_MS - 2);
+      await h.poll();
+      expect(h.tableRows()).toMatchObject([{ status: "running" }]);
+      h.advance(1);
+      await h.poll();
+      expect(h.tableRows()).toMatchObject([{ status: "timed_out" }]);
+      expect((await h.post("{}")).statusCode).toBe(200);
+    },
+  );
+
+  it("does not take a failed poll as a sign that the run is still active", async () => {
+    const h = await harness();
+    await h.post("{}");
+    h.actions.state.nightly = [nightlyRun()];
+    await h.poll();
+    h.actions.fetchFn.mockImplementation(async () => new Response(null, { status: 500 }));
+    h.advance(NIGHTLY_RUN_TIMEOUT_MS - 1);
+    await h.poll();
+    expect(h.tableRows()).toMatchObject([{ status: "running" }]);
+    h.advance(1);
+    await h.poll();
+    expect(h.tableRows()).toMatchObject([{ status: "timed_out" }]);
+  });
+
+  it("adds a refusal that could only be read after the dispatch had failed", async () => {
+    const h = await harness();
+    await h.post("{}");
+    const working = h.actions.state.annotations;
+    h.actions.state.annotations = () => json({}, 502);
+    h.actions.state.nightly = [failed()];
+    await h.poll();
+    expect(h.tableRows()).toMatchObject([
+      { status: "failed", error: "workflow failure", refusal_reason: null },
+    ]);
+
+    h.actions.state.annotations = working;
+    await h.poll();
+    const reason = "Daily limit reached: 1 extra run per Pacific day.";
+    expect(h.tableRows()).toMatchObject([
+      { status: "failed", error: `Refused: ${reason}`, refusal_reason: reason },
+    ]);
+    // The first reason read stays.
+    h.store.addRefusal(500, "another");
+    expect(h.tableRows()).toMatchObject([{ refusal_reason: reason }]);
+    expect(h.rows("dispatch.nightly_finished")).toHaveLength(1);
+  });
+
   it("answers 502 to a 4xx, never passing GitHub's body on, and may be retried", async () => {
     const h = await harness();
     h.answer(async () => new Response("secret upstream detail", { status: 422 }));
@@ -595,6 +666,28 @@ describe("sendNightlyDispatch", () => {
     expect(fetchFn.mock.calls[0]![0]).toMatch(/^http:\/\/127\.0\.0\.1:1\/repos\/o\/r\//);
   });
 
+  it.each([
+    [422, "refused"],
+    [503, "uncertain"],
+  ])("keeps the meaning of a %d when its body cannot be cancelled", async (status, kind) => {
+    const cancel = vi.fn(async () => {
+      throw new Error("stream locked");
+    });
+    const read = vi.fn();
+    const response = {
+      status,
+      body: { cancel, getReader: read },
+      text: read,
+      json: read,
+      arrayBuffer: read,
+    } as unknown as Response;
+    expect(
+      await sendNightlyDispatch({ toolRepo: "o/r", credential, fetchFn: async () => response }),
+    ).toEqual({ ok: false, kind, status, error: `GitHub refused the request (${status})` });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("gives up after the timeout", async () => {
     const fetchFn: FetchLike = (_url, init) =>
       new Promise((_done, reject) => {
@@ -698,8 +791,12 @@ describe("NightlyDispatchStore", () => {
     const { store, advance } = setup();
     store.insert();
     advance(NIGHTLY_TIMEOUT_MS - 1);
+    store.sweep();
     expect(store.current()).toMatchObject({ status: "dispatched" });
     advance(1);
+    // Reading alone changes nothing.
+    expect(store.current()).toMatchObject({ status: "dispatched" });
+    store.sweep();
     expect(store.current()).toMatchObject({ status: "timed_out", error: "check GitHub" });
     expect(store.insert()).toMatchObject({ id: 2 });
   });
@@ -709,9 +806,26 @@ describe("NightlyDispatchStore", () => {
     store.insert();
     store.setRun(1, nightlyRun(), true);
     advance(NIGHTLY_RUN_TIMEOUT_MS - 1);
-    expect(store.current()).toMatchObject({ status: "running" });
     expect(store.insert()).toBeUndefined();
+    expect(store.current()).toMatchObject({ status: "running" });
     advance(1);
+    store.sweep();
+    expect(store.current()).toMatchObject({ status: "timed_out" });
+  });
+
+  it("counts the two hours from when the run was last seen active", () => {
+    const { store, advance } = setup();
+    store.insert();
+    advance(MINUTE);
+    store.setRun(1, nightlyRun(), true, false, true);
+    advance(MINUTE);
+    // A look that confirms nothing keeps the earlier time.
+    store.setRun(1, nightlyRun(), true);
+    advance(NIGHTLY_RUN_TIMEOUT_MS - MINUTE - 1);
+    store.sweep();
+    expect(store.current()).toMatchObject({ status: "running" });
+    advance(1);
+    store.sweep();
     expect(store.current()).toMatchObject({ status: "timed_out" });
   });
 
@@ -720,6 +834,7 @@ describe("NightlyDispatchStore", () => {
     store.insert();
     store.setRun(1, nightlyRun(), true, true);
     advance(24 * NIGHTLY_RUN_TIMEOUT_MS);
+    store.sweep();
     expect(store.current()).toMatchObject({ status: "running" });
   });
 });
@@ -912,6 +1027,22 @@ describe("RunAgainTracker", () => {
     expect(t.row()).toMatchObject({ run_id: 2 });
   });
 
+  it("takes a run created in the second an earlier dispatch timed out", () => {
+    const t = setup();
+    t.store.insert();
+    t.advance(NIGHTLY_TIMEOUT_MS + 123);
+    t.store.sweep();
+    t.advance(1_000);
+    t.store.insert();
+    const second = START + NIGHTLY_TIMEOUT_MS;
+    t.tracker.apply(snapshot([nightlyRun({ id: 1, created_at: iso(second - 2_000) })]));
+    expect(t.row()).toMatchObject({ run_id: null });
+    // GitHub gives whole seconds, with no milliseconds.
+    const created = iso(second).replace(".000Z", "Z");
+    t.tracker.apply(snapshot([nightlyRun({ id: 2, created_at: created })]));
+    expect(t.row()).toMatchObject({ run_id: 2 });
+  });
+
   it.each([
     ["failure", "workflow failure"],
     ["cancelled", "workflow cancelled"],
@@ -1049,27 +1180,97 @@ describe("the gate's refusal reason", () => {
   });
 
   it.each([
-    ["a scheduled run", failed({ event: "schedule" })],
     ["a successful run", succeeded()],
     ["a running run", nightlyRun({ status: "in_progress", conclusion: "failure" })],
-    ["a cancelled run", nightlyRun({ status: "completed", conclusion: "cancelled" })],
-  ])("is not looked up for %s", async (_label, run) => {
+  ])("reads no jobs for %s", async (_label, run) => {
     const { actions, poller } = setup();
     actions.state.nightly = [run];
-    expect((await poll(actions, poller))[0]).not.toHaveProperty("refusal_reason");
+    const listed = await poll(actions, poller);
+    expect(listed[0]).not.toHaveProperty("refusal_reason");
+    expect(listed[0]).not.toHaveProperty("routine_started_at");
     expect(actions.detailCalls()).toEqual([]);
   });
 
-  it("is looked up for the newest manual run, behind a newer scheduled one", async () => {
+  it.each([
+    ["a scheduled run", failed({ event: "schedule" })],
+    ["a cancelled run", nightlyRun({ status: "completed", conclusion: "cancelled" })],
+  ])("is not read for %s, only its jobs", async (_label, run) => {
+    const { actions, poller } = setup();
+    actions.state.nightly = [run];
+    const listed = await poll(actions, poller);
+    expect(listed[0]).not.toHaveProperty("refusal_reason");
+    expect(listed[0]).toMatchObject({ routine_started_at: null });
+    expect(actions.detailCalls()).toEqual([expect.stringContaining("/jobs")]);
+  });
+
+  it("is looked up for every failed manual run, not only the newest", async () => {
     const { actions, poller } = setup();
     actions.state.nightly = [
-      succeeded({ id: 3, event: "schedule", created_at: iso(START + 2 * MINUTE) }),
-      succeeded({ id: 1, created_at: iso(START - MINUTE) }),
       failed({ id: 2, created_at: iso(START + MINUTE) }),
+      failed({ id: 1, created_at: iso(START - MINUTE) }),
     ];
     const listed = await poll(actions, poller);
-    expect(listed.find((run) => run.id === 2)!.refusal_reason).toContain("Daily limit");
-    expect(actions.detailCalls()).toHaveLength(2);
+    expect(listed.map((run) => run.refusal_reason)).toEqual([
+      expect.stringContaining("Daily limit"),
+      expect.stringContaining("Daily limit"),
+    ]);
+    expect(actions.detailCalls()).toHaveLength(4);
+  });
+
+  it("is looked up again for a rerun, and the attempt number is not passed on", async () => {
+    const { actions, poller } = setup();
+    const attempt = (run_attempt: number) => [{ ...failed(), run_attempt }];
+    actions.state.nightly = attempt(1);
+    expect((await poll(actions, poller))[0]).toHaveProperty("refusal_reason");
+    actions.state.jobs = () => json({ jobs: [{ id: 2, name: "scan", conclusion: "failure" }] });
+    actions.state.nightly = attempt(2);
+    const [rerun] = await poll(actions, poller);
+    expect(rerun).not.toHaveProperty("refusal_reason");
+    expect(rerun).not.toHaveProperty("run_attempt");
+    expect(poller.getSnapshot().runs[0]).not.toHaveProperty("run_attempt");
+    expect(actions.detailCalls()).toHaveLength(3);
+  });
+
+  const COMPLETED = "2026-12-01T20:10:00Z";
+  const ROUTINE = "Start the Claude routine";
+
+  it.each([
+    ["succeeded", [{ name: ROUTINE, conclusion: "success", completed_at: COMPLETED }], COMPLETED],
+    ["failed", [{ name: ROUTINE, conclusion: "failure", completed_at: COMPLETED }], null],
+    ["has no end time", [{ name: ROUTINE, conclusion: "success" }], null],
+    ["has a null end time", [{ name: ROUTINE, conclusion: "success", completed_at: null }], null],
+    ["has a bad end time", [{ name: ROUTINE, conclusion: "success", completed_at: "x" }], null],
+    ["is not listed", [{ name: "Scan", conclusion: "success", completed_at: COMPLETED }], null],
+  ])("notes when the routine started if its step %s", async (_label, steps, started) => {
+    const { actions, poller } = setup();
+    actions.state.jobs = () =>
+      json({
+        jobs: [
+          { id: 1, name: "gate", conclusion: "success" },
+          { id: 2, name: "scan", conclusion: "failure", steps },
+        ],
+      });
+    expect(await poll(actions, poller)).toMatchObject([{ routine_started_at: started }]);
+  });
+
+  it("asks again about a job with an id that cannot be one", async () => {
+    const { actions, poller } = setup();
+    actions.state.jobs = () => json({ jobs: [{ id: 0, name: "gate", conclusion: "failure" }] });
+    expect((await poll(actions, poller))[0]).not.toHaveProperty("routine_started_at");
+  });
+
+  it("tells listeners which workflows a poll could not confirm", async () => {
+    const { actions, poller } = setup();
+    const seen: string[][] = [];
+    poller.onUpdate((_snapshot, stale) => seen.push([...stale!]));
+    await poller.pollNow();
+    actions.fetchFn.mockImplementation(async (url) =>
+      url.includes("/nightly.yml/")
+        ? new Response(null, { status: 500 })
+        : json({ workflow_runs: [] }),
+    );
+    await poller.pollNow();
+    expect(seen).toEqual([[], ["nightly"]]);
   });
 
   it.each([

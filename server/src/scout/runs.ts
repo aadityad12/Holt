@@ -25,7 +25,7 @@ export const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
 
 const RUNS_PER_WORKFLOW = 10;
 const MAX_ERROR_CHARS = 300;
-const MAX_REFUSAL_CACHE_ENTRIES = 50;
+const MAX_DETAIL_CACHE_ENTRIES = 50;
 // eslint-disable-next-line no-control-regex
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]+/g;
 
@@ -43,16 +43,29 @@ const upstreamSchema = z.object({
       updated_at: z.string().nullable().optional(),
       display_title: z.string(),
       event: z.string(),
+      run_attempt: z.number().int().positive().default(1),
     }),
   ),
 });
 
+/** The `nightly.yml` step that starts the Claude routine. */
+const ROUTINE_STEP = "Start the Claude routine";
+
 const jobsResponseSchema = z.object({
   jobs: z.array(
     z.object({
-      id: z.number().int(),
+      id: z.number().int().positive(),
       name: z.string(),
       conclusion: z.string().nullable(),
+      steps: z
+        .array(
+          z.object({
+            name: z.string(),
+            conclusion: z.string().nullable(),
+            completed_at: z.string().nullable().optional(),
+          }),
+        )
+        .optional(),
     }),
   ),
 });
@@ -64,10 +77,19 @@ const annotationsResponseSchema = z.array(
   }),
 );
 
+/** A listed run with the attempt number, which clients are not given. */
+type PolledRun = WorkflowRun & { run_attempt: number };
+
+/** What the jobs of one attempt of a run say. Null: neither happened. */
+interface RunDetail {
+  readonly refusal: string | null;
+  readonly routineStartedAt: string | null;
+}
+
 interface WorkflowState {
   readonly name: WorkflowName;
   readonly path: string;
-  runs: WorkflowRun[];
+  runs: PolledRun[];
   etag: string | undefined;
   error: string | undefined;
 }
@@ -86,7 +108,8 @@ export interface RunsPollerOptions {
   logger?: { warn: (fields: object, message: string) => void };
 }
 
-export type RunsListener = (snapshot: RunsResponse) => void;
+/** `stale` names the workflows whose runs this poll could not confirm. */
+export type RunsListener = (snapshot: RunsResponse, stale?: ReadonlySet<WorkflowName>) => void;
 
 function workflowPath(repo: string, file: string): string {
   const repoPath = repo.split("/").map(encodeURIComponent).join("/");
@@ -130,8 +153,28 @@ async function readBounded(response: Response, maxBytes: number): Promise<string
   }
 }
 
-function hasFailed(run: WorkflowRun): boolean {
-  return run.status === "completed" && run.conclusion === "failure";
+/** A finished run that did not succeed may or may not have started the routine. */
+function needsDetail(run: WorkflowRun): boolean {
+  return run.status === "completed" && run.conclusion !== "success";
+}
+
+function detailKey(run: PolledRun): string {
+  return `${run.id}:${run.run_attempt}`;
+}
+
+function publicRun(run: PolledRun): WorkflowRun {
+  const copy: WorkflowRun & { run_attempt?: number } = { ...run };
+  delete copy.run_attempt;
+  return copy;
+}
+
+/** When the routine step succeeded, or null when none did. */
+function routineStartOf(jobs: z.infer<typeof jobsResponseSchema>["jobs"]): string | null {
+  const step = jobs
+    .flatMap((job) => job.steps ?? [])
+    .find((entry) => entry.name === ROUTINE_STEP && entry.conclusion === "success");
+  const completedAt = step?.completed_at ?? "";
+  return Number.isNaN(Date.parse(completedAt)) ? null : completedAt;
 }
 
 function githubHeaders(credential: Secret): Record<string, string> {
@@ -169,8 +212,8 @@ export class RunsPoller {
   private periodic = false;
   private cancelTimer: (() => void) | undefined;
   private readonly expecting: (() => boolean)[] = [];
-  /** Why the gate refused a nightly run, by run id. Null: it did not. */
-  private readonly refusals = new Map<number, string | null>();
+  /** What the jobs of finished nightly runs said, by run id and attempt. */
+  private readonly details = new Map<string, RunDetail>();
 
   constructor(private readonly options: RunsPollerOptions) {
     const { data_repo: data, tool_repo: tool } = options.config;
@@ -240,11 +283,9 @@ export class RunsPoller {
   }
 
   getSnapshot(): RunsResponse {
-    const [act, nightly, track] = this.workflows.map((workflow) => [...workflow.runs]) as [
-      WorkflowRun[],
-      WorkflowRun[],
-      WorkflowRun[],
-    ];
+    const [act, nightly, track] = this.workflows.map((workflow) =>
+      workflow.runs.map(publicRun),
+    ) as [WorkflowRun[], WorkflowRun[], WorkflowRun[]];
     const errors = this.workflows.flatMap((workflow) =>
       workflow.error === undefined ? [] : [`${workflow.name}: ${workflow.error}`],
     );
@@ -282,9 +323,12 @@ export class RunsPoller {
     }
     this.polledAt = new Date((this.options.now ?? Date.now)()).toISOString();
     const snapshot = this.getSnapshot();
+    const stale = new Set(
+      this.workflows.flatMap((workflow) => (workflow.error === undefined ? [] : [workflow.name])),
+    );
     for (const listener of this.listeners) {
       try {
-        listener(snapshot);
+        listener(snapshot, stale);
       } catch (error) {
         this.options.logger?.warn({ err: error }, "a runs listener failed");
       }
@@ -319,8 +363,8 @@ export class RunsPoller {
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 304) {
           workflow.etag = response.headers.get("etag") || workflow.etag;
-          // A refusal lookup that failed is tried again, though the list is unchanged.
-          workflow.runs = await this.withRefusalReasons(workflow.name, workflow.runs, credential);
+          // A job lookup that failed is tried again, though the list is unchanged.
+          workflow.runs = await this.withRunDetails(workflow.name, workflow.runs, credential);
           this.record(workflow, undefined);
         } else {
           this.record(workflow, `GitHub answered ${response.status}`);
@@ -347,7 +391,7 @@ export class RunsPoller {
           ...(updatedAt === undefined ? {} : { updated_at: updatedAt }),
           workflow: workflow.name,
         }));
-      workflow.runs = await this.withRefusalReasons(workflow.name, runs, credential);
+      workflow.runs = await this.withRunDetails(workflow.name, runs, credential);
       workflow.etag = response.headers.get("etag") ?? undefined;
       this.record(workflow, undefined);
     } catch (error) {
@@ -361,37 +405,46 @@ export class RunsPoller {
   }
 
   /**
-   * Adds `refusal_reason` to the nightly runs the workflow's gate refused. Only
-   * the newest failed manual run is looked up, once for each run.
+   * Adds `routine_started_at` to the finished nightly runs that did not succeed,
+   * and `refusal_reason` to the manual ones the workflow's gate refused. Each
+   * attempt of a run is looked up once; a failed lookup is tried again.
    */
-  private async withRefusalReasons(
+  private async withRunDetails(
     name: WorkflowName,
-    runs: WorkflowRun[],
+    runs: PolledRun[],
     credential: Secret,
-  ): Promise<WorkflowRun[]> {
+  ): Promise<PolledRun[]> {
     if (name !== "nightly") {
       return runs;
     }
-    const newest = [...runs].sort(newestFirst).find((run) => run.event === "workflow_dispatch");
-    if (newest !== undefined && hasFailed(newest) && !this.refusals.has(newest.id)) {
-      const reason = await this.lookupGateRefusal(newest.id, credential);
-      if (reason !== undefined) {
-        this.cacheRefusal(newest.id, reason);
-      }
-    }
+    await Promise.all(
+      runs
+        .filter((run) => needsDetail(run) && !this.details.has(detailKey(run)))
+        .map(async (run) => {
+          const detail = await this.lookupRunDetail(run, credential);
+          if (detail !== undefined) {
+            this.cacheDetail(detailKey(run), detail);
+          }
+        }),
+    );
     return runs.map((run) => {
-      const reason = this.refusals.get(run.id);
-      return typeof reason === "string" && hasFailed(run)
-        ? { ...run, refusal_reason: reason }
-        : run;
+      const detail = needsDetail(run) ? this.details.get(detailKey(run)) : undefined;
+      if (detail === undefined) {
+        return run;
+      }
+      return {
+        ...run,
+        routine_started_at: detail.routineStartedAt,
+        ...(detail.refusal === null ? {} : { refusal_reason: detail.refusal }),
+      };
     });
   }
 
-  private cacheRefusal(runId: number, reason: string | null): void {
-    if (this.refusals.size >= MAX_REFUSAL_CACHE_ENTRIES) {
-      this.refusals.delete(this.refusals.keys().next().value!);
+  private cacheDetail(key: string, detail: RunDetail): void {
+    if (this.details.size >= MAX_DETAIL_CACHE_ENTRIES) {
+      this.details.delete(this.details.keys().next().value!);
     }
-    this.refusals.set(runId, reason);
+    this.details.set(key, detail);
   }
 
   /** One bounded GET, or undefined on any failure. GitHub's error text is never read. */
@@ -428,24 +481,26 @@ export class RunsPoller {
   }
 
   /**
-   * Why the `gate` job refused a run, from its annotation. Null when the gate did
-   * not refuse it, undefined when GitHub could not say, so it is asked again.
+   * When the run started the routine, and why its `gate` job refused it, from
+   * that job's annotation. Undefined when GitHub could not say.
    */
-  private async lookupGateRefusal(
-    runId: number,
+  private async lookupRunDetail(
+    run: PolledRun,
     credential: Secret,
-  ): Promise<string | null | undefined> {
+  ): Promise<RunDetail | undefined> {
     const listed = await this.fetchDetail(
-      `/actions/runs/${runId}/jobs?per_page=10`,
+      `/actions/runs/${run.id}/jobs?per_page=10`,
       credential,
       jobsResponseSchema,
     );
     if (listed === undefined) {
       return undefined;
     }
+    const routineStartedAt = routineStartOf(listed.jobs);
     const gate = listed.jobs.find((job) => job.name === "gate" && job.conclusion === "failure");
-    if (gate === undefined) {
-      return null;
+    // The gate runs for manual runs only.
+    if (gate === undefined || run.event !== "workflow_dispatch" || run.conclusion !== "failure") {
+      return { refusal: null, routineStartedAt };
     }
     const annotations = await this.fetchDetail(
       `/check-runs/${gate.id}/annotations?per_page=10`,
@@ -461,7 +516,7 @@ export class RunsPoller {
       .replace(CONTROL_CHARS, " ")
       .trim()
       .slice(0, MAX_ERROR_CHARS);
-    return reason === "" ? null : reason;
+    return { refusal: reason === "" ? null : reason, routineStartedAt };
   }
 
   private record(workflow: WorkflowState, error: string | undefined): void {

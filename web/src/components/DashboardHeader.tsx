@@ -3,6 +3,8 @@ import { useEffect, useId, useState } from "react";
 import { ApiResponseError, UnauthorizedError } from "../api.js";
 
 export const STALE_DATA_MS = 36 * 60 * 60 * 1000;
+/** How long a refusal is shown for a run Holt's latest dispatch did not start. */
+const REFUSAL_SHOWN_MS = 24 * 60 * 60 * 1000;
 /** How often the ages and the limits are worked out again. */
 const CLOCK_TICK_MS = 30_000;
 const PACIFIC_TZ = "America/Los_Angeles";
@@ -130,17 +132,34 @@ export interface RunAgainLimitsResult {
 }
 
 /**
- * The newest time the routine is known to have started: a nightly run that
- * succeeded had started it by the time it ended, and a scan record comes just
+ * When a run started the routine, as far as Holt can tell. Without the time of
+ * its routine step, a run that succeeded or is still going had started it by its
+ * last update, and so may one whose jobs could not be read.
+ */
+function routineStartOf(run: WorkflowRun): number | undefined {
+  const started = parseIsoMs(run.routine_started_at);
+  if (started !== undefined) {
+    return started;
+  }
+  // Null: the jobs were read, and the routine step did not succeed.
+  if (run.routine_started_at === null || run.refusal_reason) {
+    return undefined;
+  }
+  if (run.status !== "completed" && !ACTIVE_RUN_STATUSES.has(run.status ?? "")) {
+    return undefined;
+  }
+  return parseIsoMs(run.updated_at) ?? parseIsoMs(run.created_at);
+}
+
+/**
+ * The newest time the routine is known to have started. A scan record comes just
  * before it.
  */
 function latestRoutineStartMs(
   nightly: readonly WorkflowRun[],
   scout: ScoutSummaryResponse | null,
 ): number | undefined {
-  const times = nightly
-    .filter((run) => run.status === "completed" && run.conclusion === "success")
-    .map((run) => parseIsoMs(run.updated_at) ?? parseIsoMs(run.created_at));
+  const times = nightly.map(routineStartOf);
   times.push(parseIsoMs(newestScanRecord(scout).at));
   const known = times.filter((ms) => ms !== undefined);
   return known.length === 0 ? undefined : Math.max(...known);
@@ -164,11 +183,13 @@ export function evaluateRunAgainLimits({
     runs?.nightly_dispatch?.status === "running" ||
     nightly.some((run) => ACTIVE_RUN_STATUSES.has(run.status ?? ""));
 
-  // Scheduled runs do not count.
+  // Scheduled runs do not count, and neither do runs the gate refused.
   const midnight = pacificMidnightUtcMs(now);
   const used = nightly.filter(
     (run) =>
-      run.event === "workflow_dispatch" && (parseIsoMs(run.created_at) ?? -Infinity) >= midnight,
+      run.event === "workflow_dispatch" &&
+      !run.refusal_reason &&
+      (parseIsoMs(run.created_at) ?? -Infinity) >= midnight,
   ).length;
 
   const routineStart = latestRoutineStartMs(nightly, scout);
@@ -190,12 +211,21 @@ export function evaluateRunAgainLimits({
   return { cap, used, cooldownMinutes, isRunning, disabled: reason !== null, reason };
 }
 
-/** Why the gate refused the newest manual run, when it did. */
-function refusalOf(nightly: readonly WorkflowRun[]): string | null {
+/**
+ * Why the gate refused the newest manual run, when it did and the run is recent
+ * or the one Holt's latest dispatch started.
+ */
+function refusalOf(
+  nightly: readonly WorkflowRun[],
+  dispatch: RunsResponse["nightly_dispatch"],
+  now: number,
+): string | null {
   const manual = nightly.find((run) => run.event === "workflow_dispatch");
-  return manual?.status === "completed" && manual.conclusion === "failure"
-    ? manual.refusal_reason || null
-    : null;
+  if (manual?.status !== "completed" || manual.conclusion !== "failure") {
+    return null;
+  }
+  const recent = now - (parseIsoMs(manual.created_at) ?? -Infinity) <= REFUSAL_SHOWN_MS;
+  return recent || dispatch?.run_id === manual.id ? manual.refusal_reason || null : null;
 }
 
 /** The time now, rendered again as it passes. Tests may fix it. */
@@ -217,7 +247,11 @@ function safeGithubUrl(raw: string | null | undefined): string | null {
   }
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol === "https:" && parsed.hostname === "github.com") {
+    if (
+      parsed.origin === "https://github.com" &&
+      parsed.username === "" &&
+      parsed.password === ""
+    ) {
       return parsed.href;
     }
     return null;
@@ -317,7 +351,7 @@ export function DashboardHeader({ scout, runs, onRunAgain, now }: DashboardHeade
   const latestNightlyUrl =
     latestNightly !== undefined ? safeGithubUrl(latestNightly.html_url) : null;
 
-  const refusalReason = refusalOf(nightlyRuns);
+  const refusalReason = refusalOf(nightlyRuns, runs?.nightly_dispatch, effectiveNow);
 
   const freshness = formatRelativeAge(scout?.generated_at ?? null, effectiveNow);
   const syncError = scout?.sync.last_error ?? null;

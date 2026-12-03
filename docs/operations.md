@@ -559,12 +559,15 @@ Each dispatch is a row of `nightly_dispatches`, written before GitHub is asked,
 with the statuses of [Pending actions](#pending-actions) and at most one
 unfinished. Its run is the oldest `nightly.yml` run with the event
 `workflow_dispatch` that started no earlier than 5 seconds before the dispatch
-(and not before an earlier dispatch without a run timed out). The title says
-nothing, so a manual run started elsewhere at the same moment can be taken for
-Holt's. After a successful run Holt syncs the scout data before it ends the
-dispatch. A dispatch with no run times out after 30 minutes, and one whose run
-was seen after 2 hours, because the workflow queues behind the scheduled scan.
-While it is syncing it never times out.
+(and not before the second in which an earlier dispatch without a run timed
+out). The title says nothing, so a manual run started elsewhere at the same
+moment can be taken for Holt's. After a successful run Holt syncs the scout data
+before it ends the dispatch. A dispatch with no run times out after 30 minutes.
+One whose run was seen times out 2 hours after GitHub last showed that run queued
+or running (or after the dispatch, if it never did), so a run still queued behind
+the scheduled scan or still going keeps its lock. A poll that fails shows
+nothing. While it is syncing it never times out. Timeouts are applied once a
+minute, after each runs poll and before a new dispatch.
 
 `GET /api/runs` has `nightly_dispatch`: the unfinished dispatch, or the last one
 finished within 24 hours, or `null`.
@@ -574,18 +577,24 @@ finished within 24 hours, or `null`.
 The button is disabled, with the reason, while any `nightly.yml` run is queued
 or running or Holt's dispatch is unfinished; when the runs with the event
 `workflow_dispatch` created since Pacific midnight reach the cap (scheduled runs
-do not count); and within the cooldown of the last routine start, taken from the
-last successful nightly run and the newest scan record. The cap and cooldown come
-from `run_again` in the scout data, 1 and 60 minutes without it. This is a
-convenience computed from the 10 newest runs: it counts runs the gate refused,
-which the gate itself does not.
+and runs the gate refused do not count); and within the cooldown of the last
+routine start. The cap and cooldown come from `run_again` in the scout data, 1
+and 60 minutes without it. This is a convenience computed from the 10 newest
+runs.
+
+The last routine start is the newest of the scan record and, for each run, the
+end of its successful `Start the Claude routine` step. Holt reads that step only
+for runs that finished without success. For a run that succeeded or is still
+going, and for one whose jobs could not be read, it takes the run's last update.
 
 When the newest manual run failed because its `gate` job refused it, Holt reads
 that job's `Run again refused` annotation and the header shows
-`Refused: <reason>`. The jobs and annotations are read with the
-`github-dispatch` token, once for each run. A failed read does not fail the runs
-poll and is tried again at the next one. Annotations of a public repository need
-no further permission.
+`Refused: <reason>`, for 24 hours after the run was created or while Holt's
+latest dispatch is that run. A reason read only after the dispatch ended is added
+to it. The jobs and annotations are read with the `github-dispatch` token, once
+for each attempt of a run. A failed read does not fail the runs poll and is tried
+again at the next one. Annotations of a public repository need no further
+permission.
 
 ## Check
 

@@ -3,7 +3,7 @@
  * run in `nightly_dispatches` until it finishes and any subsequent scout data
  * sync completes.
  */
-import type { NightlyDispatchDto, RunsResponse, WorkflowRun } from "@holt/shared";
+import type { NightlyDispatchDto, RunsResponse, WorkflowName, WorkflowRun } from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
 import { bearerAuthorization, type FetchLike, type Secret } from "../credentials.js";
 import type { Db } from "../db.js";
@@ -25,8 +25,8 @@ export const NIGHTLY_BUSY_ERROR = "a nightly run is already in progress";
 /** A dispatch with no run seen this long after it was sent is given up on. */
 export const NIGHTLY_TIMEOUT_MS = 30 * 60 * 1000;
 /**
- * The same once its run was seen. The workflow queues behind the scheduled scan
- * and its jobs may take over half an hour, so a run still going keeps its lock.
+ * The same once its run was seen, counted from when GitHub last showed that run
+ * queued or running. A run still going therefore keeps its lock.
  */
 export const NIGHTLY_RUN_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 export const NIGHTLY_HISTORY_MS = 24 * 60 * 60 * 1000;
@@ -62,6 +62,10 @@ function auditText(value: string, max: number): string {
   return redactText(value)
     .slice(0, max)
     .replace(/[^\x20-\x7e]/g, "?");
+}
+
+function refusalError(reason: string): string {
+  return `Refused: ${reason}`;
 }
 
 function failureText(error: unknown): string {
@@ -158,9 +162,11 @@ export class NightlyDispatchStore {
       .get() as NightlyDispatchRow | undefined;
   }
 
-  /** The active dispatch, or the most recent one finished within the last 24 hours. */
+  /**
+   * The active dispatch, or the most recent one finished within the last 24
+   * hours. Only reads: timeouts are applied by `sweep()`.
+   */
   current(): NightlyDispatchDto | null {
-    this.sweep();
     const row = this.db
       .prepare(
         `SELECT ${COLUMNS} FROM nightly_dispatches ` +
@@ -180,20 +186,39 @@ export class NightlyDispatchStore {
     );
   }
 
+  /** `seenActive` says GitHub has just shown the run queued or running. */
   setRun(
     id: number,
     run: Pick<WorkflowRun, "id" | "html_url">,
     running: boolean,
     syncing = false,
+    seenActive = false,
   ): NightlyDispatchRow | undefined {
     return this.db
       .prepare(
         "UPDATE nightly_dispatches SET run_id = ?, run_url = ?, " +
-          "status = CASE WHEN ? THEN 'running' ELSE status END, syncing = ? " +
+          "status = CASE WHEN ? THEN 'running' ELSE status END, syncing = ?, " +
+          "last_seen_active_at = COALESCE(?, last_seen_active_at) " +
           `WHERE id = ? AND ${UNFINISHED} RETURNING ${ROW_COLUMNS}`,
       )
-      .get(run.id, run.html_url, running ? 1 : 0, syncing ? 1 : 0, id) as
-      NightlyDispatchRow | undefined;
+      .get(
+        run.id,
+        run.html_url,
+        running ? 1 : 0,
+        syncing ? 1 : 0,
+        seenActive ? this.timestamp() : null,
+        id,
+      ) as NightlyDispatchRow | undefined;
+  }
+
+  /** Adds a gate refusal learnt only after its dispatch had already failed. */
+  addRefusal(runId: number, reason: string): void {
+    this.db
+      .prepare(
+        "UPDATE nightly_dispatches SET refusal_reason = ?, error = ? " +
+          "WHERE run_id = ? AND status = 'failed' AND refusal_reason IS NULL",
+      )
+      .run(cleanError(reason), cleanError(refusalError(reason)), runId);
   }
 
   finish(
@@ -223,7 +248,8 @@ export class NightlyDispatchStore {
         .prepare(
           "UPDATE nightly_dispatches SET status = 'timed_out', finished_at = ?, error = ? " +
             `WHERE ${UNFINISHED} AND syncing = 0 ` +
-            "AND dispatched_at <= CASE WHEN run_id IS NULL THEN ? ELSE ? END " +
+            "AND CASE WHEN run_id IS NULL THEN dispatched_at <= ? " +
+            "ELSE COALESCE(last_seen_active_at, dispatched_at) <= ? END " +
             `RETURNING ${ROW_COLUMNS}`,
         )
         .all(
@@ -411,7 +437,8 @@ function findNightlyRun(
   const timedOutBefore = store.lastTimedOutBefore(row.id);
   const earliest = Math.max(
     Date.parse(row.dispatched_at) - MATCH_SLACK_MS,
-    timedOutBefore === null ? -Infinity : Date.parse(timedOutBefore),
+    // GitHub gives `created_at` in whole seconds, so the cutoff is one too.
+    timedOutBefore === null ? -Infinity : Math.floor(Date.parse(timedOutBefore) / 1000) * 1000,
   );
   return runs
     .filter(
@@ -445,8 +472,8 @@ export class RunAgainTracker {
     this.stopped = false;
     const { runs } = this.options;
     runs.expectRuns(() => this.expectingRuns());
-    this.unsubscribe = runs.onUpdate((snapshot) => {
-      this.apply(snapshot);
+    this.unsubscribe = runs.onUpdate((snapshot, stale) => {
+      this.apply(snapshot, stale);
     });
     this.arm();
   }
@@ -463,8 +490,10 @@ export class RunAgainTracker {
     void this.options.runs.pollNow();
   }
 
-  apply(snapshot: RunsResponse): void {
+  apply(snapshot: RunsResponse, stale?: ReadonlySet<WorkflowName>): void {
     const { store, audit, toolRepo } = this.options;
+    // After a failed poll the listed runs are old ones, which confirm nothing.
+    const confirmed = stale?.has("nightly") !== true;
     const toSync: number[] = [];
     store.transaction(() => {
       const row = store.unfinished();
@@ -479,11 +508,13 @@ export class RunAgainTracker {
             const completed = run.status === "completed";
             const success = completed && run.conclusion === "success";
             const needsSync = success;
+            const active = !completed && ACTIVE_STATUSES.has(run.status ?? "");
             const matched = store.setRun(
               row.id,
               run,
-              needsSync || (!completed && ACTIVE_STATUSES.has(run.status ?? "")),
+              needsSync || active,
               needsSync,
+              active && confirmed,
             )!;
             if (row.run_id === null) {
               recordLifecycle(audit, toolRepo, "dispatch.nightly_matched", matched);
@@ -493,11 +524,16 @@ export class RunAgainTracker {
             } else if (completed) {
               const refusal = run.refusal_reason ?? null;
               const errorText =
-                refusal !== null ? `Refused: ${refusal}` : `workflow ${run.conclusion ?? "failed"}`;
+                refusal !== null ? refusalError(refusal) : `workflow ${run.conclusion ?? "failed"}`;
               const finished = store.finish(row.id, "failed", errorText, refusal)!;
               recordLifecycle(audit, toolRepo, "dispatch.nightly_finished", finished);
             }
           }
+        }
+      }
+      for (const run of snapshot.workflows.nightly) {
+        if (run.refusal_reason) {
+          store.addRefusal(run.id, run.refusal_reason);
         }
       }
       store.sweep();

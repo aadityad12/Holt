@@ -36,7 +36,7 @@ export interface AppProps {
   loadScout?: (signal: AbortSignal) => Promise<ScoutSummaryResponse>;
   loadRuns?: (signal: AbortSignal) => Promise<RunsResponse>;
   loadPending?: (signal: AbortSignal) => Promise<PendingResponse>;
-  onRunAgain?: () => Promise<RunAgainResponse>;
+  onRunAgain?: (signal: AbortSignal) => Promise<RunAgainResponse>;
   pendingKeys?: ReadonlySet<string>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
@@ -83,6 +83,18 @@ function hasActivePendingActions(pending: PendingResponse | null): boolean {
   return pending.pending.some(
     (entry) => entry.status === "dispatched" || entry.status === "running",
   );
+}
+
+/** A controller of its own that also aborts when `parent` does. */
+function linkedController(parent: AbortSignal): AbortController {
+  const child = new AbortController();
+  if (parent.aborted) {
+    child.abort();
+  } else {
+    // Removed again once the child aborts.
+    parent.addEventListener("abort", () => child.abort(), { signal: child.signal });
+  }
+  return child;
 }
 
 function DashboardPage({
@@ -252,6 +264,20 @@ function AppShell({
   // Terminal for this shell: a sibling request that settles later must not bring it back.
   const unauthorizedRef = useRef(false);
   const wasActiveRef = useRef({ nightly: false, pending: false });
+  // Aborted on unmount and on a 401; every request's signal follows it.
+  const lifetimeRef = useRef(new AbortController());
+  const requestController = useCallback(() => linkedController(lifetimeRef.current.signal), []);
+
+  // Declared first, so the effects below find a live signal.
+  useEffect(() => {
+    // StrictMode mounts, cleans up and mounts again.
+    if (lifetimeRef.current.signal.aborted && !unauthorizedRef.current) {
+      lifetimeRef.current = new AbortController();
+    }
+    return () => {
+      lifetimeRef.current.abort();
+    };
+  }, []);
 
   const handleUnauthorized = useCallback(() => {
     setStatus(null);
@@ -259,6 +285,7 @@ function AppShell({
     setRuns(null);
     setPending(null);
     unauthorizedRef.current = true;
+    lifetimeRef.current.abort();
     setUnauthorized(true);
     setSyncState("error");
   }, []);
@@ -337,7 +364,7 @@ function AppShell({
     if (unauthorizedRef.current) {
       return undefined;
     }
-    const controller = new AbortController();
+    const controller = requestController();
     const runner = loadStatus ?? ((signal: AbortSignal) => fetchStatus({ signal }));
     setSyncState("syncing");
     runner(controller.signal).then(
@@ -361,20 +388,20 @@ function AppShell({
     return () => {
       controller.abort();
     };
-  }, [handleUnauthorized, loadStatus, pathname]);
+  }, [handleUnauthorized, loadStatus, pathname, requestController]);
 
   useEffect(() => {
     if (pathname !== "/" || unauthorizedRef.current) {
       return undefined;
     }
-    const controller = new AbortController();
+    const controller = requestController();
     void refreshScout(controller.signal);
     void refreshRuns(controller.signal);
     void refreshPending(controller.signal);
     return () => {
       controller.abort();
     };
-  }, [pathname, refreshPending, refreshRuns, refreshScout]);
+  }, [pathname, refreshPending, refreshRuns, refreshScout, requestController]);
 
   const nightlyActive = hasActiveNightlyRun(runs);
   const pendingActive = hasActivePendingActions(pending);
@@ -385,17 +412,18 @@ function AppShell({
     wasActiveRef.current = { nightly: nightlyActive, pending: pendingActive };
     const ended = (was.nightly && !nightlyActive) || (was.pending && !pendingActive);
     if (ended && pathname === "/" && !unauthorizedRef.current) {
-      // Not aborted by the next change: only an unauthorized answer discards it.
-      void refreshScout(new AbortController().signal);
+      // Not aborted by the next change: only unmounting or a 401 discards it.
+      const controller = requestController();
+      void refreshScout(controller.signal).finally(() => controller.abort());
     }
-  }, [nightlyActive, pathname, pendingActive, refreshScout]);
+  }, [nightlyActive, pathname, pendingActive, refreshScout, requestController]);
 
   // Faster while something runs, but runs started elsewhere must show too.
   useEffect(() => {
     if (pathname !== "/" || unauthorized) {
       return undefined;
     }
-    const controller = new AbortController();
+    const controller = requestController();
     const timer = window.setInterval(
       () => {
         void refreshRuns(controller.signal);
@@ -407,12 +435,21 @@ function AppShell({
       window.clearInterval(timer);
       controller.abort();
     };
-  }, [nightlyActive, pathname, pendingActive, refreshPending, refreshRuns, unauthorized]);
+  }, [
+    nightlyActive,
+    pathname,
+    pendingActive,
+    refreshPending,
+    refreshRuns,
+    requestController,
+    unauthorized,
+  ]);
 
   const handleRunAgain = useCallback(async () => {
-    const controller = new AbortController();
+    const controller = requestController();
+    const { signal } = controller;
     try {
-      await (onRunAgain !== undefined ? onRunAgain() : postRunAgain({ signal: controller.signal }));
+      await (onRunAgain !== undefined ? onRunAgain(signal) : postRunAgain({ signal }));
     } catch (error: unknown) {
       if (error instanceof UnauthorizedError) {
         handleUnauthorized();
@@ -420,11 +457,12 @@ function AppShell({
       throw error;
     } finally {
       // After a failure too: GitHub may have started the run all the same.
-      if (!unauthorizedRef.current) {
-        await refreshRuns(controller.signal);
+      if (!signal.aborted) {
+        await refreshRuns(signal);
       }
+      controller.abort();
     }
-  }, [handleUnauthorized, onRunAgain, refreshRuns]);
+  }, [handleUnauthorized, onRunAgain, refreshRuns, requestController]);
 
   const effectivePendingKeys = useMemo(() => {
     const keys = new Set<string>(pendingKeys);

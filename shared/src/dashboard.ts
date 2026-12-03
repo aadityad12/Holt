@@ -191,6 +191,11 @@ export const workflowRunSchema = z.object({
   display_title: z.string(),
   event: z.string(),
   refusal_reason: z.string().nullable().optional(),
+  /**
+   * When a nightly run's routine step succeeded. Null: its jobs show it did not.
+   * Absent: they were not read.
+   */
+  routine_started_at: z.string().nullable().optional(),
 });
 
 export const nightlyDispatchStatusSchema = z.enum([

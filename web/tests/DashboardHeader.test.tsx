@@ -168,13 +168,18 @@ describe("DashboardHeader contents", () => {
     expect(link.getAttribute("rel")).toBe("noopener noreferrer nofollow");
   });
 
-  it.each(["https://evil.example/x", "javascript:alert(1)", "not a url"])(
-    "does not link to %s",
-    (url) => {
-      show({ runs: makeRuns([nightly({ html_url: url })]) });
-      expect(screen.queryByRole("link", { name: "View run" })).toBeNull();
-    },
-  );
+  it.each([
+    "https://evil.example/x",
+    "javascript:alert(1)",
+    "not a url",
+    "http://github.com/o/r",
+    "https://github.com:8443/o/r",
+    "https://someone@github.com/o/r",
+    "https://:secret@github.com/o/r",
+  ])("does not link to %s", (url) => {
+    show({ runs: makeRuns([nightly({ html_url: url })]) });
+    expect(screen.queryByRole("link", { name: "View run" })).toBeNull();
+  });
 
   it.each([
     [30_000, "scout data from just now"],
@@ -198,6 +203,35 @@ describe("DashboardHeader contents", () => {
     const scout = makeScout();
     show({ scout: { ...scout, sync: { ...scout.sync, last_error: "git fetch failed" } } });
     expect(screen.getByText("Sync error: git fetch failed")).toBeTruthy();
+  });
+
+  it("drops a refusal after a day, unless Holt's latest dispatch is that run", () => {
+    const old = nightly({
+      id: 7,
+      conclusion: "failure",
+      created_at: ago(25 * HOUR),
+      refusal_reason: "Daily limit reached.",
+    });
+    const dispatch = (runId: number): RunsResponse["nightly_dispatch"] => ({
+      id: 1,
+      dispatched_at: ago(25 * HOUR),
+      run_id: runId,
+      run_url: null,
+      status: "failed",
+      finished_at: ago(HOUR),
+      error: null,
+    });
+    show({ runs: makeRuns([old]) });
+    expect(screen.queryByText(/Refused:/)).toBeNull();
+    cleanup();
+    show({ runs: makeRuns([old], dispatch(8)) });
+    expect(screen.queryByText(/Refused:/)).toBeNull();
+    cleanup();
+    show({ runs: makeRuns([old], dispatch(7)) });
+    expect(screen.getByText("Refused: Daily limit reached.")).toBeTruthy();
+    cleanup();
+    show({ runs: makeRuns([{ ...old, created_at: ago(24 * HOUR) }]) });
+    expect(screen.getByText("Refused: Daily limit reached.")).toBeTruthy();
   });
 
   it("shows why the gate refused the newest manual run", () => {
@@ -278,10 +312,70 @@ describe("Run again pre-check", () => {
     show({
       runs: makeRuns([
         nightly({ event: "schedule", updated_at: ago(61 * MINUTE) }),
-        nightly({ id: 2, event: "schedule", conclusion: "failure", updated_at: ago(MINUTE) }),
+        nightly({
+          id: 2,
+          event: "schedule",
+          conclusion: "failure",
+          updated_at: ago(MINUTE),
+          routine_started_at: null,
+        }),
       ]),
     });
     expect(isDisabled()).toBe(false);
+  });
+
+  const refusedToday = (overrides: Partial<WorkflowRun> = {}): WorkflowRun =>
+    nightly({
+      conclusion: "failure",
+      created_at: ago(2 * HOUR),
+      updated_at: ago(MINUTE),
+      refusal_reason: "Wait until later.",
+      ...overrides,
+    });
+
+  it("leaves Run again enabled after a manual run the gate refused today", () => {
+    show({ runs: makeRuns([refusedToday()]) });
+    expect(isDisabled()).toBe(false);
+  });
+
+  it("does not count a refused run toward the cap", () => {
+    const limits = evaluateRunAgainLimits({
+      now: NOW,
+      runs: makeRuns([refusedToday(), nightly({ id: 2 })]),
+      scout: makeScout({ run_again: { daily_cap: 2, cooldown_minutes: 60 } }),
+    });
+    expect(limits).toMatchObject({ used: 1, disabled: false });
+  });
+
+  it.each([
+    ["a later step failed", { conclusion: "failure", updated_at: ago(MINUTE) }],
+    ["the run succeeded much later", { updated_at: ago(MINUTE) }],
+  ])("counts the cooldown from the routine step when %s", (_label, overrides) => {
+    const limitsAt = (startedAgo: number) =>
+      evaluateRunAgainLimits({
+        now: NOW,
+        runs: makeRuns([
+          nightly({ event: "schedule", routine_started_at: ago(startedAgo), ...overrides }),
+        ]),
+        scout: makeScout(),
+      });
+    expect(limitsAt(59 * MINUTE).reason).toBe(
+      "Cooldown: 1 minute left of 60 after a routine start.",
+    );
+    expect(limitsAt(61 * MINUTE).disabled).toBe(false);
+  });
+
+  it.each([
+    ["a failed run whose jobs were not read", { conclusion: "failure" }, true],
+    ["a refused run", { conclusion: "failure", refusal_reason: "no" }, false],
+    ["a run with an unknown status", { status: null, conclusion: null }, false],
+  ])("treats %s as a possible routine start: %s", (_label, overrides, counts) => {
+    const limits = evaluateRunAgainLimits({
+      now: NOW,
+      runs: makeRuns([nightly({ event: "schedule", updated_at: ago(MINUTE), ...overrides })]),
+      scout: makeScout(),
+    });
+    expect(limits.disabled).toBe(counts);
   });
 
   it.each([
