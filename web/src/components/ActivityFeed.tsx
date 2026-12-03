@@ -1,17 +1,16 @@
-import type { InboxItem, ScoutSummaryResponse } from "@holt/shared";
-import { useEffect, useRef, useState } from "react";
-import { SafeMarkdown } from "./SafeMarkdown.js";
-
-export interface PendingActionInfo {
-  action?: string;
-  status?: string;
-}
+import {
+  isValidScoutSlug,
+  type InboxItem,
+  type ScoutSummaryResponse,
+  type ScoutSyncStatus,
+} from "@holt/shared";
+import { useEffect, useId, useRef, useState } from "react";
+import { classifyHref, SafeMarkdown } from "./SafeMarkdown.js";
 
 export interface ActivityFeedProps {
   scout: ScoutSummaryResponse;
   hash?: string;
   pendingKeys?: ReadonlySet<string>;
-  pendingByKey?: ReadonlyMap<string, PendingActionInfo>;
 }
 
 type FeedRecord = Record<string, unknown>;
@@ -26,13 +25,26 @@ interface ParsedComment {
   author?: string;
   state?: string;
   path?: string;
-  createdAt?: string;
+  at?: string;
   body?: string;
 }
 
-// eslint-disable-next-line no-control-regex
-const RAW_CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
-const ENCODED_CONTROL_CHAR = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+const RECENT_LIMIT = 10;
+
+const FIX_LABELS: Readonly<Record<string, string>> = {
+  refresh: "Refresh draft",
+  edit: "Edit text",
+  token: "Check token",
+  skip: "Skip item",
+  none: "No quick fix",
+};
+
+const SYNC_NOTES: Readonly<Record<ScoutSyncStatus["schema"], string>> = {
+  ok: "Sync problem: this feed may be out of date.",
+  schema_too_new: "The scout data is newer than this Holt can read. Update Holt.",
+  invalid: "The latest scout data could not be read.",
+  missing: "No scout data has been synced yet.",
+};
 
 function isPlainObject(value: unknown): value is FeedRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -48,46 +60,29 @@ function numberField(record: FeedRecord, key: string): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+/** The rules for links inside reviewer Markdown, limited to absolute `https:` URLs. */
 function safeHttpsUrl(raw: unknown): string | null {
   if (typeof raw !== "string") {
     return null;
   }
-  if (RAW_CONTROL_CHAR.test(raw) || ENCODED_CONTROL_CHAR.test(raw)) {
-    return null;
-  }
-  const trimmed = raw.trim();
-  if (trimmed === "" || trimmed.includes("\\") || !/^https:\/\/[^/\\]/i.test(trimmed)) {
+  const classified = classifyHref(raw);
+  return classified.kind === "external" ? classified.href : null;
+}
+
+/** `submitUrl` must be an exact https origin, as the server config requires. */
+function buildSubmitItemUrl(submitUrl: unknown, slug: string): string | null {
+  if (typeof submitUrl !== "string" || !isValidScoutSlug(slug)) {
     return null;
   }
   try {
-    const url = new URL(trimmed);
-    if (
-      url.protocol !== "https:" ||
-      url.hostname === "" ||
-      url.username !== "" ||
-      url.password !== ""
-    ) {
+    const url = new URL(submitUrl);
+    if (url.protocol !== "https:" || url.origin !== submitUrl) {
       return null;
     }
-    return url.href;
+    return `${url.origin}/#${encodeURIComponent(slug)}`;
   } catch {
     return null;
   }
-}
-
-function buildSubmitItemUrl(submitUrl: unknown, slug: string): string | null {
-  if (slug === "") {
-    return null;
-  }
-  const validated = safeHttpsUrl(submitUrl);
-  if (validated === null) {
-    return null;
-  }
-  const url = new URL(validated);
-  if ((url.pathname !== "" && url.pathname !== "/") || url.search !== "" || url.hash !== "") {
-    return null;
-  }
-  return `${url.origin}/#${encodeURIComponent(slug)}`;
 }
 
 function itemSlug(item: FeedRecord): string {
@@ -183,12 +178,40 @@ function parseTimestamp(value: string | undefined): number | undefined {
   return Number.isNaN(parsed) ? undefined : parsed;
 }
 
+function failureFix(failure: FeedRecord): string | undefined {
+  return stringField(failure, "fix_action") ?? stringField(failure, "fix");
+}
+
+function plural(count: number, unit: string): string {
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+
+function waitingText(since: string): string {
+  const sinceMs = parseTimestamp(since);
+  if (sinceMs === undefined) {
+    return `Waiting since ${since}`;
+  }
+  const minutes = Math.floor((Date.now() - sinceMs) / 60_000);
+  if (minutes < 1) {
+    return "Started waiting just now";
+  }
+  if (minutes < 60) {
+    return `Waiting ${plural(minutes, "minute")}`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `Waiting ${plural(hours, "hour")}`;
+  }
+  return `Waiting ${plural(Math.floor(hours / 24), "day")}`;
+}
+
 function collectFailures(scout: ScoutSummaryResponse): FeedRecord[] {
   const seen = new Set<string>();
   const collected: FeedRecord[] = [];
+  // Inbox rows come first: they carry more than the in-flight row for the same item.
   const candidates: FeedRecord[] = [
+    ...scout.inbox.filter((group) => group.id !== "snoozed").flatMap((group) => group.items),
     ...scout.in_flight,
-    ...scout.inbox.flatMap((group) => group.items),
   ];
   for (const item of candidates) {
     const failure = item["failure"];
@@ -197,12 +220,12 @@ function collectFailures(scout: ScoutSummaryResponse): FeedRecord[] {
     }
     const slug = itemSlug(item);
     const key = itemKey(item);
-    const dedupId = slug !== "" ? `slug:${slug}` : key !== "" ? `key:${key}` : undefined;
-    if (dedupId !== undefined) {
-      if (seen.has(dedupId)) {
-        continue;
-      }
-      seen.add(dedupId);
+    const ids = [...(slug !== "" ? [`slug:${slug}`] : []), ...(key !== "" ? [`key:${key}`] : [])];
+    if (ids.some((id) => seen.has(id))) {
+      continue;
+    }
+    for (const id of ids) {
+      seen.add(id);
     }
     collected.push(item);
   }
@@ -262,7 +285,7 @@ function parseComments(item: FeedRecord): ParsedComment[] {
   const comments: ParsedComment[] = [];
   for (const entry of rawComments) {
     if (typeof entry === "string") {
-      if (entry !== "") {
+      if (entry.trim() !== "") {
         comments.push({ body: entry });
       }
       continue;
@@ -284,16 +307,17 @@ function parseComments(item: FeedRecord): ParsedComment[] {
         : isPlainObject(rawAuthor)
           ? stringField(rawAuthor, "login")
           : userLogin;
-    const body = typeof entry["body"] === "string" ? entry["body"] : undefined;
+    const rawBody = entry["body"];
+    const body = typeof rawBody === "string" && rawBody.trim() !== "" ? rawBody : undefined;
     const state = stringField(entry, "state");
     const path = stringField(entry, "path");
-    const createdAt = stringField(entry, "created_at");
+    const at = stringField(entry, "at") ?? stringField(entry, "created_at");
     if (body !== undefined || author !== undefined || state !== undefined || path !== undefined) {
       comments.push({
         ...(author !== undefined ? { author } : {}),
         ...(state !== undefined ? { state } : {}),
         ...(path !== undefined ? { path } : {}),
-        ...(createdAt !== undefined ? { createdAt } : {}),
+        ...(at !== undefined ? { at } : {}),
         ...(body !== undefined ? { body } : {}),
       });
     }
@@ -330,6 +354,18 @@ function ItemMeta({ repo, itemKeyValue }: { repo: string | undefined; itemKeyVal
   return <span className="feed-meta">{itemKeyValue || repo}</span>;
 }
 
+function SyncNotice({ sync }: { sync: ScoutSyncStatus }) {
+  if (sync.last_error === null && sync.schema === "ok") {
+    return null;
+  }
+  return (
+    <div className="feed-notice" role="status">
+      <p>{SYNC_NOTES[sync.schema]}</p>
+      {sync.last_error !== null ? <p>Last sync error: {sync.last_error}</p> : null}
+    </div>
+  );
+}
+
 const RUN_COUNT_KEYS = [
   "raw",
   "eligible",
@@ -351,7 +387,9 @@ function formatRunCounts(run: FeedRecord): string[] {
   return counts;
 }
 
-export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: ActivityFeedProps) {
+export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
+  // Generated, so a section heading can never share an id with an item slug.
+  const headingId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [windowHash, setWindowHash] = useState<string>(() =>
     typeof window !== "undefined" ? window.location.hash : "",
@@ -371,7 +409,8 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
     };
   }, []);
 
-  const effectiveHash = hash !== undefined && hash !== "" ? hash : windowHash;
+  // A router passes "" when the fragment is gone, which fires no `hashchange`.
+  const effectiveHash = hash !== undefined ? hash : windowHash;
   const targetSlug = decodeSlugHash(effectiveHash);
 
   useEffect(() => {
@@ -384,10 +423,11 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
       return;
     }
     const element = document.getElementById(targetSlug);
-    if (element !== null && container.contains(element)) {
+    if (element !== null && container.contains(element) && element.dataset["feedCard"] === "true") {
       setHighlightedSlug(targetSlug);
       if (typeof element.scrollIntoView === "function") {
-        element.scrollIntoView({ behavior: "smooth", block: "center" });
+        const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+        element.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
       }
     } else {
       setHighlightedSlug("");
@@ -401,8 +441,8 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
   const readyItems = readyGroup?.items ?? [];
   const briefingsGroup = scout.inbox.find((group) => group.id === "briefings");
   const briefingItems = sortBriefingItems(briefingsGroup?.items ?? []);
-  const recentActions = scout.log.actions.slice(-10).reverse();
-  const recentRuns = scout.log.runs.slice(-10).reverse();
+  const recentActions = scout.log.actions.slice(0, RECENT_LIMIT); // newest first already
+  const recentRuns = scout.log.runs.slice(0, RECENT_LIMIT);
 
   const isAllEmpty =
     failures.length === 0 &&
@@ -415,8 +455,11 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
   if (isAllEmpty) {
     return (
       <div ref={containerRef} className="activity-feed">
+        <SyncNotice sync={scout.sync} />
         <div className="card feed-empty">
-          <p className="feed-empty-text">Nothing needs you</p>
+          <p className="feed-empty-text">
+            {scout.generated_at === null ? "Scout data is not available yet." : "Nothing needs you"}
+          </p>
         </div>
       </div>
     );
@@ -424,7 +467,7 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
 
   const claimedIds = new Set<string>();
   const claimDomId = (slug: string): string | undefined => {
-    if (slug === "" || claimedIds.has(slug)) {
+    if (!isValidScoutSlug(slug) || claimedIds.has(slug)) {
       return undefined;
     }
     claimedIds.add(slug);
@@ -432,17 +475,21 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
   };
 
   const isPending = (key: string): boolean => {
-    if (key === "") {
-      return false;
-    }
-    return Boolean(pendingKeys?.has(key) || pendingByKey?.has(key));
+    return key !== "" && pendingKeys?.has(key) === true;
   };
 
   return (
     <div ref={containerRef} className="activity-feed">
+      <SyncNotice sync={scout.sync} />
       {failures.length > 0 ? (
-        <section className="feed-section feed-section--failure" aria-labelledby="section-failures">
-          <h2 id="section-failures" className="feed-section-title feed-section-title--failure">
+        <section
+          className="feed-section feed-section--failure"
+          aria-labelledby={`${headingId}-failures`}
+        >
+          <h2
+            id={`${headingId}-failures`}
+            className="feed-section-title feed-section-title--failure"
+          >
             Couldn&apos;t send
           </h2>
           <div className="feed-list">
@@ -455,7 +502,7 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
               const plain = stringField(failure, "plain");
               const why = stringField(failure, "why");
               const refreshBy = stringField(failure, "refresh_by");
-              const fix = stringField(failure, "fix_action") ?? stringField(failure, "fix");
+              const fix = failureFix(failure);
               const needsWorkerAction = fix !== undefined && fix !== "none";
               const workerUrl = needsWorkerAction
                 ? buildSubmitItemUrl(scout.submit_url, slug)
@@ -465,6 +512,7 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
                 <article
                   key={slug || key || `failure-${idx}`}
                   id={domId}
+                  data-feed-card={domId !== undefined ? "true" : undefined}
                   className={`card feed-card feed-card--failure${highlighted ? " feed-card--highlighted" : ""}`}
                 >
                   <div className="feed-card-header">
@@ -474,7 +522,7 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
                     </div>
                     <div className="feed-badges">
                       {fix !== undefined ? (
-                        <span className="badge badge--failure">Fix: {fix}</span>
+                        <span className="badge badge--failure">{FIX_LABELS[fix] ?? fix}</span>
                       ) : null}
                       {isPending(key) ? (
                         <span className="badge badge--pending">waiting for GitHub</span>
@@ -506,8 +554,8 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
       ) : null}
 
       {waitingItems.length > 0 ? (
-        <section className="feed-section" aria-labelledby="section-waiting">
-          <h2 id="section-waiting" className="feed-section-title">
+        <section className="feed-section" aria-labelledby={`${headingId}-waiting`}>
+          <h2 id={`${headingId}-waiting`} className="feed-section-title">
             Waiting on you
           </h2>
           <div className="feed-list">
@@ -530,6 +578,7 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
                 <article
                   key={slug || key || `waiting-${idx}`}
                   id={domId}
+                  data-feed-card={domId !== undefined ? "true" : undefined}
                   className={`card feed-card${highlighted ? " feed-card--highlighted" : ""}`}
                 >
                   <div className="feed-card-header">
@@ -549,7 +598,11 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
                       ) : null}
                     </div>
                   </div>
-                  {since !== undefined ? <p className="feed-meta">Waiting since {since}</p> : null}
+                  {since !== undefined ? (
+                    <p className="feed-meta" title={since}>
+                      {waitingText(since)}
+                    </p>
+                  ) : null}
                   {followupKind === "discuss" ? (
                     <p className="feed-discuss-note">Discuss — take this to a work session.</p>
                   ) : null}
@@ -572,16 +625,14 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
                           {comment.author !== undefined ||
                           comment.state !== undefined ||
                           comment.path !== undefined ||
-                          comment.createdAt !== undefined ? (
+                          comment.at !== undefined ? (
                             <div className="feed-comment-meta">
                               {comment.author !== undefined ? (
                                 <strong>{comment.author}</strong>
                               ) : null}
                               {comment.state !== undefined ? <span>{comment.state}</span> : null}
                               {comment.path !== undefined ? <code>{comment.path}</code> : null}
-                              {comment.createdAt !== undefined ? (
-                                <span>{comment.createdAt}</span>
-                              ) : null}
+                              {comment.at !== undefined ? <span>{comment.at}</span> : null}
                             </div>
                           ) : null}
                           {comment.body !== undefined ? (
@@ -613,8 +664,8 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
       ) : null}
 
       {readyItems.length > 0 ? (
-        <section className="feed-section" aria-labelledby="section-ready">
-          <h2 id="section-ready" className="feed-section-title">
+        <section className="feed-section" aria-labelledby={`${headingId}-ready`}>
+          <h2 id={`${headingId}-ready`} className="feed-section-title">
             Ready to send
           </h2>
           <div className="feed-list">
@@ -624,12 +675,15 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
               const domId = claimDomId(slug);
               const highlighted = domId !== undefined && highlightedSlug === domId;
               const lines = extractLines(item);
-              const workerUrl = buildSubmitItemUrl(scout.submit_url, slug);
+              const failure = isPlainObject(item["failure"]) ? item["failure"] : undefined;
+              const noQuickFix = failure !== undefined && failureFix(failure) === "none";
+              const workerUrl = noQuickFix ? null : buildSubmitItemUrl(scout.submit_url, slug);
 
               return (
                 <article
                   key={slug || key || `ready-${idx}`}
                   id={domId}
+                  data-feed-card={domId !== undefined ? "true" : undefined}
                   className={`card feed-card${highlighted ? " feed-card--highlighted" : ""}`}
                 >
                   <div className="feed-card-header">
@@ -655,6 +709,11 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
                       ))}
                     </div>
                   ) : null}
+                  {noQuickFix ? (
+                    <p className="feed-meta">
+                      Sending failed with no quick fix. See &ldquo;Couldn&apos;t send&rdquo; above.
+                    </p>
+                  ) : null}
                   {workerUrl !== null ? (
                     <div className="feed-actions">
                       <a
@@ -675,8 +734,8 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
       ) : null}
 
       {briefingItems.length > 0 ? (
-        <section className="feed-section" aria-labelledby="section-briefings">
-          <h2 id="section-briefings" className="feed-section-title">
+        <section className="feed-section" aria-labelledby={`${headingId}-briefings`}>
+          <h2 id={`${headingId}-briefings`} className="feed-section-title">
             New briefings
           </h2>
           <div className="feed-list">
@@ -695,6 +754,7 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
                 <article
                   key={slug || key || `briefing-${idx}`}
                   id={domId}
+                  data-feed-card={domId !== undefined ? "true" : undefined}
                   className={`card feed-card${highlighted ? " feed-card--highlighted" : ""}`}
                 >
                   <div className="feed-card-header">
@@ -725,8 +785,8 @@ export function ActivityFeed({ scout, hash, pendingKeys, pendingByKey }: Activit
       ) : null}
 
       {recentActions.length > 0 || recentRuns.length > 0 ? (
-        <section className="feed-section" aria-labelledby="section-recent">
-          <h2 id="section-recent" className="feed-section-title">
+        <section className="feed-section" aria-labelledby={`${headingId}-recent`}>
+          <h2 id={`${headingId}-recent`} className="feed-section-title">
             Recent activity
           </h2>
           <div className="card feed-recent">

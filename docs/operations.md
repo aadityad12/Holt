@@ -395,6 +395,10 @@ GitHub over 2 MiB is refused and the cached runs stay. `GET /api/scout`,
 `GET /api/scout/item/:slug` and `GET /api/runs` answer `403` to a request whose
 `Origin` header is not `public_origin`.
 
+The dashboard feed links to the scout's web page for actions Holt does not do
+yet, as `<submit_url>/#<slug>`. `GET /api/scout` passes the configured
+`submit_url` to the browser.
+
 Check the copy on the box. The first command must show no token and
 `remote.origin.pushurl=DISABLED`. The second must fail:
 
@@ -833,17 +837,18 @@ repeated zone returns `400`. The page has no script, and its
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                 | Notes                                                                               |
-| ----------------------- | ----------------------- | ----------------------------------------------------------------------------------- |
-| `public_origin`         | required                | exact origin browsers use: `https`, no path, no trailing slash                      |
-| `data_dir`              | `/var/lib/holt`         | absolute path. Holds `holt.db`                                                      |
-| `log_level`             | `info`                  | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
-| `listen.web_socket`     | `/run/holt/web.sock`    | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
-| `listen.agent_socket`   | `/run/holt/agent.sock`  | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
-| `listen.dev_tcp`        | `""`                    | development only, see below                                                         |
-| `owner.tailscale_login` | `""`                    | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
-| `ntfy.base_url`         | `http://127.0.0.1:2586` | loopback http, or an https origin. No path, user or query                           |
-| `ntfy.topic`            | `""`                    | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it     |
+| Key                     | Default                   | Notes                                                                               |
+| ----------------------- | ------------------------- | ----------------------------------------------------------------------------------- |
+| `public_origin`         | required                  | exact origin browsers use: `https`, no path, no trailing slash                      |
+| `submit_url`            | `https://me.aadityad.dev` | exact `https` origin of the scout's web page, no path, no trailing slash            |
+| `data_dir`              | `/var/lib/holt`           | absolute path. Holds `holt.db`                                                      |
+| `log_level`             | `info`                    | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
+| `listen.web_socket`     | `/run/holt/web.sock`      | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
+| `listen.agent_socket`   | `/run/holt/agent.sock`    | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
+| `listen.dev_tcp`        | `""`                      | development only, see below                                                         |
+| `owner.tailscale_login` | `""`                      | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
+| `ntfy.base_url`         | `http://127.0.0.1:2586`   | loopback http, or an https origin. No path, user or query                           |
+| `ntfy.topic`            | `""`                      | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it     |
 
 The `[scout]` section (see [Scout data](#scout-data)):
 

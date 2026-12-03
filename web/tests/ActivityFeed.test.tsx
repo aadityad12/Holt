@@ -92,6 +92,7 @@ describe("ActivityFeed", () => {
                 plain: "Could not push branch",
                 why: "Remote ref diverged",
                 fix: "refresh",
+                refresh_by: "2026-12-10",
               },
               lines: {
                 problem: "Null deref in parser",
@@ -145,7 +146,7 @@ describe("ActivityFeed", () => {
     expect(screen.getByText("Could not push branch")).toBeTruthy();
     expect(screen.getByText("Remote ref diverged")).toBeTruthy();
     expect(screen.getByText("Refresh by 2026-12-10")).toBeTruthy();
-    expect(screen.getByText("Fix: refresh")).toBeTruthy();
+    expect(screen.getByText("Refresh draft")).toBeTruthy();
 
     // DOM id is unique across the whole document.
     expect(container.querySelectorAll('[id="owner__repo__42"]')).toHaveLength(1);
@@ -257,12 +258,17 @@ describe("ActivityFeed", () => {
     expect(screen.getByText(/take this to a work session/)).toBeTruthy();
   });
 
-  it("sorts new briefings newest first and caps recent actions at the last 10", () => {
+  it("sorts new briefings newest first and shows the 10 newest actions and runs", () => {
+    // Newest first, as scout/render.py writes both lists: entry 15 is the latest.
     const actions = Array.from({ length: 15 }, (_, idx) => ({
       action: "tap",
-      key: `o/r#${idx + 1}`,
-      at: `2026-12-01T00:${String(idx).padStart(2, "0")}:00Z`,
+      key: `o/r#${15 - idx}`,
+      at: `2026-12-01T00:${String(15 - idx).padStart(2, "0")}:00Z`,
       result: "ok",
+    }));
+    const runs = Array.from({ length: 12 }, (_, idx) => ({
+      at: `2026-11-${String(12 - idx).padStart(2, "0")}T03:00:00Z`,
+      raw: 112 - idx,
     }));
 
     const scout = makeScout({
@@ -292,7 +298,7 @@ describe("ActivityFeed", () => {
           ],
         },
       ],
-      log: { actions, runs: [] },
+      log: { actions, runs },
     });
 
     const { container } = render(<ActivityFeed scout={scout} />);
@@ -301,13 +307,18 @@ describe("ActivityFeed", () => {
     );
     expect(briefingTitles).toEqual(["Newest briefing", "Middle briefing", "Older briefing"]);
 
-    const actionRows = [...container.querySelectorAll(".feed-recent-row")];
+    const [actionList, runList] = [...container.querySelectorAll(".feed-recent-list")];
+    const actionRows = [...(actionList?.children ?? [])].map((row) => row.textContent ?? "");
     expect(actionRows).toHaveLength(10);
-    // Last 10 items are #6..#15; #1..#5 should not appear.
-    expect(container.textContent).toContain("o/r#15");
-    expect(container.textContent).toContain("o/r#6");
-    expect(container.textContent).not.toContain("o/r#5 ·");
-    expect(container.textContent).not.toContain("o/r#1 ·");
+    expect(actionRows[0]).toContain("o/r#15 ");
+    expect(actionRows[9]).toContain("o/r#6 ");
+    expect(actionRows.join("\n")).not.toMatch(/o\/r#[1-5] /);
+
+    const runRows = [...(runList?.children ?? [])].map((row) => row.textContent ?? "");
+    expect(runRows).toHaveLength(10);
+    expect(runRows[0]).toContain("raw: 112");
+    expect(runRows[9]).toContain("raw: 103");
+    expect(runRows.join("\n")).not.toMatch(/raw: 10[12]\b/);
   });
 
   it("renders failure.why literally, strips unsafe Markdown links via SafeMarkdown, and blocks unsafe URLs", () => {
@@ -400,7 +411,7 @@ describe("ActivityFeed", () => {
     });
 
     const { container } = render(<ActivityFeed scout={scout} />);
-    expect(screen.getByText("Fix: none")).toBeTruthy();
+    expect(screen.getByText("No quick fix")).toBeTruthy();
     expect(container.querySelectorAll("a")).toHaveLength(0);
   });
 
@@ -441,7 +452,7 @@ describe("ActivityFeed", () => {
     expect(otherCard?.classList.contains("feed-card--highlighted")).toBe(true);
   });
 
-  it("renders 'waiting for GitHub' tag when item key matches pendingKeys or pendingByKey", () => {
+  it("renders 'waiting for GitHub' tag when item key matches pendingKeys", () => {
     const scout = makeScout({
       inbox: [
         {
@@ -460,15 +471,377 @@ describe("ActivityFeed", () => {
       ],
     });
 
-    render(
-      <ActivityFeed
-        scout={scout}
-        pendingKeys={new Set(["owner/repo#1"])}
-        pendingByKey={new Map([["owner/repo#3", { action: "send", status: "queued" }]])}
-      />,
-    );
+    render(<ActivityFeed scout={scout} pendingKeys={new Set(["owner/repo#1", "owner/repo#3"])} />);
 
     const tags = screen.getAllByText("waiting for GitHub");
     expect(tags).toHaveLength(2);
+  });
+});
+
+type Items = ScoutSummaryResponse["inbox"][number]["items"];
+
+function group(id: string, items: Items): ScoutSummaryResponse["inbox"][number] {
+  return { id, label: id, items };
+}
+
+function titles(container: HTMLElement): (string | null)[] {
+  return [...container.querySelectorAll(".feed-card-title")].map((el) => el.textContent);
+}
+
+function hrefs(container: HTMLElement): (string | null)[] {
+  return [...container.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+}
+
+describe("ActivityFeed failures and ready drafts", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  const failure = (fix: string) => ({ plain: `Plain ${fix}`, why: "why", fix_action: fix });
+
+  it("shows a failure that exists only in in_flight", () => {
+    const { container } = render(
+      <ActivityFeed
+        scout={makeScout({
+          in_flight: [
+            { key: "o/r#1", slug: "o__r__1", title: "Flight only", failure: failure("edit") },
+          ],
+        })}
+      />,
+    );
+    expect(titles(container)).toEqual(["Flight only"]);
+    expect(container.querySelectorAll(".feed-card--failure")).toHaveLength(1);
+  });
+
+  it("shows a failure that exists only in the inbox, but not a snoozed one", () => {
+    const { container } = render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [
+            group("briefings", [
+              { key: "o/r#2", slug: "o__r__2", headline: "Inbox only", failure: failure("skip") },
+            ]),
+            group("snoozed", [
+              { key: "o/r#3", slug: "o__r__3", headline: "Snoozed", failure: failure("edit") },
+            ]),
+          ],
+        })}
+      />,
+    );
+    const cards = [...container.querySelectorAll(".feed-card--failure")];
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.textContent).toContain("Inbox only");
+    expect(container.textContent).not.toContain("Snoozed");
+  });
+
+  it("prefers the inbox row over the in_flight row, matching by slug or by key", () => {
+    const { container } = render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [
+            group("ready", [
+              {
+                key: "o/r#1",
+                slug: "o__r__1",
+                headline: "Inbox by slug",
+                failure: failure("edit"),
+              },
+              { key: "o/r#2", slug: "o__r__2", headline: "Inbox by key", failure: failure("edit") },
+            ]),
+          ],
+          in_flight: [
+            { key: "other#1", slug: "o__r__1", title: "Flight 1", failure: failure("edit") },
+            { key: "o/r#2", slug: "o__r__22", title: "Flight 2", failure: failure("edit") },
+          ],
+        })}
+      />,
+    );
+    const failureTitles = [
+      ...container.querySelectorAll(".feed-card--failure .feed-card-title"),
+    ].map((el) => el.textContent);
+    expect(failureTitles).toEqual(["Inbox by slug", "Inbox by key"]);
+  });
+
+  it("labels each fix action for people", () => {
+    const fixes = ["refresh", "edit", "token", "skip", "none"];
+    const { container } = render(
+      <ActivityFeed
+        scout={makeScout({
+          in_flight: fixes.map((fix, idx) => ({
+            key: `o/r#${idx}`,
+            slug: `o__r__${idx}`,
+            failure: failure(fix),
+          })),
+        })}
+      />,
+    );
+    expect([...container.querySelectorAll(".badge--failure")].map((el) => el.textContent)).toEqual([
+      "Refresh draft",
+      "Edit text",
+      "Check token",
+      "Skip item",
+      "No quick fix",
+    ]);
+  });
+
+  it.each(["fix_action", "fix"])(
+    "offers no Submit link on a ready draft whose %s is none",
+    (field) => {
+      const { container } = render(
+        <ActivityFeed
+          scout={makeScout({
+            inbox: [
+              group("ready", [
+                {
+                  key: "o/r#1",
+                  slug: "o__r__1",
+                  headline: "Stuck draft",
+                  failure: { plain: "Files missing", [field]: "none" },
+                },
+              ]),
+            ],
+          })}
+        />,
+      );
+      expect(screen.queryByText("Submit on Worker")).toBeNull();
+      expect(hrefs(container)).toEqual([]);
+      expect(screen.getByText(/no quick fix\. See .Couldn't send. above/)).toBeTruthy();
+    },
+  );
+});
+
+describe("ActivityFeed waiting items", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    ["2026-11-30T12:00:00Z", "Waiting 3 days"],
+    ["2026-12-02T12:00:00Z", "Waiting 1 day"],
+    ["2026-12-03T07:00:00Z", "Waiting 5 hours"],
+    ["2026-12-03T11:15:00Z", "Waiting 45 minutes"],
+    ["2026-12-03T11:59:30Z", "Started waiting just now"],
+  ])("shows the time waited since %s", (since, expected) => {
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-03T12:00:00Z"));
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [group("waiting", [{ key: "o/r#1", slug: "o__r__1", since }])],
+        })}
+      />,
+    );
+    expect(screen.getByText(expected).getAttribute("title")).toBe(since);
+  });
+
+  it("shows an unparseable since value as written", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [group("waiting", [{ key: "o/r#1", slug: "o__r__1", since: "a while" }])],
+        })}
+      />,
+    );
+    expect(screen.getByText("Waiting since a while")).toBeTruthy();
+  });
+
+  it("shows comment times from at or created_at and skips empty bodies", () => {
+    const { container } = render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [
+            group("waiting", [
+              {
+                key: "o/r#1",
+                slug: "o__r__1",
+                comments: [
+                  { author: "a", at: "2026-12-01T01:00:00Z", body: "First" },
+                  { author: "b", created_at: "2026-12-01T02:00:00Z", body: "  \n " },
+                  { author: "c", state: "CHANGES_REQUESTED", body: "" },
+                  "   ",
+                ],
+              },
+            ]),
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByText("2026-12-01T01:00:00Z")).toBeTruthy();
+    expect(screen.getByText("2026-12-01T02:00:00Z")).toBeTruthy();
+    expect(container.querySelectorAll(".feed-comment")).toHaveLength(3);
+    expect(container.querySelectorAll(".safe-markdown")).toHaveLength(1);
+  });
+});
+
+describe("ActivityFeed links and ids", () => {
+  afterEach(() => {
+    cleanup();
+    window.history.replaceState(null, "", "/");
+    vi.restoreAllMocks();
+  });
+
+  const ready = (slug: string) =>
+    group("ready", [{ key: "o/r#1", slug, headline: "Readable card" }]);
+
+  it.each([
+    "https://me.aadityad.dev/",
+    "https://me.aadityad.dev/path",
+    "https://me.aadityad.dev/?",
+    "https://me.aadityad.dev/#",
+    "https://@me.aadityad.dev",
+    "https://user@me.aadityad.dev",
+    "https://user:pw@me.aadityad.dev",
+    "http://me.aadityad.dev",
+    "not a url",
+  ])("builds no Worker link from submit_url %s", (submitUrl) => {
+    const { container } = render(
+      <ActivityFeed scout={makeScout({ submit_url: submitUrl, inbox: [ready("o__r__1")] })} />,
+    );
+    expect(screen.getByText("Readable card")).toBeTruthy();
+    expect(hrefs(container)).toEqual([]);
+  });
+
+  it.each([
+    "https://github.com@evil.example/pr/1",
+    "https://user:pw@github.com/pr/1",
+    "https://@github.com/pr/1",
+    "https://github.com/%5Cevil.example",
+    "https://github.com/%5c%5cevil.example",
+    "https://github.com\\@evil.example",
+  ])("drops the unsafe URL %s from pr_url and from comment Markdown", (url) => {
+    const { container } = render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [
+            group("waiting", [
+              { key: "o/r#1", slug: "o__r__1", pr_url: url, comments: [`[reply](<${url}>)`] },
+            ]),
+          ],
+        })}
+      />,
+    );
+    expect(hrefs(container)).toEqual([]);
+    expect(screen.getByText("reply")).toBeTruthy();
+  });
+
+  it.each(["o__r__1\uD800", "dashboard-heading", "root", "..__r__1", "o/r#1"])(
+    "keeps a card with the invalid slug %j readable, without an id or Worker link",
+    (slug) => {
+      const { container } = render(
+        <ActivityFeed
+          scout={makeScout({
+            inbox: [ready(slug)],
+            in_flight: [{ key: "o/r#9", slug, failure: { plain: "Broke", fix_action: "edit" } }],
+          })}
+        />,
+      );
+      expect(screen.getByText("Readable card")).toBeTruthy();
+      expect(screen.getByText("Broke")).toBeTruthy();
+      expect(container.querySelectorAll("article[id]")).toHaveLength(0);
+      expect(container.querySelectorAll("[data-feed-card]")).toHaveLength(0);
+      expect(hrefs(container)).toEqual([]);
+    },
+  );
+
+  it("labels each section by its own generated heading id", () => {
+    const { container } = render(<ActivityFeed scout={makeScout({ inbox: [ready("o__r__1")] })} />);
+    const section = container.querySelector("section");
+    const heading = container.querySelector("h2");
+    expect(heading?.id).toBeTruthy();
+    expect(section?.getAttribute("aria-labelledby")).toBe(heading?.id);
+    expect(container.querySelector("article")?.getAttribute("data-feed-card")).toBe("true");
+  });
+
+  it("only scrolls to feed cards, never to headings or outer elements", () => {
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+    const scout = makeScout({ inbox: [ready("o__r__1")] });
+    const { container, rerender } = render(<ActivityFeed scout={scout} hash="" />);
+    const headingId = container.querySelector("h2")?.id ?? "";
+
+    rerender(<ActivityFeed scout={scout} hash={`#${headingId}`} />);
+    expect(scrollSpy).not.toHaveBeenCalled();
+    expect(container.querySelector(".feed-card--highlighted")).toBeNull();
+  });
+
+  it("tolerates a malformed percent escape in the hash", () => {
+    window.history.replaceState(null, "", "/#%E0%A4%A");
+    const { container } = render(<ActivityFeed scout={makeScout({ inbox: [ready("o__r__1")] })} />);
+    expect(screen.getByText("Readable card")).toBeTruthy();
+    expect(container.querySelector(".feed-card--highlighted")).toBeNull();
+  });
+
+  it("treats an empty hash prop as no target, even if the window still has one", () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    window.history.replaceState(null, "", "/#o__r__1");
+    const scout = makeScout({ inbox: [ready("o__r__1")] });
+    const { container, rerender } = render(<ActivityFeed scout={scout} hash="#o__r__1" />);
+    expect(container.querySelector(".feed-card--highlighted")).not.toBeNull();
+
+    rerender(<ActivityFeed scout={scout} hash="" />);
+    expect(container.querySelector(".feed-card--highlighted")).toBeNull();
+  });
+
+  it("scrolls without animation when reduced motion is preferred", () => {
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+    const matchMedia = vi.fn((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)",
+    }));
+    vi.stubGlobal("matchMedia", matchMedia);
+    try {
+      render(<ActivityFeed scout={makeScout({ inbox: [ready("o__r__1")] })} hash="#o__r__1" />);
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("ActivityFeed sync states", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const sync = makeScout().sync;
+
+  it.each(["missing", "invalid", "schema_too_new"] as const)(
+    "says data is unavailable, not that nothing needs you, when schema is %s",
+    (schema) => {
+      render(
+        <ActivityFeed
+          scout={makeScout({ generated_at: null, sync: { ...sync, last_ok_at: null, schema } })}
+        />,
+      );
+      expect(screen.getByText("Scout data is not available yet.")).toBeTruthy();
+      expect(screen.queryByText("Nothing needs you")).toBeNull();
+      expect(screen.getByRole("status").textContent).toBeTruthy();
+    },
+  );
+
+  it("shows the sync error above an earlier synced feed", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          sync: { ...sync, last_error: "fetch failed" },
+          inbox: [group("ready", [{ key: "o/r#1", slug: "o__r__1", headline: "Kept item" }])],
+        })}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toContain("may be out of date");
+    expect(screen.getByRole("status").textContent).toContain("Last sync error: fetch failed");
+    expect(screen.getByText("Kept item")).toBeTruthy();
+  });
+
+  it("shows a notice for a newer schema even without a last_error", () => {
+    render(<ActivityFeed scout={makeScout({ sync: { ...sync, schema: "schema_too_new" } })} />);
+    expect(screen.getByRole("status").textContent).toContain("Update Holt");
+    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+  });
+
+  it("shows no notice after a good sync", () => {
+    render(<ActivityFeed scout={makeScout()} />);
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

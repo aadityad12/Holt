@@ -371,6 +371,24 @@ a {
   margin-bottom: 1.25rem;
 }
 
+.feed-notice {
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: 0.875rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.feed-notice p {
+  margin: 0;
+}
+
+.main-content > section > .feed-notice {
+  margin-bottom: 1rem;
+}
+
 .feed-section {
   display: flex;
   flex-direction: column;
@@ -397,6 +415,8 @@ a {
 .feed-card {
   margin-bottom: 0;
   overflow-wrap: anywhere;
+  /* Keeps a deep-linked card clear of the sticky top bar. */
+  scroll-margin-top: 4.5rem;
   transition:
     box-shadow 0.2s ease,
     border-color 0.2s ease;
@@ -436,6 +456,7 @@ a {
 }
 
 .feed-badges {
+  max-width: 100%;
   display: flex;
   flex-wrap: wrap;
   gap: 0.375rem;
@@ -452,7 +473,9 @@ a {
   background: var(--surface-alt);
   color: var(--ink);
   border: 1px solid var(--line);
-  white-space: nowrap;
+  white-space: normal;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .badge--failure,
@@ -595,6 +618,8 @@ a {
 
 .feed-recent {
   margin-bottom: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   display: flex;
   flex-direction: column;
   gap: 0.875rem;
@@ -626,6 +651,12 @@ a {
   border-top: 1px solid var(--line);
   font-size: 0.875rem;
   flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.feed-recent-main {
+  min-width: 0;
 }
 
 .feed-recent-row:first-child {

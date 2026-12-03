@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnauthorizedError } from "../src/api.js";
@@ -145,6 +145,118 @@ describe("App shell layout, routing, and styles", () => {
       expect(css).toContain(token);
     }
     expect(css).toContain("@media (max-width: 640px)");
+  });
+
+  it("lets long feed text and badges wrap, and keeps deep-linked cards below the top bar", () => {
+    const css = readFileSync(resolve(WEB_DIR, "src/styles/app.css"), "utf8");
+    const rule = (selector: string) =>
+      css.slice(css.indexOf(`\n${selector} {`)).split("}", 1)[0] ?? "";
+    for (const selector of [".feed-recent", ".feed-recent-row"]) {
+      expect(rule(selector)).toContain("overflow-wrap: anywhere");
+      expect(rule(selector)).toContain("word-break: break-word");
+    }
+    expect(rule(".badge")).toContain("white-space: normal");
+    expect(rule(".badge")).toContain("max-width: 100%");
+    expect(rule(".badge")).toContain("overflow-wrap: anywhere");
+    expect(rule(".feed-card")).toContain("scroll-margin-top: 4.5rem");
+  });
+
+  const oneItemScout = async () => ({
+    ...(await okScout()),
+    inbox: [
+      {
+        id: "ready",
+        label: "Ready",
+        items: [{ key: "o/r#1", slug: "o__r__1", headline: "Dashboard item" }],
+      },
+    ],
+  });
+
+  it.each([
+    ["/api/status", "/api/scout"],
+    ["/api/scout", "/api/status"],
+  ])("stays unmounted when %s answers 401 before %s answers 200", async (denied, delayed) => {
+    const bodies: Record<string, unknown> = {
+      "/api/status": await okStatus(),
+      "/api/scout": await oneItemScout(),
+    };
+    let release = (): void => {};
+    const gate = new Promise<void>((done) => {
+      release = done;
+    });
+    let delayedRead = false;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === denied) {
+        return new Response("{}", { status: 401 });
+      }
+      await gate;
+      return {
+        status: 200,
+        ok: true,
+        json: async () => {
+          delayedRead = true;
+          return bodies[url];
+        },
+      } as unknown as Response;
+    });
+    const replaceSpy = vi.fn();
+    vi.stubGlobal("location", { ...window.location, replace: replaceSpy });
+    try {
+      const { container } = render(<App initialEntries={["/"]} />);
+      await waitFor(() => {
+        expect(container.innerHTML).toBe("");
+      });
+      expect(replaceSpy).toHaveBeenCalledWith("/pair");
+
+      await act(async () => {
+        release();
+        await new Promise((done) => setTimeout(done, 0));
+      });
+      expect(delayedRead, `${delayed} was read`).toBe(true);
+      expect(container.innerHTML).toBe("");
+      expect(replaceSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the earlier feed and warns when a refetch fails", async () => {
+    const loadScout = vi
+      .fn<() => ReturnType<typeof oneItemScout>>()
+      .mockImplementationOnce(oneItemScout)
+      .mockRejectedValueOnce(new Error("offline"));
+    render(<App initialEntries={["/"]} loadStatus={okStatus} loadScout={loadScout} />);
+    await waitFor(() => {
+      expect(screen.getByText("Dashboard item")).toBeTruthy();
+    });
+    expect(screen.queryByText("Couldn't refresh activity feed.")).toBeNull();
+
+    fireEvent.click(screen.getByRole("link", { name: "Picks" }));
+    fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+    await waitFor(() => {
+      expect(screen.getByText("Couldn't refresh activity feed.")).toBeTruthy();
+    });
+    expect(screen.getByText("Dashboard item")).toBeTruthy();
+  });
+
+  it("clears the highlight when router navigation drops the #slug", async () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    window.history.replaceState(null, "", "/#o__r__1");
+    try {
+      const { container } = render(<App loadStatus={okStatus} loadScout={oneItemScout} />);
+      await waitFor(() => {
+        expect(container.querySelector(".feed-card--highlighted")).not.toBeNull();
+      });
+
+      fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+      await waitFor(() => {
+        expect(container.querySelector(".feed-card--highlighted")).toBeNull();
+      });
+      expect(screen.getByText("Dashboard item")).toBeTruthy();
+    } finally {
+      window.history.replaceState(null, "", "/");
+    }
   });
 
   it("performs ONLY GET requests when mounting the dashboard feed", async () => {

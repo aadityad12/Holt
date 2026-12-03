@@ -1,5 +1,5 @@
 import type { ScoutSummaryResponse, StatusResponse } from "@holt/shared";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BrowserRouter,
   Link,
@@ -11,7 +11,7 @@ import {
   useParams,
 } from "react-router-dom";
 import { fetchScout, fetchStatus, UnauthorizedError } from "./api.js";
-import { ActivityFeed, type PendingActionInfo } from "./components/ActivityFeed.js";
+import { ActivityFeed } from "./components/ActivityFeed.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -21,7 +21,6 @@ export interface AppProps {
   loadStatus?: (signal: AbortSignal) => Promise<StatusResponse>;
   loadScout?: (signal: AbortSignal) => Promise<ScoutSummaryResponse>;
   pendingKeys?: ReadonlySet<string>;
-  pendingByKey?: ReadonlyMap<string, PendingActionInfo>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
 }
@@ -51,7 +50,6 @@ function DashboardPage({
   scoutError,
   hash,
   pendingKeys,
-  pendingByKey,
 }: {
   status: StatusResponse | null;
   syncState: SyncState;
@@ -59,7 +57,6 @@ function DashboardPage({
   scoutError: boolean;
   hash: string;
   pendingKeys?: ReadonlySet<string> | undefined;
-  pendingByKey?: ReadonlyMap<string, PendingActionInfo> | undefined;
 }) {
   return (
     <section aria-labelledby="dashboard-heading">
@@ -69,12 +66,18 @@ function DashboardPage({
       <p className="page-lead">Activity feed and daemon health.</p>
 
       {scout !== null ? (
-        <ActivityFeed
-          scout={scout}
-          hash={hash}
-          {...(pendingKeys !== undefined ? { pendingKeys } : {})}
-          {...(pendingByKey !== undefined ? { pendingByKey } : {})}
-        />
+        <>
+          {scoutError ? (
+            <div className="feed-notice" role="status">
+              <p>Couldn&apos;t refresh activity feed.</p>
+            </div>
+          ) : null}
+          <ActivityFeed
+            scout={scout}
+            hash={hash}
+            {...(pendingKeys !== undefined ? { pendingKeys } : {})}
+          />
+        </>
       ) : scoutError ? (
         <div className="card">
           <p className="error-text">Unable to load activity feed.</p>
@@ -183,7 +186,6 @@ function AppShell({
   loadStatus,
   loadScout,
   pendingKeys,
-  pendingByKey,
   updateAvailable = false,
   onApplyUpdate,
 }: Omit<AppProps, "initialEntries">) {
@@ -194,6 +196,8 @@ function AppShell({
   const [scout, setScout] = useState<ScoutSummaryResponse | null>(null);
   const [scoutError, setScoutError] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
+  // Terminal for this shell: a sibling request that settles later must not bring it back.
+  const unauthorizedRef = useRef(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -201,20 +205,20 @@ function AppShell({
     setSyncState("syncing");
     runner(controller.signal).then(
       (nextStatus) => {
-        if (!controller.signal.aborted) {
-          setUnauthorized(false);
+        if (!controller.signal.aborted && !unauthorizedRef.current) {
           setStatus(nextStatus);
           setSyncState("synced");
         }
       },
       (error: unknown) => {
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || unauthorizedRef.current) {
           return;
         }
         if (error instanceof UnauthorizedError) {
           // Clear any previously rendered status data and unmount the shell immediately on 401.
           setStatus(null);
           setScout(null);
+          unauthorizedRef.current = true;
           setUnauthorized(true);
           setSyncState("error");
           return;
@@ -236,19 +240,19 @@ function AppShell({
     setScoutError(false);
     runner(controller.signal).then(
       (nextScout) => {
-        if (!controller.signal.aborted) {
-          setUnauthorized(false);
+        if (!controller.signal.aborted && !unauthorizedRef.current) {
           setScout(nextScout);
           setScoutError(false);
         }
       },
       (error: unknown) => {
-        if (controller.signal.aborted) {
+        if (controller.signal.aborted || unauthorizedRef.current) {
           return;
         }
         if (error instanceof UnauthorizedError) {
           setStatus(null);
           setScout(null);
+          unauthorizedRef.current = true;
           setUnauthorized(true);
           setSyncState("error");
           return;
@@ -327,7 +331,6 @@ function AppShell({
                   scoutError={scoutError}
                   hash={hash}
                   pendingKeys={pendingKeys}
-                  pendingByKey={pendingByKey}
                 />
               }
             />

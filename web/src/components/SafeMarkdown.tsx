@@ -19,6 +19,7 @@ export type HrefClassification =
  * Allows only `https://` external URLs and same-origin relative in-app destinations
  * (e.g. `picks`, `?filter=open`, `/picks`, `./x`, `../x`, `#section`).
  * Rejects protocol-relative `//`, `/\`, backslashes, raw/encoded control characters,
+ * credentials in an `https:` URL (including an empty `@`),
  * `https:foo`, `https:///foo`, `javascript:`, `data:`, `http:`, `vbscript:`, etc.
  */
 export function classifyHref(rawHref: string | undefined): HrefClassification {
@@ -40,9 +41,19 @@ export function classifyHref(rawHref: string | undefined): HrefClassification {
     if (!/^https:\/\/[^/\\]/i.test(trimmed)) {
       return { kind: "disallowed" };
     }
+    // The parser drops an empty userinfo (`https://@host`), so look at the raw authority too.
+    const authority = trimmed.slice("https://".length).split(/[/?#]/, 1)[0] ?? "";
+    if (authority.includes("@")) {
+      return { kind: "disallowed" };
+    }
     try {
       const url = new URL(trimmed);
-      if (url.protocol === "https:" && url.hostname !== "") {
+      if (
+        url.protocol === "https:" &&
+        url.hostname !== "" &&
+        url.username === "" &&
+        url.password === ""
+      ) {
         return { kind: "external", href: url.href };
       }
     } catch {
