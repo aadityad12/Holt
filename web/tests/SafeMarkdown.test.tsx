@@ -122,4 +122,24 @@ describe("SafeMarkdown", () => {
       expect(link.getAttribute("target")).toBeNull();
     }
   });
+
+  it.each([
+    "https://github.com@evil.example",
+    "https://user:password@github.com/o/r",
+    "https://:password@github.com",
+    "https://@github.com",
+    "HTTPS://@github.com/o/r",
+    "https://@github.com?x=1",
+  ])("rejects credentials in %s", (href) => {
+    expect(classifyHref(href)).toEqual({ kind: "disallowed" });
+    const { container } = render(<SafeMarkdown>{`[label](${href}) <${href}>`}</SafeMarkdown>);
+    expect(container.querySelectorAll("a")).toHaveLength(0);
+    expect(container.textContent).toContain("label");
+  });
+
+  it("keeps an @ that is outside the authority", () => {
+    for (const href of ["https://github.com/@octocat", "https://example.com/?to=a@b.c#@x"]) {
+      expect(classifyHref(href)).toEqual({ kind: "external", href });
+    }
+  });
 });

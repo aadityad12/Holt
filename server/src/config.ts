@@ -31,6 +31,29 @@ function str(): z.ZodString {
   });
 }
 
+/** Default Worker page origin for submitting or refreshing scout items. */
+export const DEFAULT_SUBMIT_URL = "https://me.aadityad.dev";
+
+/** An exact `https://` origin with no path, trailing slash, query, hash, or userinfo. */
+export function isExactHttpsOrigin(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  return (
+    url.protocol === "https:" &&
+    url.origin === value &&
+    url.hostname !== "" &&
+    url.username === "" &&
+    url.password === "" &&
+    (url.pathname === "" || url.pathname === "/") &&
+    url.search === "" &&
+    url.hash === ""
+  );
+}
+
 function isExactOrigin(value: string): boolean {
   let url: URL;
   try {
@@ -178,6 +201,13 @@ export const configSchema = z
         'must be the exact origin browsers use, such as "https://holt.example.ts.net" ' +
         "(https, no path, no trailing slash)",
     }),
+    submit_url: str()
+      .refine(isExactHttpsOrigin, {
+        error:
+          'must be an exact https origin, such as "https://me.aadityad.dev" ' +
+          "(https, no path, no trailing slash)",
+      })
+      .default(DEFAULT_SUBMIT_URL),
     data_dir: absolutePath("data_dir").default("/var/lib/holt"),
     log_level: z
       .enum(LOG_LEVELS, { error: `must be one of ${LOG_LEVELS.join(", ")}` })

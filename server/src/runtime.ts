@@ -329,7 +329,12 @@ export async function startServer(
       startedAtMs,
       signIn: { publicOrigin: config.public_origin, identity, audit },
       credentialStatus,
-      scout: { sync: scoutSync, runs: runsPoller, dataRepo: config.scout.data_repo },
+      scout: {
+        sync: scoutSync,
+        runs: runsPoller,
+        dataRepo: config.scout.data_repo,
+        submitUrl: config.submit_url,
+      },
       actions: { dispatcher, store: pendingStore },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
