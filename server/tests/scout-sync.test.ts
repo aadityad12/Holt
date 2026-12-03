@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -25,7 +26,7 @@ import {
   type ScoutSyncOptions,
 } from "../src/scout/sync.js";
 import { makeConfig, makeTempDir } from "./helpers.js";
-import { dashboard, git, makeRemote, type Remote } from "./scout-helpers.js";
+import { dashboard, git, makeRemote, nested, rawDashboard, type Remote } from "./scout-helpers.js";
 
 const running: ScoutSync[] = [];
 
@@ -106,8 +107,9 @@ describe("the data repository copy", () => {
 
     expect((await sync.syncNow()).commit).toBe(head);
     expect(sync.summary().generated_at).toBe("2026-12-02T00:00:00+00:00");
-    expect(recorder.commands("clone")).toBe(1);
-    expect(recorder.commands("fetch")).toBe(1);
+    expect(recorder.commands("init")).toBe(1);
+    // One for the fresh clone, one for the update.
+    expect(recorder.commands("fetch")).toBe(2);
     for (const forbidden of ["pull", "merge", "commit"]) {
       expect(recorder.commands(forbidden)).toBe(0);
     }
@@ -490,7 +492,7 @@ describe("scheduling", () => {
     expect(second).toBe(first);
     const outcome = await third;
     expect(outcome).toEqual({ limited: false, sync: await first });
-    expect(recorder.commands("clone")).toBe(1);
+    expect(recorder.commands("init")).toBe(1);
   });
 
   it("limits API syncs to one start per 10 seconds, but not internal ones", async () => {
@@ -529,7 +531,7 @@ describe("scheduling", () => {
     sync.start();
     sync.start();
     expect((await sync.syncNow()).last_error).toBeNull();
-    expect(recorder.commands("clone")).toBe(1);
+    expect(recorder.commands("init")).toBe(1);
   });
 
   it("cancels the timer on stop and runs nothing afterwards", async () => {
@@ -549,7 +551,8 @@ describe("scheduling", () => {
   });
 
   it.each([
-    ["the clone", "clone", false],
+    ["the start of a clone", "init", false],
+    ["the fetch of a clone", "fetch", false],
     ["the check of an existing copy", "rev-parse", true],
     ["a fetch", "fetch", true],
     ["a reset", "reset", true],
@@ -594,6 +597,7 @@ describe("scheduling", () => {
 });
 
 describe("how git is run", () => {
+  /** The commands of a first sync, which stops at the fetch. */
   async function recorded(options: Partial<ScoutSyncOptions>) {
     const calls: { args: readonly string[]; env: NodeJS.ProcessEnv; timeoutMs: number }[] = [];
     const dataDir = makeTempDir();
@@ -602,17 +606,19 @@ describe("how git is run", () => {
       dataDir,
       runGit: (args, run) => {
         calls.push({ args, env: run.env, timeoutMs: run.timeoutMs });
-        return Promise.reject(new Error("recorded only"));
+        return args.includes("fetch")
+          ? Promise.reject(new Error("recorded only"))
+          : Promise.resolve("");
       },
       ...options,
     });
     running.push(sync);
     await sync.syncNow();
-    return { call: calls[0]!, dataDir };
+    return { calls, call: calls[0]!, dataDir };
   }
 
   it("uses the https GitHub URL with no credential, only https, and the askpass helper", async () => {
-    const { call, dataDir } = await recorded({
+    const { calls, call, dataDir } = await recorded({
       env: {
         PATH: "/usr/bin",
         CREDENTIALS_DIRECTORY: "/run/credentials/holt.service",
@@ -620,30 +626,53 @@ describe("how git is run", () => {
         GITHUB_TOKEN: "never-passed",
       },
     });
-    expect(call.args).toEqual([
-      ...[
-        "core.hooksPath=/dev/null",
-        "core.fsmonitor=false",
-        "submodule.recurse=false",
-        "credential.helper=",
-        "http.followRedirects=false",
-        "gc.autoDetach=false",
-        "maintenance.autoDetach=false",
-        "protocol.allow=never",
-        "protocol.https.allow=always",
-      ].flatMap((setting) => ["-c", setting]),
-      "clone",
-      "--config",
-      "remote.origin.pushurl=DISABLED",
-      "--depth",
-      "1",
-      "--branch",
-      "claude/scout-data",
-      "--single-branch",
-      "--",
-      "https://github.com/aadityad12/oss-scout-data.git",
-      join(dataDir, "data-repo.new"),
+    const settings = [
+      "core.hooksPath=/dev/null",
+      "core.fsmonitor=false",
+      "submodule.recurse=false",
+      "credential.helper=",
+      "http.followRedirects=false",
+      "gc.autoDetach=false",
+      "maintenance.autoDetach=false",
+      "protocol.allow=never",
+      "protocol.https.allow=always",
+    ].flatMap((setting) => ["-c", setting]);
+    const staging = join(dataDir, "data-repo.new");
+    const inStaging = [
+      ...settings,
+      "-C",
+      staging,
+      `--git-dir=${join(staging, ".git")}`,
+      `--work-tree=${staging}`,
+    ];
+    const config = [...inStaging, "config", "--local"];
+    // Every setting of the remote is in place before the one network command.
+    expect(calls.map((each) => each.args)).toEqual([
+      [...settings, "init", "--quiet", "--initial-branch=claude/scout-data", "--", staging],
+      [...config, "--replace-all", "remote.origin.pushurl", "DISABLED"],
+      [
+        ...config,
+        "--replace-all",
+        "remote.origin.url",
+        "https://github.com/aadityad12/oss-scout-data.git",
+      ],
+      [...config, "--replace-all", "remote.origin.tagOpt", "--no-tags"],
+      [...config, "branch.claude/scout-data.remote", "origin"],
+      [...config, "branch.claude/scout-data.merge", "refs/heads/claude/scout-data"],
+      [
+        ...inStaging,
+        "fetch",
+        "--depth",
+        "1",
+        "--no-tags",
+        "--",
+        "origin",
+        "refs/heads/claude/scout-data",
+      ],
     ]);
+    for (const each of calls) {
+      expect(each.env).toEqual(call.env);
+    }
     expect(call.env).toEqual({
       GIT_ASKPASS: DEFAULT_ASKPASS,
       GIT_TERMINAL_PROMPT: "0",
@@ -706,9 +735,7 @@ describe("how git is run", () => {
 });
 
 const offline: GitRunner = (args, options) =>
-  args.includes("fetch") || args.includes("clone")
-    ? Promise.reject(new Error("network is down"))
-    : runGit(args, options);
+  args.includes("fetch") ? Promise.reject(new Error("network is down")) : runGit(args, options);
 
 describe("the saved last good data", () => {
   it("is written whole, mode 0600, with its commit", async () => {
@@ -907,18 +934,16 @@ describe("a rejected commit", () => {
 });
 
 describe("git hardening", () => {
-  it("leaves no copy that can be pushed when a clone is not finished", async () => {
+  it("has the push URL disabled before a clone reaches the network", async () => {
     const remote = makeRemote();
     remote.publish();
-    let stagedPushUrl = "";
+    let staged: string[] = [];
     const { sync, dataDir, copy } = makeSync(remote, {
       runGit: (args, options) => {
-        if (args.includes("config") && args.includes("--replace-all")) {
-          stagedPushUrl = git(
-            join(dataDir, "data-repo.new"),
-            "config",
-            "--get",
-            "remote.origin.pushurl",
+        if (args.includes("fetch")) {
+          const staging = join(dataDir, "data-repo.new");
+          staged = ["pushurl", "url", "tagOpt"].map((key) =>
+            git(staging, "config", "--get", `remote.origin.${key}`),
           );
           return Promise.reject(new Error("interrupted"));
         }
@@ -927,9 +952,25 @@ describe("git hardening", () => {
     });
 
     expect((await sync.syncNow()).last_error).toBe("interrupted");
-    expect(stagedPushUrl).toBe("DISABLED");
+    expect(staged).toEqual(["DISABLED", remote.url, "--no-tags"]);
     expect(existsSync(copy)).toBe(false);
     expect(existsSync(join(dataDir, "data-repo.new"))).toBe(false);
+  });
+
+  it("refuses a tag in place of a missing branch on a fresh clone", async () => {
+    const remote = makeRemote();
+    remote.publish({ note: "tagged only" });
+    git(remote.work, "push", "origin", "HEAD:refs/tags/claude/scout-data");
+    git(remote.work, "push", "origin", ":refs/heads/claude/scout-data");
+    const { sync, dataDir, copy } = makeSync(remote);
+
+    const status = await sync.syncNow();
+    expect(status).toMatchObject({ commit: null, schema: "missing", last_ok_at: null });
+    expect(status.last_error).toMatch(/couldn't find remote ref refs\/heads\/claude\/scout-data/);
+    expect(sync.summary().note).toBe("");
+    expect(existsSync(copy)).toBe(false);
+    expect(existsSync(join(dataDir, "data-repo.new"))).toBe(false);
+    expect(existsSync(join(dataDir, LAST_GOOD_FILE))).toBe(false);
   });
 
   it("fetches the branch, not a tag of the same name", async () => {
@@ -992,11 +1033,13 @@ describe("git hardening", () => {
       const made = makeSync(remote, {
         runGit: (args, options) => {
           if (damage && args.includes("fetch")) {
-            writeFileSync(join(made.copy, ".git", "HEAD"), "garbage");
-            return Promise.reject(new Error("fetch failed"));
-          }
-          if (damage && !cloneWorks && args.includes("clone")) {
-            return Promise.reject(new Error("network is down"));
+            if (args.includes(made.copy)) {
+              writeFileSync(join(made.copy, ".git", "HEAD"), "garbage");
+              return Promise.reject(new Error("fetch failed"));
+            }
+            if (!cloneWorks) {
+              return Promise.reject(new Error("network is down"));
+            }
           }
           return recorder.run(args, options);
         },
@@ -1010,7 +1053,7 @@ describe("git hardening", () => {
       const { status, good, copy, recorder } = await damaged(true);
       expect(status).toMatchObject({ commit: good, last_error: null, schema: "ok" });
       expect(git(copy, "rev-parse", "HEAD")).toBe(good);
-      expect(recorder.commands("clone")).toBe(2);
+      expect(recorder.commands("init")).toBe(2);
     });
 
     it("is kept when the clone fails too", async () => {
@@ -1036,7 +1079,7 @@ describe("git hardening", () => {
     broken = true;
 
     expect((await sync.syncNow()).last_error).toBe("network is down");
-    expect(recorder.commands("clone")).toBe(1);
+    expect(recorder.commands("init")).toBe(1);
     expect(existsSync(join(copy, "dashboard.json"))).toBe(true);
   });
 
@@ -1077,4 +1120,213 @@ describe("git hardening", () => {
     expect((await made.sync.syncNow()).last_error).toBe("sync was stopped");
     expect(existsSync(join(made.copy, ".git"))).toBe(true);
   });
+});
+
+describe("replacing the copy", () => {
+  it("clones again when the copy cannot be configured, though its commit still reads", async () => {
+    const remote = makeRemote();
+    remote.publish();
+    const recorder = recordingGit();
+    const { sync, dataDir, copy } = makeSync(remote, { runGit: recorder.run });
+    await sync.syncNow();
+    mkdirSync(join(copy, ".git", "config.lock"));
+    const head = remote.publish({ note: "healed" });
+    expect(git(copy, "rev-parse", "--verify", "HEAD^{commit}")).not.toBe("");
+
+    expect(await sync.syncNow()).toMatchObject({ commit: head, last_error: null });
+    expect(recorder.commands("init")).toBe(2);
+    expect(existsSync(join(copy, ".git", "config.lock"))).toBe(false);
+    expect(readdirSync(dataDir).sort()).toEqual([LAST_GOOD_FILE, "data-repo"]);
+  });
+
+  it("clones again after repeated fetch failures that the check cannot see", async () => {
+    const remote = makeRemote();
+    remote.publish();
+    let broken = false;
+    const recorder = recordingGit();
+    const made = makeSync(remote, {
+      runGit: (args, options) =>
+        broken && args.includes("fetch") && args.includes(made.copy)
+          ? Promise.reject(new Error("pack is corrupt"))
+          : recorder.run(args, options),
+    });
+    await made.sync.syncNow();
+    broken = true;
+    const head = remote.publish({ note: "healed" });
+
+    for (let failure = 0; failure < 2; failure += 1) {
+      expect((await made.sync.syncNow()).last_error).toBe("pack is corrupt");
+    }
+    expect(recorder.commands("init")).toBe(1);
+    expect(await made.sync.syncNow()).toMatchObject({ commit: head, last_error: null });
+    expect(recorder.commands("init")).toBe(2);
+  });
+
+  it("keeps the copy through a long outage", async () => {
+    const remote = makeRemote();
+    const good = remote.publish();
+    let broken = false;
+    const { sync, dataDir, copy } = makeSync(remote, {
+      runGit: (args, options) => (broken ? offline : runGit)(args, options),
+    });
+    await sync.syncNow();
+    broken = true;
+    for (let failure = 0; failure < 4; failure += 1) {
+      expect((await sync.syncNow()).last_error).toBe("network is down");
+    }
+
+    expect(git(copy, "rev-parse", "HEAD")).toBe(good);
+    expect(readdirSync(dataDir).sort()).toEqual([LAST_GOOD_FILE, "data-repo"]);
+  });
+
+  /** A synced data_dir whose copy was moved aside, as a stopped swap leaves it. */
+  async function interrupted() {
+    const remote = makeRemote();
+    const good = remote.publish();
+    const first = makeSync(remote);
+    await first.sync.syncNow();
+    const old = join(first.dataDir, "data-repo.old");
+    renameSync(first.copy, old);
+    rmSync(join(first.dataDir, LAST_GOOD_FILE));
+    return { remote, good, old, ...first };
+  }
+
+  it("restores the old copy left by a swap that was cut short", async () => {
+    const { remote, good, old, dataDir, copy } = await interrupted();
+    const { sync } = makeSync(remote, { dataDir, runGit: offline });
+    await sync.loadCached();
+
+    expect(sync.status()).toMatchObject({ commit: good, schema: "ok" });
+    expect(existsSync(join(copy, "dashboard.json"))).toBe(true);
+    expect(existsSync(old)).toBe(false);
+  });
+
+  it("does not restore a symlink as the old copy", async () => {
+    const { remote, old, dataDir, copy } = await interrupted();
+    const target = join(makeTempDir(), "target");
+    renameSync(old, target);
+    symlinkSync(target, old);
+    const { sync } = makeSync(remote, { dataDir, runGit: offline });
+
+    expect(await sync.syncNow()).toMatchObject({ commit: null, last_error: "network is down" });
+    expect(existsSync(copy)).toBe(false);
+    expect(existsSync(join(target, "dashboard.json"))).toBe(true);
+  });
+
+  it("removes a left-over old copy when it swaps in a clone", async () => {
+    const remote = makeRemote();
+    remote.publish();
+    const { sync, dataDir, copy } = makeSync(remote);
+    mkdirSync(join(copy, ".git"), { recursive: true });
+    mkdirSync(join(dataDir, "data-repo.old", "stale"), { recursive: true });
+
+    expect((await sync.syncNow()).last_error).toBeNull();
+    expect(readdirSync(dataDir).sort()).toEqual([LAST_GOOD_FILE, "data-repo"]);
+  });
+
+  it("puts the copy back when the clone cannot take its place", async () => {
+    const remote = makeRemote();
+    const good = remote.publish();
+    let sabotage = false;
+    const made = makeSync(remote, {
+      runGit: async (args, options) => {
+        const output = await runGit(args, options);
+        // Gone just before the swap, so the second rename fails.
+        if (sabotage && args.includes("reset")) {
+          rmSync(join(made.dataDir, "data-repo.new"), { recursive: true });
+        }
+        return output;
+      },
+    });
+    await made.sync.syncNow();
+    mkdirSync(join(made.copy, ".git", "config.lock"));
+    sabotage = true;
+
+    const status = await made.sync.syncNow();
+    expect(status.commit).toBe(good);
+    expect(status.last_error).toMatch(/ENOENT.*rename/);
+    expect(git(made.copy, "rev-parse", "HEAD")).toBe(good);
+    expect(existsSync(join(made.dataDir, "data-repo.old"))).toBe(false);
+  });
+});
+
+describe("a dashboard that could not be sent on", () => {
+  it("is refused when it is not UTF-8", async () => {
+    const remote = makeRemote();
+    const good = remote.publish();
+    const { sync } = makeSync(remote);
+    await sync.syncNow();
+    const [before, after] = JSON.stringify(dashboard({ note: "@" })).split("@") as [string, string];
+    remote.commit({
+      "dashboard.json": Buffer.concat([
+        Buffer.from(before),
+        Buffer.from([0xff, 0xfe]),
+        Buffer.from(after),
+      ]),
+    });
+
+    expect(await sync.syncNow()).toMatchObject({
+      schema: "invalid",
+      commit: good,
+      last_error: "dashboard.json is not valid UTF-8",
+    });
+    expect(sync.summary().note).toBe("a note");
+  });
+
+  it.each([
+    ["in the log", { log: { actions: ["@raw"] } }],
+    ["in in_flight", { in_flight: [{ deep: "@raw" }] }],
+    [
+      "in a field only the item route returns",
+      { inbox: [{ id: "a", label: "A", items: [{ key: "k", slug: "o__r__1", pr: "@raw" }] }] },
+    ],
+  ])("is refused when it is nested too deeply %s", async (_label, overrides) => {
+    const remote = makeRemote();
+    const good = remote.publish({ note: "good" });
+    const { sync, dataDir } = makeSync(remote);
+    await sync.syncNow();
+    const saved = readFileSync(join(dataDir, LAST_GOOD_FILE), "utf8");
+    remote.commit({ "dashboard.json": rawDashboard(overrides, nested(100_000)) });
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect(await sync.syncNow()).toMatchObject({
+        schema: "invalid",
+        commit: good,
+        last_error: "dashboard.json is invalid: nested too deeply to serve",
+      });
+    }
+    expect(JSON.parse(JSON.stringify(sync.summary()))).toMatchObject({ note: "good" });
+    expect(readFileSync(join(dataDir, LAST_GOOD_FILE), "utf8")).toBe(saved);
+  });
+
+  it("is not served from a saved file either", async () => {
+    const remote = makeRemote();
+    const dataDir = makeTempDir();
+    const payload = rawDashboard({ log: { runs: ["@raw"] } }, nested(100_000));
+    writeFileSync(
+      join(dataDir, LAST_GOOD_FILE),
+      `{"commit":"${"a".repeat(40)}","payload":${payload}}`,
+    );
+    const { sync } = makeSync(remote, { dataDir, runGit: offline });
+
+    expect(await sync.syncNow()).toMatchObject({ commit: null, schema: "missing" });
+    expect(() => JSON.stringify(sync.summary())).not.toThrow();
+  });
+
+  it("is saved as it was written, so numbers do not grow past the limit", async () => {
+    const remote = makeRemote();
+    // JSON.stringify would write each 9e20 as 21 digits: past twice the limit.
+    const numbers = `[${"9e20,".repeat(2_500_000)}9e20]`;
+    const raw = rawDashboard({ log: { runs: "@raw" } }, numbers);
+    const head = remote.commit({ "dashboard.json": raw });
+    const first = makeSync(remote);
+    expect(await first.sync.syncNow()).toMatchObject({ commit: head, last_error: null });
+
+    const saved = readFileSync(join(first.dataDir, LAST_GOOD_FILE), "utf8");
+    expect(saved).toBe(`{"commit":"${head}","payload":${raw}}`);
+    const next = makeSync(remote, { dataDir: first.dataDir, runGit: offline });
+    await next.sync.loadCached();
+    expect(next.sync.status()).toMatchObject({ commit: head, schema: "ok" });
+    expect(next.sync.summary().log.runs).toHaveLength(2_500_001);
+  }, 30_000);
 });

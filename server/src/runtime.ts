@@ -306,6 +306,9 @@ export async function startServer(
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     await app.ready();
+    // Before anything listens, so the first request already sees the saved data.
+    // Local files and git only: it does not wait on the network.
+    await scoutSync.loadCached();
 
     await listenOnUnixSocket(app.server, config.listen.web_socket);
     logger.info({ socket: config.listen.web_socket }, "listening on unix socket");

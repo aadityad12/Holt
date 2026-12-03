@@ -272,7 +272,7 @@ export class RunsPoller {
         // The body is not read: GitHub's error text must not reach a log or a client.
         await response.body?.cancel().catch(() => undefined);
         if (response.status === 304) {
-          workflow.etag = response.headers.get("etag") ?? workflow.etag;
+          workflow.etag = response.headers.get("etag") || workflow.etag;
           this.record(workflow, undefined);
         } else {
           this.record(workflow, `GitHub answered ${response.status}`);

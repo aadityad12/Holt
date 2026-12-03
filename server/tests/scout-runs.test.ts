@@ -544,6 +544,21 @@ describe("what GitHub may send", () => {
     expect(after.last_error).toContain("act: GitHub answered with an unexpected body");
   });
 
+  it("keeps the ETag on a 304 with an empty one", async () => {
+    let unchanged = false;
+    const hub = fakeGitHub(() =>
+      unchanged
+        ? new Response(null, { status: 304, headers: { etag: "" } })
+        : json([upstreamRun(1)], { etag: '"one"' }),
+    );
+    const { poller } = makePoller({ fetchFn: hub.fetchFn });
+    await poller.pollNow();
+    unchanged = true;
+    await poller.pollNow();
+    await poller.pollNow();
+    expect(hub.headersOf(6)["If-None-Match"]).toBe('"one"');
+  });
+
   it("updates the ETag from a 304 that carries one", async () => {
     let etag: string | undefined;
     const hub = fakeGitHub(() =>

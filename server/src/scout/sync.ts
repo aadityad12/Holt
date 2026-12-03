@@ -10,14 +10,23 @@ import type { HoltConfig } from "../config.js";
 import { redactText } from "../redact.js";
 import { readDashboardFile } from "./dashboard-file.js";
 import { runGit, type GitRunner } from "./git.js";
-import { readLastGood, writeLastGood, type LastGood } from "./last-good.js";
+import { readLastGood, writeLastGood, type AcceptedFile, type LastGood } from "./last-good.js";
 import { scheduleTimer, type Schedule } from "./schedule.js";
-import { buildSummary, emptySummary, itemsBySlug, withSync, type SummaryBody } from "./summary.js";
+import {
+  buildSummary,
+  canSerialize,
+  emptySummary,
+  itemsBySlug,
+  withSync,
+  type SummaryBody,
+} from "./summary.js";
 
 /** The read-only copy, under `data_dir`. */
 export const DATA_REPO_DIR = "data-repo";
 /** Where a clone is made before it replaces the copy, under `data_dir`. */
 export const STAGING_DIR = "data-repo.new";
+/** Where the copy waits while a clone takes its place, under `data_dir`. */
+export const OLD_DIR = "data-repo.old";
 
 /** Gives git the `github-read` credential, and nothing else (deploy/bin/holt-askpass). */
 export const DEFAULT_ASKPASS = "/usr/local/libexec/holt/holt-askpass";
@@ -28,8 +37,11 @@ export const SYNC_COOLDOWN_MS = 10_000;
 /** After this many failures in a row the periodic sync slows to BACKOFF_MS. */
 export const BACKOFF_AFTER_FAILURES = 5;
 export const BACKOFF_MS = 600_000;
+/** After this many failures in a row a failed fetch also tries a fresh clone. */
+export const RECLONE_AFTER_FAILURES = 2;
 
 const MAX_ERROR_CHARS = 500;
+const UNSERVABLE_ERROR = "dashboard.json is invalid: nested too deeply to serve";
 
 /** Settings every git command gets. */
 const GIT_SETTINGS = [
@@ -82,6 +94,28 @@ function errorText(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   // Redact before cutting, so a cut cannot hide a token from the redactor.
   return redactText(message).slice(0, MAX_ERROR_CHARS);
+}
+
+/** The snapshot of `data`, or undefined when it could not be sent to a client. */
+function toSnapshot({ commit, data }: LastGood): Snapshot | undefined {
+  const summary = buildSummary(data);
+  const items = itemsBySlug(data);
+  return canSerialize([summary]) && canSerialize(items.values())
+    ? { commit, summary, items }
+    : undefined;
+}
+
+/** True when anything is at `path`, a dangling symlink included. */
+async function exists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if (isGone(error)) {
+      return false;
+    }
+    throw error;
+  }
 }
 
 async function isRealDirectory(path: string): Promise<boolean> {
@@ -160,6 +194,7 @@ export class ScoutSync {
   private readonly dir: string;
   private readonly gitDir: string;
   private readonly stagingDir: string;
+  private readonly oldDir: string;
   private readonly url: string;
   private readonly settings: readonly string[];
   private readonly gitEnv: NodeJS.ProcessEnv;
@@ -171,7 +206,8 @@ export class ScoutSync {
   private snapshot: Snapshot | undefined;
   private rejection: Rejection | undefined;
   /** Accepted data that is not saved to disk yet. */
-  private unsaved: LastGood | undefined;
+  private unsaved: AcceptedFile | undefined;
+  private loading: Promise<void> | undefined;
   private lastOkAt: string | null = null;
   private lastError: string | null = null;
   private schema: ScoutSchemaState = "missing";
@@ -186,6 +222,7 @@ export class ScoutSync {
     this.dir = resolve(options.dataDir, DATA_REPO_DIR);
     this.gitDir = join(this.dir, ".git");
     this.stagingDir = resolve(options.dataDir, STAGING_DIR);
+    this.oldDir = resolve(options.dataDir, OLD_DIR);
     this.url = options.remoteUrl ?? `https://github.com/${options.config.data_repo}.git`;
     this.settings =
       options.remoteUrl === undefined ? [...GIT_SETTINGS, ...HTTPS_ONLY] : GIT_SETTINGS;
@@ -221,7 +258,22 @@ export class ScoutSync {
     this.cancelTimer?.();
     this.cancelTimer = undefined;
     this.abort.abort();
-    await this.inflight;
+    await Promise.all([this.loading, this.inflight]);
+  }
+
+  /**
+   * Serves what an earlier run left on disk: the saved data, else the copy. No
+   * git command here uses the network. Does nothing once data is served, joins
+   * a load already running, and never rejects.
+   */
+  loadCached(): Promise<void> {
+    if (this.snapshot !== undefined || this.abort.signal.aborted) {
+      return Promise.resolve();
+    }
+    this.loading ??= this.readCached().finally(() => {
+      this.loading = undefined;
+    });
+    return this.loading;
   }
 
   /** How long after a sync ends the next periodic one starts. */
@@ -291,9 +343,7 @@ export class ScoutSync {
   private async perform(): Promise<void> {
     try {
       // Before any network access, so a restart serves data at once.
-      if (this.snapshot === undefined) {
-        await this.loadCached();
-      }
+      await this.loadCached();
       await this.refreshCopy();
       const error = await this.load(await this.head());
       if (error === null) {
@@ -334,23 +384,28 @@ export class ScoutSync {
       }
       const read = await readDashboardFile(join(this.dir, "dashboard.json"));
       if (read.state !== "ok") {
-        this.schema = read.state;
-        if (read.transient !== true) {
-          this.rejection = { commit, schema: read.state, error: read.error };
+        if (read.transient === true) {
+          this.schema = read.state;
+          return read.error;
         }
-        return read.error;
+        return this.reject({ commit, schema: read.state, error: read.error });
       }
-      this.unsaved = { commit, data: read.data };
-      this.serve(this.unsaved);
+      const snapshot = toSnapshot({ commit, data: read.data });
+      if (snapshot === undefined) {
+        return this.reject({ commit, schema: "invalid", error: UNSERVABLE_ERROR });
+      }
+      this.snapshot = snapshot;
+      this.unsaved = { commit, rawJson: read.rawJson };
     }
     this.schema = "ok";
     await this.save();
     return null;
   }
 
-  private serve({ commit, data }: LastGood): void {
-    this.snapshot = { commit, summary: buildSummary(data), items: itemsBySlug(data) };
-    this.schema = "ok";
+  private reject(rejection: Rejection): string {
+    this.rejection = rejection;
+    this.schema = rejection.schema;
+    return rejection.error;
   }
 
   /** A failed write does not fail the sync: the next one tries again. */
@@ -369,14 +424,15 @@ export class ScoutSync {
     }
   }
 
-  /** Serves what an earlier run left on disk: the saved data, else the copy. */
-  private async loadCached(): Promise<void> {
-    const saved = await readLastGood(this.options.dataDir);
-    if (saved !== undefined) {
-      this.serve(saved);
-      return;
-    }
+  private async readCached(): Promise<void> {
     try {
+      const saved = await readLastGood(this.options.dataDir);
+      const snapshot = saved === undefined ? undefined : toSnapshot(saved);
+      if (snapshot !== undefined) {
+        this.snapshot = snapshot;
+        this.schema = "ok";
+        return;
+      }
       if (!(await this.hasCopy())) {
         return;
       }
@@ -408,8 +464,16 @@ export class ScoutSync {
     return (await this.runInCopy(["rev-parse", "--verify", "HEAD"])).trim();
   }
 
+  /** Puts back the copy that a stop between the two renames of a swap left aside. */
+  private async restoreOldCopy(): Promise<void> {
+    if (!(await exists(this.dir)) && (await isRealDirectory(this.oldDir))) {
+      await rename(this.oldDir, this.dir);
+    }
+  }
+
   /** True when there is a clone git can read. Symlinks do not count. */
   private async hasCopy(): Promise<boolean> {
+    await this.restoreOldCopy();
     if (!(await isRealDirectory(this.dir)) || !(await isRealDirectory(this.gitDir))) {
       return false;
     }
@@ -435,6 +499,22 @@ export class ScoutSync {
       this.run([...this.at(directory), "config", "--local", "--replace-all", key, value]);
     await set("remote.origin.pushurl", "DISABLED");
     await set("remote.origin.url", this.url);
+    await set("remote.origin.tagOpt", "--no-tags");
+  }
+
+  /** Fetches the data branch, and only a branch, into FETCH_HEAD. */
+  private async fetchBranch(directory: string): Promise<void> {
+    await this.run([
+      ...this.at(directory),
+      "fetch",
+      "--depth",
+      "1",
+      "--no-tags",
+      "--",
+      "origin",
+      // The full ref, so a tag of the same name cannot stand in for the branch.
+      `refs/heads/${this.options.config.data_branch}`,
+    ]);
   }
 
   private async resetTo(revision: string): Promise<void> {
@@ -444,35 +524,51 @@ export class ScoutSync {
   }
 
   /**
-   * Clones next to the copy and swaps the clone in only when it is complete, so
-   * a failed clone leaves whatever copy there is.
+   * Makes a shallow clone next to the copy and swaps it in only when it is
+   * complete, so a failed clone leaves whatever copy there is.
+   *
+   * Not `git clone --branch`, which takes a tag of that name when there is no
+   * such branch.
    */
   private async clone(): Promise<void> {
+    const branch = this.options.config.data_branch;
     await mkdir(resolve(this.options.dataDir), { recursive: true });
     // rm does not follow symlinks: a link here is removed, not its target.
     await rm(this.stagingDir, { recursive: true, force: true });
     try {
-      await this.run([
-        "clone",
-        // Set as the clone is made, so however it ends it cannot be pushed from.
-        "--config",
-        "remote.origin.pushurl=DISABLED",
-        "--depth",
-        "1",
-        "--branch",
-        this.options.config.data_branch,
-        "--single-branch",
-        "--",
-        this.url,
-        this.stagingDir,
-      ]);
+      await this.run(["init", "--quiet", `--initial-branch=${branch}`, "--", this.stagingDir]);
+      // Before any network access, so however this ends it cannot be pushed from.
       await this.setRemote(this.stagingDir);
-      await rm(this.dir, { recursive: true, force: true });
-      await rename(this.stagingDir, this.dir);
+      // The upstream of a clone, so a plain `git push` reaches the disabled URL.
+      const set = (key: string, value: string) =>
+        this.run([...this.at(this.stagingDir), "config", "--local", key, value]);
+      await set(`branch.${branch}.remote`, "origin");
+      await set(`branch.${branch}.merge`, `refs/heads/${branch}`);
+      await this.fetchBranch(this.stagingDir);
+      await this.run([...this.at(this.stagingDir), "reset", "--hard", "FETCH_HEAD"]);
+      await this.swapIn();
     } catch (error) {
-      await rm(this.stagingDir, { recursive: true, force: true });
+      await rm(this.stagingDir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
+  }
+
+  /**
+   * Replaces the copy with the staged clone. The old copy is moved aside, not
+   * removed, until the new one is in place, so one of them is always on disk.
+   */
+  private async swapIn(): Promise<void> {
+    await rm(this.oldDir, { recursive: true, force: true });
+    if (await exists(this.dir)) {
+      await rename(this.dir, this.oldDir);
+    }
+    try {
+      await rename(this.stagingDir, this.dir);
+    } catch (error) {
+      await rename(this.oldDir, this.dir).catch(() => undefined);
+      throw error;
+    }
+    await rm(this.oldDir, { recursive: true, force: true }).catch(() => undefined);
   }
 
   /** A quick check that git can still read the copy and its commit. */
@@ -498,19 +594,24 @@ export class ScoutSync {
     try {
       await removeStaleLocks(this.gitDir);
       await this.setRemote(this.dir);
-      await this.runInCopy([
-        "fetch",
-        "--depth",
-        "1",
-        "--no-tags",
-        "--",
-        "origin",
-        // The full ref, so a tag of the same name cannot stand in for the branch.
-        `refs/heads/${this.options.config.data_branch}`,
-      ]);
     } catch (error) {
-      // A damaged copy is replaced. A sound one is kept: the remote is at fault.
-      if (this.abort.signal.aborted || (await this.isIntact())) {
+      if (this.abort.signal.aborted) {
+        throw error;
+      }
+      // No network is involved, so the copy itself is at fault.
+      await this.clone();
+      return;
+    }
+    try {
+      await this.fetchBranch(this.dir);
+    } catch (error) {
+      if (this.abort.signal.aborted) {
+        throw error;
+      }
+      // The remote is the likely fault, so a sound copy gets a few tries. Damage
+      // the check cannot see is healed by the clone after repeated failures,
+      // which leaves the copy alone unless it succeeds.
+      if (this.failures < RECLONE_AFTER_FAILURES && (await this.isIntact())) {
         throw error;
       }
       await this.clone();

@@ -369,14 +369,17 @@ Holt keeps a disposable copy of `scout.data_branch` of `scout.data_repo` in
 Holt only clones, fetches and runs `reset --hard` and `clean -fdx`: it never
 pulls, merges or commits, and `remote.origin.pushurl` is `DISABLED`. Local
 edits are discarded, and the directory may be deleted at any time. A clone is
-made in `data-repo.new` and replaces the copy only once it is complete, so a
-copy that git can no longer read is replaced when the remote is reachable and
-left alone when it is not.
+made in `data-repo.new` (`git init` and a fetch of the branch, so a tag of the
+same name is never used) and replaces the copy only once it is complete. The old
+copy waits in `data-repo.old` during the swap and is restored if the swap is cut
+short. Holt makes such a fresh clone when the copy cannot be read or configured,
+and when fetching keeps failing, so a damaged copy is replaced when the remote is
+reachable and left alone when it is not.
 
 Each accepted `dashboard.json` is also saved, with its commit, in
 `<data_dir>/dashboard-last-good.json` (mode `0600`). After a restart Holt serves
-that file at once, before it contacts GitHub, even when the data branch has
-since moved to a file Holt cannot read.
+that file before it accepts requests or contacts GitHub, even when the data
+branch has since moved to a file Holt cannot read.
 
 A sync runs at start, every `scout.sync_interval_seconds` (10 minutes after 5
 failures in a row) and on `POST /api/sync` (`Content-Type: application/json`
@@ -384,8 +387,8 @@ with an empty body or `{}`, anything else is `400` and over 1 KiB is `413`; one
 start per 10 seconds, otherwise `429` with `Retry-After`). When it fails, the last good data
 stays served and `sync.last_error` in `GET /api/scout` says why.
 `sync.schema` is `schema_too_new` when the scout writes a newer format than
-this Holt reads: update Holt. A `dashboard.json` over 20 MB, or one that is a
-symlink, is refused. Git authenticates through [Askpass](#askpass) with the
+this Holt reads: update Holt. A `dashboard.json` is refused when it is over
+20 MB, is a symlink, is not UTF-8, or is nested too deeply to be sent back. Git authenticates through [Askpass](#askpass) with the
 `github-read` token. `GET /api/runs` shows the scout's `act`, `nightly` and
 `track` workflow runs, read with the `github-dispatch` token. An answer from
 GitHub over 2 MiB is refused and the cached runs stay. `GET /api/scout`,

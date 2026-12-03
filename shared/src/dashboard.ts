@@ -143,7 +143,10 @@ export const portfolioCountsSchema = z.object({
   total_projects: count,
 });
 
-/** `GET /api/scout`. Inbox items have no `patch`, `pr`, `post` or `briefing`. */
+/**
+ * `GET /api/scout`. Inbox items have no `patch`, `pr`, `post`, `briefing` or
+ * `followup.patch`.
+ */
 export const scoutSummaryResponseSchema = z.object({
   generated_at: z.string().nullable(),
   to_do: count,

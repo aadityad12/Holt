@@ -80,6 +80,31 @@ export function itemsBySlug(data: DashboardPayload): Map<string, InboxItem> {
   return items;
 }
 
+/**
+ * Spare nesting for the wrappers of a response and for a deeper call stack than
+ * the one the check runs on.
+ */
+const SPARE_DEPTH = 500;
+
+/**
+ * False when a response made from these values could not be written as JSON:
+ * JSON.parse reads nesting far deeper than JSON.stringify can write.
+ */
+export function canSerialize(values: Iterable<unknown>): boolean {
+  try {
+    for (const value of values) {
+      let wrapped = value;
+      for (let depth = 0; depth < SPARE_DEPTH; depth += 1) {
+        wrapped = [wrapped];
+      }
+      JSON.stringify(wrapped);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function withSync(body: SummaryBody, sync: ScoutSyncStatus): ScoutSummaryResponse {
   return { ...body, sync };
 }

@@ -16,7 +16,8 @@ export interface FileFailure {
 }
 
 export type DashboardRead =
-  | { state: "ok"; data: DashboardPayload }
+  /** `rawJson` is the file's text, exactly as it was decoded. */
+  | { state: "ok"; data: DashboardPayload; rawJson: string }
   | { state: "schema_too_new"; error: string; transient?: never }
   | FileFailure;
 
@@ -51,7 +52,19 @@ async function readUpTo(handle: FileHandle, maxBytes: number): Promise<Buffer | 
 }
 
 /**
- * Reads a text file of at most `maxBytes`. It is opened without following a
+ * Strict: bytes that are not UTF-8 are refused, not replaced, so the text is
+ * never longer in UTF-8 than the file was.
+ */
+function decodeUtf8(content: Buffer, name: string): { state: "ok"; text: string } | FileFailure {
+  try {
+    return { state: "ok", text: new TextDecoder("utf-8", { fatal: true }).decode(content) };
+  } catch {
+    return invalid(`${name} is not valid UTF-8`);
+  }
+}
+
+/**
+ * Reads a UTF-8 text file of at most `maxBytes`. It is opened without following a
  * symlink, its type and size are checked on the open descriptor, and the read
  * from that same descriptor is bounded too, because a file may grow and some
  * report a size of 0. Never throws. `name` is what the messages call the file.
@@ -87,7 +100,7 @@ export async function readBoundedFile(
     if (content === undefined) {
       return invalid(`${name} is too large (more than the limit of ${maxBytes} bytes)`);
     }
-    return { state: "ok", text: content.toString("utf8") };
+    return decodeUtf8(content, name);
   } catch (error) {
     return unreadable(`${name} cannot be read (${errorCode(error)})`);
   } finally {
@@ -123,7 +136,7 @@ export async function readDashboardFile(
   }
   const parsed = parseDashboardJson(raw);
   if (parsed.ok) {
-    return { state: "ok", data: parsed.data };
+    return { state: "ok", data: parsed.data, rawJson: file.text };
   }
   if (parsed.reason === "schema_too_new") {
     return {

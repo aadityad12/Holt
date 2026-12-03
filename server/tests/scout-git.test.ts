@@ -125,6 +125,20 @@ describe("readDashboardFile", () => {
     expect(await readDashboardFile(file)).toMatchObject({ state: "ok", data: { to_do: 2 } });
   });
 
+  it("returns the text as it was, and refuses bytes that are not UTF-8", async () => {
+    const file = path();
+    const raw = `${JSON.stringify(dashboard({ note: "héllo ☃" }))}\n`;
+    writeFileSync(file, raw);
+    expect(await readDashboardFile(file)).toMatchObject({ state: "ok", rawJson: raw });
+
+    // A lone continuation byte inside a string: lenient decoding would replace it.
+    writeFileSync(file, Buffer.from([0x7b, 0x22, 0x61, 0x22, 0x3a, 0x22, 0x80, 0x22, 0x7d]));
+    expect(await readDashboardFile(file)).toEqual({
+      state: "invalid",
+      error: "dashboard.json is not valid UTF-8",
+    });
+  });
+
   it("refuses by size before reading", async () => {
     expect(MAX_DASHBOARD_BYTES).toBe(20 * 1024 * 1024);
     const file = path();

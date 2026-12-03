@@ -24,7 +24,7 @@ import { runGit } from "../src/scout/git.js";
 import { RunsPoller } from "../src/scout/runs.js";
 import { ScoutSync } from "../src/scout/sync.js";
 import { allowEveryone, createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
-import { dashboard, makeRemote, type Remote } from "./scout-helpers.js";
+import { dashboard, makeRemote, nested, rawDashboard, type Remote } from "./scout-helpers.js";
 
 const ORIGIN = "https://holt.example.ts.net";
 
@@ -326,6 +326,48 @@ describe("POST /api/sync and GET /api/scout", () => {
 
       s.advance(6_000);
       expect((await s.post()).statusCode).toBe(200);
+    });
+  });
+
+  it("keeps both read routes working when a newer dashboard is nested too deeply", async () => {
+    await withScout(async (s) => {
+      await s.post();
+      const items = [{ key: "k", slug: "o__r__7", briefing: "@raw" }];
+      s.remote.commit({
+        "dashboard.json": rawDashboard(
+          { inbox: [{ id: "a", label: "A", items }], in_flight: [{ deep: "@raw" }] },
+          nested(100_000),
+        ),
+      });
+      s.advance(10_000);
+      expect((await s.post()).json()).toMatchObject({ ok: false, sync: { schema: "invalid" } });
+
+      for (const url of ["/api/scout", "/api/scout/item/o__r__7"]) {
+        const response = await s.request({ url });
+        expect(response.statusCode, url).toBe(200);
+        expect(response.json().sync.commit).toBe(s.commit);
+      }
+    });
+  });
+
+  it("serves whatever depth of nesting it accepts", async () => {
+    await withScout(async (s) => {
+      let accepted = 0;
+      for (let depth = 500; depth <= 64_000; depth *= 2) {
+        const items = [{ key: "k", slug: "o__r__1", briefing: "@raw" }];
+        s.remote.commit({
+          "dashboard.json": rawDashboard(
+            { inbox: [{ id: "a", label: "A", items }], log: { runs: ["@raw"] } },
+            nested(depth),
+          ),
+        });
+        s.advance(10_000);
+        accepted += (await s.post()).json().ok ? 1 : 0;
+        for (const url of ["/api/scout", "/api/scout/item/o__r__1"]) {
+          expect((await s.request({ url })).statusCode, `${url} at ${depth}`).toBe(200);
+        }
+      }
+      expect(accepted).toBeGreaterThan(0);
     });
   });
 

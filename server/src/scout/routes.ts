@@ -7,7 +7,7 @@ import type { ScoutSync } from "./sync.js";
 
 export type ScoutSyncService = Pick<
   ScoutSync,
-  "start" | "stop" | "syncFromApi" | "summary" | "item" | "status"
+  "start" | "stop" | "loadCached" | "syncFromApi" | "summary" | "item" | "status"
 >;
 export type RunsService = Pick<RunsPoller, "start" | "stop" | "getSnapshot">;
 

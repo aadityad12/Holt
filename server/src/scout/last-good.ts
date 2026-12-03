@@ -6,8 +6,8 @@ import { MAX_DASHBOARD_BYTES, readBoundedFile } from "./dashboard-file.js";
 /** The last accepted `dashboard.json` and its commit, under `data_dir`. */
 export const LAST_GOOD_FILE = "dashboard-last-good.json";
 
-/** Room for the wrapper, and for JSON written back longer than it was read. */
-const MAX_LAST_GOOD_BYTES = 2 * MAX_DASHBOARD_BYTES;
+/** The dashboard's own bytes, and room for the wrapper around them. */
+const MAX_LAST_GOOD_BYTES = MAX_DASHBOARD_BYTES + 1024;
 
 const COMMIT_RE = /^[0-9a-f]{40,64}$/;
 
@@ -16,8 +16,21 @@ export interface LastGood {
   data: DashboardPayload;
 }
 
-/** Writes the file whole or not at all: a temporary file, synced, then renamed. */
-export async function writeLastGood(dataDir: string, { commit, data }: LastGood): Promise<void> {
+export interface AcceptedFile {
+  commit: string;
+  /** The text of an accepted `dashboard.json`, already parsed as JSON. */
+  rawJson: string;
+}
+
+/**
+ * Writes the file whole or not at all: a temporary file, synced, then renamed.
+ * The text is embedded as it is, not serialised again, which could make it
+ * longer than the limit it is read with.
+ */
+export async function writeLastGood(
+  dataDir: string,
+  { commit, rawJson }: AcceptedFile,
+): Promise<void> {
   const path = join(dataDir, LAST_GOOD_FILE);
   const temporary = `${path}.tmp`;
   // One sync runs at a time, so a file already there was left by a crash.
@@ -25,7 +38,7 @@ export async function writeLastGood(dataDir: string, { commit, data }: LastGood)
   try {
     const handle = await open(temporary, "wx", 0o600);
     try {
-      await handle.writeFile(JSON.stringify({ commit, payload: data }));
+      await handle.writeFile(`{"commit":${JSON.stringify(commit)},"payload":${rawJson}}`);
       await handle.sync();
     } finally {
       await handle.close();

@@ -2,19 +2,26 @@ import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { entrypointStartOptions } from "../src/index.js";
+import { createAudit } from "../src/audit.js";
+import { formatPairingCode } from "../src/auth/codes.js";
+import { createPairingCode } from "../src/auth/pairing.js";
+import { LAST_GOOD_FILE } from "../src/scout/last-good.js";
 import { shutdown, startServer, type StartOptions } from "../src/runtime.js";
 import { RunsPoller } from "../src/scout/runs.js";
 import { ScoutSync } from "../src/scout/sync.js";
 import { openDatabase } from "../src/db.js";
 import { setExactSecrets } from "../src/redact.js";
-import { createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
+import { allowEveryone, createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
+import { dashboard } from "./scout-helpers.js";
 
 function fakes() {
   const sync = {
     start: vi.fn(),
     stop: vi.fn(async () => undefined),
+    loadCached: vi.fn(async () => undefined),
     syncFromApi: vi.fn(),
     summary: vi.fn(),
     item: vi.fn(),
@@ -54,6 +61,70 @@ describe("scout services in startServer", () => {
     } finally {
       await server.close();
     }
+  });
+
+  it("serves the saved data to the first request, with no sync", async () => {
+    const root = makeTempDir();
+    const commit = "a".repeat(40);
+    writeFileSync(
+      join(root, LAST_GOOD_FILE),
+      JSON.stringify({ commit, payload: dashboard({ note: "saved" }) }),
+    );
+    const syncNow = vi.spyOn(ScoutSync.prototype, "syncNow");
+    const server = await startServer(makeConfig(root), {
+      env: {},
+      logStream: createLogCapture().stream,
+      identity: allowEveryone,
+    });
+    try {
+      const code = createPairingCode(
+        server.db,
+        createAudit({ db: server.db, logger: server.app.log }),
+        "admin:test",
+        {},
+      );
+      const paired = await server.app.inject({
+        method: "POST",
+        url: "/api/pair",
+        headers: {
+          origin: "https://holt.example.ts.net",
+          "content-type": "application/json",
+        },
+        payload: JSON.stringify({ code: formatPairingCode(code.code), device_label: "phone" }),
+      });
+      const response = await server.app.inject({
+        url: "/api/scout",
+        headers: { cookie: String(paired.headers["set-cookie"]).split(";")[0]! },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        note: "saved",
+        sync: { commit, schema: "ok", last_ok_at: null, last_error: null },
+      });
+      expect(syncNow).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("loads the saved data before it reports readiness", async () => {
+    const { sync, options } = fakes();
+    const order: string[] = [];
+    sync.loadCached.mockImplementation(async () => {
+      await sleep(20);
+      order.push("loaded");
+    });
+    const server = await startServer(makeConfig(makeTempDir()), {
+      ...options,
+      env: { NOTIFY_SOCKET: "/run/notify" },
+      notifyExec: async () => {
+        order.push("ready");
+      },
+    });
+    await server.close();
+    expect(order).toEqual(["loaded", "ready"]);
   });
 
   it("stops them when start-up fails", async () => {
@@ -178,7 +249,7 @@ describe("who gets which credential", () => {
     }
     expect(authorizations).toEqual(Array(3).fill(`Bearer ${tokens["github-dispatch"]}`));
     const ran = readFileSync(record, "utf8");
-    expect(ran).toContain("clone");
+    expect(ran).toContain(" init --quiet ");
     expect(ran).toContain(`CREDENTIALS_DIRECTORY=${credentials}`);
     for (const value of Object.values(tokens)) {
       expect(ran).not.toContain(value);

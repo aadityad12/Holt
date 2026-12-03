@@ -74,6 +74,19 @@ export function dashboard(overrides: Record<string, unknown> = {}): Record<strin
   };
 }
 
+/**
+ * `dashboard.json` text with `overrides`, where each "@raw" string is replaced
+ * by `raw`, for JSON that JSON.stringify cannot or would not write.
+ */
+export function rawDashboard(overrides: Record<string, unknown>, raw: string): string {
+  return JSON.stringify(dashboard(overrides)).replaceAll('"@raw"', () => raw);
+}
+
+/** Arrays nested `depth` deep: JSON.parse reads it, JSON.stringify cannot write it. */
+export function nested(depth: number): string {
+  return "[".repeat(depth) + "]".repeat(depth);
+}
+
 const GIT_ENV: NodeJS.ProcessEnv = {
   PATH: process.env["PATH"] ?? "",
   GIT_CONFIG_NOSYSTEM: "1",
@@ -97,7 +110,7 @@ export interface Remote {
   url: string;
   bare: string;
   /** Commits files to the branch and returns the commit. `null` deletes a file. */
-  commit: (files: Record<string, string | null>) => string;
+  commit: (files: Record<string, string | Buffer | null>) => string;
   /** `dashboard.json` with these overrides, committed. */
   publish: (overrides?: Record<string, unknown>) => string;
   /** Replaces the branch history with one new root commit. */
@@ -114,7 +127,7 @@ export function makeRemote(): Remote {
   git(root, "init", "--bare", "--initial-branch=main", bare);
   git(root, "init", `--initial-branch=${BRANCH}`, work);
   git(work, "remote", "add", "origin", bare);
-  const write = (files: Record<string, string | null>): void => {
+  const write = (files: Record<string, string | Buffer | null>): void => {
     for (const [name, content] of Object.entries(files)) {
       const path = join(work, name);
       if (content === null) {
