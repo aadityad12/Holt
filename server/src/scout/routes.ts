@@ -1,4 +1,4 @@
-import { isValidScoutSlug } from "@holt/shared";
+import { isValidScoutSlug, type NightlyDispatchDto } from "@holt/shared";
 import type { FastifyInstance } from "fastify";
 import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
@@ -28,6 +28,8 @@ export interface ScoutServices {
   dataRepo: string;
   /** `submit_url` from the config. */
   submitUrl?: string;
+  /** Current or recent Holt-dispatched nightly run, if tracked. */
+  nightlyDispatch?: () => NightlyDispatchDto | null;
 }
 
 export interface ScoutApiDependencies extends ScoutServices {
@@ -139,6 +141,9 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
 
   api.get("/runs", { onRequest }, async (_request, reply) => {
     reply.header("cache-control", "no-store");
-    return deps.runs.getSnapshot();
+    const snapshot = deps.runs.getSnapshot();
+    return deps.nightlyDispatch === undefined
+      ? snapshot
+      : { ...snapshot, nightly_dispatch: deps.nightlyDispatch() };
   });
 }

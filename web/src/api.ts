@@ -1,6 +1,12 @@
 import {
+  pendingResponseSchema,
+  runAgainResponseSchema,
+  runsResponseSchema,
   scoutSummaryResponseSchema,
   statusResponseSchema,
+  type PendingResponse,
+  type RunAgainResponse,
+  type RunsResponse,
   type ScoutSummaryResponse,
   type StatusResponse,
 } from "@holt/shared";
@@ -17,11 +23,13 @@ export class UnauthorizedError extends Error {
 
 export class ApiResponseError extends Error {
   readonly status: number;
+  readonly detail: string | undefined;
 
-  constructor(status: number) {
+  constructor(status: number, detail?: string) {
     super(`API request failed with status ${status}`);
     this.name = "ApiResponseError";
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -73,7 +81,20 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions<T>)
   }
 
   if (!response.ok) {
-    throw new ApiResponseError(response.status);
+    let detail: string | undefined;
+    try {
+      const errorBody: unknown = await response.json();
+      if (
+        typeof errorBody === "object" &&
+        errorBody !== null &&
+        typeof (errorBody as { error?: unknown }).error === "string"
+      ) {
+        detail = (errorBody as { error: string }).error;
+      }
+    } catch {
+      // Ignore non-JSON error responses.
+    }
+    throw new ApiResponseError(response.status, detail);
   }
 
   const data: unknown = await response.json();
@@ -96,6 +117,29 @@ export async function fetchStatus(options: FetchStatusOptions = {}): Promise<Sta
 export async function fetchScout(options: FetchStatusOptions = {}): Promise<ScoutSummaryResponse> {
   return apiRequest("/api/scout", {
     schema: scoutSummaryResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchRuns(options: FetchStatusOptions = {}): Promise<RunsResponse> {
+  return apiRequest("/api/runs", {
+    schema: runsResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchPending(options: FetchStatusOptions = {}): Promise<PendingResponse> {
+  return apiRequest("/api/pending", {
+    schema: pendingResponseSchema,
+    ...options,
+  });
+}
+
+export async function postRunAgain(options: FetchStatusOptions = {}): Promise<RunAgainResponse> {
+  return apiRequest("/api/run-again", {
+    method: "POST",
+    json: {},
+    schema: runAgainResponseSchema,
     ...options,
   });
 }

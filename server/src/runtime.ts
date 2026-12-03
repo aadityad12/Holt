@@ -8,6 +8,7 @@ import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db
 import { effectiveActions } from "./dispatch/contract.js";
 import { ActionDispatcher } from "./dispatch/dispatcher.js";
 import { PendingStore, PendingTracker } from "./dispatch/pending.js";
+import { NightlyDispatchStore, RunAgainDispatcher, RunAgainTracker } from "./dispatch/run-again.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { createTailnetIdentity } from "./identity/tailscale.js";
@@ -330,10 +331,31 @@ export async function startServer(
       sessions: new ActiveWorkStore(db),
       logger,
     });
+    const nightlyStore = new NightlyDispatchStore(db);
+    const runAgainTracker = new RunAgainTracker({
+      store: nightlyStore,
+      runs: runsPoller,
+      sync: scoutSync,
+      toolRepo: config.scout.tool_repo,
+      audit,
+      logger,
+    });
+    const runAgainDispatcher = new RunAgainDispatcher({
+      store: nightlyStore,
+      audit,
+      toolRepo: config.scout.tool_repo,
+      credential: credentials?.githubDispatch,
+      onDispatched: () => {
+        runAgainTracker.expect();
+      },
+      logger,
+    });
     // Local only until a runs poll happens, so it runs with or without the background work.
     pendingTracker.start();
+    runAgainTracker.start();
     stopBackground = () => {
       pendingTracker.stop();
+      runAgainTracker.stop();
       return Promise.all([scoutSync.stop(), runsPoller.stop()]);
     };
     app = buildApp({
@@ -347,9 +369,11 @@ export async function startServer(
         runs: runsPoller,
         dataRepo: config.scout.data_repo,
         submitUrl: config.submit_url,
+        nightlyDispatch: () => nightlyStore.current(),
       },
       actions: { dispatcher, store: pendingStore },
       workspaces: { manager: workspaces },
+      runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     await app.ready();
