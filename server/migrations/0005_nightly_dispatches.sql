@@ -8,8 +8,9 @@ CREATE TABLE nightly_dispatches (
   -- when a poll of GitHub last showed the matched run queued or running; the
   -- run timeout counts from here
   last_seen_active_at TEXT,
-  -- the GitHub Actions run and its page, once the run has been matched
+  -- the GitHub Actions run, its attempt, and its page, once the run has been matched
   run_id INTEGER,
+  run_attempt INTEGER,
   run_url TEXT,
   status TEXT NOT NULL
     CHECK (status IN ('dispatched', 'running', 'succeeded', 'failed', 'timed_out')),

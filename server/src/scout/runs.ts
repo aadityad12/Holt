@@ -34,7 +34,7 @@ export const NO_CREDENTIAL_ERROR = "github-dispatch credential is not configured
 const upstreamSchema = z.object({
   workflow_runs: z.array(
     z.object({
-      id: z.number().int(),
+      id: z.number().int().positive(),
       status: z.string().nullable(),
       conclusion: z.string().nullable(),
       // Clients link to it, so nothing but a GitHub page may pass.
@@ -80,10 +80,10 @@ const annotationsResponseSchema = z.array(
 /** A listed run with the attempt number, which clients are not given. */
 type PolledRun = WorkflowRun & { run_attempt: number };
 
-/** What the jobs of one attempt of a run say. Null: neither happened. */
+/** What the jobs of one attempt of a run say. Null: confirmed not started; undefined: unknown. */
 interface RunDetail {
   readonly refusal: string | null;
-  readonly routineStartedAt: string | null;
+  readonly routineStartedAt: string | null | undefined;
 }
 
 interface WorkflowState {
@@ -108,8 +108,15 @@ export interface RunsPollerOptions {
   logger?: { warn: (fields: object, message: string) => void };
 }
 
-/** `stale` names the workflows whose runs this poll could not confirm. */
-export type RunsListener = (snapshot: RunsResponse, stale?: ReadonlySet<WorkflowName>) => void;
+/**
+ * `stale` names the workflows whose runs this poll could not confirm.
+ * `attempts` maps each nightly run ID to its GitHub `run_attempt`.
+ */
+export type RunsListener = (
+  snapshot: RunsResponse,
+  stale?: ReadonlySet<WorkflowName>,
+  attempts?: ReadonlyMap<number, number>,
+) => void;
 
 function workflowPath(repo: string, file: string): string {
   const repoPath = repo.split("/").map(encodeURIComponent).join("/");
@@ -168,13 +175,21 @@ function publicRun(run: PolledRun): WorkflowRun {
   return copy;
 }
 
-/** When the routine step succeeded, or null when none did. */
-function routineStartOf(jobs: z.infer<typeof jobsResponseSchema>["jobs"]): string | null {
+/**
+ * When the routine step succeeded: an ISO timestamp, `undefined` if the step
+ * succeeded without a valid end time (unknown), or `null` if it did not succeed.
+ */
+function routineStartOf(
+  jobs: z.infer<typeof jobsResponseSchema>["jobs"],
+): string | null | undefined {
   const step = jobs
     .flatMap((job) => job.steps ?? [])
     .find((entry) => entry.name === ROUTINE_STEP && entry.conclusion === "success");
-  const completedAt = step?.completed_at ?? "";
-  return Number.isNaN(Date.parse(completedAt)) ? null : completedAt;
+  if (step === undefined) {
+    return null;
+  }
+  const completedAt = step.completed_at ?? "";
+  return Number.isNaN(Date.parse(completedAt)) ? undefined : completedAt;
 }
 
 function githubHeaders(credential: Secret): Record<string, string> {
@@ -326,9 +341,11 @@ export class RunsPoller {
     const stale = new Set(
       this.workflows.flatMap((workflow) => (workflow.error === undefined ? [] : [workflow.name])),
     );
+    const nightly = this.workflows.find((workflow) => workflow.name === "nightly");
+    const attempts = new Map(nightly?.runs.map((run) => [run.id, run.run_attempt]) ?? []);
     for (const listener of this.listeners) {
       try {
-        listener(snapshot, stale);
+        listener(snapshot, stale, attempts);
       } catch (error) {
         this.options.logger?.warn({ err: error }, "a runs listener failed");
       }
@@ -434,7 +451,9 @@ export class RunsPoller {
       }
       return {
         ...run,
-        routine_started_at: detail.routineStartedAt,
+        ...(detail.routineStartedAt === undefined
+          ? {}
+          : { routine_started_at: detail.routineStartedAt }),
         ...(detail.refusal === null ? {} : { refusal_reason: detail.refusal }),
       };
     });
@@ -489,7 +508,7 @@ export class RunsPoller {
     credential: Secret,
   ): Promise<RunDetail | undefined> {
     const listed = await this.fetchDetail(
-      `/actions/runs/${run.id}/jobs?per_page=10`,
+      `/actions/runs/${run.id}/attempts/${run.run_attempt}/jobs?per_page=10`,
       credential,
       jobsResponseSchema,
     );

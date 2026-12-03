@@ -553,7 +553,7 @@ describe("POST /api/run-again dispatch", () => {
       { status: "failed", error: `Refused: ${reason}`, refusal_reason: reason },
     ]);
     // The first reason read stays.
-    h.store.addRefusal(500, "another");
+    h.store.addRefusal(500, 1, "another");
     expect(h.tableRows()).toMatchObject([{ refusal_reason: reason }]);
     expect(h.rows("dispatch.nightly_finished")).toHaveLength(1);
   });
@@ -1013,6 +1013,42 @@ describe("RunAgainTracker", () => {
     expect(t.row()).toMatchObject({ id: 2, run_id: null, status: "dispatched" });
   });
 
+  it("does not backfill a later rerun attempt's refusal onto an earlier attempt's failure", () => {
+    const t = setup();
+    t.store.insert();
+    t.tracker.apply(snapshot([failed({ id: 500 })]), undefined, new Map([[500, 1]]));
+    expect(t.row()).toMatchObject({
+      run_id: 500,
+      status: "failed",
+      error: "workflow failure",
+      refusal_reason: null,
+    });
+    // Attempt 2 is gate-refused; attempt 1's recorded failure must remain untouched.
+    t.tracker.apply(
+      snapshot([failed({ id: 500, refusal_reason: "Daily limit reached." })]),
+      undefined,
+      new Map([[500, 2]]),
+    );
+    expect(t.row()).toMatchObject({
+      run_id: 500,
+      status: "failed",
+      error: "workflow failure",
+      refusal_reason: null,
+    });
+    // Attempt 1's own refusal backfills cleanly.
+    t.tracker.apply(
+      snapshot([failed({ id: 500, refusal_reason: "Cooldown active." })]),
+      undefined,
+      new Map([[500, 1]]),
+    );
+    expect(t.row()).toMatchObject({
+      run_id: 500,
+      status: "failed",
+      error: "Refused: Cooldown active.",
+      refusal_reason: "Cooldown active.",
+    });
+  });
+
   it("does not take a run older than an earlier timed-out dispatch", () => {
     const t = setup();
     t.store.insert();
@@ -1161,7 +1197,7 @@ describe("the gate's refusal reason", () => {
       ]);
     }
     expect(actions.detailCalls()).toEqual([
-      "https://api.github.com/repos/aadityad12/oss-scout/actions/runs/500/jobs?per_page=10",
+      "https://api.github.com/repos/aadityad12/oss-scout/actions/runs/500/attempts/1/jobs?per_page=10",
       "https://api.github.com/repos/aadityad12/oss-scout/check-runs/9001/annotations?per_page=10",
     ]);
     for (const [url, init] of actions.fetchFn.mock.calls) {
@@ -1237,9 +1273,17 @@ describe("the gate's refusal reason", () => {
   it.each([
     ["succeeded", [{ name: ROUTINE, conclusion: "success", completed_at: COMPLETED }], COMPLETED],
     ["failed", [{ name: ROUTINE, conclusion: "failure", completed_at: COMPLETED }], null],
-    ["has no end time", [{ name: ROUTINE, conclusion: "success" }], null],
-    ["has a null end time", [{ name: ROUTINE, conclusion: "success", completed_at: null }], null],
-    ["has a bad end time", [{ name: ROUTINE, conclusion: "success", completed_at: "x" }], null],
+    ["has no end time", [{ name: ROUTINE, conclusion: "success" }], undefined],
+    [
+      "has a null end time",
+      [{ name: ROUTINE, conclusion: "success", completed_at: null }],
+      undefined,
+    ],
+    [
+      "has a bad end time",
+      [{ name: ROUTINE, conclusion: "success", completed_at: "x" }],
+      undefined,
+    ],
     ["is not listed", [{ name: "Scan", conclusion: "success", completed_at: COMPLETED }], null],
   ])("notes when the routine started if its step %s", async (_label, steps, started) => {
     const { actions, poller } = setup();
@@ -1250,7 +1294,12 @@ describe("the gate's refusal reason", () => {
           { id: 2, name: "scan", conclusion: "failure", steps },
         ],
       });
-    expect(await poll(actions, poller)).toMatchObject([{ routine_started_at: started }]);
+    const [run] = await poll(actions, poller);
+    if (started === undefined) {
+      expect(run).not.toHaveProperty("routine_started_at");
+    } else {
+      expect(run).toMatchObject({ routine_started_at: started });
+    }
   });
 
   it("asks again about a job with an id that cannot be one", async () => {

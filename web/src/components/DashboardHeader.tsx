@@ -160,7 +160,21 @@ function latestRoutineStartMs(
   scout: ScoutSummaryResponse | null,
 ): number | undefined {
   const times = nightly.map(routineStartOf);
-  times.push(parseIsoMs(newestScanRecord(scout).at));
+  const scanMs = parseIsoMs(newestScanRecord(scout).at);
+  // Only fall back to the scan timestamp when no nightly run at or after it
+  // has already confirmed that the routine step did not succeed.
+  const confirmedNoStartAfterScan =
+    scanMs !== undefined &&
+    nightly.some((run) => {
+      if (run.routine_started_at !== null) {
+        return false;
+      }
+      const runMs = parseIsoMs(run.updated_at) ?? parseIsoMs(run.created_at);
+      return runMs !== undefined && runMs >= scanMs;
+    });
+  if (!confirmedNoStartAfterScan) {
+    times.push(scanMs);
+  }
   const known = times.filter((ms) => ms !== undefined);
   return known.length === 0 ? undefined : Math.max(...known);
 }
@@ -248,6 +262,7 @@ function safeGithubUrl(raw: string | null | undefined): string | null {
   try {
     const parsed = new URL(raw);
     if (
+      parsed.protocol === "https:" &&
       parsed.origin === "https://github.com" &&
       parsed.username === "" &&
       parsed.password === ""

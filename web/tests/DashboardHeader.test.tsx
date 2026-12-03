@@ -425,6 +425,36 @@ describe("Run again pre-check", () => {
   ])("finds Pacific midnight for %s", (now, midnight) => {
     expect(new Date(pacificMidnightUtcMs(Date.parse(now))).toISOString()).toBe(midnight);
   });
+
+  it("does not trigger cooldown from a scan when a nightly run confirmed the routine did not start", () => {
+    const result = evaluateRunAgainLimits({
+      now: NOW,
+      scout: makeScout({ log: { actions: [], runs: [{ at: ago(15 * MINUTE) }] } }),
+      runs: makeRuns([
+        nightly({
+          event: "schedule",
+          status: "completed",
+          conclusion: "failure",
+          created_at: ago(20 * MINUTE),
+          updated_at: ago(10 * MINUTE),
+          routine_started_at: null,
+        }),
+      ]),
+    });
+    expect(result.disabled).toBe(false);
+    expect(result.reason).toBeNull();
+  });
+
+  it("rejects blob: URLs with a github.com origin in the run link", () => {
+    show({
+      runs: makeRuns([
+        nightly({
+          html_url: "blob:https://github.com/550e8400-e29b-41d4-a716-446655440000",
+        }),
+      ]),
+    });
+    expect(screen.queryByRole("link")).toBeNull();
+  });
 });
 
 describe("Run again confirmation", () => {

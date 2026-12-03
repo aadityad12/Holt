@@ -193,16 +193,18 @@ export class NightlyDispatchStore {
     running: boolean,
     syncing = false,
     seenActive = false,
+    runAttempt = 1,
   ): NightlyDispatchRow | undefined {
     return this.db
       .prepare(
-        "UPDATE nightly_dispatches SET run_id = ?, run_url = ?, " +
+        "UPDATE nightly_dispatches SET run_id = ?, run_attempt = COALESCE(run_attempt, ?), run_url = ?, " +
           "status = CASE WHEN ? THEN 'running' ELSE status END, syncing = ?, " +
           "last_seen_active_at = COALESCE(?, last_seen_active_at) " +
           `WHERE id = ? AND ${UNFINISHED} RETURNING ${ROW_COLUMNS}`,
       )
       .get(
         run.id,
+        runAttempt,
         run.html_url,
         running ? 1 : 0,
         syncing ? 1 : 0,
@@ -211,14 +213,14 @@ export class NightlyDispatchStore {
       ) as NightlyDispatchRow | undefined;
   }
 
-  /** Adds a gate refusal learnt only after its dispatch had already failed. */
-  addRefusal(runId: number, reason: string): void {
+  /** Adds a gate refusal learnt only after the same attempt of its dispatch had already failed. */
+  addRefusal(runId: number, runAttempt: number, reason: string): void {
     this.db
       .prepare(
         "UPDATE nightly_dispatches SET refusal_reason = ?, error = ? " +
-          "WHERE run_id = ? AND status = 'failed' AND refusal_reason IS NULL",
+          "WHERE run_id = ? AND run_attempt = ? AND status = 'failed' AND refusal_reason IS NULL",
       )
-      .run(cleanError(reason), cleanError(refusalError(reason)), runId);
+      .run(cleanError(reason), cleanError(refusalError(reason)), runId, runAttempt);
   }
 
   finish(
@@ -472,8 +474,8 @@ export class RunAgainTracker {
     this.stopped = false;
     const { runs } = this.options;
     runs.expectRuns(() => this.expectingRuns());
-    this.unsubscribe = runs.onUpdate((snapshot, stale) => {
-      this.apply(snapshot, stale);
+    this.unsubscribe = runs.onUpdate((snapshot, stale, attempts) => {
+      this.apply(snapshot, stale, attempts);
     });
     this.arm();
   }
@@ -490,7 +492,11 @@ export class RunAgainTracker {
     void this.options.runs.pollNow();
   }
 
-  apply(snapshot: RunsResponse, stale?: ReadonlySet<WorkflowName>): void {
+  apply(
+    snapshot: RunsResponse,
+    stale?: ReadonlySet<WorkflowName>,
+    attempts?: ReadonlyMap<number, number>,
+  ): void {
     const { store, audit, toolRepo } = this.options;
     // After a failed poll the listed runs are old ones, which confirm nothing.
     const confirmed = stale?.has("nightly") !== true;
@@ -515,6 +521,7 @@ export class RunAgainTracker {
               needsSync || active,
               needsSync,
               active && confirmed,
+              attempts?.get(run.id) ?? 1,
             )!;
             if (row.run_id === null) {
               recordLifecycle(audit, toolRepo, "dispatch.nightly_matched", matched);
@@ -533,7 +540,7 @@ export class RunAgainTracker {
       }
       for (const run of snapshot.workflows.nightly) {
         if (run.refusal_reason) {
-          store.addRefusal(run.id, run.refusal_reason);
+          store.addRefusal(run.id, attempts?.get(run.id) ?? 1, run.refusal_reason);
         }
       }
       store.sweep();
