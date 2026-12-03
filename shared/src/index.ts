@@ -47,3 +47,13 @@ export {
   type WorkflowName,
   type WorkflowRun,
 } from "./dashboard.js";
+export {
+  actionDispatchResponseSchema,
+  pendingActionSchema,
+  pendingResponseSchema,
+  pendingStatusSchema,
+  type ActionDispatchResponse,
+  type PendingActionDto,
+  type PendingResponse,
+  type PendingStatus,
+} from "./actions.js";

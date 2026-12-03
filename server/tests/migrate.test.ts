@@ -340,8 +340,13 @@ describe("migrations", () => {
     const db = openDatabase(makeTempDir());
     try {
       const result = migrate(db);
-      expect(result.applied).toEqual(["0001_init.sql", "0002_audit.sql", "0003_sign_in.sql"]);
-      expect(result.version).toBe(3);
+      expect(result.applied).toEqual([
+        "0001_init.sql",
+        "0002_audit.sql",
+        "0003_sign_in.sql",
+        "0004_pending_actions.sql",
+      ]);
+      expect(result.version).toBe(4);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -350,6 +355,7 @@ describe("migrations", () => {
         { name: "audit" },
         { name: "meta" },
         { name: "pairing_codes" },
+        { name: "pending_actions" },
         { name: "schema_migrations" },
         { name: "sessions" },
         { name: "sqlite_sequence" },
@@ -362,11 +368,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(3);
+      expect(migrate(db).applied).toHaveLength(4);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(3);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 3 });
+      expect(second.version).toBe(4);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 4 });
     } finally {
       db.close();
     }

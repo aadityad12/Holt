@@ -1366,3 +1366,70 @@ describe("a dashboard that could not be sent on", () => {
     expect(elapsedMs).toBeLessThan(5_000);
   });
 });
+
+describe("syncAfterCurrent", () => {
+  /** Real git, with each fetch held until the test lets it go. */
+  function gatedFetches() {
+    const waiting: (() => void)[] = [];
+    let fetches = 0;
+    const run: GitRunner = async (args, options) => {
+      if (args.includes("fetch")) {
+        fetches += 1;
+        await new Promise<void>((resolve) => waiting.push(resolve));
+      }
+      return runGit(args, options);
+    };
+    const releaseOne = async () => {
+      await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+      waiting.shift()!();
+    };
+    return { run, releaseOne, fetches: () => fetches };
+  }
+
+  it("starts one sync when none is running", async () => {
+    const remote = makeRemote();
+    const head = remote.publish();
+    const recording = recordingGit();
+    const { sync } = makeSync(remote, { runGit: recording.run });
+    expect(await sync.syncAfterCurrent()).toMatchObject({ commit: head });
+    expect(recording.commands("fetch")).toBe(1);
+  });
+
+  it("follows a running sync with exactly one more, shared by every caller", async () => {
+    const remote = makeRemote();
+    remote.publish();
+    const gate = gatedFetches();
+    const { sync } = makeSync(remote, { runGit: gate.run });
+    const first = sync.syncNow();
+    const after = sync.syncAfterCurrent();
+    const alsoAfter = sync.syncAfterCurrent();
+    expect(alsoAfter).toBe(after);
+    await gate.releaseOne();
+    await first;
+    // Published after the first sync fetched.
+    const head = remote.publish({ note: "pushed by the run" });
+    await gate.releaseOne();
+    expect(await after).toMatchObject({ commit: head });
+    expect(gate.fetches()).toBe(2);
+
+    // The next call is not handed the follow-up that already ran.
+    const again = sync.syncAfterCurrent();
+    expect(again).not.toBe(after);
+    await gate.releaseOne();
+    await again;
+    expect(gate.fetches()).toBe(3);
+  });
+
+  it("starts no follow-up once stopped", async () => {
+    const remote = makeRemote();
+    remote.publish();
+    const recording = recordingGit();
+    const { sync } = makeSync(remote, { runGit: recording.run });
+    void sync.syncNow();
+    const after = sync.syncAfterCurrent();
+    await sync.stop();
+    const fetches = recording.commands("fetch");
+    await after;
+    expect(recording.commands("fetch")).toBe(fetches);
+  });
+});

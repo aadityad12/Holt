@@ -71,6 +71,28 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "session.revoke": ["session_id", "all", "count", "sudo_user"],
   "request.refused": ["check", "reason", "method", "route", "suppressed"],
   "scout.sync": ["commit", "schema", "error"],
+  "action.dispatch_start": [
+    "body_sha256",
+    "key",
+    "action",
+    "title_length",
+    "body_length",
+    "pending_id",
+    "dry_run",
+    "sudo_user",
+  ],
+  "action.dispatch": [
+    "body_sha256",
+    "key",
+    "action",
+    "title_length",
+    "body_length",
+    "run_id",
+    "pending_id",
+    "reason",
+    "dry_run",
+    "sudo_user",
+  ],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {

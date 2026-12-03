@@ -31,3 +31,9 @@ data_repo = "aadityad12/oss-scout-data"
 data_branch = "claude/scout-data"
 tool_repo = "aadityad12/oss-scout" # its nightly.yml runs are shown
 sync_interval_seconds = 120         # 10 to 86400
+
+[actions]
+# The scout actions Holt may start through the data repository's act.yml. A name
+# the act.yml contract (server/src/contract/act-dispatch.json) does not list is
+# ignored. An empty list turns dispatching off.
+enabled = ["later", "skip", "pair", "unpair"]

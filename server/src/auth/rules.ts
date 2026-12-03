@@ -300,6 +300,21 @@ function routeLabel(request: FastifyRequest): string {
   return request.routeOptions.url ?? "(no route)";
 }
 
+/**
+ * An onRequest hook for GET routes that serve private data: a same-origin GET
+ * sends no Origin, and one that does send it must send ours. Without
+ * `publicOrigin`, every `Origin` is foreign.
+ */
+export function refuseForeignOrigin(publicOrigin: string | undefined) {
+  return async (request: FastifyRequest, reply: FastifyReply) => {
+    const { origin } = request.headers;
+    if (origin !== undefined && origin !== publicOrigin) {
+      return reply.code(403).header("cache-control", "no-store").send({ error: "forbidden" });
+    }
+    return undefined;
+  };
+}
+
 /** The request rules as two gates, one for pairing routes and one for the rest. */
 export function createRequestRules(options: RequestRulesOptions): RequestRules {
   const now = options.now ?? Date.now;

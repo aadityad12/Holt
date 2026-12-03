@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { randomInt } from "node:crypto";
 import { userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { createAudit, hasAuditTable, verifyAuditChain, type AuditFn } from "./audit.js";
 import {
   ConfigError,
@@ -14,9 +15,18 @@ import {
   type HoltConfig,
 } from "./config.js";
 import { formatPairingCode } from "./auth/codes.js";
-import { checkCredentials, loadCredentials, type FetchLike, type Probe } from "./credentials.js";
+import {
+  checkCredentials,
+  loadCredentials,
+  type Credentials,
+  type FetchLike,
+  type Probe,
+} from "./credentials.js";
 import { redactText } from "./redact.js";
 import { createPairingCode, hasSignInTables, PAIRING_CODE_TTL_MS } from "./auth/pairing.js";
+import { effectiveActions, runName } from "./dispatch/contract.js";
+import { ActionDispatcher } from "./dispatch/dispatcher.js";
+import { hasPendingTable, PendingStore } from "./dispatch/pending.js";
 import {
   listLiveSessions,
   revokeAllSessions,
@@ -46,7 +56,7 @@ export interface CliIo {
   euid?: number | undefined;
   stdout: { write: (text: string) => unknown };
   stderr: { write: (text: string) => unknown };
-  /** Replaces the network for `credentials check`. Tests set it. */
+  /** Replaces the network for `credentials check` and `dispatch`. Tests set it. */
   fetch?: FetchLike;
   /** Clock for token-expiry warnings. Defaults to the current time. */
   now?: () => Date;
@@ -63,6 +73,8 @@ commands:
   pair           print a one-time code that signs a browser in (valid 5 minutes)
   sessions       list the signed-in browsers
   revoke <id>    sign one browser out now (revoke --all: every browser)
+  dispatch --key <owner/repo#n> --action <action> [--title <text>] [--body <text>] [--dry-run]
+                 start the data repository's act.yml for one item
 
 The config file is read from $HOLT_CONFIG (default /etc/holt/config.toml).
 Run as the holt user: sudo -u holt holt-admin check
@@ -564,15 +576,33 @@ function runAuditVerify(io: CliIo): number {
 
 type SignInCommand = "pair" | "sessions" | "revoke";
 
+/** What a command needs from the database before it may run. */
+interface Requirement {
+  met: (db: Db) => boolean;
+  /** What is missing, for "the database has no ... yet". */
+  missing: string;
+}
+
+const SIGN_IN_TABLES: Requirement = {
+  met: (db) => hasSignInTables(db) && hasAuditTable(db),
+  missing: "sign-in tables",
+};
+
+const DISPATCH_TABLES: Requirement = {
+  met: (db) => hasPendingTable(db) && hasAuditTable(db),
+  missing: "pending actions table",
+};
+
 /**
- * Opens the existing database for a sign-in command, after the same user and
- * data directory checks as the other commands. It neither creates holt.db nor
- * migrates. Returns the open database and the config, or prints why not and
- * returns the exit code.
+ * Opens the existing database for a sign-in or dispatch command, after the same
+ * user and data directory checks as the other commands. It neither creates
+ * holt.db nor migrates. Returns the open database and the config, or prints why
+ * not and returns the exit code.
  */
-function openForSignIn(
+function openExisting(
   io: CliIo,
   command: string,
+  requirement: Requirement = SIGN_IN_TABLES,
 ): { db: Db; config: HoltConfig } | { exitCode: number } {
   const loaded = loadConfigOrReport(io);
   if ("exitCode" in loaded) {
@@ -598,10 +628,10 @@ function openForSignIn(
     throw error;
   }
   const db = openDatabase(dataDir, { fileMustExist: true });
-  if (!hasSignInTables(db) || !hasAuditTable(db)) {
+  if (!requirement.met(db)) {
     db.close();
     io.stderr.write(
-      `holt-admin ${command}: the database has no sign-in tables yet. ` +
+      `holt-admin ${command}: the database has no ${requirement.missing} yet. ` +
         "Run: sudo -u holt holt-admin migrate\n",
     );
     return { exitCode: 1 };
@@ -616,7 +646,7 @@ function openForSignIn(
  * cannot be written (no code is created then).
  */
 function runPair(io: CliIo): number {
-  const opened = openForSignIn(io, "pair");
+  const opened = openExisting(io, "pair");
   if ("exitCode" in opened) {
     return opened.exitCode;
   }
@@ -674,7 +704,7 @@ function sessionTable(rows: readonly SessionRow[]): string {
 
 /** Lists the live sessions: id, device label, created, last seen (UTC). */
 function runSessions(io: CliIo): number {
-  const opened = openForSignIn(io, "sessions");
+  const opened = openExisting(io, "sessions");
   if ("exitCode" in opened) {
     return opened.exitCode;
   }
@@ -700,7 +730,7 @@ function runRevoke(io: CliIo, target: string): number {
     io.stderr.write(USAGE);
     return EXIT_USAGE;
   }
-  const opened = openForSignIn(io, "revoke");
+  const opened = openExisting(io, "revoke");
   if ("exitCode" in opened) {
     return opened.exitCode;
   }
@@ -743,6 +773,107 @@ function printProbe(io: CliIo, item: Probe): void {
   io.stdout.write(`${item.state.toUpperCase()} ${item.name}: ${item.detail}\n`);
 }
 
+/** The service credentials as systemd loads them, or the printed reason there are none. */
+function loadCliCredentials(io: CliIo): Credentials | undefined {
+  try {
+    return loadCredentials({
+      ...io.env,
+      CREDENTIALS_DIRECTORY: io.env["CREDENTIALS_DIRECTORY"] ?? "/run/credentials/holt.service",
+    });
+  } catch (error) {
+    const message = redactText(error instanceof Error ? error.message : String(error));
+    io.stdout.write(`FAIL credentials: ${message}\n`);
+    return undefined;
+  }
+}
+
+interface DispatchArgs {
+  key: string;
+  action: string;
+  title?: string;
+  body?: string;
+  dryRun: boolean;
+}
+
+/** The arguments of `dispatch`, or undefined when the command line is not right. */
+function parseDispatchArgs(args: readonly string[]): DispatchArgs | undefined {
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: [...args],
+      options: {
+        key: { type: "string" },
+        action: { type: "string" },
+        title: { type: "string" },
+        body: { type: "string" },
+        "dry-run": { type: "boolean" },
+      },
+    }));
+  } catch {
+    return undefined;
+  }
+  const { key, action, title, body } = values;
+  if (key === undefined || action === undefined) {
+    return undefined;
+  }
+  return {
+    key,
+    action,
+    ...(title === undefined ? {} : { title }),
+    ...(body === undefined ? {} : { body }),
+    dryRun: values["dry-run"] === true,
+  };
+}
+
+/**
+ * Starts `act.yml` for one item with the checks of `POST /api/actions`. A real
+ * dispatch is tracked like one from the browser; the running server follows it.
+ */
+async function runDispatch(io: CliIo, args: DispatchArgs): Promise<number> {
+  const opened = openExisting(io, "dispatch", DISPATCH_TABLES);
+  if ("exitCode" in opened) {
+    return opened.exitCode;
+  }
+  const { db, config } = opened;
+  try {
+    const credentials = loadCliCredentials(io);
+    if (credentials === undefined) {
+      return 1;
+    }
+    const dispatcher = new ActionDispatcher({
+      store: new PendingStore(db, () => (io.now?.() ?? new Date()).getTime()),
+      audit: cliAudit(io, db),
+      allowed: effectiveActions(config.actions.enabled),
+      dataRepo: config.scout.data_repo,
+      credential: credentials.githubDispatch,
+      ...(io.fetch !== undefined ? { fetchFn: io.fetch } : {}),
+    });
+    const { dryRun, ...input } = args;
+    const outcome = await dispatcher.dispatchAction(input, {
+      actor: adminActor(io),
+      dryRun,
+      auditDetail: sudoUser(io),
+    });
+    if (!outcome.ok) {
+      io.stderr.write(`holt-admin dispatch: ${redactText(outcome.error)}\n`);
+      return 1;
+    }
+    const { inputs } = outcome;
+    io.stdout.write(
+      redactText(
+        `GitHub accepted the dispatch to ${config.scout.data_repo}\n` +
+          `run: ${runName(inputs.action, inputs.key)}\n` +
+          `dry_run: ${inputs.dry_run}\n` +
+          `title: ${inputs.title.length} characters, ` +
+          `body: ${Buffer.from(inputs.body_b64, "base64").length} bytes\n`,
+      ),
+    );
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 /**
  * Checks the tokens. It does not open the database. The ntfy token is sent
  * only when `sendTest` is set, and only as an Authorization header.
@@ -752,15 +883,8 @@ async function runCredentialsCheck(io: CliIo, sendTest: boolean): Promise<number
   if ("exitCode" in loaded) {
     return loaded.exitCode;
   }
-  let credentials;
-  try {
-    credentials = loadCredentials({
-      ...io.env,
-      CREDENTIALS_DIRECTORY: io.env["CREDENTIALS_DIRECTORY"] ?? "/run/credentials/holt.service",
-    });
-  } catch (error) {
-    const message = redactText(error instanceof Error ? error.message : String(error));
-    io.stdout.write(`FAIL credentials: ${message}\n`);
+  const credentials = loadCliCredentials(io);
+  if (credentials === undefined) {
     return 1;
   }
   const report = await checkCredentials({
@@ -783,8 +907,10 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     io.stdout.write(USAGE);
     return 0;
   }
-  let command: "check" | "migrate" | "audit verify" | "credentials check" | SignInCommand;
+  let command:
+    "check" | "migrate" | "audit verify" | "credentials check" | "dispatch" | SignInCommand;
   let revokeTarget = "";
+  let dispatchArgs: DispatchArgs | undefined;
   let sendTest = false;
   if (
     (first === "check" || first === "migrate" || first === "pair" || first === "sessions") &&
@@ -803,6 +929,8 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
   } else if (first === "revoke" && rest.length === 1 && rest[0] !== undefined) {
     command = "revoke";
     revokeTarget = rest[0];
+  } else if (first === "dispatch" && (dispatchArgs = parseDispatchArgs(rest)) !== undefined) {
+    command = "dispatch";
   } else {
     io.stderr.write(USAGE);
     return EXIT_USAGE;
@@ -830,6 +958,8 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
         return runSessions(io);
       case "revoke":
         return runRevoke(io, revokeTarget);
+      case "dispatch":
+        return await runDispatch(io, dispatchArgs!);
     }
   } catch (error) {
     io.stderr.write(`holt-admin ${command}: ${redactText(errorText(error))}\n`);

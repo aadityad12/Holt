@@ -214,6 +214,7 @@ export class ScoutSync {
   private failures = 0;
   private lastStartedAt: number | undefined;
   private inflight: Promise<ScoutSyncStatus> | undefined;
+  private followUp: Promise<ScoutSyncStatus> | undefined;
   private periodic = false;
   private cancelTimer: (() => void) | undefined;
 
@@ -307,6 +308,22 @@ export class ScoutSync {
         }
       });
     return this.inflight;
+  }
+
+  /**
+   * A sync that starts after this call. The one running now may have fetched
+   * before the change the caller knows about, so it is waited for and followed
+   * by one more, which every call made meanwhile shares. Never rejects.
+   */
+  syncAfterCurrent(): Promise<ScoutSyncStatus> {
+    if (this.inflight === undefined) {
+      return this.syncNow();
+    }
+    this.followUp ??= this.inflight.then(() => {
+      this.followUp = undefined;
+      return this.syncNow();
+    });
+    return this.followUp;
   }
 
   /** `POST /api/sync`: joins a running sync, else at most one start per cooldown. */

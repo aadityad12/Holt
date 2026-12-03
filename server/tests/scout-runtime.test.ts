@@ -8,6 +8,9 @@ import { entrypointStartOptions } from "../src/index.js";
 import { createAudit } from "../src/audit.js";
 import { formatPairingCode } from "../src/auth/codes.js";
 import { createPairingCode } from "../src/auth/pairing.js";
+import { insertSession } from "../src/auth/sessions.js";
+import { Secret } from "../src/credentials.js";
+import { listRoutes } from "../src/http.js";
 import { LAST_GOOD_FILE } from "../src/scout/last-good.js";
 import { shutdown, startServer, type StartOptions } from "../src/runtime.js";
 import { RunsPoller } from "../src/scout/runs.js";
@@ -25,9 +28,17 @@ function fakes() {
     syncFromApi: vi.fn(),
     summary: vi.fn(),
     item: vi.fn(),
+    syncAfterCurrent: vi.fn(),
     status: vi.fn(),
   };
-  const runs = { start: vi.fn(), stop: vi.fn(async () => undefined), getSnapshot: vi.fn() };
+  const runs = {
+    start: vi.fn(),
+    stop: vi.fn(async () => undefined),
+    getSnapshot: vi.fn(),
+    onUpdate: vi.fn(() => () => undefined),
+    pollNow: vi.fn(),
+    expectRuns: vi.fn(),
+  };
   const options: StartOptions = {
     env: {},
     logStream: createLogCapture().stream,
@@ -275,5 +286,73 @@ describe("the entrypoint's start options", () => {
   it("turns the background work off with HOLT_SCOUT_BACKGROUND=0 only", () => {
     expect(entrypointStartOptions({ HOLT_SCOUT_BACKGROUND: "0" }).startBackground).toBe(false);
     expect(entrypointStartOptions({ HOLT_SCOUT_BACKGROUND: "1" }).startBackground).toBe(true);
+  });
+});
+
+describe("action services in startServer", () => {
+  it("registers the routes, follows the runs poller and stops following on close", async () => {
+    const { runs, options } = fakes();
+    const unsubscribe = vi.fn();
+    runs.onUpdate.mockReturnValue(unsubscribe);
+    const server = await startServer(makeConfig(makeTempDir()), options);
+    try {
+      expect(listRoutes(server.app)).toEqual(
+        expect.arrayContaining([
+          { method: "GET", url: "/api/pending" },
+          { method: "POST", url: "/api/actions" },
+        ]),
+      );
+      expect(runs.onUpdate).toHaveBeenCalledOnce();
+      expect(runs.expectRuns).toHaveBeenCalledOnce();
+      expect(unsubscribe).not.toHaveBeenCalled();
+    } finally {
+      await server.close();
+    }
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it("dispatches end to end with the config's allowlist and the dispatch credential", async () => {
+    const { runs, options } = fakes();
+    const credentials = {
+      githubRead: new Secret("e2e-read-value"),
+      githubDispatch: new Secret("e2e-dispatch-value"),
+      ntfyToken: new Secret("e2e-ntfy-value"),
+    };
+    const github = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", github);
+    const server = await startServer(
+      makeConfig(makeTempDir(), { actions: { enabled: ["skip"] } }),
+      { ...options, credentials, identity: allowEveryone },
+    );
+    try {
+      const { secret } = insertSession(server.db, "phone", Date.now());
+      const post = (action: string) =>
+        server.app.inject({
+          method: "POST",
+          url: "/api/actions",
+          headers: {
+            origin: "https://holt.example.ts.net",
+            cookie: `__Host-holt_session=${secret}`,
+            "content-type": "application/json",
+          },
+          payload: JSON.stringify({ key: "o/r#7", action }),
+        });
+      expect((await post("later")).json()).toEqual({ ok: false, error: "bad action" });
+      expect(github).not.toHaveBeenCalled();
+      expect((await post("skip")).statusCode).toBe(200);
+      expect(github).toHaveBeenCalledOnce();
+      expect(github).toHaveBeenCalledWith(
+        expect.stringContaining("/repos/aadityad12/oss-scout-data/actions/workflows/act.yml/"),
+        expect.objectContaining({
+          headers: expect.objectContaining({ Authorization: "Bearer e2e-dispatch-value" }),
+        }),
+      );
+      // The new dispatch is looked for at once.
+      expect(runs.pollNow).toHaveBeenCalledOnce();
+    } finally {
+      await server.close();
+      vi.unstubAllGlobals();
+      setExactSecrets([]);
+    }
   });
 });

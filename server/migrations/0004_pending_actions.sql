@@ -1,0 +1,23 @@
+-- Scout actions Holt started through act.yml, tracked until their run ends.
+-- Times are UTC, ISO 8601 with milliseconds. The title and body of an action
+-- are never stored.
+-- The runner wraps each file in a transaction, so do not add BEGIN or COMMIT.
+
+CREATE TABLE pending_actions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL,
+  action TEXT NOT NULL,
+  dispatched_at TEXT NOT NULL,
+  -- the GitHub Actions run and its page, once the run has been matched
+  run_id INTEGER,
+  run_url TEXT,
+  status TEXT NOT NULL
+    CHECK (status IN ('dispatched', 'running', 'succeeded', 'failed', 'timed_out')),
+  finished_at TEXT,
+  -- a short redacted note on why it failed or timed out
+  error TEXT
+) STRICT;
+
+-- At most one unfinished action per item, whoever inserts.
+CREATE UNIQUE INDEX idx_pending_actions_active_key ON pending_actions (key)
+  WHERE status IN ('dispatched', 'running');

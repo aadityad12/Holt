@@ -5,6 +5,9 @@ import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
 import { createCredentialStatus, loadCredentials, type Credentials } from "./credentials.js";
 import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
+import { effectiveActions } from "./dispatch/contract.js";
+import { ActionDispatcher } from "./dispatch/dispatcher.js";
+import { PendingStore, PendingTracker } from "./dispatch/pending.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { createTailnetIdentity } from "./identity/tailscale.js";
@@ -295,7 +298,30 @@ export async function startServer(
     const runsPoller =
       options.runsPoller ??
       new RunsPoller({ config: config.scout, credential: credentials?.githubDispatch, logger });
-    stopBackground = () => Promise.all([scoutSync.stop(), runsPoller.stop()]);
+    const pendingStore = new PendingStore(db);
+    const pendingTracker = new PendingTracker({
+      store: pendingStore,
+      runs: runsPoller,
+      sync: scoutSync,
+      logger,
+    });
+    const dispatcher = new ActionDispatcher({
+      store: pendingStore,
+      audit,
+      allowed: effectiveActions(config.actions.enabled),
+      dataRepo: config.scout.data_repo,
+      credential: credentials?.githubDispatch,
+      onDispatched: () => {
+        pendingTracker.expect();
+      },
+      logger,
+    });
+    // Local only until a runs poll happens, so it runs with or without the background work.
+    pendingTracker.start();
+    stopBackground = () => {
+      pendingTracker.stop();
+      return Promise.all([scoutSync.stop(), runsPoller.stop()]);
+    };
     app = buildApp({
       db,
       logger,
@@ -303,6 +329,7 @@ export async function startServer(
       signIn: { publicOrigin: config.public_origin, identity, audit },
       credentialStatus,
       scout: { sync: scoutSync, runs: runsPoller, dataRepo: config.scout.data_repo },
+      actions: { dispatcher, store: pendingStore },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     await app.ready();

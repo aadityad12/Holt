@@ -160,6 +160,17 @@ const scoutSchema = z.strictObject({
     .default(120),
 });
 
+/** The actions `POST /api/actions` accepts unless the config says otherwise. */
+export const DEFAULT_ENABLED_ACTIONS = ["later", "skip", "pair", "unpair"] as const;
+
+const ENABLED_ERROR = "must be a list of action names";
+
+const actionsSchema = z.strictObject({
+  enabled: z
+    .array(str().min(1, { error: "must not be empty" }), { error: ENABLED_ERROR })
+    .default(() => [...DEFAULT_ENABLED_ACTIONS]),
+});
+
 export const configSchema = z
   .strictObject({
     public_origin: str().refine(isExactOrigin, {
@@ -175,6 +186,7 @@ export const configSchema = z
     owner: ownerSchema.prefault({}),
     ntfy: ntfySchema.prefault({}),
     scout: scoutSchema.prefault({}),
+    actions: actionsSchema.prefault({}),
   })
   // Only identical strings are rejected here. Whether two different spellings
   // name one file depends on the filesystem (symlinks, and a `..` that follows
