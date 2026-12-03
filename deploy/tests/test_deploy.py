@@ -1573,21 +1573,28 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
             with self.subTest(falsy=falsy):
                 git(self.dir, "config", "extensions.worktreeConfig", falsy)
                 self.assertEqual(self.status()["origin_url"], "https://github.com/o/r")
-        for truthy in ["true", "01", "-1", "0x1", "1k"]:
+        for truthy in ["true", "01", "-1", "0x1", "1k", " 1", "-2097152k"]:
             with self.subTest(truthy=truthy):
                 git(self.dir, "config", "extensions.worktreeConfig", truthy)
                 self.assertIsNone(self.status()["origin_url"])
         base_config = Path(self.dir, ".git", "config").read_text()
-        for invalid in ["08", "maybe"]:
+        for invalid in ["08", "maybe", "2147483648", "2097152k", "1 "]:
             with self.subTest(invalid=invalid):
                 Path(self.dir, ".git", "config").write_text(
-                    base_config + f"\n[extensions]\n\tworktreeConfig = {invalid}\n"
+                    base_config + f'\n[extensions]\n\tworktreeConfig = "{invalid}"\n'
                 )
                 code, out, err = call_agentctl(
                     ["workspace-status", "o/r"], agentctl.run_command, self.root
                 )
                 self.assertEqual((code, out), (1, ""))
                 self.assertIn("invalid extensions.worktreeconfig", err)
+        # An earlier invalid occurrence is not masked by a later valid one.
+        Path(self.dir, ".git", "config").write_text(
+            base_config + "\n[extensions]\n\tworktreeConfig = maybe\n\tworktreeConfig = true\n"
+        )
+        code, out, err = call_agentctl(["workspace-status", "o/r"], agentctl.run_command, self.root)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("invalid extensions.worktreeconfig", err)
 
     def test_branch_with_unicode_line_separator_is_not_split(self) -> None:
         self.make_clone()
@@ -1599,6 +1606,16 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         status = self.status()
         self.assertEqual(status["branch"], weird)
         self.assertEqual(status["unpushed_branches"], [weird])
+
+    def test_non_utf8_branch_name_is_refused(self) -> None:
+        self.make_clone()
+        head_oid = git(self.dir, "rev-parse", "HEAD").strip()
+        bad_ref = os.fsencode(os.path.join(self.dir, ".git", "refs", "heads")) + b"/bad-\xff"
+        with open(bad_ref, "w", encoding="ascii") as handle:
+            handle.write(f"{head_oid}\n")
+        code, out, err = call_agentctl(["workspace-status", "o/r"], agentctl.run_command, self.root)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("not UTF-8", err)
 
     def test_a_partial_clone_is_read_without_fetching(self) -> None:
         upstream = os.path.join(self.tmp.name, "upstream")

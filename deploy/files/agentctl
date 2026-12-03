@@ -356,14 +356,14 @@ def parse_config(data: bytes, shown: str) -> list[tuple[str, str | None]]:
     return entries
 
 
-INT64_MIN = -(1 << 63)
-INT64_MAX = (1 << 63) - 1
-GIT_INT_RE = re.compile(r"^([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$")
+INT32_MIN = -(1 << 31)
+INT32_MAX = (1 << 31) - 1
+GIT_INT_RE = re.compile(r"^[\t\n\v\f\r ]*([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$")
 GIT_INT_SCALE = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
 
 
 def git_bool(value: str | None) -> bool | None:
-    """A boolean as git reads one (config.c git_parse_maybe_bool); None otherwise."""
+    """A boolean as git reads one (parse.c git_parse_maybe_bool); None otherwise."""
     if value is None:
         return True
     lower = value.lower()
@@ -379,7 +379,7 @@ def git_bool(value: str | None) -> bool | None:
     number = int(digits, base) * GIT_INT_SCALE[suffix.lower()]
     if sign == "-":
         number = -number
-    if number < INT64_MIN or number > INT64_MAX:
+    if number < INT32_MIN or number > INT32_MAX:
         return None
     return number != 0
 
@@ -407,10 +407,15 @@ def read_settings(git_fd: int, path: str) -> list[tuple[str, str | None]]:
                 raise Failure(f"{shown} includes another file; git status was not run")
         found.append(entries)
     settings, worktree = found
-    raw_worktree = dict(settings).get("extensions.worktreeconfig", "false")
-    enabled = git_bool(raw_worktree)
-    if enabled is None:
-        raise Failure(f"{path}/config has an invalid extensions.worktreeconfig; git status was not run")
+    enabled = False
+    for key, value in settings:
+        if key == "extensions.worktreeconfig":
+            parsed = git_bool(value)
+            if parsed is None:
+                raise Failure(
+                    f"{path}/config has an invalid extensions.worktreeconfig; git status was not run"
+                )
+            enabled = parsed
     return [*settings, *worktree] if enabled else settings
 
 
@@ -591,7 +596,10 @@ class Clone:
         result = self.run("symbolic-ref", "--quiet", "HEAD", accept=(0, 1))
         if result.returncode != 0:
             return None
-        return result.stdout.removesuffix("\n").removeprefix("refs/heads/")
+        name = result.stdout.removesuffix("\n").removeprefix("refs/heads/")
+        if "\ufffd" in name:
+            raise Failure(f"{self.path} has a branch name that is not UTF-8, so it cannot be checked")
+        return name
 
     def dirty(self) -> bool:
         links = self.gitlinks()
@@ -677,6 +685,10 @@ class Clone:
         refs = [ref for ref in raw.split("\n") if ref]
         unpushed = []
         for ref in refs:
+            if "\ufffd" in ref:
+                raise Failure(
+                    f"{self.path} has a branch name that is not UTF-8, so it cannot be checked"
+                )
             count = self.run("rev-list", "--count", ref, "--not", "--remotes", "--").stdout
             if int(count.strip()) > 0:
                 unpushed.append(ref.removeprefix("refs/heads/"))
@@ -686,7 +698,12 @@ class Clone:
         prefix = "refs/remotes/origin/"
         head = self.run("symbolic-ref", "--quiet", f"{prefix}HEAD", accept=(0, 1, 128))
         if head.returncode == 0:
-            return head.stdout.removesuffix("\n").removeprefix(prefix)
+            name = head.stdout.removesuffix("\n").removeprefix(prefix)
+            if "\ufffd" in name:
+                raise Failure(
+                    f"{self.path} has a default branch name that is not UTF-8, so it cannot be checked"
+                )
+            return name
         for name in ("main", "master"):
             found = self.run("show-ref", "--verify", "--quiet", prefix + name, accept=(0, 1))
             if found.returncode == 0:

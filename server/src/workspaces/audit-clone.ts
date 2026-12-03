@@ -476,9 +476,9 @@ const isOriginAddress = ({ section, subsection, name }: ConfigEntry): boolean =>
 const isWorktreeConfig = ({ section, subsection, name }: ConfigEntry): boolean =>
   section === "extensions" && subsection === undefined && name === "worktreeconfig";
 
-const INT64_MIN = -(1n << 63n);
-const INT64_MAX = (1n << 63n) - 1n;
-const GIT_INT = /^([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$/;
+const INT32_MIN = -(1n << 31n);
+const INT32_MAX = (1n << 31n) - 1n;
+const GIT_INT = /^[\t\n\v\f\r ]*([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$/;
 const GIT_INT_SCALE: Readonly<Record<string, bigint>> = {
   "": 1n,
   k: 1024n,
@@ -486,7 +486,7 @@ const GIT_INT_SCALE: Readonly<Record<string, bigint>> = {
   g: 1024n * 1024n * 1024n,
 };
 
-/** Parses a boolean as git's `git_parse_maybe_bool` does, or undefined if invalid. */
+/** Parses a boolean as git's `git_parse_maybe_bool` (parse.c) does, or undefined if invalid. */
 function parseGitBool(value: string | undefined): boolean | undefined {
   if (value === undefined) return true;
   const lower = value.toLowerCase();
@@ -505,7 +505,7 @@ function parseGitBool(value: string | undefined): boolean | undefined {
   }
   number *= GIT_INT_SCALE[suffix!.toLowerCase()]!;
   if (sign === "-") number = -number;
-  if (number < INT64_MIN || number > INT64_MAX) return undefined;
+  if (number < INT32_MIN || number > INT32_MAX) return undefined;
   return number !== 0n;
 }
 

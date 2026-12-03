@@ -1221,7 +1221,7 @@ describe("auditClone: names the clone chose", () => {
     ]);
   });
 
-  it.each(["01", "-1", "0x1", "1k"])(
+  it.each(["01", "-1", "0x1", "1k", '" 1"', "-2097152k"])(
     "treats git integer boolean %s as enabling extensions.worktreeconfig",
     async (truthy) => {
       const clone = makeClone();
@@ -1235,11 +1235,14 @@ describe("auditClone: names the clone chose", () => {
     },
   );
 
-  it.each(["08", "maybe"])("reports an invalid extensions.worktreeconfig value %s", async (bad) => {
-    const clone = makeClone();
-    config(clone, `[extensions]\n\tworktreeconfig = ${bad}\n`);
-    expect(await findings(clone)).toMatchObject([
-      { kind: "config", key: "extensions.worktreeconfig", detail: "is not a valid boolean" },
-    ]);
-  });
+  it.each(["08", "maybe", "2147483648", "2097152k"])(
+    "reports an invalid extensions.worktreeconfig value %s",
+    async (bad) => {
+      const clone = makeClone();
+      config(clone, `[extensions]\n\tworktreeconfig = ${bad}\n`);
+      expect(await findings(clone)).toMatchObject([
+        { kind: "config", key: "extensions.worktreeconfig", detail: "is not a valid boolean" },
+      ]);
+    },
+  );
 });
