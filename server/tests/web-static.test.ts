@@ -143,7 +143,7 @@ describe("Server static asset and SPA serving", () => {
         ["GET /audit navigate", { url: "/audit", headers: { "sec-fetch-mode": "navigate" } }],
         [
           "HEAD / navigate",
-          { method: "HEAD", url: "/", headers: { "sec-fetch-mode": "navigate" } },
+          { method: "HEAD", url: "/", headers: { origin: ORIGIN, "sec-fetch-mode": "navigate" } },
         ],
       ] as const) {
         const res = await request({ ...opts });
@@ -230,7 +230,7 @@ describe("Server static asset and SPA serving", () => {
           {
             method: "HEAD",
             url: "/sw.js",
-            headers: { "sec-fetch-mode": "navigate", accept: "text/html" },
+            headers: { origin: ORIGIN, "sec-fetch-mode": "navigate", accept: "text/html" },
           },
         ],
         [
@@ -271,7 +271,11 @@ describe("Server static asset and SPA serving", () => {
       }
 
       const getRoot = await request({ url: "/", headers: { cookie } });
-      const headRoot = await request({ method: "HEAD", url: "/", headers: { cookie } });
+      const headRoot = await request({
+        method: "HEAD",
+        url: "/",
+        headers: { cookie, origin: ORIGIN },
+      });
       expect(headRoot.statusCode).toBe(200);
       expect(headRoot.body).toBe("");
       expect(headRoot.headers["content-type"]).toBe(getRoot.headers["content-type"]);
@@ -327,7 +331,10 @@ describe("Server static asset and SPA serving", () => {
 
       const audit = await request({ url: "/audit", headers: { cookie } });
       expect(audit.statusCode).toBe(200);
-      expect(audit.headers["content-security-policy"]).toBe(AUDIT_PAGE_CSP);
+      expect(audit.headers["content-security-policy"]).toEqual([
+        CONTENT_SECURITY_POLICY,
+        AUDIT_PAGE_CSP,
+      ]);
 
       const status = await request({ url: "/api/status", headers: { cookie } });
       expect(status.statusCode).toBe(200);
