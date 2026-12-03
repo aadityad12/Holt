@@ -32,6 +32,27 @@ export function dashboard(overrides: Record<string, unknown> = {}): Record<strin
         label: "New briefings",
         items: [{ key: "o/r#8", slug: "o__r__8", briefing: { summary: "more" } }],
       },
+      {
+        id: "waiting",
+        label: "Waiting",
+        // As the scout writes it: no headline, briefing or field.
+        items: [
+          {
+            key: "o/r#10",
+            slug: "o__r__10",
+            followup: {
+              dir: "followups/o__r__10",
+              kind: "small",
+              reply: "Done, thanks.",
+              talking_points: ["one"],
+              comments_addressed: [1],
+              problems: [],
+              done: false,
+              patch: "diff --git a/x b/x\n+secret follow-up\n",
+            },
+          },
+        ],
+      },
     ],
     to_do: 2,
     note: "a note",

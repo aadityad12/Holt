@@ -8,6 +8,11 @@ import { scheduleTimer, type Schedule } from "./schedule.js";
 export const ACTIVE_POLL_MS = 15_000;
 export const IDLE_POLL_MS = 60_000;
 export const RUNS_TIMEOUT_MS = 15_000;
+/** The most decoded bytes read from one answer. Ten runs are far smaller. */
+export const MAX_RUNS_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+const TOO_LARGE_ERROR = "GitHub response exceeded size limit";
+const UNEXPECTED_BODY_ERROR = "GitHub answered with an unexpected body";
 
 /** A run in one of these states is not finished, so polling is faster. */
 const ACTIVE_STATUSES: ReadonlySet<string> = new Set([
@@ -29,7 +34,8 @@ const upstreamSchema = z.object({
       id: z.number().int(),
       status: z.string().nullable(),
       conclusion: z.string().nullable(),
-      html_url: z.string(),
+      // Clients link to it, so nothing but a GitHub page may pass.
+      html_url: z.string().startsWith("https://github.com/"),
       created_at: z.string(),
       display_title: z.string(),
       event: z.string(),
@@ -52,6 +58,8 @@ export interface RunsPollerOptions {
   githubApiBase?: string;
   fetchFn?: FetchLike;
   timeoutMs?: number;
+  /** Defaults to MAX_RUNS_RESPONSE_BYTES. */
+  maxResponseBytes?: number;
   now?: () => number;
   schedule?: Schedule;
   logger?: { warn: (fields: object, message: string) => void };
@@ -69,6 +77,48 @@ function newestFirst(left: WorkflowRun, right: WorkflowRun): number {
     return left.created_at < right.created_at ? 1 : -1;
   }
   return right.id - left.id;
+}
+
+/**
+ * The body as text, or undefined when it is larger than `maxBytes`. At most one
+ * chunk past the limit is held, and the rest of the stream is cancelled. An
+ * abort or a timeout while reading rejects.
+ */
+async function readBounded(response: Response, maxBytes: number): Promise<string | undefined> {
+  if (Number(response.headers.get("content-length") ?? 0) > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    return undefined;
+  }
+  if (response.body === null) {
+    return "";
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) {
+      return new TextDecoder().decode(Buffer.concat(chunks));
+    }
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+}
+
+/** The parsed JSON, or undefined when the text is not JSON. */
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -221,15 +271,25 @@ export class RunsPoller {
       if (response.status !== 200) {
         // The body is not read: GitHub's error text must not reach a log or a client.
         await response.body?.cancel().catch(() => undefined);
-        this.record(
-          workflow,
-          response.status === 304 ? undefined : `GitHub answered ${response.status}`,
-        );
+        if (response.status === 304) {
+          workflow.etag = response.headers.get("etag") ?? workflow.etag;
+          this.record(workflow, undefined);
+        } else {
+          this.record(workflow, `GitHub answered ${response.status}`);
+        }
         return;
       }
-      const body = upstreamSchema.safeParse(await response.json().catch(() => undefined));
+      const text = await readBounded(
+        response,
+        this.options.maxResponseBytes ?? MAX_RUNS_RESPONSE_BYTES,
+      );
+      if (text === undefined) {
+        this.record(workflow, TOO_LARGE_ERROR);
+        return;
+      }
+      const body = upstreamSchema.safeParse(parseJson(text));
       if (!body.success) {
-        this.record(workflow, "GitHub answered with an unexpected body");
+        this.record(workflow, UNEXPECTED_BODY_ERROR);
         return;
       }
       workflow.runs = body.data.workflow_runs

@@ -111,6 +111,10 @@ export const SCOUT_SLUG_RE = /^[A-Za-z0-9_.-]+__[A-Za-z0-9_.-]+__[0-9]+$/;
 
 /** True for a well-formed slug whose owner and repository parts are not `.` or `..`. */
 export function isValidScoutSlug(slug: string): boolean {
+  // Length first: the pattern backtracks, so it never sees an unbounded string.
+  if (slug.length > 256) {
+    return false;
+  }
   if (!SCOUT_SLUG_RE.test(slug)) {
     return false;
   }

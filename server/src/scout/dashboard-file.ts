@@ -1,62 +1,123 @@
 import { constants } from "node:fs";
-import { open, type FileHandle } from "node:fs/promises";
+import { lstat, open, type FileHandle } from "node:fs/promises";
+import { dirname } from "node:path";
 import { parseDashboardJson, type DashboardPayload } from "@holt/shared";
 
-/** A larger `dashboard.json` is refused without being read. */
+/** A larger `dashboard.json` is refused. */
 export const MAX_DASHBOARD_BYTES = 20 * 1024 * 1024;
+
+const READ_CHUNK_BYTES = 64 * 1024;
+
+export interface FileFailure {
+  state: "invalid" | "missing";
+  error: string;
+  /** Set when reading again may succeed although the file has not changed. */
+  transient?: true;
+}
 
 export type DashboardRead =
   | { state: "ok"; data: DashboardPayload }
-  | { state: "schema_too_new" | "invalid" | "missing"; error: string };
+  | { state: "schema_too_new"; error: string; transient?: never }
+  | FileFailure;
 
-function invalid(error: string): DashboardRead {
+function invalid(error: string): FileFailure {
   return { state: "invalid", error };
 }
 
+function unreadable(error: string): FileFailure {
+  return { state: "invalid", error, transient: true };
+}
+
+function errorCode(error: unknown): string {
+  return String((error as NodeJS.ErrnoException).code);
+}
+
+/** Reads at most `maxBytes + 1` bytes. Undefined when there are more than `maxBytes`. */
+async function readUpTo(handle: FileHandle, maxBytes: number): Promise<Buffer | undefined> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, maxBytes + 1 - total));
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+    if (bytesRead === 0) {
+      return Buffer.concat(chunks, total);
+    }
+    total += bytesRead;
+    if (total > maxBytes) {
+      return undefined;
+    }
+    chunks.push(chunk.subarray(0, bytesRead));
+  }
+}
+
 /**
- * Reads and validates `dashboard.json`. The file comes from a repository, so it
- * is opened without following a symlink, and its type and size are checked on
- * the open descriptor before anything is read from that same descriptor. Never
- * throws, and no message quotes the file's contents.
+ * Reads a text file of at most `maxBytes`. It is opened without following a
+ * symlink, its type and size are checked on the open descriptor, and the read
+ * from that same descriptor is bounded too, because a file may grow and some
+ * report a size of 0. Never throws. `name` is what the messages call the file.
  */
-export async function readDashboardFile(
+export async function readBoundedFile(
   path: string,
-  maxBytes: number = MAX_DASHBOARD_BYTES,
-): Promise<DashboardRead> {
+  maxBytes: number,
+  name: string,
+): Promise<{ state: "ok"; text: string } | FileFailure> {
   let handle: FileHandle;
   try {
     // O_NONBLOCK: opening a FIFO must not wait for a writer.
     handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
+    const code = errorCode(error);
     if (code === "ENOENT") {
-      return { state: "missing", error: "dashboard.json is missing" };
+      return { state: "missing", error: `${name} is missing` };
     }
     if (code === "ELOOP") {
-      return invalid("dashboard.json is a symlink");
+      return invalid(`${name} is a symlink`);
     }
-    return invalid(`dashboard.json cannot be opened (${String(code)})`);
+    return unreadable(`${name} cannot be opened (${code})`);
   }
-  let text: string;
   try {
     const info = await handle.stat();
     if (!info.isFile()) {
-      return invalid("dashboard.json is not a regular file");
+      return invalid(`${name} is not a regular file`);
     }
     if (info.size > maxBytes) {
-      return invalid(`dashboard.json is too large (${info.size} bytes, limit ${maxBytes})`);
+      return invalid(`${name} is too large (${info.size} bytes, limit ${maxBytes})`);
     }
-    text = await handle.readFile("utf8");
+    const content = await readUpTo(handle, maxBytes);
+    if (content === undefined) {
+      return invalid(`${name} is too large (more than the limit of ${maxBytes} bytes)`);
+    }
+    return { state: "ok", text: content.toString("utf8") };
   } catch (error) {
-    return invalid(
-      `dashboard.json cannot be read (${String((error as NodeJS.ErrnoException).code)})`,
-    );
+    return unreadable(`${name} cannot be read (${errorCode(error)})`);
   } finally {
     await handle.close();
   }
+}
+
+/**
+ * Reads and validates `dashboard.json`. The file and its directory come from a
+ * repository, so neither may be a symlink. Never throws, and no message quotes
+ * the file's contents.
+ */
+export async function readDashboardFile(
+  path: string,
+  maxBytes: number = MAX_DASHBOARD_BYTES,
+): Promise<DashboardRead> {
+  try {
+    if (!(await lstat(dirname(path))).isDirectory()) {
+      return unreadable("the directory of dashboard.json is not a real directory");
+    }
+  } catch (error) {
+    return unreadable(`the directory of dashboard.json cannot be read (${errorCode(error)})`);
+  }
+  const file = await readBoundedFile(path, maxBytes, "dashboard.json");
+  if (file.state !== "ok") {
+    return file;
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(text);
+    raw = JSON.parse(file.text);
   } catch {
     return invalid("dashboard.json is not valid JSON");
   }

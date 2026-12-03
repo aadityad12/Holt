@@ -152,13 +152,14 @@ export async function runServer(options: RunServerOptions): Promise<void> {
 
 /**
  * How the real process starts the server. `HOLT_SCOUT_BACKGROUND=0` turns off
- * the periodic scout sync and runs poll, for tests and local development.
+ * the periodic scout sync and runs poll, for tests and local development. It is
+ * ignored when `NODE_ENV` is `production`.
  */
 export function entrypointStartOptions(env: NodeJS.ProcessEnv): StartOptions {
   return {
     env,
     requireCredentials: true,
-    startBackground: env["HOLT_SCOUT_BACKGROUND"] !== "0",
+    startBackground: env["NODE_ENV"] === "production" || env["HOLT_SCOUT_BACKGROUND"] !== "0",
   };
 }
 

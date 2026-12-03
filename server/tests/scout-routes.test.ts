@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -39,13 +41,15 @@ interface Scout {
   syncSpy: ReturnType<typeof vi.fn>;
   fetchSpy: ReturnType<typeof vi.fn>;
   rows: () => AuditRow[];
+  logs: () => string;
 }
 
 async function withScout(test: (s: Scout) => Promise<void>): Promise<void> {
   const root = makeTempDir();
   const db = openDatabase(root);
   migrate(db);
-  const logger = createLogger("info", createLogCapture().stream);
+  const capture = createLogCapture();
+  const logger = createLogger("info", capture.stream);
   const audit = createAudit({ db, logger });
   const config = makeConfig(root);
   const remote = makeRemote();
@@ -132,6 +136,7 @@ async function withScout(test: (s: Scout) => Promise<void>): Promise<void> {
         }),
       syncSpy,
       fetchSpy,
+      logs: capture.text,
       rows: () =>
         db
           .prepare("SELECT * FROM audit WHERE action = 'scout.sync' ORDER BY id")
@@ -260,13 +265,31 @@ describe("POST /api/sync and GET /api/scout", () => {
       expect(body).not.toHaveProperty("digest");
       expect(body).not.toHaveProperty("projects");
       const items = body.inbox.flatMap((group) => group.items);
-      expect(items).toHaveLength(2);
+      expect(items).toHaveLength(3);
       for (const item of items) {
         for (const key of ["patch", "pr", "post", "briefing"]) {
           expect(item).not.toHaveProperty(key);
         }
       }
       expect(items[0]).toMatchObject({ headline: "Fix a crash" });
+      expect(items[2]!["followup"]).toEqual({
+        dir: "followups/o__r__10",
+        kind: "small",
+        reply: "Done, thanks.",
+        talking_points: ["one"],
+        comments_addressed: [1],
+        problems: [],
+        done: false,
+      });
+      expect(response.body).not.toContain("secret follow-up");
+
+      // Stripping the summary leaves the item itself whole, however often it is served.
+      await s.request({ url: "/api/scout" });
+      const waiting = await s.request({ url: "/api/scout/item/o__r__10" });
+      expect(waiting.json().item.followup).toMatchObject({
+        kind: "small",
+        patch: "diff --git a/x b/x\n+secret follow-up\n",
+      });
 
       expect(s.rows()).toMatchObject([
         { actor: "owner", result: "ok", target: "aadityad12/oss-scout-data" },
@@ -407,7 +430,7 @@ describe("GET /api/runs", () => {
     });
   });
 
-  it("lists the runs after a poll", async () => {
+  it("says why there are no runs without a credential, and syncs without sign-in", async () => {
     const root = makeTempDir();
     const db = openDatabase(root);
     migrate(db);
@@ -444,9 +467,132 @@ describe("GET /api/runs", () => {
         payload: "{}",
       });
       expect(sync.statusCode).toBe(200);
+      // With no public origin configured, any Origin is foreign.
+      const foreign = await app.inject({ url: "/api/runs", headers: { origin: ORIGIN } });
+      expect(foreign.statusCode).toBe(403);
     } finally {
       await app.close();
       db.close();
     }
+  });
+
+  it("lists the runs after a poll", async () => {
+    const server = createServer((request, response) => {
+      const name = /workflows\/(\w+)\.yml/.exec(request.url!)![1]!;
+      const id = ["act", "nightly", "track"].indexOf(name) + 1;
+      response.writeHead(200, { "content-type": "application/json" }).end(
+        JSON.stringify({
+          workflow_runs: [
+            {
+              id,
+              status: "completed",
+              conclusion: "success",
+              html_url: `https://github.com/o/r/actions/runs/${id}`,
+              created_at: `2026-12-01T00:00:0${id}Z`,
+              display_title: name,
+              event: "schedule",
+            },
+          ],
+        }),
+      );
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const root = makeTempDir();
+    const db = openDatabase(root);
+    migrate(db);
+    const config = makeConfig(root);
+    const runs = new RunsPoller({
+      config: config.scout,
+      credential: new Secret("route-test-dispatch"),
+      githubApiBase: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    });
+    const app = buildApp({
+      db,
+      logger: createLogger("info", createLogCapture().stream),
+      signInGate: async () => undefined,
+      scout: {
+        sync: new ScoutSync({ config: config.scout, dataDir: root }),
+        runs,
+        dataRepo: config.scout.data_repo,
+      },
+    });
+    try {
+      await runs.pollNow();
+      const response = await app.inject({ url: "/api/runs" });
+      const body = runsResponseSchema.parse(response.json());
+      expect(body.last_error).toBeNull();
+      expect(body.polled_at).not.toBeNull();
+      for (const name of ["act", "nightly", "track"] as const) {
+        expect(body.workflows[name]).toMatchObject([{ workflow: name, display_title: name }]);
+      }
+      expect(body.runs.map((run) => run.workflow)).toEqual(["track", "nightly", "act"]);
+    } finally {
+      await runs.stop();
+      await app.close();
+      db.close();
+      server.closeAllConnections();
+      server.close();
+      setExactSecrets([]);
+    }
+  });
+});
+
+describe("the POST /api/sync body", () => {
+  const send = (s: Scout, payload: string) =>
+    s.request({
+      method: "POST",
+      url: "/api/sync",
+      headers: { origin: ORIGIN, "content-type": "application/json; charset=utf-8" },
+      payload,
+    });
+
+  it.each([
+    ["empty", ""],
+    ["an empty object", "{}"],
+  ])("may be %s", async (_label, payload) => {
+    await withScout(async (s) => {
+      const response = await send(s, payload);
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ ok: true });
+      expect(s.logs()).not.toContain("FST_ERR_CTP_EMPTY_JSON_BODY");
+      expect(s.logs()).not.toContain("request failed");
+    });
+  });
+
+  it.each(["[]", '"x"', "123", "null", '{"extra":1}', '{"__proto__":{}}', "{", " "])(
+    "may not be %j",
+    async (payload) => {
+      await withScout(async (s) => {
+        const response = await send(s, payload);
+        expect(response.statusCode).toBe(400);
+        expect(response.json()).toEqual({ error: "invalid_body" });
+        expect(s.syncSpy).not.toHaveBeenCalled();
+        expect(s.rows()).toEqual([]);
+        expect(s.logs()).not.toContain("request failed");
+      });
+    },
+  );
+
+  it("may not be over 1024 bytes", async () => {
+    await withScout(async (s) => {
+      const response = await send(s, `{}${" ".repeat(1023)}`);
+      expect(response.statusCode).toBe(413);
+      expect(s.syncSpy).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("Origin on the scout reads", () => {
+  it.each(READ_ROUTES)("refuses a foreign one on %s and allows none or ours", async (url) => {
+    await withScout(async (s) => {
+      await s.post();
+      for (const origin of ["https://evil.example", "null", `${ORIGIN}:444`]) {
+        const refused = await s.request({ url, headers: { origin } });
+        expect(refused.statusCode, origin).toBe(403);
+        expect(refused.json()).toEqual({ error: "forbidden" });
+      }
+      expect((await s.request({ url })).statusCode).toBe(200);
+      expect((await s.request({ url, headers: { origin: ORIGIN } })).statusCode).toBe(200);
+    });
   });
 });

@@ -1,5 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -138,6 +145,40 @@ describe("readDashboardFile", () => {
     expect((await readDashboardFile(file, size - 1)).state).toBe("invalid");
   });
 
+  it("stops reading past the limit, whatever size the file reports", async () => {
+    // A regular file that reports a size of 0 and has contents, like one that grew.
+    const status = `/proc/${process.pid}/status`;
+    expect(statSync(status).size).toBe(0);
+    expect(await readDashboardFile(status, 10)).toEqual({
+      state: "invalid",
+      error: "dashboard.json is too large (more than the limit of 10 bytes)",
+    });
+  });
+
+  it("reads a file longer than one chunk, whole", async () => {
+    const file = path();
+    writeFileSync(file, JSON.stringify(dashboard({ note: "x".repeat(200_000) })));
+    const read = await readDashboardFile(file);
+    expect(read.state === "ok" && read.data.note).toHaveLength(200_000);
+  });
+
+  it("refuses a directory that is a symlink or missing", async () => {
+    const real = makeTempDir();
+    writeFileSync(join(real, "dashboard.json"), JSON.stringify(dashboard()));
+    const link = join(makeTempDir(), "data-repo");
+    symlinkSync(real, link);
+    expect(await readDashboardFile(join(link, "dashboard.json"))).toEqual({
+      state: "invalid",
+      error: "the directory of dashboard.json is not a real directory",
+      transient: true,
+    });
+    expect(await readDashboardFile(join(real, "gone", "dashboard.json"))).toEqual({
+      state: "invalid",
+      error: "the directory of dashboard.json cannot be read (ENOENT)",
+      transient: true,
+    });
+  });
+
   it("refuses a directory and a FIFO", async () => {
     const directory = path();
     mkdirSync(directory);
@@ -159,6 +200,7 @@ describe("readDashboardFile", () => {
       expect(await readDashboardFile(file)).toEqual({
         state: "invalid",
         error: "dashboard.json cannot be opened (ENXIO)",
+        transient: true,
       });
     } finally {
       server.close();
@@ -167,9 +209,11 @@ describe("readDashboardFile", () => {
 
   it("reports a file that cannot be read after opening", async () => {
     // Opens as a regular file of size 0, and reading it fails with EIO.
-    expect(await readDashboardFile("/proc/self/mem")).toEqual({
+    // Not /proc/self, which is a symlink.
+    expect(await readDashboardFile(`/proc/${process.pid}/mem`)).toEqual({
       state: "invalid",
       error: "dashboard.json cannot be read (EIO)",
+      transient: true,
     });
   });
 });

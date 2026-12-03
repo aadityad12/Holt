@@ -1,4 +1,4 @@
-import { createServer, type IncomingHttpHeaders } from "node:http";
+import { createServer, type IncomingHttpHeaders, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { runsResponseSchema, type RunsResponse } from "@holt/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import { setExactSecrets } from "../src/redact.js";
 import {
   ACTIVE_POLL_MS,
   IDLE_POLL_MS,
+  MAX_RUNS_RESPONSE_BYTES,
   NO_CREDENTIAL_ERROR,
   RunsPoller,
   type RunsPollerOptions,
@@ -359,6 +360,207 @@ describe("failures", () => {
     expect(fetchFn).not.toHaveBeenCalled();
     expect(timers).toHaveLength(0);
     await poller.stop();
+  });
+});
+
+/** A real HTTP server for the real fetch. */
+async function withServer(
+  listener: RequestListener,
+  test: (base: string) => Promise<void>,
+): Promise<void> {
+  const server = createServer(listener);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    await test(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+const TOO_LARGE =
+  "act: GitHub response exceeded size limit; nightly: GitHub response exceeded size limit; " +
+  "track: GitHub response exceeded size limit";
+
+describe("the size limit", () => {
+  /** One good answer per workflow, then `big`. */
+  function thenBig(big: () => Response) {
+    let oversized = false;
+    const hub = fakeGitHub(() => (oversized ? big() : json([upstreamRun(1)], { etag: '"good"' })));
+    return { hub, grow: () => (oversized = true) };
+  }
+
+  async function expectKept(big: () => Response) {
+    const { hub, grow } = thenBig(big);
+    const { poller } = makePoller({ fetchFn: hub.fetchFn, maxResponseBytes: 2_000 });
+    const before = await poller.pollNow();
+    expect(before.last_error).toBeNull();
+    grow();
+    const after = await poller.pollNow();
+    expect(after.last_error).toBe(TOO_LARGE);
+    expect(after.workflows).toEqual(before.workflows);
+    await poller.pollNow();
+    expect(hub.headersOf(6)["If-None-Match"]).toBe('"good"');
+  }
+
+  it("defaults to 2 MiB", () => {
+    expect(MAX_RUNS_RESPONSE_BYTES).toBe(2 * 1024 * 1024);
+  });
+
+  it("refuses by Content-Length, keeping the cached runs and ETag", async () => {
+    let cancelled = 0;
+    let pulled = 0;
+    await expectKept(
+      () =>
+        new Response(
+          new ReadableStream(
+            {
+              pull: () => {
+                pulled += 1;
+              },
+              cancel: () => {
+                cancelled += 1;
+              },
+            },
+            { highWaterMark: 0 },
+          ),
+          { headers: { "content-length": "2001", etag: '"big"' } },
+        ),
+    );
+    expect(cancelled).toBe(6);
+    expect(pulled).toBe(0);
+  });
+
+  it("cancels an endless chunked answer, keeping the cached runs and ETag", async () => {
+    let cancelled = 0;
+    let pulled = 0;
+    await expectKept(
+      () =>
+        new Response(
+          new ReadableStream({
+            pull: (controller) => {
+              pulled += 1;
+              controller.enqueue(new Uint8Array(500));
+            },
+            cancel: () => {
+              cancelled += 1;
+            },
+          }),
+          { headers: { etag: '"big"' } },
+        ),
+    );
+    expect(cancelled).toBe(6);
+    expect(pulled).toBeLessThan(6 * 10);
+  });
+
+  it("applies to a real chunked answer", async () => {
+    await withServer(
+      (_request, response) => {
+        response.writeHead(200);
+        response.write("x".repeat(1_500));
+        response.end("x".repeat(1_500));
+      },
+      async (githubApiBase) => {
+        const { poller } = makePoller({ githubApiBase, maxResponseBytes: 2_000 });
+        expect((await poller.pollNow()).last_error).toBe(TOO_LARGE);
+      },
+    );
+  });
+});
+
+describe("a body that stops arriving", () => {
+  const stalled: RequestListener = (_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.write('{"workflow_runs":[');
+  };
+
+  it("is dropped quietly on stop", async () => {
+    await withServer(stalled, async (githubApiBase) => {
+      let answered = 0;
+      const warn = vi.fn();
+      const { poller } = makePoller({
+        githubApiBase,
+        logger: { warn },
+        fetchFn: async (url, init) => {
+          const response = await fetch(url, init);
+          answered += 1;
+          return response;
+        },
+      });
+      const result = poller.pollNow();
+      await vi.waitFor(() => expect(answered).toBe(3));
+      await poller.stop();
+
+      expect(await result).toMatchObject({ last_error: null, polled_at: null });
+      expect(warn).not.toHaveBeenCalled();
+    });
+  });
+
+  it("is reported as a timeout", async () => {
+    await withServer(stalled, async (githubApiBase) => {
+      const { poller } = makePoller({ githubApiBase, timeoutMs: 200 });
+      expect((await poller.pollNow()).last_error).toBe(
+        "act: request timed out; nightly: request timed out; track: request timed out",
+      );
+    });
+  });
+});
+
+describe("what GitHub may send", () => {
+  it("is never followed through a redirect", async () => {
+    let followed = 0;
+    await withServer(
+      (request, response) => {
+        if (request.url === "/elsewhere") {
+          followed += 1;
+          response.writeHead(200).end(JSON.stringify({ workflow_runs: [upstreamRun(1)] }));
+          return;
+        }
+        response.writeHead(302, { location: "/elsewhere" }).end();
+      },
+      async (githubApiBase) => {
+        const { poller } = makePoller({ githubApiBase });
+        const snapshot = await poller.pollNow();
+        expect(snapshot.runs).toEqual([]);
+        expect(snapshot.last_error).toContain("act: request failed:");
+        expect(followed).toBe(0);
+      },
+    );
+  });
+
+  it.each([
+    "javascript:alert(1)",
+    "http://github.com/o/r/actions/runs/1",
+    "https://github.com.evil.example/o/r",
+    "https://evil.example/https://github.com/",
+  ])("does not include the link %s", async (html_url) => {
+    let bad = false;
+    const hub = fakeGitHub(() => json([upstreamRun(1, bad ? { html_url } : {})]));
+    const { poller } = makePoller({ fetchFn: hub.fetchFn });
+    const before = await poller.pollNow();
+    bad = true;
+    const after = await poller.pollNow();
+    expect(after.runs).toEqual(before.runs);
+    expect(after.last_error).toContain("act: GitHub answered with an unexpected body");
+  });
+
+  it("updates the ETag from a 304 that carries one", async () => {
+    let etag: string | undefined;
+    const hub = fakeGitHub(() =>
+      etag === undefined
+        ? json([upstreamRun(1)], { etag: '"one"' })
+        : new Response(null, { status: 304, headers: etag === "" ? {} : { etag } }),
+    );
+    const { poller } = makePoller({ fetchFn: hub.fetchFn });
+    await poller.pollNow();
+    etag = '"two"';
+    await poller.pollNow();
+    etag = "";
+    await poller.pollNow();
+    await poller.pollNow();
+    expect(hub.headersOf(3)["If-None-Match"]).toBe('"one"');
+    expect(hub.headersOf(6)["If-None-Match"]).toBe('"two"');
+    expect(hub.headersOf(9)["If-None-Match"]).toBe('"two"');
   });
 });
 

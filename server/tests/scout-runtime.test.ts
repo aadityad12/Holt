@@ -1,10 +1,14 @@
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { entrypointStartOptions } from "../src/index.js";
 import { shutdown, startServer, type StartOptions } from "../src/runtime.js";
 import { RunsPoller } from "../src/scout/runs.js";
 import { ScoutSync } from "../src/scout/sync.js";
 import { openDatabase } from "../src/db.js";
+import { setExactSecrets } from "../src/redact.js";
 import { createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
 
 function fakes() {
@@ -127,6 +131,61 @@ describe("scout services in startServer", () => {
   });
 });
 
+describe("who gets which credential", () => {
+  it("gives the poller github-dispatch only, and git no token at all", async () => {
+    const tokens = {
+      "github-read": "read-token-value-1111",
+      "github-dispatch": "dispatch-token-value-2222",
+      "ntfy-token": "ntfy-token-value-3333",
+    };
+    const credentials = makeTempDir();
+    for (const [name, value] of Object.entries(tokens)) {
+      writeFileSync(join(credentials, name), `${value}\n`, { mode: 0o600 });
+    }
+    // A `git` that records how it was run, and fails.
+    const bin = makeTempDir();
+    const record = join(bin, "record");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\n{ echo "ARGV $*"; env; } >> '${record}'\nexit 1\n`);
+    chmodSync(join(bin, "git"), 0o755);
+
+    const authorizations: (string | undefined)[] = [];
+    const github = createServer((request, response) => {
+      authorizations.push(request.headers.authorization);
+      response.writeHead(200).end('{"workflow_runs":[]}');
+    });
+    await new Promise<void>((resolve) => github.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(github.address() as AddressInfo).port}`;
+    const realFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input, init) =>
+      realFetch(String(input).replace("https://api.github.com", base), init),
+    );
+    const server = await startServer(makeConfig(makeTempDir()), {
+      env: { CREDENTIALS_DIRECTORY: credentials, PATH: `${bin}:/usr/bin:/bin` },
+      logStream: createLogCapture().stream,
+      startBackground: true,
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(authorizations).toHaveLength(3);
+        expect(readFileSync(record, "utf8")).toContain("ARGV ");
+      });
+    } finally {
+      await server.close();
+      github.closeAllConnections();
+      github.close();
+      vi.restoreAllMocks();
+      setExactSecrets([]);
+    }
+    expect(authorizations).toEqual(Array(3).fill(`Bearer ${tokens["github-dispatch"]}`));
+    const ran = readFileSync(record, "utf8");
+    expect(ran).toContain("clone");
+    expect(ran).toContain(`CREDENTIALS_DIRECTORY=${credentials}`);
+    for (const value of Object.values(tokens)) {
+      expect(ran).not.toContain(value);
+    }
+  });
+});
+
 describe("the entrypoint's start options", () => {
   it("requires credentials and starts the background work", () => {
     const env = { PATH: "/usr/bin" };
@@ -135,6 +194,11 @@ describe("the entrypoint's start options", () => {
       requireCredentials: true,
       startBackground: true,
     });
+  });
+
+  it("ignores HOLT_SCOUT_BACKGROUND=0 in production", () => {
+    const env = { NODE_ENV: "production", HOLT_SCOUT_BACKGROUND: "0" };
+    expect(entrypointStartOptions(env).startBackground).toBe(true);
   });
 
   it("turns the background work off with HOLT_SCOUT_BACKGROUND=0 only", () => {

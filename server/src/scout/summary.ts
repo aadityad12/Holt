@@ -25,11 +25,25 @@ export function emptySummary(): SummaryBody {
   };
 }
 
-/** A copy of `item` without the heavy fields. The item itself is not changed. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * A copy of `item` without the heavy fields, `followup.patch` included. The
+ * item itself is not changed.
+ */
 function stripped(item: InboxItem): InboxItem {
-  return Object.fromEntries(
+  const copy = Object.fromEntries(
     Object.entries(item).filter(([key]) => !HEAVY_ITEM_KEYS.has(key)),
   ) as InboxItem;
+  const followup = copy["followup"];
+  if (isPlainObject(followup)) {
+    copy["followup"] = Object.fromEntries(
+      Object.entries(followup).filter(([key]) => key !== "patch"),
+    );
+  }
+  return copy;
 }
 
 export function buildSummary(data: DashboardPayload): SummaryBody {

@@ -3,6 +3,7 @@ import {
   isValidScoutSlug,
   parseDashboardJson,
   runsResponseSchema,
+  SCOUT_SLUG_RE,
   scoutItemResponseSchema,
   scoutSummaryResponseSchema,
   SUPPORTED_DASHBOARD_SCHEMA_VERSION,
@@ -232,5 +233,19 @@ describe("jitless parsing", () => {
     } finally {
       globalThis.Function = originalFunction;
     }
+  });
+});
+
+describe("the slug length limit", () => {
+  it("refuses a slug over 256 characters before matching it", () => {
+    const slug = (length: number) => `o__${"r".repeat(length - 6)}__1`;
+    expect(slug(256)).toHaveLength(256);
+    expect(isValidScoutSlug(slug(256))).toBe(true);
+    expect(isValidScoutSlug(slug(257))).toBe(false);
+
+    const test = vi.spyOn(SCOUT_SLUG_RE, "test");
+    expect(isValidScoutSlug("_".repeat(100_000))).toBe(false);
+    expect(test).not.toHaveBeenCalled();
+    test.mockRestore();
   });
 });

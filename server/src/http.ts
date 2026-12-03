@@ -309,7 +309,11 @@ export function buildApp(deps: AppDependencies): HoltApp {
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
       if (deps.scout !== undefined) {
-        registerScoutApi(api, { ...deps.scout, audit: signIn?.audit ?? refuseAudit });
+        registerScoutApi(api, {
+          ...deps.scout,
+          audit: signIn?.audit ?? refuseAudit,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
       }
     },
     { prefix: "/api" },
