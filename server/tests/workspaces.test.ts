@@ -1212,4 +1212,58 @@ describe("the active work table", () => {
       expect(store.find("o/r")).toBeUndefined();
     });
   });
+
+  it("links the reservation before sending pair so a crash mid-send still reconciles", async () => {
+    await withWorkspaces(async ({ h, start, activeRows }) => {
+      // Simulate process exit while GitHub fetch is in flight: dispatchAction never settles.
+      let releaseFetch!: () => void;
+      const inFlight = new Promise<void>((resolve) => {
+        releaseFetch = resolve;
+      });
+      let sent!: () => void;
+      const reachedGitHub = new Promise<void>((resolve) => {
+        sent = resolve;
+      });
+      h.github.mockImplementationOnce(async () => {
+        sent();
+        await inFlight;
+        return new Response(null, { status: 500 });
+      });
+      const pending = start();
+      await reachedGitHub;
+
+      // Before GitHub ever answers, active_work already references the pending row.
+      const rows = activeRows();
+      expect(rows).toMatchObject([{ repo: REPO, state: "reserved" }]);
+      expect(rows[0]!.pending_id).not.toBeNull();
+
+      // After a restart, the timed-out pending action clears the reservation automatically.
+      h.db
+        .prepare("UPDATE pending_actions SET status = 'timed_out' WHERE id = ?")
+        .run(Number(rows[0]!.pending_id));
+      expect(new ActiveWorkStore(h.db).find(REPO)).toBeUndefined();
+
+      releaseFetch();
+      await pending;
+    });
+  });
+
+  it("checks exact branch identity before sanitizing branch names for display", async () => {
+    await withWorkspaces(async ({ manager, state }) => {
+      const longExpected = `${"m".repeat(254)}…`;
+      state.status.branch = "fix/\u202ebranch";
+      state.status.unpushed_branches = ["m".repeat(300)];
+      // A 300-char branch truncates to longExpected for display, but is NOT the same ref.
+      await expect(manager.ensureWorkspace(REPO, longExpected)).rejects.toThrow(
+        /uncommitted changes or an unpushed branch/,
+      );
+      // Passing the exact raw ref succeeds and still sanitizes the returned display fields.
+      const prepared = await manager.ensureWorkspace(REPO, "m".repeat(300));
+      expect(prepared.status.branch).toBe("fix/\ufffdbranch");
+      expect(prepared.status.unpushed_branches).toEqual([longExpected]);
+      const listed = await manager.listWorkspaces();
+      expect(listed[0]!.status?.branch).toBe("fix/\ufffdbranch");
+      expect(listed[0]!.status?.unpushed_branches).toEqual([longExpected]);
+    });
+  });
 });

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   auditFindingSchema,
+  sanitizeWorkspaceStatus,
   workspacesResponseSchema,
   workspaceStatusSchema,
 } from "../src/index.js";
@@ -36,21 +37,29 @@ describe("workspace schemas", () => {
     expect(workspaceStatusSchema.safeParse({ ...status, size_kb: -1 }).success).toBe(false);
   });
 
-  it("cleans and cuts the branch names a clone chose", () => {
+  it("preserves exact branch names on parse and cleans them for display", () => {
     const hostile = "fix/\u001b[2J\u202e\u2066\u200b\u2028\u009b\ud800";
     const cleaned = `fix/\ufffd[2J${"\ufffd".repeat(6)}`;
-    const parsed = workspaceStatusSchema.parse({
+    const raw = workspaceStatusSchema.parse({
       ...status,
       branch: hostile,
       default_branch: "m".repeat(300),
       unpushed_branches: [hostile, "fix/1\u200b", "m".repeat(255), "é/topic."],
     });
-    expect(parsed.branch).toBe(cleaned);
-    expect(parsed.default_branch).toBe(`${"m".repeat(254)}…`);
+    expect(raw.branch).toBe(hostile);
+    expect(raw.default_branch).toBe("m".repeat(300));
+    const display = sanitizeWorkspaceStatus(raw);
+    expect(display.branch).toBe(cleaned);
+    expect(display.default_branch).toBe(`${"m".repeat(254)}…`);
     // Replaced, so it does not read as the branch "fix/1".
-    expect(parsed.unpushed_branches).toEqual([cleaned, "fix/1\ufffd", "m".repeat(255), "é/topic."]);
+    expect(display.unpushed_branches).toEqual([
+      cleaned,
+      "fix/1\ufffd",
+      "m".repeat(255),
+      "é/topic.",
+    ]);
     // The web client parses what the server already cleaned.
-    expect(workspaceStatusSchema.parse(parsed)).toEqual(parsed);
+    expect(workspaceStatusSchema.parse(display)).toEqual(display);
   });
 
   it("accepts a clone with no usable origin, and only an ASCII folder name", () => {

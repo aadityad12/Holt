@@ -69,7 +69,7 @@ export class ActiveWorkStore implements SessionRegistry {
   commit(work: ActiveWork): boolean {
     const result = this.db
       .prepare(
-        "UPDATE active_work SET state = 'active' " +
+        "UPDATE active_work SET state = 'active', pending_id = NULL " +
           "WHERE key = ? AND session_id = ? AND state = 'reserved'",
       )
       .run(work.key, work.id);

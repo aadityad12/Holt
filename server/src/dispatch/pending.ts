@@ -96,7 +96,6 @@ export class PendingStore {
   insert(key: string, action: string, dryRun = false): PendingActionDto | undefined {
     this.sweep();
     return this.transaction(() => {
-      // The unique index is per action, so this does not rest on it alone.
       const item = canonicalItemKey(key);
       const busy = this.db
         .prepare(`SELECT 1 FROM pending_actions WHERE canonical_item_key = ? AND ${UNFINISHED}`)

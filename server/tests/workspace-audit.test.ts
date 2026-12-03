@@ -670,7 +670,11 @@ describe("auditClone: the objects of a repository", () => {
     git(clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib");
     const path = join(clone, ".git", "modules", "lib", "objects", "info", "alternates");
     write(path, "/elsewhere\n");
-    expect(await findings(clone)).toContainEqual({ kind: "git_dir", path, detail: FOREIGN });
+    expect(await findings(clone)).toContainEqual({
+      kind: "git_dir",
+      path: join(clone, ".git", "modules"),
+      detail: FOREIGN,
+    });
   });
 });
 
@@ -886,7 +890,8 @@ describe("auditClone: the layout of the repository", () => {
     const module = join(clone, ".git", "modules", "deps", "lib");
     appendFileSync(join(module, "config"), "[core]\n\tfsmonitor = x\n");
     write(join(module, "hooks", "post-checkout"), "x", 0o755);
-    const found = (await findings(clone)).filter((f) => f.path.startsWith(module + "/"));
+    const modules = join(clone, ".git", "modules");
+    const found = (await findings(clone)).filter((f) => f.path === modules);
     expect(found.map((f) => f.key ?? f.kind).sort()).toEqual([
       "core.fsmonitor",
       "core.worktree",
@@ -905,7 +910,7 @@ describe("auditClone: the layout of the repository", () => {
     write(join(module, "config"), "[core]\n\tfsmonitor = /tmp/x\n");
     write(join(clone, "deps", "lib", ".git"), "gitdir: ../../.git/modules/deps/lib\n");
     expect(await findings(clone)).toMatchObject([
-      { path: join(module, "config"), key: "core.fsmonitor" },
+      { path: join(clone, ".git", "modules"), key: "core.fsmonitor" },
     ]);
   });
 
@@ -919,7 +924,7 @@ describe("auditClone: the layout of the repository", () => {
     git(clone, "init", "-q", "--bare", module);
     write(join(module, "config"), "[core]\n\tfsmonitor = x\n");
     rmSync(join(module, "hooks"), { recursive: true, force: true });
-    expect(await findings(clone)).toMatchObject([{ path: join(module, "config") }]);
+    expect(await findings(clone)).toMatchObject([{ path: join(clone, ".git", "modules") }]);
   });
 
   it("does not take a branch named config or HEAD for a repository", async () => {
@@ -1105,7 +1110,7 @@ describe("auditClone: an interrupted rebase or cherry-pick", () => {
     mkdirSync(join(module, "rebase-merge"));
     mkdirSync(join(clone, ".git", "worktrees", "w", "sequencer"), { recursive: true });
     expect((await findings(clone)).map((finding) => finding.path).sort()).toEqual([
-      join(module, "rebase-merge"),
+      join(clone, ".git", "modules"),
       join(clone, ".git", "worktrees", "w", "sequencer"),
     ]);
   });
@@ -1198,6 +1203,43 @@ describe("auditClone: names the clone chose", () => {
       ["config", join(clone, ".git", "config")],
       ["hook", gitfile],
       ["config", gitfile],
+    ]);
+  });
+
+  it("hides an initialized submodule's directory name under .git/modules too", async () => {
+    const clone = makeClone();
+    const module = join(clone, ".git", "modules", "SecretInitializedModule");
+    git(clone, "init", "-q", "--bare", module);
+    write(join(module, "config"), "[core]\n\tfsmonitor = x\n");
+    write(join(module, "hooks", "post-checkout"), "x", 0o755);
+    write(join(clone, "sub", ".git"), "gitdir: ../.git/modules/SecretInitializedModule\n");
+    const found = await findings(clone);
+    expect(JSON.stringify(found)).not.toContain("SecretInitializedModule");
+    expect(found.map((finding) => [finding.kind, finding.path])).toEqual([
+      ["hook", join(clone, ".git", "modules")],
+      ["config", join(clone, ".git", "modules")],
+    ]);
+  });
+
+  it.each(["01", "-1", "0x1", "1k"])(
+    "treats git integer boolean %s as enabling extensions.worktreeconfig",
+    async (truthy) => {
+      const clone = makeClone();
+      git(clone, "config", "--unset", "remote.origin.url");
+      config(clone, `[extensions]\n\tworktreeconfig = ${truthy}\n`);
+      write(
+        join(clone, ".git", "config.worktree"),
+        '[remote "origin"]\n\turl = https://github.com/o/r\n',
+      );
+      expect(await findings(clone)).toEqual([]);
+    },
+  );
+
+  it.each(["08", "maybe"])("reports an invalid extensions.worktreeconfig value %s", async (bad) => {
+    const clone = makeClone();
+    config(clone, `[extensions]\n\tworktreeconfig = ${bad}\n`);
+    expect(await findings(clone)).toMatchObject([
+      { kind: "config", key: "extensions.worktreeconfig", detail: "is not a valid boolean" },
     ]);
   });
 });

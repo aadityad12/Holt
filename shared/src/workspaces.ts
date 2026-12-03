@@ -7,16 +7,16 @@ z.config({ jitless: true });
 const MAX_REF_CHARS = 255;
 
 /**
- * A branch name from a clone, which `agent` chose: control, bidirectional and
+ * Sanitizes a branch name from a clone for display: control, bidirectional and
  * other invisible characters are replaced, and a long one is cut. Replaced and
  * not removed, so a changed name does not read as another branch.
  */
-const refName = z.string().transform((name) => {
+export function sanitizeRefName(name: string): string {
   const clean = name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, "\uFFFD");
   return clean.length <= MAX_REF_CHARS ? clean : `${clean.slice(0, MAX_REF_CHARS - 1)}…`;
-});
+}
 
-/** What `agentctl workspace-status` prints. */
+/** What `agentctl workspace-status` prints (exact raw ref names preserved). */
 export const workspaceStatusSchema = z.object({
   exists: z.boolean(),
   /** The clone folder's name as spelled on disk; absent when there is no clone. */
@@ -31,13 +31,23 @@ export const workspaceStatusSchema = z.object({
    */
   origin_url: z.string().nullable(),
   /** The checked-out branch; null when HEAD is detached or there is no clone. */
-  branch: refName.nullable(),
+  branch: z.string().nullable(),
   dirty: z.boolean(),
   /** Local branches with commits that no remote-tracking ref reaches. */
-  unpushed_branches: z.array(refName),
-  default_branch: refName.nullable(),
+  unpushed_branches: z.array(z.string()),
+  default_branch: z.string().nullable(),
   size_kb: z.number().int().nonnegative(),
 });
+
+/** Sanitizes branch names in a `WorkspaceStatus` before displaying them in the UI. */
+export function sanitizeWorkspaceStatus(status: WorkspaceStatus): WorkspaceStatus {
+  return {
+    ...status,
+    branch: status.branch === null ? null : sanitizeRefName(status.branch),
+    unpushed_branches: status.unpushed_branches.map(sanitizeRefName),
+    default_branch: status.default_branch === null ? null : sanitizeRefName(status.default_branch),
+  };
+}
 
 /**
  * `hook`: something in a hooks folder. `config`: a git setting that can run a

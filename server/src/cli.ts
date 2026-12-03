@@ -35,7 +35,7 @@ import {
 } from "./auth/sessions.js";
 import { assertDataDirUsable, DB_FILE_NAME, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { isEntrypoint } from "./entrypoint.js";
-import { migrate } from "./migrate.js";
+import { migrate, schemaVersion } from "./migrate.js";
 import {
   assertDistinctSocketFiles,
   checkSocketLock,
@@ -595,7 +595,7 @@ const SIGN_IN_TABLES: Requirement = {
 };
 
 const DISPATCH_TABLES: Requirement = {
-  met: (db) => hasPendingTable(db) && hasAuditTable(db),
+  met: (db) => schemaVersion(db) >= 7 && hasPendingTable(db) && hasAuditTable(db),
   missing: "pending actions table",
 };
 

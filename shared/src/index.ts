@@ -67,6 +67,8 @@ export {
   activeSessionSchema,
   auditFindingKindSchema,
   auditFindingSchema,
+  sanitizeRefName,
+  sanitizeWorkspaceStatus,
   workspacesResponseSchema,
   workspaceStatusSchema,
   workspaceSummarySchema,

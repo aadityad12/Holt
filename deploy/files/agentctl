@@ -356,11 +356,32 @@ def parse_config(data: bytes, shown: str) -> list[tuple[str, str | None]]:
     return entries
 
 
+INT64_MIN = -(1 << 63)
+INT64_MAX = (1 << 63) - 1
+GIT_INT_RE = re.compile(r"^([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$")
+GIT_INT_SCALE = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
+
+
 def git_bool(value: str | None) -> bool | None:
-    """A boolean as git reads one; None for anything else."""
-    if value is None or value.lower() in ("true", "yes", "on", "1"):
+    """A boolean as git reads one (config.c git_parse_maybe_bool); None otherwise."""
+    if value is None:
         return True
-    return False if value.lower() in ("false", "no", "off", "0", "") else None
+    lower = value.lower()
+    if lower in ("true", "yes", "on"):
+        return True
+    if lower in ("false", "no", "off", ""):
+        return False
+    match = GIT_INT_RE.fullmatch(value)
+    if match is None:
+        return None
+    sign, digits, suffix = match.groups()
+    base = 16 if digits.startswith(("0x", "0X")) else (8 if digits.startswith("0") else 10)
+    number = int(digits, base) * GIT_INT_SCALE[suffix.lower()]
+    if sign == "-":
+        number = -number
+    if number < INT64_MIN or number > INT64_MAX:
+        return None
+    return number != 0
 
 
 def read_settings(git_fd: int, path: str) -> list[tuple[str, str | None]]:
@@ -386,7 +407,10 @@ def read_settings(git_fd: int, path: str) -> list[tuple[str, str | None]]:
                 raise Failure(f"{shown} includes another file; git status was not run")
         found.append(entries)
     settings, worktree = found
-    enabled = git_bool(dict(settings).get("extensions.worktreeconfig", "false"))
+    raw_worktree = dict(settings).get("extensions.worktreeconfig", "false")
+    enabled = git_bool(raw_worktree)
+    if enabled is None:
+        raise Failure(f"{path}/config has an invalid extensions.worktreeconfig; git status was not run")
     return [*settings, *worktree] if enabled else settings
 
 
@@ -567,7 +591,7 @@ class Clone:
         result = self.run("symbolic-ref", "--quiet", "HEAD", accept=(0, 1))
         if result.returncode != 0:
             return None
-        return result.stdout.strip().removeprefix("refs/heads/")
+        return result.stdout.removesuffix("\n").removeprefix("refs/heads/")
 
     def dirty(self) -> bool:
         links = self.gitlinks()
@@ -647,7 +671,10 @@ class Clone:
 
     def unpushed_branches(self) -> list[str]:
         """Local branches with commits that no remote-tracking ref reaches."""
-        refs = self.run("for-each-ref", "--format=%(refname)", "refs/heads").stdout.splitlines()
+        # Split strictly on LF: Python's splitlines() also splits on Unicode line
+        # separators such as U+2028, which git allows inside a refname.
+        raw = self.run("for-each-ref", "--format=%(refname)", "refs/heads").stdout
+        refs = [ref for ref in raw.split("\n") if ref]
         unpushed = []
         for ref in refs:
             count = self.run("rev-list", "--count", ref, "--not", "--remotes", "--").stdout
@@ -659,7 +686,7 @@ class Clone:
         prefix = "refs/remotes/origin/"
         head = self.run("symbolic-ref", "--quiet", f"{prefix}HEAD", accept=(0, 1, 128))
         if head.returncode == 0:
-            return head.stdout.strip().removeprefix(prefix)
+            return head.stdout.removesuffix("\n").removeprefix(prefix)
         for name in ("main", "master"):
             found = self.run("show-ref", "--verify", "--quiet", prefix + name, accept=(0, 1))
             if found.returncode == 0:

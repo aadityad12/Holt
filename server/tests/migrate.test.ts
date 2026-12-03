@@ -434,16 +434,37 @@ describe("migrations", () => {
       expect(rows.slice(-3).map((row) => row.status)).toEqual([
         "dispatched",
         "timed_out",
-        "dispatched",
+        "timed_out",
       ]);
-      expect(() =>
-        db
-          .prepare(
-            "INSERT INTO pending_actions (key, canonical_item_key, action, dispatched_at, status) " +
-              "VALUES ('o/r#0007', 'o/r#7', 'pair', 'x', 'dispatched')",
-          )
-          .run(),
-      ).toThrow(/UNIQUE/);
+      for (const action of ["pair", "unpair"]) {
+        expect(() =>
+          db
+            .prepare(
+              "INSERT INTO pending_actions (key, canonical_item_key, action, dispatched_at, status) " +
+                "VALUES ('o/r#0007', 'o/r#7', ?, 'x', 'dispatched')",
+            )
+            .run(action),
+        ).toThrow(/UNIQUE/);
+      }
+      const planActive = db
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT 1 FROM pending_actions " +
+            "WHERE canonical_item_key = ? AND status IN ('dispatched', 'running')",
+        )
+        .all("o/r#7") as Array<{ detail: string }>;
+      expect(planActive.map((row) => row.detail).join(" ")).toContain(
+        "idx_pending_actions_active_item",
+      );
+      const planTimedOut = db
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT MAX(finished_at) FROM pending_actions " +
+            "WHERE canonical_item_key = ? AND action = ? AND id < ? " +
+            "AND status = 'timed_out' AND run_id IS NULL",
+        )
+        .all("o/r#7", "pair", 99) as Array<{ detail: string }>;
+      expect(planTimedOut.map((row) => row.detail).join(" ")).toContain(
+        "idx_pending_actions_timed_out_unclaimed",
+      );
     } finally {
       db.close();
     }

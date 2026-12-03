@@ -6,7 +6,12 @@
 import { randomBytes } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import type { AuditFinding, WorkspaceStatus, WorkspaceSummary } from "@holt/shared";
+import {
+  sanitizeWorkspaceStatus,
+  type AuditFinding,
+  type WorkspaceStatus,
+  type WorkspaceSummary,
+} from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
 import type { Db } from "../db.js";
 import { canonicalItemKey, isActKey } from "../dispatch/contract.js";
@@ -208,7 +213,7 @@ export class WorkspaceManager {
     if (status.dirty || status.unpushed_branches.some((branch) => branch !== expectedBranch)) {
       throw new WorkspaceDirtyError(repo);
     }
-    return { workspace: this.touch(repo), status };
+    return { workspace: this.touch(repo), status: sanitizeWorkspaceStatus(status) };
   }
 
   /**
@@ -282,7 +287,14 @@ export class WorkspaceManager {
       if (pair) {
         const sent = await this.options.dispatcher.dispatchAction(
           { key, action: "pair" },
-          contextOf(request),
+          {
+            ...contextOf(request),
+            // Link the reservation to the pending row in the same pre-send
+            // SQLite transaction so a crash mid-request still reconciles.
+            onPendingCreated: (pendingId) => {
+              this.options.sessions.holdUnconfirmed(session, pendingId);
+            },
+          },
         );
         if (!sent.ok) {
           // GitHub may be running an unconfirmed `pair`: the project stays held.
@@ -387,7 +399,7 @@ export class WorkspaceManager {
       summaries.push({
         ...row,
         dir,
-        status,
+        status: status === null ? null : sanitizeWorkspaceStatus(status),
         active_session: active === undefined ? null : { id: active.id, key: active.key },
         size_kb: status?.size_kb ?? null,
         audit_findings: await this.findings({ ...row, dir }),

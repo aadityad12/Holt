@@ -1569,8 +1569,36 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
             '[remote "origin"]\n\turl = https://github.com/o/other\n'
         )
         self.assertEqual(self.status()["origin_url"], "https://github.com/o/r")
-        git(self.dir, "config", "extensions.worktreeConfig", "true")
-        self.assertIsNone(self.status()["origin_url"])
+        for falsy in ["false", "00", "-0", "0x0", "0k"]:
+            with self.subTest(falsy=falsy):
+                git(self.dir, "config", "extensions.worktreeConfig", falsy)
+                self.assertEqual(self.status()["origin_url"], "https://github.com/o/r")
+        for truthy in ["true", "01", "-1", "0x1", "1k"]:
+            with self.subTest(truthy=truthy):
+                git(self.dir, "config", "extensions.worktreeConfig", truthy)
+                self.assertIsNone(self.status()["origin_url"])
+        base_config = Path(self.dir, ".git", "config").read_text()
+        for invalid in ["08", "maybe"]:
+            with self.subTest(invalid=invalid):
+                Path(self.dir, ".git", "config").write_text(
+                    base_config + f"\n[extensions]\n\tworktreeConfig = {invalid}\n"
+                )
+                code, out, err = call_agentctl(
+                    ["workspace-status", "o/r"], agentctl.run_command, self.root
+                )
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("invalid extensions.worktreeconfig", err)
+
+    def test_branch_with_unicode_line_separator_is_not_split(self) -> None:
+        self.make_clone()
+        weird = "fix/a\u2028b"
+        git(self.dir, "checkout", "-q", "-b", weird)
+        Path(self.dir, "x.txt").write_text("hi\n")
+        git(self.dir, "add", "x.txt")
+        git(self.dir, "commit", "-q", "-m", "unpushed")
+        status = self.status()
+        self.assertEqual(status["branch"], weird)
+        self.assertEqual(status["unpushed_branches"], [weird])
 
     def test_a_partial_clone_is_read_without_fetching(self) -> None:
         upstream = os.path.join(self.tmp.name, "upstream")
@@ -2274,10 +2302,18 @@ sudo() {
       case "${@: -1}" in
         /nonexistent-parent) printf '%s\n' "$PARENT_MODE" ;;
         /usr/local/bin/holtgit) printf '%s\n' "$HOLTGIT_MODE" ;;
+        *.verify-agent-probe.*/file) printf '%s\n' "$PROBE_FILE_MODE" ;;
+        *.verify-agent-probe.*) printf '%s\n' "$PROBE_DIR_MODE" ;;
         *) printf '%s\n' "$CLONES_MODE" ;;
       esac
       ;;
-    getfacl) printf '%s\n' "$ACL_STUB" ;;
+    getfacl)
+      case "${@: -1}" in
+        *.verify-agent-probe.*/file) printf '%s\n' "$PROBE_FILE_ACL" ;;
+        *.verify-agent-probe.*) printf '%s\n' "$PROBE_DIR_ACL" ;;
+        *) printf '%s\n' "$ACL_STUB" ;;
+      esac
+      ;;
     systemd-run)
       [[ -n $SANDBOX_LOG ]] && printf '%s\n' "$*" >>"$SANDBOX_LOG"
       case "$*" in
@@ -2298,7 +2334,14 @@ as_agent() {
   [[ -n $PROBE_LOG && $1 == rm ]] && printf '%s\n' "$*" >>"$PROBE_LOG"
   return 0
 }
-sh() { return "$OWNER_USE"; }
+test() {
+  case "$*" in
+    "-r "*.verify-agent-probe.*/file) return "$OWNER_READ" ;;
+    "-w "*.verify-agent-probe.*/file) return "$OWNER_WRITE_FILE" ;;
+    "-w "*.verify-agent-probe.*) return "$OWNER_WRITE_DIR" ;;
+    *) builtin test "$@" ;;
+  esac
+}
 expect_fail() {
   local name=$1
   shift
@@ -2307,10 +2350,16 @@ expect_fail() {
 as_holt() {
   case $1 in
     ls) return "$HOLT_LS" ;;
-    cat) return "$HOLT_CAT" ;;
-    sh) return "$HOLT_WRITE" ;;
+    test)
+      shift
+      case "$*" in
+        "-r "*.verify-agent-probe.*/file) return "$HOLT_READ" ;;
+        "! -w "*.verify-agent-probe.*/file) return "$HOLT_NO_WRITE" ;;
+        "! -w "*.verify-agent-probe.*) return "$HOLT_NO_DELETE" ;;
+        *) return 99 ;;
+      esac
+      ;;
     rm)
-      [[ ${@: -1} == *.verify-agent-probe.* ]] && return "$HOLT_DELETE"
       echo "removed as holt ${@: -1}"
       ;;
     mktemp)
@@ -2355,6 +2404,18 @@ CLONES_ACL = "\n".join(
 )
 
 
+PROBE_FILE_ACL = "\n".join(
+    [
+        "user::rw-",
+        "user:holt:r-x\t#effective:r--",
+        "group::rwx\t#effective:rw-",
+        "group:contrib:rwx\t#effective:rw-",
+        "mask::rw-",
+        "other::---",
+    ]
+)
+
+
 def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) -> list[str]:
     """Runs the block with `clones` in place of the real folder of the clones."""
     text = VERIFY_BOUNDARY.read_text()
@@ -2367,8 +2428,12 @@ def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) ->
         **os.environ,
         "PARENT_MODE": "directory 755 root:root",
         "CLONES_MODE": "directory 2770 agent:contrib",
+        "PROBE_DIR_MODE": "directory agent:contrib",
+        "PROBE_FILE_MODE": "regular file agent:contrib",
         "HOLTGIT_MODE": "regular file 755 root:root",
         "ACL_STUB": CLONES_ACL,
+        "PROBE_DIR_ACL": CLONES_ACL,
+        "PROBE_FILE_ACL": PROBE_FILE_ACL,
         "HOLT_LS": "0",
         "HOLT_MKTEMP": "1",
         "SANDBOX_SEEN": "listed\nrefused",
@@ -2376,10 +2441,12 @@ def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) ->
         "SANDBOX_LOG": "",
         "AGENT_SEEN": "made",
         "PROBE_LOG": "",
-        "HOLT_CAT": "0",
-        "HOLT_WRITE": "1",
-        "HOLT_DELETE": "1",
-        "OWNER_USE": "0",
+        "HOLT_READ": "0",
+        "HOLT_NO_WRITE": "0",
+        "HOLT_NO_DELETE": "0",
+        "OWNER_READ": "0",
+        "OWNER_WRITE_FILE": "0",
+        "OWNER_WRITE_DIR": "0",
         "SAFE_DIRECTORIES": f"{clones}/*",
         "GIT_REFUSAL": "",
         **overrides,
@@ -2418,10 +2485,14 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
                 "PASS  in the service sandbox holt cannot create files in /nonexistent-holt",
                 "PASS  in the service sandbox agentctl works",
                 "PASS  in a sandbox like the service's agent can create files in /nonexistent-holt",
+                "PASS  folders agent makes in /nonexistent-holt inherit the ACL for holt and contrib",
+                "PASS  files agent makes in /nonexistent-holt inherit read-only for holt and read-write for contrib",
                 "PASS  holt can read what agent makes in /nonexistent-holt",
                 "PASS  holt cannot write what agent makes in /nonexistent-holt",
                 "PASS  holt cannot delete what agent makes in /nonexistent-holt",
-                "PASS  you can read and write what agent makes in /nonexistent-holt",
+                "PASS  you can read what agent makes in /nonexistent-holt",
+                "PASS  you can write what agent makes in /nonexistent-holt",
+                "PASS  you can write in folders agent makes in /nonexistent-holt",
                 "PASS  you can list /nonexistent-holt",
                 "PASS  holtgit is 0755 root:root",
                 "PASS  your git config trusts the shared clones (safe.directory)",
@@ -2455,14 +2526,24 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
 
     def test_fails_when_what_agent_makes_does_not_inherit_the_acl(self) -> None:
         for key, value, name in [
-            ("HOLT_CAT", "1", "holt can read what agent makes"),
-            ("HOLT_WRITE", "0", "holt cannot write what agent makes"),
-            ("HOLT_DELETE", "0", "holt cannot delete what agent makes"),
-            ("OWNER_USE", "1", "you can read and write what agent makes"),
+            ("HOLT_READ", "1", "holt can read what agent makes"),
+            ("HOLT_NO_WRITE", "1", "holt cannot write what agent makes"),
+            ("HOLT_NO_DELETE", "1", "holt cannot delete what agent makes"),
+            ("OWNER_READ", "1", "you can read what agent makes"),
+            ("OWNER_WRITE_FILE", "1", "you can write what agent makes"),
+            ("OWNER_WRITE_DIR", "1", "you can write in folders agent makes"),
             ("AGENT_SEEN", "", "in a sandbox like the service's agent can create files"),
         ]:
             with self.subTest(key=key):
                 self.assertEqual(self.failed(**{key: value}), [f"{name} in /nonexistent-holt"])
+        for key, value, prefix in [
+            ("PROBE_DIR_MODE", "symbolic link agent:contrib", "folders agent makes in /nonexistent-holt"),
+            ("PROBE_FILE_MODE", "symbolic link agent:contrib", "files agent makes in /nonexistent-holt"),
+            ("PROBE_FILE_ACL", "user::rw-\nother::---", "files agent makes in /nonexistent-holt"),
+        ]:
+            with self.subTest(key=key):
+                (failure,) = self.failed(**{key: value})
+                self.assertTrue(failure.startswith(prefix), failure)
 
     def test_the_agent_probe_is_made_in_a_sandbox_and_always_removed(self) -> None:
         for seen in ["made", ""]:
@@ -2579,7 +2660,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             )
             lines = run_workspace_checks(clones)
             self.assertEqual(lines[-1], f"PASS  git works for you in {clones}/o__r")
-            self.assertEqual(len(lines), 17, lines)
+            self.assertEqual(len(lines), 21, lines)
             refused = run_workspace_checks(
                 clones, GIT_REFUSAL="fatal: detected dubious ownership in repository"
             )

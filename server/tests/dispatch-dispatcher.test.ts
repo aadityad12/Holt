@@ -312,4 +312,22 @@ describe("ActionDispatcher", () => {
     });
     expect(s.entries).toMatchObject([{ action: "action.dispatch", result: "refused", target: "" }]);
   });
+
+  it("runs onPendingCreated inside the pre-send transaction", async () => {
+    const s = setup();
+    const seen: number[] = [];
+    s.fetchFn.mockImplementation(async () => {
+      // By the time GitHub is called, the hook has already committed.
+      expect(seen).toHaveLength(1);
+      return new Response(null, { status: 204 });
+    });
+    const out = await s.dispatcher.dispatchAction(REQUEST, {
+      actor: "owner",
+      onPendingCreated: (id) => {
+        seen.push(id);
+      },
+    });
+    expect(out).toMatchObject({ ok: true });
+    expect(seen).toEqual([out.ok ? out.pending?.id : -1]);
+  });
 });

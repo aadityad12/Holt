@@ -281,9 +281,10 @@ remove_agent_probe() {
 
 # check_agent_writes CLONES    What agent makes under the service's sandbox and
 # umask must come out readable by holt, and by no more than that, and writable by
-# you: the default ACL does this. The probe is removed however the script ends.
+# you: the default ACL does this. Only agent writes inside the probe folder, so a
+# path swap there can never redirect a write under holt or owner credentials.
 check_agent_writes() {
-  local clones=$1 seen
+  local clones=$1 seen mode acl entry missing
   # A new name every time, so nothing that is there already is touched.
   AGENT_PROBE=$clones/.verify-agent-probe.$$.$RANDOM$RANDOM
   trap remove_agent_probe EXIT
@@ -297,14 +298,36 @@ check_agent_writes() {
     fail "in a sandbox like the service's agent can create files in $clones"
   else
     pass "in a sandbox like the service's agent can create files in $clones"
-    expect_ok "holt can read what agent makes in $clones" as_holt cat -- "$AGENT_PROBE/file"
-    # shellcheck disable=SC2016 # $1 expands inside sh -c, not here
-    expect_fail "holt cannot write what agent makes in $clones" \
-      as_holt sh -c 'echo holt >>"$1"' _ "$AGENT_PROBE/file"
-    expect_fail "holt cannot delete what agent makes in $clones" as_holt rm -f -- "$AGENT_PROBE/file"
-    # shellcheck disable=SC2016 # $1 expands inside sh -c, not here
-    expect_ok "you can read and write what agent makes in $clones" \
-      sh -c 'cat -- "$1/file" && echo owner >>"$1/file" && : >"$1/owner"' _ "$AGENT_PROBE"
+    mode=$(sudo stat -c '%F %U:%G' "$AGENT_PROBE" 2>/dev/null || true)
+    acl=$(sudo getfacl -cp "$AGENT_PROBE" 2>/dev/null || true)
+    missing=""
+    for entry in user:holt:r-x group:contrib:rwx mask::rwx other::--- \
+      default:user:holt:r-x default:group:contrib:rwx default:mask::rwx default:other::---; do
+      grep -qx "$entry" <<<"$acl" || missing+=" $entry"
+    done
+    if [[ $mode == "directory agent:contrib" && -z $missing ]]; then
+      pass "folders agent makes in $clones inherit the ACL for holt and contrib"
+    else
+      fail "folders agent makes in $clones inherit the ACL for holt and contrib (got ${mode:-missing}${missing:+, missing:$missing})"
+    fi
+    mode=$(sudo stat -c '%F %U:%G' "$AGENT_PROBE/file" 2>/dev/null || true)
+    acl=$(sudo getfacl -cp "$AGENT_PROBE/file" 2>/dev/null || true)
+    missing=""
+    for entry in $'user:holt:r-x\t#effective:r--' $'group:contrib:rwx\t#effective:rw-' \
+      mask::rw- other::---; do
+      grep -qx "$entry" <<<"$acl" || missing+=" ${entry%%$'\t'*}"
+    done
+    if [[ $mode == "regular file agent:contrib" && -z $missing ]]; then
+      pass "files agent makes in $clones inherit read-only for holt and read-write for contrib"
+    else
+      fail "files agent makes in $clones inherit read-only for holt and read-write for contrib (got ${mode:-missing}${missing:+, missing:$missing})"
+    fi
+    expect_ok "holt can read what agent makes in $clones" as_holt test -r "$AGENT_PROBE/file"
+    expect_ok "holt cannot write what agent makes in $clones" as_holt test ! -w "$AGENT_PROBE/file"
+    expect_ok "holt cannot delete what agent makes in $clones" as_holt test ! -w "$AGENT_PROBE"
+    expect_ok "you can read what agent makes in $clones" test -r "$AGENT_PROBE/file"
+    expect_ok "you can write what agent makes in $clones" test -w "$AGENT_PROBE/file"
+    expect_ok "you can write in folders agent makes in $clones" test -w "$AGENT_PROBE"
   fi
   remove_agent_probe
   trap - EXIT INT TERM

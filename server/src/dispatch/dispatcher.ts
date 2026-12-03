@@ -103,6 +103,11 @@ export interface DispatchContext {
   dryRun?: boolean;
   /** More audit detail, such as `sudo_user`. */
   auditDetail?: Readonly<Record<string, string>>;
+  /**
+   * Optional hook run inside the same SQLite transaction that creates the
+   * `pending_actions` row, before the request is sent to GitHub.
+   */
+  onPendingCreated?: (pendingId: number) => void;
 }
 
 /**
@@ -194,12 +199,13 @@ export class ActionDispatcher {
     try {
       started = store.transaction(() => {
         const pending = store.insert(inputs.key, inputs.action, dryRun);
-        if (
-          pending !== undefined &&
-          !this.record("action.dispatch_start", described, context, "ok", pending.id)
-        ) {
+        if (pending === undefined) {
+          return undefined;
+        }
+        if (!this.record("action.dispatch_start", described, context, "ok", pending.id)) {
           throw new AuditUnavailable();
         }
+        context.onPendingCreated?.(pending.id);
         return pending;
       });
     } catch (error) {

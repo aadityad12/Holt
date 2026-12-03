@@ -391,6 +391,9 @@ function distrusted(entry: ConfigEntry, repository: Repository): string | undefi
   if (section === "branch" && name === "merge") {
     return isBranchRef(value) ? undefined : "does not name a branch under refs/heads/";
   }
+  if (isWorktreeConfig(entry) && parseGitBool(entry.value) === undefined) {
+    return "is not a valid boolean";
+  }
   // A name git does not know is taken for an address or a path.
   return connects && value !== REMOTE ? "does not name the remote origin" : undefined;
 }
@@ -473,9 +476,38 @@ const isOriginAddress = ({ section, subsection, name }: ConfigEntry): boolean =>
 const isWorktreeConfig = ({ section, subsection, name }: ConfigEntry): boolean =>
   section === "extensions" && subsection === undefined && name === "worktreeconfig";
 
-/** True for what git reads as true. */
-const isTrue = (value: string | undefined): boolean =>
-  value === undefined || /^(true|yes|on|[1-9][0-9]*)$/i.test(value);
+const INT64_MIN = -(1n << 63n);
+const INT64_MAX = (1n << 63n) - 1n;
+const GIT_INT = /^([+-]?)(0[xX][0-9a-fA-F]+|0[0-7]*|[1-9][0-9]*)([kKmMgG]?)$/;
+const GIT_INT_SCALE: Readonly<Record<string, bigint>> = {
+  "": 1n,
+  k: 1024n,
+  m: 1024n * 1024n,
+  g: 1024n * 1024n * 1024n,
+};
+
+/** Parses a boolean as git's `git_parse_maybe_bool` does, or undefined if invalid. */
+function parseGitBool(value: string | undefined): boolean | undefined {
+  if (value === undefined) return true;
+  const lower = value.toLowerCase();
+  if (lower === "true" || lower === "yes" || lower === "on") return true;
+  if (lower === "false" || lower === "no" || lower === "off" || lower === "") return false;
+  const match = GIT_INT.exec(value);
+  if (match === null) return undefined;
+  const [, sign, digits, suffix] = match;
+  let number: bigint;
+  if (digits!.startsWith("0x") || digits!.startsWith("0X")) {
+    number = BigInt(digits!);
+  } else if (digits!.length > 1 && digits!.startsWith("0")) {
+    number = BigInt(`0o${digits!.slice(1)}`);
+  } else {
+    number = BigInt(digits!);
+  }
+  number *= GIT_INT_SCALE[suffix!.toLowerCase()]!;
+  if (sign === "-") number = -number;
+  if (number < INT64_MIN || number > INT64_MAX) return undefined;
+  return number !== 0n;
+}
 
 /** Where a path in a setting leads: the last folder held, and the name in it. */
 interface End {
@@ -632,9 +664,19 @@ class CloneScan {
       });
     }
     await this.worktrees(chain, repository);
-    await this.lookInto(dir, "modules", "git_dir", (modules, names) =>
-      this.modules([...chain, modules], names),
-    );
+    // Module folder names are chosen by the clone (for example via a submodule
+    // gitfile target), so report findings under .git/modules without echoing them.
+    await this.lookInto(dir, "modules", "git_dir", async (modules, names) => {
+      const previous = this.reportAs;
+      if (this.reportAs === undefined) {
+        this.reportAs = modules.path;
+      }
+      try {
+        await this.modules([...chain, modules], names);
+      } finally {
+        this.reportAs = previous;
+      }
+    });
   }
 
   /** A to-do list of `agent`'s runs its `exec` lines when you carry on. */
@@ -865,7 +907,13 @@ class CloneScan {
         }
         // git reads extensions from the main config file alone.
         if (name === "config" && depth === 0 && isWorktreeConfig(entry)) {
-          repository.worktreeConfig = isTrue(entry.value);
+          const parsed = parseGitBool(entry.value);
+          if (parsed !== undefined) {
+            repository.worktreeConfig = parsed;
+          } else {
+            repository.worktreeConfig = false;
+            repository.incomplete = true;
+          }
         }
         let why = distrusted(entry, repository);
         if (

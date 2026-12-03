@@ -18,8 +18,8 @@ UPDATE pending_actions SET canonical_item_key =
       END
   END;
 
--- Two spellings of one item may both be unfinished. The older one stays; the
--- others are given up on, as the timeout would.
+-- Two spellings or actions of one item may both be unfinished. The older one
+-- stays; the others are given up on, as the timeout would.
 UPDATE pending_actions SET
   status = 'timed_out',
   finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
@@ -29,11 +29,14 @@ WHERE status IN ('dispatched', 'running')
   AND EXISTS (
     SELECT 1 FROM pending_actions AS older
     WHERE older.canonical_item_key = pending_actions.canonical_item_key
-      AND older.action = pending_actions.action
       AND older.status IN ('dispatched', 'running')
       AND older.id < pending_actions.id
   );
 
 CREATE UNIQUE INDEX idx_pending_actions_active_item
-  ON pending_actions (action, canonical_item_key)
+  ON pending_actions (canonical_item_key)
   WHERE status IN ('dispatched', 'running');
+
+CREATE INDEX idx_pending_actions_timed_out_unclaimed
+  ON pending_actions (canonical_item_key, action, id)
+  WHERE status = 'timed_out' AND run_id IS NULL;
