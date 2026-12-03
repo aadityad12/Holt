@@ -1,0 +1,11 @@
+#!/bin/sh
+# git for the clones shared with the agent user, in /home/agent/oss-contrib.
+# agent can write inside their .git directories, so this turns off the hooks,
+# the file system monitor, the pager and a replaced ssh command:
+#
+#     holtgit push -u fork <branch>
+#
+# It does not cover every setting that can run a program. Check the clone first
+# with: holt-admin workspaces audit
+set -eu
+exec /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor= -c core.pager=cat -c core.sshCommand=ssh "$@"

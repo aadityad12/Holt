@@ -488,6 +488,33 @@ step_bridge() {
   visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
 }
 
+# What the owner needs to use the clones in /home/agent/oss-contrib that agent
+# owns: the holtgit wrapper, and git's permission to work in them.
+step_workspaces() {
+  ensure_file "$SCRIPT_DIR/bin/holtgit" /usr/local/bin/holtgit root root 0755
+  if [[ -z $OWNER || $OWNER == root ]]; then
+    skipped "no non-root owner user: git safe.directory was not set for the shared clones"
+    return
+  fi
+  local home git_version
+  home=$(getent passwd "$OWNER" | cut -d: -f6)
+  [[ -n $home ]] || die "owner user '$OWNER' has no home directory"
+  # Run as the owner, so root never writes inside the owner's home.
+  local owner_git=(runuser -u "$OWNER" -- env -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME
+    "HOME=$home" git -C / config --global)
+  local pattern='/home/agent/oss-contrib/*' current
+  # exit status 1 means the key is not set at all
+  current=$("${owner_git[@]}" --get-all safe.directory || [[ $? -eq 1 ]])
+  if ! grep -Fqx -- "$pattern" <<<"$current"; then
+    "${owner_git[@]}" --add safe.directory "$pattern"
+    changed
+  fi
+  git_version=$(git --version | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
+  if ! dpkg --compare-versions "$git_version" ge 2.46; then
+    WARNINGS+=("git $git_version does not match 'safe.directory = $pattern' (needs git 2.46 or newer): add each clone by name, or install a newer git")
+  fi
+}
+
 # Installs the systemd unit and the holt-admin command. It does not enable or
 # start the service: that needs the app in /opt/holt/app and a config file
 # (docs/operations.md).
@@ -736,6 +763,7 @@ step folders step_folders
 step tailscale step_tailscale
 step firewall step_firewall
 step agentctl-bridge step_bridge
+step workspaces step_workspaces
 step holt-service step_holt_service
 step guard step_guard
 step claude-settings step_claude_settings

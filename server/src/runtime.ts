@@ -27,6 +27,9 @@ import {
 } from "./sockets.js";
 import { getVersion } from "./version.js";
 import { existingWebDistDir } from "./web-static.js";
+import { ActiveWorkStore } from "./workspaces/active-work.js";
+import { createAgentctlRunner, type AgentctlRunner } from "./workspaces/agentctl.js";
+import { WorkspaceManager } from "./workspaces/manager.js";
 
 /**
  * The most time shutdown may take from the signal to the end of cleanup. The
@@ -98,6 +101,8 @@ export interface StartOptions {
   scoutSync?: ScoutSyncService;
   /** Replaces the runs poller. Tests inject one. */
   runsPoller?: RunsService;
+  /** Replaces the calls to `agentctl`. Tests inject one. */
+  agentctl?: AgentctlRunner;
 }
 
 interface ShutdownParts {
@@ -317,6 +322,14 @@ export async function startServer(
       },
       logger,
     });
+    const workspaces = new WorkspaceManager({
+      db,
+      runner: options.agentctl ?? createAgentctlRunner(),
+      dispatcher,
+      audit,
+      sessions: new ActiveWorkStore(db),
+      logger,
+    });
     // Local only until a runs poll happens, so it runs with or without the background work.
     pendingTracker.start();
     stopBackground = () => {
@@ -336,6 +349,7 @@ export async function startServer(
         submitUrl: config.submit_url,
       },
       actions: { dispatcher, store: pendingStore },
+      workspaces: { manager: workspaces },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     await app.ready();

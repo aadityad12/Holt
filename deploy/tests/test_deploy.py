@@ -3,9 +3,12 @@
 Run with: python3 -m unittest discover -s deploy/tests
 """
 
+import contextlib
 import getpass
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 import shutil
 import stat
@@ -25,6 +28,7 @@ UNIT = DEPLOY / "systemd" / "holt.service"
 HOLT_ADMIN = FILES / "holt-admin"
 VERIFY_BOUNDARY = DEPLOY / "verify-boundary.sh"
 ASKPASS = DEPLOY / "bin" / "holt-askpass"
+HOLTGIT = DEPLOY / "bin" / "holtgit"
 
 
 def load_script_module(name: str, path: Path):
@@ -92,7 +96,7 @@ class AgentctlTest(unittest.TestCase):
 
     def test_never_uses_a_shell(self) -> None:
         source = AGENTCTL.read_text()
-        for banned in ["subprocess", "os.system", "os.popen", "shell=True", "eval(", "exec("]:
+        for banned in ["os.system", "os.popen", "shell=True", "eval(", "exec(", "getoutput"]:
             with self.subTest(banned=banned):
                 self.assertNotIn(banned, source)
 
@@ -922,6 +926,610 @@ class VerifyBoundaryCredentialsTest(unittest.TestCase):
 
     def test_runs_the_check(self) -> None:
         self.assertIn("\ncheck_credentials\n", VERIFY_BOUNDARY.read_text())
+
+
+agentctl = load_script_module("holt_agentctl", AGENTCTL)
+
+BAD_REPOS = [
+    "../x",
+    "x/..",
+    "./x",
+    "x/.",
+    "../..",
+    "a b/c",
+    "o/r;rm",
+    "o/r/extra",
+    "",
+    "o",
+    "o/",
+    "/r",
+    "-o/r",
+    "o/-r",
+    "--upload-pack=id/r",
+    "o/r\n",
+    "o/r\0",
+    "o/$(id)",
+    "o\\r",
+    "https://github.com/o/r",
+    "o/" + "r" * 101,
+]
+
+
+class RecordingRunner:
+    """Stands in for the command runner: records argument lists, runs nothing."""
+
+    def __init__(self, returncode: int = 0) -> None:
+        self.calls: list[list[str]] = []
+        self.returncode = returncode
+
+    def __call__(self, argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        return subprocess.CompletedProcess(argv, self.returncode, "", "")
+
+
+def call_agentctl(argv: list[str], runner, root: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = agentctl.main(argv, runner=runner, root=root)
+    return code, out.getvalue(), err.getvalue()
+
+
+class AgentctlWorkspaceArgumentTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+
+    def test_bad_repositories_exit_2_and_run_nothing(self) -> None:
+        for command in ["clone", "workspace-status"]:
+            for repo in BAD_REPOS:
+                with self.subTest(command=command, repo=repo):
+                    runner = RecordingRunner()
+                    code, out, err = call_agentctl([command, repo], runner, self.root)
+                    self.assertEqual(code, 2, err)
+                    self.assertEqual(out, "")
+                    self.assertIn("bad repository name", err)
+                    self.assertEqual(runner.calls, [])
+                    self.assertEqual(os.listdir(self.root), [])
+
+    def test_exactly_one_argument_is_taken(self) -> None:
+        for command in ["clone", "workspace-status"]:
+            for args in [[], ["o/r", "o/r"], ["o/r", "--bare"], ["--", "o/r"]]:
+                with self.subTest(command=command, args=args):
+                    runner = RecordingRunner()
+                    code, out, _ = call_agentctl([command, *args], runner, self.root)
+                    self.assertEqual(code, 2)
+                    self.assertEqual(out, "")
+                    self.assertEqual(runner.calls, [])
+
+    def test_the_command_line_refuses_bad_repositories_too(self) -> None:
+        for repo in ["../x", "a b/c", "o/r;rm", "o/r/extra", ""]:
+            with self.subTest(repo=repo):
+                result = run_agentctl("clone", repo)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+
+    def test_names_github_allows_are_accepted(self) -> None:
+        for repo in ["o/r", "ggml-org/llama.cpp", "A_b/.github", "o/r.js", "duckdb/duckdb"]:
+            with self.subTest(repo=repo):
+                self.assertTrue(agentctl.is_repo(repo))
+
+    def test_the_workspace_root_is_fixed_for_the_command_line(self) -> None:
+        self.assertEqual(agentctl.WORKSPACE_ROOT, "/home/agent/oss-contrib")
+        source = AGENTCTL.read_text()
+        self.assertIn("sys.exit(main(sys.argv[1:]))", source)
+        self.assertNotIn("os.environ", source)
+
+
+class AgentctlCloneTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "oss-contrib")
+        os.mkdir(self.root)
+        self.dir = os.path.join(self.root, "o__r")
+        umask = os.umask(0o077)
+        self.addCleanup(os.umask, umask)
+
+    def test_runs_the_exact_clone_command_for_a_new_folder(self) -> None:
+        runner = RecordingRunner()
+        code, out, err = call_agentctl(["clone", "o/r"], runner, self.root)
+        self.assertEqual((code, out), (0, "cloned\n"), err)
+        self.assertEqual(
+            runner.calls,
+            [
+                [
+                    "/usr/bin/git",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "submodule.recurse=false",
+                    "-c",
+                    "protocol.allow=never",
+                    "-c",
+                    "protocol.https.allow=always",
+                    "-c",
+                    "credential.helper=",
+                    "clone",
+                    "--filter=blob:none",
+                    "--",
+                    "https://github.com/o/r",
+                    self.dir,
+                ]
+            ],
+        )
+
+    def test_clears_the_services_umask_so_group_contrib_can_use_the_clone(self) -> None:
+        seen = []
+
+        def runner(argv, timeout):
+            previous = os.umask(0)
+            os.umask(previous)
+            seen.append(previous)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        call_agentctl(["clone", "o/r"], runner, self.root)
+        self.assertEqual(seen, [0o002])
+
+    def test_never_clones_over_an_existing_folder(self) -> None:
+        os.mkdir(self.dir)
+        runner = RecordingRunner()
+        code, out, err = call_agentctl(["clone", "o/r"], runner, self.root)
+        self.assertEqual((code, out), (0, "exists\n"), err)
+        self.assertEqual(runner.calls, [])
+
+    def test_refuses_a_symlink_or_a_file_in_place_of_the_folder(self) -> None:
+        elsewhere = os.path.join(self.tmp.name, "elsewhere")
+        os.mkdir(elsewhere)
+        for label, make in [
+            ("symlink to a folder", lambda: os.symlink(elsewhere, self.dir)),
+            ("dangling symlink", lambda: os.symlink("/nonexistent-holt", self.dir)),
+            ("file", lambda: Path(self.dir).write_text("x")),
+        ]:
+            for command in ["clone", "workspace-status"]:
+                with self.subTest(label=label, command=command):
+                    make()
+                    runner = RecordingRunner()
+                    code, out, err = call_agentctl([command, "o/r"], runner, self.root)
+                    os.unlink(self.dir)
+                    self.assertEqual((code, out), (1, ""))
+                    self.assertIn("is not a real directory", err)
+                    self.assertEqual(runner.calls, [])
+
+    def test_refuses_a_workspace_root_that_is_a_symlink_or_missing(self) -> None:
+        link = os.path.join(self.tmp.name, "link")
+        os.symlink(self.root, link)
+        for root, message in [
+            (link, "is not a real directory"),
+            (os.path.join(self.tmp.name, "missing"), "does not exist"),
+        ]:
+            with self.subTest(root=root):
+                runner = RecordingRunner()
+                code, out, err = call_agentctl(["clone", "o/r"], runner, root)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn(message, err)
+                self.assertEqual(runner.calls, [])
+
+    def test_a_failed_clone_is_not_reported_as_cloned(self) -> None:
+        code, out, err = call_agentctl(["clone", "o/r"], RecordingRunner(128), self.root)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("git clone failed with status 128", err)
+
+    def test_git_gets_a_fixed_environment_with_no_credentials(self) -> None:
+        os.environ["HOLT_TEST_LEAK"] = "1"
+        self.addCleanup(os.environ.pop, "HOLT_TEST_LEAK")
+        env = agentctl.git_env()
+        self.assertNotIn("HOLT_TEST_LEAK", env)
+        self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/dev/null")
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
+
+    def test_the_runner_passes_arguments_as_they_are_and_stops_a_slow_command(self) -> None:
+        printed = agentctl.run_command(["/usr/bin/printf", "%s", "$(id);x"], timeout=10)
+        self.assertEqual(printed.stdout, "$(id);x")
+        with self.assertRaisesRegex(agentctl.Failure, "did not finish in time"):
+            agentctl.run_command(["/usr/bin/sleep", "30"], timeout=0.2)
+
+
+def git(directory: str, *args: str) -> str:
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    return subprocess.run(
+        ["git", "-C", directory, *args], capture_output=True, text=True, check=True, env=env
+    ).stdout
+
+
+def commit(directory: str, name: str) -> None:
+    Path(directory, name).write_text(name)
+    git(directory, "add", name)
+    git(directory, "commit", "-q", "-m", name)
+
+
+class AgentctlWorkspaceStatusTest(unittest.TestCase):
+    """Real git, in temporary repositories."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "oss-contrib")
+        os.mkdir(self.root)
+        self.dir = os.path.join(self.root, "o__r")
+
+    def make_clone(self) -> None:
+        upstream = os.path.join(self.tmp.name, "upstream")
+        os.mkdir(upstream)
+        git(upstream, "init", "-q", "-b", "main")
+        commit(upstream, "README")
+        git(self.tmp.name, "clone", "-q", upstream, self.dir)
+
+    def status(self) -> dict:
+        code, out, err = call_agentctl(
+            ["workspace-status", "o/r"], agentctl.run_command, self.root
+        )
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def test_a_missing_folder(self) -> None:
+        self.assertEqual(
+            self.status(),
+            {
+                "exists": False,
+                "branch": None,
+                "dirty": False,
+                "unpushed_branches": [],
+                "default_branch": None,
+                "size_kb": 0,
+            },
+        )
+
+    def test_a_clean_clone(self) -> None:
+        self.make_clone()
+        status = self.status()
+        size = status.pop("size_kb")
+        self.assertEqual(
+            status,
+            {
+                "exists": True,
+                "branch": "main",
+                "dirty": False,
+                "unpushed_branches": [],
+                "default_branch": "main",
+            },
+        )
+        self.assertGreater(size, 0)
+
+    def test_modified_and_untracked_files_are_dirty(self) -> None:
+        self.make_clone()
+        Path(self.dir, "new").write_text("x")
+        self.assertTrue(self.status()["dirty"])
+        # The clone's own config cannot hide an untracked file.
+        git(self.dir, "config", "status.showUntrackedFiles", "no")
+        self.assertTrue(self.status()["dirty"])
+        os.unlink(os.path.join(self.dir, "new"))
+        self.assertFalse(self.status()["dirty"])
+        Path(self.dir, "README").write_text("changed")
+        self.assertTrue(self.status()["dirty"])
+
+    def test_branches_with_commits_on_no_remote_are_listed(self) -> None:
+        self.make_clone()
+        git(self.dir, "switch", "-q", "-c", "fix/1")
+        # A new branch with nothing of its own is not unpushed.
+        self.assertEqual(self.status()["unpushed_branches"], [])
+        commit(self.dir, "one")
+        git(self.dir, "switch", "-q", "-c", "fix/2", "main")
+        commit(self.dir, "two")
+        status = self.status()
+        self.assertEqual(status["unpushed_branches"], ["fix/1", "fix/2"])
+        self.assertEqual(status["branch"], "fix/2")
+        # Pushed to any remote, not only origin.
+        git(self.dir, "update-ref", "refs/remotes/fork/fix/1", "refs/heads/fix/1")
+        self.assertEqual(self.status()["unpushed_branches"], ["fix/2"])
+
+    def test_a_tag_with_a_branchs_name_does_not_confuse_it(self) -> None:
+        self.make_clone()
+        git(self.dir, "switch", "-q", "-c", "fix")
+        commit(self.dir, "one")
+        git(self.dir, "tag", "fix", "main")
+        status = self.status()
+        self.assertEqual(status["unpushed_branches"], ["fix"])
+        self.assertEqual(status["branch"], "fix")
+
+    def test_a_detached_head_has_no_branch(self) -> None:
+        self.make_clone()
+        git(self.dir, "switch", "-q", "--detach")
+        self.assertIsNone(self.status()["branch"])
+
+    def test_the_default_branch_falls_back_to_main_then_master(self) -> None:
+        self.make_clone()
+        git(self.dir, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+        self.assertEqual(self.status()["default_branch"], "main")
+        git(self.dir, "update-ref", "refs/remotes/origin/master", "refs/remotes/origin/main")
+        git(self.dir, "update-ref", "-d", "refs/remotes/origin/main")
+        self.assertEqual(self.status()["default_branch"], "master")
+        git(self.dir, "update-ref", "-d", "refs/remotes/origin/master")
+        self.assertIsNone(self.status()["default_branch"])
+
+    def test_a_default_branch_of_another_name(self) -> None:
+        self.make_clone()
+        git(self.dir, "update-ref", "refs/remotes/origin/release/v1", "HEAD")
+        git(
+            self.dir,
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/release/v1",
+        )
+        self.assertEqual(self.status()["default_branch"], "release/v1")
+
+    def test_a_fresh_repository_with_no_remote(self) -> None:
+        os.mkdir(self.dir)
+        git(self.dir, "init", "-q", "-b", "main")
+        empty = self.status()
+        self.assertEqual((empty["unpushed_branches"], empty["default_branch"]), ([], None))
+        commit(self.dir, "first")
+        self.assertEqual(self.status()["unpushed_branches"], ["main"])
+
+    def test_size_grows_with_the_files_and_ignores_symlink_targets(self) -> None:
+        self.make_clone()
+        before = self.status()["size_kb"]
+        outside = os.path.join(self.tmp.name, "big")
+        Path(outside).write_bytes(os.urandom(1024 * 1024))
+        os.symlink(outside, os.path.join(self.dir, "link"))
+        os.symlink(self.tmp.name, os.path.join(self.dir, "dirlink"))
+        self.assertLess(self.status()["size_kb"], before + 100)
+        Path(self.dir, "blob").write_bytes(os.urandom(512 * 1024))
+        self.assertGreaterEqual(self.status()["size_kb"], before + 512)
+
+    def test_planted_hooks_and_monitor_do_not_run(self) -> None:
+        self.make_clone()
+        marker = os.path.join(self.tmp.name, "ran")
+        script = os.path.join(self.tmp.name, "trap")
+        Path(script).write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        os.chmod(script, 0o755)
+        git(self.dir, "config", "core.fsmonitor", script)
+        shutil.copy(script, os.path.join(self.dir, ".git", "hooks", "post-index-change"))
+        git(self.dir, "config", "core.worktree", self.tmp.name)
+        os.utime(os.path.join(self.dir, "README"), (1, 1))
+        self.assertFalse(self.status()["dirty"])
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_folder_without_a_real_git_directory_is_an_error(self) -> None:
+        os.mkdir(self.dir)
+        for label, make in [
+            ("nothing", lambda: None),
+            ("gitfile", lambda: Path(self.dir, ".git").write_text("gitdir: /tmp\n")),
+        ]:
+            with self.subTest(label=label):
+                make()
+                runner = RecordingRunner()
+                code, out, err = call_agentctl(["workspace-status", "o/r"], runner, self.root)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("no real .git directory", err)
+                self.assertEqual(runner.calls, [])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read everything")
+    def test_a_root_that_cannot_be_read_is_an_error_not_a_missing_clone(self) -> None:
+        self.make_clone()
+        os.chmod(self.root, 0)
+        self.addCleanup(os.chmod, self.root, 0o755)
+        code, out, _ = call_agentctl(
+            ["workspace-status", "o/r"], RecordingRunner(), self.root
+        )
+        self.assertEqual((code, out), (1, ""))
+
+
+class HoltGitTest(unittest.TestCase):
+    def test_is_executable_posix_sh_with_the_fixed_settings(self) -> None:
+        self.assertTrue(os.access(HOLTGIT, os.X_OK))
+        lines = HOLTGIT.read_text().splitlines()
+        self.assertEqual(lines[0], "#!/bin/sh")
+        code = [line for line in lines if line and not line.startswith("#")]
+        self.assertEqual(
+            code,
+            [
+                "set -eu",
+                "exec /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor= "
+                '-c core.pager=cat -c core.sshCommand=ssh "$@"',
+            ],
+        )
+
+    def test_a_planted_hook_does_not_run_on_push_and_arguments_survive(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            clone = os.path.join(tmp, "clone")
+            remote = os.path.join(tmp, "remote.git")
+            os.mkdir(clone)
+            git(tmp, "init", "-q", "--bare", remote)
+            git(clone, "init", "-q", "-b", "main")
+            commit(clone, "file with space")
+            marker = os.path.join(tmp, "ran")
+            hook = Path(clone, ".git", "hooks", "pre-push")
+            hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+            hook.chmod(0o755)
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"}
+            subprocess.run(
+                [str(HOLTGIT), "-C", clone, "push", "-q", remote, "main"],
+                check=True,
+                capture_output=True,
+                env=env,
+            )
+            self.assertFalse(os.path.exists(marker))
+            listed = subprocess.run(
+                [str(HOLTGIT), "-C", clone, "ls-files"],
+                check=True,
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(listed.stdout, "file with space\n")
+
+
+class WorkspaceProvisionTest(unittest.TestCase):
+    def test_installs_holtgit_for_everyone_owned_by_root(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn(
+            'ensure_file "$SCRIPT_DIR/bin/holtgit" /usr/local/bin/holtgit root root 0755', source
+        )
+        self.assertIn("step workspaces step_workspaces", source)
+
+    def test_keeps_the_clone_folder_setup(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn("runuser -u agent -- install -d -m 2775 -g contrib", source)
+        self.assertIn("export OSS_CONTRIB_DIR=/home/agent/oss-contrib", source)
+
+    def run_step(self, owner: str, home: str, git_version: str = "2.53.0") -> list[str]:
+        source = PROVISION.read_text()
+        start = source.index("step_workspaces() {")
+        step = source[start : source.index("\n}\n", start) + 3]
+        stubs = r"""
+set -euo pipefail
+STATUS=unchanged
+WARNINGS=()
+die() { echo "die: $*"; exit 1; }
+changed() { STATUS=changed; }
+skipped() { STATUS=skipped; WARNINGS+=("$1"); }
+ensure_file() { echo "ensure_file ${*:2}"; }
+getent() { printf '%s:x:1000:1000::%s:/bin/bash\n' "$2" "$OWNER_HOME"; }
+# Runs the command as this user; "-u <owner> --" is checked and dropped.
+runuser() {
+  [[ $1 == -u && $2 == "$OWNER" && $3 == -- ]] || { echo "bad runuser: $*"; exit 1; }
+  shift 3
+  "$@"
+}
+dpkg() { [[ $(printf '%s\n%s\n' "$4" "$2" | sort -V | head -n1) == "$4" ]]; }
+git() {
+  if [[ $1 == --version ]]; then echo "git version $GIT_VERSION_STUB"; else command git "$@"; fi
+}
+"""
+        script = (
+            stubs
+            + step
+            + "step_workspaces\necho \"status $STATUS\"\n"
+            + 'printf "warning %s\\n" "${WARNINGS[@]}"\n'
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={
+                **os.environ,
+                "OWNER": owner,
+                "OWNER_HOME": home,
+                "SCRIPT_DIR": str(DEPLOY),
+                "GIT_VERSION_STUB": git_version,
+            },
+        )
+        return result.stdout.splitlines()
+
+    def test_adds_safe_directory_for_the_owner_once(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            config = Path(home, ".gitconfig")
+            config.write_text("[safe]\n\tdirectory = /srv/other\n")
+            first = self.run_step("someone", home)
+            self.assertIn("status changed", first)
+            second = self.run_step("someone", home)
+            self.assertIn("status unchanged", second)
+            self.assertEqual(
+                config.read_text().count("directory = /home/agent/oss-contrib/*"), 1
+            )
+            self.assertIn("directory = /srv/other", config.read_text())
+
+    def test_works_for_an_owner_with_no_git_config_yet(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            self.assertIn("status changed", self.run_step("someone", home))
+            self.assertIn("/home/agent/oss-contrib/*", Path(home, ".gitconfig").read_text())
+
+    def test_warns_when_git_is_too_old_for_the_pattern(self) -> None:
+        with tempfile.TemporaryDirectory() as home:
+            lines = self.run_step("someone", home, git_version="2.43.0")
+            self.assertTrue(any("needs git 2.46 or newer" in line for line in lines), lines)
+
+    def test_changes_no_git_config_without_an_owner(self) -> None:
+        for owner in ["", "root"]:
+            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as home:
+                lines = self.run_step(owner, home)
+                self.assertIn("status skipped", lines)
+                self.assertEqual(os.listdir(home), [])
+
+
+WORKSPACE_STUBS = r"""
+FAILED=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
+sudo() {
+  case "$1" in
+    stat)
+      case "${@: -1}" in
+        /home/agent/oss-contrib) printf '%s\n' "$CLONES_MODE" ;;
+        /usr/local/bin/holtgit) printf '%s\n' "$HOLTGIT_MODE" ;;
+      esac
+      ;;
+    rm) echo "removed ${@: -1}" ;;
+    *) return 99 ;;
+  esac
+}
+as_holt() { return "$HOLT_TOUCH"; }
+git() { printf '%s\n' "$SAFE_DIRECTORIES"; }
+"""
+
+
+def run_workspace_checks(**overrides: str) -> list[str]:
+    text = VERIFY_BOUNDARY.read_text()
+    block = text[text.index("# begin check_workspaces") : text.index("# end check_workspaces")]
+    env = {
+        **os.environ,
+        "CLONES_MODE": "directory 2775 agent:contrib",
+        "HOLTGIT_MODE": "regular file 755 root:root",
+        "HOLT_TOUCH": "1",
+        "SAFE_DIRECTORIES": "/home/agent/oss-contrib/*",
+        **overrides,
+    }
+    result = subprocess.run(
+        ["bash", "-c", "set -uo pipefail\n" + WORKSPACE_STUBS + block + "\ncheck_workspaces\n"],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    return result.stdout.splitlines()
+
+
+class VerifyBoundaryWorkspacesTest(unittest.TestCase):
+    def test_passes_when_the_clones_are_set_up(self) -> None:
+        self.assertEqual(
+            run_workspace_checks(),
+            [
+                "PASS  /home/agent/oss-contrib is 2775 agent:contrib",
+                "PASS  holt cannot create files in /home/agent/oss-contrib",
+                "PASS  holtgit is 0755 root:root",
+                "PASS  your git config trusts the shared clones (safe.directory)",
+            ],
+        )
+
+    def test_fails_when_holt_can_write_there_and_cleans_up(self) -> None:
+        lines = run_workspace_checks(HOLT_TOUCH="0")
+        self.assertIn("FAIL  holt cannot create files in /home/agent/oss-contrib", lines)
+        self.assertIn("removed /home/agent/oss-contrib/.verify-probe", lines)
+
+    def test_fails_on_a_wrong_mode_wrapper_or_git_config(self) -> None:
+        lines = run_workspace_checks(
+            CLONES_MODE="directory 755 agent:agent",
+            HOLTGIT_MODE="regular file 775 agent:agent",
+            SAFE_DIRECTORIES="/srv/other",
+        )
+        self.assertEqual(sum(line.startswith("FAIL  ") for line in lines), 3, lines)
+
+    def test_runs_the_check(self) -> None:
+        self.assertIn("\ncheck_workspaces\n", VERIFY_BOUNDARY.read_text())
 
 
 if __name__ == "__main__":

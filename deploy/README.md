@@ -22,10 +22,30 @@ up phone notifications.
 
 `holt` can do exactly one thing as `agent`: run
 `/usr/local/libexec/holt/agentctl`, through the rule in
-`/etc/sudoers.d/holt-agentctl`. Today that program only has `ping`.
+`/etc/sudoers.d/holt-agentctl`. That program has `ping`, `clone <owner/repo>`
+and `workspace-status <owner/repo>`, and checks every argument itself.
 
 Your own login user joins group `contrib`, so you can work in the same clones.
 Log out and back in once for that to take effect.
+
+## The shared clones
+
+`provision.sh` creates `/home/agent/oss-contrib` (`agent:contrib`, `2775`),
+installs `/usr/local/bin/holtgit` and adds
+`safe.directory = /home/agent/oss-contrib/*` to your git config, so git agrees to
+work in clones that `agent` owns. That pattern needs git 2.46 or newer; the
+script warns when git is older.
+
+Because `agent` can write inside `.git/`, check the clones before you run git in
+them, and push with `holtgit`, which turns hooks off:
+
+```bash
+holt-admin workspaces audit      # as your own login user
+holtgit -C /home/agent/oss-contrib/<owner>__<repo> push -u fork <branch>
+```
+
+See [docs/operations.md](../docs/operations.md), "Workspaces", for what the audit
+covers and what `holtgit` does not.
 
 ## Before you start
 

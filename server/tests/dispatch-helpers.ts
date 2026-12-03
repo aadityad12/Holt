@@ -15,6 +15,7 @@ import { migrate } from "../src/migrate.js";
 import { setExactSecrets } from "../src/redact.js";
 import { RunsPoller } from "../src/scout/runs.js";
 import { DEFAULT_ENABLED_ACTIONS } from "../src/config.js";
+import type { WorkspaceServices } from "../src/workspaces/routes.js";
 import { allowEveryone, createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
 
 export const ORIGIN = "https://holt.example.ts.net";
@@ -80,6 +81,12 @@ export interface HarnessOptions {
   credential?: Secret | undefined;
   /** Replaces the audit function the dispatcher writes with. */
   wrapAudit?: (audit: AuditFn) => AuditFn;
+  /** Adds the workspace routes, built on the harness's database and dispatcher. */
+  workspaces?: (parts: {
+    db: Db;
+    dispatcher: ActionDispatcher;
+    audit: AuditFn;
+  }) => WorkspaceServices;
 }
 
 /** The whole app with a real database and sign-in; GitHub and the data sync are fakes. */
@@ -140,6 +147,9 @@ export async function withActions(
     logger,
     signIn: { publicOrigin: ORIGIN, identity: allowEveryone, audit, now },
     actions: { dispatcher, store },
+    ...(options.workspaces === undefined
+      ? {}
+      : { workspaces: options.workspaces({ db, dispatcher, audit }) }),
   });
   try {
     const paired = await app.inject({

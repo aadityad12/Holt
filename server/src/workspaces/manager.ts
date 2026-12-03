@@ -1,0 +1,340 @@
+/**
+ * One reusable clone per project under `OSS_CONTRIB_DIR`, by the rules of the
+ * `/contribute` skill, and the start and drop of work on an item. Holt never
+ * writes inside a clone: `agentctl` makes it, as `agent`.
+ */
+import { randomBytes } from "node:crypto";
+import { readdir } from "node:fs/promises";
+import { join } from "node:path";
+import type { AuditFinding, WorkspaceStatus, WorkspaceSummary } from "@holt/shared";
+import type { AuditFn, AuditResult } from "../audit.js";
+import type { Db } from "../db.js";
+import { isActKey } from "../dispatch/contract.js";
+import type { ActionDispatcher, DispatchContext } from "../dispatch/dispatcher.js";
+import { redactText } from "../redact.js";
+import type { ActiveWork, SessionRegistry } from "./active-work.js";
+import { AgentctlError, type AgentctlRunner } from "./agentctl.js";
+import { auditClone } from "./audit-clone.js";
+import { cloneFolderName, DEFAULT_CONTRIB_DIR, isWorkspaceRepo } from "./repo.js";
+
+/** The suggestion statuses `pair` accepts (`pair()` in oss-scout's `scout/act.py`). */
+export const PAIRABLE_STATUSES: ReadonlySet<string> = new Set(["suggested", "ready", "approved"]);
+
+const MAX_AUDIT_TEXT_CHARS = 140;
+
+export type WorkspaceErrorStatus = 400 | 409 | 413 | 502 | 503;
+
+/** A refusal with the HTTP status it stands for. The message is safe to show. */
+export class WorkspaceError extends Error {
+  override readonly name: string = "WorkspaceError";
+
+  constructor(
+    readonly status: WorkspaceErrorStatus,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export function dirtyMessage(repo: string): string {
+  return `The clone for ${repo} has uncommitted changes or an unpushed branch. Open the owner shell to deal with it.`;
+}
+
+/** The skill's "stop and ask" rule. */
+export class WorkspaceDirtyError extends WorkspaceError {
+  override readonly name = "WorkspaceDirtyError";
+
+  constructor(repo: string) {
+    super(409, dirtyMessage(repo));
+  }
+}
+
+export interface WorkspaceRecord {
+  repo: string;
+  dir: string;
+  created_at: string;
+  last_used_at: string;
+}
+
+export interface Workspace {
+  workspace: WorkspaceRecord;
+  status: WorkspaceStatus;
+}
+
+export interface WorkRequest {
+  /** `owner/repo#number`. */
+  key: string;
+  /** Who asked: from the session or the operating system, never from the request. */
+  actor: string;
+  peer?: string;
+}
+
+export interface StartWorkRequest extends WorkRequest {
+  /** The `owner/repo` of `key`. */
+  repo: string;
+  /** The item's status in the synced data. */
+  suggestionStatus: string;
+  /** The item's own branch, which may hold unpushed commits. */
+  expectedBranch?: string;
+}
+
+export type StartWorkOutcome =
+  | ({ ok: true; session: ActiveWork; pair_dispatched: boolean } & Workspace)
+  | { ok: false; status: WorkspaceErrorStatus; error: string; session?: ActiveWork };
+
+export type DropWorkOutcome =
+  | { ok: true; released: ActiveWork | undefined }
+  | { ok: false; status: WorkspaceErrorStatus; error: string };
+
+export interface WorkspaceManagerOptions {
+  db: Db;
+  runner: AgentctlRunner;
+  dispatcher: Pick<ActionDispatcher, "dispatchAction">;
+  audit: AuditFn;
+  sessions: SessionRegistry;
+  /** Where the clones are. `agentctl` has this folder built in; tests change it. */
+  contribDir?: string;
+  now?: () => number;
+  logger?: { warn: (fields: object, message: string) => void };
+}
+
+function repoOfKey(key: string): string {
+  return key.slice(0, key.indexOf("#"));
+}
+
+function contextOf(request: WorkRequest): DispatchContext {
+  return {
+    actor: request.actor,
+    ...(request.peer === undefined ? {} : { peer: request.peer }),
+  };
+}
+
+function shortText(text: string): string {
+  return redactText(text)
+    .slice(0, MAX_AUDIT_TEXT_CHARS)
+    .replace(/[^\x20-\x7e]/g, "?");
+}
+
+export class WorkspaceManager {
+  private readonly contribDir: string;
+  private readonly now: () => number;
+  /** Starts still running, so a second one cannot slip in before the first is registered. */
+  private readonly starting = new Map<string, ActiveWork>();
+
+  constructor(private readonly options: WorkspaceManagerOptions) {
+    this.contribDir = options.contribDir ?? DEFAULT_CONTRIB_DIR;
+    this.now = options.now ?? Date.now;
+  }
+
+  /**
+   * Makes sure the project is cloned, once, and that its clone is free to work
+   * in: nothing uncommitted, and no unpushed branch but `expectedBranch`.
+   * Throws WorkspaceError, or WorkspaceDirtyError for a clone that is not free.
+   */
+  async ensureWorkspace(repo: string, expectedBranch?: string): Promise<Workspace> {
+    if (!isWorkspaceRepo(repo)) {
+      throw new WorkspaceError(400, "bad repository name");
+    }
+    const dir = join(this.contribDir, cloneFolderName(repo));
+    // `a__b/c` and `a/b__c` would share a folder.
+    if (
+      this.options.db
+        .prepare("SELECT 1 FROM workspaces WHERE dir = ? AND repo <> ?")
+        .get(dir, repo) !== undefined
+    ) {
+      throw new WorkspaceError(409, `the clone folder of ${repo} belongs to another project`);
+    }
+    let status: WorkspaceStatus;
+    try {
+      await this.options.runner.clone(repo);
+      status = await this.options.runner.workspaceStatus(repo);
+    } catch (error) {
+      if (!(error instanceof AgentctlError)) {
+        throw error;
+      }
+      this.options.logger?.warn({ reason: error.message }, "agentctl failed");
+      throw new WorkspaceError(502, error.message);
+    }
+    if (!status.exists) {
+      throw new WorkspaceError(502, `the clone for ${repo} is missing`);
+    }
+    const workspace = this.remember(repo, dir);
+    if (status.dirty || status.unpushed_branches.some((branch) => branch !== expectedBranch)) {
+      throw new WorkspaceDirtyError(repo);
+    }
+    return { workspace, status };
+  }
+
+  /**
+   * Prepares the clone, tells the scout (`pair`, for a status it accepts) and
+   * only then marks the work active. When any step is refused, nothing is
+   * marked active.
+   */
+  async startWork(request: StartWorkRequest): Promise<StartWorkOutcome> {
+    const { key, repo, suggestionStatus, expectedBranch } = request;
+    if (!isActKey(key)) {
+      return this.refuseStart(request, 400, "bad key");
+    }
+    if (!isWorkspaceRepo(repo) || repoOfKey(key) !== repo) {
+      return this.refuseStart(request, 400, "the key is not an item of that repository");
+    }
+    const slot = repo.toLowerCase();
+    const held = this.starting.get(slot) ?? this.options.sessions.find(repo);
+    if (held !== undefined) {
+      return this.refuseActive(request, held);
+    }
+    const session: ActiveWork = { id: `work-${randomBytes(4).toString("hex")}`, key, repo };
+    this.starting.set(slot, session);
+    try {
+      let prepared: Workspace;
+      try {
+        prepared = await this.ensureWorkspace(repo, expectedBranch);
+      } catch (error) {
+        if (!(error instanceof WorkspaceError)) {
+          throw error;
+        }
+        return this.refuseStart(request, error.status, error.message);
+      }
+      const pair = PAIRABLE_STATUSES.has(suggestionStatus);
+      if (pair) {
+        const sent = await this.options.dispatcher.dispatchAction(
+          { key, action: "pair" },
+          contextOf(request),
+        );
+        if (!sent.ok) {
+          return this.refuseStart(request, sent.status, sent.error);
+        }
+      }
+      if (!this.options.sessions.register(session)) {
+        const taken = this.options.sessions.find(repo);
+        return taken === undefined
+          ? this.refuseStart(request, 409, "this item is already active")
+          : this.refuseActive(request, taken);
+      }
+      this.record("workspace.start", request, "ok", {
+        session_id: session.id,
+        pair_dispatched: pair,
+      });
+      return { ok: true, session, pair_dispatched: pair, ...prepared };
+    } finally {
+      this.starting.delete(slot);
+    }
+  }
+
+  /**
+   * Gives an item up: tells the scout (`unpair`) and ends its active work. When
+   * the dispatch is refused the work stays active, so it can be dropped again.
+   * The clone is left as it is.
+   */
+  async dropWork(request: WorkRequest): Promise<DropWorkOutcome> {
+    const { key } = request;
+    if (!isActKey(key)) {
+      this.record("workspace.drop", request, "refused", { reason: "bad key" });
+      return { ok: false, status: 400, error: "bad key" };
+    }
+    const repo = repoOfKey(key);
+    if (this.starting.has(repo.toLowerCase())) {
+      const error = `work is still starting in ${repo}; try again in a moment`;
+      this.record("workspace.drop", request, "refused", { reason: shortText(error) });
+      return { ok: false, status: 409, error };
+    }
+    const sent = await this.options.dispatcher.dispatchAction(
+      { key, action: "unpair" },
+      contextOf(request),
+    );
+    if (!sent.ok) {
+      const result = sent.status === 502 || sent.status === 503 ? "error" : "refused";
+      this.record("workspace.drop", request, result, { reason: shortText(sent.error) });
+      return { ok: false, status: sent.status, error: sent.error };
+    }
+    const released = this.options.sessions.release(key);
+    this.record("workspace.drop", request, "ok", {
+      ...(released === undefined ? {} : { session_id: released.id }),
+    });
+    return { ok: true, released };
+  }
+
+  /** Every project Holt has a clone of, with its state now. */
+  async listWorkspaces(): Promise<WorkspaceSummary[]> {
+    const rows = this.options.db
+      .prepare("SELECT repo, dir, created_at, last_used_at FROM workspaces ORDER BY repo")
+      .all() as WorkspaceRecord[];
+    const summaries: WorkspaceSummary[] = [];
+    // One at a time: each walks a whole clone.
+    for (const row of rows) {
+      let status: WorkspaceStatus | null = null;
+      try {
+        status = await this.options.runner.workspaceStatus(row.repo);
+      } catch (error) {
+        this.options.logger?.warn({ err: error }, "a workspace status could not be read");
+      }
+      const active = this.options.sessions.find(row.repo);
+      summaries.push({
+        ...row,
+        status,
+        active_session: active === undefined ? null : { id: active.id, key: active.key },
+        size_kb: status?.size_kb ?? null,
+        audit_findings: await this.findings(row.dir),
+      });
+    }
+    return summaries;
+  }
+
+  /** null when this process cannot read the clone, which is not the same as clean. */
+  private async findings(dir: string): Promise<AuditFinding[] | null> {
+    try {
+      await readdir(dir);
+    } catch {
+      return null;
+    }
+    try {
+      return (await auditClone(dir)).findings;
+    } catch (error) {
+      this.options.logger?.warn({ err: error }, "a workspace could not be audited");
+      return null;
+    }
+  }
+
+  private remember(repo: string, dir: string): WorkspaceRecord {
+    const at = new Date(this.now()).toISOString();
+    return this.options.db
+      .prepare(
+        "INSERT INTO workspaces (repo, dir, created_at, last_used_at) VALUES (?, ?, ?, ?) " +
+          "ON CONFLICT (repo) DO UPDATE SET dir = excluded.dir, " +
+          "last_used_at = excluded.last_used_at " +
+          "RETURNING repo, dir, created_at, last_used_at",
+      )
+      .get(repo, dir, at, at) as WorkspaceRecord;
+  }
+
+  private refuseActive(request: StartWorkRequest, held: ActiveWork): StartWorkOutcome {
+    const error = `${held.repo} already has an active session: ${held.id} (${held.key})`;
+    return { ...this.refuseStart(request, 409, error), session: held };
+  }
+
+  private refuseStart(
+    request: StartWorkRequest,
+    status: WorkspaceErrorStatus,
+    error: string,
+  ): StartWorkOutcome & { ok: false } {
+    const result = status === 502 || status === 503 ? "error" : "refused";
+    this.record("workspace.refused", request, result, { reason: shortText(error), status });
+    return { ok: false, status, error };
+  }
+
+  private record(
+    action: "workspace.start" | "workspace.refused" | "workspace.drop",
+    request: WorkRequest,
+    result: AuditResult,
+    detail: Readonly<Record<string, unknown>>,
+  ): void {
+    const key = shortText(typeof request.key === "string" ? request.key : "");
+    this.options.audit({
+      ...contextOf(request),
+      action,
+      target: key,
+      result,
+      detail: { key, ...detail },
+    });
+  }
+}

@@ -43,6 +43,8 @@ import {
   listenOnUnixSocket,
   MAX_SOCKET_PATH_BYTES,
 } from "./sockets.js";
+import { auditWorkspaces, formatReports } from "./workspaces/report.js";
+import { DEFAULT_CONTRIB_DIR } from "./workspaces/repo.js";
 
 /** Exit status for a bad command line (EX_USAGE in sysexits.h). */
 const EXIT_USAGE = 64;
@@ -75,9 +77,13 @@ commands:
   revoke <id>    sign one browser out now (revoke --all: every browser)
   dispatch --key <owner/repo#n> --action <action> [--title <text>] [--body <text>] [--dry-run]
                  start the data repository's act.yml for one item
+  workspaces audit [--dir <path>]
+                 scan the project clones for git hooks and settings that run programs
 
 The config file is read from $HOLT_CONFIG (default /etc/holt/config.toml).
 Run as the holt user: sudo -u holt holt-admin check
+Run workspaces audit as your own login user, which can read the clones; it
+needs no config.
 `;
 
 type CheckStatus = "PASS" | "FAIL" | "SKIP";
@@ -907,11 +913,57 @@ async function runCredentialsCheck(io: CliIo, sendTest: boolean): Promise<number
 }
 
 /** Runs one holt-admin command and returns the process exit code. */
+/** The `--dir` of `workspaces audit`, or undefined when the command line is not right. */
+function parseWorkspacesDir(args: readonly string[]): string | undefined {
+  if (args.length === 0) {
+    return DEFAULT_CONTRIB_DIR;
+  }
+  try {
+    const { values } = parseArgs({ args: [...args], options: { dir: { type: "string" } } });
+    return values.dir === "" ? undefined : values.dir;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Scans every clone for git traps and exits 1 when there is any finding, or
+ * when the folder cannot be read. It reads no config, database or credential
+ * and writes nothing, so it runs as whoever can read the clones: the owner.
+ */
+async function runWorkspacesAudit(io: CliIo, dir: string): Promise<number> {
+  const command = "workspaces audit";
+  let reports;
+  try {
+    reports = await auditWorkspaces(resolve(dir));
+  } catch (error) {
+    io.stderr.write(
+      `holt-admin ${command}: ${redactText(errorText(error))}\n` +
+        "Run it as your own login user, which can read the clones.\n",
+    );
+    return 1;
+  }
+  if (reports.length === 0) {
+    io.stdout.write(`no clones in ${resolve(dir)}\n`);
+    return 0;
+  }
+  io.stdout.write(formatReports(reports));
+  return reports.some((report) => report.findings.length > 0) ? 1 : 0;
+}
+
 export async function runCli(args: readonly string[], io: CliIo): Promise<number> {
   const [first, ...rest] = args;
   if (first === "-h" || first === "--help" || first === "help") {
     io.stdout.write(USAGE);
     return 0;
+  }
+  if (first === "workspaces" && rest[0] === "audit") {
+    const dir = parseWorkspacesDir(rest.slice(1));
+    if (dir === undefined) {
+      io.stderr.write(USAGE);
+      return EXIT_USAGE;
+    }
+    return runWorkspacesAudit(io, dir);
   }
   let command:
     "check" | "migrate" | "audit verify" | "credentials check" | "dispatch" | SignInCommand;

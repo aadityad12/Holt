@@ -95,6 +95,9 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   ],
   "action.run_matched": ["pending_id", "key", "action", "run_id", "status", "reason", "dry_run"],
   "action.run_finished": ["pending_id", "key", "action", "run_id", "status", "reason", "dry_run"],
+  "workspace.start": ["key", "session_id", "pair_dispatched"],
+  "workspace.refused": ["key", "reason", "status"],
+  "workspace.drop": ["key", "session_id", "reason"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {

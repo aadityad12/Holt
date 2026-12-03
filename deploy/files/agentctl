@@ -6,17 +6,108 @@ The holt user may run only this file as agent, through the sudo rule in
 pattern, and nothing is ever passed to a shell.
 
 Subcommands:
-    ping    print the name of the user this runs as (it should be "agent")
+    ping                            print the name of the user this runs as
+                                    (it should be "agent")
+    clone <owner/repo>              clone the project once into the workspace
+                                    folder; print "cloned" or "exists"
+    workspace-status <owner/repo>   print the state of that clone as JSON
+
+Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
 
+import json
 import os
 import pwd
 import re
+import signal
+import stat
+import subprocess
 import sys
 
-USAGE = "usage: agentctl ping"
+USAGE = (
+    "usage: agentctl ping | agentctl clone <owner/repo> | "
+    "agentctl workspace-status <owner/repo>"
+)
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
+
+WORKSPACE_ROOT = "/home/agent/oss-contrib"
+REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+MAX_NAME_CHARS = 100
+
+GIT = "/usr/bin/git"
+# Holt gives up on the whole call a little later than these (workspaces/agentctl.ts).
+CLONE_TIMEOUT_SECONDS = 840
+GIT_TIMEOUT_SECONDS = 60
+STOP_GRACE_SECONDS = 10
+
+# Given to every git command, so no hook or file system monitor runs.
+SAFE_SETTINGS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+# For the clone: no submodules, https only, and no credential of any kind.
+CLONE_SETTINGS = [
+    *SAFE_SETTINGS,
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.https.allow=always",
+    "-c",
+    "credential.helper=",
+]
+
+
+class Failure(Exception):
+    """The command could not be carried out. The message is printed."""
+
+
+def git_env() -> dict[str, str]:
+    """The whole environment of a git command: nothing is inherited."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "HOME": pwd.getpwuid(os.geteuid()).pw_dir,
+        "LANG": "C.UTF-8",
+        # The agent user's own git settings could rewrite the clone URL.
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        # Beats any protocol.<name>.allow in a clone's config.
+        "GIT_ALLOW_PROTOCOL": "https",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+    }
+
+
+def run_command(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    """Runs one argument list, never through a shell.
+
+    A command that has to stop (the time limit, or SIGTERM sent to agentctl) is
+    asked with SIGTERM first, so git removes a half-made clone.
+    """
+    process = subprocess.Popen(
+        argv,
+        env=git_env(),
+        cwd="/",
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    )
+    previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: process.terminate())
+    try:
+        try:
+            out, err = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired as error:
+            process.terminate()
+            try:
+                process.communicate(timeout=STOP_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            raise Failure("git did not finish in time") from error
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
 def fail(message: str) -> int:
@@ -25,17 +116,216 @@ def fail(message: str) -> int:
     return 2
 
 
-def cmd_ping(args: list[str]) -> int:
+def is_repo(value: str) -> bool:
+    """True for `owner/repo` where neither part is `.`, `..` or starts with `-`."""
+    if not REPO.fullmatch(value):
+        return False
+    return all(
+        part not in (".", "..") and not part.startswith("-") and len(part) <= MAX_NAME_CHARS
+        for part in value.split("/")
+    )
+
+
+def lstat_or_none(path: str) -> os.stat_result | None:
+    """None when nothing is there. Any other error (such as no access) is raised."""
+    try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+
+
+def is_real_directory(info: os.stat_result | None) -> bool:
+    return info is not None and stat.S_ISDIR(info.st_mode)
+
+
+def find_clone(root: str, repo: str) -> tuple[str, bool]:
+    """The clone's folder, `<root>/<owner>__<repo>`, and whether it is there.
+
+    The name has no "/" and cannot be "." or "..", so it stays inside the root.
+    Neither the root nor the folder may be a symlink.
+    """
+    root_info = lstat_or_none(root)
+    if root_info is not None and not stat.S_ISDIR(root_info.st_mode):
+        raise Failure(f"{root} is not a real directory")
+    path = os.path.join(root, repo.replace("/", "__"))
+    info = lstat_or_none(path)
+    if info is None:
+        return path, False
+    if not is_real_directory(info):
+        raise Failure(f"{path} is not a real directory")
+    return path, True
+
+
+def cmd_ping(args: list[str], runner, root: str) -> int:
     if args:
         return fail("ping takes no arguments")
     print(pwd.getpwuid(os.geteuid()).pw_name)
     return 0
 
 
-COMMANDS = {"ping": cmd_ping}
+def cmd_clone(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("clone takes exactly one owner/repo")
+    if not is_repo(args[0]):
+        return fail("bad repository name")
+    repo = args[0]
+    path, exists = find_clone(root, repo)
+    if exists:
+        print("exists")
+        return 0
+    if not is_real_directory(lstat_or_none(root)):
+        raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+    # Holt's service runs with umask 0077, which would keep group contrib out.
+    os.umask(0o002)
+    # The command of the /contribute skill: no fork and no extra remote.
+    result = runner(
+        [
+            GIT,
+            *CLONE_SETTINGS,
+            "clone",
+            "--filter=blob:none",
+            "--",
+            f"https://github.com/{repo}",
+            path,
+        ],
+        timeout=CLONE_TIMEOUT_SECONDS,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"git clone failed with status {result.returncode}")
+    print("cloned")
+    return 0
 
 
-def main(argv: list[str]) -> int:
+class Clone:
+    """Read-only git commands in one clone."""
+
+    def __init__(self, path: str, runner) -> None:
+        self.path = path
+        self.runner = runner
+
+    def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+        # The git directory and work tree are named, so core.worktree in the
+        # clone's config cannot point git somewhere else.
+        argv = [
+            GIT,
+            *SAFE_SETTINGS,
+            "--no-optional-locks",
+            "-C",
+            self.path,
+            f"--git-dir={os.path.join(self.path, '.git')}",
+            f"--work-tree={self.path}",
+            *args,
+        ]
+        result = self.runner(argv, timeout=GIT_TIMEOUT_SECONDS)
+        if result.returncode not in accept:
+            sys.stderr.write(result.stderr or "")
+            raise Failure(f"git {args[0]} failed with status {result.returncode}")
+        return result
+
+    def branch(self) -> str | None:
+        """The checked-out branch, or None when HEAD is detached."""
+        result = self.run("symbolic-ref", "--quiet", "HEAD", accept=(0, 1))
+        if result.returncode != 0:
+            return None
+        return result.stdout.strip().removeprefix("refs/heads/")
+
+    def dirty(self) -> bool:
+        # The flags keep the clone's config from hiding untracked files or submodules.
+        result = self.run(
+            "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"
+        )
+        return result.stdout.strip() != ""
+
+    def unpushed_branches(self) -> list[str]:
+        """Local branches with commits that no remote-tracking ref reaches."""
+        refs = self.run("for-each-ref", "--format=%(refname)", "refs/heads").stdout.splitlines()
+        unpushed = []
+        for ref in refs:
+            count = self.run("rev-list", "--count", ref, "--not", "--remotes", "--").stdout
+            if int(count.strip()) > 0:
+                unpushed.append(ref.removeprefix("refs/heads/"))
+        return unpushed
+
+    def default_branch(self) -> str | None:
+        prefix = "refs/remotes/origin/"
+        head = self.run("symbolic-ref", "--quiet", f"{prefix}HEAD", accept=(0, 1, 128))
+        if head.returncode == 0:
+            return head.stdout.strip().removeprefix(prefix)
+        for name in ("main", "master"):
+            found = self.run("show-ref", "--verify", "--quiet", prefix + name, accept=(0, 1))
+            if found.returncode == 0:
+                return name
+        return None
+
+
+def size_kb(path: str) -> int:
+    """Disk use as `du -sk` counts it. Symlinks are never followed."""
+    seen: set[tuple[int, int]] = set()
+    blocks = os.lstat(path).st_blocks
+    pending = [path]
+    while pending:
+        try:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(entry.path)
+                    elif info.st_nlink > 1:
+                        if (info.st_dev, info.st_ino) in seen:
+                            continue
+                        seen.add((info.st_dev, info.st_ino))
+                    blocks += info.st_blocks
+        except OSError:
+            # A folder that went away or cannot be read is left out of the size.
+            continue
+    # st_blocks counts 512-byte blocks.
+    return (blocks + 1) // 2
+
+
+def cmd_workspace_status(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("workspace-status takes exactly one owner/repo")
+    if not is_repo(args[0]):
+        return fail("bad repository name")
+    path, exists = find_clone(root, args[0])
+    status: dict[str, object] = {
+        "exists": False,
+        "branch": None,
+        "dirty": False,
+        "unpushed_branches": [],
+        "default_branch": None,
+        "size_kb": 0,
+    }
+    if exists:
+        if not is_real_directory(lstat_or_none(os.path.join(path, ".git"))):
+            raise Failure(f"{path} has no real .git directory")
+        clone = Clone(path, runner)
+        status = {
+            "exists": True,
+            "branch": clone.branch(),
+            "dirty": clone.dirty(),
+            "unpushed_branches": clone.unpushed_branches(),
+            "default_branch": clone.default_branch(),
+            "size_kb": size_kb(path),
+        }
+    print(json.dumps(status))
+    return 0
+
+
+COMMANDS = {
+    "ping": cmd_ping,
+    "clone": cmd_clone,
+    "workspace-status": cmd_workspace_status,
+}
+
+
+def main(argv: list[str], runner=run_command, root: str = WORKSPACE_ROOT) -> int:
+    """`runner` and `root` are for unit tests that import this file. The command
+    line and the environment cannot change them."""
     if not argv:
         return fail("missing subcommand")
     if len(argv) > MAX_ARGS:
@@ -43,7 +333,11 @@ def main(argv: list[str]) -> int:
     name, args = argv[0], argv[1:]
     if not SUBCOMMAND.fullmatch(name) or name not in COMMANDS:
         return fail("unknown subcommand")
-    return COMMANDS[name](args)
+    try:
+        return COMMANDS[name](args, runner, root)
+    except (Failure, OSError, ValueError) as error:
+        print(f"agentctl: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

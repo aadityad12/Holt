@@ -16,6 +16,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/etc/holt/credentials/github-read`      | `root:root` | `0600` | fine-grained token, Contents read on the data repo                     |
 | `/etc/holt/credentials/github-dispatch`  | `root:root` | `0600` | fine-grained token, Actions read and write on two repos                |
 | `/etc/holt/credentials/ntfy-token`       | `root:root` | `0600` | write-only ntfy token for `holtpub`                                    |
+| `/usr/local/bin/holtgit`                 | `root`      | `0755` | git with hooks off, see [Workspaces](#workspaces)                      |
 | `/usr/local/libexec/holt/holt-askpass`   | `root:holt` | `0750` | prints one credential for git; `agent` cannot read or run it           |
 | `/var/lib/holt/holt.db`                  | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)     |
 | `/var/lib/holt/data-repo/`               | `holt`      | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data) |
@@ -528,6 +529,109 @@ the dispatch, `1` when a check or GitHub refused it, `64` for a bad command line
 and `78` for a bad config. After `GitHub did not confirm the request`, or a
 refusal with a status of `500` or above, look at GitHub before you try again.
 
+## Workspaces
+
+Each project is cloned once, to `/home/agent/oss-contrib/<owner>__<repo>`, and
+reused for every item, as the `/contribute` skill does. `origin` is the upstream
+project. There is no fork, no `fork` remote and no git worktree. The folder is
+`agent:contrib`, mode `2775`, so your own login user (in group `contrib`) works
+in the same clones.
+
+Holt never writes inside a clone. It asks `agentctl`, as `agent`:
+
+- `agentctl clone <owner/repo>` prints `exists` when the folder is there.
+  Otherwise it runs `git clone --filter=blob:none` over https with no
+  credential, and prints `cloned`.
+- `agentctl workspace-status <owner/repo>` prints
+  `{exists, branch, dirty, unpushed_branches, default_branch, size_kb}`. An
+  unpushed branch is a local branch with a commit that no remote-tracking ref
+  reaches. Commits on a detached `HEAD` and stashes are not reported.
+
+### Starting and dropping work
+
+Starting work on an item prepares the clone, then dispatches `pair` (see
+[Scout actions](#scout-actions)), then marks the project active. A start is
+refused, and nothing is marked active, when:
+
+- the tree is dirty, or a branch other than the item's own is unpushed: "The
+  clone for `<repo>` has uncommitted changes or an unpushed branch. Open the
+  owner shell to deal with it."
+- the project already has active work (`409`, naming it). One per project.
+- GitHub refuses `pair`, or does not confirm it.
+
+`pair` is dispatched for the statuses it accepts: `suggested`, `ready` and
+`approved`. For any other status, such as `claimed`, work starts without it.
+Dropping an item dispatches `unpair` and ends its active work; if the dispatch
+is refused the work stays active. The clone is left as it is. The agent sessions
+issue adds the buttons and routes that start and drop work.
+
+### `GET /api/workspaces`
+
+Behind sign-in; a foreign `Origin` is refused. `{"workspaces":[...]}`, each with
+`repo`, `dir`, `created_at`, `last_used_at`, `status` (as above),
+`active_session` (`{id, key}` or `null`), `size_kb` and `audit_findings`.
+`status` and `size_kb` are `null` when `agentctl` failed. `audit_findings` is
+`null` when the server cannot read the clone: it was **not** checked, which is
+not the same as an empty list.
+
+### The git trap audit
+
+`agent` can write inside `.git/`, and git runs programs from hooks and from some
+settings when you work in a clone. So check before you do:
+
+```sh
+holt-admin workspaces audit            # every clone in /home/agent/oss-contrib
+holt-admin workspaces audit --dir <path-of-the-folder-that-holds-clones>
+```
+
+Run it as your own login user, not as `holt`, which cannot read the clones. It
+needs no config, database or credential, writes nothing and never runs git. It
+prints `PASS` or `FAIL` for each clone with every finding, and exits `1` when
+there is a finding or the folder cannot be read.
+
+It reports:
+
+- anything in `.git/hooks` that does not end in `.sample`;
+- in `.git/config`, `.git/config.worktree` and every included file (followed 8
+  deep, whatever an `includeIf` says): `core.fsmonitor`, `core.hooksPath`,
+  `core.sshCommand`, `core.pager`, `core.editor`, `alias.*` that start with `!`,
+  `filter.*`, `diff.*.textconv`, `credential.helper`, `url.*.insteadOf` and
+  `pushInsteadOf`, `remote.*.pushurl`; and other settings that run a program or
+  redirect git, such as `pager.<command>`, `gpg.program`, `merge.*.driver`,
+  `remote.*.receivepack`, `ext::` remote URLs and a `core.worktree` outside the
+  clone;
+- an include that is missing, a symlink, a cycle or outside the clone;
+- a `.git` that is not a plain folder, or a `commondir` file;
+- the same traps in submodules and in other repositories inside the work tree;
+- anything it could not read.
+
+A finding means: look before you run git there. The result is about the moment of
+the scan, so run it when no agent session is working in the clone.
+
+### `holtgit`
+
+`holtgit` is `git` with `core.hooksPath=/dev/null`, an empty `core.fsmonitor`,
+`core.pager=cat` and `core.sshCommand=ssh`. Use it to push from these clones:
+
+```sh
+holtgit -C /home/agent/oss-contrib/<owner>__<repo> push -u fork <branch>
+```
+
+It does not turn off filters, aliases, credential helpers or redirected URLs, so
+it does not replace the audit.
+
+### Limits on the box today
+
+- `holt.service` sets `ProtectHome=yes`, which also hides `/home` from the
+  `agentctl` children the service starts. The service cannot clone or read a
+  clone's status until the unit is changed, which the agent sessions issue has
+  to do. `holt-admin workspaces audit` and `holtgit` are not affected.
+- `holt` has no read access to `/home/agent`, so `audit_findings` from the API
+  is `null`. Use `holt-admin workspaces audit`.
+- `safe.directory = /home/agent/oss-contrib/*` needs git 2.46 or newer.
+  `provision.sh` warns when git is older; then add each clone by name with
+  `git config --global --add safe.directory <dir>`.
+
 ## Check
 
 `holt-admin check` runs as the `holt` user and prints one line per check:
@@ -870,6 +974,15 @@ name sent would reveal a pairing code. `request.refused` rows are limited to
 one per minute for each check, reason and peer and 20 per minute in all, and
 `suppressed` counts those left out. For a `401` the `check` is `session`
 (`no_session`), and for a `415` it is `content_type` (`not_json`).
+
+The `workspace.*` rows (see [Workspaces](#workspaces)) have the item's key as
+`target`, and the actor of the caller:
+
+| Action              | When                                                          | `detail` keys                          |
+| ------------------- | ------------------------------------------------------------- | -------------------------------------- |
+| `workspace.start`   | work on an item started                                       | `key`, `session_id`, `pair_dispatched` |
+| `workspace.refused` | a start was `refused`, or failed (`error`)                    | `key`, `reason`, `status`              |
+| `workspace.drop`    | an item was dropped (`ok`), or the drop was refused or failed | `key`, `session_id`, `reason`          |
 
 Later issues add their own actions (`session.start`, `terminal.open`, `owner_shell.open`,
 `publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the

@@ -264,6 +264,32 @@ check_credentials() {
 # end check_credentials
 check_credentials
 
+# --- shared project clones (#13) ---------------------------------------------
+# begin check_workspaces
+# agent clones into the folder, group contrib (the owner) shares it, and holt
+# reaches it only through agentctl. Run as the owner, whose git config is read.
+check_workspaces() {
+  local clones=/home/agent/oss-contrib wrapper=/usr/local/bin/holtgit mode directories
+  mode=$(sudo stat -c '%F %a %U:%G' "$clones" 2>/dev/null || true)
+  if [[ $mode == "directory 2775 agent:contrib" ]]; then pass "$clones is 2775 agent:contrib"; else fail "$clones is 2775 agent:contrib (got ${mode:-missing})"; fi
+  if as_holt touch "$clones/.verify-probe" >/dev/null 2>&1; then
+    fail "holt cannot create files in $clones"
+    sudo rm -f "$clones/.verify-probe"
+  else
+    pass "holt cannot create files in $clones"
+  fi
+  mode=$(sudo stat -c '%F %a %U:%G' "$wrapper" 2>/dev/null || true)
+  if [[ $mode == "regular file 755 root:root" ]]; then pass "holtgit is 0755 root:root"; else fail "holtgit is 0755 root:root (got ${mode:-missing})"; fi
+  directories=$(git config --global --get-all safe.directory 2>/dev/null || true)
+  if grep -Fqx -- "$clones/*" <<<"$directories"; then
+    pass "your git config trusts the shared clones (safe.directory)"
+  else
+    fail "your git config trusts the shared clones (safe.directory = $clones/*)"
+  fi
+}
+# end check_workspaces
+check_workspaces
+
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web
 HOLT_WEB_SOCKET=/run/holt/web.sock
