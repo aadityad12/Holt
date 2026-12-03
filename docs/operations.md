@@ -528,6 +528,74 @@ the dispatch, `1` when a check or GitHub refused it, `64` for a bad command line
 and `78` for a bad config. After `GitHub did not confirm the request`, or a
 refusal with a status of `500` or above, look at GitHub before you try again.
 
+## Run again
+
+The dashboard's "Run again" button starts one more nightly scan, which also
+starts the Claude routine and so uses the owner's Claude quota. It asks for
+confirmation first. The daily cap and the cooldown are enforced by the `gate` job
+of `nightly.yml` in `oss-scout`, set in its `targets.toml`. Holt only shows them
+and cannot get past them.
+
+### `POST /api/run-again`
+
+Behind sign-in and the Origin check, with `Content-Type: application/json`. It
+takes no body (an empty one or `{}`) and is not one of the `act.yml` actions.
+Holt asks GitHub for `POST /repos/<tool_repo>/actions/workflows/nightly.yml/dispatches`
+with exactly `{"ref":"main"}`, no inputs, using the `github-dispatch` token.
+
+| Status | `error`                                             | Meaning                                               |
+| ------ | --------------------------------------------------- | ----------------------------------------------------- |
+| `200`  |                                                     | GitHub accepted it: `{"ok":true,"dispatch":{...}}`    |
+| `400`  | `bad JSON`, `run again takes no body`               | nothing was sent                                      |
+| `409`  | `a nightly run is already in progress`              | a dispatch of Holt's is not finished; nothing is sent |
+| `413`  | `request too large`                                 | over 1 KiB                                            |
+| `415`  | `unsupported_media_type`                            | not sent as JSON                                      |
+| `502`  | `GitHub refused the request (<status>)`, below 500  | the dispatch is `failed` and can be retried           |
+| `502`  | `GitHub refused the request (<status>)`, 500 or up  | it may have started: it stays `dispatched`            |
+| `502`  | `GitHub did not confirm the request; check GitHub`  | it may have started: it stays `dispatched`            |
+| `503`  | no `github-dispatch` credential, or no audit record | nothing was sent                                      |
+
+Each dispatch is a row of `nightly_dispatches`, written before GitHub is asked,
+with the statuses of [Pending actions](#pending-actions) and at most one
+unfinished. Its run is the oldest `nightly.yml` run with the event
+`workflow_dispatch` that started no earlier than 5 seconds before the dispatch
+(and not before the second in which an earlier dispatch without a run timed
+out). The title says nothing, so a manual run started elsewhere at the same
+moment can be taken for Holt's. After a successful run Holt syncs the scout data
+before it ends the dispatch. A dispatch with no run times out after 30 minutes.
+One whose run was seen times out 2 hours after GitHub last showed that run queued
+or running (or after the dispatch, if it never did), so a run still queued behind
+the scheduled scan or still going keeps its lock. A poll that fails shows
+nothing. While it is syncing it never times out. Timeouts are applied once a
+minute, after each runs poll and before a new dispatch.
+
+`GET /api/runs` has `nightly_dispatch`: the unfinished dispatch, or the last one
+finished within 24 hours, or `null`.
+
+### What the dashboard checks
+
+The button is disabled, with the reason, while any `nightly.yml` run is queued
+or running or Holt's dispatch is unfinished; when the runs with the event
+`workflow_dispatch` created since Pacific midnight reach the cap (scheduled runs
+and runs the gate refused do not count); and within the cooldown of the last
+routine start. The cap and cooldown come from `run_again` in the scout data, 1
+and 60 minutes without it. This is a convenience computed from the 10 newest
+runs.
+
+The last routine start is the newest of the scan record and, for each run, the
+end of its successful `Start the Claude routine` step. Holt reads that step only
+for runs that finished without success. For a run that succeeded or is still
+going, and for one whose jobs could not be read, it takes the run's last update.
+
+When the newest manual run failed because its `gate` job refused it, Holt reads
+that job's `Run again refused` annotation and the header shows
+`Refused: <reason>`, for 24 hours after the run was created or while Holt's
+latest dispatch is that run. A reason read only after the dispatch ended is added
+to it. The jobs and annotations are read with the `github-dispatch` token, once
+for each attempt of a run. A failed read does not fail the runs poll and is tried
+again at the next one. Annotations of a public repository need no further
+permission.
+
 ## Check
 
 `holt-admin check` runs as the `holt` user and prints one line per check:
@@ -826,22 +894,26 @@ so a request without a valid session answers `401`.
 
 ### What is recorded
 
-| Action                  | Actor                              | When                                                                                                                                      | `detail` keys                                       |
-| ----------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `server.start`          | `system`                           | every listener is up, before systemd is told the server is ready                                                                          | `version`, `schema_version`, `migrations_applied`   |
-| `server.stop`           | `system`                           | after open requests are done (or cut off), just before the database closes                                                                | `signal`, `forced`, `uptime_seconds`                |
-| `admin.migrate`         | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                | `command`, `applied`, `schema_version`, `sudo_user` |
-| `admin.audit_verify`    | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                       | `rows`, `broken_id`, `sudo_user`                    |
-| `pair.create`           | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored)                                                                          | `expires_at`, `sudo_user`                           |
-| `pair.ok`               | `owner`                            | a code was redeemed and a session created                                                                                                 | `session_id`, `device_label`                        |
-| `pair.failed`           | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                | `reason`, `locked`                                  |
-| `session.revoke`        | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                 | `session_id`, `all`, `count`, `sudo_user`           |
-| `request.refused`       | `system`                           | the identity or Origin check refused a request, or `POST /api/actions` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`  |
-| `scout.sync`            | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                         | `commit`, `schema`, `error`                         |
-| `action.dispatch_start` | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                       | see below                                           |
-| `action.dispatch`       | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                   | see below                                           |
-| `action.run_matched`    | `system`                           | a pending action was matched to its `act.yml` run                                                                                         | see below                                           |
-| `action.run_finished`   | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                 | see below                                           |
+| Action                      | Actor                              | When                                                                                                                                                          | `detail` keys                                       |
+| --------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `server.start`              | `system`                           | every listener is up, before systemd is told the server is ready                                                                                              | `version`, `schema_version`, `migrations_applied`   |
+| `server.stop`               | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                    | `signal`, `forced`, `uptime_seconds`                |
+| `admin.migrate`             | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                    | `command`, `applied`, `schema_version`, `sudo_user` |
+| `admin.audit_verify`        | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                           | `rows`, `broken_id`, `sudo_user`                    |
+| `pair.create`               | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored)                                                                                              | `expires_at`, `sudo_user`                           |
+| `pair.ok`                   | `owner`                            | a code was redeemed and a session created                                                                                                                     | `session_id`, `device_label`                        |
+| `pair.failed`               | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                    | `reason`, `locked`                                  |
+| `session.revoke`            | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                                     | `session_id`, `all`, `count`, `sudo_user`           |
+| `request.refused`           | `system`                           | the identity or Origin check refused a request, or `POST /api/actions` or `/api/run-again` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`  |
+| `scout.sync`                | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                                             | `commit`, `schema`, `error`                         |
+| `action.dispatch_start`     | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                                           | see below                                           |
+| `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                       | see below                                           |
+| `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                             | see below                                           |
+| `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                     | see below                                           |
+| `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                              | `dispatch_id`                                       |
+| `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                              | `dispatch_id`, `run_id`, `status`, `reason`         |
+| `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                               | `dispatch_id`, `run_id`, `status`, `reason`         |
+| `dispatch.nightly_finished` | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                             | `dispatch_id`, `run_id`, `status`, `reason`         |
 
 The two dispatch rows have the item's key as `target` and the details `key`,
 `action`, `title_length`, `body_length` (in characters), `body_sha256` and, when
@@ -858,6 +930,9 @@ and the details `pending_id`, `key`, `action`, `run_id`, `status`, `dry_run`
 and, for a failure or a timeout, `reason`. `run_id` is `null` when an action
 timed out before any run was seen. A dispatch GitHub refused with a status below
 `500` has no run, so its `action.dispatch` row is its record.
+
+The `dispatch.nightly*` rows have `scout.tool_repo` as `target`. A row has the
+details that apply: `run_id` is `null` until a run was seen.
 
 The actor of the `pair.ok` and `pair.failed` rows is always `owner`: nothing
 the caller sends becomes an actor (`pair.create` is written by `holt-admin`,
@@ -990,12 +1065,12 @@ an error. A bad file prints one line per problem and exits with `78`.
 
 The `[scout]` section (see [Scout data](#scout-data)):
 
-| Key                           | Default                     | Notes                                     |
-| ----------------------------- | --------------------------- | ----------------------------------------- |
-| `scout.data_repo`             | `aadityad12/oss-scout-data` | `owner/repo` of the private data          |
-| `scout.data_branch`           | `claude/scout-data`         | the branch copied                         |
-| `scout.tool_repo`             | `aadityad12/oss-scout`      | `owner/repo` whose `nightly.yml` is shown |
-| `scout.sync_interval_seconds` | `120`                       | whole seconds from 10 to 86400            |
+| Key                           | Default                     | Notes                                                 |
+| ----------------------------- | --------------------------- | ----------------------------------------------------- |
+| `scout.data_repo`             | `aadityad12/oss-scout-data` | `owner/repo` of the private data                      |
+| `scout.data_branch`           | `claude/scout-data`         | the branch copied                                     |
+| `scout.tool_repo`             | `aadityad12/oss-scout`      | `owner/repo` whose `nightly.yml` is shown and started |
+| `scout.sync_interval_seconds` | `120`                       | whole seconds from 10 to 86400                        |
 
 The `[actions]` section (see [Scout actions](#scout-actions)):
 

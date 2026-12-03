@@ -300,15 +300,17 @@ describe("action services in startServer", () => {
         expect.arrayContaining([
           { method: "GET", url: "/api/pending" },
           { method: "POST", url: "/api/actions" },
+          { method: "POST", url: "/api/run-again" },
         ]),
       );
-      expect(runs.onUpdate).toHaveBeenCalledOnce();
-      expect(runs.expectRuns).toHaveBeenCalledOnce();
+      // The pending actions and the nightly dispatches each follow the runs.
+      expect(runs.onUpdate).toHaveBeenCalledTimes(2);
+      expect(runs.expectRuns).toHaveBeenCalledTimes(2);
       expect(unsubscribe).not.toHaveBeenCalled();
     } finally {
       await server.close();
     }
-    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(unsubscribe).toHaveBeenCalledTimes(2);
   });
 
   it("dispatches end to end with the config's allowlist and the dispatch credential", async () => {

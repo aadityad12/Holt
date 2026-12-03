@@ -95,6 +95,10 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   ],
   "action.run_matched": ["pending_id", "key", "action", "run_id", "status", "reason", "dry_run"],
   "action.run_finished": ["pending_id", "key", "action", "run_id", "status", "reason", "dry_run"],
+  "dispatch.nightly_start": ["dispatch_id"],
+  "dispatch.nightly": ["dispatch_id", "run_id", "status", "reason"],
+  "dispatch.nightly_matched": ["dispatch_id", "run_id", "status", "reason"],
+  "dispatch.nightly_finished": ["dispatch_id", "run_id", "status", "reason"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {
