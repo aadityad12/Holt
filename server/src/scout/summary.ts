@@ -81,28 +81,62 @@ export function itemsBySlug(data: DashboardPayload): Map<string, InboxItem> {
 }
 
 /**
- * Spare nesting for the wrappers of a response and for a deeper call stack than
- * the one the check runs on.
+ * Deepest object or array nesting accepted in a dashboard. Real payloads stay
+ * well under 20 levels, while V8's JSON.stringify limit is several thousand
+ * frames, so 1024 leaves ample headroom and checks in linear time.
  */
-const SPARE_DEPTH = 500;
+const MAX_JSON_DEPTH = 1024;
 
 /**
- * False when a response made from these values could not be written as JSON:
- * JSON.parse reads nesting far deeper than JSON.stringify can write.
+ * False when any value nests deeper than `MAX_JSON_DEPTH`, which could cause
+ * JSON.stringify to overflow the call stack when serving a response.
+ * Traverses iteratively so checking deep input never overflows either.
  */
 export function canSerialize(values: Iterable<unknown>): boolean {
-  try {
-    for (const value of values) {
-      let wrapped = value;
-      for (let depth = 0; depth < SPARE_DEPTH; depth += 1) {
-        wrapped = [wrapped];
-      }
-      JSON.stringify(wrapped);
+  const nodes: unknown[] = [];
+  const depths: number[] = [];
+  for (const value of values) {
+    if (typeof value === "object" && value !== null) {
+      nodes.push(value);
+      depths.push(1);
     }
-    return true;
-  } catch {
-    return false;
   }
+  while (nodes.length > 0) {
+    const value = nodes.pop();
+    const depth = depths.pop() ?? 0;
+    if (depth > MAX_JSON_DEPTH) {
+      return false;
+    }
+    const nextDepth = depth + 1;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        const child: unknown = value[i];
+        if (typeof child === "object" && child !== null) {
+          if (nextDepth > MAX_JSON_DEPTH) {
+            return false;
+          }
+          nodes.push(child);
+          depths.push(nextDepth);
+        }
+      }
+    } else if (typeof value === "object" && value !== null) {
+      const record = value as Record<string, unknown>;
+      for (const key in record) {
+        if (!Object.hasOwn(record, key)) {
+          continue;
+        }
+        const child = record[key];
+        if (typeof child === "object" && child !== null) {
+          if (nextDepth > MAX_JSON_DEPTH) {
+            return false;
+          }
+          nodes.push(child);
+          depths.push(nextDepth);
+        }
+      }
+    }
+  }
+  return true;
 }
 
 export function withSync(body: SummaryBody, sync: ScoutSyncStatus): ScoutSummaryResponse {

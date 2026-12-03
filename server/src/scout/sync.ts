@@ -426,6 +426,7 @@ export class ScoutSync {
 
   private async readCached(): Promise<void> {
     try {
+      await this.restoreOldCopy().catch(() => undefined);
       const saved = await readLastGood(this.options.dataDir);
       const snapshot = saved === undefined ? undefined : toSnapshot(saved);
       if (snapshot !== undefined) {

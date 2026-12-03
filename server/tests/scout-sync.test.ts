@@ -1201,6 +1201,22 @@ describe("replacing the copy", () => {
     expect(existsSync(old)).toBe(false);
   });
 
+  it("restores the old copy at startup even when the saved cache is valid", async () => {
+    const remote = makeRemote();
+    const good = remote.publish();
+    const first = makeSync(remote);
+    await first.sync.syncNow();
+    const old = join(first.dataDir, "data-repo.old");
+    renameSync(first.copy, old);
+
+    const { sync } = makeSync(remote, { dataDir: first.dataDir, runGit: offline });
+    await sync.loadCached();
+
+    expect(sync.status()).toMatchObject({ commit: good, schema: "ok" });
+    expect(existsSync(join(first.copy, "dashboard.json"))).toBe(true);
+    expect(existsSync(old)).toBe(false);
+  });
+
   it("does not restore a symlink as the old copy", async () => {
     const { remote, old, dataDir, copy } = await interrupted();
     const target = join(makeTempDir(), "target");
@@ -1329,4 +1345,24 @@ describe("a dashboard that could not be sent on", () => {
     expect(next.sync.status()).toMatchObject({ commit: head, schema: "ok" });
     expect(next.sync.summary().log.runs).toHaveLength(2_500_001);
   }, 30_000);
+
+  it("checks a wide dashboard with tens of thousands of items quickly", async () => {
+    const remote = makeRemote();
+    const items = Array.from({ length: 25_000 }, (_, i) => ({
+      key: `o/r#${i + 1}`,
+      slug: `o__r__${i + 1}`,
+      title: `Item ${i + 1}`,
+    }));
+    const head = remote.publish({
+      inbox: [{ id: "briefings", label: "New briefings", items }],
+    });
+    const { sync } = makeSync(remote);
+    const startedAt = performance.now();
+    const status = await sync.syncNow();
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(status).toMatchObject({ commit: head, schema: "ok", last_error: null });
+    expect(sync.summary().inbox[0]?.items).toHaveLength(25_000);
+    expect(elapsedMs).toBeLessThan(5_000);
+  });
 });
