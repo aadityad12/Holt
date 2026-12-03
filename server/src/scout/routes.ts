@@ -16,6 +16,8 @@ export interface ScoutServices {
   runs: RunsService;
   /** `scout.data_repo`, the target of audit rows. */
   dataRepo: string;
+  /** `submit_url` from the config. */
+  submitUrl?: string;
 }
 
 export interface ScoutApiDependencies extends ScoutServices {
@@ -55,7 +57,8 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
 
   api.get("/scout", { onRequest }, async (_request, reply) => {
     reply.header("cache-control", "no-store");
-    return deps.sync.summary();
+    const summary = deps.sync.summary();
+    return deps.submitUrl === undefined ? summary : { ...summary, submit_url: deps.submitUrl };
   });
 
   api.get<{ Params: { slug: string } }>(
