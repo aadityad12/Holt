@@ -16,13 +16,40 @@ const okStatus = async () => ({
   database: { state: "ok" as const, schema_version: 3 },
 });
 
+const okScout = async () => ({
+  generated_at: "2026-12-03T00:00:00Z",
+  to_do: 0,
+  note: "",
+  login: "owner",
+  submit_url: "https://me.aadityad.dev",
+  inbox: [],
+  in_flight: [],
+  limits: { featured: 3, summary: 200 },
+  portfolio: {
+    merged_prs: 0,
+    open_prs: 0,
+    projects_with_merged_pr: 0,
+    total_projects: 0,
+  },
+  log: { actions: [], runs: [] },
+  sync: {
+    last_ok_at: "2026-12-03T00:00:00Z",
+    last_error: null,
+    commit: "abc123",
+    schema: "ok" as const,
+  },
+});
+
 describe("App shell layout, routing, and styles", () => {
   afterEach(() => {
     cleanup();
+    vi.restoreAllMocks();
   });
 
   it("renders Holt shell, navigation tabs, and direct <a href='/audit'> link", () => {
-    const html = renderToStaticMarkup(<App initialEntries={["/"]} loadStatus={okStatus} />);
+    const html = renderToStaticMarkup(
+      <App initialEntries={["/"]} loadStatus={okStatus} loadScout={okScout} />,
+    );
     expect(html).toContain("Holt");
     expect(html).toContain("Dashboard");
     expect(html).toContain("Picks");
@@ -32,7 +59,7 @@ describe("App shell layout, routing, and styles", () => {
 
   it("routes /, /picks, /work, /work/:id, and fallback * (no client /pair route)", async () => {
     const loadSpy = vi.fn(okStatus);
-    render(<App initialEntries={["/"]} loadStatus={loadSpy} />);
+    render(<App initialEntries={["/"]} loadStatus={loadSpy} loadScout={okScout} />);
     expect(screen.getByRole("heading", { name: "Dashboard" })).toBeTruthy();
     await waitFor(() => {
       expect(loadSpy).toHaveBeenCalledTimes(1);
@@ -74,7 +101,9 @@ describe("App shell layout, routing, and styles", () => {
       })
       .mockRejectedValueOnce(new UnauthorizedError());
 
-    const { container } = render(<App initialEntries={["/"]} loadStatus={loadSpy} />);
+    const { container } = render(
+      <App initialEntries={["/"]} loadStatus={loadSpy} loadScout={okScout} />,
+    );
     await waitFor(() => {
       expect(screen.getByText("0.1.0")).toBeTruthy();
     });
@@ -91,6 +120,7 @@ describe("App shell layout, routing, and styles", () => {
       <App
         initialEntries={["/"]}
         loadStatus={okStatus}
+        loadScout={okScout}
         updateAvailable={true}
         onApplyUpdate={onApplyUpdate}
       />,
@@ -115,5 +145,44 @@ describe("App shell layout, routing, and styles", () => {
       expect(css).toContain(token);
     }
     expect(css).toContain("@media (max-width: 640px)");
+  });
+
+  it("performs ONLY GET requests when mounting the dashboard feed", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "/api/status") {
+        return new Response(JSON.stringify(await okStatus()), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url === "/api/scout") {
+        const payload = await okScout();
+        return new Response(
+          JSON.stringify({
+            ...payload,
+            inbox: [
+              {
+                id: "ready",
+                label: "Ready",
+                items: [{ key: "o/r#1", slug: "o__r__1", headline: "Dashboard item" }],
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`Unexpected fetch URL: ${url}`);
+    });
+
+    render(<App initialEntries={["/"]} />);
+    await waitFor(() => {
+      expect(screen.getByText("Dashboard item")).toBeTruthy();
+    });
+
+    expect(fetchSpy).toHaveBeenCalled();
+    for (const [, init] of fetchSpy.mock.calls) {
+      expect((init?.method ?? "GET").toUpperCase()).toBe("GET");
+    }
   });
 });

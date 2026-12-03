@@ -182,14 +182,15 @@ describe("API response schemas", () => {
         to_do: 0,
         note: "",
         login: "",
+        submit_url: "https://me.aadityad.dev",
         inbox: [],
         in_flight: [],
         limits: null,
         portfolio: { merged_prs: 0, open_prs: 0, projects_with_merged_pr: 0, total_projects: 0 },
         log: { actions: [], runs: [] },
         sync,
-      }).sync.schema,
-    ).toBe("missing");
+      }),
+    ).toMatchObject({ submit_url: "https://me.aadityad.dev", sync: { schema: "missing" } });
     expect(
       scoutItemResponseSchema.parse({ item: { key: "o/r#1", slug: "o__r__1", patch: "p" }, sync })
         .item,

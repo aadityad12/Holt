@@ -1,4 +1,4 @@
-import type { StatusResponse } from "@holt/shared";
+import type { ScoutSummaryResponse, StatusResponse } from "@holt/shared";
 import { useEffect, useState } from "react";
 import {
   BrowserRouter,
@@ -10,8 +10,8 @@ import {
   useLocation,
   useParams,
 } from "react-router-dom";
-import { fetchStatus, UnauthorizedError } from "./api.js";
-import { SafeMarkdown } from "./components/SafeMarkdown.js";
+import { fetchScout, fetchStatus, UnauthorizedError } from "./api.js";
+import { ActivityFeed, type PendingActionInfo } from "./components/ActivityFeed.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -19,6 +19,9 @@ export type SyncState = "syncing" | "synced" | "error";
 export interface AppProps {
   initialEntries?: string[];
   loadStatus?: (signal: AbortSignal) => Promise<StatusResponse>;
+  loadScout?: (signal: AbortSignal) => Promise<ScoutSummaryResponse>;
+  pendingKeys?: ReadonlySet<string>;
+  pendingByKey?: ReadonlyMap<string, PendingActionInfo>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
 }
@@ -28,14 +31,6 @@ const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
   { value: "dark", label: "Dark" },
   { value: "system", label: "System" },
 ];
-
-const SHELL_MARKDOWN_NOTE = [
-  "Holt keeps agent execution isolated on your home box.",
-  "",
-  "- Review nightly OSS Scout picks in **Picks**",
-  "- Monitor active sessions in **Work**",
-  "- Inspect the append-only log at [Audit](/audit)",
-].join("\n");
 
 function formatUptime(seconds: number): string {
   if (seconds < 60) {
@@ -52,16 +47,43 @@ function formatUptime(seconds: number): string {
 function DashboardPage({
   status,
   syncState,
+  scout,
+  scoutError,
+  hash,
+  pendingKeys,
+  pendingByKey,
 }: {
   status: StatusResponse | null;
   syncState: SyncState;
+  scout: ScoutSummaryResponse | null;
+  scoutError: boolean;
+  hash: string;
+  pendingKeys?: ReadonlySet<string> | undefined;
+  pendingByKey?: ReadonlyMap<string, PendingActionInfo> | undefined;
 }) {
   return (
     <section aria-labelledby="dashboard-heading">
       <h1 id="dashboard-heading" className="page-title">
         Dashboard
       </h1>
-      <p className="page-lead">Home base overview and daemon health.</p>
+      <p className="page-lead">Activity feed and daemon health.</p>
+
+      {scout !== null ? (
+        <ActivityFeed
+          scout={scout}
+          hash={hash}
+          {...(pendingKeys !== undefined ? { pendingKeys } : {})}
+          {...(pendingByKey !== undefined ? { pendingByKey } : {})}
+        />
+      ) : scoutError ? (
+        <div className="card">
+          <p className="error-text">Unable to load activity feed.</p>
+        </div>
+      ) : (
+        <div className="card">
+          <p className="page-lead">Loading activity feed…</p>
+        </div>
+      )}
 
       <div className="card">
         <h2>Server status</h2>
@@ -89,11 +111,6 @@ function DashboardPage({
         ) : (
           <p className="page-lead">Checking server status…</p>
         )}
-      </div>
-
-      <div className="card">
-        <h2>Workspace</h2>
-        <SafeMarkdown>{SHELL_MARKDOWN_NOTE}</SafeMarkdown>
       </div>
     </section>
   );
@@ -164,13 +181,18 @@ function SyncBadge({ syncState }: { syncState: SyncState }) {
 
 function AppShell({
   loadStatus,
+  loadScout,
+  pendingKeys,
+  pendingByKey,
   updateAvailable = false,
   onApplyUpdate,
 }: Omit<AppProps, "initialEntries">) {
-  const { pathname } = useLocation();
+  const { pathname, hash } = useLocation();
   const { preference, setPreference } = useTheme();
   const [syncState, setSyncState] = useState<SyncState>("syncing");
   const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [scout, setScout] = useState<ScoutSummaryResponse | null>(null);
+  const [scoutError, setScoutError] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
 
   useEffect(() => {
@@ -192,6 +214,7 @@ function AppShell({
         if (error instanceof UnauthorizedError) {
           // Clear any previously rendered status data and unmount the shell immediately on 401.
           setStatus(null);
+          setScout(null);
           setUnauthorized(true);
           setSyncState("error");
           return;
@@ -203,6 +226,40 @@ function AppShell({
       controller.abort();
     };
   }, [loadStatus, pathname]);
+
+  useEffect(() => {
+    if (pathname !== "/") {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const runner = loadScout ?? ((signal: AbortSignal) => fetchScout({ signal }));
+    setScoutError(false);
+    runner(controller.signal).then(
+      (nextScout) => {
+        if (!controller.signal.aborted) {
+          setUnauthorized(false);
+          setScout(nextScout);
+          setScoutError(false);
+        }
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (error instanceof UnauthorizedError) {
+          setStatus(null);
+          setScout(null);
+          setUnauthorized(true);
+          setSyncState("error");
+          return;
+        }
+        setScoutError(true);
+      },
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [loadScout, pathname]);
 
   if (unauthorized) {
     return null;
@@ -260,7 +317,20 @@ function AppShell({
 
         <main className="main-content">
           <Routes>
-            <Route path="/" element={<DashboardPage status={status} syncState={syncState} />} />
+            <Route
+              path="/"
+              element={
+                <DashboardPage
+                  status={status}
+                  syncState={syncState}
+                  scout={scout}
+                  scoutError={scoutError}
+                  hash={hash}
+                  pendingKeys={pendingKeys}
+                  pendingByKey={pendingByKey}
+                />
+              }
+            />
             <Route path="/picks" element={<PicksPage />} />
             <Route path="/work" element={<WorkPage />} />
             <Route path="/work/:id" element={<WorkPage />} />

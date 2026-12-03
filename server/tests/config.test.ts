@@ -48,6 +48,7 @@ describe("config parsing", () => {
     const config = parseConfig(VALID, {});
     expect(config).toEqual({
       public_origin: "https://holt.example.ts.net",
+      submit_url: "https://me.aadityad.dev",
       data_dir: "/var/lib/holt",
       log_level: "info",
       listen: {
@@ -68,6 +69,7 @@ describe("config parsing", () => {
 
   it("fills defaults when only public_origin is given", () => {
     const config = parseConfig('public_origin = "https://holt.example.ts.net"', {});
+    expect(config.submit_url).toBe("https://me.aadityad.dev");
     expect(config.data_dir).toBe("/var/lib/holt");
     expect(config.log_level).toBe("info");
     expect(config.listen.web_socket).toBe("/run/holt/web.sock");
@@ -78,7 +80,36 @@ describe("config parsing", () => {
 
   it("parses the shipped example config", () => {
     const text = readFileSync(new URL("../config.example.toml", import.meta.url), "utf8");
-    expect(parseConfig(text, {}).public_origin).toBe("https://holt.example.ts.net");
+    const parsed = parseConfig(text, {});
+    expect(parsed.public_origin).toBe("https://holt.example.ts.net");
+    expect(parsed.submit_url).toBe("https://me.aadityad.dev");
+  });
+
+  it("accepts a custom exact https origin for submit_url", () => {
+    const config = accepted(
+      'public_origin = "https://holt.example.ts.net"\nsubmit_url = "https://worker.example.com:8443"',
+    );
+    expect(config.submit_url).toBe("https://worker.example.com:8443");
+  });
+
+  it.each([
+    "http://me.aadityad.dev",
+    "http://localhost:5173",
+    "https://me.aadityad.dev/",
+    "https://me.aadityad.dev/path",
+    "https://me.aadityad.dev?a=1",
+    "https://me.aadityad.dev#frag",
+    "https://user:pass@me.aadityad.dev",
+    "https://ME.AADITYAD.DEV",
+    "https://me.aadityad.dev:443",
+    "javascript:alert(1)",
+    "",
+  ])("rejects invalid submit_url %j", (url) => {
+    const problems = problemsOf(
+      `public_origin = "https://holt.example.ts.net"\nsubmit_url = "${url}"`,
+    );
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/^submit_url: must be an exact https origin/);
   });
 
   it("fails on an unknown top-level key", () => {

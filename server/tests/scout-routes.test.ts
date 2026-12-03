@@ -98,7 +98,7 @@ async function withScout(test: (s: Scout) => Promise<void>): Promise<void> {
     db,
     logger,
     signIn: { publicOrigin: ORIGIN, identity: allowEveryone, audit },
-    scout: { sync, runs, dataRepo: config.scout.data_repo },
+    scout: { sync, runs, dataRepo: config.scout.data_repo, submitUrl: config.submit_url },
   });
   try {
     const paired = await app.inject({
@@ -255,6 +255,7 @@ describe("POST /api/sync and GET /api/scout", () => {
         to_do: 2,
         note: "a note",
         login: "someone",
+        submit_url: "https://me.aadityad.dev",
         in_flight: [{ key: "o/r#9" }],
         limits: { featured: 3, summary: 200 },
         run_again: { daily_cap: 1, cooldown_minutes: 60 },
@@ -306,6 +307,49 @@ describe("POST /api/sync and GET /api/scout", () => {
       await s.post();
       expect((await s.request({ url: "/api/scout" })).json()).not.toHaveProperty("run_again");
     });
+  });
+
+  it("includes configured submit_url in GET /api/scout and omits it when unset", async () => {
+    const root = makeTempDir();
+    const db = openDatabase(root);
+    migrate(db);
+    const config = makeConfig(root, { submit_url: "https://worker.example.com" });
+    const app = buildApp({
+      db,
+      logger: createLogger("info", createLogCapture().stream),
+      signInGate: async () => undefined,
+      scout: {
+        sync: new ScoutSync({ config: config.scout, dataDir: root }),
+        runs: new RunsPoller({ config: config.scout, credential: undefined }),
+        dataRepo: config.scout.data_repo,
+        submitUrl: config.submit_url,
+      },
+    });
+    const appWithoutSubmitUrl = buildApp({
+      db,
+      logger: createLogger("info", createLogCapture().stream),
+      signInGate: async () => undefined,
+      scout: {
+        sync: new ScoutSync({ config: config.scout, dataDir: root }),
+        runs: new RunsPoller({ config: config.scout, credential: undefined }),
+        dataRepo: config.scout.data_repo,
+      },
+    });
+    try {
+      const resWith = await app.inject({ url: "/api/scout" });
+      expect(resWith.statusCode).toBe(200);
+      expect(scoutSummaryResponseSchema.parse(resWith.json()).submit_url).toBe(
+        "https://worker.example.com",
+      );
+
+      const resWithout = await appWithoutSubmitUrl.inject({ url: "/api/scout" });
+      expect(resWithout.statusCode).toBe(200);
+      expect(resWithout.json()).not.toHaveProperty("submit_url");
+    } finally {
+      await app.close();
+      await appWithoutSubmitUrl.close();
+      db.close();
+    }
   });
 
   it("answers 429 with Retry-After within 10 seconds", async () => {

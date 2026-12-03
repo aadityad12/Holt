@@ -4,6 +4,9 @@
 # The exact origin browsers use to reach Holt: https, no path, no trailing slash.
 public_origin = "https://holt.example.ts.net"
 
+# Worker page origin for submitting or refreshing scout items: https, no path, no trailing slash.
+submit_url = "https://me.aadityad.dev"
+
 data_dir = "/var/lib/holt"
 log_level = "info" # fatal, error, warn, info, debug or trace
 

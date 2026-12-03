@@ -1,4 +1,9 @@
-import { statusResponseSchema, type StatusResponse } from "@holt/shared";
+import {
+  scoutSummaryResponseSchema,
+  statusResponseSchema,
+  type ScoutSummaryResponse,
+  type StatusResponse,
+} from "@holt/shared";
 import { z } from "zod";
 
 z.config({ jitless: true });
@@ -84,6 +89,13 @@ export interface FetchStatusOptions {
 export async function fetchStatus(options: FetchStatusOptions = {}): Promise<StatusResponse> {
   return apiRequest("/api/status", {
     schema: statusResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchScout(options: FetchStatusOptions = {}): Promise<ScoutSummaryResponse> {
+  return apiRequest("/api/scout", {
+    schema: scoutSummaryResponseSchema,
     ...options,
   });
 }

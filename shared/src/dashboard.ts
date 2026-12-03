@@ -152,6 +152,7 @@ export const scoutSummaryResponseSchema = z.object({
   to_do: count,
   note: z.string(),
   login: z.string(),
+  submit_url: z.string().optional(),
   inbox: z.array(inboxGroupSchema),
   in_flight: inFlightSchema,
   limits: limitsSchema.nullable(),
