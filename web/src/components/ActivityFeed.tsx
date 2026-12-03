@@ -31,13 +31,13 @@ interface ParsedComment {
 
 const RECENT_LIMIT = 10;
 
-const FIX_LABELS: Readonly<Record<string, string>> = {
-  refresh: "Refresh draft",
-  edit: "Edit text",
-  token: "Check token",
-  skip: "Skip item",
-  none: "No quick fix",
-};
+const FIX_LABELS: ReadonlyMap<string, string> = new Map([
+  ["refresh", "Refresh draft"],
+  ["edit", "Edit text"],
+  ["token", "Check token"],
+  ["skip", "Skip item"],
+  ["none", "No quick fix"],
+]);
 
 const SYNC_NOTES: Readonly<Record<ScoutSyncStatus["schema"], string>> = {
   ok: "Sync problem: this feed may be out of date.",
@@ -205,22 +205,37 @@ function waitingText(since: string): string {
   return `Waiting ${plural(Math.floor(hours / 24), "day")}`;
 }
 
+function itemIdentifiers(item: FeedRecord): string[] {
+  const slug = itemSlug(item);
+  const key = itemKey(item);
+  return [...(slug !== "" ? [`slug:${slug}`] : []), ...(key !== "" ? [`key:${key}`] : [])];
+}
+
 function collectFailures(scout: ScoutSummaryResponse): FeedRecord[] {
   const seen = new Set<string>();
+  const snoozedIds = new Set<string>();
+  for (const group of scout.inbox) {
+    if (group.id !== "snoozed") {
+      continue;
+    }
+    for (const item of group.items) {
+      for (const id of itemIdentifiers(item)) {
+        snoozedIds.add(id);
+      }
+    }
+  }
   const collected: FeedRecord[] = [];
   // Inbox rows come first: they carry more than the in-flight row for the same item.
   const candidates: FeedRecord[] = [
     ...scout.inbox.filter((group) => group.id !== "snoozed").flatMap((group) => group.items),
-    ...scout.in_flight,
+    ...scout.in_flight.filter((item) => !itemIdentifiers(item).some((id) => snoozedIds.has(id))),
   ];
   for (const item of candidates) {
     const failure = item["failure"];
     if (!isPlainObject(failure)) {
       continue;
     }
-    const slug = itemSlug(item);
-    const key = itemKey(item);
-    const ids = [...(slug !== "" ? [`slug:${slug}`] : []), ...(key !== "" ? [`key:${key}`] : [])];
+    const ids = itemIdentifiers(item);
     if (ids.some((id) => seen.has(id))) {
       continue;
     }
@@ -295,7 +310,7 @@ function parseComments(item: FeedRecord): ParsedComment[] {
     }
     const rawUser = entry["user"];
     const userLogin =
-      typeof rawUser === "string"
+      typeof rawUser === "string" && rawUser !== ""
         ? rawUser
         : isPlainObject(rawUser)
           ? stringField(rawUser, "login")
@@ -354,13 +369,17 @@ function ItemMeta({ repo, itemKeyValue }: { repo: string | undefined; itemKeyVal
   return <span className="feed-meta">{itemKeyValue || repo}</span>;
 }
 
-function SyncNotice({ sync }: { sync: ScoutSyncStatus }) {
+function SyncNotice({ sync, hasData }: { sync: ScoutSyncStatus; hasData: boolean }) {
   if (sync.last_error === null && sync.schema === "ok") {
     return null;
   }
+  const note =
+    sync.schema === "missing" && hasData
+      ? "The latest scout data is missing; showing the last synced feed."
+      : SYNC_NOTES[sync.schema];
   return (
     <div className="feed-notice" role="status">
-      <p>{SYNC_NOTES[sync.schema]}</p>
+      <p>{note}</p>
       {sync.last_error !== null ? <p>Last sync error: {sync.last_error}</p> : null}
     </div>
   );
@@ -434,7 +453,18 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
     }
   }, [targetSlug, scout]);
 
+  const hasData = scout.generated_at !== null;
   const failures = collectFailures(scout);
+  const failureFixById = new Map<string, string>();
+  for (const failed of failures) {
+    const failure = failed["failure"];
+    const fix = isPlainObject(failure) ? failureFix(failure) : undefined;
+    if (fix !== undefined) {
+      for (const id of itemIdentifiers(failed)) {
+        failureFixById.set(id, fix);
+      }
+    }
+  }
   const waitingGroup = scout.inbox.find((group) => group.id === "waiting");
   const waitingItems = sortWaitingItems(waitingGroup?.items ?? []);
   const readyGroup = scout.inbox.find((group) => group.id === "ready");
@@ -455,10 +485,10 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
   if (isAllEmpty) {
     return (
       <div ref={containerRef} className="activity-feed">
-        <SyncNotice sync={scout.sync} />
+        <SyncNotice sync={scout.sync} hasData={hasData} />
         <div className="card feed-empty">
           <p className="feed-empty-text">
-            {scout.generated_at === null ? "Scout data is not available yet." : "Nothing needs you"}
+            {hasData ? "Nothing needs you" : "Scout data is not available yet."}
           </p>
         </div>
       </div>
@@ -480,7 +510,7 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
 
   return (
     <div ref={containerRef} className="activity-feed">
-      <SyncNotice sync={scout.sync} />
+      <SyncNotice sync={scout.sync} hasData={hasData} />
       {failures.length > 0 ? (
         <section
           className="feed-section feed-section--failure"
@@ -522,7 +552,7 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
                     </div>
                     <div className="feed-badges">
                       {fix !== undefined ? (
-                        <span className="badge badge--failure">{FIX_LABELS[fix] ?? fix}</span>
+                        <span className="badge badge--failure">{FIX_LABELS.get(fix) ?? fix}</span>
                       ) : null}
                       {isPending(key) ? (
                         <span className="badge badge--pending">waiting for GitHub</span>
@@ -676,7 +706,12 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
               const highlighted = domId !== undefined && highlightedSlug === domId;
               const lines = extractLines(item);
               const failure = isPlainObject(item["failure"]) ? item["failure"] : undefined;
-              const noQuickFix = failure !== undefined && failureFix(failure) === "none";
+              const resolvedFix =
+                (failure !== undefined ? failureFix(failure) : undefined) ??
+                itemIdentifiers(item)
+                  .map((id) => failureFixById.get(id))
+                  .find((value) => value !== undefined);
+              const noQuickFix = resolvedFix === "none";
               const workerUrl = noQuickFix ? null : buildSubmitItemUrl(scout.submit_url, slug);
 
               return (

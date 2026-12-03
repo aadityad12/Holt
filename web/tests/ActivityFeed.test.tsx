@@ -844,4 +844,93 @@ describe("ActivityFeed sync states", () => {
     render(<ActivityFeed scout={makeScout()} />);
     expect(screen.queryByRole("status")).toBeNull();
   });
+
+  it("shows a stale-feed notice when schema is missing above cached data", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          sync: { ...sync, schema: "missing", last_error: "dashboard.json is missing" },
+          inbox: [group("ready", [{ key: "o/r#1", slug: "o__r__1", headline: "Cached draft" }])],
+        })}
+      />,
+    );
+    const notice = screen.getByRole("status").textContent ?? "";
+    expect(notice).toContain("showing the last synced feed");
+    expect(notice).not.toContain("No scout data has been synced yet");
+    expect(screen.getByText("Cached draft")).toBeTruthy();
+  });
+
+  it("handles prototype property names in failure fix_action safely", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          in_flight: [
+            {
+              key: "o/r#90",
+              slug: "o__r__90",
+              title: "Proto fix item",
+              failure: { plain: "Failed", fix_action: "__proto__" },
+            },
+            {
+              key: "o/r#91",
+              slug: "o__r__91",
+              title: "Constructor fix item",
+              failure: { plain: "Failed", fix_action: "constructor" },
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByText("__proto__")).toBeTruthy();
+    expect(screen.getByText("constructor")).toBeTruthy();
+  });
+
+  it("excludes snoozed failures even when echoed in in_flight", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [
+            group("snoozed", [
+              {
+                key: "o/r#55",
+                slug: "o__r__55",
+                headline: "Snoozed draft",
+                failure: { plain: "Paused", fix_action: "refresh" },
+              },
+            ]),
+          ],
+          in_flight: [
+            {
+              key: "o/r#55",
+              slug: "o__r__55",
+              title: "Snoozed draft",
+              failure: { plain: "Paused", fix_action: "refresh" },
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.queryByRole("heading", { name: "Couldn't send" })).toBeNull();
+    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+  });
+
+  it("suppresses Submit on Worker for ready drafts whose failure lives only in in_flight", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [group("ready", [{ key: "o/r#77", slug: "o__r__77", headline: "Blocked draft" }])],
+          in_flight: [
+            {
+              key: "o/r#77",
+              slug: "o__r__77",
+              title: "Blocked draft",
+              failure: { plain: "WIP limit reached", fix_action: "none" },
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.queryByRole("link", { name: "Submit on Worker" })).toBeNull();
+    expect(screen.getByText(/Sending failed with no quick fix/i)).toBeTruthy();
+  });
 });

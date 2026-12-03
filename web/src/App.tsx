@@ -200,6 +200,9 @@ function AppShell({
   const unauthorizedRef = useRef(false);
 
   useEffect(() => {
+    if (unauthorizedRef.current) {
+      return undefined;
+    }
     const controller = new AbortController();
     const runner = loadStatus ?? ((signal: AbortSignal) => fetchStatus({ signal }));
     setSyncState("syncing");
@@ -232,7 +235,7 @@ function AppShell({
   }, [loadStatus, pathname]);
 
   useEffect(() => {
-    if (pathname !== "/") {
+    if (pathname !== "/" || unauthorizedRef.current) {
       return undefined;
     }
     const controller = new AbortController();
