@@ -562,7 +562,8 @@ refused, and nothing is marked active, when:
 `pair` is dispatched for the statuses it accepts: `suggested`, `ready` and
 `approved`. For any other status, such as `claimed`, work starts without it.
 Dropping an item dispatches `unpair` and ends its active work; if the dispatch
-is refused the work stays active. The clone is left as it is. The agent sessions
+is refused the work stays active. That includes a drop made while the item's
+`pair` run has not finished, which gets `409`. The clone is left as it is. The agent sessions
 issue adds the buttons and routes that start and drop work.
 
 ### `GET /api/workspaces`
@@ -625,7 +626,8 @@ it does not replace the audit.
 - `holt.service` sets `ProtectHome=yes`, which also hides `/home` from the
   `agentctl` children the service starts. The service cannot clone or read a
   clone's status until the unit is changed, which the agent sessions issue has
-  to do. `holt-admin workspaces audit` and `holtgit` are not affected.
+  to do. `ProtectSystem=strict` also makes the folder of the clones read-only to
+  those children, so cloning needs it in `ReadWritePaths=` too. `holt-admin workspaces audit` and `holtgit` are not affected.
 - `holt` has no read access to `/home/agent`, so `audit_findings` from the API
   is `null`. Use `holt-admin workspaces audit`.
 - `safe.directory = /home/agent/oss-contrib/*` needs git 2.46 or newer.

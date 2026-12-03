@@ -21,6 +21,8 @@ import { cloneFolderName, DEFAULT_CONTRIB_DIR, isWorkspaceRepo } from "./repo.js
 export const PAIRABLE_STATUSES: ReadonlySet<string> = new Set(["suggested", "ready", "approved"]);
 
 const MAX_AUDIT_TEXT_CHARS = 140;
+/** Safe in a message, an audit row and a tmux session name. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 export type WorkspaceErrorStatus = 400 | 409 | 413 | 502 | 503;
 
@@ -76,6 +78,8 @@ export interface StartWorkRequest extends WorkRequest {
   suggestionStatus: string;
   /** The item's own branch, which may hold unpushed commits. */
   expectedBranch?: string;
+  /** The caller's own session id, such as an agent session's. Made here when absent. */
+  sessionId?: string;
 }
 
 export type StartWorkOutcome =
@@ -131,10 +135,15 @@ export class WorkspaceManager {
    * in: nothing uncommitted, and no unpushed branch but `expectedBranch`.
    * Throws WorkspaceError, or WorkspaceDirtyError for a clone that is not free.
    */
-  async ensureWorkspace(repo: string, expectedBranch?: string): Promise<Workspace> {
-    if (!isWorkspaceRepo(repo)) {
+  async ensureWorkspace(requested: string, expectedBranch?: string): Promise<Workspace> {
+    if (!isWorkspaceRepo(requested)) {
       throw new WorkspaceError(400, "bad repository name");
     }
+    // GitHub ignores case in names: another spelling must not make a second clone.
+    const known = this.options.db
+      .prepare("SELECT repo FROM workspaces WHERE repo = ? COLLATE NOCASE")
+      .get(requested) as { repo: string } | undefined;
+    const repo = known?.repo ?? requested;
     const dir = join(this.contribDir, cloneFolderName(repo));
     // `a__b/c` and `a/b__c` would share a folder.
     if (
@@ -183,7 +192,18 @@ export class WorkspaceManager {
     if (held !== undefined) {
       return this.refuseActive(request, held);
     }
-    const session: ActiveWork = { id: `work-${randomBytes(4).toString("hex")}`, key, repo };
+    const id = request.sessionId ?? `work-${randomBytes(4).toString("hex")}`;
+    if (!SESSION_ID.test(id)) {
+      return this.refuseStart(request, 400, "bad session id");
+    }
+    // Checked now: after `pair` is sent it would be too late to refuse.
+    if (
+      this.options.sessions.findById(id) !== undefined ||
+      [...this.starting.values()].some((work) => work.id === id)
+    ) {
+      return this.refuseStart(request, 409, `session id ${id} is already in use`);
+    }
+    const session: ActiveWork = { id, key, repo };
     this.starting.set(slot, session);
     try {
       let prepared: Workspace;

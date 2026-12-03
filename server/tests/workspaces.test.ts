@@ -212,6 +212,16 @@ describe("ensureWorkspace", () => {
     });
   });
 
+  it("keeps one clone when a project is spelled in another case", async () => {
+    await withWorkspaces(async ({ h, manager, runner, contribDir }) => {
+      await manager.ensureWorkspace(REPO);
+      const { workspace } = await manager.ensureWorkspace("O/R");
+      expect(workspace).toMatchObject({ repo: REPO, dir: join(contribDir, "o__r") });
+      expect(runner.clone.mock.calls).toEqual([[REPO], [REPO]]);
+      expect(h.db.prepare("SELECT COUNT(*) AS n FROM workspaces").get()).toEqual({ n: 1 });
+    });
+  });
+
   it("does not let two projects share one folder", async () => {
     await withWorkspaces(async ({ manager, runner }) => {
       await manager.ensureWorkspace("a__b/c");
@@ -387,6 +397,45 @@ describe("startWork", () => {
       expect(await start(overrides)).toEqual({ ok: false, status: 400, error });
       expect(runner.clone).not.toHaveBeenCalled();
       expect(h.github).not.toHaveBeenCalled();
+    });
+  });
+
+  it("registers the work under the session id the caller gives", async () => {
+    await withWorkspaces(async ({ start, activeRows }) => {
+      expect(await start({ sessionId: "agent-1" })).toMatchObject({
+        ok: true,
+        session: { id: "agent-1", key: KEY, repo: REPO },
+      });
+      expect(activeRows()).toMatchObject([{ session_id: "agent-1" }]);
+    });
+  });
+
+  it.each(["", "-a", "a b", "a;b", "a.b", "a".repeat(65)])(
+    "refuses the session id %j before doing anything",
+    async (sessionId) => {
+      await withWorkspaces(async ({ h, start, runner, activeRows }) => {
+        expect(await start({ sessionId })).toEqual({
+          ok: false,
+          status: 400,
+          error: "bad session id",
+        });
+        expect(runner.clone).not.toHaveBeenCalled();
+        expect(h.github).not.toHaveBeenCalled();
+        expect(activeRows()).toEqual([]);
+      });
+    },
+  );
+
+  it("refuses a session id in use, active or still starting, before pair is sent", async () => {
+    await withWorkspaces(async ({ h, start, activeRows }) => {
+      const other = { key: "o/other#1", repo: "o/other", sessionId: "agent-1" };
+      const taken = { ok: false, status: 409, error: "session id agent-1 is already in use" };
+      const [first, meanwhile] = await Promise.all([start({ sessionId: "agent-1" }), start(other)]);
+      expect(first).toMatchObject({ ok: true });
+      expect(meanwhile).toEqual(taken);
+      expect(await start(other)).toEqual(taken);
+      expect(h.github).toHaveBeenCalledOnce();
+      expect(activeRows()).toHaveLength(1);
     });
   });
 

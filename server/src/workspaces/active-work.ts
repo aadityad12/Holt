@@ -16,6 +16,8 @@ export interface ActiveWork {
 export interface SessionRegistry {
   /** The work active in a project, if any. Names are compared without case. */
   find(repo: string): ActiveWork | undefined;
+  /** The work registered under an id, if any. */
+  findById(id: string): ActiveWork | undefined;
   /** False when the project, the key or the id is taken. */
   register(work: ActiveWork): boolean;
   /** Ends the work of one item, and returns it if there was any. */
@@ -33,6 +35,12 @@ export class ActiveWorkStore implements SessionRegistry {
     return this.db
       .prepare("SELECT session_id AS id, key, repo FROM active_work WHERE repo = ?")
       .get(repo) as ActiveWork | undefined;
+  }
+
+  findById(id: string): ActiveWork | undefined {
+    return this.db
+      .prepare("SELECT session_id AS id, key, repo FROM active_work WHERE session_id = ?")
+      .get(id) as ActiveWork | undefined;
   }
 
   register(work: ActiveWork): boolean {

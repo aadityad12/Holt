@@ -912,7 +912,6 @@ async function runCredentialsCheck(io: CliIo, sendTest: boolean): Promise<number
   return report.ok ? 0 : 1;
 }
 
-/** Runs one holt-admin command and returns the process exit code. */
 /** The `--dir` of `workspaces audit`, or undefined when the command line is not right. */
 function parseWorkspacesDir(args: readonly string[]): string | undefined {
   if (args.length === 0) {
@@ -951,6 +950,7 @@ async function runWorkspacesAudit(io: CliIo, dir: string): Promise<number> {
   return reports.some((report) => report.findings.length > 0) ? 1 : 0;
 }
 
+/** Runs one holt-admin command and returns the process exit code. */
 export async function runCli(args: readonly string[], io: CliIo): Promise<number> {
   const [first, ...rest] = args;
   if (first === "-h" || first === "--help" || first === "help") {
