@@ -1,15 +1,15 @@
 /**
  * The one redactor. The logger runs every logged object through it and the
  * audit log runs every `detail` through it, so a value that must never be
- * stored is removed in the same way in both places. The credentials issue (#7)
- * extends it with the exact values of the loaded secrets.
+ * stored is removed in the same way in both places. Loaded credential values
+ * are registered here and removed even when they do not look like a token.
  */
 
 /** Keys whose values are replaced, at any depth, in objects and arrays (any letter case). */
 export const SECRET_KEYS: ReadonlySet<string> = new Set(["token", "secret", "password", "code"]);
 
 /** What replaces a redacted value. Matches pino's own censor text. */
-export const REDACTED = "[Redacted]";
+export const REDACTED = "[redacted]";
 
 /**
  * Values that look like a credential, wherever they appear in a string:
@@ -20,9 +20,38 @@ export const REDACTED = "[Redacted]";
 export const TOKEN_PATTERN =
   /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|tk_[A-Za-z0-9]{20,}/g;
 
-/** `text` with every token-looking value replaced by "[Redacted]". */
+/**
+ * Exact credential values to remove, longest first, so one value that contains
+ * another is replaced as a whole. Filled when a credential is loaded.
+ */
+const exactSecrets: string[] = [];
+
+/** Remembers one loaded credential so later log and error text loses it. */
+export function rememberSecret(value: string): void {
+  if (value.length === 0 || exactSecrets.includes(value)) {
+    return;
+  }
+  exactSecrets.push(value);
+  exactSecrets.sort((left, right) => right.length - left.length);
+}
+
+/** Replaces the remembered credential values. Tests use this to isolate themselves. */
+export function setExactSecrets(values: readonly string[]): void {
+  exactSecrets.length = 0;
+  for (const value of values) {
+    rememberSecret(value);
+  }
+}
+
+/** `text` with every loaded secret and token-looking value replaced by "[redacted]". */
 export function redactText(text: string): string {
-  return text.replace(TOKEN_PATTERN, REDACTED);
+  let result = text;
+  for (const secret of exactSecrets) {
+    if (result.includes(secret)) {
+      result = result.split(secret).join(REDACTED);
+    }
+  }
+  return result.replace(TOKEN_PATTERN, REDACTED);
 }
 
 /** Containers deeper than this are cut off instead of walked. */
@@ -76,14 +105,15 @@ function walk(value: unknown, depth: number, state: WalkState): unknown {
     }
     const copy: Record<string, unknown> = {};
     for (const key of Object.keys(value)) {
+      const safeKey = redactText(key);
       if (SECRET_KEYS.has(key.toLowerCase())) {
-        copy[key] = REDACTED;
+        copy[safeKey] = REDACTED;
         continue;
       }
       try {
-        copy[key] = walk((value as Record<string, unknown>)[key], depth + 1, state);
+        copy[safeKey] = walk((value as Record<string, unknown>)[key], depth + 1, state);
       } catch {
-        copy[key] = "[Unreadable]";
+        copy[safeKey] = "[Unreadable]";
       }
     }
     return copy;
@@ -95,9 +125,9 @@ function walk(value: unknown, depth: number, state: WalkState): unknown {
 /**
  * Returns a copy of `value` in which:
  *  - every key named token, secret, password or code (any case) holds
- *    "[Redacted]", at any depth and inside arrays;
- *  - every token-looking substring of a string (see TOKEN_PATTERN) is
- *    "[Redacted]";
+ *    "[redacted]", at any depth and inside arrays;
+ *  - every loaded credential value, and every token-looking substring of a
+ *    string (see TOKEN_PATTERN), is "[redacted]";
  *  - cycles are "[Circular]" and buffers are replaced by their length.
  * The input is not changed.
  */

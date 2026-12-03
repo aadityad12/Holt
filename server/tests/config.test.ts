@@ -56,6 +56,7 @@ describe("config parsing", () => {
         dev_tcp: "",
       },
       owner: { tailscale_login: "" },
+      ntfy: { base_url: "http://127.0.0.1:2586", topic: "" },
     });
   });
 
@@ -65,6 +66,8 @@ describe("config parsing", () => {
     expect(config.log_level).toBe("info");
     expect(config.listen.web_socket).toBe("/run/holt/web.sock");
     expect(config.listen.dev_tcp).toBe("");
+    expect(config.ntfy.base_url).toBe("http://127.0.0.1:2586");
+    expect(config.ntfy.topic).toBe("");
   });
 
   it("parses the shipped example config", () => {
@@ -81,6 +84,37 @@ describe("config parsing", () => {
     expect(problemsOf(VALID.replace("[owner]", "[owner]\nlogin = 'x'"))).toEqual([
       "owner.login: unknown key",
     ]);
+    expect(problemsOf(`${VALID}\n[github]\ndata_repo = "x"`)).toEqual(["github: unknown key"]);
+  });
+
+  it("rejects an ntfy address that is not loopback http or an https origin", () => {
+    expect(problemsOf(`${VALID}\n[ntfy]\nbase_url = "http://example.com:2586"`)[0]).toMatch(
+      /^ntfy\.base_url:/,
+    );
+    expect(problemsOf(`${VALID}\n[ntfy]\nbase_url = "http://user:pass@127.0.0.1:2586"`)[0]).toMatch(
+      /^ntfy\.base_url:/,
+    );
+  });
+
+  it.each([
+    "http://localhost:2586",
+    "https://localhost",
+    "https://app.localhost",
+    "https://10.0.0.5",
+    "https://192.168.1.2:8443",
+    "https://[::1]",
+    "http://[::2]:2586",
+  ])("rejects ntfy base_url %j", (url) => {
+    expect(problemsOf(`${VALID}\n[ntfy]\nbase_url = "${url}"`)[0]).toMatch(/^ntfy\.base_url:/);
+  });
+
+  it.each([
+    "http://127.0.0.1:2586",
+    "http://[::1]:2586",
+    "https://ntfy.sh",
+    "https://ntfy.example.ts.net",
+  ])("accepts ntfy base_url %j", (url) => {
+    expect(accepted(`${VALID}\n[ntfy]\nbase_url = "${url}"`).ntfy.base_url).toBe(url);
   });
 
   it("fails when public_origin is missing", () => {

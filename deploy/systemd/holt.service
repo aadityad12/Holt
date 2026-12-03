@@ -19,6 +19,11 @@ User=holt
 Group=holt
 Environment=NODE_ENV=production
 Environment=HOLT_CONFIG=/etc/holt/config.toml
+# systemd reads these root-owned files and exposes them to this process in
+# $CREDENTIALS_DIRECTORY. They are not environment variables, arguments or URLs.
+LoadCredential=github-read:/etc/holt/credentials/github-read
+LoadCredential=github-dispatch:/etc/holt/credentials/github-dispatch
+LoadCredential=ntfy-token:/etc/holt/credentials/ntfy-token
 WorkingDirectory=/opt/holt/app/server
 # There is deliberately no ExecStartPre= running `holt-admin check`. systemd
 # applies RestartPreventExitStatus= to the main process only, so a config error
@@ -30,8 +35,9 @@ ExecStart=/usr/bin/node /opt/holt/app/server/dist/index.js
 Restart=on-failure
 RestartSec=2
 # Exit status 78 means the config is wrong, including two sockets that name
-# the same file. Restarting cannot fix that, so the unit stays stopped.
-RestartPreventExitStatus=78
+# the same file, or a credential file is missing or empty. Restarting cannot
+# fix that, so the unit stays stopped.
+RestartPreventExitStatus=78 243
 # On SIGTERM the server finishes within 10 seconds in total: up to 9 for open
 # requests, then 1 to close sockets and the database. systemd waits 15 before
 # it sends SIGKILL, so a clean stop is never cut short. Keep this above 10.

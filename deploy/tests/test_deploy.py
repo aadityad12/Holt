@@ -8,8 +8,10 @@ import importlib.machinery
 import importlib.util
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,6 +24,7 @@ PROVISION = DEPLOY / "provision.sh"
 UNIT = DEPLOY / "systemd" / "holt.service"
 HOLT_ADMIN = FILES / "holt-admin"
 VERIFY_BOUNDARY = DEPLOY / "verify-boundary.sh"
+ASKPASS = DEPLOY / "bin" / "holt-askpass"
 
 
 def load_script_module(name: str, path: Path):
@@ -214,7 +217,7 @@ class HoltServiceUnitTest(unittest.TestCase):
         self.assertGreater(int(settings["TimeoutStartSec"][0]), 10)  # SQLite and notify each allow 5s
 
     def test_does_not_restart_on_a_bad_config(self) -> None:
-        self.assertEqual(unit_settings()["RestartPreventExitStatus"], ["78"])
+        self.assertEqual(unit_settings()["RestartPreventExitStatus"], ["78 243"])
 
     def test_does_not_run_as_root_or_open_a_tcp_port_by_itself(self) -> None:
         settings = unit_settings()
@@ -229,7 +232,7 @@ class HoltServiceUnitTest(unittest.TestCase):
         for key in ["ExecStartPre", "ExecStartPost", "ExecCondition"]:
             with self.subTest(key=key):
                 self.assertNotIn(key, settings)
-        self.assertEqual(settings["RestartPreventExitStatus"], ["78"])
+        self.assertEqual(settings["RestartPreventExitStatus"], ["78 243"])
         self.assertEqual(len(settings["ExecStart"]), 1)
 
     def test_limits_start_attempts_as_a_backstop(self) -> None:
@@ -246,6 +249,17 @@ class HoltServiceUnitTest(unittest.TestCase):
         (exec_start,) = unit_settings()["ExecStart"]
         self.assertTrue(exec_start.startswith("/usr/bin/node /opt/holt/app/"), exec_start)
         self.assertNotIn("/home/", exec_start)
+
+    def test_loads_the_three_credential_files(self) -> None:
+        loaded = unit_settings()["LoadCredential"]
+        self.assertEqual(
+            loaded,
+            [
+                "github-read:/etc/holt/credentials/github-read",
+                "github-dispatch:/etc/holt/credentials/github-dispatch",
+                "ntfy-token:/etc/holt/credentials/ntfy-token",
+            ],
+        )
 
 
 class HoltAdminWrapperTest(unittest.TestCase):
@@ -268,6 +282,10 @@ class HoltServiceProvisionTest(unittest.TestCase):
         self.assertIn('"$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644', source)
         self.assertIn("/usr/local/bin/holt-admin root root 0755", source)
         self.assertIn("systemctl daemon-reload", source)
+        self.assertIn(
+            '"$SCRIPT_DIR/bin/holt-askpass" /usr/local/libexec/holt/holt-askpass root holt 0750',
+            source,
+        )
 
     def test_provision_does_not_start_or_enable_the_service(self) -> None:
         for line in PROVISION.read_text().splitlines():
@@ -569,6 +587,341 @@ class VerifyBoundaryWebTest(unittest.TestCase):
         )
         readme = (DEPLOY / "README.md").read_text()
         self.assertIn("sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock", readme)
+
+
+def run_askpass(
+    directory: Path | None, *args: str
+) -> subprocess.CompletedProcess[str]:
+    env = {key: value for key, value in os.environ.items() if key != "CREDENTIALS_DIRECTORY"}
+    if directory is not None:
+        env["CREDENTIALS_DIRECTORY"] = str(directory)
+    return subprocess.run(
+        [str(ASKPASS), *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+
+
+PASSWORD_PROMPT = "Password for 'https://github.com': "
+
+
+class HoltAskpassTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.directory = Path(self.tmp.name)
+        self.read = "read-token-value"
+        self.dispatch = "dispatch-token-value"
+        (self.directory / "github-read").write_text(self.read + "\n")
+        (self.directory / "github-dispatch").write_text("  " + self.dispatch + " \n")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_is_executable(self) -> None:
+        self.assertTrue(os.access(ASKPASS, os.X_OK))
+
+    def test_password_prompt_prints_github_read_and_trims_it(self) -> None:
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, self.read + "\n")
+        self.assertNotIn(self.read, result.stderr)
+
+    def test_username_prompt_returns_fixed_non_secret_without_reading(self) -> None:
+        (self.directory / "github-read").unlink()
+        for prompt in [
+            "Username for 'https://github.com': ",
+            "Username for 'https://x-access-token@github.com': ",
+        ]:
+            with self.subTest(prompt=prompt):
+                result = run_askpass(self.directory, prompt)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "x-access-token\n")
+                self.assertNotIn(self.read, result.stdout)
+
+    def test_password_prompt_reads_github_read(self) -> None:
+        for prompt in [
+            "Password for 'https://github.com': ",
+            "Password for 'https://x-access-token@github.com': ",
+        ]:
+            with self.subTest(prompt=prompt):
+                result = run_askpass(self.directory, prompt)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, self.read + "\n")
+
+    def test_lookalike_and_malformed_prompts_are_refused_without_reading(self) -> None:
+        prompts = [
+            "Password for 'https://evil.example': ",
+            "Password for 'https://evil.example': u@github.com': ",
+            "Password for 'https://u@github.com': junk@evil.example': ",
+            "Password for 'https://a@b@github.com': ",
+            "Password for 'https://u@github.com': ",
+            "Password for 'https://github.com': trailing",
+            "Password for 'https://github.com':",
+            "Password for 'https://x-access-token@github.com@evil.example': ",
+            "Password for 'https://github.com.evil.example': ",
+            "Password for 'http://github.com': ",
+            "Username for 'https://u@github.com': ",
+            "Username for 'https://github.com': trailing",
+            "Username for 'https://evil.example': ",
+            "Password for 'https://github.com': \nUsername for 'https://github.com': ",
+            "Password for 'https://github.com': \r",
+            "",
+        ]
+        for prompt in prompts:
+            with self.subTest(prompt=prompt):
+                result = run_askpass(self.directory, prompt)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn(self.read, result.stderr)
+
+    def test_refused_prompts_never_open_a_credential_file(self) -> None:
+        # With no credentials directory at all, a refused prompt must fail on the
+        # prompt, not on the missing directory, so no file lookup happened.
+        result = run_askpass(None, "Password for 'https://evil.example': ")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unrecognized prompt", result.stderr)
+        self.assertNotIn("CREDENTIALS_DIRECTORY", result.stderr)
+
+    def test_no_arguments_and_bare_credential_names_are_refused(self) -> None:
+        for args in [(), ("github-read",), ("github-dispatch",), ("ntfy-token",)]:
+            with self.subTest(args=args):
+                result = run_askpass(self.directory, *args)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn(self.read, result.stderr)
+                self.assertNotIn(self.dispatch, result.stderr)
+
+    def test_empty_github_read_file_is_refused(self) -> None:
+        (self.directory / "github-read").write_text("\n")
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def test_refuses_a_path_and_does_not_read_it(self) -> None:
+        for arg in ["../github-read", "/etc/passwd", "github-read/../github-dispatch", ".."]:
+            with self.subTest(arg=arg):
+                result = run_askpass(self.directory, arg)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn(self.read, result.stderr)
+                self.assertNotIn(self.dispatch, result.stderr)
+                self.assertIn("unrecognized prompt", result.stderr)
+
+    def test_missing_directory_names_no_value(self) -> None:
+        result = run_askpass(None, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("CREDENTIALS_DIRECTORY is not set", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_relative_directory_and_dotdot_are_refused(self) -> None:
+        for directory in [Path("relative-creds"), self.directory / ".." / self.directory.name]:
+            with self.subTest(directory=str(directory)):
+                result = run_askpass(directory, PASSWORD_PROMPT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("not a valid directory", result.stderr)
+
+    def test_missing_file_names_the_file_and_not_the_sibling_value(self) -> None:
+        (self.directory / "github-read").unlink()
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("credential file github-read is a symlink or missing", result.stderr)
+        self.assertNotIn(self.dispatch, result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_empty_file_is_refused(self) -> None:
+        (self.directory / "github-read").write_text(" \t\n")
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("credential file github-read is empty", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_an_internal_newline_is_refused(self) -> None:
+        (self.directory / "github-read").write_text("one\ntwo\n")
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a single line", result.stderr)
+        self.assertNotIn("one", result.stdout)
+        self.assertNotIn("two", result.stderr)
+
+    def test_an_internal_carriage_return_is_refused(self) -> None:
+        (self.directory / "github-read").write_text("one\rtwo\n")
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def test_a_symlink_file_is_refused(self) -> None:
+        target = self.directory / "real-secret"
+        target.write_text("hidden-target-value\n")
+        link = self.directory / "github-read"
+        link.unlink()
+        link.symlink_to(target)
+        result = run_askpass(self.directory, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("symlink", result.stderr)
+        self.assertNotIn("hidden-target-value", result.stdout)
+        self.assertNotIn("hidden-target-value", result.stderr)
+
+    def test_a_symlink_directory_is_refused(self) -> None:
+        link = self.directory.parent / "cred-link"
+        link.symlink_to(self.directory, target_is_directory=True)
+        for candidate in [str(link), f"{link}/", f"{link}//"]:
+            with self.subTest(candidate=candidate):
+                result = run_askpass(candidate, PASSWORD_PROMPT)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(self.read, result.stdout + result.stderr)
+        # A symlinked parent component is also refused.
+        nested = self.directory / "nested"
+        nested.mkdir()
+        (nested / "github-read").write_text(self.read + "\n")
+        parent_link_child = f"{link}/nested"
+        result = run_askpass(parent_link_child, PASSWORD_PROMPT)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn(self.read, result.stdout + result.stderr)
+        link.unlink()
+
+    def test_too_many_arguments_are_refused(self) -> None:
+        result = run_askpass(self.directory, PASSWORD_PROMPT, "extra")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("exactly one prompt argument", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_prints_with_printf_and_does_not_echo_the_value(self) -> None:
+        source = ASKPASS.read_text()
+        self.assertIn("printf '%s\\n' \"$raw\"", source)
+        self.assertNotIn('echo "$raw"', source)
+        self.assertNotIn('echo "$value"', source)
+
+
+def credentials_block() -> str:
+    text = VERIFY_BOUNDARY.read_text()
+    start = text.index("# begin check_credentials")
+    end = text.index("# end check_credentials")
+    return text[start:end]
+
+
+CRED_STUBS = r"""
+FAILED=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
+expect_ok() {
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi
+}
+expect_fail() {
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then fail "$name"; else pass "$name"; fi
+}
+sudo() {
+  if [[ $1 == stat ]]; then
+    local path="${@: -1}"
+    case $path in
+      /etc/holt/credentials) printf '%s\n' "$DIR_MODE" ;;
+      /etc/holt/credentials/github-read) printf 'regular file %s\n' "$READ_MODE" ;;
+      /etc/holt/credentials/github-dispatch) printf 'regular file %s\n' "$DISPATCH_MODE" ;;
+      /etc/holt/credentials/ntfy-token) printf 'regular file %s\n' "$NTFY_MODE" ;;
+      /usr/local/libexec/holt/holt-askpass) printf '%s\n' "$ASK_MODE" ;;
+      *) printf '\n' ;;
+    esac
+    return 0
+  fi
+  if [[ $1 == systemctl ]]; then return "$SERVICE_ACTIVE"; fi
+  if [[ $1 == test ]]; then
+    return "$CRED_DIR_EXISTS"
+  fi
+  return 99
+}
+as_agent() {
+  case "$1" in
+    ls) return "$AGENT_LS" ;;
+    cat) return "$AGENT_CAT" ;;
+    env) return "$AGENT_EXEC" ;;
+    *) return "$AGENT_EXEC" ;;
+  esac
+}
+as_holt() { return "$HOLT_EXEC"; }
+"""
+
+GOOD_CRED = {
+    "DIR_MODE": "700 root:root",
+    "READ_MODE": "600 root:root",
+    "DISPATCH_MODE": "600 root:root",
+    "NTFY_MODE": "600 root:root",
+    "ASK_MODE": "750 root:holt",
+    "CRED_DIR_EXISTS": "0",
+    "SERVICE_ACTIVE": "0",
+    "AGENT_LS": "1",
+    "AGENT_CAT": "1",
+    "AGENT_EXEC": "126",
+    "HOLT_EXEC": "0",
+}
+
+
+def run_credentials(**overrides: str) -> list[str]:
+    env = {**os.environ, **GOOD_CRED, **overrides}
+    script = CRED_STUBS + credentials_block() + "\ncheck_credentials\n"
+    result = subprocess.run(
+        ["bash", "-c", "set -uo pipefail\n" + script],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
+    )
+    return result.stdout.splitlines()
+
+
+class VerifyBoundaryCredentialsTest(unittest.TestCase):
+    def test_passes_when_the_files_are_private_and_agent_is_kept_out(self) -> None:
+        lines = run_credentials()
+        self.assertEqual(
+            lines,
+            [
+                "PASS  /etc/holt/credentials is 0700 root:root",
+                "PASS  github-read is a regular file, 0600 root:root",
+                "PASS  agent cannot read github-read",
+                "PASS  github-dispatch is a regular file, 0600 root:root",
+                "PASS  agent cannot read github-dispatch",
+                "PASS  ntfy-token is a regular file, 0600 root:root",
+                "PASS  agent cannot read ntfy-token",
+                "PASS  holt is running with /run/credentials/holt.service present",
+                "PASS  agent cannot list /run/credentials/holt.service",
+                "PASS  agent cannot read runtime github-read",
+                "PASS  agent cannot read runtime github-dispatch",
+                "PASS  agent cannot read runtime ntfy-token",
+                "PASS  holt-askpass is 0750 root:holt",
+                "PASS  holt can run holt-askpass",
+                "PASS  agent cannot read holt-askpass",
+                "PASS  agent cannot run holt-askpass",
+            ],
+        )
+
+    def test_fails_when_a_token_file_is_not_private(self) -> None:
+        lines = run_credentials(READ_MODE="644 root:root")
+        self.assertIn("FAIL  github-read is a regular file, 0600 root:root (got regular file 644 root:root)", lines)
+
+    def test_fails_when_agent_can_list_the_runtime_credentials(self) -> None:
+        lines = run_credentials(AGENT_LS="0")
+        self.assertIn("FAIL  agent cannot list /run/credentials/holt.service", lines)
+
+    def test_skips_the_runtime_directory_when_the_service_is_not_running(self) -> None:
+        lines = run_credentials(CRED_DIR_EXISTS="1")
+        self.assertIn("FAIL  holt is running with /run/credentials/holt.service present", lines)
+
+    def test_fails_when_agent_can_run_askpass(self) -> None:
+        lines = run_credentials(AGENT_EXEC="0", ASK_MODE="755 root:root")
+        self.assertTrue(any(line.startswith("FAIL  holt-askpass is 0750") for line in lines))
+        self.assertIn("FAIL  agent cannot run holt-askpass (exit 0, expected 126)", lines)
+
+    def test_fails_when_askpass_exits_for_another_reason(self) -> None:
+        lines = run_credentials(AGENT_EXEC="1")
+        self.assertIn("FAIL  agent cannot run holt-askpass (exit 1, expected 126)", lines)
+
+    def test_runs_the_check(self) -> None:
+        self.assertIn("\ncheck_credentials\n", VERIFY_BOUNDARY.read_text())
 
 
 if __name__ == "__main__":

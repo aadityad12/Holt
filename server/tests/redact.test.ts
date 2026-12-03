@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createLogger } from "../src/logger.js";
-import { redact, redactText } from "../src/redact.js";
+import { redact, redactText, setExactSecrets } from "../src/redact.js";
 import { createLogCapture } from "./helpers.js";
 
 /** Built at run time, so no source file holds a credential-shaped string. */
@@ -16,9 +16,9 @@ describe("redactText", () => {
     tokenLike("ghr"),
     tokenLike("tk"),
   ])("replaces %s wherever it appears", (token) => {
-    expect(redactText(`Bearer ${token}`)).toBe("Bearer [Redacted]");
+    expect(redactText(`Bearer ${token}`)).toBe("Bearer [redacted]");
     expect(redactText(`https://x/${token}/y and ${token}`)).toBe(
-      "https://x/[Redacted]/y and [Redacted]",
+      "https://x/[redacted]/y and [redacted]",
     );
   });
 
@@ -34,12 +34,12 @@ describe("redact", () => {
     const token = tokenLike("ghs");
     const input = { list: [`x ${token}`], nested: { Password: "p", note: token }, n: 1 };
     expect(redact(input)).toEqual({
-      list: ["x [Redacted]"],
-      nested: { Password: "[Redacted]", note: "[Redacted]" },
+      list: ["x [redacted]"],
+      nested: { Password: "[redacted]", note: "[redacted]" },
       n: 1,
     });
     expect(input.nested.note).toBe(token);
-    expect(redact(token)).toBe("[Redacted]");
+    expect(redact(token)).toBe("[redacted]");
   });
 
   it("redacts tokens from plain and formatted log messages", () => {
@@ -50,8 +50,8 @@ describe("redact", () => {
     logger.child({ service: "child" }).info({ n: 1 }, "formatted %s", token);
     expect(capture.text().includes(token)).toBe(false);
     expect(capture.entries().map((line) => line["msg"])).toEqual([
-      "plain [Redacted]",
-      "formatted [Redacted]",
+      "plain [redacted]",
+      "formatted [redacted]",
     ]);
   });
 
@@ -64,8 +64,24 @@ describe("redact", () => {
     logger.child({ bound: token }).info("child");
     expect(capture.text()).not.toContain(token);
     expect(capture.entries()[0]).toMatchObject({
-      url: "https://api.example/[Redacted]",
-      deep: { a: ["[Redacted]"] },
+      url: "https://api.example/[redacted]",
+      deep: { a: ["[redacted]"] },
     });
+  });
+});
+
+describe("redaction of object keys", () => {
+  it("redacts a loaded secret used as a key, at any depth", () => {
+    setExactSecrets(["literal-secret-value"]);
+    try {
+      const output = redact({
+        "literal-secret-value": 1,
+        nested: [{ "x-literal-secret-value": 2 }],
+      });
+      expect(JSON.stringify(output)).not.toContain("literal-secret-value");
+      expect(output).toEqual({ "[redacted]": 1, nested: [{ "x-[redacted]": 2 }] });
+    } finally {
+      setExactSecrets([]);
+    }
   });
 });

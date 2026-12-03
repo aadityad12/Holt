@@ -30,7 +30,7 @@ export const LOGGED_HEADERS: readonly string[] = [
   "referer",
 ];
 
-/** Headers that are shown as "[Redacted]" when sent, so their presence stays visible. */
+/** Headers that are shown as "[redacted]" when sent, so their presence stays visible. */
 const REDACTED_HEADERS: readonly string[] = ["cookie", "authorization"];
 
 function headerText(value: unknown): string | undefined {
@@ -128,7 +128,7 @@ export function knownErrorCode(code: unknown): string | undefined {
  * logged object, with two differences:
  *  - `rawPacket` (the bytes of a malformed HTTP request, attached by Node's
  *    parser) is dropped, because it can hold anything the client sent.
- *  - A key named `code` is always `[Redacted]`, on an Error too, because an
+ *  - A key named `code` is always `[redacted]`, on an Error too, because an
  *    opaque credential (an OAuth or pairing code) can be thrown under that
  *    name. For diagnosis, an Error whose `code` is a known identifier (see
  *    knownErrorCode) also gets a separate `errno_code` field. A plain object
@@ -157,15 +157,16 @@ const SERIALIZED_KEYS: ReadonlySet<string> = new Set(["req", "res", "err"]);
 function redactLogObject(object: Record<string, unknown>): Record<string, unknown> {
   const copy: Record<string, unknown> = {};
   for (const key of Object.keys(object)) {
+    const safeKey = redactText(key);
     if (SERIALIZED_KEYS.has(key)) {
-      copy[key] = object[key];
+      copy[safeKey] = object[key];
     } else if (SECRET_KEYS.has(key.toLowerCase())) {
-      copy[key] = REDACTED;
+      copy[safeKey] = REDACTED;
     } else {
       try {
-        copy[key] = redact(object[key]);
+        copy[safeKey] = redact(object[key]);
       } catch {
-        copy[key] = "[Unreadable]";
+        copy[safeKey] = "[Unreadable]";
       }
     }
   }
@@ -297,7 +298,7 @@ export function createLogger(level: LogLevel, stream?: DestinationStream): Logge
       base: { service: "holt" },
       timestamp: pino.stdTimeFunctions.isoTime,
       formatters: { level: (label) => ({ level: label }), log: redactLogObject },
-      redact: REDACT_PATHS,
+      redact: { paths: REDACT_PATHS, censor: REDACTED },
       serializers: {
         // Pino passes the final message here after expanding format placeholders.
         msg: (value: unknown) => (typeof value === "string" ? redactText(value) : value),

@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
+import { createCredentialStatus, loadCredentials, type Credentials } from "./credentials.js";
 import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import type { IdentityCheck } from "./identity/identity.js";
@@ -66,6 +67,14 @@ export interface StartOptions {
   shutdownTimeoutMs?: number;
   /** Runs systemd-notify once the server listens. Defaults to execFile; tests inject one. */
   notifyExec?: ExecFn;
+  /**
+   * Reads the three credential files before anything else is created. The
+   * process entrypoint sets this. In-process tests leave it unset and pass no
+   * credential directory, so they do not need the files.
+   */
+  requireCredentials?: boolean;
+  /** Credentials already loaded. When set, the directory is not read again. */
+  credentials?: Credentials;
   /**
    * Decides whether a caller is the owner. Defaults to the tailnet check for
    * `owner.tailscale_login`. Tests inject a fake.
@@ -179,11 +188,31 @@ function assertDevTcpAllowed(config: HoltConfig, env: NodeJS.ProcessEnv): void {
 }
 
 /**
+ * The credential files, when this start must have them. A missing file throws
+ * before the lock and the database, so a restart cannot paper over it (the
+ * process exits 78). Tests that do not require credentials and do not set
+ * CREDENTIALS_DIRECTORY start without them.
+ */
+function resolveCredentials(
+  env: NodeJS.ProcessEnv,
+  options: StartOptions,
+): Credentials | undefined {
+  if (options.credentials !== undefined) {
+    return options.credentials;
+  }
+  const dir = env["CREDENTIALS_DIRECTORY"];
+  if (options.requireCredentials !== true && env["NODE_ENV"] !== "production" && !dir?.trim()) {
+    return undefined;
+  }
+  return loadCredentials(env);
+}
+
+/**
  * Checks the config against the filesystem (the sockets are distinct files,
- * the data directory is usable), takes the start-up lock and checks the web
- * socket, then opens and migrates the database, then listens on the web socket
- * (mode 0600) and, in development only, on 127.0.0.1. Never listens on any
- * other address.
+ * the data directory is usable), reads the credential files when this start
+ * requires them, takes the start-up lock and checks the web socket, then opens
+ * and migrates the database, then listens on the web socket (mode 0600) and,
+ * in development only, on 127.0.0.1. Never listens on any other address.
  *
  * When systemd started the process as a Type=notify service (NOTIFY_SOCKET is
  * set), it is told once every listener is up.
@@ -198,6 +227,9 @@ export async function startServer(
 ): Promise<RunningServer> {
   const env = options.env ?? process.env;
   assertDevTcpAllowed(config, env);
+  assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
+  // Before the lock or the database: a missing credential must not create either.
+  const credentials = resolveCredentials(env, options);
 
   const startedAtMs = Date.now();
   const logger = createLogger(config.log_level, options.logStream);
@@ -208,7 +240,6 @@ export async function startServer(
   // everything that decides whether the server can run is checked here. A
   // ConfigError exits 78, which the unit never restarts. The socket directory
   // and the socket itself are checked by the lock and the bind below.
-  assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
   const dataDir = resolveDataDir(config.data_dir);
   assertDataDirUsable(dataDir);
   const lock = acquireSocketLock(config.listen.web_socket);
@@ -232,12 +263,18 @@ export async function startServer(
 
     const identity =
       options.identity ?? createTailnetIdentity({ ownerLogin: config.owner.tailscale_login });
+    const credentialStatus = createCredentialStatus({
+      credentials,
+      ntfy: config.ntfy,
+      log: logger,
+    });
     const webDistDir = options.webDistDir ?? existingWebDistDir();
     app = buildApp({
       db,
       logger,
       startedAtMs,
       signIn: { publicOrigin: config.public_origin, identity, audit },
+      credentialStatus,
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     await app.ready();

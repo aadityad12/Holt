@@ -5,6 +5,8 @@ import {
   loadConfig,
   resolveConfigPath,
 } from "./config.js";
+import { CredentialsError } from "./credentials.js";
+import { redactText } from "./redact.js";
 import { isEntrypoint } from "./entrypoint.js";
 import { startServer, type RunningServer } from "./runtime.js";
 
@@ -55,13 +57,17 @@ export function writeDiagnostics(
 /** Prints why start-up failed and returns the exit status to use. */
 async function reportStartFailure(error: unknown, configPath: string): Promise<number> {
   const isConfig = error instanceof ConfigError;
+  // A missing credential file is not repaired by restarting, same as a bad config.
+  const isCredentials = error instanceof CredentialsError;
   const lines = isConfig
-    ? formatConfigProblems(error, configPath)
-    : [`holt: failed to start: ${error instanceof Error ? error.message : String(error)}`];
+    ? formatConfigProblems(error, configPath).map((line) => redactText(line))
+    : [
+        `holt: failed to start: ${redactText(error instanceof Error ? error.message : String(error))}`,
+      ];
   // process.exit can discard buffered writes when stderr is a pipe, so wait
   // for them, but only as long as REPORT_TIMEOUT_MS.
   await writeDiagnostics(`${lines.join("\n")}\n`);
-  return isConfig ? EXIT_CONFIG : 1;
+  return isConfig || isCredentials ? EXIT_CONFIG : 1;
 }
 
 /** The signals a running server shuts down on. */
@@ -147,7 +153,7 @@ export async function runServer(options: RunServerOptions): Promise<void> {
 export async function main(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   const configPath = resolveConfigPath(env);
   await runServer({
-    startServer: () => startServer(loadConfig(configPath, env), { env }),
+    startServer: () => startServer(loadConfig(configPath, env), { env, requireCredentials: true }),
     reportStartFailure: (error) => reportStartFailure(error, configPath),
     exit: (code) => process.exit(code),
   });

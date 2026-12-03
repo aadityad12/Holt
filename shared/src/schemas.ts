@@ -8,10 +8,27 @@ export const databaseStatusSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("error") }),
 ]);
 
+export const credentialProbeSchema = z.object({
+  name: z.enum(["github-read", "github-dispatch", "ntfy", "ntfy-publish"]),
+  state: z.enum(["pass", "fail", "warn", "skip"]),
+  detail: z.string(),
+});
+
+export const credentialSummarySchema = z.object({
+  state: z.enum(["pass", "fail", "warn", "unchecked"]),
+  checked_at: z.string().nullable(),
+  detail: z.string(),
+  probes: z.array(credentialProbeSchema),
+});
+
+export type CredentialProbe = z.infer<typeof credentialProbeSchema>;
+export type CredentialSummary = z.infer<typeof credentialSummarySchema>;
+
 export const statusResponseSchema = z.object({
   version: z.string(),
   uptime_seconds: z.number().nonnegative(),
   database: databaseStatusSchema,
+  credentials: credentialSummarySchema.optional(),
 });
 
 export type StatusResponse = z.infer<typeof statusResponseSchema>;

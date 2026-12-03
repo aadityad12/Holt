@@ -157,8 +157,8 @@ describe("logging", () => {
     const incoming = capture.entries().find((entry) => entry["msg"] === "incoming request") as {
       req: { headers: Record<string, string> };
     };
-    expect(incoming.req.headers["cookie"]).toBe("[Redacted]");
-    expect(incoming.req.headers["authorization"]).toBe("[Redacted]");
+    expect(incoming.req.headers["cookie"]).toBe("[redacted]");
+    expect(incoming.req.headers["authorization"]).toBe("[redacted]");
     // Other headers are still logged, so the redaction is selective.
     expect(incoming.req.headers["user-agent"]).toBe("holt-test");
   });
@@ -209,7 +209,7 @@ describe("logging", () => {
     expect(capture.text()).not.toMatch(/value-(top|nested|deep|deepest)/);
     const entries = capture.entries();
     expect(entries).toHaveLength(4);
-    expect(capture.text().match(/\[Redacted\]/g)).toHaveLength(4);
+    expect(capture.text().match(/\[redacted\]/g)).toHaveLength(4);
   });
 
   it("lists the paths named in the issue", () => {
@@ -217,7 +217,7 @@ describe("logging", () => {
     expect(REDACT_PATHS).toContain("req.headers.authorization");
   });
 
-  it("logs only allowlisted request headers, and Cookie and Authorization as [Redacted]", async () => {
+  it("logs only allowlisted request headers, and Cookie and Authorization as [redacted]", async () => {
     const { app, db, capture } = setup();
     try {
       await app.inject({
@@ -267,8 +267,8 @@ describe("logging", () => {
         "authorization",
       ].sort(),
     );
-    expect(incoming.req.headers["cookie"]).toBe("[Redacted]");
-    expect(incoming.req.headers["authorization"]).toBe("[Redacted]");
+    expect(incoming.req.headers["cookie"]).toBe("[redacted]");
+    expect(incoming.req.headers["authorization"]).toBe("[redacted]");
     expect(incoming.req.headers["referer"]).toBe("https://holt.example.ts.net/page");
   });
 
@@ -312,9 +312,9 @@ describe("logging", () => {
 
     expect(capture.text()).not.toMatch(/(deep|cycle|array|mixed-case)-value-\d/);
     const [first, second] = capture.entries();
-    expect(first?.["list"]).toEqual([{ secret: "[Redacted]" }, [{ a: { code: "[Redacted]" } }]]);
+    expect(first?.["list"]).toEqual([{ secret: "[redacted]" }, [{ a: { code: "[redacted]" } }]]);
     expect(second?.["cyclic"]).toMatchObject({
-      password: "[Redacted]",
+      password: "[redacted]",
       name: "loop",
       self: "[Circular]",
     });
@@ -324,7 +324,7 @@ describe("logging", () => {
     const input = { nested: { token: "keep-me" }, bytes: Buffer.from("Authorization: secret") };
     const output = redact(input) as { nested: { token: string }; bytes: string };
     expect(input.nested.token).toBe("keep-me");
-    expect(output.nested.token).toBe("[Redacted]");
+    expect(output.nested.token).toBe("[redacted]");
     expect(output.bytes).toBe("[Binary 21 bytes]");
   });
 
@@ -342,21 +342,21 @@ describe("logging", () => {
     const entries = capture.entries();
     const err = (index: number) => entries[index]?.["err"] as Record<string, unknown>;
 
-    expect(err(0)["code"]).toBe("[Redacted]");
+    expect(err(0)["code"]).toBe("[redacted]");
     expect(err(0)).not.toHaveProperty("errno_code");
 
-    expect(err(1)["code"]).toBe("[Redacted]");
+    expect(err(1)["code"]).toBe("[redacted]");
     expect(err(1)["errno_code"]).toBe("ENOENT");
-    expect(err(2)["code"]).toBe("[Redacted]");
+    expect(err(2)["code"]).toBe("[redacted]");
     expect(err(2)["errno_code"]).toBe("SQLITE_BUSY");
 
-    expect(err(3)["code"]).toBe("[Redacted]");
+    expect(err(3)["code"]).toBe("[redacted]");
     expect(err(3)).not.toHaveProperty("errno_code");
 
-    expect(err(5)["code"]).toBe("[Redacted]");
+    expect(err(5)["code"]).toBe("[redacted]");
     expect(err(5)).not.toHaveProperty("errno_code");
 
-    expect(entries[6]?.["code"]).toBe("[Redacted]");
+    expect(entries[6]?.["code"]).toBe("[redacted]");
     expect(capture.text()).not.toMatch(
       /K3MQ9XD4HTA7|oauth-code|err-token-1|plain-code-2|QTAX7M3K9DHE/,
     );
@@ -370,7 +370,7 @@ describe("logging", () => {
     }
     logger.error({ err: Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }) });
     const text = capture.text();
-    expect(text).toContain('"code":"[Redacted]"');
+    expect(text).toContain('"code":"[redacted]"');
     expect(text).toContain('"errno_code":"SQLITE_BUSY"');
     for (const code of REVIEW_SAMPLES) {
       expect(text).not.toContain(code);
@@ -394,7 +394,7 @@ describe("logging", () => {
     }
     const failed = capture.entries().find((entry) => entry["msg"] === "request failed");
     expect(failed?.["err"]).toMatchObject({
-      code: "[Redacted]",
+      code: "[redacted]",
       errno_code: "FST_ERR_CTP_INVALID_JSON_BODY",
     });
   });
@@ -512,17 +512,17 @@ describe("child logger bindings", () => {
     expect(capture.text()).not.toMatch(/(child-token|child-pass|grand-secret|grand|great)-\d/);
     const [first, second, third] = capture.entries();
     expect(first).toMatchObject({
-      token: "[Redacted]",
-      nested: { password: "[Redacted]" },
+      token: "[redacted]",
+      nested: { password: "[redacted]" },
       keep: "visible",
     });
     expect(second).toMatchObject({
-      token: "[Redacted]",
-      secret: "[Redacted]",
-      deeper: [{ a: { code: "[Redacted]" } }],
+      token: "[redacted]",
+      secret: "[redacted]",
+      deeper: [{ a: { code: "[redacted]" } }],
       keep: "visible",
     });
-    expect(third).toMatchObject({ Password: "[Redacted]", secret: "[Redacted]" });
+    expect(third).toMatchObject({ Password: "[redacted]", secret: "[redacted]" });
   });
 
   it("passes options through and survives bindings that are not plain objects", () => {
@@ -552,7 +552,7 @@ describe("child logger bindings", () => {
     }
     expect(capture.text()).not.toMatch(/request-(token|pass)-\d/);
     const line = capture.entries().find((entry) => entry["msg"] === "from child");
-    expect(line).toMatchObject({ token: "[Redacted]", nested: { password: "[Redacted]" } });
+    expect(line).toMatchObject({ token: "[redacted]", nested: { password: "[redacted]" } });
     expect(line?.["reqId"]).toMatch(/^[0-9a-f-]{36}$/);
     const incoming = capture.entries().find((entry) => entry["msg"] === "incoming request");
     expect(incoming?.["reqId"]).toBe(line?.["reqId"]);
@@ -575,16 +575,16 @@ describe("child logger bindings", () => {
     expect(capture.text()).not.toMatch(/(root|child|grand)-(token|pass|secret|code)-\d/);
     const [first, second, third] = capture.entries();
     expect(first).toMatchObject({
-      token: "[Redacted]",
-      nested: { password: "[Redacted]" },
+      token: "[redacted]",
+      nested: { password: "[redacted]" },
       keep: "a",
     });
     expect(second).toMatchObject({
-      secret: "[Redacted]",
-      deeper: [{ code: "[Redacted]" }],
+      secret: "[redacted]",
+      deeper: [{ code: "[redacted]" }],
       part: "db",
     });
-    expect(third).toMatchObject({ Password: "[Redacted]", part: "tx" });
+    expect(third).toMatchObject({ Password: "[redacted]", part: "tx" });
   });
 
   describe("child options", () => {
@@ -664,7 +664,7 @@ describe("child logger bindings", () => {
       );
       expect(capture.text()).not.toMatch(/c-1|a-2/);
       expect(capture.entries()[0]).toMatchObject({
-        req: { headers: { cookie: "[Redacted]", authorization: "[Redacted]" } },
+        req: { headers: { cookie: "[redacted]", authorization: "[redacted]" } },
       });
     });
 
@@ -737,7 +737,7 @@ describe("child logger bindings", () => {
       expect(incoming?.["reqId"]).toMatch(/^[0-9a-f-]{36}$/);
       expect(completed?.["reqId"]).toBe(incoming?.["reqId"]);
       expect(incoming).toMatchObject({
-        req: { headers: { cookie: "[Redacted]", authorization: "[Redacted]" } },
+        req: { headers: { cookie: "[redacted]", authorization: "[redacted]" } },
       });
       expect(completed).toMatchObject({ res: { statusCode: 200 } });
     });
@@ -784,7 +784,7 @@ describe("URL sanitizing in logs", () => {
     expect(capture.text().includes(token)).toBe(false);
     expect(capture.entries().find((entry) => entry["msg"] === "incoming request")).toMatchObject({
       req: {
-        headers: { "user-agent": "test/[Redacted]", referer: "https://example.org/[Redacted]" },
+        headers: { "user-agent": "test/[redacted]", referer: "https://example.org/[redacted]" },
       },
     });
   });
@@ -914,7 +914,7 @@ describe("redactor robustness", () => {
     expect(redact(throwing)).toBe("[Unreadable]");
     expect(redact({ nested: unreadable, token: "x" })).toEqual({
       nested: "[Unreadable]",
-      token: "[Redacted]",
+      token: "[redacted]",
     });
 
     const capture = createLogCapture();
@@ -931,8 +931,8 @@ describe("redactor robustness", () => {
     const set = new Set([1]);
     Object.assign(set, { password: "set-secret-2" });
     expect(redact({ map, set })).toEqual({
-      map: { token: "[Redacted]", info: "map-info" },
-      set: { password: "[Redacted]" },
+      map: { token: "[redacted]", info: "map-info" },
+      set: { password: "[redacted]" },
     });
   });
 

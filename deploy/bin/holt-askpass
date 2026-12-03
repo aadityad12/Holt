@@ -1,0 +1,39 @@
+#!/bin/sh
+# Answer Git's exact GitHub HTTPS username and password prompts from the github-read credential.
+set -eu
+
+die() { echo "holt-askpass: $*" >&2; exit 1; }
+[ "$#" -eq 1 ] || die "expected exactly one prompt argument"
+PATH=/usr/bin:/bin
+export PATH
+# Only Git's exact HTTPS prompts for github.com are answered. Anything else,
+# including a prompt with trailing text, extra quotes or another host, is refused
+# before any credential file is opened.
+case $1 in
+  "Username for 'https://github.com': " | "Username for 'https://x-access-token@github.com': ")
+    printf '%s\n' x-access-token
+    exit 0
+    ;;
+  "Password for 'https://github.com': " | "Password for 'https://x-access-token@github.com': ") ;;
+  *) die "refusing unrecognized prompt" ;;
+esac
+name=github-read
+dir=${CREDENTIALS_DIRECTORY:-}
+[ -n "$dir" ] || die "CREDENTIALS_DIRECTORY is not set"
+case $dir in /*) ;; *) die "CREDENTIALS_DIRECTORY is not a valid directory" ;; esac
+while [ "$dir" != "/" ] && [ "${dir%/}" != "$dir" ]; do
+  dir=${dir%/}
+done
+case "/$dir/" in */../*) die "CREDENTIALS_DIRECTORY is not a valid directory" ;; esac
+[ ! -L "$dir" ] && [ -d "$dir" ] || die "CREDENTIALS_DIRECTORY is not a directory"
+real_dir=$(cd -P "$dir" 2>/dev/null && pwd -P) || die "CREDENTIALS_DIRECTORY is not a directory"
+[ "$real_dir" = "$dir" ] || die "CREDENTIALS_DIRECTORY contains a symlink"
+file=$dir/$name
+[ ! -L "$file" ] && [ -f "$file" ] || die "credential file $name is a symlink or missing"
+raw=$(/bin/cat "$file") || die "credential file $name cannot be read"
+case $raw in *'
+'*) die "credential file $name is not a single line" ;; esac
+case $raw in *"$(printf '\r')"*) die "credential file $name is not a single line" ;; esac
+raw=$(printf '%s' "$raw" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+[ -n "$raw" ] || die "credential file $name is empty"
+printf '%s\n' "$raw"
