@@ -536,6 +536,32 @@ describe("GitHub failures", () => {
     });
   });
 
+  it("keeps the item reserved after a 504, and finds the run", async () => {
+    await withActions(async (h) => {
+      h.answer(async () => new Response("secret detail from upstream", { status: 504 }));
+      const poll = vi.spyOn(h.runs, "pollNow");
+      const response = await h.post({ key: "o/r#7", action: "later" });
+      expect(response.statusCode).toBe(502);
+      expect(response.json()).toEqual({ ok: false, error: "GitHub refused the request (504)" });
+      expect(poll).toHaveBeenCalledOnce();
+      expect(h.tableRows()).toMatchObject([{ status: "dispatched", finished_at: null }]);
+      expect(h.rows()).toMatchObject([{ result: "error" }]);
+      expect(JSON.parse(h.rows()[0]!.detail)).toMatchObject({
+        pending_id: 1,
+        reason: "GitHub refused the request (504)",
+      });
+      expect(h.logs() + response.body + JSON.stringify(h.rows())).not.toContain("secret detail");
+
+      h.answer(async () => new Response(null, { status: 204 }));
+      expect((await h.post({ key: "o/r#7", action: "later" })).statusCode).toBe(409);
+      expect(h.github).toHaveBeenCalledOnce();
+
+      h.setRuns([actRun({ status: "in_progress" })]);
+      await h.poll();
+      expect(listed(await h.pending())).toMatchObject([{ status: "running", run_id: 100 }]);
+    });
+  });
+
   it("times out an unconfirmed dispatch that GitHub never started", async () => {
     await withActions(async (h) => {
       h.answer(async () => {
@@ -717,28 +743,39 @@ describe("the data sync after a run", () => {
 });
 
 describe("a dry run next to a real action", () => {
-  it("claims its own run, so the real action never takes it", async () => {
+  const request = { key: "o/r#7", action: "later" };
+  const dryRun = { actor: "admin:me", dryRun: true };
+
+  it("refuses a real action while the dry run is unfinished", async () => {
     await withActions(async (h) => {
-      const request = { key: "o/r#7", action: "later" };
-      await h.dispatcher.dispatchAction(request, { actor: "admin:me", dryRun: true });
+      expect(await h.dispatcher.dispatchAction(request, dryRun)).toMatchObject({ ok: true });
+      expect((await h.post(request)).statusCode).toBe(409);
+      h.setRuns([actRun({ status: "in_progress" })]);
+      await h.poll();
+      expect((await h.post(request)).statusCode).toBe(409);
+      expect(h.github).toHaveBeenCalledOnce();
+      expect(h.tableRows()).toMatchObject([{ dry_run: 1, status: "running", run_id: 100 }]);
+      expect(listed(await h.pending())).toEqual([]);
+    });
+  });
+
+  it("never gives the finished dry run's run to a later real action", async () => {
+    await withActions(async (h) => {
+      await h.dispatcher.dispatchAction(request, dryRun);
+      const dry = actRun({ id: 100, status: "completed", conclusion: "success" });
+      h.setRuns([dry]);
+      await h.poll();
+      expect(h.sync).not.toHaveBeenCalled();
+
+      // Soon enough that the dry run's run is within the clock slack.
       h.advance(2_000);
       expect((await h.post(request)).statusCode).toBe(200);
-      expect(listed(await h.pending()).map((row) => row.id)).toEqual([2]);
-
-      // Only the dry run's run is listed so far, and it succeeds.
-      const dry = actRun({
-        id: 100,
-        created_at: new Date(START + 1_000).toISOString(),
-        status: "completed",
-        conclusion: "success",
-      });
-      h.setRuns([dry]);
       await h.poll();
       expect(h.tableRows()).toMatchObject([
         { dry_run: 1, status: "succeeded", run_id: 100 },
         { dry_run: 0, status: "dispatched", run_id: null },
       ]);
-      expect(h.sync).not.toHaveBeenCalled();
+      expect(listed(await h.pending()).map((row) => row.id)).toEqual([2]);
 
       const real = actRun({
         id: 101,

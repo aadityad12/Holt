@@ -368,7 +368,7 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
     check: "session" | "content_type",
     reason: "no_session" | "not_json",
   ): void => {
-    if (request.routeOptions.config.auditRefusals === true) {
+    if (request.routeOptions.config?.auditRefusals === true) {
       options.refusals.record({
         check,
         reason,

@@ -28,11 +28,11 @@ const MAX_AUDIT_KEY_CHARS = 140;
 const MAX_AUDIT_REASON_CHARS = 120;
 
 const COLUMNS = "id, key, action, dispatched_at, run_id, run_url, status, finished_at, error";
-const ROW_COLUMNS = `${COLUMNS}, dry_run`;
+const ROW_COLUMNS = `${COLUMNS}, dry_run, syncing`;
 const UNFINISHED = "status IN ('dispatched', 'running')";
 
-/** A row as the tracker sees it. `dry_run` never reaches a client. */
-export type PendingRow = PendingActionDto & { dry_run: number };
+/** A row as the tracker sees it. `dry_run` and `syncing` never reach a client. */
+export type PendingRow = PendingActionDto & { dry_run: number; syncing: number };
 
 /** Records a matched run, or how an action ended, in the audit log. */
 export function recordRun(
@@ -69,12 +69,6 @@ export function hasPendingTable(db: Db): boolean {
 
 /** The `pending_actions` table. */
 export class PendingStore {
-  /**
-   * Actions whose run succeeded and whose data sync is still going. They stay
-   * unfinished, so the timeout leaves them alone.
-   */
-  readonly syncingIds = new Set<number>();
-
   /** Told of each action the timeout ends, in the transaction that ends it. */
   onTimedOut: (row: PendingRow) => void = () => undefined;
 
@@ -90,8 +84,8 @@ export class PendingStore {
 
   /**
    * Records a dispatch about to be made. Returns undefined when `key` already
-   * has an unfinished action: the unique index decides, so two writers cannot
-   * both succeed. A dry run neither blocks nor is blocked.
+   * has an unfinished action, a dry run or a real one: the unique index
+   * decides, so two writers cannot both succeed.
    */
   insert(key: string, action: string, dryRun = false): PendingActionDto | undefined {
     this.sweep();
@@ -148,21 +142,23 @@ export class PendingStore {
   }
 
   /**
-   * Records the run of an unfinished action and that it has not ended. Returns
+   * Records the run of an unfinished action and that it has not ended.
+   * `syncing` says its data sync is due, which keeps the timeout away. Returns
    * the changed row, or undefined when the action had finished already.
    */
   setRun(
     id: number,
     run: Pick<WorkflowRun, "id" | "html_url">,
     running: boolean,
+    syncing = false,
   ): PendingRow | undefined {
     return this.db
       .prepare(
         "UPDATE pending_actions SET run_id = ?, run_url = ?, " +
-          "status = CASE WHEN ? THEN 'running' ELSE status END " +
+          "status = CASE WHEN ? THEN 'running' ELSE status END, syncing = ? " +
           `WHERE id = ? AND ${UNFINISHED} RETURNING ${ROW_COLUMNS}`,
       )
-      .get(run.id, run.html_url, running ? 1 : 0, id) as PendingRow | undefined;
+      .get(run.id, run.html_url, running ? 1 : 0, syncing ? 1 : 0, id) as PendingRow | undefined;
   }
 
   /**
@@ -172,27 +168,26 @@ export class PendingStore {
   finish(id: number, status: "succeeded" | "failed", error: string | null): PendingRow | undefined {
     return this.db
       .prepare(
-        "UPDATE pending_actions SET status = ?, finished_at = ?, error = ? " +
+        "UPDATE pending_actions SET status = ?, finished_at = ?, error = ?, syncing = 0 " +
           `WHERE id = ? AND ${UNFINISHED} RETURNING ${ROW_COLUMNS}`,
       )
       .get(status, this.timestamp(), error === null ? null : cleanError(error), id) as
       PendingRow | undefined;
   }
 
-  /** Marks every unfinished action older than the timeout. */
+  /** Marks every unfinished action older than the timeout, unless it is syncing. */
   sweep(): void {
     this.transaction(() => {
       const swept = this.db
         .prepare(
           "UPDATE pending_actions SET status = 'timed_out', finished_at = ?, error = ? " +
-            `WHERE ${UNFINISHED} AND dispatched_at <= ? ` +
-            `AND id NOT IN (SELECT value FROM json_each(?)) RETURNING ${ROW_COLUMNS}`,
+            `WHERE ${UNFINISHED} AND syncing = 0 AND dispatched_at <= ? ` +
+            `RETURNING ${ROW_COLUMNS}`,
         )
         .all(
           this.timestamp(),
           TIMEOUT_ERROR,
           new Date(this.now() - PENDING_TIMEOUT_MS).toISOString(),
-          JSON.stringify([...this.syncingIds]),
         ) as PendingRow[];
       for (const row of swept) {
         this.onTimedOut(row);
@@ -248,6 +243,8 @@ export class PendingTracker {
   private unsubscribe: (() => void) | undefined;
   private cancelTimer: (() => void) | undefined;
   private stopped = false;
+  /** Actions whose sync this process is running now, so none is started twice. */
+  private readonly activeSyncs = new Set<number>();
 
   constructor(private readonly options: PendingTrackerOptions) {
     options.store.onTimedOut = (row) => {
@@ -286,49 +283,49 @@ export class PendingTracker {
   /**
    * Matches unfinished actions to runs, oldest first, then times out the old
    * ones. A real action whose run succeeded stays `running` until the data the
-   * run pushed has been fetched.
+   * run pushed has been fetched. A sync left over from an earlier process, or
+   * one whose end could not be written, is run again.
    */
   apply(snapshot: RunsResponse): void {
     const { store, audit } = this.options;
     const toSync: number[] = [];
-    try {
-      store.transaction(() => {
-        for (const row of store.unfinished()) {
-          if (store.syncingIds.has(row.id)) {
-            continue;
-          }
-          const run = findRun(store, row, snapshot.workflows.act);
-          if (run === undefined) {
-            continue;
-          }
-          const completed = run.status === "completed";
-          const success = completed && run.conclusion === "success";
-          // A dry run pushes no data.
-          const needsSync = success && row.dry_run === 0;
-          const matched = store.setRun(
-            row.id,
-            run,
-            needsSync || (!completed && ACTIVE_STATUSES.has(run.status ?? "")),
-          )!;
-          if (row.run_id === null) {
-            recordRun(audit, "action.run_matched", matched);
-          }
-          if (needsSync) {
-            store.syncingIds.add(row.id);
+    store.transaction(() => {
+      for (const row of store.unfinished()) {
+        // Its run has succeeded already, whether or not it is still listed.
+        if (row.syncing === 1) {
+          if (!this.activeSyncs.has(row.id)) {
             toSync.push(row.id);
-          } else if (completed) {
-            const finished = success
-              ? store.finish(row.id, "succeeded", null)
-              : store.finish(row.id, "failed", `workflow ${run.conclusion ?? "failed"}`);
-            recordRun(audit, "action.run_finished", finished!);
           }
+          continue;
         }
-        store.sweep();
-      });
-    } catch (error) {
-      this.release(toSync);
-      throw error;
-    }
+        const run = findRun(store, row, snapshot.workflows.act);
+        if (run === undefined) {
+          continue;
+        }
+        const completed = run.status === "completed";
+        const success = completed && run.conclusion === "success";
+        // A dry run pushes no data.
+        const needsSync = success && row.dry_run === 0;
+        const matched = store.setRun(
+          row.id,
+          run,
+          needsSync || (!completed && ACTIVE_STATUSES.has(run.status ?? "")),
+          needsSync,
+        )!;
+        if (row.run_id === null) {
+          recordRun(audit, "action.run_matched", matched);
+        }
+        if (needsSync) {
+          toSync.push(row.id);
+        } else if (completed) {
+          const finished = success
+            ? store.finish(row.id, "succeeded", null)
+            : store.finish(row.id, "failed", `workflow ${run.conclusion ?? "failed"}`);
+          recordRun(audit, "action.run_finished", finished!);
+        }
+      }
+      store.sweep();
+    });
     if (toSync.length > 0) {
       void this.finishAfterSync(toSync);
     }
@@ -341,13 +338,17 @@ export class PendingTracker {
    */
   private async finishAfterSync(ids: readonly number[]): Promise<void> {
     const { store, sync, audit, logger } = this.options;
+    for (const id of ids) {
+      this.activeSyncs.add(id);
+    }
     try {
       await sync.syncAfterCurrent();
     } catch (error) {
       logger?.warn({ err: error }, "the sync after an action failed");
     }
     try {
-      // After stop() the database may be closed. The next start picks them up.
+      // After stop() the database may be closed. They stay marked as syncing,
+      // so the next start picks them up.
       if (!this.stopped) {
         store.transaction(() => {
           for (const id of ids) {
@@ -359,16 +360,12 @@ export class PendingTracker {
         });
       }
     } catch (error) {
-      // Still unfinished, so the next poll tries again.
+      // Still marked as syncing, so the next poll tries again.
       logger?.warn({ err: error }, "the pending actions could not be finished");
     } finally {
-      this.release(ids);
-    }
-  }
-
-  private release(ids: readonly number[]): void {
-    for (const id of ids) {
-      this.options.store.syncingIds.delete(id);
+      for (const id of ids) {
+        this.activeSyncs.delete(id);
+      }
     }
   }
 

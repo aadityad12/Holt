@@ -75,7 +75,7 @@ export function registerActionApi(api: FastifyInstance, deps: ActionApiDependenc
               deps.dispatcher.refuse(413, "request too large", contextOf(request)),
             );
           }
-          if (error.statusCode !== undefined && error.statusCode < 500) {
+          if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
             deps.dispatcher.refuse(400, "bad request", contextOf(request));
           }
           // The app's own handler answers everything else.

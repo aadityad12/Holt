@@ -452,7 +452,8 @@ checks are those of the dashboard Worker in `oss-scout`:
 | `409`  | `an action is already running for this item`            | nothing was sent                                    |
 | `413`  | `request too large`                                     | over 200000 bytes                                   |
 | `415`  | `unsupported_media_type`                                | not sent as JSON                                    |
-| `502`  | `GitHub refused the request (<status>)`                 | the action is listed as `failed` and can be retried |
+| `502`  | `GitHub refused the request (<status>)`, below `500`    | the action is listed as `failed` and can be retried |
+| `502`  | `GitHub refused the request (<status>)`, `500` or above | it may have started: the action stays `dispatched`  |
 | `502`  | `GitHub did not confirm the request; check GitHub`      | it may have started: the action stays `dispatched`  |
 | `503`  | no `github-dispatch` credential, or no audit record     | nothing was sent                                    |
 
@@ -461,9 +462,9 @@ Origin and `415` refusals every route shares, and a request whose framing is
 wrong, such as a `Content-Length` that does not match (`400`,
 `{"error":"bad_request"}`). GitHub's response body is never read or passed on.
 
-A timeout or a broken connection does not say whether GitHub received the
-request. Holt therefore keeps the item reserved, so a retry answers `409`, and
-looks for the run like for any dispatch. If GitHub did start it, the action
+A `5xx` answer, a timeout or a broken connection does not say whether GitHub
+started the workflow. Holt therefore keeps the item reserved, so a retry answers
+`409`, and looks for the run like for any dispatch. If GitHub did start it, the action
 follows that run. If no run appears, it becomes `timed_out` after 30 minutes
 and the item can be used again.
 
@@ -483,16 +484,21 @@ action only.
 | `dispatched` | sent, or possibly sent, and no run seen yet                             |
 | `running`    | the run is queued or running, or it succeeded and Holt is still syncing |
 | `succeeded`  | the run succeeded and the sync that followed has ended                  |
-| `failed`     | GitHub refused the dispatch, or the run did not succeed (see `error`)   |
+| `failed`     | GitHub refused with a status below `500`, or the run did not succeed    |
 | `timed_out`  | no finished run after 30 minutes: `check GitHub`                        |
 
 After a successful run Holt syncs the scout data before it ends the action, so
 the item stays reserved while the data on screen is out of date. A sync that
 fails still ends the action, because the run did succeed. If the server stops
-during the sync, the next start finds the run again and syncs again.
+during the sync, the row stays marked as syncing, and the next start syncs again
+after its first runs poll. While it is marked, neither the server nor
+`holt-admin` times it out, however long the sync takes.
 
-A dry run from `holt-admin` has a row too, so that its run is never taken for a
-real action's. It blocks nothing, causes no sync and is not listed.
+A dry run from `holt-admin` has a row too. Its run has the same title as a real
+one, `act: <action> <key>`, so an item has one unfinished action of either kind:
+while a dry run is unfinished a real action on that item answers `409`, and the
+other way round. Once the dry run has ended, its run stays its own and no later
+action can take it. A dry run causes no sync and is not listed.
 
 `GET /api/pending` returns `{"pending":[...]}`: the unfinished actions and those
 finished in the last 24 hours, newest first. Each has `id`, `key`, `action`,
@@ -502,10 +508,10 @@ finished in the last 24 hours, newest first. Each has `id`, `key`, `action`,
 ### Smoke test: `holt-admin dispatch`
 
 `holt-admin dispatch` makes the same checks and the same call. With `--dry-run`
-the workflow is told not to write anything, and the action is neither listed nor
-in the way of a real one. Without it the action is real and the running server
-tracks it. It needs the
-credentials, so run it like the scope check:
+the workflow is told not to write anything, and the action is not listed, but it
+holds its item until its run ends (see [Pending actions](#pending-actions)).
+Without it the action is real. Either way the running server tracks the run. The
+command needs the credentials, so run it like the scope check:
 
 ```sh
 sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
@@ -519,8 +525,8 @@ Use the key of a real suggestion. GitHub should show a run named
 `act: later <key>` that finishes green, and `state.json` should not change.
 `--title` and `--body` are optional. The command exits `0` when GitHub accepted
 the dispatch, `1` when a check or GitHub refused it, `64` for a bad command line
-and `78` for a bad config. After `GitHub did not confirm the request`, look at
-GitHub before you try again.
+and `78` for a bad config. After `GitHub did not confirm the request`, or a
+refusal with a status of `500` or above, look at GitHub before you try again.
 
 ## Check
 
@@ -850,8 +856,8 @@ and its body is never read.
 The two `action.run_*` rows have the peer `local`, the item's key as `target`
 and the details `pending_id`, `key`, `action`, `run_id`, `status`, `dry_run`
 and, for a failure or a timeout, `reason`. `run_id` is `null` when an action
-timed out before any run was seen. A dispatch GitHub refused has no run, so its
-`action.dispatch` row is its record.
+timed out before any run was seen. A dispatch GitHub refused with a status below
+`500` has no run, so its `action.dispatch` row is its record.
 
 The actor of the `pair.ok` and `pair.failed` rows is always `owner`: nothing
 the caller sends becomes an actor (`pair.create` is written by `holt-admin`,

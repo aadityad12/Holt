@@ -54,7 +54,7 @@ describe("sendDispatch", () => {
     expect(timeout).toHaveBeenCalledWith(7);
   });
 
-  it.each([200, 201, 401, 404, 422, 500])("treats %i as a refusal", async (status) => {
+  it.each([200, 201, 401, 404, 422, 499])("treats %i as a refusal", async (status) => {
     expect(await send({ fetchFn: async () => new Response("upstream words", { status }) })).toEqual(
       {
         ok: false,
@@ -62,6 +62,12 @@ describe("sendDispatch", () => {
         status,
         error: `GitHub refused the request (${status})`,
       },
+    );
+  });
+
+  it.each([500, 502, 503, 504])("cannot tell whether %i started the workflow", async (status) => {
+    expect(await send({ fetchFn: async () => new Response("upstream words", { status }) })).toEqual(
+      { ok: false, kind: "uncertain", status, error: `GitHub refused the request (${status})` },
     );
   });
 
@@ -148,7 +154,7 @@ describe("ActionDispatcher", () => {
       "action.dispatch",
     ]);
     expect(s.entries[0]).not.toHaveProperty("peer");
-    s.fetchFn.mockImplementation(async () => new Response(null, { status: 500 }));
+    s.fetchFn.mockImplementation(async () => new Response(null, { status: 422 }));
     expect(
       await s.dispatcher.dispatchAction({ ...REQUEST, key: "o/r#8" }, { actor: "owner" }),
     ).toMatchObject({ ok: false, status: 502 });
@@ -161,10 +167,10 @@ describe("ActionDispatcher", () => {
     await s.dispatcher.dispatchAction(REQUEST, { actor: "owner", peer: "100.64.0.2" });
     expect(onDispatched).toHaveBeenCalledOnce();
     expect(s.entries[0]).toMatchObject({ peer: "100.64.0.2" });
-    s.fetchFn.mockImplementation(async () => new Response(null, { status: 500 }));
+    s.fetchFn.mockImplementation(async () => new Response(null, { status: 422 }));
     await s.dispatcher.dispatchAction({ ...REQUEST, key: "o/r#8" }, { actor: "owner" });
     expect(logger.warn).toHaveBeenCalledWith(
-      { reason: "GitHub refused the request (500)" },
+      { reason: "GitHub refused the request (422)" },
       "dispatch failed",
     );
     expect(onDispatched).toHaveBeenCalledOnce();
@@ -201,10 +207,23 @@ describe("ActionDispatcher", () => {
     expect(quiet.store.list()).toMatchObject([{ status: "dispatched" }]);
   });
 
-  it("follows a dry run unlisted, and an unfinished action does not block one", async () => {
+  it.each([true, false])("holds the item for one action at a time (dry first: %s)", async (dry) => {
+    const s = setup();
+    const first = { actor: "admin:me", dryRun: dry };
+    expect(await s.dispatcher.dispatchAction(REQUEST, first)).toMatchObject({ ok: true });
+    for (const dryRun of [true, false]) {
+      expect(await s.dispatcher.dispatchAction(REQUEST, { actor: "owner", dryRun })).toEqual({
+        ok: false,
+        status: 409,
+        error: "an action is already running for this item",
+      });
+    }
+    expect(s.fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it("follows a dry run unlisted", async () => {
     const onDispatched = vi.fn();
     const s = setup({ onDispatched });
-    await s.dispatcher.dispatchAction(REQUEST, { actor: "owner" });
     const outcome = await s.dispatcher.dispatchAction(REQUEST, {
       actor: "admin:me",
       dryRun: true,
@@ -216,20 +235,24 @@ describe("ActionDispatcher", () => {
       inputs: { ...INPUTS, dry_run: "true" },
       pending: undefined,
     });
-    expect(onDispatched).toHaveBeenCalledTimes(2);
-    expect(s.store.list()).toHaveLength(1);
-    expect(s.store.unfinished().map((row) => row.dry_run)).toEqual([0, 1]);
+    expect(onDispatched).toHaveBeenCalledOnce();
+    expect(s.store.list()).toEqual([]);
+    expect(s.store.unfinished().map((row) => row.dry_run)).toEqual([1]);
     expect(s.entries.at(-1)!.detail).toMatchObject({
       dry_run: true,
       sudo_user: "me",
-      pending_id: 2,
+      pending_id: 1,
     });
 
-    s.fetchFn.mockImplementation(async () => new Response(null, { status: 500 }));
+    s.fetchFn.mockImplementation(async () => new Response(null, { status: 422 }));
     expect(
-      await s.dispatcher.dispatchAction(REQUEST, { actor: "admin:me", dryRun: true }),
+      await s.dispatcher.dispatchAction(
+        { ...REQUEST, key: "o/r#8" },
+        { actor: "admin:me", dryRun: true },
+      ),
     ).toMatchObject({ ok: false, status: 502 });
-    expect(s.store.list()).toMatchObject([{ status: "dispatched" }]);
+    expect(s.store.list()).toEqual([]);
+    expect(s.store.unfinished()).toHaveLength(1);
   });
 
   it("sends no dry run either without its audit row", async () => {

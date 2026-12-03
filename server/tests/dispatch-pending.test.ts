@@ -9,6 +9,7 @@ import {
   SWEEP_INTERVAL_MS,
   type PendingTrackerOptions,
 } from "../src/dispatch/pending.js";
+import { ActionDispatcher } from "../src/dispatch/dispatcher.js";
 import { migrate } from "../src/migrate.js";
 import { RunsPoller, type RunsListener } from "../src/scout/runs.js";
 import { setExactSecrets } from "../src/redact.js";
@@ -43,9 +44,10 @@ function snapshot(act: WorkflowRun[]): RunsResponse {
   };
 }
 
-function setup(options: Partial<PendingTrackerOptions> = {}) {
+function setup(options: Partial<PendingTrackerOptions> = {}, root = makeTempDir()) {
   let clock = START;
-  const store = new PendingStore(open(), () => clock);
+  const db = open(root);
+  const store = new PendingStore(db, () => clock);
   let listener: RunsListener | undefined;
   let expecting: (() => boolean) | undefined;
   const unsubscribe = vi.fn(() => {
@@ -81,6 +83,7 @@ function setup(options: Partial<PendingTrackerOptions> = {}) {
     ...options,
   });
   return {
+    db,
     store,
     tracker,
     runs,
@@ -100,6 +103,8 @@ function setup(options: Partial<PendingTrackerOptions> = {}) {
       tracker.apply(snapshot(act));
     },
     row: (id = 1) => store.get(id)!,
+    syncing: (id = 1) =>
+      db.prepare("SELECT syncing FROM pending_actions WHERE id = ?").pluck().get(id),
   };
 }
 
@@ -123,13 +128,16 @@ describe("PendingStore", () => {
     const raw = second.prepare(
       "INSERT INTO pending_actions (key, action, dispatched_at, status) VALUES (?, 'skip', ?, ?)",
     );
-    // A dry run neither blocks nor is blocked.
-    expect(two.insert("o/r#7", "skip", true)).toMatchObject({ id: expect.any(Number) });
-    expect(two.insert("o/r#7", "skip", true)).toMatchObject({ id: expect.any(Number) });
+    expect(two.insert("o/r#7", "skip", true)).toBeUndefined();
     for (const status of ["dispatched", "running"]) {
       expect(() => raw.run("o/r#7", iso(Date.now()), status)).toThrow(/UNIQUE/);
     }
     one.finish(1, "failed", null);
+    // A dry run holds the key like any other action.
+    const dry = two.insert("o/r#7", "skip", true)!;
+    expect(one.insert("o/r#7", "later")).toBeUndefined();
+    expect(one.insert("o/r#7", "later", true)).toBeUndefined();
+    two.finish(dry.id, "succeeded", null);
     expect(two.insert("o/r#7", "skip")).toMatchObject({ action: "skip", status: "dispatched" });
   });
 
@@ -349,8 +357,8 @@ function deferred() {
 }
 
 describe("the sync after a successful run", () => {
-  function syncing(options: Partial<PendingTrackerOptions> = {}) {
-    const s = setup(options);
+  function syncing(options: Partial<PendingTrackerOptions> = {}, root?: string) {
+    const s = setup(options, root);
     const sync = deferred();
     s.sync.syncAfterCurrent.mockReturnValue(sync.promise);
     s.store.insert("o/r#7", "later");
@@ -370,8 +378,74 @@ describe("the sync after a successful run", () => {
     s.finish.resolve();
     await s.settle();
     expect(s.row()).toMatchObject({ status: "succeeded", finished_at: iso(START + 31 * MINUTE) });
-    expect(s.store.syncingIds.size).toBe(0);
+    expect(s.syncing()).toBe(0);
     expect(s.store.insert("o/r#7", "skip")).toBeDefined();
+  });
+
+  it("is seen by another process, which neither times it out nor takes its key", async () => {
+    const root = makeTempDir();
+    const s = syncing({}, root);
+    expect(s.syncing()).toBe(1);
+    // `holt-admin`: its own connection and store, half an hour and more later.
+    const other = new PendingStore(open(root), () => START + 31 * MINUTE);
+    const timedOut = vi.fn();
+    other.onTimedOut = timedOut;
+    const fetchFn = vi.fn();
+    const admin = new ActionDispatcher({
+      store: other,
+      audit: () => ({ ok: true, id: 1 }),
+      allowed: new Set(["later"]),
+      dataRepo: "o/data",
+      credential: new Secret("admin-test-value-5521"),
+      fetchFn,
+    });
+    expect(
+      await admin.dispatchAction({ key: "o/r#7", action: "later" }, { actor: "admin:me" }),
+    ).toMatchObject({ ok: false, status: 409 });
+    other.sweep();
+    expect(other.list()).toMatchObject([{ status: "running", finished_at: null }]);
+    expect(timedOut).not.toHaveBeenCalled();
+    expect(fetchFn).not.toHaveBeenCalled();
+    s.finish.resolve();
+    await s.settle();
+    expect(s.row().status).toBe("succeeded");
+  });
+
+  it("is run again by the next process after a crash, once", async () => {
+    const root = makeTempDir();
+    // This sync never ends: the process is gone.
+    syncing({}, root);
+    const next = setup({}, root);
+    const sync = deferred();
+    next.sync.syncAfterCurrent.mockReturnValue(sync.promise);
+    next.advance(31 * MINUTE);
+    next.tracker.start();
+    // The run has left the list by now.
+    next.listener()!(snapshot([]));
+    next.listener()!(snapshot([workflowRun(DONE)]));
+    expect(next.sync.syncAfterCurrent).toHaveBeenCalledOnce();
+    expect(next.row().status).toBe("running");
+    sync.resolve();
+    await next.settle();
+    expect(next.row()).toMatchObject({ status: "succeeded", run_id: 100 });
+    expect(next.syncing()).toBe(0);
+    expect(next.entries.map((entry) => entry.action)).toEqual(["action.run_finished"]);
+    next.apply();
+    expect(next.sync.syncAfterCurrent).toHaveBeenCalledOnce();
+    next.tracker.stop();
+  });
+
+  it("is not started twice by a restart in the same process", async () => {
+    const s = syncing();
+    s.tracker.start();
+    s.tracker.stop();
+    s.tracker.start();
+    s.apply();
+    expect(s.sync.syncAfterCurrent).toHaveBeenCalledOnce();
+    s.finish.resolve();
+    await s.settle();
+    expect(s.row().status).toBe("succeeded");
+    s.tracker.stop();
   });
 
   it.each([true, false])("ends the action when the sync fails (logger: %s)", async (withLogger) => {
@@ -392,6 +466,7 @@ describe("the sync after a successful run", () => {
     await s.settle();
     expect(finish).not.toHaveBeenCalled();
     expect(s.row().status).toBe("running");
+    expect(s.syncing()).toBe(1);
     s.sync.syncAfterCurrent.mockResolvedValue(undefined);
     s.tracker.start();
     s.apply(workflowRun(DONE));
@@ -442,7 +517,7 @@ describe("the sync after a successful run", () => {
     expect(() => {
       s.apply(workflowRun(DONE));
     }).toThrow("disk full");
-    expect(s.store.syncingIds.size).toBe(0);
+    expect(s.syncing()).toBe(0);
     expect(s.row()).toMatchObject({ status: "dispatched", run_id: null });
     expect(s.sync.syncAfterCurrent).not.toHaveBeenCalled();
   });

@@ -36,12 +36,13 @@ export interface SendOptions {
 
 /**
  * `refused`: GitHub answered and did not accept it. `uncertain`: no answer came,
- * so GitHub may have started the workflow all the same.
+ * or a `5xx` one, so GitHub may have started the workflow all the same.
+ * `status` is that of GitHub's answer, when there was one.
  */
 export type SendResult =
   | { ok: true }
   | { ok: false; kind: "refused"; status: number; error: string }
-  | { ok: false; kind: "uncertain"; error: string };
+  | { ok: false; kind: "uncertain"; status?: number; error: string };
 
 function failureText(error: unknown): string {
   if (error instanceof Error && error.name === "TimeoutError") {
@@ -77,9 +78,15 @@ export async function sendDispatch(inputs: ActInputs, options: SendOptions): Pro
     // GitHub's error text must not reach a log or a client.
     await response.body?.cancel().catch(() => undefined);
     const { status } = response;
-    return status === 204
-      ? { ok: true }
-      : { ok: false, kind: "refused", status, error: `GitHub refused the request (${status})` };
+    if (status === 204) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      kind: status >= 500 ? "uncertain" : "refused",
+      status,
+      error: `GitHub refused the request (${status})`,
+    };
   } catch (error) {
     return { ok: false, kind: "uncertain", error: failureText(error) };
   }
@@ -90,8 +97,8 @@ export interface DispatchContext {
   actor: string;
   peer?: string;
   /**
-   * Only `holt-admin` sets this. A dry run changes nothing: it blocks no action
-   * and is not listed, and is followed only so its run is not taken for another.
+   * Only `holt-admin` sets this. A dry run writes nothing and is not listed, but
+   * holds its item until its run ends: its run has the same title as a real one.
    */
   dryRun?: boolean;
   /** More audit detail, such as `sudo_user`. */
@@ -210,7 +217,8 @@ export class ActionDispatcher {
       // GitHub may be running it, so the item stays reserved until its run
       // is found or the timeout.
       this.options.onDispatched?.();
-      return this.fail(described, context, "error", 502, UNCONFIRMED_ERROR, id, sent.error);
+      const answer = sent.status === undefined ? UNCONFIRMED_ERROR : sent.error;
+      return this.fail(described, context, "error", 502, answer, id, sent.error);
     }
     this.record("action.dispatch", described, context, "ok", id);
     this.options.onDispatched?.();
