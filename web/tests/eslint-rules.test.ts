@@ -91,40 +91,74 @@ export function Bad({ html }: { html: string }) {
   }, 15_000);
 
   it("bans outerHTML, insertAdjacentHTML, document.write, createContextualFragment, and setHTMLUnsafe", () => {
-    for (const [label, code] of [
-      ["outerHTML", `export function f(el: Element, s: string) { el.outerHTML = s; }`],
+    for (const [label, code, ruleId] of [
+      [
+        "outerHTML",
+        `export function f(el: Element, s: string) { el.outerHTML = s; }`,
+        "no-restricted-syntax",
+      ],
       [
         "insertAdjacentHTML",
         `export function f(el: Element, s: string) { el.insertAdjacentHTML("beforeend", s); }`,
+        "no-restricted-syntax",
       ],
-      ["document.write", `export function f(s: string) { document.write(s); }`],
-      ["document.writeln", `export function f(s: string) { document.writeln(s); }`],
+      [
+        "document.write",
+        `export function f(s: string) { document.write(s); }`,
+        "holt/no-document-write",
+      ],
+      [
+        "document.writeln",
+        `export function f(s: string) { document.writeln(s); }`,
+        "holt/no-document-write",
+      ],
       [
         "aliased document.write",
         `export function f(s: string) { const d = document; d.write(s); }`,
+        "holt/no-document-write",
       ],
       [
         "computed document[w]",
         `export function f(s: string) { const w = "write"; (document as unknown as Record<string, (x: string) => void>)[w](s); }`,
+        "holt/no-document-write",
+      ],
+      [
+        "destructured document.write",
+        `export function f(s: string) { const { write } = document; write(s); }`,
+        "holt/no-document-write",
+      ],
+      [
+        "destructured window.document.writeln",
+        `export function f(s: string) { const { writeln } = window.document; writeln(s); }`,
+        "holt/no-document-write",
+      ],
+      [
+        "Document.prototype.write",
+        `export function f(s: string) { Document.prototype.write.call(document, s); }`,
+        "holt/no-document-write",
       ],
       [
         "createContextualFragment",
         `export function f(r: Range, s: string) { return r.createContextualFragment(s); }`,
+        "no-restricted-syntax",
       ],
       [
         "setHTMLUnsafe",
         `export function f(el: Element & { setHTMLUnsafe: (s: string) => void }, s: string) { el.setHTMLUnsafe(s); }`,
+        "no-restricted-syntax",
       ],
     ] as const) {
       const result = runEslintOnText(code);
       expect(result.ok, label).toBe(false);
-      expect(result.output, label).toContain("no-restricted-syntax");
+      expect(result.output, label).toContain(ruleId);
     }
   }, 20_000);
 
-  it("passes on safe JSX in web/src", () => {
+  it("passes on safe JSX and ordinary write methods or strings in web/src", () => {
     const result = runEslintOnText(
-      `export function Good({ text }: { text: string }) {
+      `export function Good({ text, logger }: { text: string; logger: { write: (m: string) => void } }) {
+  const mode = "write";
+  logger.write(\`\${mode}:\${text}\`);
   return <div>{text}</div>;
 }
 `,

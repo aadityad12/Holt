@@ -12,6 +12,114 @@ const BANNED_DOM_SINKS = [
   "setHTMLUnsafe",
 ];
 
+const DOC_WRITE_MSG =
+  "document.write and document.writeln are forbidden in web/src; use SafeMarkdown or React JSX rendering.";
+
+function unwrapTs(node) {
+  let cur = node;
+  while (
+    cur &&
+    (cur.type === "TSAsExpression" ||
+      cur.type === "TSTypeAssertion" ||
+      cur.type === "TSNonNullExpression" ||
+      cur.type === "ChainExpression")
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function staticStringValue(node, constStrings) {
+  const cur = unwrapTs(node);
+  if (!cur) return null;
+  if (cur.type === "Literal" && typeof cur.value === "string") return cur.value;
+  if (cur.type === "TemplateLiteral" && cur.expressions.length === 0) {
+    return cur.quasis[0]?.value.cooked ?? cur.quasis[0]?.value.raw ?? null;
+  }
+  if (cur.type === "Identifier" && constStrings.has(cur.name)) {
+    return constStrings.get(cur.name);
+  }
+  return null;
+}
+
+function isDocumentExpr(node, docAliases) {
+  const cur = unwrapTs(node);
+  if (!cur) return false;
+  if (cur.type === "Identifier") {
+    return cur.name === "document" || docAliases.has(cur.name);
+  }
+  if (cur.type === "MemberExpression" && !cur.computed && cur.property.type === "Identifier") {
+    const obj = unwrapTs(cur.object);
+    if (
+      cur.property.name === "document" &&
+      obj?.type === "Identifier" &&
+      (obj.name === "window" || obj.name === "globalThis" || obj.name === "self")
+    ) {
+      return true;
+    }
+    if (
+      cur.property.name === "prototype" &&
+      obj?.type === "Identifier" &&
+      (obj.name === "Document" || obj.name === "HTMLDocument")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const holtSecurityPlugin = {
+  rules: {
+    "no-document-write": {
+      meta: { type: "problem", schema: [] },
+      create(context) {
+        const docAliases = new Set();
+        const constStrings = new Map();
+        const isWriteName = (name) => name === "write" || name === "writeln";
+        return {
+          VariableDeclarator(node) {
+            if (!node.init) return;
+            if (node.id.type === "Identifier") {
+              if (isDocumentExpr(node.init, docAliases)) {
+                docAliases.add(node.id.name);
+              }
+              const str = staticStringValue(node.init, constStrings);
+              if (str !== null) {
+                constStrings.set(node.id.name, str);
+              }
+            } else if (node.id.type === "ObjectPattern" && isDocumentExpr(node.init, docAliases)) {
+              for (const prop of node.id.properties) {
+                if (prop.type !== "Property") continue;
+                const keyName = prop.computed
+                  ? staticStringValue(prop.key, constStrings)
+                  : prop.key.type === "Identifier"
+                    ? prop.key.name
+                    : prop.key.type === "Literal" && typeof prop.key.value === "string"
+                      ? prop.key.value
+                      : null;
+                if (keyName !== null && isWriteName(keyName)) {
+                  context.report({ node: prop, message: DOC_WRITE_MSG });
+                }
+              }
+            }
+          },
+          MemberExpression(node) {
+            if (!isDocumentExpr(node.object, docAliases)) return;
+            const propName = node.computed
+              ? staticStringValue(node.property, constStrings)
+              : node.property.type === "Identifier"
+                ? node.property.name
+                : null;
+            if (propName !== null && isWriteName(propName)) {
+              context.report({ node, message: DOC_WRITE_MSG });
+            }
+          },
+        };
+      },
+    },
+  },
+};
+
 function sinkSelectorRules() {
   const rules = [];
   for (const sink of BANNED_DOM_SINKS) {
@@ -25,39 +133,6 @@ function sinkSelectorRules() {
       { selector: `TemplateElement[value.raw='${sink}']`, message },
     );
   }
-  const docWriteMsg =
-    "document.write and document.writeln are forbidden in web/src; use SafeMarkdown or React JSX rendering.";
-  rules.push(
-    {
-      selector: "MemberExpression[property.name=/^(write|writeln)$/]",
-      message: docWriteMsg,
-    },
-    {
-      selector: "MemberExpression[property.value=/^(write|writeln)$/]",
-      message: docWriteMsg,
-    },
-    {
-      selector: "Property[key.name=/^(write|writeln)$/]",
-      message: docWriteMsg,
-    },
-    {
-      selector: "Property[key.value=/^(write|writeln)$/]",
-      message: docWriteMsg,
-    },
-    { selector: "Literal[value=/^(write|writeln)$/]", message: docWriteMsg },
-    { selector: "TemplateElement[value.cooked=/^(write|writeln)$/]", message: docWriteMsg },
-    { selector: "TemplateElement[value.raw=/^(write|writeln)$/]", message: docWriteMsg },
-    { selector: "Property[key.value=/^document\\.(write|writeln)$/]", message: docWriteMsg },
-    { selector: "Literal[value=/^document\\.(write|writeln)$/]", message: docWriteMsg },
-    {
-      selector: "TemplateElement[value.cooked=/^document\\.(write|writeln)$/]",
-      message: docWriteMsg,
-    },
-    {
-      selector: "TemplateElement[value.raw=/^document\\.(write|writeln)$/]",
-      message: docWriteMsg,
-    },
-  );
   return rules;
 }
 
@@ -85,8 +160,12 @@ export default tseslint.config(
   },
   {
     files: ["web/src/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+    plugins: {
+      holt: holtSecurityPlugin,
+    },
     rules: {
       "no-restricted-syntax": ["error", ...sinkSelectorRules()],
+      "holt/no-document-write": "error",
     },
   },
   {

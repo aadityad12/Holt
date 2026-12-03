@@ -57,6 +57,7 @@ function createSwHarness(options?: {
   initialCaches?: Record<string, Record<string, FakeResponse>>;
   precacheAssets?: string[];
   fetchHandler?: (url: URL) => Promise<FakeResponse>;
+  failPutOn?: string;
 }) {
   const listeners = new Map<string, ((event: unknown) => void)[]>();
   const store = new Map<string, Map<string, FakeResponse>>();
@@ -100,6 +101,7 @@ function createSwHarness(options?: {
   });
 
   const cachesMock = {
+    has: async (name: string) => store.has(name),
     open: async (name: string) => {
       let map = store.get(name);
       if (map === undefined) {
@@ -109,6 +111,9 @@ function createSwHarness(options?: {
       return {
         put: async (req: string | { url: string }, res: FakeResponse) => {
           const key = fullUrl(req);
+          if (options?.failPutOn !== undefined && new URL(key).pathname === options.failPutOn) {
+            throw new Error(`quota exceeded for ${key}`);
+          }
           putSpy(name, key, res.status);
           map.set(key, res);
         },
@@ -382,6 +387,25 @@ describe("Service worker (sw.js)", () => {
     await expect(sw.dispatchLifecycle("install")).rejects.toThrow();
     expect(sw.store.has("holt-shell-dev-v1")).toBe(false);
     expect(sw.store.has("holt-shell-prev")).toBe(true);
+
+    // A cache.put() error during a fresh install deletes the partial new cache.
+    const freshPutFail = createSwHarness({
+      precacheAssets: ["/", "/manifest.webmanifest"],
+      failPutOn: "/manifest.webmanifest",
+    });
+    await expect(freshPutFail.dispatchLifecycle("install")).rejects.toThrow("quota exceeded");
+    expect(freshPutFail.store.has("holt-shell-dev-v1")).toBe(false);
+
+    // A cache.put() error when CACHE_NAME already existed preserves that active cache.
+    const existingPutFail = createSwHarness({
+      initialCaches: {
+        "holt-shell-dev-v1": { "/": makeResponse("<html>active-shell</html>") },
+      },
+      precacheAssets: ["/", "/manifest.webmanifest"],
+      failPutOn: "/manifest.webmanifest",
+    });
+    await expect(existingPutFail.dispatchLifecycle("install")).rejects.toThrow("quota exceeded");
+    expect(existingPutFail.store.has("holt-shell-dev-v1")).toBe(true);
   });
 
   it("fails install if any precache fetch returns 401, redirected, or no-store, preserving old cache", async () => {
@@ -535,5 +559,39 @@ describe("Service worker (sw.js)", () => {
     disposeUpdate();
     expect(updateListeners.get("controllerchange")?.size ?? 0).toBe(0);
     expect(regListeners.get("updatefound")?.size ?? 0).toBe(0);
+
+    // Uncontrolled tab (controller === null) with an already-waiting worker reloads when user applies update:
+    const uncontrolledPost = vi.fn();
+    const uncontrolledReload = vi.fn();
+    const uncontrolledOnUpdate = vi.fn<(apply: () => void) => void>();
+    const uncontrolledListeners = new Map<string, Set<() => void>>();
+    const disposeUncontrolled = await registerServiceWorker(uncontrolledOnUpdate, {
+      reload: uncontrolledReload,
+      container: {
+        controller: null,
+        register: async () => ({
+          waiting: { postMessage: uncontrolledPost } as unknown as ServiceWorker,
+          installing: null,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }),
+        addEventListener: (type, fn) => {
+          const set = uncontrolledListeners.get(type) ?? new Set();
+          set.add(fn);
+          uncontrolledListeners.set(type, set);
+        },
+        removeEventListener: (type, fn) => {
+          uncontrolledListeners.get(type)?.delete(fn);
+        },
+      },
+    });
+    expect(uncontrolledOnUpdate).toHaveBeenCalledOnce();
+    uncontrolledOnUpdate.mock.calls[0]?.[0]?.();
+    expect(uncontrolledPost).toHaveBeenCalledWith({ type: "SKIP_WAITING" });
+    for (const fn of uncontrolledListeners.get("controllerchange") ?? []) {
+      fn();
+    }
+    expect(uncontrolledReload).toHaveBeenCalledOnce();
+    disposeUncontrolled();
   });
 });

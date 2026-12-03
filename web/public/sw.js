@@ -131,11 +131,14 @@ self.addEventListener("install", (event) => {
           return [asset, response];
         }),
       );
+      const existed = await caches.has(CACHE_NAME);
       const cache = await caches.open(CACHE_NAME);
       try {
         await Promise.all(entries.map(([asset, response]) => cache.put(asset, response)));
       } catch (error) {
-        await caches.delete(CACHE_NAME);
+        if (!existed) {
+          await caches.delete(CACHE_NAME);
+        }
         throw error;
       }
     })(),

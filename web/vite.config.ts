@@ -79,7 +79,17 @@ function serviceWorkerManifestPlugin(): Plugin {
         throw new Error(`Expected built service worker at ${swPath}`);
       }
       const assets = collectStaticAssets(outDir);
+      const original = readFileSync(swPath, "utf8");
+      if (!CACHE_VERSION_PATTERN.test(original)) {
+        throw new Error("sw.js is missing the CACHE_VERSION placeholder");
+      }
+      if (!PRECACHE_ASSETS_PATTERN.test(original)) {
+        throw new Error("sw.js is missing the PRECACHE_ASSETS placeholder");
+      }
       const hash = createHash("sha256");
+      // Include the service worker source itself so a worker-only update gets a fresh cache name.
+      hash.update("/sw.js");
+      hash.update(original);
       for (const asset of assets) {
         if (asset === "/") {
           continue;
@@ -88,13 +98,6 @@ function serviceWorkerManifestPlugin(): Plugin {
         hash.update(readFileSync(join(outDir, asset.slice(1))));
       }
       const version = hash.digest("hex").slice(0, 12);
-      const original = readFileSync(swPath, "utf8");
-      if (!CACHE_VERSION_PATTERN.test(original)) {
-        throw new Error("sw.js is missing the CACHE_VERSION placeholder");
-      }
-      if (!PRECACHE_ASSETS_PATTERN.test(original)) {
-        throw new Error("sw.js is missing the PRECACHE_ASSETS placeholder");
-      }
       const source = original
         .replace(CACHE_VERSION_PATTERN, () => `const CACHE_VERSION = ${JSON.stringify(version)};`)
         .replace(
