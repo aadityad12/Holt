@@ -1,12 +1,9 @@
+import type { StatusResponse } from "@holt/shared";
 import type { Db } from "./db.js";
 import { schemaVersion } from "./migrate.js";
 import { getVersion } from "./version.js";
 
-export interface StatusResponse {
-  version: string;
-  uptime_seconds: number;
-  database: { state: "ok"; schema_version: number } | { state: "error" };
-}
+export type { StatusResponse };
 
 /** The body of GET /api/status. Later issues add the sync and token info. */
 export function collectStatus(

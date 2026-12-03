@@ -1,3 +1,4 @@
+import type { FastifyRequest } from "fastify";
 import { describe, expect, it } from "vitest";
 import type { AuditEntry } from "../src/audit.js";
 import {
@@ -10,9 +11,15 @@ import {
   normalizePairingCode,
   sha256Hex,
 } from "../src/auth/codes.js";
-import { cleanDeviceLabel } from "../src/auth/pair-routes.js";
+import { buildPairScript, cleanDeviceLabel } from "../src/auth/pair-routes.js";
 import { PairingLimiter, PAIRING_LOCKOUT_MS, PAIRING_WINDOW_MS } from "../src/auth/pairing.js";
-import { isJsonContentType, RefusalAudit } from "../src/auth/rules.js";
+import {
+  isApiOrWsRequest,
+  isBrowserDocumentNavigation,
+  isJsonContentType,
+  isStaticAssetRequest,
+  RefusalAudit,
+} from "../src/auth/rules.js";
 import {
   findSession,
   insertSession,
@@ -507,5 +514,96 @@ describe("findSession", () => {
     } finally {
       db.close();
     }
+  });
+});
+
+function fakeRequest(
+  url: string,
+  headers: Record<string, string | string[] | undefined> = {},
+  routeUrl?: string,
+): FastifyRequest {
+  return {
+    url,
+    headers,
+    routeOptions: { url: routeUrl },
+  } as unknown as FastifyRequest;
+}
+
+describe("auth request classification helpers", () => {
+  it("identifies /api and /ws requests including case, encoding, and repeated slashes", () => {
+    for (const url of [
+      "/api",
+      "/api/status",
+      "/API/status",
+      "/%61pi/status",
+      "//api/status",
+      "/%2fapi/status",
+      "/%2f/api/status",
+      "/ws",
+      "/ws/session-1",
+      "/WS/session-1",
+      "/%77s/session-1",
+      "//ws/session-1",
+      "/%2fws/x",
+    ]) {
+      expect(isApiOrWsRequest(fakeRequest(url)), url).toBe(true);
+    }
+    expect(isApiOrWsRequest(fakeRequest("/picks", {}, "/api/x"))).toBe(true);
+    for (const url of ["/", "/picks", "/audit", "/pair", "/sw.js", "/assets/app.js"]) {
+      expect(isApiOrWsRequest(fakeRequest(url)), url).toBe(false);
+    }
+  });
+
+  it("identifies static asset requests including encoded slashes and extensions", () => {
+    for (const url of [
+      "/manifest.webmanifest",
+      "/sw.js",
+      "/%73w.js",
+      "/icons/icon-192.png",
+      "/assets/index-abc123.js",
+      "/%2fassets/index-abc123.js",
+      "/favicon.ico",
+    ]) {
+      expect(isStaticAssetRequest(fakeRequest(url)), url).toBe(true);
+    }
+    for (const url of ["/", "/picks", "/work/foo.js", "/audit", "/pair"]) {
+      expect(isStaticAssetRequest(fakeRequest(url)), url).toBe(false);
+    }
+  });
+
+  it("detects browser document navigations via Sec-Fetch-Mode or Accept fallback", () => {
+    expect(isBrowserDocumentNavigation(fakeRequest("/", { "sec-fetch-mode": "navigate" }))).toBe(
+      true,
+    );
+    expect(isBrowserDocumentNavigation(fakeRequest("/", { "sec-fetch-mode": ["Navigate"] }))).toBe(
+      true,
+    );
+    expect(
+      isBrowserDocumentNavigation(
+        fakeRequest("/", { accept: "text/html,application/xhtml+xml;q=0.9" }),
+      ),
+    ).toBe(true);
+    expect(
+      isBrowserDocumentNavigation(
+        fakeRequest("/", { accept: ["application/json", "TEXT/HTML;q=0.8"] }),
+      ),
+    ).toBe(true);
+
+    expect(isBrowserDocumentNavigation(fakeRequest("/", {}))).toBe(false);
+    expect(isBrowserDocumentNavigation(fakeRequest("/", { "sec-fetch-mode": "cors" }))).toBe(false);
+    expect(
+      isBrowserDocumentNavigation(
+        fakeRequest("/", { "sec-fetch-mode": "cors", accept: "text/html" }),
+      ),
+    ).toBe(false);
+    expect(isBrowserDocumentNavigation(fakeRequest("/", { accept: "application/json, */*" }))).toBe(
+      false,
+    );
+    expect(isBrowserDocumentNavigation(fakeRequest("/", { accept: "text/html;q=0" }))).toBe(false);
+  });
+
+  it("builds /pair.js with / or /audit redirect target", () => {
+    expect(buildPairScript()).toContain('window.location.assign("/audit")');
+    expect(buildPairScript("/")).toContain('window.location.assign("/")');
   });
 });
