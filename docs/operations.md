@@ -9,7 +9,6 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | Path                                     | Owner       | Mode   | What it is                                                             |
 | ---------------------------------------- | ----------- | ------ | ---------------------------------------------------------------------- |
 | `/etc/systemd/system/holt.service`       | `root`      | `0644` | the unit, from `deploy/systemd/holt.service`                           |
-| `home-agent-oss\x2dcontrib.mount`        | `root`      | `0644` | in `/etc/systemd/system`: shows the clones under `/home/agent`         |
 | `/usr/local/bin/holt-admin`              | `root`      | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                |
 | `/opt/holt/app/`                         | `root`      | `0755` | the built app. `holt` can read it but cannot change it                 |
 | `/etc/holt/config.toml`                  | `root:holt` | `0640` | the config file                                                        |
@@ -19,7 +18,8 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/etc/holt/credentials/ntfy-token`       | `root:root` | `0600` | write-only ntfy token for `holtpub`                                    |
 | `/usr/local/bin/holtgit`                 | `root`      | `0755` | git with hooks off, see [Workspaces](#workspaces)                      |
 | `/usr/local/libexec/holt/holt-askpass`   | `root:holt` | `0750` | prints one credential for git; `agent` cannot read or run it           |
-| `/srv/holt/oss-contrib/`                 | `agent`     | `2775` | the shared clones, group `contrib`, see [Workspaces](#workspaces)      |
+| `/srv/holt/`                             | `root`      | `0755` | only `root` can change it                                              |
+| `/srv/holt/oss-contrib/`                 | `agent`     | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)      |
 | `/var/lib/holt/holt.db`                  | `holt`      | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)     |
 | `/var/lib/holt/data-repo/`               | `holt`      | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data) |
 | `/var/lib/holt/dashboard-last-good.json` | `holt`      | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)      |
@@ -533,19 +533,35 @@ refusal with a status of `500` or above, look at GitHub before you try again.
 
 ## Workspaces
 
-Each project is cloned once, to `/home/agent/oss-contrib/<owner>__<repo>`, and
+Each project is cloned once, to `/srv/holt/oss-contrib/<owner>__<repo>`, and
 reused for every item, as the `/contribute` skill does. `origin` is the upstream
 project. Holt creates no fork, no `fork` remote (that is planned in #23) and no
-git worktree. The folder is `agent:contrib`, mode `2775`, so your own login user
-(in group `contrib`) works in the same clones.
+git worktree. `provision.sh` sets `OSS_CONTRIB_DIR` to this folder in the shell
+files of `agent` and of your own login user.
 
-The folder itself is `/srv/holt/oss-contrib`. `/srv/holt` belongs to root, so
-`agent` cannot rename it or put a symlink in its place. The systemd mount unit
-`home-agent-oss\x2dcontrib.mount` (from `deploy/systemd/oss-contrib.mount`) shows
-it at `/home/agent/oss-contrib`, where you and `agent` use it, and a folder with a
-mount on it cannot be renamed or removed. `provision.sh` installs, enables and
-checks the mount. It refuses to mount over files: if `/home/agent/oss-contrib`
-already holds any, move them to `/srv/holt/oss-contrib` and run it again.
+| Folder                  | Owner and mode          | ACL                                                                        |
+| ----------------------- | ----------------------- | -------------------------------------------------------------------------- |
+| `/srv/holt`             | `root:root`, `0755`     | none                                                                       |
+| `/srv/holt/oss-contrib` | `agent:contrib`, `2770` | `u:holt:rx`, `d:u:holt:rX`, `g:contrib:rwx`, `d:g:contrib:rwx`, `d:o::---` |
+
+`agent` and your own login user (in group `contrib`) work in the same clones.
+`holt` can read them, for the clone audit, and cannot write. Every other user is
+kept out. Nothing is mounted.
+
+The clones are under `/srv/holt` and not at `/home/agent/oss-contrib` because
+`agent` owns `/home/agent`. A folder `agent` can rename, replaced by a symlink,
+would redirect whatever `root` does to it: neither the source nor the target of a
+mount there can be trusted. `/srv/holt` belongs to `root`, so the folder of the
+clones cannot be swapped, and `holt.service` can name it directly.
+
+`provision.sh` stops while `/home/agent/oss-contrib` is a folder that holds
+anything: move your clones from there to `/srv/holt/oss-contrib` and run it
+again. Moved clones keep their old permissions, so give `holt` the read access a
+new clone gets:
+
+```sh
+sudo -u agent setfacl -R -P -m u:holt:rX,d:u:holt:rX /srv/holt/oss-contrib
+```
 
 Holt never writes inside a clone. It asks `agentctl`, as `agent`:
 
@@ -554,26 +570,50 @@ Holt never writes inside a clone. It asks `agentctl`, as `agent`:
   https with no credential and an empty `HOME`, so no `~/.netrc` is read, and
   prints `cloned`. Two folders that differ only in case are an error.
 - `agentctl workspace-status <owner/repo>` prints
-  `{exists, dir_name, branch, dirty, unpushed_branches, default_branch, size_kb}`.
+  `{exists, dir_name, origin_url, branch, dirty, unpushed_branches, default_branch, size_kb}`.
   `dir_name` is the folder as spelled on disk, left out when there is no clone,
-  and is what Holt records. An unpushed branch is a local branch with a commit
-  that no remote-tracking ref reaches. Commits on a detached `HEAD` and stashes are not reported.
-  `agent` writes the clone's config, so git runs with hooks, the file system
-  monitor, external diff, credential helpers and every filter the repository
-  defines switched off. Submodules are checked one by one the same way. It fails
-  without running git when a config includes another file, there is a
-  `commondir` file, a filter's name holds `=`, or the index names a submodule
-  path outside the clone. git runs inside the folder that was checked, not one
-  looked up by path again, and stays offline: no transport is allowed, no missing
-  object of the partial clone is fetched, renames are not looked for and `HOME`
-  is empty.
+  and is what Holt records. `origin_url` is the one `remote.origin.url` of the
+  clone when it is a plain `https://github.com/<owner>/<repo>` address, and
+  `null` when it is missing, there are several or it is anything else, so no
+  password in an address is printed. An unpushed branch is a local branch with a
+  commit that no remote-tracking ref reaches. Commits on a detached `HEAD` and
+  stashes are not reported.
+
+`agent` writes the clone's config, and could change it, or the whole `.git`,
+while it is being read. So `workspace-status` never gives git the clone's git
+directory by name. It opens the work tree and the git directory once, without
+following symlinks, reads `config` and `HEAD` through those descriptors, and runs
+git with a private git directory (mode `0700`, in `/tmp`) that holds:
+
+- a config written by `agentctl` with only how the repository is stored
+  (format version, file mode, symlinks, case, object and ref format, partial
+  clone), plus no hooks and no file system monitor: no filter, include, helper or
+  remote address;
+- a copy of `HEAD`;
+- links to `index`, `objects`, `refs`, `packed-refs`, `info`, `shallow` and
+  `reftable` through the held descriptor.
+
+Submodules are checked one by one the same way. It fails without running git on
+a repository when its config includes another file, there is a `commondir` file,
+one of those linked entries is a symlink or the index names a submodule path
+outside the clone. git also has hooks, external diff, credential helpers and the
+user and system settings switched off, runs in the folder that was opened and
+stays offline: no transport is allowed, no missing object of a partial clone is
+fetched, renames are not looked for and `HOME` is empty. Settings that only
+change what `git status` shows, such as `core.excludesFile`, are not applied.
 
 ### Starting and dropping work
 
-Starting work on an item prepares the clone, then dispatches `pair` (see
-[Scout actions](#scout-actions)), then marks the project active. A start is
-refused, and nothing is marked active, when:
+Starting work on an item prepares the clone, reserves the project, dispatches
+`pair` (see [Scout actions](#scout-actions)) and then marks the work active. The
+reservation holds the project while `pair` is on its way, and stays if the server
+stops in between; drop the item to release it. A start is refused, and nothing
+stays reserved or active, when:
 
+- the clone's `origin_url` is not `https://github.com/<owner>/<repo>` of the
+  project, in any case, with or without `.git` (`409`). `a__b/c` and `a/b__c`
+  have the same folder, so a clone Holt has no record of may be either one.
+  Nothing is recorded;
 - the tree is dirty, or a branch other than the item's own is unpushed: "The
   clone for `<repo>` has uncommitted changes or an unpushed branch. Open the
   owner shell to deal with it."
@@ -582,7 +622,8 @@ refused, and nothing is marked active, when:
 
 `pair` is dispatched for the statuses it accepts: `suggested`, `ready` and
 `approved`. For any other status, such as `claimed`, work starts without it.
-Dropping an item dispatches `unpair` and ends its active work; if the dispatch
+An item has one unfinished action at a time, however the case of its key is
+spelled. Dropping an item dispatches `unpair` and ends its active work; if the dispatch
 is refused the work stays active. That includes a drop made while the item's
 `pair` run has not finished, which gets `409`. The clone is left as it is. The agent sessions
 issue adds the buttons and routes that start and drop work. Starts and drops in
@@ -604,14 +645,14 @@ not the same as an empty list. Requests that overlap share one reading.
 settings when you work in a clone. So check before you do:
 
 ```sh
-holt-admin workspaces audit            # every clone in /home/agent/oss-contrib
+holt-admin workspaces audit            # every clone in /srv/holt/oss-contrib
 holt-admin workspaces audit --dir <path-of-the-folder-that-holds-clones>
 ```
 
-Run it as your own login user, not as `holt`, which cannot reach
-`/home/agent/oss-contrib`. It
-needs no config, database or credential, writes nothing and never runs git. It
-prints `PASS` or `FAIL` for each clone with every finding, and exits `1` when
+Run it as your own login user. It needs no config, database or credential, writes
+nothing and never runs git. It looks up each name one part at a time in a folder
+it holds open, and follows no symlink, so a clone changed during the scan cannot
+lead it elsewhere. It prints `PASS` or `FAIL` for each clone with every finding, and exits `1` when
 there is a finding or the folder cannot be read.
 
 It reports:
@@ -625,27 +666,38 @@ It reports:
   - `core.repositoryformatversion`, `filemode`, `bare`, `logallrefupdates`,
     `ignorecase`, `precomposeunicode`;
   - `remote.<name>.url`, `fetch`, `promisor`, `partialclonefilter`;
-  - `branch.<name>.remote`, `merge`;
+  - `branch.<name>.remote`, `merge` (a branch under `refs/heads/`);
   - `extensions.partialclone`, `worktreeconfig`, `objectformat`, `refstorage`;
 - a listed setting whose value says to connect elsewhere:
   - any remote other than `origin`;
-  - a second `url` for `origin`, since git pushes to every one;
+  - no `url` for `origin` at all;
+  - a second `url` for `origin`, since git pushes to every one, also when it
+    comes from a file included twice;
   - a `url` that is not `https://github.com/<owner>/<repo>`, with an optional
     `.git`. In the clone's own settings it must also be the project of the clone,
     in any case: the one Holt recorded, or else the one the folder name
     `<owner>__<repo>` says;
-  - a `fetch` refspec that does not map branches into `refs/remotes/origin/`;
+  - a `fetch` refspec that does not map valid branch names (a trailing `/*` on
+    both sides included) into `refs/remotes/origin/`;
   - a `branch.<name>.remote` or `extensions.partialclone` other than `origin`;
 - a file in `.git/remotes` or `.git/branches`, the old places to define a remote;
 - an include that is missing, a symlink, a cycle or outside `.git/`, since a
-  checkout could change a file of the work tree after the scan;
+  checkout could change a file of the work tree after the scan; one whose path has
+  tabs or runs of spaces, which git versions read differently; and more than 64
+  includes or 4 MiB of included text;
+- an `objects` or `objects/info` that is not a plain folder, and
+  `objects/info/alternates` or `http-alternates`, which make git read objects
+  from elsewhere;
 - a `.git` that is not a plain folder, a `commondir` file, or a folder of
   submodules or worktrees that is a symlink;
 - the same traps in submodules and in other repositories inside the work tree;
+- folders nested more than 100 deep;
 - a config that is not UTF-8, and anything else it could not read.
 
-A finding names the setting and says why, but never quotes its value, which
-could be a secret. A password written inside the key itself is replaced.
+A finding says which kind of setting it is, in which file, and why. It never
+quotes a value, the middle part of a key (shown as `remote.<name>.url` or
+`url.<redacted>.insteadof`) or where a `.git` file points, any of which could
+hold a secret.
 
 A fresh clone has only listed settings. Others are findings even when harmless,
 such as your own `user.email`, or what an initialised submodule writes. For
@@ -664,7 +716,7 @@ Holt adds no `fork` remote (planned in #23) and the audit reports any remote but
 `origin`, so push to your fork by its address, without `-u`:
 
 ```sh
-holtgit -C /home/agent/oss-contrib/<owner>__<repo> push https://github.com/<you>/<repo> <branch>
+holtgit -C /srv/holt/oss-contrib/<owner>__<repo> push https://github.com/<you>/<repo> <branch>
 ```
 
 Holt still counts the branch as unpushed after this, as no remote-tracking ref
@@ -677,18 +729,17 @@ them**, which can send your push and your credential elsewhere. So run
 
 ### Limits on the box today
 
-- `holt.service` sets `ProtectHome=tmpfs` with
-  `BindPaths=/srv/holt/oss-contrib:/home/agent/oss-contrib`, and lists the second
-  path in `ReadWritePaths=`. The service and its `agentctl` children see the
-  shared clones and nothing else under `/home`. Unix permissions
-  (`agent:contrib`, `2775`) still stop `holt` from writing there. The source must
-  exist when the service starts, so run `provision.sh` first. The rest of
-  `/home/agent`, which agent sessions need, is left to the agent sessions issue.
-- `/srv/holt/oss-contrib` is readable by every user of the box, `holt` included.
-  At `/home/agent/oss-contrib` only `agent` and group `contrib` get through.
+- `holt.service` keeps `ProtectHome=yes` and `ProtectSystem=strict`, and lists
+  `/srv/holt/oss-contrib` in `ReadWritePaths=` beside `/var/lib/holt`, so that
+  `agentctl`, running as `agent` under the service, can write the clones. `holt`
+  cannot: the mode is `2770` and its ACL entry only reads. The folder must exist
+  when the service starts, so run `provision.sh` first. `/home/agent`, which
+  agent sessions need, is left to the agent sessions issue.
+- `agent` owns the folder of the clones, so it can change its permissions. That
+  is why `verify-boundary.sh` checks the mode and ACL.
 - `audit_findings` from the API is `null` wherever the server cannot read a
   clone. `holt-admin workspaces audit`, run as you, does not depend on that.
-- `safe.directory = /home/agent/oss-contrib/*` needs git 2.46 or newer.
+- `safe.directory = /srv/holt/oss-contrib/*` needs git 2.46 or newer.
   `provision.sh` warns when git is older; then add each clone by name with
   `git config --global --add safe.directory <dir>`. `verify-boundary.sh` asks
   git about each clone and fails for one it refuses.
@@ -1296,11 +1347,9 @@ files.
 ## systemd hardening
 
 The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
-`ProtectHome=tmpfs` with
-`BindPaths=/srv/holt/oss-contrib:/home/agent/oss-contrib`, `PrivateTmp=yes`,
-`ProtectKernelTunables=yes`, `LockPersonality=yes` and
-`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, with
-`ReadWritePaths=/var/lib/holt /home/agent/oss-contrib`. `LoadCredential=` mounts the three token
+`ProtectHome=yes`, `PrivateTmp=yes`, `ProtectKernelTunables=yes`,
+`LockPersonality=yes` and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`,
+with `ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib`. `LoadCredential=` mounts the three token
 files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `Environment=`.
 
@@ -1308,18 +1357,17 @@ files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `sudo agentctl` (#2), and `NoNewPrivileges=yes` would stop `sudo` from working.
 The sudoers rule limits `holt` to that one program.
 
-`ProtectHome=tmpfs` and `PrivateTmp=yes` also apply to the `sudo agentctl`
-children that Holt starts: under `/home` they see only the shared clones (see
-[Workspaces](#workspaces)), and holt's private `/tmp`. The agent-sessions issue
-(#14) will still revisit `PrivateTmp=yes`, `NotifyAccess=all` and
-`/home/agent`.
+`ProtectHome=yes` and `PrivateTmp=yes` also apply to the `sudo agentctl`
+children that Holt starts: they cannot see `/home`, and see holt's private
+`/tmp`. The clones are outside `/home` (see [Workspaces](#workspaces)). The
+agent-sessions issue (#14) will still revisit both, and `NotifyAccess=all`.
 
 After installing, check on the box that `sudo` still works inside the same
 sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
 unit's sandbox settings):
 
 ```bash
-sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=tmpfs -p BindPaths=/srv/holt/oss-contrib:/home/agent/oss-contrib -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /home/agent/oss-contrib" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /srv/holt/oss-contrib" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
 ```
 
 It must print `agent`.
@@ -1387,6 +1435,7 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✓ SupplementaryGroups=                                        Service has no supplementary groups
 ✗ DeviceAllow=                                                Service has no device ACL                                                          0.2
 ✓ PrivateTmp=                                                 Service has no access to other software's temporary files
+✓ ProtectHome=                                                Service has no access to home directories
 ✗ CapabilityBoundingSet=~CAP_NET_ADMIN                        Service has network configuration privileges                                       0.2
 ✗ ProtectProc=                                                Service has full access to process tree (/proc hidepid=)                           0.2
 ✗ ProcSubset=                                                 Service has full access to non-process /proc files (/proc subset=)                 0.1
@@ -1396,7 +1445,6 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✗ PrivateNetwork=                                             Service has access to the host's network                                           0.5
 ✗ PrivateUsers=                                               Service has access to other users                                                  0.2
 ✗ CapabilityBoundingSet=~CAP_SYSLOG                           Service has access to kernel logging                                               0.1
-✗ ProtectHome=                                                Service has access to fake empty home directories                                  0.1
 ✓ KeyringMode=                                                Service doesn't share key material with other services
 ✓ Delegate=                                                   Service does not maintain its own delegated control group subtree
 ✗ SystemCallFilter=~@clock                                    Service does not filter system calls                                               0.2

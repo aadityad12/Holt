@@ -1,7 +1,7 @@
 /** Names of projects and their folders, checked as `deploy/files/agentctl` checks them. */
 
 /** Where every project is cloned once, as `<owner>__<repo>` (the `/contribute` skill's layout). */
-export const DEFAULT_CONTRIB_DIR = "/home/agent/oss-contrib";
+export const DEFAULT_CONTRIB_DIR = "/srv/holt/oss-contrib";
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAX_NAME_CHARS = 100;
@@ -17,6 +17,13 @@ export function isWorkspaceRepo(value: unknown): value is string {
       (part) =>
         part !== "." && part !== ".." && !part.startsWith("-") && part.length <= MAX_NAME_CHARS,
     );
+}
+
+/** True when `url` is the github.com address of `repo`, in any case, with or without `.git`. */
+export function isCloneOf(url: string | null, repo: string): boolean {
+  const address = `https://github.com/${repo}`.toLowerCase();
+  const found = url?.toLowerCase();
+  return found === address || found === `${address}.git`;
 }
 
 /** The folder name of a project's clone. */

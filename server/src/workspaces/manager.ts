@@ -5,7 +5,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { readdir } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { AuditFinding, WorkspaceStatus, WorkspaceSummary } from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
 import type { Db } from "../db.js";
@@ -15,7 +15,7 @@ import { redactText } from "../redact.js";
 import type { ActiveWork, SessionRegistry } from "./active-work.js";
 import { AgentctlError, type AgentctlRunner } from "./agentctl.js";
 import { auditClone } from "./audit-clone.js";
-import { cloneFolderName, DEFAULT_CONTRIB_DIR, isWorkspaceRepo } from "./repo.js";
+import { cloneFolderName, DEFAULT_CONTRIB_DIR, isCloneOf, isWorkspaceRepo } from "./repo.js";
 
 /** The suggestion statuses `pair` accepts (`pair()` in oss-scout's `scout/act.py`). */
 export const PAIRABLE_STATUSES: ReadonlySet<string> = new Set(["suggested", "ready", "approved"]);
@@ -44,6 +44,21 @@ export function dirtyMessage(repo: string): string {
 
 function folderTaken(repo: string): WorkspaceError {
   return new WorkspaceError(409, `the clone folder of ${repo} belongs to another project`);
+}
+
+function notThisProject(repo: string): WorkspaceError {
+  return new WorkspaceError(
+    409,
+    `The clone in the folder for ${repo} does not have that project as its origin. Open the owner shell to deal with it.`,
+  );
+}
+
+const asciiLower = (text: string): string => text.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/** The folder as `agentctl` found it spelled, when that is `folder` in some case. */
+function spelledOnDisk(status: WorkspaceStatus, folder: string): string | undefined {
+  const name = status.dir_name;
+  return name !== undefined && asciiLower(name) === asciiLower(folder) ? name : undefined;
 }
 
 /** The skill's "stop and ask" rule. */
@@ -180,13 +195,16 @@ export class WorkspaceManager {
     if (!status.exists) {
       throw new WorkspaceError(502, `the clone for ${repo} is missing`);
     }
+    // `a__b/c` and `a/b__c` share a folder name, and a clone Holt has no record
+    // of may be either one: only its origin says which, so nothing is recorded
+    // or sent for a clone of anything else.
+    if (!isCloneOf(status.origin_url, repo)) {
+      throw notThisProject(repo);
+    }
     // A folder made by hand may be spelled in another case.
-    const onDisk =
-      status.dir_name?.toLowerCase() === folder.toLowerCase()
-        ? join(this.contribDir, status.dir_name)
-        : undefined;
+    const name = spelledOnDisk(status, folder);
     // Listed from now on, but not "used" when it is not free to work in.
-    this.remember(repo, dir, onDisk);
+    this.remember(repo, dir, name === undefined ? undefined : join(this.contribDir, name));
     if (status.dirty || status.unpushed_branches.some((branch) => branch !== expectedBranch)) {
       throw new WorkspaceDirtyError(repo);
     }
@@ -194,9 +212,9 @@ export class WorkspaceManager {
   }
 
   /**
-   * Prepares the clone, tells the scout (`pair`, for a status it accepts) and
-   * only then marks the work active. When any step is refused, nothing is
-   * marked active.
+   * Prepares the clone, reserves the project, tells the scout (`pair`, for a
+   * status it accepts) and then marks the work active. When any step is refused,
+   * nothing stays reserved or active.
    */
   async startWork(request: StartWorkRequest): Promise<StartWorkOutcome> {
     const { key, repo } = request;
@@ -243,20 +261,33 @@ export class WorkspaceManager {
       return this.refuseStart(request, error.status, error.message);
     }
     const pair = PAIRABLE_STATUSES.has(suggestionStatus);
-    if (pair) {
-      const sent = await this.options.dispatcher.dispatchAction(
-        { key, action: "pair" },
-        contextOf(request),
-      );
-      if (!sent.ok) {
-        return this.refuseStart(request, sent.status, sent.error);
-      }
-    }
-    if (!this.options.sessions.register(session)) {
+    // Held before `pair` is sent: other code can register work meanwhile, and a
+    // crash after the scout was told must not leave the project looking free.
+    if (!this.options.sessions.reserve(session)) {
       const taken = this.options.sessions.find(repo);
       return taken === undefined
         ? this.refuseStart(request, 409, "this item is already active")
         : this.refuseActive(request, taken);
+    }
+    let committed = false;
+    try {
+      if (pair) {
+        const sent = await this.options.dispatcher.dispatchAction(
+          { key, action: "pair" },
+          contextOf(request),
+        );
+        if (!sent.ok) {
+          return this.refuseStart(request, sent.status, sent.error);
+        }
+      }
+      committed = this.options.sessions.commit(session);
+      if (!committed) {
+        return this.refuseStart(request, 409, "the start of this item was cancelled");
+      }
+    } finally {
+      if (!committed) {
+        this.options.sessions.release(session.key, session.id);
+      }
     }
     this.record("workspace.start", request, "ok", {
       session_id: session.id,
@@ -290,8 +321,9 @@ export class WorkspaceManager {
     // Read before the dispatch: work registered while it runs is not this drop's to end.
     const held = this.options.sessions.find(repo);
     const dropped = held?.key.toLowerCase() === key.toLowerCase() ? held : undefined;
+    // The key is sent as the work was started with it, however it is spelled now.
     const sent = await this.options.dispatcher.dispatchAction(
-      { key, action: "unpair" },
+      { key: dropped?.key ?? key, action: "unpair" },
       contextOf(request),
     );
     if (!sent.ok) {
@@ -331,16 +363,37 @@ export class WorkspaceManager {
       } catch (error) {
         this.options.logger?.warn({ err: error }, "a workspace status could not be read");
       }
+      // A folder renamed only in case is listed and checked as it is now.
+      const name = status?.exists ? spelledOnDisk(status, basename(row.dir)) : undefined;
+      const dir = name === undefined ? row.dir : join(dirname(row.dir), name);
+      if (dir !== row.dir) {
+        await this.respell(row.repo, dir);
+      }
       const active = this.options.sessions.find(row.repo);
       summaries.push({
         ...row,
+        dir,
         status,
         active_session: active === undefined ? null : { id: active.id, key: active.key },
         size_kb: status?.size_kb ?? null,
-        audit_findings: await this.findings(row),
+        audit_findings: await this.findings({ ...row, dir }),
       });
     }
     return summaries;
+  }
+
+  /**
+   * Records the folder's spelling, in its turn. A listing does not wait for a
+   * start already running in that folder, which may take minutes.
+   */
+  private async respell(repo: string, dir: string): Promise<void> {
+    const busy = this.queues.has(cloneFolderName(repo).toLowerCase());
+    const done = this.inTurn(repo, async () => {
+      this.options.db.prepare("UPDATE workspaces SET dir = ? WHERE repo = ?").run(dir, repo);
+    }).catch((error: unknown) => {
+      this.options.logger?.warn({ err: error }, "a workspace folder could not be recorded");
+    });
+    if (!busy) await done;
   }
 
   /** null when this process cannot read the clone, which is not the same as clean. */

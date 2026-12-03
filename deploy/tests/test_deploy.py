@@ -25,7 +25,6 @@ GUARD_HOOK = FILES / "holt-guard-hook"
 SUDOERS = FILES / "holt-agentctl.sudoers"
 PROVISION = DEPLOY / "provision.sh"
 UNIT = DEPLOY / "systemd" / "holt.service"
-CLONES_MOUNT = DEPLOY / "systemd" / "oss-contrib.mount"
 HOLT_ADMIN = FILES / "holt-admin"
 VERIFY_BOUNDARY = DEPLOY / "verify-boundary.sh"
 ASKPASS = DEPLOY / "bin" / "holt-askpass"
@@ -176,10 +175,9 @@ class HoltServiceUnitTest(unittest.TestCase):
             "UMask": "0077",
             "Restart": "on-failure",
             "ProtectSystem": "strict",
-            "ProtectHome": "tmpfs",
-            "BindPaths": "/srv/holt/oss-contrib:/home/agent/oss-contrib",
+            "ProtectHome": "yes",
             "PrivateTmp": "yes",
-            "ReadWritePaths": "/var/lib/holt /home/agent/oss-contrib",
+            "ReadWritePaths": "/var/lib/holt /srv/holt/oss-contrib",
             "ProtectKernelTunables": "yes",
             "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
             "LockPersonality": "yes",
@@ -208,16 +206,16 @@ class HoltServiceUnitTest(unittest.TestCase):
         self.assertIn("sudo agentctl", text)
         self.assertIn("#14", text)
 
-    def test_takes_the_clones_from_a_folder_agent_cannot_replace(self) -> None:
-        (bind,) = unit_settings()["BindPaths"]
-        source, _, target = bind.partition(":")
-        self.assertEqual(target, "/home/agent/oss-contrib")
-        self.assertFalse(source.startswith("/home/"), source)
+    def test_mounts_nothing_and_writes_only_where_agent_cannot_redirect_it(self) -> None:
+        settings = unit_settings()
+        for key in ["BindPaths", "BindReadOnlyPaths", "Requires", "RequiresMountsFor"]:
+            self.assertNotIn(key, settings)
+        self.assertNotIn(".mount", UNIT.read_text())
+        # /srv/holt is root's, so the folder below it cannot be swapped.
         self.assertIn("ensure_dir /srv/holt root root 755", PROVISION.read_text())
-        comments = " ".join(
-            line.lstrip("# ") for line in UNIT.read_text().splitlines() if line.startswith("#")
-        )
-        self.assertIn("agent cannot swap the source for a symlink", comments)
+        self.assertFalse((DEPLOY / "systemd" / "oss-contrib.mount").exists())
+        for path in [PROVISION, VERIFY_BOUNDARY]:
+            self.assertNotRegex(path.read_text(), r"mountpoint|\.mount\b|BindPaths")
 
     def test_waits_longer_to_stop_than_the_servers_own_shutdown_budget(self) -> None:
         # The server finishes inside 10 seconds (src/runtime.ts SHUTDOWN_TIMEOUT_MS).
@@ -977,7 +975,12 @@ class RecordingRunner:
         self.returncode = returncode
 
     def __call__(
-        self, argv: list[str], timeout: float, home: str | None = None, offline: bool = False
+        self,
+        argv: list[str],
+        timeout: float,
+        home: str | None = None,
+        offline: bool = False,
+        pass_fds: tuple[int, ...] = (),
     ) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
         self.homes.append(home)
@@ -1032,7 +1035,7 @@ class AgentctlWorkspaceArgumentTest(unittest.TestCase):
                 self.assertTrue(agentctl.is_repo(repo))
 
     def test_the_workspace_root_is_fixed_for_the_command_line(self) -> None:
-        self.assertEqual(agentctl.WORKSPACE_ROOT, "/home/agent/oss-contrib")
+        self.assertEqual(agentctl.WORKSPACE_ROOT, "/srv/holt/oss-contrib")
         source = AGENTCTL.read_text()
         self.assertIn("sys.exit(main(sys.argv[1:]))", source)
         self.assertNotIn("os.environ", source)
@@ -1197,6 +1200,7 @@ class AgentctlCloneTest(unittest.TestCase):
         self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/dev/null")
         self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_CONFIG_SYSTEM"], "/dev/null")
         self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
         self.assertNotIn("GIT_NO_LAZY_FETCH", env)
 
@@ -1269,6 +1273,7 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
             self.status(),
             {
                 "exists": False,
+                "origin_url": None,
                 "branch": None,
                 "dirty": False,
                 "unpushed_branches": [],
@@ -1286,6 +1291,8 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
             {
                 "exists": True,
                 "dir_name": "o__r",
+                # A local path, which is not given back.
+                "origin_url": None,
                 "branch": "main",
                 "dirty": False,
                 "unpushed_branches": [],
@@ -1447,7 +1454,8 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
             ("include", "[include]\n\tpath = x\n", "includes another file"),
             ("includeIf", '[includeIf "gitdir:/"]\n\tpath = x\n', "includes another file"),
             ("any case", "[core] [INCLUDE] path = x\n", "includes another file"),
-            ("a name -c cannot take", '[filter "a=b"]\n\tclean = x\n', "cannot be switched off"),
+            ("not a config git reads", "[core\n", "is not a config git can read"),
+            ("a format of the future", "[core]\n\trepositoryformatversion = 9\n", "not known"),
         ]:
             with self.subTest(label=label):
                 config.write_text(original + text)
@@ -1531,6 +1539,198 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("does not point into .git/modules", err)
 
+    def test_the_one_plain_github_address_of_origin_is_reported(self) -> None:
+        self.make_clone()
+        for url in ["https://github.com/o/r", "https://github.com/O/R.git"]:
+            git(self.dir, "config", "remote.origin.url", url)
+            self.assertEqual(self.status()["origin_url"], url)
+        # The same address written twice is still one.
+        git(self.dir, "config", "--add", "remote.origin.url", "https://github.com/O/R.git")
+        self.assertEqual(self.status()["origin_url"], "https://github.com/O/R.git")
+        git(self.dir, "config", "--add", "remote.origin.url", "https://github.com/o/other")
+        self.assertIsNone(self.status()["origin_url"])
+        for url in [
+            "https://token@github.com/o/r",
+            "git@github.com:o/r.git",
+            "https://example.com/o/r",
+            "https://github.com/o/r/extra",
+        ]:
+            with self.subTest(url=url):
+                git(self.dir, "config", "--replace-all", "remote.origin.url", url)
+                self.assertIsNone(self.status()["origin_url"])
+        git(self.dir, "config", "--unset-all", "remote.origin.url")
+        self.assertIsNone(self.status()["origin_url"])
+
+    def test_the_address_in_config_worktree_counts_only_when_git_reads_it(self) -> None:
+        self.make_clone()
+        git(self.dir, "config", "remote.origin.url", "https://github.com/o/r")
+        Path(self.dir, ".git", "config.worktree").write_text(
+            '[remote "origin"]\n\turl = https://github.com/o/other\n'
+        )
+        self.assertEqual(self.status()["origin_url"], "https://github.com/o/r")
+        git(self.dir, "config", "extensions.worktreeConfig", "true")
+        self.assertIsNone(self.status()["origin_url"])
+
+    def test_a_partial_clone_is_read_without_fetching(self) -> None:
+        upstream = os.path.join(self.tmp.name, "upstream")
+        os.mkdir(upstream)
+        git(upstream, "init", "-q", "-b", "main")
+        git(upstream, "config", "uploadpack.allowFilter", "true")
+        for text in ["one", "two", "three"]:
+            Path(upstream, "README").write_text(text)
+            git(upstream, "add", "README")
+            git(upstream, "commit", "-q", "-m", text)
+        git(self.tmp.name, "clone", "-q", "--filter=blob:none", f"file://{upstream}", self.dir)
+        config = Path(self.dir, ".git", "config").read_text()
+        self.assertIn("partialclonefilter", config)
+        git(self.dir, "config", "remote.origin.url", "https://github.com/o/r")
+        # The upstream is gone: anything git tried to fetch would fail.
+        shutil.rmtree(upstream)
+        status = self.status()
+        self.assertEqual(
+            (status["dirty"], status["unpushed_branches"], status["default_branch"]),
+            (False, [], "main"),
+        )
+        self.assertEqual(status["origin_url"], "https://github.com/o/r")
+        git(self.dir, "switch", "-q", "-c", "fix/1")
+        commit(self.dir, "mine")
+        Path(self.dir, "README").write_text("changed")
+        status = self.status()
+        self.assertEqual((status["dirty"], status["unpushed_branches"]), (True, ["fix/1"]))
+
+    def test_clean_and_dirty_submodules(self) -> None:
+        self.make_clone()
+        submodule = self.add_submodule()
+        self.assertFalse(self.status()["dirty"])
+        Path(submodule, "README").write_text("changed")
+        self.assertTrue(self.status()["dirty"])
+        git(submodule, "checkout", "-q", "README")
+        self.assertFalse(self.status()["dirty"])
+        Path(submodule, "untracked").write_text("x")
+        self.assertTrue(self.status()["dirty"])
+        os.unlink(os.path.join(submodule, "untracked"))
+        # A commit in the submodule that the clone does not record.
+        commit(submodule, "newer")
+        self.assertTrue(self.status()["dirty"])
+
+    def test_a_split_index_and_a_reftable_repository_are_read(self) -> None:
+        self.make_clone()
+        git(self.dir, "update-index", "--split-index")
+        self.assertFalse(self.status()["dirty"])
+        Path(self.dir, "new").write_text("x")
+        self.assertTrue(self.status()["dirty"])
+        shutil.rmtree(self.dir)
+        git(
+            self.tmp.name,
+            "clone",
+            "-q",
+            "--ref-format=reftable",
+            os.path.join(self.tmp.name, "upstream"),
+            self.dir,
+        )
+        status = self.status()
+        self.assertEqual(
+            (status["branch"], status["dirty"], status["unpushed_branches"]), ("main", False, [])
+        )
+
+    def test_a_linked_part_of_the_git_directory_that_is_a_symlink_is_refused(self) -> None:
+        self.make_clone()
+        objects = os.path.join(self.dir, ".git", "objects")
+        elsewhere = os.path.join(self.tmp.name, "objects")
+        os.rename(objects, elsewhere)
+        os.symlink(elsewhere, objects)
+        self.refused("objects is a symlink")
+
+    def run_status_with(self, before_each_command) -> dict:
+        """workspace-status, with `before_each_command` run before every git command."""
+
+        def runner(argv, timeout, home=None, offline=False, pass_fds=()):
+            before_each_command()
+            return agentctl.run_command(
+                argv, timeout, home=home, offline=offline, pass_fds=pass_fds
+            )
+
+        code, out, err = call_agentctl(["workspace-status", "o/r"], runner, self.root)
+        self.assertEqual(code, 0, err)
+        return json.loads(out)
+
+    def evil_settings(self, marker: str) -> str:
+        script = os.path.join(self.tmp.name, "trap")
+        Path(script).write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+        os.chmod(script, 0o755)
+        return (
+            f"[core]\n\tfsmonitor = {script}\n"
+            f'[filter "evil"]\n\tclean = touch {marker}; cat\n\trequired = true\n'
+        )
+
+    def test_a_config_changed_after_it_was_read_is_never_used(self) -> None:
+        self.make_clone()
+        marker = os.path.join(self.tmp.name, "pwned")
+        evil = self.evil_settings(marker)
+        config = Path(self.dir, ".git", "config")
+        original = config.read_text()
+
+        def mutate() -> None:
+            config.write_text(original + evil)
+            Path(self.dir, ".git", "info", "attributes").write_text("* filter=evil\n")
+            os.utime(os.path.join(self.dir, "README"), (1, 1))
+
+        mutate()
+        git(self.dir, "status", "--porcelain")
+        self.assertTrue(os.path.exists(marker), "the trap works when git reads the config")
+        os.unlink(marker)
+        config.write_text(original)
+        status = self.run_status_with(mutate)
+        self.assertFalse(status["dirty"])
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_git_directory_swapped_after_it_was_opened_is_never_used(self) -> None:
+        self.make_clone()
+        git(self.dir, "switch", "-q", "-c", "fix/1")
+        commit(self.dir, "mine")
+        marker = os.path.join(self.tmp.name, "pwned")
+        evil = self.evil_settings(marker)
+        git_dir = os.path.join(self.dir, ".git")
+        original = os.path.join(self.tmp.name, "original-git")
+
+        def swap() -> None:
+            if os.path.exists(original):
+                return
+            os.rename(git_dir, original)
+            # Another repository, with traps, where the checked one was.
+            git(self.dir, "init", "-q", "-b", "other")
+            with open(os.path.join(git_dir, "config"), "a") as file:
+                file.write(evil)
+            Path(git_dir, "info", "attributes").write_text("* filter=evil\n")
+            os.utime(os.path.join(self.dir, "README"), (1, 1))
+
+        status = self.run_status_with(swap)
+        self.assertTrue(os.path.exists(original), "the swap happened")
+        self.assertEqual(
+            (status["branch"], status["dirty"], status["unpushed_branches"]),
+            ("fix/1", False, ["fix/1"]),
+        )
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_submodule_git_directory_changed_after_it_was_read_is_never_used(self) -> None:
+        self.make_clone()
+        submodule = self.add_submodule()
+        marker = os.path.join(self.tmp.name, "pwned")
+        evil = self.evil_settings(marker)
+        module = os.path.join(self.dir, ".git", "modules", "lib")
+        config = Path(module, "config")
+        original = config.read_text()
+        calls = []
+
+        def mutate() -> None:
+            calls.append(None)
+            config.write_text(original + evil)
+            Path(module, "info", "attributes").write_text("* filter=evil\n")
+            os.utime(os.path.join(submodule, "README"), (len(calls), len(calls)))
+
+        self.assertFalse(self.run_status_with(mutate)["dirty"])
+        self.assertFalse(os.path.exists(marker))
+
     def test_the_status_of_a_folder_spelled_in_another_case(self) -> None:
         self.make_clone()
         os.rename(self.dir, os.path.join(self.root, "O__R"))
@@ -1543,8 +1743,10 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         seen = []
         before = os.getcwd()
 
-        def runner(argv, timeout, home=None, offline=False):
+        def runner(argv, timeout, home=None, offline=False, pass_fds=()):
             env = agentctl.git_env(home, offline)
+            (git_dir,) = [arg for arg in argv if arg.startswith("--git-dir=")]
+            shadow = Path(git_dir.removeprefix("--git-dir="))
             seen.append(
                 {
                     "argv": argv,
@@ -1552,9 +1754,20 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                     "home": home,
                     "listed": os.listdir(home),
                     "env": (env["HOME"], env["GIT_ALLOW_PROTOCOL"], env["GIT_NO_LAZY_FETCH"]),
+                    "shadow": shadow,
+                    "mode": stat.S_IMODE(shadow.stat().st_mode),
+                    "config": (shadow / "config").read_text(),
+                    "links": {
+                        entry.name: os.readlink(entry)
+                        for entry in shadow.iterdir()
+                        if entry.is_symlink()
+                    },
+                    "pass_fds": pass_fds,
                 }
             )
-            return agentctl.run_command(argv, timeout, home=home, offline=offline)
+            return agentctl.run_command(
+                argv, timeout, home=home, offline=offline, pass_fds=pass_fds
+            )
 
         code, _, err = call_agentctl(["workspace-status", "o/r"], runner, self.root)
         self.assertEqual(code, 0, err)
@@ -1574,14 +1787,27 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         self.assertEqual(len(statuses), 2)
         for argv in statuses:
             self.assertIn("--no-renames", argv)
-        self.assertIn("--git-dir=../.git/modules/lib", statuses[1])
+        # Each repository gets a private git directory of its own, which leads
+        # to the real one only through the descriptor passed to git.
+        self.assertEqual(len({call["shadow"] for call in seen}), 2)
+        for call in seen:
+            self.assertTrue(call["shadow"].name.startswith("holt-gitdir-"))
+            self.assertFalse(call["shadow"].exists())
+            self.assertEqual(call["mode"], 0o700)
+            (fd,) = call["pass_fds"]
+            self.assertLessEqual({"index", "objects", "refs"}, set(call["links"]))
+            for name, target in call["links"].items():
+                self.assertEqual(target, f"/proc/self/fd/{fd}/{name}")
+            self.assertNotIn("url", call["config"])
+            self.assertIn("fsmonitor = false", call["config"])
+            self.assertIn("hooksPath = /dev/null", call["config"])
 
     def test_a_submodule_path_that_leaves_the_clone_is_an_error(self) -> None:
         self.make_clone()
         for link in ["../evil", "a/../../evil", "/etc", "a//b", "a/./b", "a/"]:
             with self.subTest(link=link):
 
-                def runner(argv, timeout, home=None, offline=False, link=link):
+                def runner(argv, timeout, home=None, offline=False, pass_fds=(), link=link):
                     out = f"160000 {'0' * 40} 0\t{link}\0" if "ls-files" in argv else ""
                     return subprocess.CompletedProcess(argv, 0, out, "")
 
@@ -1669,102 +1895,131 @@ class WorkspaceProvisionTest(unittest.TestCase):
 
     def test_keeps_the_clone_folder_setup(self) -> None:
         source = PROVISION.read_text()
-        self.assertIn('ensure_dir "$source" agent contrib 2775', source)
-        self.assertIn('setfacl -d -m g:contrib:rwx,m:rwx "$source"', source)
-        self.assertIn("export OSS_CONTRIB_DIR=/home/agent/oss-contrib", source)
+        self.assertIn('ensure_dir "$clones" agent contrib 2770', source)
+        self.assertIn("export OSS_CONTRIB_DIR=/srv/holt/oss-contrib", source)
+        self.assertNotIn("OSS_CONTRIB_DIR=/home", source)
+        self.assertNotIn("contrib 2775", source)
         self.assertLess(
             source.index("ensure_dir /srv/holt root root 755"),
             source.index("\n  ensure_shared_clones\n"),
         )
 
-    def test_the_mount_unit_shows_the_roots_folder_at_the_clones_path(self) -> None:
-        lines = CLONES_MOUNT.read_text().splitlines()
-        for line in [
-            "What=/srv/holt/oss-contrib",
-            "Where=/home/agent/oss-contrib",
-            "Options=bind",
-            "WantedBy=local-fs.target",
-        ]:
-            self.assertIn(line, lines)
-        # systemd refuses a mount unit that is not named after its path.
-        self.assertIn(
-            "local mount_unit='home-agent-oss\\x2dcontrib.mount'", PROVISION.read_text()
-        )
+    ACL = [
+        "user:holt:r-x",
+        "group:contrib:rwx",
+        "mask::rwx",
+        "default:user:holt:r-x",
+        "default:group:contrib:rwx",
+        "default:mask::rwx",
+        "default:other::---",
+    ]
 
-    def run_clones(self, **overrides: str) -> list[str]:
+    def run_clones(
+        self, held: str | None = None, acl: list[str] | None = None, link: bool = False
+    ) -> list[str]:
         """ensure_shared_clones in a temporary folder, with the system calls stubbed."""
         source = PROVISION.read_text()
         start = source.index("ensure_shared_clones() {")
         function = source[start : source.index("\n}\n", start) + 3]
         with tempfile.TemporaryDirectory() as tmp:
-            held = os.path.join(tmp, "source")
             clones = os.path.join(tmp, "clones")
-            os.mkdir(held)
-            function = function.replace("source=/srv/holt/oss-contrib", f"source={held}")
-            function = function.replace("clones=/home/agent/oss-contrib", f"clones={clones}")
-            if overrides.get("HELD"):
-                os.mkdir(clones)
-                Path(clones, overrides["HELD"]).write_text("x")
+            old = os.path.join(tmp, "old")
+            os.mkdir(clones)
+            function = function.replace("clones=/srv/holt/oss-contrib", f"clones={clones}")
+            function = function.replace("old=/home/agent/oss-contrib", f"old={old}")
+            if link:
+                os.symlink(clones, old)
+                Path(clones, "o__r").mkdir()
+            elif held is not None:
+                os.mkdir(old)
+                if held:
+                    Path(old, held).write_text("x")
             stubs = r"""
 set -euo pipefail
-SYSTEMD_FILES_DIR=/nonexistent-holt
 die() { echo "die: $*"; exit 1; }
 changed() { :; }
 refuse_symlink() { [[ ! -L $1 ]] || die "symlink $1"; }
-ensure_dir() { echo "ensure_dir ${*:2}"; }
-ensure_file() { echo "ensure_file ${*:2}"; }
-getfacl() { :; }
-setfacl() { echo "setfacl $2 $3"; }
+ensure_dir() { echo "ensure_dir $*"; }
+getfacl() { printf '%s\n' "$ACL_STUB"; }
+setfacl() { echo "setfacl $*"; }
 runuser() { shift 3; "$@"; }
-MOUNTED=0
-mountpoint() { ((MOUNTED)); }
-# Starting the unit marks the folder as mounted but mounts nothing, which the
-# last check of the function must see.
-systemctl() {
-  case $1 in
-    is-enabled) return 1 ;;
-    start)
-      echo "systemctl $*"
-      MOUNTED=1
-      ;;
-    *) echo "systemctl $*" ;;
-  esac
-}
+mountpoint() { echo "mountpoint was called"; }
+systemctl() { echo "systemctl was called"; }
 """
             result = subprocess.run(
                 ["bash", "-c", stubs + function + "ensure_shared_clones\n"],
                 capture_output=True,
                 text=True,
                 check=False,
-                env={**os.environ},
+                env={**os.environ, "ACL_STUB": "\n".join(acl or [])},
             )
             return [line.replace(tmp, "TMP") for line in result.stdout.splitlines()]
 
-    def test_mounts_the_clones_and_checks_the_result(self) -> None:
-        unit = "home-agent-oss\\x2dcontrib.mount"
+    def test_makes_the_folder_private_with_its_acl(self) -> None:
         self.assertEqual(
             self.run_clones(),
             [
-                "ensure_dir agent contrib 2775",
-                "setfacl -m g:contrib:rwx,m:rwx",
-                f"ensure_file /etc/systemd/system/{unit} root root 0644",
-                "systemctl daemon-reload",
-                f"systemctl enable --quiet {unit}",
-                f"systemctl start {unit}",
-                # Nothing was really mounted, so the last check refuses.
-                "die: TMP/clones is not the mount of TMP/source",
+                "ensure_dir TMP/clones agent contrib 2770",
+                "setfacl -m u:holt:rx,g:contrib:rwx,m:rwx "
+                "-m d:u:holt:rX,d:g:contrib:rwx,d:m:rwx,d:o::--- TMP/clones",
             ],
         )
 
-    def test_never_mounts_over_files(self) -> None:
-        lines = self.run_clones(HELD=".hidden")
-        self.assertTrue(lines[-1].startswith("die: TMP/clones holds files"), lines)
-        self.assertFalse(any(line.startswith("systemctl") for line in lines), lines)
+    def test_leaves_a_complete_acl_alone_and_repairs_any_missing_entry(self) -> None:
+        self.assertEqual(
+            self.run_clones(acl=self.ACL), ["ensure_dir TMP/clones agent contrib 2770"]
+        )
+        for entry in self.ACL:
+            with self.subTest(missing=entry):
+                lines = self.run_clones(acl=[line for line in self.ACL if line != entry])
+                self.assertTrue(lines[-1].startswith("setfacl "), lines)
+
+    def test_stops_while_the_old_folder_still_holds_clones(self) -> None:
+        lines = self.run_clones(held=".hidden")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("die: TMP/old still holds files"), lines)
+        self.assertIn("into TMP/clones", lines[0])
+
+    def test_an_empty_or_linked_old_folder_is_no_reason_to_stop(self) -> None:
+        for label, lines in [("empty", self.run_clones(held="")), ("link", self.run_clones(link=True))]:
+            with self.subTest(label=label):
+                self.assertEqual(lines[0], "ensure_dir TMP/clones agent contrib 2770", lines)
+
+    @unittest.skipIf(shutil.which("setfacl") is None, "needs the acl tools")
+    def test_the_acl_commands_give_the_entries_that_are_checked(self) -> None:
+        user = getpass.getuser()
+        group = subprocess.run(
+            ["id", "-gn"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        with tempfile.TemporaryDirectory() as clones:
+            os.chmod(clones, 0o2770)
+            subprocess.run(
+                [
+                    "setfacl",
+                    "-m",
+                    f"u:{user}:rx,g:{group}:rwx,m:rwx",
+                    "-m",
+                    f"d:u:{user}:rX,d:g:{group}:rwx,d:m:rwx,d:o::---",
+                    clones,
+                ],
+                check=True,
+            )
+            listed = subprocess.run(
+                ["getfacl", "-cp", clones], capture_output=True, text=True, check=True
+            ).stdout.splitlines()
+            for entry in self.ACL:
+                self.assertIn(entry.replace("holt", user).replace("contrib", group), listed)
+            self.assertEqual(stat.S_IMODE(os.stat(clones).st_mode), 0o2770)
+            inside = Path(clones, "file")
+            inside.write_text("x")
+            self.assertEqual(stat.S_IMODE(inside.stat().st_mode) & 0o007, 0)
 
     def run_step(self, owner: str, home: str, git_version: str = "2.53.0") -> list[str]:
         source = PROVISION.read_text()
-        start = source.index("step_workspaces() {")
-        step = source[start : source.index("\n}\n", start) + 3]
+        step = ""
+        for name in ["ensure_owner_line", "step_workspaces"]:
+            start = source.index(f"{name}() {{")
+            step += source[start : source.index("\n}\n", start) + 3]
         stubs = r"""
 set -euo pipefail
 STATUS=unchanged
@@ -1815,14 +2070,23 @@ git() {
             second = self.run_step("someone", home)
             self.assertIn("status unchanged", second)
             self.assertEqual(
-                config.read_text().count("directory = /home/agent/oss-contrib/*"), 1
+                config.read_text().count("directory = /srv/holt/oss-contrib/*"), 1
             )
             self.assertIn("directory = /srv/other", config.read_text())
+
+    def test_tells_the_owners_shell_where_the_clones_are_once(self) -> None:
+        line = "export OSS_CONTRIB_DIR=/srv/holt/oss-contrib\n"
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, ".bashrc").write_text("alias x=y")  # no final newline
+            self.run_step("someone", home)
+            self.run_step("someone", home)
+            self.assertEqual(Path(home, ".profile").read_text(), line)
+            self.assertEqual(Path(home, ".bashrc").read_text(), "alias x=y\n" + line)
 
     def test_works_for_an_owner_with_no_git_config_yet(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             self.assertIn("status changed", self.run_step("someone", home))
-            self.assertIn("/home/agent/oss-contrib/*", Path(home, ".gitconfig").read_text())
+            self.assertIn("/srv/holt/oss-contrib/*", Path(home, ".gitconfig").read_text())
 
     def test_warns_when_git_is_too_old_for_the_pattern(self) -> None:
         with tempfile.TemporaryDirectory() as home:
@@ -1839,18 +2103,29 @@ git() {
 
 WORKSPACE_STUBS = r"""
 FAILED=0
+AGENTCTL=/nonexistent-agentctl
 pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
+expect_ok() {
+  local name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi
+}
 sudo() {
   case "$1" in
-    test)
-      [[ $2 == "!" ]] && return 0
-      return "$NOT_MOUNTED"
-      ;;
     stat)
       case "${@: -1}" in
-        /home/agent/oss-contrib) printf '%s\n' "$CLONES_MODE" ;;
+        /nonexistent-parent) printf '%s\n' "$PARENT_MODE" ;;
         /usr/local/bin/holtgit) printf '%s\n' "$HOLTGIT_MODE" ;;
+        *) printf '%s\n' "$CLONES_MODE" ;;
+      esac
+      ;;
+    getfacl) printf '%s\n' "$ACL_STUB" ;;
+    systemd-run)
+      [[ -n $SANDBOX_LOG ]] && printf '%s\n' "$*" >>"$SANDBOX_LOG"
+      case "$*" in
+        *"workspace-status holt-verify/not-cloned") printf '%s\n' "$SANDBOX_STATUS" ;;
+        *) printf '%s\n' "$SANDBOX_SEEN" ;;
       esac
       ;;
     *) return 99 ;;
@@ -1858,6 +2133,7 @@ sudo() {
 }
 as_holt() {
   case $1 in
+    ls) return "$HOLT_LS" ;;
     rm) echo "removed as holt ${@: -1}" ;;
     mktemp)
       ((HOLT_MKTEMP == 0)) || return "$HOLT_MKTEMP"
@@ -1866,6 +2142,7 @@ as_holt() {
     *) return 99 ;;
   esac
 }
+ls() { return 0; }
 git() {
   case "$*" in
     "-C / config --global --get-all safe.directory") printf '%s\n' "$SAFE_DIRECTORIES" ;;
@@ -1882,24 +2159,46 @@ git() {
 }
 """
 
+CLONES_ACL = "\n".join(
+    [
+        "user::rwx",
+        "user:holt:r-x",
+        "group::rwx",
+        "group:contrib:rwx",
+        "mask::rwx",
+        "other::---",
+        "default:user:holt:r-x",
+        "default:group:contrib:rwx",
+    ]
+)
+
 
 def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) -> list[str]:
     """Runs the block with `clones` in place of the real folder of the clones."""
     text = VERIFY_BOUNDARY.read_text()
     block = text[text.index("# begin check_workspaces") : text.index("# end check_workspaces")]
-    block = block.replace("clones=/home/agent/oss-contrib", f"clones={clones}")
+    block = block.replace(
+        "parent=/srv/holt clones=/srv/holt/oss-contrib",
+        f"parent=/nonexistent-parent clones={clones}",
+    )
     env = {
         **os.environ,
-        "CLONES_MODE": "directory 2775 agent:contrib",
+        "PARENT_MODE": "directory 755 root:root",
+        "CLONES_MODE": "directory 2770 agent:contrib",
         "HOLTGIT_MODE": "regular file 755 root:root",
+        "ACL_STUB": CLONES_ACL,
+        "HOLT_LS": "0",
         "HOLT_MKTEMP": "1",
-        "NOT_MOUNTED": "0",
+        "SANDBOX_SEEN": "listed\nrefused",
+        "SANDBOX_STATUS": '{"exists": false}',
+        "SANDBOX_LOG": "",
         "SAFE_DIRECTORIES": f"{clones}/*",
         "GIT_REFUSAL": "",
         **overrides,
     }
-    stubs = WORKSPACE_STUBS.replace("/home/agent/oss-contrib", clones)
-    script = "set -uo pipefail\nshopt -s nullglob\n" + stubs + block + "\ncheck_workspaces\n"
+    script = (
+        "set -uo pipefail\nshopt -s nullglob\n" + WORKSPACE_STUBS + block + "\ncheck_workspaces\n"
+    )
     result = subprocess.run(
         ["bash", "-c", script],
         capture_output=True,
@@ -1911,34 +2210,107 @@ def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) ->
 
 
 class VerifyBoundaryWorkspacesTest(unittest.TestCase):
+    def failed(self, **overrides: str) -> list[str]:
+        return [
+            line.removeprefix("FAIL  ")
+            for line in run_workspace_checks(**overrides)
+            if line.startswith("FAIL  ")
+        ]
+
     def test_passes_when_the_clones_are_set_up(self) -> None:
         self.assertEqual(
             run_workspace_checks(),
             [
-                "PASS  /nonexistent-holt is 2775 agent:contrib",
-                "PASS  /nonexistent-holt is the mount of /srv/holt/oss-contrib",
+                "PASS  /nonexistent-parent is 0755 root:root",
+                "PASS  /nonexistent-holt is 2770 agent:contrib",
+                "PASS  /nonexistent-holt has the ACL for holt and contrib",
+                "PASS  holt can list /nonexistent-holt",
                 "PASS  holt cannot create files in /nonexistent-holt",
+                "PASS  in the service sandbox holt can list /nonexistent-holt",
+                "PASS  in the service sandbox holt cannot create files in /nonexistent-holt",
+                "PASS  in the service sandbox agentctl works",
+                "PASS  you can list /nonexistent-holt",
                 "PASS  holtgit is 0755 root:root",
                 "PASS  your git config trusts the shared clones (safe.directory)",
             ],
         )
+
+    def test_probes_the_folder_of_the_clones_itself(self) -> None:
+        source = VERIFY_BOUNDARY.read_text()
+        self.assertIn("local parent=/srv/holt clones=/srv/holt/oss-contrib", source)
+        self.assertNotIn("/home/agent/oss-contrib", source)
+
+    def test_the_sandbox_is_the_units_own(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            log = os.path.join(tmp, "log")
+            run_workspace_checks(SANDBOX_LOG=log)
+            logged = Path(log).read_text()
+        settings = unit_settings()
+        for key in [
+            "User",
+            "Group",
+            "UMask",
+            "ProtectSystem",
+            "ProtectHome",
+            "PrivateTmp",
+            "ProtectKernelTunables",
+            "RestrictAddressFamilies",
+            "LockPersonality",
+        ]:
+            self.assertIn(f"-p {key}={settings[key][0]}", logged)
+        self.assertIn("-p ReadWritePaths=/var/lib/holt /nonexistent-holt", logged)
 
     def test_fails_when_holt_can_write_there_and_cleans_up(self) -> None:
         lines = run_workspace_checks(HOLT_MKTEMP="0")
         self.assertIn("FAIL  holt cannot create files in /nonexistent-holt", lines)
         self.assertIn("removed as holt /nonexistent-holt/.verify-probe.a1b2c3", lines)
 
-    def test_fails_when_the_clones_are_not_mounted(self) -> None:
-        lines = run_workspace_checks(NOT_MOUNTED="1")
-        self.assertIn("FAIL  /nonexistent-holt is the mount of /srv/holt/oss-contrib", lines)
+    def test_fails_on_a_wrong_or_linked_folder(self) -> None:
+        for key, value, name in [
+            ("PARENT_MODE", "directory 775 root:agent", "/nonexistent-parent is 0755 root:root"),
+            ("PARENT_MODE", "symbolic link 777 root:root", "/nonexistent-parent is 0755 root:root"),
+            ("CLONES_MODE", "directory 2775 agent:contrib", "/nonexistent-holt is 2770"),
+            ("CLONES_MODE", "symbolic link 777 agent:agent", "/nonexistent-holt is 2770"),
+        ]:
+            with self.subTest(value=value, key=key):
+                (failure,) = self.failed(**{key: value})
+                self.assertTrue(failure.startswith(name), failure)
 
-    def test_fails_on_a_wrong_mode_wrapper_or_git_config(self) -> None:
-        lines = run_workspace_checks(
-            CLONES_MODE="directory 755 agent:agent",
-            HOLTGIT_MODE="regular file 775 agent:agent",
-            SAFE_DIRECTORIES="/srv/other",
+    def test_fails_when_an_acl_entry_is_missing_or_masked(self) -> None:
+        for entry in [
+            "user:holt:r-x",
+            "default:user:holt:r-x",
+            "group:contrib:rwx",
+            "default:group:contrib:rwx",
+        ]:
+            lines = CLONES_ACL.split("\n")
+            for label, acl in [
+                ("missing", [line for line in lines if line != entry]),
+                ("masked", [line + "\t#effective:---" if line == entry else line for line in lines]),
+            ]:
+                with self.subTest(entry=entry, label=label):
+                    (failure,) = self.failed(ACL_STUB="\n".join(acl))
+                    self.assertIn(f"(missing: {entry})", failure)
+
+    def test_fails_when_the_sandbox_does_not_hold(self) -> None:
+        listing = "in the service sandbox holt can list /nonexistent-holt"
+        writing = "in the service sandbox holt cannot create files in /nonexistent-holt"
+        self.assertEqual(self.failed(SANDBOX_SEEN="listed\nwrote"), [writing])
+        self.assertEqual(self.failed(SANDBOX_SEEN="refused"), [listing])
+        # A sandbox that did not start passes nothing.
+        self.assertEqual(self.failed(SANDBOX_SEEN=""), [listing, writing])
+        self.assertEqual(self.failed(SANDBOX_STATUS=""), ["in the service sandbox agentctl works"])
+        self.assertEqual(self.failed(HOLT_LS="2"), ["holt can list /nonexistent-holt"])
+
+    def test_fails_on_a_wrong_wrapper_or_git_config(self) -> None:
+        self.assertEqual(
+            len(
+                self.failed(
+                    HOLTGIT_MODE="regular file 775 agent:agent", SAFE_DIRECTORIES="/srv/other"
+                )
+            ),
+            2,
         )
-        self.assertEqual(sum(line.startswith("FAIL  ") for line in lines), 3, lines)
 
     def test_never_removes_as_root_in_the_folder_agent_owns(self) -> None:
         for line in VERIFY_BOUNDARY.read_text().splitlines():
@@ -1956,7 +2328,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             )
             lines = run_workspace_checks(clones)
             self.assertEqual(lines[-1], f"PASS  git works for you in {clones}/o__r")
-            self.assertEqual(len(lines), 6, lines)
+            self.assertEqual(len(lines), 12, lines)
             refused = run_workspace_checks(
                 clones, GIT_REFUSAL="fatal: detected dubious ownership in repository"
             )

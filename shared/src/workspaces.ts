@@ -8,7 +8,16 @@ z.config({ jitless: true });
 export const workspaceStatusSchema = z.object({
   exists: z.boolean(),
   /** The clone folder's name as spelled on disk; absent when there is no clone. */
-  dir_name: z.string().optional(),
+  dir_name: z
+    .string()
+    .regex(/^[A-Za-z0-9_.-]+$/)
+    .optional(),
+  /**
+   * The one `remote.origin.url` of the clone, when it is a plain github.com
+   * address. null when it is missing, there are several, it is another kind of
+   * address or there is no clone.
+   */
+  origin_url: z.string().nullable(),
   /** The checked-out branch; null when HEAD is detached or there is no clone. */
   branch: z.string().nullable(),
   dirty: z.boolean(),

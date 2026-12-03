@@ -23,6 +23,7 @@ import {
   WorkspaceDirtyError,
   WorkspaceManager,
   type StartWorkRequest,
+  type WorkspaceManagerOptions,
 } from "../src/workspaces/manager.js";
 import { cloneFolderName, isWorkspaceRepo } from "../src/workspaces/repo.js";
 import { ORIGIN, START, withActions, type Harness } from "./dispatch-helpers.js";
@@ -36,6 +37,7 @@ const MESSAGE =
 
 const CLEAN: WorkspaceStatus = {
   exists: true,
+  origin_url: "https://github.com/o/r",
   branch: "main",
   dirty: false,
   unpushed_branches: [],
@@ -45,9 +47,16 @@ const CLEAN: WorkspaceStatus = {
 
 function fakeRunner(status: Partial<WorkspaceStatus> = {}) {
   const state = { status: { ...CLEAN, ...status } };
+  /** Set by a test to report one origin whatever project is asked about. */
+  const pinned = "origin_url" in status;
   const runner = {
     clone: vi.fn<AgentctlRunner["clone"]>(async () => "cloned"),
-    workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async () => state.status),
+    // A clone of the project asked about, unless the test says otherwise.
+    workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) =>
+      pinned || state.status.origin_url !== CLEAN.origin_url
+        ? state.status
+        : { ...state.status, origin_url: `https://github.com/${repo}` },
+    ),
   };
   return { runner, state };
 }
@@ -67,7 +76,11 @@ interface Setup {
 
 async function withWorkspaces(
   test: (s: Setup) => Promise<void>,
-  options: { runner?: AgentctlRunner; enabled?: readonly string[] } = {},
+  options: {
+    runner?: AgentctlRunner;
+    enabled?: readonly string[];
+    dispatcher?: WorkspaceManagerOptions["dispatcher"];
+  } = {},
 ): Promise<void> {
   const fake = fakeRunner();
   const contribDir = makeTempDir();
@@ -109,7 +122,7 @@ async function withWorkspaces(
         manager = new WorkspaceManager({
           db,
           runner: options.runner ?? fake.runner,
-          dispatcher,
+          dispatcher: options.dispatcher ?? dispatcher,
           audit,
           sessions: new ActiveWorkStore(db, () => START),
           contribDir,
@@ -325,6 +338,31 @@ describe("ensureWorkspace", () => {
     });
   });
 
+  it("lists and records a folder renamed only in case since it was recorded", async () => {
+    await withWorkspaces(async ({ h, manager, state, contribDir }) => {
+      await manager.ensureWorkspace(REPO);
+      state.status.dir_name = "O__R";
+      const dir = join(contribDir, "O__R");
+      mkdirSync(join(dir, ".git", "hooks"), { recursive: true });
+      writeFileSync(join(dir, ".git", "hooks", "pre-push"), "x");
+      const [listed] = await manager.listWorkspaces();
+      expect(listed!.dir).toBe(dir);
+      expect(listed!.audit_findings).toContainEqual(
+        expect.objectContaining({ kind: "hook", path: join(dir, ".git", "hooks", "pre-push") }),
+      );
+      expect(h.db.prepare("SELECT dir FROM workspaces").get()).toEqual({ dir });
+    });
+  });
+
+  it("keeps the recorded folder when agentctl names an unrelated one", async () => {
+    await withWorkspaces(async ({ manager, state, contribDir }) => {
+      await manager.ensureWorkspace(REPO);
+      state.status.dir_name = "x__y";
+      const [listed] = await manager.listWorkspaces();
+      expect(listed!.dir).toBe(join(contribDir, "o__r"));
+    });
+  });
+
   it("records a folder of another spelling the first time too", async () => {
     await withWorkspaces(async ({ manager, state, contribDir }) => {
       state.status.dir_name = "O__R";
@@ -348,11 +386,11 @@ describe("ensureWorkspace", () => {
         "module = importlib.util.module_from_spec(importlib.util.spec_from_loader('agentctl', loader))",
         "sys.dont_write_bytecode = True",
         "loader.exec_module(module)",
-        "def runner(command, timeout, home=None, offline=False):",
+        "def runner(command, timeout, **options):",
         "    open(log, 'a').write(' '.join(command) + '\\n')",
         "    if 'clone' in command:",
         "        return subprocess.CompletedProcess(command, 0, '', '')",
-        "    return module.run_command(command, timeout, home=home, offline=offline)",
+        "    return module.run_command(command, timeout, **options)",
         "sys.exit(module.main(argv, runner=runner, root=root))",
       ].join("\n"),
     );
@@ -372,6 +410,20 @@ describe("ensureWorkspace", () => {
   });
 });
 
+/** A dispatch that waits until it is let go, to run something meanwhile. */
+function holdDispatch(h: Harness) {
+  let letGo: () => void = () => {};
+  const held = new Promise<void>((resolve) => (letGo = resolve));
+  let reached: () => void = () => {};
+  const sent = new Promise<void>((resolve) => (reached = resolve));
+  h.answer(async () => {
+    reached();
+    await held;
+    return new Response(null, { status: 204 });
+  });
+  return { sent, letGo };
+}
+
 describe("startWork", () => {
   it("dispatches pair once, before any session exists", async () => {
     await withWorkspaces(async ({ h, start, activeRows, runner }) => {
@@ -388,11 +440,12 @@ describe("startWork", () => {
         workspace: { repo: REPO },
         status: CLEAN,
       });
-      expect(rowsAtDispatch).toEqual([]);
+      // The project is held before the scout is told, and not yet active.
+      expect(rowsAtDispatch).toMatchObject([{ repo: REPO, key: KEY, state: "reserved" }]);
       expect(dispatched(h)).toEqual([expect.objectContaining({ key: KEY, action: "pair" })]);
       expect(runner.clone).toHaveBeenCalledOnce();
       expect(activeRows()).toMatchObject([
-        { repo: REPO, key: KEY, session_id: outcome.ok ? outcome.session.id : "" },
+        { repo: REPO, key: KEY, session_id: outcome.ok ? outcome.session.id : "", state: "active" },
       ]);
     });
   });
@@ -540,6 +593,119 @@ describe("startWork", () => {
     });
   });
 
+  it("holds the project against work registered while pair is on its way", async () => {
+    await withWorkspaces(async ({ h, start, activeRows }) => {
+      const dispatch = holdDispatch(h);
+      const starting = start({ sessionId: "first" });
+      await dispatch.sent;
+      const sessions = new ActiveWorkStore(h.db);
+      expect(sessions.register({ id: "second", key: "o/r#8", repo: "O/R" })).toBe(false);
+      dispatch.letGo();
+      expect(await starting).toMatchObject({ ok: true });
+      expect(activeRows()).toMatchObject([{ session_id: "first", state: "active" }]);
+    });
+  });
+
+  it("sends no pair when the project is taken while the clone is prepared", async () => {
+    await withWorkspaces(async ({ h, start, runner, activeRows }) => {
+      runner.clone.mockImplementationOnce(async () => {
+        new ActiveWorkStore(h.db).register({ id: "other", key: "o/r#8", repo: REPO });
+        return "exists";
+      });
+      expect(await start()).toMatchObject({ ok: false, status: 409, session: { id: "other" } });
+      expect(h.github).not.toHaveBeenCalled();
+      expect(activeRows()).toMatchObject([{ session_id: "other" }]);
+    });
+  });
+
+  it("leaves nothing reserved when the dispatch throws", async () => {
+    await withWorkspaces(
+      async ({ start, activeRows }) => {
+        await expect(start()).rejects.toThrow("dispatcher bug");
+        expect(activeRows()).toEqual([]);
+      },
+      {
+        dispatcher: {
+          dispatchAction: async () => {
+            throw new Error("dispatcher bug");
+          },
+        },
+      },
+    );
+  });
+
+  it("reports a start whose reservation was released while pair was on its way", async () => {
+    await withWorkspaces(async ({ h, start, activeRows }) => {
+      const dispatch = holdDispatch(h);
+      const starting = start({ sessionId: "first" });
+      await dispatch.sent;
+      new ActiveWorkStore(h.db).release(KEY, "first");
+      dispatch.letGo();
+      expect(await starting).toMatchObject({ ok: false, status: 409 });
+      expect(activeRows()).toEqual([]);
+    });
+  });
+
+  it("holds one pending action for an item however its name is spelled", async () => {
+    await withWorkspaces(async ({ h, manager, start, activeRows }) => {
+      await start();
+      // The pair is still pending.
+      const other = { key: "O/R#7", action: "later" };
+      expect(await h.dispatcher.dispatchAction(other, { actor: "owner" })).toMatchObject({
+        ok: false,
+        status: 409,
+      });
+      expect(await manager.dropWork({ key: "O/R#7", actor: "owner" })).toMatchObject({
+        ok: false,
+        status: 409,
+      });
+      expect(h.github).toHaveBeenCalledOnce();
+      expect(activeRows()).toHaveLength(1);
+    });
+  });
+
+  it("sends unpair with the key the work was started with", async () => {
+    await withWorkspaces(async ({ h, manager, start, finishPending, activeRows }) => {
+      await start();
+      finishPending();
+      expect(await manager.dropWork({ key: "O/R#7", actor: "owner" })).toMatchObject({ ok: true });
+      expect(dispatched(h).at(-1)).toMatchObject({ key: KEY, action: "unpair" });
+      expect(activeRows()).toEqual([]);
+    });
+  });
+
+  it.each([
+    ["another project", "https://github.com/a/b__c"],
+    ["no origin that counts", null],
+    ["another host", "https://example.com/a__b/c"],
+  ])("records and sends nothing for a clone of %s", async (_label, origin_url) => {
+    await withWorkspaces(async ({ h, start, state, activeRows, audited }) => {
+      // `a__b/c` and `a/b__c` have the same folder; nothing is recorded yet.
+      state.status.origin_url = origin_url;
+      expect(await start({ key: "a__b/c#1", repo: "a__b/c" })).toEqual({
+        ok: false,
+        status: 409,
+        error:
+          "The clone in the folder for a__b/c does not have that project as its origin. " +
+          "Open the owner shell to deal with it.",
+      });
+      expect(h.db.prepare("SELECT * FROM workspaces").all()).toEqual([]);
+      expect(h.github).not.toHaveBeenCalled();
+      expect(activeRows()).toEqual([]);
+      expect(audited()).toMatchObject([{ action: "workspace.refused" }]);
+    });
+  });
+
+  it.each(["https://github.com/O/R", "https://GitHub.com/o/r.git"])(
+    "takes %s for the project's own address",
+    async (origin_url) => {
+      await withWorkspaces(async ({ start, state }) => {
+        state.status.origin_url = origin_url;
+        expect(await start()).toMatchObject({ ok: true });
+      });
+    },
+  );
+
   it("records the start with every detail kept", async () => {
     await withWorkspaces(async ({ start, audited }) => {
       const outcome = await start();
@@ -605,20 +771,6 @@ describe("dropWork", () => {
       expect(activeRows()).toMatchObject([{ key: KEY }]);
     });
   });
-
-  /** A dispatch that waits until it is let go, to run something meanwhile. */
-  function holdDispatch(h: Harness) {
-    let letGo: () => void = () => {};
-    const held = new Promise<void>((resolve) => (letGo = resolve));
-    let reached: () => void = () => {};
-    const sent = new Promise<void>((resolve) => (reached = resolve));
-    h.answer(async () => {
-      reached();
-      await held;
-      return new Response(null, { status: 204 });
-    });
-    return { sent, letGo };
-  }
 
   it("does not delete work started while its unpair is on the way", async () => {
     await withWorkspaces(async ({ h, manager, start, runner, activeRows }) => {

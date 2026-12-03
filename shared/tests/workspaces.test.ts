@@ -8,6 +8,7 @@ import {
 
 const status = {
   exists: true,
+  origin_url: "https://github.com/o/r",
   branch: null,
   dirty: false,
   unpushed_branches: ["fix/1"],
@@ -17,7 +18,7 @@ const status = {
 
 const summary = {
   repo: "o/r",
-  dir: "/home/agent/oss-contrib/o__r",
+  dir: "/srv/holt/oss-contrib/o__r",
   created_at: "2026-12-01T00:00:00.000Z",
   last_used_at: "2026-12-01T00:00:00.000Z",
   status,
@@ -33,6 +34,17 @@ describe("workspace schemas", () => {
       expect(workspaceStatusSchema.safeParse({ ...status, [key]: undefined }).success).toBe(false);
     }
     expect(workspaceStatusSchema.safeParse({ ...status, size_kb: -1 }).success).toBe(false);
+  });
+
+  it("accepts a clone with no usable origin, and only an ASCII folder name", () => {
+    expect(workspaceStatusSchema.safeParse({ ...status, origin_url: null }).success).toBe(true);
+    expect(workspaceStatusSchema.safeParse({ ...status, dir_name: "O__r.js-x" }).success).toBe(
+      true,
+    );
+    // U+212A, the Kelvin sign, lowers to an ASCII "k".
+    for (const dir_name of ["\u212a__r", "o__r/..", "o r", ""]) {
+      expect(workspaceStatusSchema.safeParse({ ...status, dir_name }).success).toBe(false);
+    }
   });
 
   it("accepts a workspace list, with nulls where nothing is known", () => {

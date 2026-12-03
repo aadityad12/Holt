@@ -267,17 +267,23 @@ check_credentials
 # --- shared project clones (#13) ---------------------------------------------
 # begin check_workspaces
 # agent clones into the folder, group contrib (the owner) shares it, and holt
-# reaches it only through agentctl. Run as the owner, whose git config is read.
+# only reads it, writing there through agentctl alone. Run as the owner, whose
+# git config is read.
 check_workspaces() {
-  local clones=/home/agent/oss-contrib wrapper=/usr/local/bin/holtgit mode directories
-  local source=/srv/holt/oss-contrib clone shown reason probe
+  local parent=/srv/holt clones=/srv/holt/oss-contrib wrapper=/usr/local/bin/holtgit
+  local mode directories clone shown reason probe acl entry missing seen answer
+  # %F says "symbolic link" for a symlink, so these also check that neither is one.
+  mode=$(sudo stat -c '%F %a %U:%G' "$parent" 2>/dev/null || true)
+  if [[ $mode == "directory 755 root:root" ]]; then pass "$parent is 0755 root:root"; else fail "$parent is 0755 root:root (got ${mode:-missing})"; fi
   mode=$(sudo stat -c '%F %a %U:%G' "$clones" 2>/dev/null || true)
-  if [[ $mode == "directory 2775 agent:contrib" ]]; then pass "$clones is 2775 agent:contrib"; else fail "$clones is 2775 agent:contrib (got ${mode:-missing})"; fi
-  if sudo test ! -L "$clones" && sudo test "$clones" -ef "$source"; then
-    pass "$clones is the mount of $source"
-  else
-    fail "$clones is the mount of $source"
-  fi
+  if [[ $mode == "directory 2770 agent:contrib" ]]; then pass "$clones is 2770 agent:contrib"; else fail "$clones is 2770 agent:contrib (got ${mode:-missing})"; fi
+  acl=$(sudo getfacl -cp "$clones" 2>/dev/null || true)
+  missing=""
+  for entry in user:holt:r-x default:user:holt:r-x group:contrib:rwx default:group:contrib:rwx; do
+    grep -qx "$entry" <<<"$acl" || missing+=" $entry"
+  done
+  if [[ -z $missing ]]; then pass "$clones has the ACL for holt and contrib"; else fail "$clones has the ACL for holt and contrib (missing:$missing)"; fi
+  expect_ok "holt can list $clones" as_holt ls "$clones"
   # A new name every time, so nothing that is there already is touched.
   if probe=$(as_holt mktemp "$clones/.verify-probe.XXXXXX" 2>/dev/null); then
     fail "holt cannot create files in $clones"
@@ -285,6 +291,42 @@ check_workspaces() {
     as_holt rm -f -- "$probe"
   else
     pass "holt cannot create files in $clones"
+  fi
+
+  # The same from inside the sandbox holt.service runs in. Each result is a word
+  # the probe prints, so a sandbox that did not start passes nothing.
+  local sandbox=(sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no
+    -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes
+    -p PrivateTmp=yes -p ProtectKernelTunables=yes
+    -p "ReadWritePaths=/var/lib/holt $clones"
+    -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes)
+  # shellcheck disable=SC2016 # $1 and $probe expand inside sh -c, not here
+  seen=$("${sandbox[@]}" sh -c '
+    ls "$1" >/dev/null 2>&1 && echo listed
+    if probe=$(mktemp "$1/.verify-probe.XXXXXX" 2>/dev/null); then
+      rm -f -- "$probe"
+      echo wrote
+    else
+      echo refused
+    fi' _ "$clones" 2>/dev/null || true)
+  if grep -qx listed <<<"$seen"; then pass "in the service sandbox holt can list $clones"; else fail "in the service sandbox holt can list $clones"; fi
+  if grep -qx refused <<<"$seen"; then
+    pass "in the service sandbox holt cannot create files in $clones"
+  else
+    fail "in the service sandbox holt cannot create files in $clones"
+  fi
+  # A project that is not cloned: agentctl has to look through the folder as agent.
+  answer=$("${sandbox[@]}" sudo -n -u agent "$AGENTCTL" workspace-status holt-verify/not-cloned 2>/dev/null || true)
+  if [[ $(jq -r '.exists' <<<"$answer" 2>/dev/null) == false ]]; then
+    pass "in the service sandbox agentctl works"
+  else
+    fail "in the service sandbox agentctl works"
+  fi
+
+  if ls "$clones" >/dev/null 2>&1; then
+    pass "you can list $clones"
+  else
+    fail "you can list $clones (log out and back in to join group contrib)"
   fi
   mode=$(sudo stat -c '%F %a %U:%G' "$wrapper" 2>/dev/null || true)
   if [[ $mode == "regular file 755 root:root" ]]; then pass "holtgit is 0755 root:root"; else fail "holtgit is 0755 root:root (got ${mode:-missing})"; fi

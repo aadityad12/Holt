@@ -87,6 +87,19 @@ describe("parseGitConfig", () => {
     });
   });
 
+  it.each([
+    ["two spaces", "a  b", "a b", true],
+    ["a tab", "a\tb", "a b", true],
+    ["a run before a quote", 'a \t "b"', "a b", true],
+    ["one space", "a b", "a b", undefined],
+    ["space inside quotes", '"a \t b"', "a \t b", undefined],
+    ["space around the value", "\t a \t ", "a", undefined],
+    ["space before a comment", "a  # c", "a", undefined],
+  ])("reads %s inside a value as one space, and says so", (_label, written, value, respaced) => {
+    const [entry] = parseGitConfig(Buffer.from(`[core]\n\tpager = ${written}\n`)).entries;
+    expect([entry?.value, entry?.respaced]).toEqual([value, respaced]);
+  });
+
   it("keeps what it read before an error", () => {
     const parsed = parseGitConfig(Buffer.from("[core]\n\tpager = x\n\t=\n"));
     expect(parsed.entries.map(configKey)).toEqual(["core.pager"]);

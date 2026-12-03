@@ -13,6 +13,12 @@ export interface ConfigEntry {
   name: string;
   /** undefined for a name with no `=`, which git reads as true. */
   value: string | undefined;
+  /**
+   * Set when unquoted space inside the value was read as a single space. git
+   * versions differ on such a run, so a value that names a file cannot be
+   * trusted then.
+   */
+  respaced?: true;
 }
 
 export interface ParsedConfig {
@@ -122,28 +128,32 @@ function readHeader(source: Source): { section: string; subsection: string | und
     : { section: name.slice(0, dot), subsection: name.slice(dot + 1) };
 }
 
-/** A value after its `=`: quotes, escapes, comments and continued lines. */
-function readValue(source: Source): string {
+/**
+ * A value after its `=`: quotes, escapes, comments and continued lines. A run
+ * of unquoted space inside it is read as one space, and leading and trailing
+ * space is dropped.
+ */
+function readValue(source: Source): { value: string; respaced: boolean } {
   let value = "";
   let quoted = false;
   let comment = false;
-  /** The length before trailing spaces, which are dropped at the end of the line. */
-  let trimTo: number | undefined;
+  let respaced = false;
+  /** Unquoted space seen since the last character of the value. */
+  let run = "";
   for (;;) {
     let character = source.next();
     if (character === "\n") {
       if (quoted) {
         throw new ParseError();
       }
-      return trimTo === undefined ? value : value.slice(0, trimTo);
+      return { value, respaced };
     }
     if (comment) {
       continue;
     }
     if (SPACE.has(character) && !quoted) {
       if (value !== "") {
-        trimTo ??= value.length;
-        value += character;
+        run += character;
       }
       continue;
     }
@@ -151,7 +161,11 @@ function readValue(source: Source): string {
       comment = true;
       continue;
     }
-    trimTo = undefined;
+    if (run !== "") {
+      respaced ||= run !== " ";
+      value += " ";
+      run = "";
+    }
     if (character === "\\") {
       character = source.next();
       if (character === "\n") {
@@ -243,11 +257,14 @@ export function parseGitConfig(bytes: Buffer): ParsedConfig {
         character = source.next();
       }
       let value: string | undefined;
+      let respaced = false;
       if (character !== "\n") {
         if (character !== "=") {
           throw new ParseError();
         }
-        value = fromBytes(readValue(source));
+        const read = readValue(source);
+        value = fromBytes(read.value);
+        respaced = read.respaced;
       }
       // A setting before the first section has no section; git ignores it.
       if (section !== undefined) {
@@ -256,6 +273,7 @@ export function parseGitConfig(bytes: Buffer): ParsedConfig {
           subsection: subsection === undefined ? undefined : fromBytes(subsection),
           name,
           value,
+          ...(respaced ? { respaced: true as const } : {}),
         });
       }
     }

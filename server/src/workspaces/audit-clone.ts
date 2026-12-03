@@ -4,31 +4,37 @@
  * the owner works there. See docs/operations.md, "Workspaces".
  *
  * git is never run: the files are read directly, so nothing in the clone is
- * evaluated. No symlink is followed. Only the settings a fresh clone has are
+ * evaluated. agent can change the clone while it is read, so every name is
+ * looked up one part at a time in a folder that is already held open, and no
+ * symlink is followed at any step. Only the settings a fresh clone has are
  * accepted, with values that keep it to `origin` on github.com; every other one
- * is a finding. A finding names a setting but never quotes its value, which may
- * be a secret. What cannot be checked is a finding,
- * so an empty list means everything was read and nothing was found. The result is
- * about the clone as it was when it was read.
+ * is a finding. A finding says which kind of setting it is but quotes neither
+ * its value nor a name inside the key, either of which may be a secret. What
+ * cannot be checked is a finding, so an empty list means everything was read and
+ * nothing was found. The result is about the clone as it was when it was read.
  */
-import { constants } from "node:fs";
-import { lstat, open, readdir } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { constants, type Dirent } from "node:fs";
+import { lstat, open, readdir, type FileHandle } from "node:fs/promises";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import type { AuditFinding, AuditFindingKind } from "@holt/shared";
 import { redactText } from "../redact.js";
-import { configKey, decodeUtf8, parseGitConfig, type ConfigEntry } from "./git-config.js";
+import { decodeUtf8, parseGitConfig, type ConfigEntry } from "./git-config.js";
+import { isBranchRef, isOriginFetchRefspec } from "./refname.js";
 import { cloneFolderName, isWorkspaceRepo } from "./repo.js";
 
 /** git itself follows 10. Anything deeper than this is reported instead. */
 export const MAX_INCLUDE_DEPTH = 8;
-export const MAX_INCLUDES = 100;
+/** How many includes are followed in one clone, a file included twice counting twice. */
+export const MAX_INCLUDES = 64;
+const MAX_INCLUDE_BYTES = 4 * 1024 * 1024;
 const MAX_CONFIG_BYTES = 1024 * 1024;
 export const MAX_FINDINGS = 200;
 const DEFAULT_MAX_ENTRIES = 1_000_000;
+/** One folder is held open at each level, so the levels are bounded. */
+export const MAX_FOLDER_DEPTH = 100;
 
 const MAX_PATH_CHARS = 1000;
 const MAX_KEY_CHARS = 200;
-const MAX_TARGET_CHARS = 120;
 
 export interface AuditCloneOptions {
   /** The most files and folders looked at while searching for nested repositories. */
@@ -38,6 +44,11 @@ export interface AuditCloneOptions {
    * so when it is `<owner>__<repo>`.
    */
   expectedRepo?: string;
+  /**
+   * The path to open the clone by, such as a name in a folder the caller holds
+   * open. Findings still name `dir`.
+   */
+  openAt?: string;
 }
 
 export interface CloneAudit {
@@ -53,19 +64,24 @@ export function cleanAuditText(text: string, max = MAX_PATH_CHARS): string {
 type Looked =
   | { state: "missing" }
   | { state: "error"; code: string }
-  | { state: "file" | "directory" | "symlink" | "other"; executable: boolean };
+  | { state: "file" | "directory" | "symlink" | "other"; executable: boolean; id: string };
 
+/** The error's code, or its message for one of this module's own. */
 function errorCode(error: unknown): string {
-  return (error as NodeJS.ErrnoException).code ?? "error";
+  return (error as NodeJS.ErrnoException).code ?? (error as Error).message ?? "error";
 }
 
+/** What is at `path`, which is not followed when it is a symlink. */
 async function look(path: string): Promise<Looked> {
   try {
-    const stats = await lstat(path);
-    const executable = (stats.mode & 0o111) !== 0;
-    if (stats.isSymbolicLink()) return { state: "symlink", executable };
-    if (stats.isDirectory()) return { state: "directory", executable };
-    return { state: stats.isFile() ? "file" : "other", executable };
+    const stats = await lstat(path, { bigint: true });
+    const found = {
+      executable: (stats.mode & 0o111n) !== 0n,
+      id: `${stats.dev}:${stats.ino}`,
+    };
+    if (stats.isSymbolicLink()) return { state: "symlink", ...found };
+    if (stats.isDirectory()) return { state: "directory", ...found };
+    return { state: stats.isFile() ? "file" : "other", ...found };
   } catch (error) {
     const code = errorCode(error);
     return code === "ENOENT" || code === "ENOTDIR"
@@ -74,29 +90,107 @@ async function look(path: string): Promise<Looked> {
   }
 }
 
-/** The bytes of a regular file, without following a symlink or waiting on a pipe. */
-async function readSmallFile(path: string): Promise<Buffer> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const stats = await handle.stat();
-    if (!stats.isFile()) {
-      throw new Error("it is not a regular file");
+/**
+ * A folder held open. Names are looked up in it through `/proc/self/fd`, one
+ * part at a time, so a folder swapped for a symlink above leads nowhere.
+ */
+class Folder {
+  private constructor(
+    private readonly handle: FileHandle,
+    /** Where it was found, for findings only. */
+    readonly path: string,
+    /** Device and inode. */
+    readonly id: string,
+  ) {}
+
+  /** Fails for anything but a real folder, a symlink to one included. */
+  static async open(at: string, path: string): Promise<Folder> {
+    const handle = await open(
+      at,
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    );
+    try {
+      const stats = await handle.stat({ bigint: true });
+      return new Folder(handle, path, `${stats.dev}:${stats.ino}`);
+    } catch (error) {
+      await handle.close();
+      throw error;
     }
-    const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
-    let length = 0;
-    for (;;) {
-      const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
-      if (bytesRead === 0) break;
-      length += bytesRead;
-      if (length > MAX_CONFIG_BYTES) {
-        throw new Error("it is too large");
+  }
+
+  private get proc(): string {
+    return `/proc/self/fd/${this.handle.fd}`;
+  }
+
+  /** The path of one name in this folder. A name with more than one part is refused. */
+  private at(name: string): string {
+    if (name === "" || name === "." || name === ".." || /[/\0]/.test(name)) {
+      throw new Error("it is not the name of one file");
+    }
+    return `${this.proc}/${name}`;
+  }
+
+  look(name: string): Promise<Looked> {
+    return look(this.at(name));
+  }
+
+  async has(name: string): Promise<boolean> {
+    return (await this.look(name)).state !== "missing";
+  }
+
+  entries(): Promise<Dirent[]> {
+    return readdir(this.proc, { withFileTypes: true });
+  }
+
+  async names(): Promise<string[]> {
+    return (await readdir(this.proc)).sort();
+  }
+
+  child(name: string): Promise<Folder> {
+    return Folder.open(this.at(name), join(this.path, name));
+  }
+
+  /** The bytes of a regular file, without following a symlink or waiting on a pipe. */
+  async read(name: string): Promise<{ bytes: Buffer; id: string }> {
+    const handle = await open(
+      this.at(name),
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+    );
+    try {
+      const stats = await handle.stat({ bigint: true });
+      if (!stats.isFile()) {
+        throw new Error("it is not a regular file");
       }
+      const buffer = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+      let length = 0;
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer, length, buffer.length - length, length);
+        if (bytesRead === 0) break;
+        length += bytesRead;
+        if (length > MAX_CONFIG_BYTES) {
+          throw new Error("it is too large");
+        }
+      }
+      return { bytes: buffer.subarray(0, length), id: `${stats.dev}:${stats.ino}` };
+    } finally {
+      await handle.close();
     }
-    return buffer.subarray(0, length);
-  } finally {
-    await handle.close();
+  }
+
+  /** The text of a file; it throws rather than name a file git would not open. */
+  async readText(name: string): Promise<string> {
+    return decodeUtf8((await this.read(name)).bytes);
+  }
+
+  close(): Promise<void> {
+    return this.handle.close();
   }
 }
+
+/** The folders from the clone down to one of them, each held open. */
+type Chain = readonly Folder[];
+
+const last = (chain: Chain): Folder => chain[chain.length - 1]!;
 
 /**
  * The settings `git clone --filter=blob:none`, `git remote add` and tracking a
@@ -134,12 +228,6 @@ const REMOTE = "origin";
 
 /** No user name, port, other host or other scheme fits. */
 const GITHUB_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/;
-
-/** What is fetched may only move the remote-tracking refs of `origin`. */
-const FETCH_REFSPECS = [
-  /^\+?refs\/heads\/[^:*]+:refs\/remotes\/origin\/[^:*]+$/,
-  /^\+?refs\/heads\/\*:refs\/remotes\/origin\/\*$/,
-];
 
 /** Settings of `core` that name a program, or replace the hooks. */
 const CORE_SETTINGS: Readonly<Record<string, string>> = {
@@ -228,11 +316,14 @@ function expectedProject(root: string, expectedRepo: string | undefined): Expect
 
 /** What the config files of one repository share. */
 interface Repository {
-  gitDir: string;
+  /** The way to the repository directory. */
+  chain: Chain;
   /** Set for the clone's own repository, whose `origin` must be its project. */
   expected: Expected | undefined;
   /** The remotes that have an address already. */
   addressed: Set<string>;
+  /** Set when a part of the config could not be read. */
+  incomplete: boolean;
 }
 
 /** Why an `origin` address cannot be trusted. */
@@ -282,17 +373,33 @@ function distrusted(entry: ConfigEntry, repository: Repository): string | undefi
     return badAddress(value, repository.expected);
   }
   if (section === "remote" && name === "fetch") {
-    return !value.includes("..") && FETCH_REFSPECS.some((pattern) => pattern.test(value))
+    return isOriginFetchRefspec(value)
       ? undefined
       : "does not keep what is fetched under refs/remotes/origin/";
+  }
+  if (section === "branch" && name === "merge") {
+    return isBranchRef(value) ? undefined : "does not name a branch under refs/heads/";
   }
   // A name git does not know is taken for an address or a path.
   return connects && value !== REMOTE ? "does not name the remote origin" : undefined;
 }
 
-/** A key may hold an address in its middle part, with a password in it. */
-function shownKey(entry: ConfigEntry): string {
-  return configKey(entry).replace(/\/\/[^/@\s]*@/g, "//[redacted]@");
+/** Sections whose middle part is an address or a condition, never shown. */
+const ADDRESS_SECTIONS: ReadonlySet<string> = new Set(["credential", "http", "includeif", "url"]);
+
+/**
+ * The shape of a key. Its middle part is the clone's own text, which may hold an
+ * address with a password or a token in it, so only `origin` is spelled out.
+ */
+function shownKey({ section, subsection, name }: ConfigEntry): string {
+  if (subsection === undefined) return `${section}.${name}`;
+  const middle =
+    section === "remote" && subsection === REMOTE
+      ? REMOTE
+      : ADDRESS_SECTIONS.has(section)
+        ? "<redacted>"
+        : "<name>";
+  return `${section}.${middle}.${name}`;
 }
 
 function isInclude(entry: ConfigEntry): boolean {
@@ -303,21 +410,25 @@ function isInclude(entry: ConfigEntry): boolean {
   );
 }
 
-type Inside = { ok: true; path: string } | { ok: false; problem: string };
-
-/** The bytes as UTF-8; it throws rather than name a file git would not open. */
-async function readSmallText(path: string): Promise<string> {
-  return decodeUtf8(await readSmallFile(path));
+/** Where a path in a setting leads: the last folder held, and the name in it. */
+interface End {
+  chain: Chain;
+  /** undefined when the path ends at the last folder itself. */
+  name: string | undefined;
+  path: string;
 }
 
 class CloneScan {
   readonly findings: AuditFinding[] = [];
   private truncated = false;
+  /** Repository directories and module folders checked already, by inode. */
   private readonly gitDirs = new Set<string>();
   private readonly moduleDirs = new Set<string>();
   private moduleEntries = 0;
-  private readonly configs = new Set<string>();
   private includes = 0;
+  private includeBytes = 0;
+  private seen = 0;
+  private tooMany = false;
 
   constructor(
     private readonly root: string,
@@ -349,124 +460,153 @@ class CloneScan {
     this.add("unreadable", path, `could not be checked (${reason})`);
   }
 
-  private contains(path: string): boolean {
-    return path === this.root || path.startsWith(this.root + sep);
-  }
-
   /**
-   * Follows `target` from `base` one part at a time, as the system would. It
-   * fails on a symlink, a missing part, or a step out of the clone. With
-   * `within`, it also fails on a path that leaves that folder of the clone: what
-   * is in the work tree can be swapped by a checkout after the scan.
+   * Runs `use` on a folder of an open one. One that cannot be opened, such as a
+   * folder swapped for a symlink since it was seen, is a finding.
    */
-  private async resolveInside(base: string, target: string, within?: string): Promise<Inside> {
-    const outside: Inside = { ok: false, problem: "points outside the clone" };
-    let current = base;
-    let rest = target;
-    if (target.startsWith("~") || target.startsWith("%(")) {
-      return outside;
-    }
-    if (isAbsolute(target)) {
-      if (!target.startsWith(this.root + sep)) return outside;
-      current = this.root;
-      rest = target.slice(this.root.length + 1);
-    }
-    const held = (path: string): boolean =>
-      within === undefined || path === within || path.startsWith(within + sep);
-    const left: Inside = { ok: false, problem: "points outside .git" };
-    const parts = rest.split("/").filter((part) => part !== "" && part !== ".");
-    for (const [index, part] of parts.entries()) {
-      if (part === "..") {
-        current = dirname(current);
-        if (!this.contains(current)) return outside;
-        continue;
-      }
-      current = join(current, part);
-      if (!held(current)) return left;
-      const found = await look(current);
-      if (found.state === "symlink") return { ok: false, problem: "goes through a symlink" };
-      if (found.state === "error") {
-        return { ok: false, problem: `cannot be read (${found.code})` };
-      }
-      if (found.state === "missing" || (index < parts.length - 1 && found.state !== "directory")) {
-        return { ok: false, problem: "does not exist" };
-      }
-    }
-    if (!this.contains(current)) return outside;
-    return held(current) ? { ok: true, path: current } : left;
-  }
-
-  /** Everything git reads from one repository directory. */
-  async gitDir(dir: string): Promise<void> {
-    if (this.gitDirs.has(dir)) return;
-    this.gitDirs.add(dir);
+  private async enter(
+    parent: Folder,
+    name: string,
+    use: (folder: Folder) => Promise<void>,
+  ): Promise<void> {
+    let folder: Folder;
     try {
-      await readdir(dir);
+      folder = await parent.child(name);
     } catch (error) {
-      this.unreadable(dir, errorCode(error));
+      this.unreadable(join(parent.path, name), errorCode(error));
       return;
     }
-    const commondir = join(dir, "commondir");
-    if ((await look(commondir)).state !== "missing") {
-      this.add("git_dir", commondir, "makes git read settings and hooks from another folder");
+    try {
+      await use(folder);
+    } finally {
+      await folder.close();
     }
-    await this.hooks(join(dir, "hooks"));
+  }
+
+  private async namesOf(folder: Folder): Promise<string[] | undefined> {
+    try {
+      return await folder.names();
+    } catch (error) {
+      this.unreadable(folder.path, errorCode(error));
+      return undefined;
+    }
+  }
+
+  /** Runs `use` on a folder git would look into, when it is there. */
+  private async lookInto(
+    parent: Folder,
+    name: string,
+    kind: AuditFindingKind,
+    use: (folder: Folder, names: string[]) => Promise<void>,
+  ): Promise<void> {
+    const found = await parent.look(name);
+    if (found.state === "missing") return;
+    if (found.state !== "directory") {
+      this.add(
+        kind,
+        join(parent.path, name),
+        "is not a plain folder, so what it holds was not checked",
+      );
+      return;
+    }
+    await this.enter(parent, name, async (folder) => {
+      const names = await this.namesOf(folder);
+      if (names !== undefined) await use(folder, names);
+    });
+  }
+
+  /** Everything git reads from one repository directory, the last of `chain`. */
+  async gitDir(chain: Chain, main = false): Promise<void> {
+    const dir = last(chain);
+    if (this.gitDirs.has(dir.id)) return;
+    this.gitDirs.add(dir.id);
+    if ((await this.namesOf(dir)) === undefined) return;
+    if (await dir.has("commondir")) {
+      this.add(
+        "git_dir",
+        join(dir.path, "commondir"),
+        "makes git read settings and hooks from another folder",
+      );
+    }
+    await this.objects(dir);
+    await this.hooks(dir);
     const repository: Repository = {
-      gitDir: dir,
-      expected: dir === join(this.root, ".git") ? this.expected : undefined,
+      chain,
+      expected: main ? this.expected : undefined,
       addressed: new Set(),
+      incomplete: false,
     };
     for (const name of ["config", "config.worktree"]) {
-      await this.configFile(join(dir, name), repository);
+      await this.configFile(chain, name, repository);
+    }
+    // The clone's own origin must be there to say which project it is.
+    if (main && !repository.incomplete && !repository.addressed.has(REMOTE)) {
+      this.add(
+        "config",
+        join(dir.path, "config"),
+        "is missing, so the clone does not say which project it is",
+        "remote.origin.url",
+      );
     }
     // The old places for remotes, which git still reads.
     for (const folder of ["remotes", "branches"]) {
-      for (const name of await this.list(join(dir, folder), "git_dir")) {
-        this.add("git_dir", join(dir, folder, name), "defines a remote outside the config");
+      await this.lookInto(dir, folder, "git_dir", async (found, names) => {
+        for (const name of names) {
+          this.add("git_dir", join(found.path, name), "defines a remote outside the config");
+        }
+      });
+    }
+    await this.worktrees(chain, repository);
+    await this.lookInto(dir, "modules", "git_dir", (modules, names) =>
+      this.modules([...chain, modules], names),
+    );
+  }
+
+  /** git must find its objects here: no symlink, and no list of other places. */
+  private async objects(dir: Folder): Promise<void> {
+    const found = await dir.look("objects");
+    if (found.state === "missing") return;
+    if (!this.plainFolder(join(dir.path, "objects"), found)) return;
+    await this.enter(dir, "objects", async (objects) => {
+      const info = await objects.look("info");
+      if (info.state === "missing") return;
+      if (!this.plainFolder(join(objects.path, "info"), info)) return;
+      await this.enter(objects, "info", async (folder) => {
+        for (const name of ["alternates", "http-alternates"]) {
+          if (await folder.has(name)) {
+            this.add(
+              "git_dir",
+              join(folder.path, name),
+              "makes git read objects from another repository",
+            );
+          }
+        }
+      });
+    });
+  }
+
+  private async hooks(dir: Folder): Promise<void> {
+    await this.lookInto(dir, "hooks", "hook", async (hooks, names) => {
+      for (const name of names) {
+        if (name.endsWith(".sample")) continue;
+        const found = await hooks.look(name);
+        const what =
+          found.state === "file"
+            ? found.executable
+              ? "an executable hook"
+              : "a hook file that is not a sample"
+            : found.state === "symlink"
+              ? "a symlink among the hooks"
+              : found.state === "directory"
+                ? "a folder among the hooks"
+                : "an entry among the hooks";
+        this.add("hook", join(hooks.path, name), what);
       }
-    }
-    await this.worktrees(join(dir, "worktrees"), repository);
-    await this.modules(join(dir, "modules"));
-  }
-
-  private async hooks(dir: string): Promise<void> {
-    const entries = await this.list(dir, "hook");
-    for (const name of entries) {
-      if (name.endsWith(".sample")) continue;
-      const path = join(dir, name);
-      const found = await look(path);
-      const what =
-        found.state === "file"
-          ? found.executable
-            ? "an executable hook"
-            : "a hook file that is not a sample"
-          : found.state === "symlink"
-            ? "a symlink among the hooks"
-            : found.state === "directory"
-              ? "a folder among the hooks"
-              : "an entry among the hooks";
-      this.add("hook", path, what);
-    }
-  }
-
-  /** The names in a folder git would look into. A missing one has none. */
-  private async list(dir: string, kind: AuditFindingKind): Promise<string[]> {
-    const found = await look(dir);
-    if (found.state === "missing") return [];
-    if (found.state !== "directory") {
-      this.add(kind, dir, "is not a plain folder, so what it holds was not checked");
-      return [];
-    }
-    try {
-      return (await readdir(dir)).sort();
-    } catch (error) {
-      this.unreadable(dir, errorCode(error));
-      return [];
-    }
+    });
   }
 
   /** True for a plain folder. Anything else that git might follow is a finding. */
-  private async plainFolder(path: string, found: Looked): Promise<boolean> {
+  private plainFolder(path: string, found: Looked): boolean {
     if (found.state === "directory") return true;
     if (found.state === "error") {
       this.unreadable(path, found.code);
@@ -485,30 +625,31 @@ class CloneScan {
     return false;
   }
 
-  private async worktrees(dir: string, repository: Repository): Promise<void> {
-    for (const name of await this.list(dir, "git_dir")) {
-      const entry = join(dir, name);
-      if (!(await this.plainFolder(entry, await look(entry)))) continue;
-      // Read by git after the repository's own config, so an address adds to its.
-      await this.configFile(join(entry, "config.worktree"), {
-        ...repository,
-        gitDir: entry,
-        addressed: new Set(repository.addressed),
-      });
-      const commondir = join(entry, "commondir");
-      if ((await look(commondir)).state === "missing") continue;
-      try {
-        if ((await readSmallText(commondir)).trim() !== "../..") {
-          this.add("git_dir", commondir, "points a worktree at another repository");
-        }
-      } catch (error) {
-        this.unreadable(commondir, errorCode(error));
+  private async worktrees(chain: Chain, repository: Repository): Promise<void> {
+    await this.lookInto(last(chain), "worktrees", "git_dir", async (worktrees, names) => {
+      for (const name of names) {
+        if (!this.plainFolder(join(worktrees.path, name), await worktrees.look(name))) continue;
+        await this.enter(worktrees, name, async (entry) => {
+          const entryChain = [...chain, worktrees, entry];
+          await this.objects(entry);
+          // Read by git after the repository's own config, so an address adds to its.
+          await this.configFile(entryChain, "config.worktree", {
+            ...repository,
+            chain: entryChain,
+            addressed: new Set(repository.addressed),
+          });
+          if (!(await entry.has("commondir"))) return;
+          const commondir = join(entry.path, "commondir");
+          try {
+            if ((await entry.readText("commondir")).trim() !== "../..") {
+              this.add("git_dir", commondir, "points a worktree at another repository");
+            }
+          } catch (error) {
+            this.unreadable(commondir, errorCode(error));
+          }
+        });
       }
-    }
-  }
-
-  private async has(folder: string, name: string): Promise<boolean> {
-    return (await look(join(folder, name))).state !== "missing";
+    });
   }
 
   /**
@@ -520,72 +661,108 @@ class CloneScan {
    * named `HEAD` or `config` are branches. There, only a folder git itself would
    * take for a repository is one.
    */
-  private async modules(dir: string, inRefs = false): Promise<void> {
-    if (this.moduleDirs.has(dir)) return;
-    this.moduleDirs.add(dir);
-    const names = await this.list(dir, "git_dir");
+  private async modules(chain: Chain, names: string[], inRefs = false): Promise<void> {
+    const dir = last(chain);
+    if (this.moduleDirs.has(dir.id)) return;
+    this.moduleDirs.add(dir.id);
     this.moduleEntries += names.length;
     if (this.moduleEntries > this.maxEntries) {
-      this.add("limit", dir, `holds more than ${this.maxEntries} files; not all were searched`);
+      this.add(
+        "limit",
+        dir.path,
+        `holds more than ${this.maxEntries} files; not all were searched`,
+      );
       return;
     }
     const repository = names.includes("HEAD") && names.includes("objects");
     for (const name of names) {
-      const path = join(dir, name);
-      const found = await look(path);
+      const found = await dir.look(name);
       // A file here is not followed by git; a symlink might be.
       if (found.state === "file") continue;
-      if (!(await this.plainFolder(path, found))) continue;
-      const head = await this.has(path, "HEAD");
-      const isRepository = inRefs
-        ? head && ((await this.has(path, "objects")) || (await this.has(path, "commondir")))
-        : head || (await this.has(path, "config"));
-      if (isRepository) await this.gitDir(path);
-      await this.modules(path, inRefs || (repository && (name === "refs" || name === "logs")));
+      if (!this.plainFolder(join(dir.path, name), found)) continue;
+      if (chain.length >= MAX_FOLDER_DEPTH) {
+        this.add("limit", join(dir.path, name), "is too many folders deep to be searched");
+        continue;
+      }
+      await this.enter(dir, name, async (child) => {
+        const childChain = [...chain, child];
+        const head = await child.has("HEAD");
+        const isRepository = inRefs
+          ? head && ((await child.has("objects")) || (await child.has("commondir")))
+          : head || (await child.has("config"));
+        if (isRepository) await this.gitDir(childChain);
+        const below = await this.namesOf(child);
+        if (below !== undefined) {
+          await this.modules(
+            childChain,
+            below,
+            inRefs || (repository && (name === "refs" || name === "logs")),
+          );
+        }
+      });
     }
   }
 
   /**
-   * Checks one config file and the files it includes. `chain` holds the files
-   * that included this one.
+   * Checks the config file `name` in the last folder of `chain`, and the files it
+   * includes. `active` holds the files being read now, which include this one.
    */
   private async configFile(
-    path: string,
+    chain: Chain,
+    name: string,
     repository: Repository,
-    chain: readonly string[] = [],
+    depth = 0,
+    active = new Set<string>(),
   ): Promise<void> {
-    const found = await look(path);
-    if (found.state === "missing") return;
-    if (found.state === "error") {
-      this.unreadable(path, found.code);
-      return;
-    }
+    const dir = last(chain);
+    const path = join(dir.path, name);
+    const found = await dir.look(name);
+    // An included file was there when its path was followed.
+    if (found.state === "missing" && depth === 0) return;
     if (found.state !== "file") {
-      this.add(
-        chain.length === 0 ? "config" : "include",
-        path,
-        found.state === "symlink" ? "is a symlink and was not read" : "is not a regular file",
-      );
+      repository.incomplete = true;
+      if (found.state === "error" || found.state === "missing") {
+        this.unreadable(path, found.state === "error" ? found.code : "ENOENT");
+      } else {
+        this.add(
+          depth === 0 ? "config" : "include",
+          path,
+          found.state === "symlink" ? "is a symlink and was not read" : "is not a regular file",
+        );
+      }
       return;
     }
-    if (this.configs.has(path)) return;
-    this.configs.add(path);
 
-    let bytes: Buffer;
+    let file: { bytes: Buffer; id: string };
     try {
-      bytes = await readSmallFile(path);
+      file = await dir.read(name);
     } catch (error) {
-      this.unreadable(path, (error as Error).message);
+      repository.incomplete = true;
+      this.unreadable(path, errorCode(error));
       return;
     }
-    const { entries, error } = parseGitConfig(bytes);
+    if (active.has(file.id)) {
+      this.add("include", path, "includes itself again");
+      return;
+    }
+    if (depth > 0) {
+      this.includeBytes += file.bytes.length;
+      if (this.includeBytes > MAX_INCLUDE_BYTES) {
+        repository.incomplete = true;
+        this.add("limit", path, "is more included text than can be checked");
+        return;
+      }
+    }
+    const { entries, error } = parseGitConfig(file.bytes);
     if (error !== undefined) {
+      repository.incomplete = true;
       this.unreadable(path, error);
     }
+    active.add(file.id);
     for (const entry of entries) {
       // An include is judged by where it points and by what it brings in.
       if (isInclude(entry)) {
-        await this.include(path, repository, entry, [...chain, path]);
+        await this.include(chain, path, repository, entry, depth, active);
         continue;
       }
       let why = distrusted(entry, repository);
@@ -593,7 +770,8 @@ class CloneScan {
         entry.section === "core" &&
         entry.subsection === undefined &&
         entry.name === "worktree" &&
-        !(await this.resolveInside(repository.gitDir, entry.value ?? "")).ok
+        (await this.follow(repository.chain, entry.value ?? "", false, async () => {})) !==
+          undefined
       ) {
         // What is out there would be staged and pushed.
         why = "moves the work tree out of the clone";
@@ -602,46 +780,128 @@ class CloneScan {
         this.add("config", path, why, shownKey(entry));
       }
     }
+    active.delete(file.id);
   }
 
-  /** Every include is followed, whatever its condition says. */
+  /**
+   * Every include is followed, whatever its condition says, and each time it is
+   * written: git reads a file again where it is included again.
+   */
   private async include(
+    chain: Chain,
     from: string,
     repository: Repository,
     entry: ConfigEntry,
-    chain: readonly string[],
+    depth: number,
+    active: Set<string>,
   ): Promise<void> {
     const target = entry.value ?? "";
     const report = (problem: string): void => {
+      repository.incomplete = true;
       this.add("include", from, `the included file ${problem}`, shownKey(entry));
     };
     if (target === "") {
       report("is not named");
       return;
     }
-    const resolved = await this.resolveInside(dirname(from), target, join(this.root, ".git"));
-    if (!resolved.ok) {
-      report(resolved.problem);
+    if (entry.respaced === true) {
+      report("is named with spacing that git versions read differently");
       return;
     }
-    if (chain.includes(resolved.path)) {
-      report("includes itself again");
-      return;
-    }
-    this.includes += 1;
-    if (chain.length > MAX_INCLUDE_DEPTH || this.includes > MAX_INCLUDES) {
-      report("is one include too many to check");
-      return;
-    }
-    await this.configFile(resolved.path, repository, chain);
+    const problem = await this.follow(chain, target, true, async (end) => {
+      if (end.name === undefined) {
+        repository.incomplete = true;
+        this.add("include", end.path, "is not a regular file");
+        return;
+      }
+      const found = await last(end.chain).look(end.name);
+      if ("id" in found && active.has(found.id)) {
+        report("includes itself again");
+        return;
+      }
+      this.includes += 1;
+      if (depth >= MAX_INCLUDE_DEPTH || this.includes > MAX_INCLUDES) {
+        report("is one include too many to check");
+        return;
+      }
+      await this.configFile(end.chain, end.name, repository, depth + 1, active);
+    });
+    if (problem !== undefined) report(problem);
   }
 
-  /** The `.git` of a nested repository or submodule. */
-  private async nestedGit(folder: string): Promise<void> {
-    const path = join(folder, ".git");
-    const found = await look(path);
+  /**
+   * Follows `target` from the last folder of `from` one part at a time, as the
+   * system would, and runs `use` where it ends. Returns why it could not: a
+   * symlink, a missing part, or a step out of the clone. With `withinGit`, also a
+   * path that leaves `.git`: what is in the work tree can be swapped by a
+   * checkout after the scan.
+   */
+  private async follow(
+    from: Chain,
+    target: string,
+    withinGit: boolean,
+    use: (end: End) => Promise<void>,
+  ): Promise<string | undefined> {
+    const outside = "points outside the clone";
+    if (target.startsWith("~") || target.startsWith("%(")) return outside;
+    const chain = [...from];
+    let rest = target;
+    if (isAbsolute(target)) {
+      if (!target.startsWith(this.root + sep)) return outside;
+      chain.length = 1;
+      rest = target.slice(this.root.length + 1);
+    }
+    const git = join(this.root, ".git");
+    const held = (path: string): boolean =>
+      !withinGit || path === git || path.startsWith(git + sep);
+    const left = "points outside .git";
+    const parts = rest.split("/").filter((part) => part !== "" && part !== ".");
+    const opened: Folder[] = [];
+    try {
+      let name: string | undefined;
+      for (const [index, part] of parts.entries()) {
+        if (part === "..") {
+          // The clone itself is the first folder; nothing is above it.
+          if (chain.length === 1) return outside;
+          chain.pop();
+          continue;
+        }
+        const parent = last(chain);
+        if (!held(join(parent.path, part))) return left;
+        if (part.includes("\0")) return "does not exist";
+        const found = await parent.look(part);
+        if (found.state === "symlink") return "goes through a symlink";
+        if (found.state === "error") return `cannot be read (${found.code})`;
+        if (found.state === "missing") return "does not exist";
+        if (index === parts.length - 1) {
+          name = part;
+          continue;
+        }
+        if (found.state !== "directory") return "does not exist";
+        try {
+          const folder = await parent.child(part);
+          opened.push(folder);
+          chain.push(folder);
+        } catch (error) {
+          return `changed while it was read (${errorCode(error)})`;
+        }
+      }
+      const path = name === undefined ? last(chain).path : join(last(chain).path, name);
+      if (!held(path)) return left;
+      await use({ chain, name, path });
+      return undefined;
+    } finally {
+      for (const folder of opened) await folder.close();
+    }
+  }
+
+  /** The `.git` of a nested repository or submodule, in the last folder of `chain`. */
+  private async nestedGit(chain: Chain): Promise<void> {
+    const folder = last(chain);
+    const path = join(folder.path, ".git");
+    const found = await folder.look(".git");
     if (found.state === "directory") {
-      await this.gitDir(path);
+      await this.enter(folder, ".git", (git) => this.gitDir([...chain, git]));
       return;
     }
     if (found.state !== "file") {
@@ -650,21 +910,30 @@ class CloneScan {
     }
     let text: string;
     try {
-      text = await readSmallText(path);
+      text = await folder.readText(".git");
     } catch (error) {
       this.unreadable(path, errorCode(error));
       return;
     }
     // A submodule's gitfile points into .git/modules.
     const target = /^gitdir: (.+?)[\r\n]*$/.exec(text)?.[1];
-    const resolved = target === undefined ? undefined : await this.resolveInside(folder, target);
     const modules = join(this.root, ".git", "modules") + sep;
-    if (resolved?.ok !== true || !resolved.path.startsWith(modules)) {
-      this.add("git_dir", path, "is a gitfile that does not point into .git/modules");
-      return;
+    let inside = false;
+    if (target !== undefined) {
+      await this.follow(chain, target, false, async (end) => {
+        if (!end.path.startsWith(modules)) return;
+        inside = true;
+        // git reads whatever the gitfile names; a repository checked already is skipped.
+        if (end.name === undefined) {
+          await this.gitDir(end.chain);
+        } else {
+          await this.enter(last(end.chain), end.name, (git) => this.gitDir([...end.chain, git]));
+        }
+      });
     }
-    // git reads whatever the gitfile names; a repository checked already is skipped.
-    await this.gitDir(resolved.path);
+    if (!inside) {
+      this.add("git_dir", path, "is a gitfile that does not point into .git/modules");
+    }
   }
 
   /**
@@ -672,50 +941,58 @@ class CloneScan {
    * submodule, and the owner may `cd` into any folder, so each gets the same
    * checks. A bare repository needs no `.git` to be found by git.
    */
-  async workTree(): Promise<void> {
-    const pending = [this.root];
-    let seen = 0;
-    while (pending.length > 0) {
-      const folder = pending.pop()!;
-      let entries;
-      try {
-        entries = await readdir(folder, { withFileTypes: true });
-      } catch (error) {
-        this.unreadable(folder, errorCode(error));
-        continue;
-      }
-      seen += entries.length;
-      if (seen > this.maxEntries) {
+  async workTree(chain: Chain): Promise<void> {
+    const folder = last(chain);
+    let entries: Dirent[];
+    try {
+      entries = await folder.entries();
+    } catch (error) {
+      this.unreadable(folder.path, errorCode(error));
+      return;
+    }
+    this.seen += entries.length;
+    if (this.seen > this.maxEntries) {
+      if (!this.tooMany) {
+        this.tooMany = true;
         this.add(
           "limit",
           this.root,
           `holds more than ${this.maxEntries} files; not all were searched`,
         );
-        return;
       }
-      const names = new Set(entries.map((entry) => entry.name));
-      if (
-        names.has("HEAD") &&
-        (names.has("commondir") || (names.has("objects") && names.has("refs")))
-      ) {
-        await this.gitDir(folder);
-      }
-      for (const entry of entries) {
-        if (entry.name === ".git") {
-          if (folder !== this.root) await this.nestedGit(folder);
-        } else if (entry.isDirectory()) {
-          pending.push(join(folder, entry.name));
+      return;
+    }
+    const names = new Set(entries.map((entry) => entry.name));
+    if (
+      names.has("HEAD") &&
+      (names.has("commondir") || (names.has("objects") && names.has("refs")))
+    ) {
+      await this.gitDir(chain);
+    }
+    for (const entry of entries) {
+      if (this.tooMany) return;
+      if (entry.name === ".git") {
+        if (chain.length > 1) await this.nestedGit(chain);
+      } else if (entry.isDirectory()) {
+        if (chain.length >= MAX_FOLDER_DEPTH) {
+          this.add(
+            "limit",
+            join(folder.path, entry.name),
+            "is too many folders deep to be searched",
+          );
+          continue;
         }
+        await this.enter(folder, entry.name, (child) => this.workTree([...chain, child]));
       }
     }
   }
 
   /** The clone's own `.git`, which must be a plain folder. */
-  async topGit(): Promise<void> {
-    const path = join(this.root, ".git");
-    const found = await look(path);
+  async topGit(root: Folder): Promise<void> {
+    const path = join(root.path, ".git");
+    const found = await root.look(".git");
     if (found.state === "directory") {
-      await this.gitDir(path);
+      await this.enter(root, ".git", (git) => this.gitDir([root, git], true));
     } else if (found.state === "missing") {
       this.add("git_dir", path, "there is no .git folder here");
     } else if (found.state === "error") {
@@ -723,17 +1000,8 @@ class CloneScan {
     } else if (found.state === "symlink") {
       this.add("git_dir", path, ".git is a symlink");
     } else {
-      let detail = ".git is a file, not a folder";
-      try {
-        const text = (await readSmallFile(path)).toString("utf8");
-        const target = /^gitdir: (.+?)[\r\n]*$/.exec(text)?.[1];
-        if (target !== undefined) {
-          detail = `.git is a gitfile (gitdir: ${cleanAuditText(target, MAX_TARGET_CHARS)})`;
-        }
-      } catch (error) {
-        detail = `${detail} and could not be read (${errorCode(error)})`;
-      }
-      this.add("git_dir", path, detail);
+      // Where a gitfile points is not shown: it is text of the clone's.
+      this.add("git_dir", path, ".git is a file, not a folder");
     }
   }
 }
@@ -752,7 +1020,8 @@ export async function auditClone(
     options.maxEntries ?? DEFAULT_MAX_ENTRIES,
     expectedProject(root, options.expectedRepo),
   );
-  const found = await look(root);
+  const at = options.openAt ?? root;
+  const found = await look(at);
   if (found.state !== "directory") {
     if (found.state === "error") {
       scan.unreadable(root, found.code);
@@ -765,7 +1034,18 @@ export async function auditClone(
     }
     return { findings: scan.findings };
   }
-  await scan.topGit();
-  await scan.workTree();
+  let folder: Folder;
+  try {
+    folder = await Folder.open(at, root);
+  } catch (error) {
+    scan.unreadable(root, errorCode(error));
+    return { findings: scan.findings };
+  }
+  try {
+    await scan.topGit(folder);
+    await scan.workTree([folder]);
+  } finally {
+    await folder.close();
+  }
   return { findings: scan.findings };
 }

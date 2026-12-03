@@ -34,7 +34,7 @@ USAGE = (
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
 
-WORKSPACE_ROOT = "/home/agent/oss-contrib"
+WORKSPACE_ROOT = "/srv/holt/oss-contrib"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_NAME_CHARS = 100
 
@@ -60,8 +60,8 @@ CLONE_SETTINGS = [
 ]
 
 
-# Added for the status of a clone, whose config agent can write: nothing it
-# names is run. The filters it defines are switched off one by one as well.
+# Added for the status of a clone. git never reads the clone's own config (see
+# shadow_git_dir); these stay as a second wall.
 STATUS_SETTINGS = [
     *SAFE_SETTINGS,
     "-c",
@@ -82,16 +82,18 @@ STATUS_SETTINGS = [
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 CONFIG_FILES = ("config", "config.worktree")
 MAX_CONFIG_BYTES = 1024 * 1024
-MAX_FILTERS = 100
+MAX_HEAD_BYTES = 4096
 MAX_SUBMODULES = 100
 MAX_SUBMODULE_DEPTH = 8
-# Wider than git's parser on purpose: a header in a comment or a value matches
-# too, which only costs a setting for a filter that is not there. The lookahead
-# tries every "[", so one match cannot hide the next.
-FILTER_HEADER = re.compile(
-    r'(?=\[filter((?:\.[A-Za-z0-9.-]*)?)(?:[ \t\r]+"((?:\\.|[^"\\\n])*)")?\])', re.IGNORECASE
+# The private git directory git is run with, and the parts of the real one it
+# links to. A split index keeps its other half in sharedindex.<id>.
+SHADOW_PREFIX = "holt-gitdir-"
+LINKED_DIRECTORIES = ("objects", "refs", "info", "reftable")
+LINKED_FILES = ("index", "packed-refs", "shallow")
+# The only address reported as a clone's origin: no user name, so no password.
+PLAIN_GITHUB_URL = re.compile(
+    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", re.IGNORECASE
 )
-INCLUDE_HEADER = re.compile(r"\[include", re.IGNORECASE)
 
 
 class Failure(Exception):
@@ -110,6 +112,7 @@ def git_env(home: str | None = None, offline: bool = False) -> dict[str, str]:
         "LANG": "C.UTF-8",
         # The agent user's own git settings could rewrite the clone URL.
         "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_TERMINAL_PROMPT": "0",
         # Beats any protocol.<name>.allow in a clone's config.
@@ -123,7 +126,11 @@ def git_env(home: str | None = None, offline: bool = False) -> dict[str, str]:
 
 
 def run_command(
-    argv: list[str], timeout: float, home: str | None = None, offline: bool = False
+    argv: list[str],
+    timeout: float,
+    home: str | None = None,
+    offline: bool = False,
+    pass_fds: tuple[int, ...] = (),
 ) -> subprocess.CompletedProcess[str]:
     """Runs one argument list, never through a shell, in the working folder.
 
@@ -134,6 +141,7 @@ def run_command(
         argv,
         env=git_env(home, offline),
         cwd=".",
+        pass_fds=pass_fds,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -296,27 +304,61 @@ def cmd_clone(args: list[str], runner, root: str) -> int:
     return 0
 
 
-def read_config(git_fd: int, path: str, name: str) -> str:
-    """The text of a config file in the git directory, "" when there is none."""
+def read_git_file(git_fd: int, path: str, name: str, limit: int) -> bytes | None:
+    """The bytes of a file in the git directory, None when there is none."""
     shown = os.path.join(path, name)
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=git_fd)
     except FileNotFoundError:
-        return ""
+        return None
     except OSError as error:
         raise Failure(f"{shown} cannot be opened safely ({error.strerror})") from error
     with os.fdopen(fd, "rb") as file:
         if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
             raise Failure(f"{shown} is not a regular file")
-        data = file.read(MAX_CONFIG_BYTES + 1)
-    if len(data) > MAX_CONFIG_BYTES or b"\0" in data:
+        data = file.read(limit + 1)
+    if len(data) > limit or b"\0" in data:
         raise Failure(f"{shown} is too large or holds a NUL byte, so it is not trusted")
-    # Bytes that are not UTF-8 come back unchanged in an argument.
-    return data.decode("utf-8", "surrogateescape")
+    return data
 
 
-def filter_settings(git_fd: int, path: str) -> list[str]:
-    """The `-c` arguments that switch off every filter the repository defines.
+def parse_config(data: bytes, shown: str) -> list[tuple[str, str | None]]:
+    """The settings of a config file, parsed by git from stdin.
+
+    git is given the bytes only and runs nowhere near the clone, so nothing in
+    them is run and no included file is read. A key's section and name come back
+    in lower case; a setting with no "=" has the value None.
+    """
+    try:
+        result = subprocess.run(
+            [GIT, "config", "--file=-", "--no-includes", "--null", "--list"],
+            input=data,
+            env=git_env("/nonexistent", offline=True),
+            cwd="/",
+            capture_output=True,
+            timeout=GIT_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise Failure("git did not finish in time") from error
+    if result.returncode != 0:
+        raise Failure(f"{shown} is not a config git can read; git status was not run")
+    entries = []
+    for record in result.stdout.decode("utf-8", "surrogateescape").split("\0")[:-1]:
+        key, newline, value = record.partition("\n")
+        entries.append((key, value if newline else None))
+    return entries
+
+
+def git_bool(value: str | None) -> bool | None:
+    """A boolean as git reads one; None for anything else."""
+    if value is None or value.lower() in ("true", "yes", "on", "1"):
+        return True
+    return False if value.lower() in ("false", "no", "off", "0", "") else None
+
+
+def read_settings(git_fd: int, path: str) -> list[tuple[str, str | None]]:
+    """The settings in effect in a git directory, read through the open folder.
 
     Refuses a repository whose settings could be somewhere this does not read.
     """
@@ -326,63 +368,134 @@ def filter_settings(git_fd: int, path: str) -> list[str]:
         pass
     else:
         raise Failure(f"{path} has a commondir file; git status was not run")
-    names: set[str] = set()
-    for file in CONFIG_FILES:
-        text = read_config(git_fd, path, file)
-        if INCLUDE_HEADER.search(text):
-            raise Failure(
-                f"{os.path.join(path, file)} includes another file; git status was not run"
-            )
-        for header in FILTER_HEADER.finditer(text):
-            dotted, quoted = header.groups()
-            parts = [dotted[1:].lower()] if dotted else []
-            if quoted is not None:
-                parts.append(re.sub(r"\\(.)", r"\1", quoted))
-            if parts:
-                names.add(".".join(parts))
-    # `-c name=value` splits at the first "=", so such a filter cannot be named.
-    if len(names) > MAX_FILTERS or any("=" in name for name in names):
-        raise Failure(f"{path} has filters that cannot be switched off; git status was not run")
-    settings = []
-    for name in sorted(names):
-        for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")):
-            settings += ["-c", f"filter.{name}.{key}={value}"]
-    return settings
+    found = []
+    for name in CONFIG_FILES:
+        shown = os.path.join(path, name)
+        data = read_git_file(git_fd, path, name, MAX_CONFIG_BYTES)
+        entries = [] if data is None else parse_config(data, shown)
+        for key, _ in entries:
+            if key == "include.path" or (
+                key.startswith("includeif.") and key.endswith(".path")
+            ):
+                raise Failure(f"{shown} includes another file; git status was not run")
+        found.append(entries)
+    settings, worktree = found
+    enabled = git_bool(dict(settings).get("extensions.worktreeconfig", "false"))
+    return [*settings, *worktree] if enabled else settings
+
+
+def origin_url(settings: list[tuple[str, str | None]]) -> str | None:
+    """The one address of origin, or None when there is not exactly one.
+
+    Only a plain github.com address is given back, so no credential is printed.
+    """
+    urls = {value for key, value in settings if key == "remote.origin.url"}
+    if len(urls) != 1:
+        return None
+    url = urls.pop()
+    return url if url is not None and PLAIN_GITHUB_URL.fullmatch(url) else None
+
+
+def shadow_config(settings: list[tuple[str, str | None]], path: str) -> str:
+    """The config git is given: only what says how the repository is stored.
+
+    Every value written is one of a fixed few, never text from the clone. No
+    filter, include, hook, helper or remote address is carried over.
+    """
+    last = dict(settings)
+    version = last.get("core.repositoryformatversion", "0")
+    if version not in ("0", "1"):
+        raise Failure(f"{path} has a repository format that is not known")
+    core = [f"repositoryformatversion = {version}"]
+    for name in ("filemode", "symlinks", "ignorecase", "precomposeunicode"):
+        if f"core.{name}" in last:
+            value = git_bool(last[f"core.{name}"])
+            if value is not None:
+                core.append(f"{name} = {'true' if value else 'false'}")
+    core += ["bare = false", "fsmonitor = false", "hooksPath = /dev/null"]
+    extensions = []
+    for name, allowed in (("objectformat", ("sha1", "sha256")), ("refstorage", ("files", "reftable"))):
+        value = last.get(f"extensions.{name}")
+        if value in allowed:
+            extensions.append(f"{name} = {value}")
+    partial = last.get("extensions.partialclone") == "origin"
+    if partial:
+        extensions.append("partialclone = origin")
+    sections = [("core", core), ("extensions", extensions)]
+    # A partial clone: objects it left out are expected to be missing. No
+    # address is given and no transport allowed, so nothing is fetched.
+    promisor = "remote.origin.promisor" in last and git_bool(last["remote.origin.promisor"])
+    if partial or promisor:
+        sections.append(('remote "origin"', ["promisor = true"]))
+    return "".join(
+        f"[{header}]\n" + "".join(f"\t{line}\n" for line in lines)
+        for header, lines in sections
+        if lines
+    )
+
+
+@contextlib.contextmanager
+def shadow_git_dir(git_fd: int, path: str, settings: list[tuple[str, str | None]]):
+    """A private git directory standing in for the one held open by `git_fd`.
+
+    agent can change a clone while it is being read, so git is given none of its
+    files by name: the config is written here, HEAD copied, and the rest linked
+    through the open descriptor. Replacing the real directory or its config
+    afterwards changes nothing git does.
+    """
+    head = read_git_file(git_fd, path, "HEAD", MAX_HEAD_BYTES)
+    if head is None:
+        raise Failure(f"{path} has no HEAD")
+    config = shadow_config(settings, path)
+    with tempfile.TemporaryDirectory(prefix=SHADOW_PREFIX) as shadow:
+        with open(os.path.join(shadow, "config"), "w", encoding="ascii") as file:
+            file.write(config)
+        with open(os.path.join(shadow, "HEAD"), "wb") as file:
+            file.write(head)
+        for name in os.listdir(git_fd):
+            if name not in (*LINKED_DIRECTORIES, *LINKED_FILES) and not name.startswith(
+                "sharedindex."
+            ):
+                continue
+            if stat.S_ISLNK(os.stat(name, dir_fd=git_fd, follow_symlinks=False).st_mode):
+                raise Failure(f"{os.path.join(path, name)} is a symlink; git status was not run")
+            os.symlink(f"/proc/self/fd/{git_fd}/{name}", os.path.join(shadow, name))
+        yield shadow
 
 
 class Clone:
     """Read-only git commands in one repository: a clone, or a submodule of it.
 
-    git runs in the work tree held open by `work_fd`. `git_dir` is the way from
-    there to the repository directory held open by `git_fd`.
+    git runs in the work tree held open by `work_fd`, with the shadow git
+    directory `shadow` that leads to the folder held open by `git_fd`.
     """
 
     def __init__(
-        self, path: str, work_fd: int, git_dir: str, git_fd: int, home: str, runner
+        self, path: str, work_fd: int, git_fd: int, shadow: str, home: str, runner
     ) -> None:
         self.path = path
         self.work_fd = work_fd
-        self.git_dir = git_dir
+        self.git_fd = git_fd
+        self.shadow = shadow
         self.home = home
         self.runner = runner
-        # Read before any git command, which refuses a config that is not safe.
-        shown = os.path.normpath(os.path.join(path, git_dir))
-        self.settings = [*STATUS_SETTINGS, *filter_settings(git_fd, shown)]
 
     def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
-        # The git directory and work tree are named, so core.worktree in the
-        # clone's config cannot point git somewhere else.
         argv = [
             GIT,
-            *self.settings,
+            *STATUS_SETTINGS,
             "--no-optional-locks",
-            f"--git-dir={self.git_dir}",
+            f"--git-dir={self.shadow}",
             "--work-tree=.",
             *args,
         ]
         with working_directory(self.work_fd):
             result = self.runner(
-                argv, timeout=GIT_TIMEOUT_SECONDS, home=self.home, offline=True
+                argv,
+                timeout=GIT_TIMEOUT_SECONDS,
+                home=self.home,
+                offline=True,
+                pass_fds=(self.git_fd,),
             )
         if result.returncode not in accept:
             sys.stderr.write(result.stderr or "")
@@ -502,23 +615,22 @@ class Submodules:
                     raise Failure(f"{parent.path} has too many submodules to check")
                 if stat.S_ISDIR(found.st_mode):
                     git_dir = os.path.join(path, ".git")
-                    relative = ".git"
                     held = held_directory(git_dir, ".git", folder_fd)
                 else:
                     target = read_gitfile(folder_fd, os.path.join(path, ".git"))
                     git_dir = os.path.normpath(os.path.join(path, target))
                     if not git_dir.startswith(self.modules + os.sep):
                         raise Failure(f"{path}/.git does not point into .git/modules")
-                    relative = os.path.relpath(git_dir, path)
                     below = ["modules", *git_dir[len(self.modules) + 1 :].split(os.sep)]
                     held = held_below(self.top_git_fd, os.path.dirname(self.modules), below)
                 with held as git_fd:
                     if git_fd is None:
                         raise Failure(f"{git_dir} does not exist")
-                    # The git directory read here is the one git is told to use.
-                    module = Clone(path, folder_fd, relative, git_fd, self.home, self.runner)
-                    if module.dirty() or self.dirty(module, folder_fd, depth + 1):
-                        return True
+                    settings = read_settings(git_fd, git_dir)
+                    with shadow_git_dir(git_fd, git_dir, settings) as shadow:
+                        module = Clone(path, folder_fd, git_fd, shadow, self.home, self.runner)
+                        if module.dirty() or self.dirty(module, folder_fd, depth + 1):
+                            return True
         return False
 
 
@@ -574,18 +686,22 @@ def size_kb(root_fd: int) -> int:
 def clone_status(
     path: str, clone_fd: int, git_fd: int, home: str, runner
 ) -> dict[str, object]:
-    clone = Clone(path, clone_fd, ".git", git_fd, home, runner)
-    submodules = Submodules(path, git_fd, home, runner)
-    return {
-        "exists": True,
-        # The folder as it is spelled on disk.
-        "dir_name": os.path.basename(path),
-        "branch": clone.branch(),
-        "dirty": clone.dirty() or submodules.dirty(clone, clone_fd),
-        "unpushed_branches": clone.unpushed_branches(),
-        "default_branch": clone.default_branch(),
-        "size_kb": size_kb(clone_fd),
-    }
+    git_dir = os.path.join(path, ".git")
+    settings = read_settings(git_fd, git_dir)
+    with shadow_git_dir(git_fd, git_dir, settings) as shadow:
+        clone = Clone(path, clone_fd, git_fd, shadow, home, runner)
+        submodules = Submodules(path, git_fd, home, runner)
+        return {
+            "exists": True,
+            # The folder as it is spelled on disk.
+            "dir_name": os.path.basename(path),
+            "origin_url": origin_url(settings),
+            "branch": clone.branch(),
+            "dirty": clone.dirty() or submodules.dirty(clone, clone_fd),
+            "unpushed_branches": clone.unpushed_branches(),
+            "default_branch": clone.default_branch(),
+            "size_kb": size_kb(clone_fd),
+        }
 
 
 def cmd_workspace_status(args: list[str], runner, root: str) -> int:
@@ -595,6 +711,7 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         return fail("bad repository name")
     status: dict[str, object] = {
         "exists": False,
+        "origin_url": None,
         "branch": None,
         "dirty": False,
         "unpushed_branches": [],

@@ -14,13 +14,17 @@ export interface ActiveWork {
 }
 
 export interface SessionRegistry {
-  /** The work active in a project, if any. Names are compared without case. */
+  /** The work holding a project, reserved or active. Names are compared without case. */
   find(repo: string): ActiveWork | undefined;
-  /** The work registered under an id, if any. */
+  /** The work registered under an id, reserved or active. */
   findById(id: string): ActiveWork | undefined;
-  /** False when the project, the key or the id is taken. */
+  /** Registers work that is active at once. False when the project, key or id is taken. */
   register(work: ActiveWork): boolean;
-  /** Ends one session of one item, and returns it if it was still there. */
+  /** Holds the project for work still starting. False when anything is taken. */
+  reserve(work: ActiveWork): boolean;
+  /** Makes a reservation active. False when it is no longer there. */
+  commit(work: ActiveWork): boolean;
+  /** Ends one session of one item, reserved or active, and returns it if it was still there. */
   release(key: string, id: string): ActiveWork | undefined;
 }
 
@@ -44,12 +48,20 @@ export class ActiveWorkStore implements SessionRegistry {
   }
 
   register(work: ActiveWork): boolean {
+    return this.insert(work, "active");
+  }
+
+  reserve(work: ActiveWork): boolean {
+    return this.insert(work, "reserved");
+  }
+
+  commit(work: ActiveWork): boolean {
     const result = this.db
       .prepare(
-        "INSERT INTO active_work (repo, key, session_id, started_at) VALUES (?, ?, ?, ?) " +
-          "ON CONFLICT DO NOTHING",
+        "UPDATE active_work SET state = 'active' " +
+          "WHERE key = ? AND session_id = ? AND state = 'reserved'",
       )
-      .run(work.repo, work.key, work.id, new Date(this.now()).toISOString());
+      .run(work.key, work.id);
     return result.changes === 1;
   }
 
@@ -60,5 +72,15 @@ export class ActiveWorkStore implements SessionRegistry {
           "RETURNING session_id AS id, key, repo",
       )
       .get(key, id) as ActiveWork | undefined;
+  }
+
+  private insert(work: ActiveWork, state: "reserved" | "active"): boolean {
+    const result = this.db
+      .prepare(
+        "INSERT INTO active_work (repo, key, session_id, state, started_at) " +
+          "VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+      )
+      .run(work.repo, work.key, work.id, state, new Date(this.now()).toISOString());
+    return result.changes === 1;
   }
 }

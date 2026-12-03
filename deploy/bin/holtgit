@@ -1,5 +1,5 @@
 #!/bin/sh
-# git for the clones shared with the agent user, in /home/agent/oss-contrib.
+# git for the clones shared with the agent user, in /srv/holt/oss-contrib.
 # agent can write inside their .git directories, so this turns off the hooks,
 # the file system monitor, the pager and a replaced ssh command:
 #

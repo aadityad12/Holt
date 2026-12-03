@@ -89,20 +89,30 @@ export class PendingStore {
    */
   insert(key: string, action: string, dryRun = false): PendingActionDto | undefined {
     this.sweep();
-    try {
-      const result = this.db
-        .prepare(
-          "INSERT INTO pending_actions (key, action, dispatched_at, status, dry_run) " +
-            "VALUES (?, ?, ?, 'dispatched', ?)",
-        )
-        .run(key, action, this.timestamp(), dryRun ? 1 : 0);
-      return this.get(Number(result.lastInsertRowid));
-    } catch (error) {
-      if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
+    return this.transaction(() => {
+      // GitHub ignores case in names, so `O/R#1` is the item `o/r#1`. The index
+      // compares case, so this does not rest on it alone.
+      const busy = this.db
+        .prepare(`SELECT 1 FROM pending_actions WHERE key = ? COLLATE NOCASE AND ${UNFINISHED}`)
+        .get(key);
+      if (busy !== undefined) {
         return undefined;
       }
-      throw error;
-    }
+      try {
+        const result = this.db
+          .prepare(
+            "INSERT INTO pending_actions (key, action, dispatched_at, status, dry_run) " +
+              "VALUES (?, ?, ?, 'dispatched', ?)",
+          )
+          .run(key, action, this.timestamp(), dryRun ? 1 : 0);
+        return this.get(Number(result.lastInsertRowid));
+      } catch (error) {
+        if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
+          return undefined;
+        }
+        throw error;
+      }
+    });
   }
 
   get(id: number): PendingActionDto | undefined {

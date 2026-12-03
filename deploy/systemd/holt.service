@@ -54,25 +54,20 @@ UMask=0077
 # the agent user (see #2), and NoNewPrivileges=yes would stop sudo from
 # working. The sudoers rule limits holt to that one program instead.
 ProtectSystem=strict
-# ProtectHome=tmpfs and PrivateTmp=yes also apply to the `sudo agentctl`
-# children Holt starts. They see an empty /home, which still hides /home/<owner>
-# and the rest of /home/agent, with only the shared clones mounted back in, and
-# holt's private /tmp. Unix permissions (agent:contrib 2775) still stop holt
-# itself from writing in the clones.
-# The bind source is /srv/holt/oss-contrib, not the path under /home: /srv/holt
-# belongs to root, so agent cannot swap the source for a symlink and make
-# systemd mount another folder here. agent owns /home/agent, and could. The
-# folder is the same one that the host mounts at /home/agent/oss-contrib
-# (deploy/systemd/oss-contrib.mount). The agent-sessions issue (#14)
-# will still revisit PrivateTmp=yes and NotifyAccess=all, and /home/agent for
+# ProtectHome=yes and PrivateTmp=yes also apply to the `sudo agentctl` children
+# Holt starts. They cannot see /home at all, and see holt's private /tmp. The
+# shared clones are in /srv/holt/oss-contrib, outside /home. They are listed in
+# ReadWritePaths= so that agentctl, running as agent, can write there; holt
+# itself cannot, as the folder is agent:contrib 2770 and holt's ACL entry only
+# reads. The folder must exist when the service starts, so run provision.sh
+# first. The agent-sessions issue (#14) will still revisit these two settings for
 # tmux and agent sessions.
 # NotifyAccess=all lets any process in this cgroup send notifications. Before
 # running agent sessions here, give them a separate scope or have the main
 # process notify systemd directly and set NotifyAccess=main.
-ProtectHome=tmpfs
-BindPaths=/srv/holt/oss-contrib:/home/agent/oss-contrib
+ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/holt /home/agent/oss-contrib
+ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib
 ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes

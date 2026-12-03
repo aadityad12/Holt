@@ -10,10 +10,13 @@ CREATE TABLE workspaces (
   last_used_at TEXT NOT NULL
 ) STRICT;
 
--- The primary key lets one project have one row.
+-- The primary key lets one project have one row. A row is 'reserved' from before
+-- the scout is told of the work until it has answered, so no second start and no
+-- crash in between can leave the item paired with nothing holding the project.
 CREATE TABLE active_work (
   repo TEXT PRIMARY KEY COLLATE NOCASE,
   key TEXT NOT NULL UNIQUE COLLATE NOCASE,
   session_id TEXT NOT NULL UNIQUE,
+  state TEXT NOT NULL CHECK (state IN ('reserved', 'active')),
   started_at TEXT NOT NULL
 ) STRICT;

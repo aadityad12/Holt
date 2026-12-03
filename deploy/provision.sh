@@ -161,6 +161,20 @@ ensure_agent_line() {
   fi
 }
 
+# ensure_owner_line FILE LINE: append LINE to a file of the owner's, as the owner
+ensure_owner_line() {
+  local path=$1 line=$2
+  if ! runuser -u "$OWNER" -- grep -Fqx -- "$line" "$path" 2>/dev/null; then
+    # shellcheck disable=SC2016 # $1/$2 expand inside sh -c, not here
+    runuser -u "$OWNER" -- sh -c '
+      # A last line with no newline would swallow the new one.
+      [ ! -s "$1" ] || [ -z "$(tail -c1 "$1")" ] || echo >>"$1"
+      printf "%s\n" "$2" >>"$1"
+    ' _ "$path" "$line"
+    changed
+  fi
+}
+
 # ensure_agent_file SRC DEST MODE: copy SRC to DEST inside /home/agent as agent
 ensure_agent_file() {
   local src=$1 dest=$2 mode=$3
@@ -376,48 +390,34 @@ step_users() {
   done
 }
 
-# The clones are kept under /srv/holt, which only root can change, so agent
-# cannot put a symlink where holt.service takes its bind source from. A bind
-# mount shows the same folder to the owner and agent at /home/agent/oss-contrib.
+# The one folder of the clones. /srv/holt belongs to root, so neither agent nor
+# holt can rename it or put a symlink in its place, and nothing is mounted. Only
+# agent and group contrib can write there; holt can read, for the clone audit,
+# and every other user is kept out.
 ensure_shared_clones() {
-  local source=/srv/holt/oss-contrib clones=/home/agent/oss-contrib
-  local mount_unit='home-agent-oss\x2dcontrib.mount'
-  local unit=/etc/systemd/system/$mount_unit reload=0 held
+  local clones=/srv/holt/oss-contrib old=/home/agent/oss-contrib held acl entry missing=0
 
-  ensure_dir "$source" agent contrib 2775
-  # Default ACL so files created by agent or owner stay group-writable by contrib
-  if ! getfacl -dcp "$source" 2>/dev/null | grep -qx 'group:contrib:rwx'; then
-    setfacl -d -m g:contrib:rwx,m:rwx "$source"
-    changed
-  fi
-
-  # The mount point is inside /home/agent, so it is made as agent.
-  refuse_symlink "$clones"
-  if [[ ! -d $clones ]]; then
-    runuser -u agent -- install -d -m 755 "$clones"
-    changed
-  fi
-  if ! mountpoint -q "$clones"; then
-    held=$(runuser -u agent -- ls -A "$clones")
+  # Clones from before are not moved by root: the operator moves them.
+  if [[ ! -L $old && -d $old ]]; then
+    held=$(runuser -u agent -- ls -A "$old")
     [[ -z $held ]] ||
-      die "$clones holds files that the mount would hide: move everything in it to $source, then run this again"
+      die "$old still holds files: move your clones from there into $clones, then run this again"
   fi
 
-  refuse_symlink "$unit"
-  cmp -s "$SYSTEMD_FILES_DIR/oss-contrib.mount" "$unit" || reload=1
-  ensure_file "$SYSTEMD_FILES_DIR/oss-contrib.mount" "$unit" root root 0644
-  ((reload == 0)) || systemctl daemon-reload
-  if ! systemctl is-enabled --quiet "$mount_unit"; then
-    systemctl enable --quiet "$mount_unit"
+  ensure_dir "$clones" agent contrib 2770
+  refuse_symlink "$clones"
+  # The default entries make what agent or the owner creates writable by group
+  # contrib and readable by holt, and give other users nothing.
+  acl=$(getfacl -cp "$clones")
+  for entry in user:holt:r-x group:contrib:rwx mask::rwx default:user:holt:r-x \
+    default:group:contrib:rwx default:mask::rwx default:other::---; do
+    grep -qx "$entry" <<<"$acl" || missing=1
+  done
+  if ((missing)); then
+    setfacl -m u:holt:rx,g:contrib:rwx,m:rwx \
+      -m d:u:holt:rX,d:g:contrib:rwx,d:m:rwx,d:o::--- "$clones"
     changed
   fi
-  if ! mountpoint -q "$clones"; then
-    refuse_symlink "$clones"
-    systemctl start "$mount_unit"
-    changed
-  fi
-  # agent could have swapped the mount point in the meantime.
-  [[ ! -L $clones && $clones -ef $source ]] || die "$clones is not the mount of $source"
 }
 
 step_folders() {
@@ -425,11 +425,6 @@ step_folders() {
   ensure_dir /etc/holt root holt 750
   ensure_dir /etc/holt/credentials root root 700
   ensure_dir /home/agent agent agent 750
-  # group contrib may pass through /home/agent (not list it) to reach the clones
-  if ! getfacl -cp /home/agent 2>/dev/null | grep -qx 'group:contrib:--x'; then
-    setfacl -m g:contrib:--x /home/agent
-    changed
-  fi
 
   ensure_dir /srv/holt root root 755
   ensure_shared_clones
@@ -438,7 +433,7 @@ step_folders() {
   # symlink attacks against root.
   local rc
   for rc in /home/agent/.profile /home/agent/.bashrc; do
-    ensure_agent_line "$rc" 'export OSS_CONTRIB_DIR=/home/agent/oss-contrib'
+    ensure_agent_line "$rc" 'export OSS_CONTRIB_DIR=/srv/holt/oss-contrib'
     ensure_agent_line "$rc" "export PATH=\"$AGENT_CLI_PREFIX/bin:\$PATH\""
     ensure_agent_line "$rc" 'export DISABLE_AUTOUPDATER=1'
   done
@@ -513,12 +508,12 @@ step_bridge() {
   visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
 }
 
-# What the owner needs to use the clones in /home/agent/oss-contrib that agent
-# owns: the holtgit wrapper, and git's permission to work in them.
+# What the owner needs to use the clones in /srv/holt/oss-contrib that agent
+# owns: the holtgit wrapper, git's permission to work in them, and where they are.
 step_workspaces() {
   ensure_file "$SCRIPT_DIR/bin/holtgit" /usr/local/bin/holtgit root root 0755
   if [[ -z $OWNER || $OWNER == root ]]; then
-    skipped "no non-root owner user: git safe.directory was not set for the shared clones"
+    skipped "no non-root owner user: git safe.directory and OSS_CONTRIB_DIR were not set"
     return
   fi
   local home git_version
@@ -527,13 +522,16 @@ step_workspaces() {
   # Run as the owner, so root never writes inside the owner's home.
   local owner_git=(runuser -u "$OWNER" -- env -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME
     "HOME=$home" git -C / config --global)
-  local pattern='/home/agent/oss-contrib/*' current
+  local pattern='/srv/holt/oss-contrib/*' current rc
   # exit status 1 means the key is not set at all
   current=$("${owner_git[@]}" --get-all safe.directory || [[ $? -eq 1 ]])
   if ! grep -Fqx -- "$pattern" <<<"$current"; then
     "${owner_git[@]}" --add safe.directory "$pattern"
     changed
   fi
+  for rc in "$home/.profile" "$home/.bashrc"; do
+    ensure_owner_line "$rc" 'export OSS_CONTRIB_DIR=/srv/holt/oss-contrib'
+  done
   git_version=$(git --version | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
   if ! dpkg --compare-versions "$git_version" ge 2.46; then
     WARNINGS+=("git $git_version does not match 'safe.directory = $pattern' (needs git 2.46 or newer): add each clone by name, or install a newer git")

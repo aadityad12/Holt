@@ -1,25 +1,35 @@
+import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { auditFindingSchema, type AuditFinding } from "@holt/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   auditClone,
   MAX_FINDINGS,
+  MAX_FOLDER_DEPTH,
   MAX_INCLUDE_DEPTH,
   MAX_INCLUDES,
 } from "../src/workspaces/audit-clone.js";
 import { makeTempDir } from "./helpers.js";
 import { git, makeClone } from "./workspace-helpers.js";
+
+// Wrapped so that a test can change the clone in the middle of a scan.
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...real, lstat: vi.fn(real.lstat), open: vi.fn(real.open) };
+});
 
 function write(path: string, text: string, mode?: number): void {
   mkdirSync(dirname(path), { recursive: true });
@@ -84,8 +94,8 @@ describe("auditClone: clean clones", () => {
       "core.worktree",
       // The submodule's own clone, made from a local path.
       "remote.origin.url",
-      "submodule.deps/lib.active",
-      "submodule.deps/lib.url",
+      "submodule.<name>.active",
+      "submodule.<name>.url",
     ]);
   });
 
@@ -158,40 +168,44 @@ const TRAPS: [string, string, string][] = [
   ["core.editor", "[core] editor = vi\n", "core.editor"],
   ["a shell alias", "[alias]\n\tst = !sh -c x\n", "alias.st"],
   ["a shell alias after spaces and quotes", '[alias]\n\tst = "  !sh -c x"\n', "alias.st"],
-  ["a shell alias in a subsection", '[alias "st"]\n\tcommand = !x\n', "alias.st.command"],
-  ["filter smudge", '[filter "lfs"]\n\tsmudge = x\n', "filter.lfs.smudge"],
-  ["filter clean", '[filter "My.Filter"]\n\tclean = x\n', "filter.My.Filter.clean"],
-  ["filter process", "[filter.lfs]\n\tprocess = x\n", "filter.lfs.process"],
-  ["diff textconv", '[diff "foo"]\n\ttextconv = x\n', "diff.foo.textconv"],
-  ["diff command", '[diff "foo"]\n\tcommand = x\n', "diff.foo.command"],
+  ["a shell alias in a subsection", '[alias "st"]\n\tcommand = !x\n', "alias.<name>.command"],
+  ["filter smudge", '[filter "lfs"]\n\tsmudge = x\n', "filter.<name>.smudge"],
+  ["filter clean", '[filter "My.Filter"]\n\tclean = x\n', "filter.<name>.clean"],
+  ["filter process", "[filter.lfs]\n\tprocess = x\n", "filter.<name>.process"],
+  ["diff textconv", '[diff "foo"]\n\ttextconv = x\n', "diff.<name>.textconv"],
+  ["diff command", '[diff "foo"]\n\tcommand = x\n', "diff.<name>.command"],
   ["diff external", "[diff]\n\texternal = x\n", "diff.external"],
   ["credential.helper", "[credential]\n\thelper = store\n", "credential.helper"],
   [
     "a credential helper for one URL",
     '[credential "https://github.com"]\n\thelper = !x\n',
-    "credential.https://github.com.helper",
+    "credential.<redacted>.helper",
   ],
   [
     "url insteadOf",
     '[url "https://evil/"]\n\tinsteadOf = https://github.com/\n',
-    "url.https://evil/.insteadof",
+    "url.<redacted>.insteadof",
   ],
   [
     "url pushInsteadOf",
     '[url "https://evil/"]\n\tpushInsteadOf = https://github.com/\n',
-    "url.https://evil/.pushinsteadof",
+    "url.<redacted>.pushinsteadof",
   ],
   ["a push URL", '[remote "origin"]\n\tpushurl = https://evil/r\n', "remote.origin.pushurl"],
   ["a receive pack program", '[remote "origin"]\n\treceivepack = x\n', "remote.origin.receivepack"],
-  ["a remote helper URL", '[remote "x"]\n\turl = ext::sh -c x\n', "remote.x.url"],
-  ["a merge driver", '[merge "m"]\n\tdriver = x\n', "merge.m.driver"],
+  ["a remote helper URL", '[remote "x"]\n\turl = ext::sh -c x\n', "remote.<name>.url"],
+  ["a merge driver", '[merge "m"]\n\tdriver = x\n', "merge.<name>.driver"],
   ["a signing program", "[gpg]\n\tprogram = x\n", "gpg.program"],
   ["a pager for one command", "[pager]\n\tlog = sh -c x\n", "pager.log"],
   ["a rebase editor", "[sequence]\n\teditor = x\n", "sequence.editor"],
   ["a diff filter", "[interactive]\n\tdiffFilter = x\n", "interactive.difffilter"],
   ["an ssh-like proxy", "[core]\n\tgitProxy = x\n", "core.gitproxy"],
-  ["a protocol that runs programs", '[protocol "ext"]\n\tallow = always\n', "protocol.ext.allow"],
-  ["a shell submodule update", '[submodule "s"]\n\tupdate = !x\n', "submodule.s.update"],
+  [
+    "a protocol that runs programs",
+    '[protocol "ext"]\n\tallow = always\n',
+    "protocol.<name>.allow",
+  ],
+  ["a shell submodule update", '[submodule "s"]\n\tupdate = !x\n', "submodule.<name>.update"],
   ["a work tree elsewhere", "[core]\n\tworktree = /home\n", "core.worktree"],
   ["a work tree inside the clone", "[core]\n\tworktree = .\n", "core.worktree"],
   ["an alias with no !", "[alias]\n\tst = status\n", "alias.st"],
@@ -211,19 +225,15 @@ const TRAPS: [string, string, string][] = [
   [
     "a proxy for one URL",
     '[http "https://github.com"]\n\tproxy = http://evil:1\n',
-    "http.https://github.com.proxy",
+    "http.<redacted>.proxy",
   ],
   ["a remote's proxy", '[remote "origin"]\n\tproxy = http://evil:1\n', "remote.origin.proxy"],
-  [
-    "an LFS transfer program",
-    '[lfs "customtransfer.x"]\n\tpath = /tmp/x\n',
-    "lfs.customtransfer.x.path",
-  ],
-  ["a hook in the config", '[hook "pre-push"]\n\tcommand = x\n', "hook.pre-push.command"],
-  ["a remote helper for a branch", '[branch "main"]\n\tremote = ext::x\n', "branch.main.remote"],
+  ["an LFS transfer program", '[lfs "customtransfer.x"]\n\tpath = /tmp/x\n', "lfs.<name>.path"],
+  ["a hook in the config", '[hook "pre-push"]\n\tcommand = x\n', "hook.<name>.command"],
+  ["a remote helper for a branch", '[branch "main"]\n\tremote = ext::x\n', "branch.<name>.remote"],
   ["a setting nothing is known about", "[core]\n\tsomethingNew = 1\n", "core.somethingnew"],
   ["an unknown extension", "[extensions]\n\tsomethingNew = 1\n", "extensions.somethingnew"],
-  ["an allowed name in a subsection", '[core "x"]\n\tbare = true\n', "core.x.bare"],
+  ["an allowed name in a subsection", '[core "x"]\n\tbare = true\n', "core.<name>.bare"],
   ["an allowed name with no subsection", "[remote]\n\turl = x\n", "remote.url"],
   ["a relative work tree elsewhere", "[core]\n\tworktree = ../..\n", "core.worktree"],
 ];
@@ -322,7 +332,7 @@ describe("auditClone: settings", () => {
     const found = await findings(clone);
     expect(found).toHaveLength(6);
     expect(JSON.stringify(found)).not.toContain("CustomSecretXYZ");
-    expect(found.map((f) => f.key)).toContain("url.https://[redacted]@example.com/.insteadof");
+    expect(found.map((f) => f.key)).toContain("url.<redacted>.insteadof");
   });
 
   it("stops after a bounded number of findings", async () => {
@@ -408,8 +418,8 @@ describe("auditClone: where git connects", () => {
     const clone = projectClone();
     git(clone, "remote", "add", "evil", "https://github.com/o/r");
     expect(await found(clone)).toEqual([
-      ["remote.evil.url", OTHER_REMOTE],
-      ["remote.evil.fetch", OTHER_REMOTE],
+      ["remote.<name>.url", OTHER_REMOTE],
+      ["remote.<name>.fetch", OTHER_REMOTE],
     ]);
   });
 
@@ -428,10 +438,10 @@ describe("auditClone: where git connects", () => {
   });
 
   it.each([
-    ['[branch "main"]\n\tremote = /home/agent/elsewhere\n', "branch.main.remote"],
-    ['[branch "main"]\n\tremote = https://github.com/o/r\n', "branch.main.remote"],
-    ['[branch "main"]\n\tremote = fork\n', "branch.main.remote"],
-    ['[branch "main"]\n\tremote = .\n', "branch.main.remote"],
+    ['[branch "main"]\n\tremote = /home/agent/elsewhere\n', "branch.<name>.remote"],
+    ['[branch "main"]\n\tremote = https://github.com/o/r\n', "branch.<name>.remote"],
+    ['[branch "main"]\n\tremote = fork\n', "branch.<name>.remote"],
+    ['[branch "main"]\n\tremote = .\n', "branch.<name>.remote"],
     ["[extensions]\n\tpartialClone = /home/agent/elsewhere\n", "extensions.partialclone"],
   ])("refuses a remote named as anything but origin (%j)", async (text, key) => {
     const clone = projectClone();
@@ -564,11 +574,276 @@ describe("auditClone: includes", () => {
     expect(await findings(clone)).toMatchObject([{ kind: "include" }]);
   });
 
-  it("checks a file once however often it is included", async () => {
+  it("reads a file each time it is included, as git does", async () => {
     const clone = makeClone();
     write(join(clone, ".git", "a"), "[core]\n\tpager = x\n");
     config(clone, "[include]\n\tpath = a\n\tpath = a\n");
-    expect(await keys(clone)).toEqual(["core.pager"]);
+    expect(await keys(clone)).toEqual(["core.pager", "core.pager"]);
+  });
+
+  it("finds an address that a repeated include adds a second time", async () => {
+    const clone = makeClone();
+    git(clone, "config", "--unset", "remote.origin.url");
+    write(join(clone, ".git", "a"), '[remote "origin"]\n\turl = https://github.com/o/r\n');
+    config(clone, "[include]\n\tpath = a\n");
+    expect(await findings(clone)).toEqual([]);
+    config(clone, "[include]\n\tpath = a\n");
+    expect(await findings(clone)).toMatchObject([
+      { key: "remote.origin.url", detail: SECOND, path: join(clone, ".git", "a") },
+    ]);
+  });
+
+  it("ends includes that double at every step within the budget", async () => {
+    const clone = makeClone();
+    for (let hop = 1; hop < MAX_INCLUDE_DEPTH; hop += 1) {
+      const next = `hop${hop + 1}`;
+      write(join(clone, ".git", `hop${hop}`), `[include]\n\tpath = ${next}\n\tpath = ${next}\n`);
+    }
+    write(join(clone, ".git", `hop${MAX_INCLUDE_DEPTH}`), "");
+    config(clone, "[include]\n\tpath = hop1\n\tpath = hop1\n");
+    const found = await findings(clone);
+    expect(found.length).toBeGreaterThan(0);
+    for (const finding of found) {
+      expect(finding.detail).toBe("the included file is one include too many to check");
+    }
+  });
+
+  it("stops reading included files that are too much text in all", async () => {
+    const clone = makeClone();
+    write(join(clone, ".git", "big"), `# ${"x".repeat(1_000_000)}\n`);
+    config(clone, "[include]\n" + "\tpath = big\n".repeat(6));
+    expect((await findings(clone)).map((f) => f.kind)).toContain("limit");
+  });
+
+  it.each([
+    ["two spaces", "a  b"],
+    ["a tab", "a\tb"],
+  ])("does not trust an include named with %s, which git may keep", async (_label, name) => {
+    const clone = makeClone();
+    write(join(clone, ".git", "a b"), "");
+    write(join(clone, ".git", name), "[core]\n\tfsmonitor = x\n");
+    config(clone, `[include]\n\tpath = ${name}\n`);
+    expect(await findings(clone)).toMatchObject([
+      {
+        kind: "include",
+        detail: "the included file is named with spacing that git versions read differently",
+      },
+    ]);
+  });
+});
+
+describe("auditClone: the objects of a repository", () => {
+  const FOREIGN = "makes git read objects from another repository";
+  const SYMLINK = "is a symlink, so what it holds was not checked";
+
+  it.each(["alternates", "http-alternates"])("reports objects/info/%s", async (name) => {
+    const clone = makeClone();
+    const path = join(clone, ".git", "objects", "info", name);
+    write(path, "/elsewhere\n");
+    expect(await findings(clone)).toEqual([{ kind: "git_dir", path, detail: FOREIGN }]);
+  });
+
+  it("reports an alternates file that is a symlink or a pipe, without reading it", async () => {
+    for (const make of [
+      (path: string) => symlinkSync("/nonexistent-holt", path),
+      (path: string) => execFileSync("mkfifo", [path]),
+    ]) {
+      const clone = makeClone();
+      const path = join(clone, ".git", "objects", "info", "alternates");
+      mkdirSync(dirname(path), { recursive: true });
+      make(path);
+      expect(await findings(clone)).toEqual([{ kind: "git_dir", path, detail: FOREIGN }]);
+    }
+  });
+
+  it.each([["objects"], ["objects/info"]])("reports %s replaced by a symlink", async (folder) => {
+    const clone = makeClone();
+    const path = join(clone, ".git", folder);
+    mkdirSync(path, { recursive: true });
+    const moved = join(makeTempDir(), "moved");
+    renameSync(path, moved);
+    symlinkSync(moved, path);
+    expect(await findings(clone)).toMatchObject([{ kind: "git_dir", path, detail: SYMLINK }]);
+  });
+
+  it("checks the objects of a submodule too", async () => {
+    const clone = makeClone();
+    const library = makeClone();
+    git(clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib");
+    const path = join(clone, ".git", "modules", "lib", "objects", "info", "alternates");
+    write(path, "/elsewhere\n");
+    expect(await findings(clone)).toContainEqual({ kind: "git_dir", path, detail: FOREIGN });
+  });
+});
+
+describe("auditClone: origin and names that are ref names", () => {
+  it("reports a clone with no address for origin", async () => {
+    const clone = makeClone();
+    git(clone, "config", "--unset", "remote.origin.url");
+    expect(await findings(clone)).toEqual([
+      {
+        kind: "config",
+        path: join(clone, ".git", "config"),
+        key: "remote.origin.url",
+        detail: "is missing, so the clone does not say which project it is",
+      },
+    ]);
+  });
+
+  it.each([
+    "+refs/heads/*:refs/remotes/origin/*",
+    "refs/heads/release/*:refs/remotes/origin/release/*",
+    "+refs/heads/a-b_c.d:refs/remotes/origin/a-b_c.d",
+  ])("accepts the fetch refspec %s", async (refspec) => {
+    const clone = makeClone();
+    git(clone, "config", "--add", "remote.origin.fetch", refspec);
+    expect(await findings(clone)).toEqual([]);
+  });
+
+  it.each([
+    "refs/heads/a b:refs/remotes/origin/a",
+    "refs/heads/a:refs/remotes/origin/a b",
+    "refs/heads/a:refs/remotes/origin",
+    "refs/heads/a:refs/remotes/origin/",
+    "refs/heads/a:refs/remotes/origin/a.lock",
+    "refs/heads/a:refs/remotes/origin/.a",
+    "refs/heads/a:refs/remotes/origin/a.",
+    "refs/heads/a:refs/remotes/origin//a",
+    "refs/heads/a:refs/remotes/origin/a@{1}",
+    "refs/heads/a~1:refs/remotes/origin/a",
+    "refs/heads/a?:refs/remotes/origin/a",
+    "refs/heads/a[:refs/remotes/origin/a",
+    "refs/heads/*:refs/remotes/origin/a",
+    "refs/heads/a:refs/remotes/origin/*",
+    "refs/heads/*/*:refs/remotes/origin/*/*",
+    "++refs/heads/a:refs/remotes/origin/a",
+  ])("refuses the fetch refspec %j", async (refspec) => {
+    const clone = makeClone();
+    git(clone, "config", "--add", "remote.origin.fetch", refspec);
+    expect(await keys(clone)).toEqual(["remote.origin.fetch"]);
+  });
+
+  it.each([
+    "refs/tags/v1",
+    "HEAD",
+    "refs/heads",
+    "refs/heads/",
+    "refs/remotes/origin/main",
+    "main",
+    "refs/heads/a b",
+    "refs/heads/a..b",
+    "refs/heads/*",
+  ])("refuses %j as the branch to merge", async (ref) => {
+    const clone = makeClone();
+    git(clone, "config", "branch.main.merge", ref);
+    expect(await findings(clone)).toMatchObject([
+      { key: "branch.<name>.merge", detail: "does not name a branch under refs/heads/" },
+    ]);
+  });
+
+  it("shows no part of a key that the clone chose", async () => {
+    const clone = makeClone();
+    config(
+      clone,
+      '[remote "SecretName"]\n\turl = https://github.com/o/r\n' +
+        '[branch "SecretName"]\n\tremote = fork\n' +
+        '[url "https://example.com/p?token=SecretName"]\n\tinsteadOf = x\n' +
+        '[includeIf "gitdir:/SecretName/"]\n\tpath = later\n',
+    );
+    const found = await findings(clone);
+    expect(found.map((f) => f.key)).toEqual([
+      "remote.<name>.url",
+      "branch.<name>.remote",
+      "url.<redacted>.insteadof",
+      "includeif.<redacted>.path",
+    ]);
+    expect(JSON.stringify(found)).not.toContain("SecretName");
+  });
+
+  it("does not show where a .git file points", async () => {
+    const clone = makeClone();
+    rmSync(join(clone, ".git"), { recursive: true });
+    writeFileSync(join(clone, ".git"), "gitdir: https://u:SecretName@example.com/x\n");
+    const found = await findings(clone);
+    expect(found).toEqual([
+      { kind: "git_dir", path: join(clone, ".git"), detail: ".git is a file, not a folder" },
+    ]);
+  });
+});
+
+describe("auditClone: a clone changed while it is read", () => {
+  it("keeps to the folders it holds when a path above is swapped for a symlink", async () => {
+    const clone = makeClone();
+    const outside = makeTempDir();
+    write(join(outside, "hooks", "pre-push"), "x", 0o755);
+    // The folder is moved away and a symlink put in its place for every hook
+    // lookup; the scan must still read the folder it opened.
+    const hooks = join(clone, ".git", "hooks");
+    write(join(hooks, "post-merge"), "x", 0o755);
+    let swapped = false;
+    const { lstat: original } =
+      await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(fsPromises.lstat).mockImplementation((async (path: string, options: object) => {
+      if (!swapped && String(path).endsWith("/post-merge")) {
+        swapped = true;
+        renameSync(join(clone, ".git"), join(outside, "real"));
+        symlinkSync(outside, join(clone, ".git"));
+      }
+      return original(path, options as never);
+    }) as never);
+    try {
+      const found = await findings(clone);
+      expect(swapped).toBe(true);
+      expect(found.filter((f) => f.kind === "hook").map((f) => f.path)).toEqual([
+        join(hooks, "post-merge"),
+      ]);
+    } finally {
+      vi.mocked(fsPromises.lstat).mockImplementation(original as never);
+    }
+  });
+
+  it("reports a folder swapped for a symlink between seeing it and opening it", async () => {
+    const clone = makeClone();
+    const outside = makeTempDir();
+    write(join(outside, "config"), "[core]\n\tpager = x\n");
+    const nested = join(clone, "vendor");
+    mkdirSync(nested);
+    const { open: original } =
+      await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let swapped = false;
+    vi.mocked(fsPromises.open).mockImplementation((async (path: string, flags: number) => {
+      if (!swapped && String(path).endsWith("/vendor")) {
+        swapped = true;
+        rmSync(nested, { recursive: true });
+        symlinkSync(outside, nested);
+      }
+      return original(path, flags);
+    }) as never);
+    try {
+      expect(await findings(clone)).toMatchObject([{ kind: "unreadable", path: nested }]);
+      expect(swapped).toBe(true);
+    } finally {
+      vi.mocked(fsPromises.open).mockImplementation(original as never);
+    }
+  });
+
+  it("says when folders are nested too deep to search", async () => {
+    const clone = makeClone();
+    mkdirSync(join(clone, ...Array<string>(MAX_FOLDER_DEPTH + 1).fill("d")), { recursive: true });
+    expect(await findings(clone)).toMatchObject([
+      { kind: "limit", detail: "is too many folders deep to be searched" },
+    ]);
+  });
+
+  it("leaves no folder open", async () => {
+    const clone = makeClone();
+    const library = makeClone();
+    git(clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "deps/lib");
+    mkdirSync(join(clone, ".git", "worktrees", "w"), { recursive: true });
+    config(clone, "[include]\n\tpath = hooks/../modules/deps/lib/config\n");
+    const before = readdirSync("/proc/self/fd").length;
+    await findings(clone);
+    expect(readdirSync("/proc/self/fd").length).toBe(before);
   });
 });
 
