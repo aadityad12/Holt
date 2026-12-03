@@ -16,6 +16,7 @@ export const DISPATCH_TIMEOUT_MS = 15_000;
 export const BUSY_ERROR = "an action is already running for this item";
 export const NO_CREDENTIAL_ERROR = "the github-dispatch credential is not configured";
 export const NO_AUDIT_ERROR = "the audit log could not be written, so nothing was sent";
+export const UNCONFIRMED_ERROR = "GitHub did not confirm the request; check GitHub";
 
 const MAX_ERROR_CHARS = 300;
 /** Audit fields are bounded so a row's detail never has to be cut. */
@@ -33,7 +34,14 @@ export interface SendOptions {
   timeoutMs?: number;
 }
 
-export type SendResult = { ok: true } | { ok: false; error: string };
+/**
+ * `refused`: GitHub answered and did not accept it. `uncertain`: no answer came,
+ * so GitHub may have started the workflow all the same.
+ */
+export type SendResult =
+  | { ok: true }
+  | { ok: false; kind: "refused"; status: number; error: string }
+  | { ok: false; kind: "uncertain"; error: string };
 
 function failureText(error: unknown): string {
   if (error instanceof Error && error.name === "TimeoutError") {
@@ -68,11 +76,12 @@ export async function sendDispatch(inputs: ActInputs, options: SendOptions): Pro
     });
     // GitHub's error text must not reach a log or a client.
     await response.body?.cancel().catch(() => undefined);
-    return response.status === 204
+    const { status } = response;
+    return status === 204
       ? { ok: true }
-      : { ok: false, error: `GitHub refused the request (${response.status})` };
+      : { ok: false, kind: "refused", status, error: `GitHub refused the request (${status})` };
   } catch (error) {
-    return { ok: false, error: failureText(error) };
+    return { ok: false, kind: "uncertain", error: failureText(error) };
   }
 }
 
@@ -80,7 +89,10 @@ export interface DispatchContext {
   /** Who asked: from the session or the operating system, never from the request. */
   actor: string;
   peer?: string;
-  /** Only `holt-admin` sets this. A dry run changes nothing, so it is not tracked. */
+  /**
+   * Only `holt-admin` sets this. A dry run changes nothing: it blocks no action
+   * and is not listed, and is followed only so its run is not taken for another.
+   */
   dryRun?: boolean;
   /** More audit detail, such as `sudo_user`. */
   auditDetail?: Readonly<Record<string, string>>;
@@ -96,7 +108,7 @@ export interface ActionDispatcherOptions extends Omit<SendOptions, "credential">
   /** The effective allowlist (see `effectiveActions`). */
   allowed: ReadonlySet<string>;
   credential: Secret | undefined;
-  /** Called after GitHub accepted a tracked dispatch. */
+  /** Called when GitHub accepted a dispatch, or may have. */
   onDispatched?: () => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
@@ -135,7 +147,7 @@ export class ActionDispatcher {
 
   /**
    * Records a request refused before it could be read, such as one that is too
-   * large.
+   * large or badly framed.
    */
   refuse(status: 400 | 413, error: string, context: DispatchContext): DispatchOutcome {
     return this.fail(describeRequest(undefined), context, "refused", status, error);
@@ -153,26 +165,29 @@ export class ActionDispatcher {
     if (!checked.ok) {
       return this.fail(described, context, "refused", 400, checked.error);
     }
-    const { credential } = this.options;
+    const { inputs } = checked;
+    // A key that holds a credential is never stored, sent or repeated.
+    if (redactText(inputs.key) !== inputs.key) {
+      return this.fail(described, context, "refused", 400, "bad key");
+    }
+    const { credential, store } = this.options;
     if (credential === undefined) {
       return this.fail(described, context, "error", 503, NO_CREDENTIAL_ERROR);
     }
-    const { inputs } = checked;
-    const { store } = this.options;
 
     // The pending row and the record that Holt is about to send commit
     // together: without the record, nothing is sent.
-    let started: { pending: PendingActionDto | undefined; busy: boolean };
+    let started: PendingActionDto | undefined;
     try {
       started = store.transaction(() => {
-        const pending = dryRun ? undefined : store.insert(inputs.key, inputs.action);
-        if (!dryRun && pending === undefined) {
-          return { pending, busy: true };
-        }
-        if (!this.record("action.dispatch_start", described, context, "ok", pending?.id)) {
+        const pending = store.insert(inputs.key, inputs.action, dryRun);
+        if (
+          pending !== undefined &&
+          !this.record("action.dispatch_start", described, context, "ok", pending.id)
+        ) {
           throw new AuditUnavailable();
         }
-        return { pending, busy: false };
+        return pending;
       });
     } catch (error) {
       if (!(error instanceof AuditUnavailable)) {
@@ -180,25 +195,26 @@ export class ActionDispatcher {
       }
       return this.fail(described, context, "error", 503, NO_AUDIT_ERROR);
     }
-    if (started.busy) {
+    if (started === undefined) {
       return this.fail(described, context, "refused", 409, BUSY_ERROR);
     }
 
-    const id = started.pending?.id;
+    const { id } = started;
     const sent = await sendDispatch(inputs, { ...this.options, credential });
     if (!sent.ok) {
-      if (id !== undefined) {
-        store.finish(id, "failed", sent.error);
-      }
       this.options.logger?.warn({ reason: sent.error }, "dispatch failed");
-      return this.fail(described, context, "error", 502, sent.error, id);
+      if (sent.kind === "refused") {
+        store.finish(id, "failed", sent.error);
+        return this.fail(described, context, "error", 502, sent.error, id);
+      }
+      // GitHub may be running it, so the item stays reserved until its run
+      // is found or the timeout.
+      this.options.onDispatched?.();
+      return this.fail(described, context, "error", 502, UNCONFIRMED_ERROR, id, sent.error);
     }
     this.record("action.dispatch", described, context, "ok", id);
-    if (id === undefined) {
-      return { ok: true, status: 200, inputs, pending: undefined };
-    }
     this.options.onDispatched?.();
-    return { ok: true, status: 200, inputs, pending: store.get(id) };
+    return { ok: true, status: 200, inputs, pending: dryRun ? undefined : store.get(id) };
   }
 
   private fail(
@@ -208,8 +224,10 @@ export class ActionDispatcher {
     status: 400 | 409 | 413 | 502 | 503,
     error: string,
     pendingId?: number,
+    /** What the audit row says, when it knows more than the caller is told. */
+    reason: string = error,
   ): DispatchOutcome {
-    this.record("action.dispatch", described, context, result, pendingId, error);
+    this.record("action.dispatch", described, context, result, pendingId, reason);
     return { ok: false, status, error };
   }
 

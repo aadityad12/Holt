@@ -1,5 +1,6 @@
 import type { RunsResponse, WorkflowRun } from "@holt/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AuditEntry } from "../src/audit.js";
 import { openDatabase, type Db } from "../src/db.js";
 import {
   hasPendingTable,
@@ -9,11 +10,11 @@ import {
   type PendingTrackerOptions,
 } from "../src/dispatch/pending.js";
 import { migrate } from "../src/migrate.js";
-import type { RunsListener } from "../src/scout/runs.js";
+import { RunsPoller, type RunsListener } from "../src/scout/runs.js";
 import { setExactSecrets } from "../src/redact.js";
 import { Secret } from "../src/credentials.js";
 import { START, workflowRun } from "./dispatch-helpers.js";
-import { makeTempDir } from "./helpers.js";
+import { makeConfig, makeTempDir } from "./helpers.js";
 
 const MINUTE = 60_000;
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -61,11 +62,17 @@ function setup(options: Partial<PendingTrackerOptions> = {}) {
     }),
   };
   const sync = { syncAfterCurrent: vi.fn() };
+  const entries: AuditEntry[] = [];
+  const audit = vi.fn((entry: AuditEntry) => {
+    entries.push(entry);
+    return { ok: true as const, id: entries.length };
+  });
   const timers: { callback: () => void; delayMs: number; cancel: ReturnType<typeof vi.fn> }[] = [];
   const tracker = new PendingTracker({
     store,
     runs,
     sync,
+    audit,
     schedule: (callback, delayMs) => {
       const cancel = vi.fn();
       timers.push({ callback, delayMs, cancel });
@@ -78,8 +85,12 @@ function setup(options: Partial<PendingTrackerOptions> = {}) {
     tracker,
     runs,
     sync,
+    entries,
     timers,
     unsubscribe,
+    /** Lets a follow-up sync that has resolved end its actions. */
+    settle: () => new Promise<void>((resolve) => setImmediate(resolve)),
+    audited: () => entries.map((entry) => [entry.action, entry.result, entry.detail]),
     listener: () => listener,
     expecting: () => expecting!(),
     advance: (ms: number) => {
@@ -112,6 +123,9 @@ describe("PendingStore", () => {
     const raw = second.prepare(
       "INSERT INTO pending_actions (key, action, dispatched_at, status) VALUES (?, 'skip', ?, ?)",
     );
+    // A dry run neither blocks nor is blocked.
+    expect(two.insert("o/r#7", "skip", true)).toMatchObject({ id: expect.any(Number) });
+    expect(two.insert("o/r#7", "skip", true)).toMatchObject({ id: expect.any(Number) });
     for (const status of ["dispatched", "running"]) {
       expect(() => raw.run("o/r#7", iso(Date.now()), status)).toThrow(/UNIQUE/);
     }
@@ -132,6 +146,41 @@ describe("PendingStore", () => {
     expect(() => new PendingStore(db).insert(null as unknown as string, "later")).toThrow(
       /NOT NULL/,
     );
+    expect(() =>
+      db
+        .prepare(
+          "INSERT INTO pending_actions (key, action, dispatched_at, status, dry_run) " +
+            "VALUES ('k', 'later', 'now', 'failed', 2)",
+        )
+        .run(),
+    ).toThrow(/CHECK/);
+  });
+
+  it("gives a run to one action only", () => {
+    const store = new PendingStore(open());
+    store.insert("o/r#1", "later");
+    store.insert("o/r#2", "later");
+    const run = { id: 5, html_url: "https://github.com/o/r/actions/runs/5" };
+    store.setRun(1, run, true);
+    expect(() => store.setRun(2, run, true)).toThrow(/UNIQUE/);
+  });
+
+  it("times out with nobody listening", () => {
+    let clock = START;
+    const store = new PendingStore(open(), () => clock);
+    store.insert("o/r#7", "later");
+    clock += 30 * MINUTE;
+    store.sweep();
+    expect(store.get(1)!.status).toBe("timed_out");
+  });
+
+  it("never lists a dry run", () => {
+    const s = setup();
+    s.store.insert("o/r#7", "later", true);
+    expect(s.store.list()).toEqual([]);
+    expect(s.store.unfinished()).toMatchObject([{ dry_run: 1 }]);
+    s.store.finish(1, "succeeded", null);
+    expect(s.store.list()).toEqual([]);
   });
 
   it("redacts and bounds an error, and never changes a finished action", () => {
@@ -142,8 +191,8 @@ describe("PendingStore", () => {
     expect(s.row().error).toMatch(/^\[redacted\] x+$/);
     expect(s.row().error).toHaveLength(300);
     s.advance(MINUTE);
-    s.store.finish(1, "succeeded", null);
-    s.store.setRun(1, { id: 5, html_url: "https://github.com/o/r" }, true);
+    expect(s.store.finish(1, "succeeded", null)).toBeUndefined();
+    expect(s.store.setRun(1, { id: 5, html_url: "https://github.com/o/r" }, true)).toBeUndefined();
     expect(s.row()).toMatchObject({ status: "failed", finished_at: iso(START), run_id: null });
   });
 
@@ -246,7 +295,13 @@ describe("matching an action to its run", () => {
     expect(s.row(2).run_id).toBe(2);
   });
 
-  it("syncs once however many actions succeeded", () => {
+  it("takes the lower id of runs stamped in the same second", () => {
+    const s = dispatched();
+    s.apply(workflowRun({ id: 9 }), workflowRun({ id: 3 }), workflowRun({ id: 5 }));
+    expect(s.row().run_id).toBe(3);
+  });
+
+  it("syncs once however many actions succeeded", async () => {
     const s = setup();
     s.store.insert("o/r#1", "later");
     s.store.insert("o/r#2", "skip");
@@ -255,11 +310,12 @@ describe("matching an action to its run", () => {
       workflowRun({ id: 1, display_title: "act: later o/r#1", ...done }),
       workflowRun({ id: 2, display_title: "act: skip o/r#2", ...done }),
     );
+    await s.settle();
     expect(s.store.list().map((row) => row.status)).toEqual(["succeeded", "succeeded"]);
     expect(s.sync.syncAfterCurrent).toHaveBeenCalledOnce();
   });
 
-  it("takes a late success over the timeout, and times out a run still going", () => {
+  it("takes a late success over the timeout, and times out a run still going", async () => {
     const s = setup();
     s.store.insert("o/r#1", "later");
     s.store.insert("o/r#2", "later");
@@ -273,8 +329,189 @@ describe("matching an action to its run", () => {
       }),
       workflowRun({ id: 2, display_title: "act: later o/r#2", status: "in_progress" }),
     );
+    await s.settle();
     expect(s.row(1).status).toBe("succeeded");
     expect(s.row(2)).toMatchObject({ status: "timed_out", error: "check GitHub", run_id: 2 });
+  });
+});
+
+const DONE = { status: "completed", conclusion: "success" };
+
+/** A sync that ends only when the test says so. */
+function deferred() {
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+describe("the sync after a successful run", () => {
+  function syncing(options: Partial<PendingTrackerOptions> = {}) {
+    const s = setup(options);
+    const sync = deferred();
+    s.sync.syncAfterCurrent.mockReturnValue(sync.promise);
+    s.store.insert("o/r#7", "later");
+    s.apply(workflowRun(DONE));
+    return { ...s, finish: sync };
+  }
+
+  it("keeps the action running, and its key taken, until the sync ends", async () => {
+    const s = syncing();
+    expect(s.row()).toMatchObject({ status: "running", run_id: 100, finished_at: null });
+    s.apply(workflowRun(DONE));
+    s.advance(31 * MINUTE);
+    // Neither a new dispatch nor a list times it out meanwhile.
+    expect(s.store.insert("o/r#7", "skip")).toBeUndefined();
+    expect(s.store.list()).toMatchObject([{ status: "running" }]);
+    expect(s.sync.syncAfterCurrent).toHaveBeenCalledOnce();
+    s.finish.resolve();
+    await s.settle();
+    expect(s.row()).toMatchObject({ status: "succeeded", finished_at: iso(START + 31 * MINUTE) });
+    expect(s.store.syncingIds.size).toBe(0);
+    expect(s.store.insert("o/r#7", "skip")).toBeDefined();
+  });
+
+  it.each([true, false])("ends the action when the sync fails (logger: %s)", async (withLogger) => {
+    const logger = { warn: vi.fn() };
+    const s = syncing(withLogger ? { logger } : {});
+    s.finish.reject(new Error("network down"));
+    await s.settle();
+    expect(s.row().status).toBe("succeeded");
+    expect(logger.warn).toHaveBeenCalledTimes(withLogger ? 1 : 0);
+  });
+
+  it("writes nothing once stopped, and picks the action up at the next start", async () => {
+    const s = syncing();
+    s.tracker.start();
+    s.tracker.stop();
+    const finish = vi.spyOn(s.store, "finish");
+    s.finish.resolve();
+    await s.settle();
+    expect(finish).not.toHaveBeenCalled();
+    expect(s.row().status).toBe("running");
+    s.sync.syncAfterCurrent.mockResolvedValue(undefined);
+    s.tracker.start();
+    s.apply(workflowRun(DONE));
+    await s.settle();
+    expect(s.row().status).toBe("succeeded");
+    // The run was matched once, so it is recorded as matched once.
+    expect(s.entries.map((entry) => entry.action)).toEqual([
+      "action.run_matched",
+      "action.run_finished",
+    ]);
+    s.tracker.stop();
+  });
+
+  it.each([true, false])(
+    "tries again when the end cannot be written (logger: %s)",
+    async (withLogger) => {
+      const logger = { warn: vi.fn() };
+      const s = syncing(withLogger ? { logger } : {});
+      const finish = vi.spyOn(s.store, "finish").mockImplementationOnce(() => {
+        throw new Error("database is locked");
+      });
+      s.finish.resolve();
+      await s.settle();
+      expect(s.row().status).toBe("running");
+      expect(logger.warn).toHaveBeenCalledTimes(withLogger ? 1 : 0);
+      s.apply(workflowRun(DONE));
+      await s.settle();
+      expect(finish).toHaveBeenCalledTimes(2);
+      expect(s.row().status).toBe("succeeded");
+    },
+  );
+
+  it("leaves an action that something else ended", async () => {
+    const s = syncing();
+    s.store.finish(1, "failed", "ended elsewhere");
+    s.finish.resolve();
+    await s.settle();
+    expect(s.row()).toMatchObject({ status: "failed", error: "ended elsewhere" });
+    expect(s.entries.map((entry) => entry.action)).toEqual(["action.run_matched"]);
+  });
+
+  it("holds nothing when the update itself fails", () => {
+    const s = setup();
+    s.store.insert("o/r#7", "later");
+    vi.spyOn(s.store, "sweep").mockImplementation(() => {
+      throw new Error("disk full");
+    });
+    expect(() => {
+      s.apply(workflowRun(DONE));
+    }).toThrow("disk full");
+    expect(s.store.syncingIds.size).toBe(0);
+    expect(s.row()).toMatchObject({ status: "dispatched", run_id: null });
+    expect(s.sync.syncAfterCurrent).not.toHaveBeenCalled();
+  });
+});
+
+describe("dry runs", () => {
+  it.each([
+    ["success", "succeeded", null],
+    ["failure", "failed", "workflow failure"],
+  ])("end on %s without a sync", (conclusion, status, error) => {
+    const s = setup();
+    s.store.insert("o/r#7", "later", true);
+    s.apply(workflowRun({ status: "completed", conclusion }));
+    expect(s.row()).toMatchObject({ status, error });
+    expect(s.sync.syncAfterCurrent).not.toHaveBeenCalled();
+    expect(s.entries.at(-1)!.detail).toMatchObject({ dry_run: true, status });
+  });
+});
+
+describe("what the tracker records", () => {
+  const detail = { pending_id: 1, key: "o/r#7", action: "later", dry_run: false };
+  const row = (name: string, result: string, extra: object) => ({
+    actor: "system",
+    peer: "local",
+    action: name,
+    target: "o/r#7",
+    result,
+    detail: { ...detail, ...extra },
+  });
+
+  it("records the run once, then the success", async () => {
+    const s = setup();
+    s.store.insert("o/r#7", "later");
+    s.apply(workflowRun({ status: "in_progress" }));
+    s.apply(workflowRun({ status: "in_progress" }));
+    s.apply(workflowRun(DONE));
+    await s.settle();
+    expect(s.entries).toEqual([
+      row("action.run_matched", "ok", { run_id: 100, status: "running" }),
+      row("action.run_finished", "ok", { run_id: 100, status: "succeeded" }),
+    ]);
+  });
+
+  it("records a failed run", () => {
+    const s = setup();
+    s.store.insert("o/r#7", "later");
+    s.apply(workflowRun({ status: "completed", conclusion: "x".repeat(200) }));
+    expect(s.entries[1]).toEqual(
+      row("action.run_finished", "error", {
+        run_id: 100,
+        status: "failed",
+        reason: `workflow ${"x".repeat(111)}`,
+      }),
+    );
+  });
+
+  it("records a timeout once, whatever ends it", () => {
+    const s = setup();
+    s.store.insert("o/r#7", "later");
+    s.advance(30 * MINUTE);
+    s.store.sweep();
+    s.store.list();
+    expect(s.entries).toEqual([
+      row("action.run_finished", "error", {
+        run_id: null,
+        status: "timed_out",
+        reason: "check GitHub",
+      }),
+    ]);
   });
 });
 
@@ -297,6 +534,42 @@ describe("PendingTracker", () => {
     // Once stopped it no longer reads the database for the poller.
     expect(s.expecting()).toBe(false);
   });
+
+  it.each([true, false])(
+    "lets the runs poller go on when the actions cannot be read (logger: %s)",
+    async (withLogger) => {
+      const logger = { warn: vi.fn() };
+      const store = new PendingStore(open());
+      const timers: number[] = [];
+      const runs = new RunsPoller({
+        config: makeConfig(makeTempDir()).scout,
+        credential: new Secret("poller-test-value-3307"),
+        fetchFn: async () => new Response(JSON.stringify({ workflow_runs: [] })),
+        schedule: (_callback, delayMs) => {
+          timers.push(delayMs);
+          return () => undefined;
+        },
+      });
+      const tracker = new PendingTracker({
+        store,
+        runs,
+        sync: { syncAfterCurrent: vi.fn() },
+        audit: () => ({ ok: false }),
+        schedule: () => () => undefined,
+        ...(withLogger ? { logger } : {}),
+      });
+      tracker.start();
+      vi.spyOn(store, "unfinished").mockImplementation(() => {
+        throw new Error("database is locked");
+      });
+      runs.start();
+      await expect(runs.pollNow()).resolves.toMatchObject({ poll_interval_seconds: 60 });
+      expect(timers).toEqual([60_000]);
+      expect(logger.warn.mock.calls.length > 0).toBe(withLogger);
+      tracker.stop();
+      await runs.stop();
+    },
+  );
 
   it("polls when told to expect a run", () => {
     const s = setup();
@@ -333,7 +606,12 @@ describe("PendingTracker", () => {
   it("uses an ordinary timer by default", () => {
     vi.useFakeTimers();
     const s = setup();
-    const tracker = new PendingTracker({ store: s.store, runs: s.runs, sync: s.sync });
+    const tracker = new PendingTracker({
+      store: s.store,
+      runs: s.runs,
+      sync: s.sync,
+      audit: () => ({ ok: false }),
+    });
     const sweep = vi.spyOn(s.store, "sweep");
     tracker.start();
     vi.advanceTimersByTime(SWEEP_INTERVAL_MS);

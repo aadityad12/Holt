@@ -25,6 +25,9 @@ import { findSession, sessionSecretFromCookies, type SessionRow } from "./sessio
  *
  * Nothing about the caller is read from the body, the query string, or any
  * header other than `X-Forwarded-For` (identity), `Origin` and `Cookie`.
+ *
+ * Refusals of steps 1 and 2 are audited. Those of steps 3 and 4 are audited
+ * only for routes with `config: { auditRefusals: true }`.
  */
 
 /** Which rules a route needs. Set as `config: { access }` on the route; the default is "signed_in". */
@@ -33,6 +36,8 @@ export type RouteAccess = "public" | "pairing" | "signed_in";
 declare module "fastify" {
   interface FastifyContextConfig {
     access?: RouteAccess;
+    /** Also record the 401 and 415 refusals of this route. */
+    auditRefusals?: boolean;
   }
 }
 
@@ -205,8 +210,8 @@ const REFUSAL_ROWS_PER_WINDOW = 20;
 const REFUSAL_KEYS_MAX = 256;
 
 export interface RefusalAuditDetail {
-  check: "identity" | "origin";
-  reason: IdentityRefusal | "origin_mismatch" | "origin_missing";
+  check: "identity" | "origin" | "session" | "content_type";
+  reason: IdentityRefusal | "origin_mismatch" | "origin_missing" | "no_session" | "not_json";
   peer: string;
   method: string;
   route: string;
@@ -358,6 +363,22 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
     return true;
   };
 
+  const recordRouteRefusal = (
+    request: FastifyRequest,
+    check: "session" | "content_type",
+    reason: "no_session" | "not_json",
+  ): void => {
+    if (request.routeOptions.config.auditRefusals === true) {
+      options.refusals.record({
+        check,
+        reason,
+        peer: peerOf(request),
+        method: request.method,
+        route: routeLabel(request),
+      });
+    }
+  };
+
   /** Step 4. Returns false when it answered the request. */
   const jsonBody = async (request: FastifyRequest, reply: FastifyReply): Promise<boolean> => {
     if (
@@ -365,6 +386,7 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
       isApiRoute(request) &&
       !isJsonContentType(request.headers["content-type"])
     ) {
+      recordRouteRefusal(request, "content_type", "not_json");
       await reply.code(415).send({ error: "unsupported_media_type" });
       return false;
     }
@@ -399,6 +421,7 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
             .send();
           return;
         }
+        recordRouteRefusal(request, "session", "no_session");
         await reply.code(401).send({ error: "unauthorized" });
         return;
       }

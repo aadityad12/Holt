@@ -54,6 +54,7 @@ export interface Harness {
   db: Db;
   store: PendingStore;
   tracker: PendingTracker;
+  dispatcher: ActionDispatcher;
   runs: RunsPoller;
   /** The `act` runs GitHub lists at the next poll. */
   setRuns: (runs: ActRun[]) => void;
@@ -118,6 +119,7 @@ export async function withActions(
     store,
     runs,
     sync: { syncAfterCurrent: sync },
+    audit,
     schedule: () => () => undefined,
   });
   tracker.start();
@@ -157,6 +159,7 @@ export async function withActions(
       db,
       store,
       tracker,
+      dispatcher,
       runs,
       setRuns: (next) => {
         listed = next;

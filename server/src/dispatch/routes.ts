@@ -66,15 +66,20 @@ export function registerActionApi(api: FastifyInstance, deps: ActionApiDependenc
       "/actions",
       {
         bodyLimit: ACT_CONTRACT.limits.max_request_bytes,
+        // A refused attempt to act is recorded, also before sign-in.
+        config: { auditRefusals: true },
         errorHandler: (error: FastifyError, request, reply) => {
-          if (error.statusCode !== 413) {
-            // The app's own handler answers everything else.
-            throw error;
+          if (error.statusCode === 413) {
+            return answer(
+              reply,
+              deps.dispatcher.refuse(413, "request too large", contextOf(request)),
+            );
           }
-          return answer(
-            reply,
-            deps.dispatcher.refuse(413, "request too large", contextOf(request)),
-          );
+          if (error.statusCode !== undefined && error.statusCode < 500) {
+            deps.dispatcher.refuse(400, "bad request", contextOf(request));
+          }
+          // The app's own handler answers everything else.
+          throw error;
         },
       },
       async (request, reply) => {

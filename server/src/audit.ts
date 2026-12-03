@@ -93,6 +93,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
     "dry_run",
     "sudo_user",
   ],
+  "action.run_matched": ["pending_id", "key", "action", "run_id", "status", "reason", "dry_run"],
+  "action.run_finished": ["pending_id", "key", "action", "run_id", "status", "reason", "dry_run"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {

@@ -303,6 +303,7 @@ export async function startServer(
       store: pendingStore,
       runs: runsPoller,
       sync: scoutSync,
+      audit,
       logger,
     });
     const dispatcher = new ActionDispatcher({

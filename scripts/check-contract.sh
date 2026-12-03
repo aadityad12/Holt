@@ -15,7 +15,8 @@ fi
 downloaded=$(mktemp)
 trap 'rm -f "$downloaded"' EXIT
 
-if ! curl -fsSL --proto "$protocols" --tlsv1.2 --max-time 30 -o "$downloaded" "$url"; then
+if ! curl -fsSL --proto "$protocols" --proto-redir '=https' --tlsv1.2 --max-time 30 \
+  -o "$downloaded" -- "$url"; then
   echo "check-contract: could not download $url" >&2
   exit 1
 fi

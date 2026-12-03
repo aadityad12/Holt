@@ -15,9 +15,16 @@ CREATE TABLE pending_actions (
     CHECK (status IN ('dispatched', 'running', 'succeeded', 'failed', 'timed_out')),
   finished_at TEXT,
   -- a short redacted note on why it failed or timed out
-  error TEXT
+  error TEXT,
+  -- 1 for a `holt-admin dispatch --dry-run`: followed so that its run is not
+  -- taken for another action's, but never listed
+  dry_run INTEGER NOT NULL DEFAULT 0 CHECK (dry_run IN (0, 1))
 ) STRICT;
 
--- At most one unfinished action per item, whoever inserts.
+-- At most one unfinished real action per item, whoever inserts.
 CREATE UNIQUE INDEX idx_pending_actions_active_key ON pending_actions (key)
-  WHERE status IN ('dispatched', 'running');
+  WHERE status IN ('dispatched', 'running') AND dry_run = 0;
+
+-- A run belongs to at most one action.
+CREATE UNIQUE INDEX idx_pending_actions_run_id ON pending_actions (run_id)
+  WHERE run_id IS NOT NULL;

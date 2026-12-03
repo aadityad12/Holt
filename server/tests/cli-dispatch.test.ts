@@ -81,7 +81,7 @@ const pendingRows = (root: string) =>
 const LATER = ["--key", "o/r#7", "--action", "later"];
 
 describe("holt-admin dispatch", () => {
-  it("dispatches a dry run with dry_run true, tracks nothing and records it", async () => {
+  it("dispatches a dry run with dry_run true, keeps it unlisted and records it", async () => {
     const s = prepared();
     const result = await run(s, [...LATER, "--dry-run"]);
     expect(result.stderr).toBe("");
@@ -99,7 +99,7 @@ describe("holt-admin dispatch", () => {
       ref: "main",
       inputs: { key: "o/r#7", action: "later", title: "", body_b64: "", dry_run: "true" },
     });
-    expect(pendingRows(s.root)).toEqual([]);
+    expect(pendingRows(s.root)).toMatchObject([{ dry_run: 1, status: "dispatched" }]);
     const rows = auditRows(s.root);
     expect(rows.map((row) => [row.action, row.result])).toEqual([
       ["action.dispatch_start", "ok"],
@@ -134,6 +134,25 @@ describe("holt-admin dispatch", () => {
       now: () => new Date("2026-12-01T00:00:00.000Z"),
     });
     expect(pendingRows(s.root)).toMatchObject([{ dispatched_at: "2026-12-01T00:00:00.000Z" }]);
+  });
+
+  it("records what had timed out when it dispatches", async () => {
+    const s = prepared();
+    const at = async (time: string) => {
+      const out = createLogCapture();
+      await runCli(["dispatch", ...LATER], {
+        env: s.env,
+        stdout: out.stream,
+        stderr: out.stream,
+        fetch: async () => new Response(null, { status: 204 }),
+        now: () => new Date(time),
+      });
+    };
+    await at("2026-12-01T00:00:00.000Z");
+    await at("2026-12-01T00:31:00.000Z");
+    const ended = auditRows(s.root).filter((row) => row.action === "action.run_finished");
+    expect(ended).toMatchObject([{ actor: "system", peer: "local", result: "error" }]);
+    expect(JSON.parse(ended[0]!.detail)).toMatchObject({ pending_id: 1, status: "timed_out" });
   });
 
   it("uses the network's fetch when none is injected", async () => {
@@ -187,6 +206,9 @@ describe("holt-admin dispatch", () => {
       },
     });
     expect(broken.code).toBe(1);
+    expect(broken.stderr).toBe(
+      "holt-admin dispatch: GitHub did not confirm the request; check GitHub\n",
+    );
     const everything =
       refused.stdout +
       refused.stderr +

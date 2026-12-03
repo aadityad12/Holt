@@ -56,7 +56,12 @@ describe("sendDispatch", () => {
 
   it.each([200, 201, 401, 404, 422, 500])("treats %i as a refusal", async (status) => {
     expect(await send({ fetchFn: async () => new Response("upstream words", { status }) })).toEqual(
-      { ok: false, error: `GitHub refused the request (${status})` },
+      {
+        ok: false,
+        kind: "refused",
+        status,
+        error: `GitHub refused the request (${status})`,
+      },
     );
   });
 
@@ -82,7 +87,7 @@ describe("sendDispatch", () => {
           throw thrown;
         },
       }),
-    ).toEqual({ ok: false, error });
+    ).toEqual({ ok: false, kind: "uncertain", error });
   });
 
   it("redacts before it cuts a long error", async () => {
@@ -163,9 +168,40 @@ describe("ActionDispatcher", () => {
       "dispatch failed",
     );
     expect(onDispatched).toHaveBeenCalledOnce();
+    expect(s.store.list()[0]).toMatchObject({ key: "o/r#8", status: "failed" });
   });
 
-  it("does not track a dry run, and an unfinished action does not block one", async () => {
+  it("keeps an unconfirmed dispatch unfinished and follows it", async () => {
+    const onDispatched = vi.fn();
+    const s = setup({ onDispatched });
+    s.fetchFn.mockImplementation(async () => {
+      throw new Error("socket hang up");
+    });
+    expect(await s.dispatcher.dispatchAction(REQUEST, { actor: "owner" })).toEqual({
+      ok: false,
+      status: 502,
+      error: "GitHub did not confirm the request; check GitHub",
+    });
+    expect(onDispatched).toHaveBeenCalledOnce();
+    expect(s.store.list()).toMatchObject([{ status: "dispatched", finished_at: null }]);
+    expect(s.entries.at(-1)).toMatchObject({
+      action: "action.dispatch",
+      result: "error",
+      detail: { pending_id: 1, reason: "could not reach GitHub: socket hang up" },
+    });
+    // With no follow-up to call, it is kept all the same.
+    const quiet = setup({
+      fetchFn: async () => {
+        throw new Error("socket hang up");
+      },
+    });
+    expect(await quiet.dispatcher.dispatchAction(REQUEST, { actor: "owner" })).toMatchObject({
+      status: 502,
+    });
+    expect(quiet.store.list()).toMatchObject([{ status: "dispatched" }]);
+  });
+
+  it("follows a dry run unlisted, and an unfinished action does not block one", async () => {
     const onDispatched = vi.fn();
     const s = setup({ onDispatched });
     await s.dispatcher.dispatchAction(REQUEST, { actor: "owner" });
@@ -180,10 +216,14 @@ describe("ActionDispatcher", () => {
       inputs: { ...INPUTS, dry_run: "true" },
       pending: undefined,
     });
-    expect(onDispatched).toHaveBeenCalledOnce();
+    expect(onDispatched).toHaveBeenCalledTimes(2);
     expect(s.store.list()).toHaveLength(1);
-    expect(s.entries.at(-1)!.detail).toMatchObject({ dry_run: true, sudo_user: "me" });
-    expect(s.entries.at(-1)!.detail).not.toHaveProperty("pending_id");
+    expect(s.store.unfinished().map((row) => row.dry_run)).toEqual([0, 1]);
+    expect(s.entries.at(-1)!.detail).toMatchObject({
+      dry_run: true,
+      sudo_user: "me",
+      pending_id: 2,
+    });
 
     s.fetchFn.mockImplementation(async () => new Response(null, { status: 500 }));
     expect(
@@ -216,6 +256,26 @@ describe("ActionDispatcher", () => {
       "disk gone",
     );
     expect(s.fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["a loaded credential", "owner-segment-value-7741"],
+    ["a GitHub token", `ghp_${"a".repeat(30)}`],
+    ["a fine-grained token", `github_pat_${"b".repeat(30)}`],
+    ["an ntfy token", `tk_${"c".repeat(30)}`],
+  ])("refuses a key holding %s before storing or sending it", async (_label, secret) => {
+    new Secret("owner-segment-value-7741");
+    const s = setup();
+    expect(
+      await s.dispatcher.dispatchAction(
+        { key: `${secret}/repo#1`, action: "later" },
+        { actor: "owner" },
+      ),
+    ).toEqual({ ok: false, status: 400, error: "bad key" });
+    expect(s.fetchFn).not.toHaveBeenCalled();
+    expect(s.store.unfinished()).toEqual([]);
+    expect(s.entries).toMatchObject([{ result: "refused", target: "[redacted]/repo#1" }]);
+    expect(JSON.stringify(s.entries)).not.toContain(secret);
   });
 
   it("records a request refused before it was read", () => {

@@ -11,7 +11,8 @@ import { openDatabase } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
 import { createLogger } from "../src/logger.js";
 import { createLogCapture, makeTempDir } from "./helpers.js";
-import { actRun, ORIGIN, TOKEN, withActions, type Harness } from "./dispatch-helpers.js";
+import { Secret } from "../src/credentials.js";
+import { actRun, ORIGIN, START, TOKEN, withActions, type Harness } from "./dispatch-helpers.js";
 
 const MINUTE = 60_000;
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
@@ -337,6 +338,64 @@ describe("sign-in and Origin on the action routes", () => {
       expect(h.github).not.toHaveBeenCalled();
       expect(h.tableRows()).toEqual([]);
       expect(h.rows()).toEqual([]);
+      // Only the attempt to act is recorded, not the read.
+      expect(h.rows("request.refused")).toHaveLength(1);
+    });
+  });
+
+  it("records a 401, a 415 and a mismatched Content-Length on POST /api/actions", async () => {
+    await withActions(async (h) => {
+      const payload = JSON.stringify({ key: "o/r#7", action: "later" });
+      const json = { origin: ORIGIN, "content-type": "application/json" };
+      const unsigned = await h.app.inject({
+        method: "POST",
+        url: "/api/actions",
+        headers: json,
+        // Not JSON: a body that is never parsed cannot change the answer.
+        payload: "{",
+      });
+      expect(unsigned.statusCode).toBe(401);
+      const typed = await h.post(payload, { "content-type": "text/plain" });
+      expect(typed.statusCode).toBe(415);
+      const short = await h.post(payload, { "content-length": "3" });
+      expect(short.statusCode).toBe(400);
+      expect(short.json()).toEqual({ error: "bad_request" });
+
+      expect(h.rows("request.refused").map((row) => JSON.parse(row.detail))).toEqual(
+        [
+          ["session", "no_session"],
+          ["content_type", "not_json"],
+        ].map(([check, reason]) => ({
+          check,
+          reason,
+          method: "POST",
+          route: "/api/actions",
+          suppressed: 0,
+        })),
+      );
+      expect(h.rows()).toMatchObject([{ result: "refused", actor: "owner:phone" }]);
+      expect(JSON.parse(h.rows()[0]!.detail)).toMatchObject({ reason: "bad request" });
+      expect(h.github).not.toHaveBeenCalled();
+      expect(h.tableRows()).toEqual([]);
+    });
+  });
+
+  it("never stores or repeats a key whose owner is a credential", async () => {
+    await withActions(async (h) => {
+      const secret = "loaded-owner-value-6620";
+      new Secret(secret);
+      const response = await h.post({ key: `${secret}/repo#1`, action: "later" });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({ ok: false, error: "bad key" });
+      expect(h.github).not.toHaveBeenCalled();
+      expect(h.tableRows()).toEqual([]);
+      expect(h.rows()).toMatchObject([{ result: "refused", target: "[redacted]/repo#1" }]);
+      const stored =
+        response.body +
+        h.logs() +
+        JSON.stringify(h.db.prepare("SELECT * FROM audit").all()) +
+        h.db.serialize().toString("latin1");
+      expect(stored).not.toContain(secret);
     });
   });
 
@@ -446,16 +505,47 @@ describe("GitHub failures", () => {
       () => Object.assign(new Error("aborted"), { name: "TimeoutError" }),
       "GitHub did not answer in time",
     ],
-  ])("answers 502 to %s", async (_label, failure, message) => {
+  ])("keeps the item reserved after %s, and finds the run", async (_label, failure, reason) => {
     await withActions(async (h) => {
       h.answer(async () => {
         throw failure();
       });
+      const poll = vi.spyOn(h.runs, "pollNow");
       const response = await h.post({ key: "o/r#7", action: "later" });
       expect(response.statusCode).toBe(502);
-      expect(response.json()).toEqual({ ok: false, error: message });
-      expect(h.tableRows()).toMatchObject([{ status: "failed", error: message }]);
+      expect(response.json()).toEqual({
+        ok: false,
+        error: "GitHub did not confirm the request; check GitHub",
+      });
+      expect(poll).toHaveBeenCalledOnce();
+      expect(h.tableRows()).toMatchObject([{ status: "dispatched", finished_at: null }]);
+      expect(h.rows()).toMatchObject([{ result: "error" }]);
+      expect(JSON.parse(h.rows()[0]!.detail)).toMatchObject({ pending_id: 1, reason });
       expect(h.logs() + response.body + JSON.stringify(h.rows())).not.toContain(TOKEN);
+
+      h.answer(async () => new Response(null, { status: 204 }));
+      const retry = await h.post({ key: "o/r#7", action: "later" });
+      expect(retry.statusCode).toBe(409);
+      expect(h.github).toHaveBeenCalledOnce();
+
+      // GitHub had started it after all.
+      h.setRuns([actRun({ status: "completed", conclusion: "success" })]);
+      await h.poll();
+      expect(listed(await h.pending())).toMatchObject([{ status: "succeeded", run_id: 100 }]);
+      expect(h.sync).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("times out an unconfirmed dispatch that GitHub never started", async () => {
+    await withActions(async (h) => {
+      h.answer(async () => {
+        throw new Error("socket hang up");
+      });
+      await h.post({ key: "o/r#7", action: "later" });
+      h.advance(30 * MINUTE);
+      expect(listed(await h.pending())).toMatchObject([
+        { status: "timed_out", error: "check GitHub" },
+      ]);
     });
   });
 
@@ -598,6 +688,100 @@ describe("pending actions over HTTP", () => {
       h.advance(30 * MINUTE);
       expect((await h.post({ key: "o/r#7", action: "skip" })).statusCode).toBe(200);
       expect(h.tableRows().map((row) => row["status"])).toEqual(["timed_out", "dispatched"]);
+    });
+  });
+});
+
+describe("the data sync after a run", () => {
+  it("answers 409 for the item until the sync has ended", async () => {
+    await withActions(async (h) => {
+      let release!: () => void;
+      h.sync.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      );
+      await h.post({ key: "o/r#7", action: "later" });
+      h.setRuns([actRun({ status: "completed", conclusion: "success" })]);
+      await h.poll();
+      expect((await h.post({ key: "o/r#7", action: "later" })).statusCode).toBe(409);
+      expect(listed(await h.pending())).toMatchObject([{ status: "running", run_id: 100 }]);
+      expect(h.sync).toHaveBeenCalledOnce();
+
+      release();
+      await vi.waitFor(() => expect(h.tableRows()[0]!["status"]).toBe("succeeded"));
+      expect((await h.post({ key: "o/r#7", action: "later" })).statusCode).toBe(200);
+    });
+  });
+});
+
+describe("a dry run next to a real action", () => {
+  it("claims its own run, so the real action never takes it", async () => {
+    await withActions(async (h) => {
+      const request = { key: "o/r#7", action: "later" };
+      await h.dispatcher.dispatchAction(request, { actor: "admin:me", dryRun: true });
+      h.advance(2_000);
+      expect((await h.post(request)).statusCode).toBe(200);
+      expect(listed(await h.pending()).map((row) => row.id)).toEqual([2]);
+
+      // Only the dry run's run is listed so far, and it succeeds.
+      const dry = actRun({
+        id: 100,
+        created_at: new Date(START + 1_000).toISOString(),
+        status: "completed",
+        conclusion: "success",
+      });
+      h.setRuns([dry]);
+      await h.poll();
+      expect(h.tableRows()).toMatchObject([
+        { dry_run: 1, status: "succeeded", run_id: 100 },
+        { dry_run: 0, status: "dispatched", run_id: null },
+      ]);
+      expect(h.sync).not.toHaveBeenCalled();
+
+      const real = actRun({
+        id: 101,
+        created_at: new Date(START + 3_000).toISOString(),
+        status: "in_progress",
+      });
+      h.setRuns([real, dry]);
+      await h.poll();
+      expect(listed(await h.pending())).toMatchObject([{ id: 2, status: "running", run_id: 101 }]);
+    });
+  });
+});
+
+describe("the audit log of runs", () => {
+  it.each([
+    ["succeeded", "success", "ok", undefined],
+    ["failed", "failure", "error", "workflow failure"],
+    ["timed_out", null, "error", "check GitHub"],
+  ])("holds the run and the end of a %s action", async (status, conclusion, result, reason) => {
+    await withActions(async (h) => {
+      await h.post({ key: "o/r#7", action: "later" });
+      h.setRuns([actRun({ status: "in_progress" })]);
+      await h.poll();
+      if (conclusion === null) {
+        h.advance(30 * MINUTE);
+      } else {
+        h.setRuns([actRun({ status: "completed", conclusion })]);
+      }
+      await h.poll();
+      await vi.waitFor(() => expect(h.rows("action.run_finished")).toHaveLength(1));
+      const base = { pending_id: 1, key: "o/r#7", action: "later", run_id: 100, dry_run: false };
+      const system = { actor: "system", peer: "local", target: "o/r#7" };
+      const [matched] = h.rows("action.run_matched");
+      expect(h.rows("action.run_matched")).toHaveLength(1);
+      expect(matched).toMatchObject({ ...system, result: "ok" });
+      expect(JSON.parse(matched!.detail)).toEqual({ ...base, status: "running" });
+      const [finished] = h.rows("action.run_finished");
+      expect(finished).toMatchObject({ ...system, result });
+      expect(JSON.parse(finished!.detail)).toEqual({
+        ...base,
+        status,
+        ...(reason === undefined ? {} : { reason }),
+      });
     });
   });
 });

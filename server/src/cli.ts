@@ -26,7 +26,7 @@ import { redactText } from "./redact.js";
 import { createPairingCode, hasSignInTables, PAIRING_CODE_TTL_MS } from "./auth/pairing.js";
 import { effectiveActions, runName } from "./dispatch/contract.js";
 import { ActionDispatcher } from "./dispatch/dispatcher.js";
-import { hasPendingTable, PendingStore } from "./dispatch/pending.js";
+import { hasPendingTable, PendingStore, recordRun } from "./dispatch/pending.js";
 import {
   listLiveSessions,
   revokeAllSessions,
@@ -826,8 +826,8 @@ function parseDispatchArgs(args: readonly string[]): DispatchArgs | undefined {
 }
 
 /**
- * Starts `act.yml` for one item with the checks of `POST /api/actions`. A real
- * dispatch is tracked like one from the browser; the running server follows it.
+ * Starts `act.yml` for one item with the checks of `POST /api/actions`. The
+ * running server follows the dispatch; it lists only a real one.
  */
 async function runDispatch(io: CliIo, args: DispatchArgs): Promise<number> {
   const opened = openExisting(io, "dispatch", DISPATCH_TABLES);
@@ -840,9 +840,15 @@ async function runDispatch(io: CliIo, args: DispatchArgs): Promise<number> {
     if (credentials === undefined) {
       return 1;
     }
+    const audit = cliAudit(io, db);
+    const store = new PendingStore(db, () => (io.now?.() ?? new Date()).getTime());
+    // A dispatch also ends what has timed out, and that is recorded.
+    store.onTimedOut = (row) => {
+      recordRun(audit, "action.run_finished", row);
+    };
     const dispatcher = new ActionDispatcher({
-      store: new PendingStore(db, () => (io.now?.() ?? new Date()).getTime()),
-      audit: cliAudit(io, db),
+      store,
+      audit,
       allowed: effectiveActions(config.actions.enabled),
       dataRepo: config.scout.data_repo,
       credential: credentials.githubDispatch,
