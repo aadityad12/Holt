@@ -5,16 +5,19 @@
  *
  * git is never run: the files are read directly, so nothing in the clone is
  * evaluated. No symlink is followed. Only the settings a fresh clone has are
- * accepted; every other one is a finding. What cannot be checked is a finding,
+ * accepted, with values that keep it to `origin` on github.com; every other one
+ * is a finding. A finding names a setting but never quotes its value, which may
+ * be a secret. What cannot be checked is a finding,
  * so an empty list means everything was read and nothing was found. The result is
  * about the clone as it was when it was read.
  */
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { AuditFinding, AuditFindingKind } from "@holt/shared";
 import { redactText } from "../redact.js";
 import { configKey, decodeUtf8, parseGitConfig, type ConfigEntry } from "./git-config.js";
+import { cloneFolderName, isWorkspaceRepo } from "./repo.js";
 
 /** git itself follows 10. Anything deeper than this is reported instead. */
 export const MAX_INCLUDE_DEPTH = 8;
@@ -25,11 +28,16 @@ const DEFAULT_MAX_ENTRIES = 1_000_000;
 
 const MAX_PATH_CHARS = 1000;
 const MAX_KEY_CHARS = 200;
-const MAX_VALUE_CHARS = 120;
+const MAX_TARGET_CHARS = 120;
 
 export interface AuditCloneOptions {
   /** The most files and folders looked at while searching for nested repositories. */
   maxEntries?: number;
+  /**
+   * The `owner/repo` that `origin` must name. Without it, the folder's name says
+   * so when it is `<owner>__<repo>`.
+   */
+  expectedRepo?: string;
 }
 
 export interface CloneAudit {
@@ -121,6 +129,18 @@ function isAllowed({ section, subsection, name }: ConfigEntry): boolean {
 /** `transport::address`, which makes git run `git-remote-<transport>`. */
 const REMOTE_HELPER = /^[a-z0-9+.-]+::/i;
 
+/** The one remote a clone has. git pushes wherever another one says. */
+const REMOTE = "origin";
+
+/** No user name, port, other host or other scheme fits. */
+const GITHUB_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/;
+
+/** What is fetched may only move the remote-tracking refs of `origin`. */
+const FETCH_REFSPECS = [
+  /^\+?refs\/heads\/[^:*]+:refs\/remotes\/origin\/[^:*]+$/,
+  /^\+?refs\/heads\/\*:refs\/remotes\/origin\/\*$/,
+];
+
 /** Settings of `core` that name a program, or replace the hooks. */
 const CORE_SETTINGS: Readonly<Record<string, string>> = {
   fsmonitor: "runs a program on almost every command",
@@ -194,18 +214,85 @@ function knownTrap(entry: ConfigEntry): string | undefined {
   }
 }
 
-/** Why a setting is a finding, or undefined when it is one a clone may have. */
-export function dangerousSetting(entry: ConfigEntry): string | undefined {
-  if (isAllowed(entry)) {
-    // The key is ordinary, but these two values name where git connects.
-    const address =
-      (entry.section === "remote" && entry.name === "url") ||
-      (entry.section === "branch" && entry.name === "remote");
-    return address && REMOTE_HELPER.test(entry.value ?? "")
-      ? "runs a remote helper program"
-      : undefined;
+/** Whether a project is the one a clone is for. Names are compared without case. */
+type Expected = (repo: string) => boolean;
+
+function expectedProject(root: string, expectedRepo: string | undefined): Expected {
+  if (expectedRepo !== undefined) {
+    return (repo) => repo.toLowerCase() === expectedRepo.toLowerCase();
   }
-  return knownTrap(entry) ?? "disallowed git config key";
+  const folder = basename(root).toLowerCase();
+  // A folder not named `<owner>__<repo>` says nothing about the project.
+  return (repo) => !folder.includes("__") || cloneFolderName(repo).toLowerCase() === folder;
+}
+
+/** What the config files of one repository share. */
+interface Repository {
+  gitDir: string;
+  /** Set for the clone's own repository, whose `origin` must be its project. */
+  expected: Expected | undefined;
+  /** The remotes that have an address already. */
+  addressed: Set<string>;
+}
+
+/** Why an `origin` address cannot be trusted. */
+function badAddress(value: string, expected: Expected | undefined): string | undefined {
+  const [, owner, name] = GITHUB_URL.exec(value) ?? [];
+  const repo = `${owner}/${name}`;
+  if (owner === undefined || !isWorkspaceRepo(repo)) {
+    return "is not a plain https://github.com/<owner>/<repo> address";
+  }
+  return expected === undefined || expected(repo)
+    ? undefined
+    : "names another project than the one this clone is for";
+}
+
+/**
+ * Why a setting is a finding, or undefined when it is one a clone may have. The
+ * reason never holds the value.
+ */
+function distrusted(entry: ConfigEntry, repository: Repository): string | undefined {
+  const { section, subsection, name } = entry;
+  const value = entry.value ?? "";
+  const otherRemote = section === "remote" && subsection !== undefined && subsection !== REMOTE;
+  // git sends a push to every address of a remote, wherever they are written.
+  let second = false;
+  if (section === "remote" && subsection !== undefined && name === "url") {
+    second = repository.addressed.has(subsection);
+    repository.addressed.add(subsection);
+  }
+  if (!isAllowed(entry)) {
+    return knownTrap(entry) ?? "disallowed git config key";
+  }
+  // These values name where git connects.
+  const connects =
+    (section === "remote" && name === "url") ||
+    (section === "branch" && name === "remote") ||
+    (section === "extensions" && name === "partialclone");
+  if (connects && REMOTE_HELPER.test(value)) {
+    return "runs a remote helper program";
+  }
+  if (second) {
+    return "is a second address for the remote, and git pushes to every one";
+  }
+  if (otherRemote) {
+    return "belongs to a remote other than origin, which could take a push";
+  }
+  if (section === "remote" && name === "url") {
+    return badAddress(value, repository.expected);
+  }
+  if (section === "remote" && name === "fetch") {
+    return !value.includes("..") && FETCH_REFSPECS.some((pattern) => pattern.test(value))
+      ? undefined
+      : "does not keep what is fetched under refs/remotes/origin/";
+  }
+  // A name git does not know is taken for an address or a path.
+  return connects && value !== REMOTE ? "does not name the remote origin" : undefined;
+}
+
+/** A key may hold an address in its middle part, with a password in it. */
+function shownKey(entry: ConfigEntry): string {
+  return configKey(entry).replace(/\/\/[^/@\s]*@/g, "//[redacted]@");
 }
 
 function isInclude(entry: ConfigEntry): boolean {
@@ -235,6 +322,7 @@ class CloneScan {
   constructor(
     private readonly root: string,
     private readonly maxEntries: number,
+    private readonly expected: Expected,
   ) {}
 
   add(kind: AuditFindingKind, path: string, detail: string, key?: string): void {
@@ -323,10 +411,21 @@ class CloneScan {
       this.add("git_dir", commondir, "makes git read settings and hooks from another folder");
     }
     await this.hooks(join(dir, "hooks"));
+    const repository: Repository = {
+      gitDir: dir,
+      expected: dir === join(this.root, ".git") ? this.expected : undefined,
+      addressed: new Set(),
+    };
     for (const name of ["config", "config.worktree"]) {
-      await this.configFile(join(dir, name), dir);
+      await this.configFile(join(dir, name), repository);
     }
-    await this.worktrees(join(dir, "worktrees"));
+    // The old places for remotes, which git still reads.
+    for (const folder of ["remotes", "branches"]) {
+      for (const name of await this.list(join(dir, folder), "git_dir")) {
+        this.add("git_dir", join(dir, folder, name), "defines a remote outside the config");
+      }
+    }
+    await this.worktrees(join(dir, "worktrees"), repository);
     await this.modules(join(dir, "modules"));
   }
 
@@ -386,11 +485,16 @@ class CloneScan {
     return false;
   }
 
-  private async worktrees(dir: string): Promise<void> {
+  private async worktrees(dir: string, repository: Repository): Promise<void> {
     for (const name of await this.list(dir, "git_dir")) {
       const entry = join(dir, name);
       if (!(await this.plainFolder(entry, await look(entry)))) continue;
-      await this.configFile(join(entry, "config.worktree"), entry);
+      // Read by git after the repository's own config, so an address adds to its.
+      await this.configFile(join(entry, "config.worktree"), {
+        ...repository,
+        gitDir: entry,
+        addressed: new Set(repository.addressed),
+      });
       const commondir = join(entry, "commondir");
       if ((await look(commondir)).state === "missing") continue;
       try {
@@ -447,7 +551,7 @@ class CloneScan {
    */
   private async configFile(
     path: string,
-    gitDir: string,
+    repository: Repository,
     chain: readonly string[] = [],
   ): Promise<void> {
     const found = await look(path);
@@ -481,23 +585,21 @@ class CloneScan {
     for (const entry of entries) {
       // An include is judged by where it points and by what it brings in.
       if (isInclude(entry)) {
-        await this.include(path, gitDir, entry, [...chain, path]);
+        await this.include(path, repository, entry, [...chain, path]);
         continue;
       }
-      let why = dangerousSetting(entry);
+      let why = distrusted(entry, repository);
       if (
         entry.section === "core" &&
         entry.subsection === undefined &&
         entry.name === "worktree" &&
-        !(await this.resolveInside(gitDir, entry.value ?? "")).ok
+        !(await this.resolveInside(repository.gitDir, entry.value ?? "")).ok
       ) {
         // What is out there would be staged and pushed.
         why = "moves the work tree out of the clone";
       }
       if (why !== undefined) {
-        const value =
-          entry.value === undefined ? "" : ` = ${cleanAuditText(entry.value, MAX_VALUE_CHARS)}`;
-        this.add("config", path, `${why}${value}`, configKey(entry));
+        this.add("config", path, why, shownKey(entry));
       }
     }
   }
@@ -505,18 +607,13 @@ class CloneScan {
   /** Every include is followed, whatever its condition says. */
   private async include(
     from: string,
-    gitDir: string,
+    repository: Repository,
     entry: ConfigEntry,
     chain: readonly string[],
   ): Promise<void> {
     const target = entry.value ?? "";
     const report = (problem: string): void => {
-      this.add(
-        "include",
-        from,
-        `the included file ${cleanAuditText(target, MAX_VALUE_CHARS)} ${problem}`,
-        configKey(entry),
-      );
+      this.add("include", from, `the included file ${problem}`, shownKey(entry));
     };
     if (target === "") {
       report("is not named");
@@ -536,7 +633,7 @@ class CloneScan {
       report("is one include too many to check");
       return;
     }
-    await this.configFile(resolved.path, gitDir, chain);
+    await this.configFile(resolved.path, repository, chain);
   }
 
   /** The `.git` of a nested repository or submodule. */
@@ -631,7 +728,7 @@ class CloneScan {
         const text = (await readSmallFile(path)).toString("utf8");
         const target = /^gitdir: (.+?)[\r\n]*$/.exec(text)?.[1];
         if (target !== undefined) {
-          detail = `.git is a gitfile (gitdir: ${cleanAuditText(target, MAX_VALUE_CHARS)})`;
+          detail = `.git is a gitfile (gitdir: ${cleanAuditText(target, MAX_TARGET_CHARS)})`;
         }
       } catch (error) {
         detail = `${detail} and could not be read (${errorCode(error)})`;
@@ -650,7 +747,11 @@ export async function auditClone(
   options: AuditCloneOptions = {},
 ): Promise<CloneAudit> {
   const root = resolve(dir);
-  const scan = new CloneScan(root, options.maxEntries ?? DEFAULT_MAX_ENTRIES);
+  const scan = new CloneScan(
+    root,
+    options.maxEntries ?? DEFAULT_MAX_ENTRIES,
+    expectedProject(root, options.expectedRepo),
+  );
   const found = await look(root);
   if (found.state !== "directory") {
     if (found.state === "error") {

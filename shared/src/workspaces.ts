@@ -7,6 +7,8 @@ z.config({ jitless: true });
 /** What `agentctl workspace-status` prints. */
 export const workspaceStatusSchema = z.object({
   exists: z.boolean(),
+  /** The clone folder's name as spelled on disk; absent when there is no clone. */
+  dir_name: z.string().optional(),
   /** The checked-out branch; null when HEAD is detached or there is no clone. */
   branch: z.string().nullable(),
   dirty: z.boolean(),

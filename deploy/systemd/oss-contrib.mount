@@ -1,0 +1,20 @@
+# The shared project clones. provision.sh installs this as
+# home-agent-oss\x2dcontrib.mount, the name systemd requires for the path.
+#
+# The folder itself is under /srv/holt, which only root can change, so agent
+# cannot put a symlink where holt.service takes its bind source from. This mount
+# shows the same folder to you and to agent at /home/agent/oss-contrib, and a
+# folder with a mount on it cannot be renamed or removed.
+[Unit]
+Description=Holt shared project clones
+Documentation=https://github.com/aadityad12/Holt
+Before=holt.service
+
+[Mount]
+What=/srv/holt/oss-contrib
+Where=/home/agent/oss-contrib
+Type=none
+Options=bind
+
+[Install]
+WantedBy=local-fs.target

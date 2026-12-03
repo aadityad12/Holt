@@ -376,6 +376,50 @@ step_users() {
   done
 }
 
+# The clones are kept under /srv/holt, which only root can change, so agent
+# cannot put a symlink where holt.service takes its bind source from. A bind
+# mount shows the same folder to the owner and agent at /home/agent/oss-contrib.
+ensure_shared_clones() {
+  local source=/srv/holt/oss-contrib clones=/home/agent/oss-contrib
+  local mount_unit='home-agent-oss\x2dcontrib.mount'
+  local unit=/etc/systemd/system/$mount_unit reload=0 held
+
+  ensure_dir "$source" agent contrib 2775
+  # Default ACL so files created by agent or owner stay group-writable by contrib
+  if ! getfacl -dcp "$source" 2>/dev/null | grep -qx 'group:contrib:rwx'; then
+    setfacl -d -m g:contrib:rwx,m:rwx "$source"
+    changed
+  fi
+
+  # The mount point is inside /home/agent, so it is made as agent.
+  refuse_symlink "$clones"
+  if [[ ! -d $clones ]]; then
+    runuser -u agent -- install -d -m 755 "$clones"
+    changed
+  fi
+  if ! mountpoint -q "$clones"; then
+    held=$(runuser -u agent -- ls -A "$clones")
+    [[ -z $held ]] ||
+      die "$clones holds files that the mount would hide: move everything in it to $source, then run this again"
+  fi
+
+  refuse_symlink "$unit"
+  cmp -s "$SYSTEMD_FILES_DIR/oss-contrib.mount" "$unit" || reload=1
+  ensure_file "$SYSTEMD_FILES_DIR/oss-contrib.mount" "$unit" root root 0644
+  ((reload == 0)) || systemctl daemon-reload
+  if ! systemctl is-enabled --quiet "$mount_unit"; then
+    systemctl enable --quiet "$mount_unit"
+    changed
+  fi
+  if ! mountpoint -q "$clones"; then
+    refuse_symlink "$clones"
+    systemctl start "$mount_unit"
+    changed
+  fi
+  # agent could have swapped the mount point in the meantime.
+  [[ ! -L $clones && $clones -ef $source ]] || die "$clones is not the mount of $source"
+}
+
 step_folders() {
   ensure_dir /var/lib/holt holt holt 700
   ensure_dir /etc/holt root holt 750
@@ -387,29 +431,11 @@ step_folders() {
     changed
   fi
 
+  ensure_dir /srv/holt root root 755
+  ensure_shared_clones
+
   # Everything inside /home/agent is modified strictly as agent to prevent
   # symlink attacks against root.
-  local clones=/home/agent/oss-contrib
-  refuse_symlink "$clones"
-  if [[ ! -d $clones ]]; then
-    runuser -u agent -- install -d -m 2775 -g contrib "$clones"
-    changed
-  else
-    if [[ $(stat -c '%U:%G' "$clones") != "agent:contrib" ]]; then
-      runuser -u agent -- chgrp -h contrib "$clones"
-      changed
-    fi
-    if [[ $(stat -c '%a' "$clones") != "2775" ]]; then
-      runuser -u agent -- chmod 2775 "$clones"
-      changed
-    fi
-  fi
-  # Default ACL so files created by agent or owner stay group-writable by contrib
-  if ! getfacl -dcp "$clones" 2>/dev/null | grep -qx 'group:contrib:rwx'; then
-    runuser -u agent -- setfacl -d -m g:contrib:rwx,m:rwx "$clones"
-    changed
-  fi
-
   local rc
   for rc in /home/agent/.profile /home/agent/.bashrc; do
     ensure_agent_line "$rc" 'export OSS_CONTRIB_DIR=/home/agent/oss-contrib'
@@ -417,7 +443,6 @@ step_folders() {
     ensure_agent_line "$rc" 'export DISABLE_AUTOUPDATER=1'
   done
 
-  ensure_dir /srv/holt root root 755
   ensure_dir /srv/holt/briefings holt agent 750
 }
 

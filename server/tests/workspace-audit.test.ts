@@ -54,8 +54,9 @@ describe("auditClone: clean clones", () => {
     write(join(clone, ".git", "hooks", "pre-push.sample"), "#!/bin/sh\n", 0o755);
     config(
       clone,
-      '[remote "fork"]\n\turl = https://github.com/me/r\n\tfetch = +refs/heads/*:refs/remotes/fork/*\n' +
-        '[branch "fix/1"]\n\tremote = fork\n\tmerge = refs/heads/fix/1\n' +
+      '[remote "origin"]\n\tfetch = +refs/heads/main:refs/remotes/origin/main\n' +
+        "\tfetch = refs/heads/release/v1:refs/remotes/origin/release/v1\n" +
+        '[branch "fix/1"]\n\tremote = origin\n\tmerge = refs/heads/fix/1\n' +
         "[core]\n\tignorecase = true\n\tprecomposeunicode = true\n" +
         '[remote "origin"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n' +
         "[extensions]\n\tpartialclone = origin\n\tworktreeconfig = true\n" +
@@ -69,6 +70,7 @@ describe("auditClone: clean clones", () => {
     git(upstream, "config", "uploadpack.allowFilter", "true");
     const clone = join(makeTempDir(), "partial");
     git(upstream, "clone", "-q", "--filter=blob:none", `file://${upstream}`, clone);
+    git(clone, "remote", "set-url", "origin", "https://github.com/o/r.git");
     expect(readFileSync(join(clone, ".git", "config"), "utf8")).toContain("partialclonefilter");
     expect(await findings(clone)).toEqual([]);
   });
@@ -80,6 +82,8 @@ describe("auditClone: clean clones", () => {
     expect(existsSync(join(clone, ".git", "modules", "deps", "lib", "config"))).toBe(true);
     expect((await keys(clone)).sort()).toEqual([
       "core.worktree",
+      // The submodule's own clone, made from a local path.
+      "remote.origin.url",
       "submodule.deps/lib.active",
       "submodule.deps/lib.url",
     ]);
@@ -229,9 +233,9 @@ describe("auditClone: settings", () => {
     const clone = makeClone();
     config(clone, '[http]\n\tproxy = p\n[user]\n\tname = n\n[remote "o"]\n\tproxy = p\n');
     expect((await findings(clone)).map((finding) => finding.detail)).toEqual([
-      "changes how git connects: the proxy, the certificates or the address = p",
-      "disallowed git config key = n",
-      "sends the connection through a proxy = p",
+      "changes how git connects: the proxy, the certificates or the address",
+      "disallowed git config key",
+      "sends the connection through a proxy",
     ]);
   });
 
@@ -294,13 +298,31 @@ describe("auditClone: settings", () => {
     expect(await findings(clone)).toMatchObject([{ kind: "unreadable" }]);
   });
 
-  it("replaces control characters and caps what it quotes from the clone", async () => {
+  it("replaces control characters and caps the key it quotes from the clone", async () => {
     const clone = makeClone();
-    config(clone, `[core]\n\tpager = \u001b]0;title\u0007\u202e${"y".repeat(500)}\n`);
+    config(clone, `[alias "\u001b]0;title\u0007\u202e${"y".repeat(500)}"]\n\tcommand = x\n`);
     const [finding] = await findings(clone);
     // eslint-disable-next-line no-control-regex
-    expect(finding!.detail).not.toMatch(/[\u0000-\u001f\u202e]/);
-    expect(finding!.detail.length).toBeLessThan(200);
+    expect(finding!.key).not.toMatch(/[\u0000-\u001f\u202e]/);
+    expect(finding!.key!.length).toBeLessThanOrEqual(200);
+  });
+
+  it("never quotes a value, nor a password inside a key", async () => {
+    const clone = makeClone();
+    write(join(clone, ".git", "extra"), "");
+    config(
+      clone,
+      "[http]\n\textraHeader = Authorization: CustomSecretXYZ\n" +
+        '[remote "origin"]\n\turl = https://CustomSecretXYZ@github.com/o/r\n' +
+        "\tfetch = +refs/heads/CustomSecretXYZ:refs/heads/main\n" +
+        '[branch "main"]\n\tremote = /tmp/CustomSecretXYZ\n' +
+        '[url "https://u:CustomSecretXYZ@example.com/"]\n\tinsteadOf = CustomSecretXYZ\n' +
+        "[include]\n\tpath = CustomSecretXYZ\n",
+    );
+    const found = await findings(clone);
+    expect(found).toHaveLength(6);
+    expect(JSON.stringify(found)).not.toContain("CustomSecretXYZ");
+    expect(found.map((f) => f.key)).toContain("url.https://[redacted]@example.com/.insteadof");
   });
 
   it("stops after a bounded number of findings", async () => {
@@ -309,6 +331,121 @@ describe("auditClone: settings", () => {
     const all = await findings(clone);
     expect(all).toHaveLength(MAX_FINDINGS + 1);
     expect(all.at(-1)).toMatchObject({ kind: "limit" });
+  });
+});
+
+const SECOND = "is a second address for the remote, and git pushes to every one";
+const NOT_GITHUB = "is not a plain https://github.com/<owner>/<repo> address";
+const OTHER_PROJECT = "names another project than the one this clone is for";
+const OTHER_REMOTE = "belongs to a remote other than origin, which could take a push";
+const BAD_FETCH = "does not keep what is fetched under refs/remotes/origin/";
+const NOT_ORIGIN = "does not name the remote origin";
+
+describe("auditClone: where git connects", () => {
+  /** A clone of o/r in its folder, with `origin` set to `url` when given. */
+  function projectClone(url?: string): string {
+    const clone = makeClone(join(makeTempDir(), "o__r"));
+    if (url !== undefined) git(clone, "remote", "set-url", "origin", url);
+    return clone;
+  }
+
+  const found = async (clone: string): Promise<[string | undefined, string][]> =>
+    (await findings(clone)).map((finding) => [finding.key, finding.detail]);
+
+  it.each(["https://github.com/o/r", "https://github.com/o/r.git", "https://github.com/O/R"])(
+    "accepts %s",
+    async (url) => {
+      expect(await findings(projectClone(url))).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["nonexisthelper://example.com/repo", NOT_GITHUB],
+    ["http://github.com/o/r", NOT_GITHUB],
+    ["https://user:pass@github.com/o/r", NOT_GITHUB],
+    ["https://github.com.evil.example/o/r", NOT_GITHUB],
+    ["https://github.com/o/r/", NOT_GITHUB],
+    ["https://github.com/o/r?x", NOT_GITHUB],
+    ["https://github.com/o/..", NOT_GITHUB],
+    ["ssh://git@github.com/o/r", NOT_GITHUB],
+    ["git@github.com:o/r", NOT_GITHUB],
+    ["/home/agent/elsewhere", NOT_GITHUB],
+    ["file:///home/agent/elsewhere", NOT_GITHUB],
+    ["", NOT_GITHUB],
+    ["ext::sh -c x", "runs a remote helper program"],
+    ["https://github.com/victim/other", OTHER_PROJECT],
+    ["https://github.com/o/r-other", OTHER_PROJECT],
+  ])("refuses %j for origin", async (url, detail) => {
+    expect(await found(projectClone(url))).toEqual([["remote.origin.url", detail]]);
+  });
+
+  it("takes the expected project from the caller before the folder's name", async () => {
+    const clone = makeClone();
+    expect((await auditClone(clone, { expectedRepo: "O/R" })).findings).toEqual([]);
+    expect((await auditClone(clone, { expectedRepo: "a/b" })).findings).toMatchObject([
+      { key: "remote.origin.url", detail: OTHER_PROJECT },
+    ]);
+  });
+
+  it.each([
+    ["the same file", "config"],
+    ["config.worktree", "config.worktree"],
+    ["an included file", "extra"],
+    ["a linked worktree's settings", "worktrees/w/config.worktree"],
+  ])("refuses a second address for origin in %s", async (_label, file) => {
+    const clone = projectClone();
+    const text = '[remote "origin"]\n\turl = https://github.com/o/r\n';
+    if (file === "config") {
+      config(clone, text);
+    } else {
+      write(join(clone, ".git", file), text);
+      if (file === "extra") config(clone, "[include]\n\tpath = extra\n");
+    }
+    expect(await found(clone)).toEqual([["remote.origin.url", SECOND]]);
+  });
+
+  it("refuses any remote but origin", async () => {
+    const clone = projectClone();
+    git(clone, "remote", "add", "evil", "https://github.com/o/r");
+    expect(await found(clone)).toEqual([
+      ["remote.evil.url", OTHER_REMOTE],
+      ["remote.evil.fetch", OTHER_REMOTE],
+    ]);
+  });
+
+  it.each([
+    "+refs/heads/evil:refs/heads/main",
+    "+refs/heads/*:refs/heads/*",
+    "+refs/*:refs/remotes/origin/*",
+    "+refs/heads/*:refs/remotes/other/*",
+    "+refs/heads/evil:refs/remotes/origin/../../heads/main",
+    "refs/heads/main",
+    "^refs/heads/main",
+  ])("refuses the fetch refspec %s", async (refspec) => {
+    const clone = projectClone();
+    git(clone, "config", "--add", "remote.origin.fetch", refspec);
+    expect(await found(clone)).toEqual([["remote.origin.fetch", BAD_FETCH]]);
+  });
+
+  it.each([
+    ['[branch "main"]\n\tremote = /home/agent/elsewhere\n', "branch.main.remote"],
+    ['[branch "main"]\n\tremote = https://github.com/o/r\n', "branch.main.remote"],
+    ['[branch "main"]\n\tremote = fork\n', "branch.main.remote"],
+    ['[branch "main"]\n\tremote = .\n', "branch.main.remote"],
+    ["[extensions]\n\tpartialClone = /home/agent/elsewhere\n", "extensions.partialclone"],
+  ])("refuses a remote named as anything but origin (%j)", async (text, key) => {
+    const clone = projectClone();
+    config(clone, text);
+    expect(await found(clone)).toEqual([[key, NOT_ORIGIN]]);
+  });
+
+  it.each(["remotes", "branches"])("reports a remote defined in .git/%s", async (folder) => {
+    const clone = projectClone();
+    const path = join(clone, ".git", folder, "fork");
+    write(path, "URL: https://github.com/victim/other\n");
+    expect(await findings(clone)).toEqual([
+      { kind: "git_dir", path, detail: "defines a remote outside the config" },
+    ]);
   });
 });
 
@@ -352,7 +489,7 @@ describe("auditClone: includes", () => {
         kind: "include",
         path: join(clone, ".git", "config"),
         key: "include.path",
-        detail: `the included file ${target} ${problem}`,
+        detail: `the included file ${problem}`,
       },
     ]);
   });
@@ -366,7 +503,7 @@ describe("auditClone: includes", () => {
     for (const file of ["cfg.inc", "docs/cfg.inc", ".git/extra"]) write(join(clone, file), "");
     config(clone, `${header}\n\tpath = ${target}\n`);
     expect(await findings(clone)).toMatchObject([
-      { kind: "include", detail: `the included file ${target} points outside .git` },
+      { kind: "include", detail: "the included file points outside .git" },
     ]);
   });
 
@@ -383,7 +520,7 @@ describe("auditClone: includes", () => {
       symlinkSync(to, join(clone, ".git", name));
       config(clone, `[include]\n\tpath = ${include}\n`);
       expect(await findings(clone)).toMatchObject([
-        { kind: "include", detail: `the included file ${include} goes through a symlink` },
+        { kind: "include", detail: "the included file goes through a symlink" },
       ]);
     }
   });
@@ -399,7 +536,7 @@ describe("auditClone: includes", () => {
     write(join(clone, ".git", "a"), "[include]\n\tpath = config\n");
     config(clone, "[include]\n\tpath = a\n");
     expect(await findings(clone)).toMatchObject([
-      { kind: "include", detail: "the included file config includes itself again" },
+      { kind: "include", detail: "the included file includes itself again" },
     ]);
   });
 
@@ -481,6 +618,7 @@ describe("auditClone: the layout of the repository", () => {
       "core.fsmonitor",
       "core.worktree",
       "hook",
+      "remote.origin.url",
     ]);
   });
 

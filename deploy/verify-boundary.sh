@@ -270,13 +270,19 @@ check_credentials
 # reaches it only through agentctl. Run as the owner, whose git config is read.
 check_workspaces() {
   local clones=/home/agent/oss-contrib wrapper=/usr/local/bin/holtgit mode directories
-  local clone shown reason
+  local source=/srv/holt/oss-contrib clone shown reason probe
   mode=$(sudo stat -c '%F %a %U:%G' "$clones" 2>/dev/null || true)
   if [[ $mode == "directory 2775 agent:contrib" ]]; then pass "$clones is 2775 agent:contrib"; else fail "$clones is 2775 agent:contrib (got ${mode:-missing})"; fi
-  if as_holt touch "$clones/.verify-probe" >/dev/null 2>&1; then
+  if sudo test ! -L "$clones" && sudo test "$clones" -ef "$source"; then
+    pass "$clones is the mount of $source"
+  else
+    fail "$clones is the mount of $source"
+  fi
+  # A new name every time, so nothing that is there already is touched.
+  if probe=$(as_holt mktemp "$clones/.verify-probe.XXXXXX" 2>/dev/null); then
     fail "holt cannot create files in $clones"
     # Not as root: agent owns the folder and chooses what the name leads to.
-    as_holt rm -f "$clones/.verify-probe"
+    as_holt rm -f -- "$probe"
   else
     pass "holt cannot create files in $clones"
   fi
@@ -292,8 +298,9 @@ check_workspaces() {
   # rev-parse makes the ownership check but, unlike status, runs nothing that
   # the clone's hooks or config name.
   for clone in "$clones"/*/; do
+    # Without the slash, so that a symlink is seen as one.
     clone=${clone%/}
-    [[ -d $clone/.git ]] || continue
+    [[ ! -L $clone && -d $clone/.git && ! -L $clone/.git ]] || continue
     # agent chose the name; keep it from steering the terminal.
     shown=${clone//[^A-Za-z0-9._\/-]/?}
     if reason=$(git -C "$clone" rev-parse --git-dir 2>&1); then

@@ -4,6 +4,9 @@ import { join, resolve } from "node:path";
 import type { AuditFinding } from "@holt/shared";
 import { auditClone, cleanAuditText } from "./audit-clone.js";
 
+/** What git looks for in a folder to take it for a repository with no `.git`. */
+const BARE_REPOSITORY_FILES: ReadonlySet<string> = new Set(["HEAD", "commondir", "config"]);
+
 export interface CloneReport {
   name: string;
   findings: AuditFinding[];
@@ -11,7 +14,8 @@ export interface CloneReport {
 
 /**
  * Checks everything in `dir`. A plain file is not a clone and is passed over,
- * unless it is a `.git`, which git would find from any folder below. Throws
+ * unless it is one that would make git take `dir` itself, or any folder below,
+ * for a repository: `.git`, `HEAD`, `commondir` or `config`. Throws
  * when `dir` cannot be read or is not a real folder, so that is never taken for
  * "all clean".
  */
@@ -35,6 +39,8 @@ export async function auditWorkspaces(dir: string): Promise<CloneReport[]> {
       report("makes the folder of the clones a repository itself");
     } else if (stats.isSymbolicLink()) {
       report("is a symlink, not a clone");
+    } else if (!stats.isDirectory() && BARE_REPOSITORY_FILES.has(name)) {
+      report("could make git take the folder of the clones for a bare repository");
     } else if (stats.isDirectory()) {
       reports.push({ name: cleanAuditText(name), findings: (await auditClone(path)).findings });
     }

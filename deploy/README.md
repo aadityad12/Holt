@@ -30,7 +30,11 @@ Log out and back in once for that to take effect.
 
 ## The shared clones
 
-`provision.sh` creates `/home/agent/oss-contrib` (`agent:contrib`, `2775`),
+`provision.sh` creates `/srv/holt/oss-contrib` (`agent:contrib`, `2775`) and
+bind-mounts it on `/home/agent/oss-contrib` with a systemd mount unit. `/srv/holt`
+belongs to root, so `agent` cannot swap the folder that `holt.service` mounts for
+a symlink. If `/home/agent/oss-contrib` already holds files, the script stops:
+move them to `/srv/holt/oss-contrib` and run it again. It also
 installs `/usr/local/bin/holtgit` and adds
 `safe.directory = /home/agent/oss-contrib/*` to your git config, so git agrees to
 work in clones that `agent` owns. That pattern needs git 2.46 or newer; the
@@ -38,11 +42,12 @@ script warns when git is older.
 
 Because `agent` can write inside `.git/`, check the clones before you run git in
 them, and push with `holtgit`, which turns hooks off but not the `http.*`
-settings:
+settings. The clones have only `origin`, the upstream project (a `fork` remote is
+planned in #23), so push to your fork by its address, without `-u`:
 
 ```bash
 holt-admin workspaces audit      # as your own login user
-holtgit -C /home/agent/oss-contrib/<owner>__<repo> push -u fork <branch>
+holtgit -C /home/agent/oss-contrib/<owner>__<repo> push https://github.com/<you>/<repo> <branch>
 ```
 
 See [docs/operations.md](../docs/operations.md), "Workspaces", for what the audit

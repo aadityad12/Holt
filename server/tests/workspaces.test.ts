@@ -275,6 +275,63 @@ describe("ensureWorkspace", () => {
     });
   });
 
+  it("takes turns for two projects that would share a folder", async () => {
+    await withWorkspaces(async ({ h, manager, runner }) => {
+      let finish: () => void = () => {};
+      const slow = new Promise<void>((resolve) => (finish = resolve));
+      runner.clone.mockImplementationOnce(async () => {
+        await slow;
+        return "cloned";
+      });
+      const first = manager.ensureWorkspace("a__b/c");
+      const second = expect(manager.ensureWorkspace("A/B__C")).rejects.toMatchObject({
+        name: "WorkspaceError",
+        status: 409,
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(runner.clone.mock.calls).toEqual([["a__b/c"]]);
+      finish();
+      await first;
+      await second;
+      expect(runner.clone.mock.calls).toEqual([["a__b/c"]]);
+      expect(h.db.prepare("SELECT repo FROM workspaces").all()).toEqual([{ repo: "a__b/c" }]);
+    });
+  });
+
+  it("answers 409 when the folder is taken by the time it is recorded", async () => {
+    await withWorkspaces(async ({ h, manager, runner, contribDir }) => {
+      runner.workspaceStatus.mockImplementationOnce(async () => {
+        h.db
+          .prepare("INSERT INTO workspaces VALUES ('p/q', ?, 't', 't')")
+          .run(join(contribDir, "o__r"));
+        return CLEAN;
+      });
+      await expect(manager.ensureWorkspace(REPO)).rejects.toMatchObject({
+        name: "WorkspaceError",
+        status: 409,
+      });
+    });
+  });
+
+  it("records the folder as agentctl found it spelled", async () => {
+    await withWorkspaces(async ({ manager, state, contribDir }) => {
+      await manager.ensureWorkspace(REPO);
+      state.status.dir_name = "O__R";
+      const { workspace } = await manager.ensureWorkspace(REPO);
+      expect(workspace.dir).toBe(join(contribDir, "O__R"));
+      // A name that is not this project's folder is not taken.
+      state.status.dir_name = "../elsewhere";
+      expect((await manager.ensureWorkspace(REPO)).workspace.dir).toBe(workspace.dir);
+    });
+  });
+
+  it("records a folder of another spelling the first time too", async () => {
+    await withWorkspaces(async ({ manager, state, contribDir }) => {
+      state.status.dir_name = "O__R";
+      expect((await manager.ensureWorkspace(REPO)).workspace.dir).toBe(join(contribDir, "O__R"));
+    });
+  });
+
   it("never runs git clone when the folder exists (through the real agentctl)", async () => {
     const root = makeTempDir();
     makeClone(join(root, "o__r"));
@@ -291,11 +348,11 @@ describe("ensureWorkspace", () => {
         "module = importlib.util.module_from_spec(importlib.util.spec_from_loader('agentctl', loader))",
         "sys.dont_write_bytecode = True",
         "loader.exec_module(module)",
-        "def runner(command, timeout, home=None):",
+        "def runner(command, timeout, home=None, offline=False):",
         "    open(log, 'a').write(' '.join(command) + '\\n')",
         "    if 'clone' in command:",
         "        return subprocess.CompletedProcess(command, 0, '', '')",
-        "    return module.run_command(command, timeout)",
+        "    return module.run_command(command, timeout, home=home, offline=offline)",
         "sys.exit(module.main(argv, runner=runner, root=root))",
       ].join("\n"),
     );
@@ -812,7 +869,7 @@ describe("holt-admin workspaces audit", () => {
       "PASS a__clean\n" +
         "FAIL b__bad: 2 finding(s)\n" +
         `  hook ${hook}: an executable hook\n` +
-        `  config ${join(bad, ".git", "config")} core.fsmonitor: runs a program on almost every command = /tmp/x\n`,
+        `  config ${join(bad, ".git", "config")} core.fsmonitor: runs a program on almost every command\n`,
     );
   });
 
@@ -825,6 +882,20 @@ describe("holt-admin workspaces audit", () => {
     expect(result.stdout).toContain("FAIL .git: 1 finding(s)");
     expect(result.stdout).toContain("is a symlink, not a clone");
   });
+
+  it.each(["HEAD", "commondir", "config"])(
+    "fails a %s file that could make the folder of the clones a repository",
+    async (name) => {
+      const dir = makeTempDir();
+      makeClone(join(dir, "a__one"));
+      writeFileSync(join(dir, name), "ref: refs/heads/main\n");
+      const result = await run(["audit", "--dir", dir]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("PASS a__one\n");
+      expect(result.stdout).toContain(`FAIL ${name}: 1 finding(s)\n`);
+      expect(result.stdout).toContain("for a bare repository");
+    },
+  );
 
   it.each(["", "/"])("refuses a folder of clones that is a symlink (%j)", async (slash) => {
     const real = makeTempDir();

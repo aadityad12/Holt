@@ -42,6 +42,10 @@ export function dirtyMessage(repo: string): string {
   return `The clone for ${repo} has uncommitted changes or an unpushed branch. Open the owner shell to deal with it.`;
 }
 
+function folderTaken(repo: string): WorkspaceError {
+  return new WorkspaceError(409, `the clone folder of ${repo} belongs to another project`);
+}
+
 /** The skill's "stop and ask" rule. */
 export class WorkspaceDirtyError extends WorkspaceError {
   override readonly name = "WorkspaceDirtyError";
@@ -124,7 +128,7 @@ export class WorkspaceManager {
   private readonly now: () => number;
   /** Starts still running, so a second one cannot slip in before the first is registered. */
   private readonly starting = new Map<string, ActiveWork>();
-  /** The end of each project's queue, by its name in lower case. */
+  /** The end of each clone folder's queue, by its name in lower case. */
   private readonly queues = new Map<string, Promise<void>>();
   private listing: Promise<WorkspaceSummary[]> | undefined;
 
@@ -152,14 +156,15 @@ export class WorkspaceManager {
       .prepare("SELECT repo FROM workspaces WHERE repo = ? COLLATE NOCASE")
       .get(requested) as { repo: string } | undefined;
     const repo = known?.repo ?? requested;
-    const dir = join(this.contribDir, cloneFolderName(repo));
+    const folder = cloneFolderName(repo);
+    const dir = join(this.contribDir, folder);
     // `a__b/c` and `a/b__c` would share a folder.
     if (
       this.options.db
         .prepare("SELECT 1 FROM workspaces WHERE dir = ? AND repo <> ?")
         .get(dir, repo) !== undefined
     ) {
-      throw new WorkspaceError(409, `the clone folder of ${repo} belongs to another project`);
+      throw folderTaken(repo);
     }
     let status: WorkspaceStatus;
     try {
@@ -175,8 +180,13 @@ export class WorkspaceManager {
     if (!status.exists) {
       throw new WorkspaceError(502, `the clone for ${repo} is missing`);
     }
+    // A folder made by hand may be spelled in another case.
+    const onDisk =
+      status.dir_name?.toLowerCase() === folder.toLowerCase()
+        ? join(this.contribDir, status.dir_name)
+        : undefined;
     // Listed from now on, but not "used" when it is not free to work in.
-    this.remember(repo, dir);
+    this.remember(repo, dir, onDisk);
     if (status.dirty || status.unpushed_branches.some((branch) => branch !== expectedBranch)) {
       throw new WorkspaceDirtyError(repo);
     }
@@ -327,21 +337,21 @@ export class WorkspaceManager {
         status,
         active_session: active === undefined ? null : { id: active.id, key: active.key },
         size_kb: status?.size_kb ?? null,
-        audit_findings: await this.findings(row.dir),
+        audit_findings: await this.findings(row),
       });
     }
     return summaries;
   }
 
   /** null when this process cannot read the clone, which is not the same as clean. */
-  private async findings(dir: string): Promise<AuditFinding[] | null> {
+  private async findings({ dir, repo }: WorkspaceRecord): Promise<AuditFinding[] | null> {
     try {
       await readdir(dir);
     } catch {
       return null;
     }
     try {
-      return (await auditClone(dir)).findings;
+      return (await auditClone(dir, { expectedRepo: repo })).findings;
     } catch (error) {
       this.options.logger?.warn({ err: error }, "a workspace could not be audited");
       return null;
@@ -349,11 +359,11 @@ export class WorkspaceManager {
   }
 
   /**
-   * Runs `task` after everything queued before it for the same project, so two
-   * never work on one clone or one reservation at once.
+   * Runs `task` after everything queued before it for the same clone folder, so
+   * two never work on one clone or one reservation at once.
    */
   private async inTurn<T>(repo: string, task: () => Promise<T>): Promise<T> {
-    const slot = repo.toLowerCase();
+    const slot = cloneFolderName(repo).toLowerCase();
     const run = (this.queues.get(slot) ?? Promise.resolve()).then(task);
     const tail = run.then(
       () => undefined,
@@ -367,15 +377,26 @@ export class WorkspaceManager {
     }
   }
 
-  /** Records a project once. Its folder never changes after that. */
-  private remember(repo: string, dir: string): void {
+  /**
+   * Records a project once. Its folder changes after that only to `onDisk`, the
+   * spelling agentctl found.
+   */
+  private remember(repo: string, dir: string, onDisk: string | undefined): void {
     const at = new Date(this.now()).toISOString();
-    this.options.db
-      .prepare(
-        "INSERT INTO workspaces (repo, dir, created_at, last_used_at) VALUES (?, ?, ?, ?) " +
-          "ON CONFLICT (repo) DO NOTHING",
-      )
-      .run(repo, dir, at, at);
+    const again = onDisk === undefined ? "DO NOTHING" : "DO UPDATE SET dir = excluded.dir";
+    try {
+      this.options.db
+        .prepare(
+          "INSERT INTO workspaces (repo, dir, created_at, last_used_at) VALUES (?, ?, ?, ?) " +
+            `ON CONFLICT (repo) ${again}`,
+        )
+        .run(repo, onDisk ?? dir, at, at);
+    } catch (error) {
+      if ((error as { code?: unknown }).code !== "SQLITE_CONSTRAINT_UNIQUE") {
+        throw error;
+      }
+      throw folderTaken(repo);
+    }
   }
 
   private touch(repo: string): WorkspaceRecord {

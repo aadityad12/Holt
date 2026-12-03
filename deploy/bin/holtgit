@@ -3,7 +3,10 @@
 # agent can write inside their .git directories, so this turns off the hooks,
 # the file system monitor, the pager and a replaced ssh command:
 #
-#     holtgit push -u fork <branch>
+#     holtgit push https://github.com/<you>/<repo> <branch>
+#
+# Push to your fork by its address, without -u. Holt adds no fork remote (that
+# is planned in #23), and the audit reports any remote but origin.
 #
 # It does not cover every setting that can run a program, and it leaves the
 # http.* proxy, TLS and resolve settings as the clone has them, which can send
