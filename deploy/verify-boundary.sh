@@ -270,22 +270,40 @@ check_credentials
 # reaches it only through agentctl. Run as the owner, whose git config is read.
 check_workspaces() {
   local clones=/home/agent/oss-contrib wrapper=/usr/local/bin/holtgit mode directories
+  local clone shown reason
   mode=$(sudo stat -c '%F %a %U:%G' "$clones" 2>/dev/null || true)
   if [[ $mode == "directory 2775 agent:contrib" ]]; then pass "$clones is 2775 agent:contrib"; else fail "$clones is 2775 agent:contrib (got ${mode:-missing})"; fi
   if as_holt touch "$clones/.verify-probe" >/dev/null 2>&1; then
     fail "holt cannot create files in $clones"
-    sudo rm -f "$clones/.verify-probe"
+    # Not as root: agent owns the folder and chooses what the name leads to.
+    as_holt rm -f "$clones/.verify-probe"
   else
     pass "holt cannot create files in $clones"
   fi
   mode=$(sudo stat -c '%F %a %U:%G' "$wrapper" 2>/dev/null || true)
   if [[ $mode == "regular file 755 root:root" ]]; then pass "holtgit is 0755 root:root"; else fail "holtgit is 0755 root:root (got ${mode:-missing})"; fi
-  directories=$(git config --global --get-all safe.directory 2>/dev/null || true)
+  directories=$(git -C / config --global --get-all safe.directory 2>/dev/null || true)
   if grep -Fqx -- "$clones/*" <<<"$directories"; then
     pass "your git config trusts the shared clones (safe.directory)"
   else
     fail "your git config trusts the shared clones (safe.directory = $clones/*)"
   fi
+  # What git itself decides, since before 2.46 the pattern matches nothing.
+  # rev-parse makes the ownership check but, unlike status, runs nothing that
+  # the clone's hooks or config name.
+  for clone in "$clones"/*/; do
+    clone=${clone%/}
+    [[ -d $clone/.git ]] || continue
+    # agent chose the name; keep it from steering the terminal.
+    shown=${clone//[^A-Za-z0-9._\/-]/?}
+    if reason=$(git -C "$clone" rev-parse --git-dir 2>&1); then
+      pass "git works for you in $shown"
+    elif [[ $reason == *"dubious ownership"* ]]; then
+      fail "git rejects the ownership of $shown (git older than 2.46 needs each clone: git config --global --add safe.directory $shown)"
+    else
+      fail "git cannot open $shown"
+    fi
+  done
 }
 # end check_workspaces
 check_workspaces

@@ -178,6 +178,13 @@ function readValue(source: Source): string {
   }
 }
 
+const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** Throws on bytes that are not UTF-8, rather than replacing them. */
+export function decodeUtf8(bytes: Uint8Array): string {
+  return STRICT_UTF8.decode(bytes);
+}
+
 /** Bytes read as Latin-1, back to the UTF-8 text they are. */
 function fromBytes(text: string): string {
   return Buffer.from(text, "latin1").toString("utf8");
@@ -188,6 +195,12 @@ export function parseGitConfig(bytes: Buffer): ParsedConfig {
   // git's strings end at a NUL byte, so what follows one would be read differently.
   if (bytes.includes(0)) {
     return { entries, error: "it holds a NUL byte" };
+  }
+  // A path with a byte replaced would name another file than the one git opens.
+  try {
+    decodeUtf8(bytes);
+  } catch {
+    return { entries, error: "it is not valid UTF-8" };
   }
   // One character per byte, as git's parser sees the file.
   const source = new Source(bytes.toString("latin1"));

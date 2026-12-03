@@ -15,6 +15,8 @@ Subcommands:
 Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
 
+import contextlib
+import errno
 import json
 import os
 import pwd
@@ -23,6 +25,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 
 USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
@@ -57,15 +60,49 @@ CLONE_SETTINGS = [
 ]
 
 
+# Added for the status of a clone, whose config agent can write: nothing it
+# names is run. The filters it defines are switched off one by one as well.
+STATUS_SETTINGS = [
+    *SAFE_SETTINGS,
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "diff.external=",
+    "-c",
+    "lfs.standalonetransferagent=",
+    "-c",
+    "core.attributesfile=/dev/null",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "core.askPass=",
+]
+
+# A folder is held open by these, so a symlink put in its place is not followed.
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+CONFIG_FILES = ("config", "config.worktree")
+MAX_CONFIG_BYTES = 1024 * 1024
+MAX_FILTERS = 100
+MAX_SUBMODULES = 100
+MAX_SUBMODULE_DEPTH = 8
+# Wider than git's parser on purpose: a header in a comment or a value matches
+# too, which only costs a setting for a filter that is not there. The lookahead
+# tries every "[", so one match cannot hide the next.
+FILTER_HEADER = re.compile(
+    r'(?=\[filter((?:\.[A-Za-z0-9.-]*)?)(?:[ \t\r]+"((?:\\.|[^"\\\n])*)")?\])', re.IGNORECASE
+)
+INCLUDE_HEADER = re.compile(r"\[include", re.IGNORECASE)
+
+
 class Failure(Exception):
     """The command could not be carried out. The message is printed."""
 
 
-def git_env() -> dict[str, str]:
+def git_env(home: str | None = None) -> dict[str, str]:
     """The whole environment of a git command: nothing is inherited."""
     return {
         "PATH": "/usr/bin:/bin",
-        "HOME": pwd.getpwuid(os.geteuid()).pw_dir,
+        "HOME": home or pwd.getpwuid(os.geteuid()).pw_dir,
         "LANG": "C.UTF-8",
         # The agent user's own git settings could rewrite the clone URL.
         "GIT_CONFIG_GLOBAL": "/dev/null",
@@ -77,7 +114,9 @@ def git_env() -> dict[str, str]:
     }
 
 
-def run_command(argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+def run_command(
+    argv: list[str], timeout: float, home: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """Runs one argument list, never through a shell.
 
     A command that has to stop (the time limit, or SIGTERM sent to agentctl) is
@@ -85,7 +124,7 @@ def run_command(argv: list[str], timeout: float) -> subprocess.CompletedProcess[
     """
     process = subprocess.Popen(
         argv,
-        env=git_env(),
+        env=git_env(home),
         cwd="/",
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -126,34 +165,48 @@ def is_repo(value: str) -> bool:
     )
 
 
-def lstat_or_none(path: str) -> os.stat_result | None:
-    """None when nothing is there. Any other error (such as no access) is raised."""
+def open_directory(path: str, name: str, dir_fd: int | None = None) -> int | None:
+    """Opens `name` without following a symlink; `path` is its name in messages.
+
+    None when nothing is there. Any other error (such as no access) is raised.
+    """
     try:
-        return os.lstat(path)
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
     except FileNotFoundError:
         return None
+    except OSError as error:
+        if error.errno in (errno.ENOTDIR, errno.ELOOP):
+            raise Failure(f"{path} is not a real directory") from error
+        raise
 
 
-def is_real_directory(info: os.stat_result | None) -> bool:
-    return info is not None and stat.S_ISDIR(info.st_mode)
+@contextlib.contextmanager
+def held_directory(path: str, name: str, dir_fd: int | None = None):
+    """`open_directory`, closed on the way out."""
+    fd = open_directory(path, name, dir_fd)
+    try:
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
-def find_clone(root: str, repo: str) -> tuple[str, bool]:
-    """The clone's folder, `<root>/<owner>__<repo>`, and whether it is there.
+def find_clone(root: str, root_fd: int, repo: str) -> str | None:
+    """The name of the clone's folder in the root, `<owner>__<repo>`, if there.
 
-    The name has no "/" and cannot be "." or "..", so it stays inside the root.
-    Neither the root nor the folder may be a symlink.
+    GitHub ignores case in names, so any spelling of it counts. The name has no
+    "/" and cannot be "." or "..", so it stays inside the root.
     """
-    root_info = lstat_or_none(root)
-    if root_info is not None and not stat.S_ISDIR(root_info.st_mode):
-        raise Failure(f"{root} is not a real directory")
-    path = os.path.join(root, repo.replace("/", "__"))
-    info = lstat_or_none(path)
-    if info is None:
-        return path, False
-    if not is_real_directory(info):
-        raise Failure(f"{path} is not a real directory")
-    return path, True
+    wanted = repo.replace("/", "__").lower()
+    found = [
+        name for name in os.listdir(root_fd) if name.isascii() and name.lower() == wanted
+    ]
+    if len(found) > 1:
+        raise Failure(
+            f"{root} holds more than one folder for {repo}, differing only in case: "
+            f"{', '.join(sorted(found))}"
+        )
+    return found[0] if found else None
 
 
 def cmd_ping(args: list[str], runner, root: str) -> int:
@@ -169,27 +222,34 @@ def cmd_clone(args: list[str], runner, root: str) -> int:
     if not is_repo(args[0]):
         return fail("bad repository name")
     repo = args[0]
-    path, exists = find_clone(root, repo)
-    if exists:
-        print("exists")
-        return 0
-    if not is_real_directory(lstat_or_none(root)):
-        raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+    path = os.path.join(root, repo.replace("/", "__"))
+    with held_directory(root, root) as root_fd:
+        if root_fd is None:
+            raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+        name = find_clone(root, root_fd, repo)
+        if name is not None:
+            with held_directory(os.path.join(root, name), name, root_fd) as clone_fd:
+                if clone_fd is not None:
+                    print("exists")
+                    return 0
     # Holt's service runs with umask 0077, which would keep group contrib out.
     os.umask(0o002)
-    # The command of the /contribute skill: no fork and no extra remote.
-    result = runner(
-        [
-            GIT,
-            *CLONE_SETTINGS,
-            "clone",
-            "--filter=blob:none",
-            "--",
-            f"https://github.com/{repo}",
-            path,
-        ],
-        timeout=CLONE_TIMEOUT_SECONDS,
-    )
+    # An empty HOME, so no ~/.netrc of agent's is sent along.
+    with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+        # The command of the /contribute skill: no fork and no extra remote.
+        result = runner(
+            [
+                GIT,
+                *CLONE_SETTINGS,
+                "clone",
+                "--filter=blob:none",
+                "--",
+                f"https://github.com/{repo}",
+                path,
+            ],
+            timeout=CLONE_TIMEOUT_SECONDS,
+            home=home,
+        )
     if result.returncode != 0:
         sys.stderr.write(result.stderr or "")
         raise Failure(f"git clone failed with status {result.returncode}")
@@ -197,23 +257,80 @@ def cmd_clone(args: list[str], runner, root: str) -> int:
     return 0
 
 
-class Clone:
-    """Read-only git commands in one clone."""
+def read_config(git_fd: int, path: str, name: str) -> str:
+    """The text of a config file in the git directory, "" when there is none."""
+    shown = os.path.join(path, name)
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=git_fd)
+    except FileNotFoundError:
+        return ""
+    except OSError as error:
+        raise Failure(f"{shown} cannot be opened safely ({error.strerror})") from error
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise Failure(f"{shown} is not a regular file")
+        data = file.read(MAX_CONFIG_BYTES + 1)
+    if len(data) > MAX_CONFIG_BYTES or b"\0" in data:
+        raise Failure(f"{shown} is too large or holds a NUL byte, so it is not trusted")
+    # Bytes that are not UTF-8 come back unchanged in an argument.
+    return data.decode("utf-8", "surrogateescape")
 
-    def __init__(self, path: str, runner) -> None:
+
+def filter_settings(git_fd: int, path: str) -> list[str]:
+    """The `-c` arguments that switch off every filter the repository defines.
+
+    Refuses a repository whose settings could be somewhere this does not read.
+    """
+    try:
+        os.stat("commondir", dir_fd=git_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise Failure(f"{path} has a commondir file; git status was not run")
+    names: set[str] = set()
+    for file in CONFIG_FILES:
+        text = read_config(git_fd, path, file)
+        if INCLUDE_HEADER.search(text):
+            raise Failure(
+                f"{os.path.join(path, file)} includes another file; git status was not run"
+            )
+        for header in FILTER_HEADER.finditer(text):
+            dotted, quoted = header.groups()
+            parts = [dotted[1:].lower()] if dotted else []
+            if quoted is not None:
+                parts.append(re.sub(r"\\(.)", r"\1", quoted))
+            if parts:
+                names.add(".".join(parts))
+    # `-c name=value` splits at the first "=", so such a filter cannot be named.
+    if len(names) > MAX_FILTERS or any("=" in name for name in names):
+        raise Failure(f"{path} has filters that cannot be switched off; git status was not run")
+    settings = []
+    for name in sorted(names):
+        for key, value in (("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")):
+            settings += ["-c", f"filter.{name}.{key}={value}"]
+    return settings
+
+
+class Clone:
+    """Read-only git commands in one repository: a clone, or a submodule of it."""
+
+    def __init__(self, path: str, git_dir: str, git_fd: int, runner) -> None:
         self.path = path
+        self.git_dir = git_dir
         self.runner = runner
+        # Read before any git command, which refuses a config that is not safe.
+        self.settings = [*STATUS_SETTINGS, *filter_settings(git_fd, git_dir)]
 
     def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
         # The git directory and work tree are named, so core.worktree in the
         # clone's config cannot point git somewhere else.
         argv = [
             GIT,
-            *SAFE_SETTINGS,
+            *self.settings,
             "--no-optional-locks",
             "-C",
             self.path,
-            f"--git-dir={os.path.join(self.path, '.git')}",
+            f"--git-dir={self.git_dir}",
             f"--work-tree={self.path}",
             *args,
         ]
@@ -231,11 +348,20 @@ class Clone:
         return result.stdout.strip().removeprefix("refs/heads/")
 
     def dirty(self) -> bool:
-        # The flags keep the clone's config from hiding untracked files or submodules.
+        # The flags keep the clone's config from hiding untracked files or
+        # submodules. git does not enter a submodule here: its filters are in a
+        # config of its own, so each is checked below, with them switched off.
         result = self.run(
-            "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"
+            "status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"
         )
         return result.stdout.strip() != ""
+
+    def gitlinks(self) -> list[str]:
+        """The paths in the index that are repositories of their own."""
+        listed = self.run("ls-files", "--stage", "-z").stdout.split("\0")
+        return sorted(
+            {entry.split("\t", 1)[1] for entry in listed if entry.startswith("160000 ")}
+        )
 
     def unpushed_branches(self) -> list[str]:
         """Local branches with commits that no remote-tracking ref reaches."""
@@ -259,31 +385,141 @@ class Clone:
         return None
 
 
-def size_kb(path: str) -> int:
-    """Disk use as `du -sk` counts it. Symlinks are never followed."""
+@contextlib.contextmanager
+def held_below(base_fd: int, base: str, parts: list[str]):
+    """The folder `parts` below an open one, or None when it is not there."""
+    fd = os.dup(base_fd)
+    try:
+        path = base
+        for part in parts:
+            path = os.path.join(path, part)
+            child = None if fd is None else open_directory(path, part, fd)
+            if fd is not None:
+                os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def read_gitfile(folder_fd: int, path: str) -> str:
+    """Where the `.git` file of a submodule points."""
+    fd = os.open(".git", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder_fd)
+    with os.fdopen(fd, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            raise Failure(f"{path} is neither a folder nor a gitfile")
+        text = os.fsdecode(file.read(4096))
+    if not text.startswith("gitdir: "):
+        raise Failure(f"{path} is not a gitfile")
+    return text.removeprefix("gitdir: ").rstrip("\r\n")
+
+
+class Submodules:
+    """Looks for uncommitted changes in the submodules of one clone."""
+
+    def __init__(self, top: str, top_git_fd: int, runner) -> None:
+        self.modules = os.path.join(top, ".git", "modules")
+        self.top_git_fd = top_git_fd
+        self.runner = runner
+        self.seen = 0
+
+    def dirty(self, parent: Clone, parent_fd: int, depth: int = 1) -> bool:
+        for link in parent.gitlinks():
+            path = os.path.join(parent.path, link)
+            # git's output is decoded with replacements, so this is not its name.
+            if "\ufffd" in link:
+                raise Failure(f"{path} is not a UTF-8 name, so it cannot be checked")
+            with held_below(parent_fd, parent.path, link.split("/")) as folder_fd:
+                if folder_fd is None:
+                    continue
+                try:
+                    found = os.stat(".git", dir_fd=folder_fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue  # not initialised: there is nothing to look at
+                self.seen += 1
+                if depth > MAX_SUBMODULE_DEPTH or self.seen > MAX_SUBMODULES:
+                    raise Failure(f"{parent.path} has too many submodules to check")
+                if stat.S_ISDIR(found.st_mode):
+                    git_dir = os.path.join(path, ".git")
+                    held = held_directory(git_dir, ".git", folder_fd)
+                else:
+                    target = read_gitfile(folder_fd, os.path.join(path, ".git"))
+                    git_dir = os.path.normpath(os.path.join(path, target))
+                    if not git_dir.startswith(self.modules + os.sep):
+                        raise Failure(f"{path}/.git does not point into .git/modules")
+                    parts = ["modules", *git_dir[len(self.modules) + 1 :].split(os.sep)]
+                    held = held_below(self.top_git_fd, os.path.dirname(self.modules), parts)
+                with held as git_fd:
+                    if git_fd is None:
+                        raise Failure(f"{git_dir} does not exist")
+                    # The git directory read here is the one git is told to use.
+                    module = Clone(path, git_dir, git_fd, self.runner)
+                    if module.dirty() or self.dirty(module, folder_fd, depth + 1):
+                        return True
+        return False
+
+
+def size_kb(root_fd: int) -> int:
+    """Disk use as `du -sk` counts it. Symlinks are never followed.
+
+    Every folder is opened from the one above it, so one swapped for a symlink
+    during the walk leads nowhere.
+    """
     seen: set[tuple[int, int]] = set()
-    blocks = os.lstat(path).st_blocks
-    pending = [path]
-    while pending:
+    blocks = os.fstat(root_fd).st_blocks
+
+    def scan(fd: int) -> list[str]:
+        nonlocal blocks
+        folders = []
         try:
-            with os.scandir(pending.pop()) as entries:
+            with os.scandir(fd) as entries:
                 for entry in entries:
                     try:
                         info = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
                     if stat.S_ISDIR(info.st_mode):
-                        pending.append(entry.path)
+                        folders.append(entry.name)
                     elif info.st_nlink > 1:
                         if (info.st_dev, info.st_ino) in seen:
                             continue
                         seen.add((info.st_dev, info.st_ino))
                     blocks += info.st_blocks
         except OSError:
-            # A folder that went away or cannot be read is left out of the size.
+            # A folder that cannot be read is left out of the size.
+            pass
+        return folders
+
+    # The folders still to enter, with the open one each is in.
+    pending = [(os.dup(root_fd), scan(root_fd))]
+    while pending:
+        fd, names = pending[-1]
+        if not names:
+            pending.pop()
+            os.close(fd)
             continue
+        try:
+            child = os.open(names.pop(), DIRECTORY_FLAGS, dir_fd=fd)
+        except OSError:
+            # It went away, is now a symlink or cannot be read.
+            continue
+        pending.append((child, scan(child)))
     # st_blocks counts 512-byte blocks.
     return (blocks + 1) // 2
+
+
+def clone_status(path: str, clone_fd: int, git_fd: int, runner) -> dict[str, object]:
+    git_dir = os.path.join(path, ".git")
+    clone = Clone(path, git_dir, git_fd, runner)
+    return {
+        "exists": True,
+        "branch": clone.branch(),
+        "dirty": clone.dirty() or Submodules(path, git_fd, runner).dirty(clone, clone_fd),
+        "unpushed_branches": clone.unpushed_branches(),
+        "default_branch": clone.default_branch(),
+        "size_kb": size_kb(clone_fd),
+    }
 
 
 def cmd_workspace_status(args: list[str], runner, root: str) -> int:
@@ -291,7 +527,6 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         return fail("workspace-status takes exactly one owner/repo")
     if not is_repo(args[0]):
         return fail("bad repository name")
-    path, exists = find_clone(root, args[0])
     status: dict[str, object] = {
         "exists": False,
         "branch": None,
@@ -300,18 +535,23 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         "default_branch": None,
         "size_kb": 0,
     }
-    if exists:
-        if not is_real_directory(lstat_or_none(os.path.join(path, ".git"))):
-            raise Failure(f"{path} has no real .git directory")
-        clone = Clone(path, runner)
-        status = {
-            "exists": True,
-            "branch": clone.branch(),
-            "dirty": clone.dirty(),
-            "unpushed_branches": clone.unpushed_branches(),
-            "default_branch": clone.default_branch(),
-            "size_kb": size_kb(path),
-        }
+    with held_directory(root, root) as root_fd:
+        name = None if root_fd is None else find_clone(root, root_fd, args[0])
+        if name is not None:
+            path = os.path.join(root, name)
+            with held_directory(path, name, root_fd) as clone_fd:
+                if clone_fd is not None:
+                    missing = f"{path} has no real .git directory"
+                    try:
+                        git_fd = open_directory(path, ".git", clone_fd)
+                    except Failure as error:
+                        raise Failure(missing) from error
+                    if git_fd is None:
+                        raise Failure(missing)
+                    try:
+                        status = clone_status(path, clone_fd, git_fd, runner)
+                    finally:
+                        os.close(git_fd)
     print(json.dumps(status))
     return 0
 

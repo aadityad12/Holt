@@ -539,13 +539,19 @@ in the same clones.
 
 Holt never writes inside a clone. It asks `agentctl`, as `agent`:
 
-- `agentctl clone <owner/repo>` prints `exists` when the folder is there.
-  Otherwise it runs `git clone --filter=blob:none` over https with no
-  credential, and prints `cloned`.
+- `agentctl clone <owner/repo>` prints `exists` when the folder is there, in
+  any case of its name. Otherwise it runs `git clone --filter=blob:none` over
+  https with no credential and an empty `HOME`, so no `~/.netrc` is read, and
+  prints `cloned`. Two folders that differ only in case are an error.
 - `agentctl workspace-status <owner/repo>` prints
   `{exists, branch, dirty, unpushed_branches, default_branch, size_kb}`. An
   unpushed branch is a local branch with a commit that no remote-tracking ref
   reaches. Commits on a detached `HEAD` and stashes are not reported.
+  `agent` writes the clone's config, so git runs with hooks, the file system
+  monitor, external diff, credential helpers and every filter the repository
+  defines switched off. Submodules are checked one by one the same way. It fails
+  without running git when a config includes another file, there is a
+  `commondir` file, or a filter's name holds `=`.
 
 ### Starting and dropping work
 
@@ -564,7 +570,9 @@ refused, and nothing is marked active, when:
 Dropping an item dispatches `unpair` and ends its active work; if the dispatch
 is refused the work stays active. That includes a drop made while the item's
 `pair` run has not finished, which gets `409`. The clone is left as it is. The agent sessions
-issue adds the buttons and routes that start and drop work.
+issue adds the buttons and routes that start and drop work. Starts and drops in
+one project take turns, and a drop ends only the work that was active when its
+turn came.
 
 ### `GET /api/workspaces`
 
@@ -573,7 +581,7 @@ Behind sign-in; a foreign `Origin` is refused. `{"workspaces":[...]}`, each with
 `active_session` (`{id, key}` or `null`), `size_kb` and `audit_findings`.
 `status` and `size_kb` are `null` when `agentctl` failed. `audit_findings` is
 `null` when the server cannot read the clone: it was **not** checked, which is
-not the same as an empty list.
+not the same as an empty list. Requests that overlap share one reading.
 
 ### The git trap audit
 
@@ -594,17 +602,26 @@ It reports:
 
 - anything in `.git/hooks` that does not end in `.sample`;
 - in `.git/config`, `.git/config.worktree` and every included file (followed 8
-  deep, whatever an `includeIf` says): `core.fsmonitor`, `core.hooksPath`,
-  `core.sshCommand`, `core.pager`, `core.editor`, `alias.*` that start with `!`,
-  `filter.*`, `diff.*.textconv`, `credential.helper`, `url.*.insteadOf` and
-  `pushInsteadOf`, `remote.*.pushurl`; and other settings that run a program or
-  redirect git, such as `pager.<command>`, `gpg.program`, `merge.*.driver`,
-  `remote.*.receivepack`, `ext::` remote URLs and a `core.worktree` outside the
-  clone;
-- an include that is missing, a symlink, a cycle or outside the clone;
-- a `.git` that is not a plain folder, or a `commondir` file;
+  deep, whatever an `includeIf` says), **every setting that is not on this
+  list**:
+  - `core.repositoryformatversion`, `filemode`, `bare`, `logallrefupdates`,
+    `ignorecase`, `precomposeunicode`;
+  - `remote.<name>.url`, `fetch`, `promisor`, `partialclonefilter`;
+  - `branch.<name>.remote`, `merge`;
+  - `extensions.partialclone`, `worktreeconfig`, `objectformat`, `refstorage`;
+- a listed `url` or `remote` that names a remote helper (`ext::`);
+- an include that is missing, a symlink, a cycle or outside `.git/`, since a
+  checkout could change a file of the work tree after the scan;
+- a `.git` that is not a plain folder, a `commondir` file, or a folder of
+  submodules or worktrees that is a symlink;
 - the same traps in submodules and in other repositories inside the work tree;
-- anything it could not read.
+- a config that is not UTF-8, and anything else it could not read.
+
+A fresh clone has only listed settings. Others are findings even when harmless,
+such as your own `user.email`, or what an initialised submodule writes. For
+known traps (`alias.*`, `http.*`, `core.fsmonitor`, `filter.*`,
+`credential.*`, `url.*`, `hook.*`, `lfs.*` and so on) the finding says what the
+setting can do.
 
 A finding means: look before you run git there. The result is about the moment of
 the scan, so run it when no agent session is working in the clone.
@@ -618,21 +635,26 @@ the scan, so run it when no agent session is working in the clone.
 holtgit -C /home/agent/oss-contrib/<owner>__<repo> push -u fork <branch>
 ```
 
-It does not turn off filters, aliases, credential helpers or redirected URLs, so
-it does not replace the audit.
+It does not turn off filters, aliases, credential helpers or redirected URLs,
+and **it leaves the `http.*` proxy, TLS and resolve settings as the clone has
+them**, which can send your push and your credential elsewhere. So run
+`holt-admin workspaces audit` before you push or open an owner shell in a clone.
 
 ### Limits on the box today
 
-- `holt.service` sets `ProtectHome=yes`, which also hides `/home` from the
-  `agentctl` children the service starts. The service cannot clone or read a
-  clone's status until the unit is changed, which the agent sessions issue has
-  to do. `ProtectSystem=strict` also makes the folder of the clones read-only to
-  those children, so cloning needs it in `ReadWritePaths=` too. `holt-admin workspaces audit` and `holtgit` are not affected.
-- `holt` has no read access to `/home/agent`, so `audit_findings` from the API
-  is `null`. Use `holt-admin workspaces audit`.
+- `holt.service` sets `ProtectHome=tmpfs` with
+  `BindPaths=/home/agent/oss-contrib`, and lists that folder in
+  `ReadWritePaths=`. The service and its `agentctl` children see the shared
+  clones and nothing else under `/home`. Unix permissions (`agent:contrib`,
+  `2775`) still stop `holt` from writing there. The folder must exist when the
+  service starts, so run `provision.sh` first. The rest of `/home/agent`, which
+  agent sessions need, is left to the agent sessions issue.
+- `audit_findings` from the API is `null` wherever the server cannot read a
+  clone. `holt-admin workspaces audit`, run as you, does not depend on that.
 - `safe.directory = /home/agent/oss-contrib/*` needs git 2.46 or newer.
   `provision.sh` warns when git is older; then add each clone by name with
-  `git config --global --add safe.directory <dir>`.
+  `git config --global --add safe.directory <dir>`. `verify-boundary.sh` asks
+  git about each clone and fails for one it refuses.
 
 ## Check
 
@@ -1162,9 +1184,10 @@ files.
 ## systemd hardening
 
 The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
-`ProtectHome=yes`, `PrivateTmp=yes`, `ProtectKernelTunables=yes`,
-`LockPersonality=yes` and `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`,
-with `ReadWritePaths=/var/lib/holt`. `LoadCredential=` mounts the three token
+`ProtectHome=tmpfs` with `BindPaths=/home/agent/oss-contrib`, `PrivateTmp=yes`,
+`ProtectKernelTunables=yes`, `LockPersonality=yes` and
+`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, with
+`ReadWritePaths=/var/lib/holt /home/agent/oss-contrib`. `LoadCredential=` mounts the three token
 files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `Environment=`.
 
@@ -1172,16 +1195,18 @@ files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `sudo agentctl` (#2), and `NoNewPrivileges=yes` would stop `sudo` from working.
 The sudoers rule limits `holt` to that one program.
 
-`ProtectHome=yes` and `PrivateTmp=yes` also apply to the `sudo agentctl`
-children that Holt starts: they see an empty `/home` and holt's private `/tmp`.
-The agent-sessions issue (#14) must revisit both.
+`ProtectHome=tmpfs` and `PrivateTmp=yes` also apply to the `sudo agentctl`
+children that Holt starts: under `/home` they see only the shared clones (see
+[Workspaces](#workspaces)), and holt's private `/tmp`. The agent-sessions issue
+(#14) will still revisit `PrivateTmp=yes`, `NotifyAccess=all` and
+`/home/agent`.
 
 After installing, check on the box that `sudo` still works inside the same
 sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
 unit's sandbox settings):
 
 ```bash
-sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths=/var/lib/holt -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=tmpfs -p BindPaths=/home/agent/oss-contrib -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /home/agent/oss-contrib" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
 ```
 
 It must print `agent`.
@@ -1192,7 +1217,7 @@ would use its default of `0755`.
 ### Output of `systemd-analyze security`
 
 This is an **offline analysis** of `deploy/systemd/holt.service`, recorded on
-2026-11-30 with `systemd 259 (259.5-0ubuntu3.4)` (`systemctl --version | head -1`):
+2026-12-03 with `systemd 259 (259.5-0ubuntu3.4)` (`systemctl --version | head -1`):
 
 ```bash
 systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
@@ -1249,7 +1274,6 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✓ SupplementaryGroups=                                        Service has no supplementary groups
 ✗ DeviceAllow=                                                Service has no device ACL                                                          0.2
 ✓ PrivateTmp=                                                 Service has no access to other software's temporary files
-✓ ProtectHome=                                                Service has no access to home directories
 ✗ CapabilityBoundingSet=~CAP_NET_ADMIN                        Service has network configuration privileges                                       0.2
 ✗ ProtectProc=                                                Service has full access to process tree (/proc hidepid=)                           0.2
 ✗ ProcSubset=                                                 Service has full access to non-process /proc files (/proc subset=)                 0.1
@@ -1259,6 +1283,7 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✗ PrivateNetwork=                                             Service has access to the host's network                                           0.5
 ✗ PrivateUsers=                                               Service has access to other users                                                  0.2
 ✗ CapabilityBoundingSet=~CAP_SYSLOG                           Service has access to kernel logging                                               0.1
+✗ ProtectHome=                                                Service has access to fake empty home directories                                  0.1
 ✓ KeyringMode=                                                Service doesn't share key material with other services
 ✓ Delegate=                                                   Service does not maintain its own delegated control group subtree
 ✗ SystemCallFilter=~@clock                                    Service does not filter system calls                                               0.2

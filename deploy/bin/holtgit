@@ -5,7 +5,9 @@
 #
 #     holtgit push -u fork <branch>
 #
-# It does not cover every setting that can run a program. Check the clone first
-# with: holt-admin workspaces audit
+# It does not cover every setting that can run a program, and it leaves the
+# http.* proxy, TLS and resolve settings as the clone has them, which can send
+# your credentials elsewhere. So run the workspace audit before you push or open
+# an owner shell there: holt-admin workspaces audit
 set -eu
 exec /usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor= -c core.pager=cat -c core.sshCommand=ssh "$@"

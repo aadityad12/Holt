@@ -37,7 +37,8 @@ work in clones that `agent` owns. That pattern needs git 2.46 or newer; the
 script warns when git is older.
 
 Because `agent` can write inside `.git/`, check the clones before you run git in
-them, and push with `holtgit`, which turns hooks off:
+them, and push with `holtgit`, which turns hooks off but not the `http.*`
+settings:
 
 ```bash
 holt-admin workspaces audit      # as your own login user

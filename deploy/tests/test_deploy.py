@@ -175,9 +175,10 @@ class HoltServiceUnitTest(unittest.TestCase):
             "UMask": "0077",
             "Restart": "on-failure",
             "ProtectSystem": "strict",
-            "ProtectHome": "yes",
+            "ProtectHome": "tmpfs",
+            "BindPaths": "/home/agent/oss-contrib",
             "PrivateTmp": "yes",
-            "ReadWritePaths": "/var/lib/holt",
+            "ReadWritePaths": "/var/lib/holt /home/agent/oss-contrib",
             "ProtectKernelTunables": "yes",
             "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
             "LockPersonality": "yes",
@@ -960,10 +961,14 @@ class RecordingRunner:
 
     def __init__(self, returncode: int = 0) -> None:
         self.calls: list[list[str]] = []
+        self.homes: list[str | None] = []
         self.returncode = returncode
 
-    def __call__(self, argv: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+    def __call__(
+        self, argv: list[str], timeout: float, home: str | None = None
+    ) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
+        self.homes.append(home)
         return subprocess.CompletedProcess(argv, self.returncode, "", "")
 
 
@@ -1064,7 +1069,7 @@ class AgentctlCloneTest(unittest.TestCase):
     def test_clears_the_services_umask_so_group_contrib_can_use_the_clone(self) -> None:
         seen = []
 
-        def runner(argv, timeout):
+        def runner(argv, timeout, home=None):
             previous = os.umask(0)
             os.umask(previous)
             seen.append(previous)
@@ -1079,6 +1084,44 @@ class AgentctlCloneTest(unittest.TestCase):
         code, out, err = call_agentctl(["clone", "o/r"], runner, self.root)
         self.assertEqual((code, out), (0, "exists\n"), err)
         self.assertEqual(runner.calls, [])
+
+    def test_clones_with_an_empty_home_so_no_netrc_is_read(self) -> None:
+        seen = []
+
+        def runner(argv, timeout, home=None):
+            seen.append((home, os.listdir(home), agentctl.git_env(home)["HOME"]))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        code, _, err = call_agentctl(["clone", "o/r"], runner, self.root)
+        self.assertEqual(code, 0, err)
+        ((home, listed, env_home),) = seen
+        self.assertEqual((listed, env_home), ([], home))
+        self.assertNotEqual(home, agentctl.git_env()["HOME"])
+        self.assertFalse(os.path.exists(home))
+
+    def test_the_runner_gives_git_the_home_it_was_told_to(self) -> None:
+        printed = agentctl.run_command(["/usr/bin/printenv", "HOME"], timeout=10, home="/x")
+        self.assertEqual(printed.stdout, "/x\n")
+
+    def test_a_folder_of_the_same_name_in_another_case_is_reused(self) -> None:
+        other = os.path.join(self.root, "Foo__Bar")
+        os.mkdir(other)
+        runner = RecordingRunner()
+        code, out, err = call_agentctl(["clone", "foo/bar"], runner, self.root)
+        self.assertEqual((code, out), (0, "exists\n"), err)
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(os.listdir(self.root), ["Foo__Bar"])
+
+    def test_refuses_folders_that_differ_only_in_case(self) -> None:
+        os.mkdir(os.path.join(self.root, "Foo__Bar"))
+        os.mkdir(os.path.join(self.root, "foo__bar"))
+        for command in ["clone", "workspace-status"]:
+            with self.subTest(command=command):
+                runner = RecordingRunner()
+                code, out, err = call_agentctl([command, "foo/bar"], runner, self.root)
+                self.assertEqual((code, out), (1, ""))
+                self.assertIn("differing only in case", err)
+                self.assertEqual(runner.calls, [])
 
     def test_refuses_a_symlink_or_a_file_in_place_of_the_folder(self) -> None:
         elsewhere = os.path.join(self.tmp.name, "elsewhere")
@@ -1302,6 +1345,154 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         self.assertFalse(self.status()["dirty"])
         self.assertFalse(os.path.exists(marker))
 
+    def plant_filter(self, repository: str, config: str, name: str = "evil") -> str:
+        """A filter that leaves a marker, applied to every file of the work tree."""
+        marker = os.path.join(self.tmp.name, "pwned")
+        with open(config, "a") as file:
+            file.write(
+                f'[filter "{name}"]\n\tclean = touch {marker}; cat\n'
+                f"\tsmudge = touch {marker}; cat\n\trequired = true\n"
+            )
+        Path(repository, ".gitattributes").write_text(f"* filter={name}\n")
+        # Other times make git read the file again, through the filter.
+        os.utime(os.path.join(repository, "README"), (1, 1))
+        return marker
+
+    def assert_git_would_run_it(self, repository: str, marker: str) -> None:
+        """Without the protection the trap springs, so the test means something."""
+        git(repository, "status", "--porcelain")
+        self.assertTrue(os.path.exists(marker))
+        os.unlink(marker)
+        os.utime(os.path.join(repository, "README"), (2, 2))
+
+    def test_a_planted_filter_does_not_run(self) -> None:
+        for name in ["evil", "My.Evil"]:
+            with self.subTest(name=name):
+                shutil.rmtree(self.dir, ignore_errors=True)
+                shutil.rmtree(os.path.join(self.tmp.name, "upstream"), ignore_errors=True)
+                self.make_clone()
+                marker = self.plant_filter(
+                    self.dir, os.path.join(self.dir, ".git", "config"), name
+                )
+                self.assert_git_would_run_it(self.dir, marker)
+                self.assertTrue(self.status()["dirty"])  # .gitattributes is untracked
+                self.assertFalse(os.path.exists(marker))
+
+    def test_a_filter_in_config_worktree_and_the_old_header_form_do_not_run(self) -> None:
+        self.make_clone()
+        git(self.dir, "config", "extensions.worktreeConfig", "true")
+        marker = self.plant_filter(self.dir, os.path.join(self.dir, ".git", "config.worktree"))
+        with open(os.path.join(self.dir, ".git", "config"), "a") as file:
+            file.write(f"[filter.old]\n\tprocess = touch {marker}\n")
+        Path(self.dir, ".gitattributes").write_text("README filter=evil\n")
+        self.assert_git_would_run_it(self.dir, marker)
+        self.status()
+        self.assertFalse(os.path.exists(marker))
+
+    def refused(self, message: str) -> None:
+        runner = RecordingRunner()
+        code, out, err = call_agentctl(["workspace-status", "o/r"], runner, self.root)
+        self.assertEqual((code, out), (1, ""), err)
+        self.assertIn(message, err)
+        self.assertEqual(runner.calls, [])
+
+    def test_a_config_that_cannot_be_trusted_stops_before_any_git_command(self) -> None:
+        self.make_clone()
+        config = Path(self.dir, ".git", "config")
+        original = config.read_text()
+        for label, text, message in [
+            ("include", "[include]\n\tpath = x\n", "includes another file"),
+            ("includeIf", '[includeIf "gitdir:/"]\n\tpath = x\n', "includes another file"),
+            ("any case", "[core] [INCLUDE] path = x\n", "includes another file"),
+            ("a name -c cannot take", '[filter "a=b"]\n\tclean = x\n', "cannot be switched off"),
+        ]:
+            with self.subTest(label=label):
+                config.write_text(original + text)
+                self.refused(message)
+        config.write_text(original)
+        worktree = Path(self.dir, ".git", "config.worktree")
+        worktree.write_text("[include]\n\tpath = x\n")
+        self.refused("includes another file")
+        worktree.unlink()
+        worktree.symlink_to(config)
+        self.refused("cannot be opened safely")
+        worktree.unlink()
+        Path(self.dir, ".git", "commondir").write_text("../elsewhere\n")
+        self.refused("has a commondir file")
+
+    def add_submodule(self) -> str:
+        library = os.path.join(self.tmp.name, "library")
+        os.mkdir(library)
+        git(library, "init", "-q", "-b", "main")
+        commit(library, "README")
+        git(self.dir, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "lib")
+        git(self.dir, "commit", "-q", "-m", "submodule")
+        git(self.dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+        return os.path.join(self.dir, "lib")
+
+    def test_a_filter_of_a_submodule_does_not_run_and_its_changes_still_count(self) -> None:
+        self.make_clone()
+        submodule = self.add_submodule()
+        self.assertFalse(self.status()["dirty"])
+        marker = self.plant_filter(
+            submodule, os.path.join(self.dir, ".git", "modules", "lib", "config")
+        )
+        # git status in the clone enters the submodule and would run it.
+        git(self.dir, "status", "--porcelain")
+        self.assertTrue(os.path.exists(marker))
+        os.unlink(marker)
+        os.utime(os.path.join(submodule, "README"), (2, 2))
+        self.assertTrue(self.status()["dirty"])
+        self.assertFalse(os.path.exists(marker))
+        os.unlink(os.path.join(submodule, ".gitattributes"))
+        self.assertFalse(self.status()["dirty"])
+        self.assertFalse(os.path.exists(marker))
+        Path(submodule, "README").write_text("changed")
+        self.assertTrue(self.status()["dirty"])
+
+    def test_a_filter_of_an_embedded_repository_does_not_run(self) -> None:
+        self.make_clone()
+        nested = os.path.join(self.dir, "nested")
+        os.mkdir(nested)
+        git(nested, "init", "-q", "-b", "main")
+        commit(nested, "README")
+        git(self.dir, "add", "nested")
+        git(self.dir, "commit", "-q", "-m", "nested")
+        self.assertFalse(self.status()["dirty"])
+        marker = self.plant_filter(nested, os.path.join(nested, ".git", "config"))
+        self.assert_git_would_run_it(nested, marker)
+        self.assertTrue(self.status()["dirty"])
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_submodule_whose_name_cannot_be_read_is_an_error(self) -> None:
+        self.make_clone()
+        nested = os.path.join(os.fsencode(self.dir), b"n\xff")
+        os.mkdir(nested)
+        git(os.fsdecode(nested), "init", "-q", "-b", "main")
+        commit(os.fsdecode(nested), "README")
+        git(self.dir, "add", "--no-warn-embedded-repo", os.fsdecode(b"n\xff"))
+        git(self.dir, "commit", "-q", "-m", "nested")
+        code, out, err = call_agentctl(
+            ["workspace-status", "o/r"], agentctl.run_command, self.root
+        )
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("is not a UTF-8 name", err)
+
+    def test_a_submodule_gitfile_that_leaves_the_clone_is_an_error(self) -> None:
+        self.make_clone()
+        submodule = self.add_submodule()
+        Path(submodule, ".git").write_text(f"gitdir: {self.tmp.name}/library/.git\n")
+        code, out, err = call_agentctl(
+            ["workspace-status", "o/r"], agentctl.run_command, self.root
+        )
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("does not point into .git/modules", err)
+
+    def test_the_status_of_a_folder_spelled_in_another_case(self) -> None:
+        self.make_clone()
+        os.rename(self.dir, os.path.join(self.root, "O__R"))
+        self.assertTrue(self.status()["exists"])
+
     def test_a_folder_without_a_real_git_directory_is_an_error(self) -> None:
         os.mkdir(self.dir)
         for label, make in [
@@ -1473,28 +1664,51 @@ sudo() {
         /usr/local/bin/holtgit) printf '%s\n' "$HOLTGIT_MODE" ;;
       esac
       ;;
-    rm) echo "removed ${@: -1}" ;;
     *) return 99 ;;
   esac
 }
-as_holt() { return "$HOLT_TOUCH"; }
-git() { printf '%s\n' "$SAFE_DIRECTORIES"; }
+as_holt() {
+  if [[ $1 == rm ]]; then
+    echo "removed as holt ${@: -1}"
+    return 0
+  fi
+  return "$HOLT_TOUCH"
+}
+git() {
+  case "$*" in
+    "-C / config --global --get-all safe.directory") printf '%s\n' "$SAFE_DIRECTORIES" ;;
+    "-C "*" rev-parse --git-dir")
+      [[ -z $GIT_REFUSAL ]] && return 0
+      echo "$GIT_REFUSAL" >&2
+      return 128
+      ;;
+    *)
+      echo "unexpected: git $*"
+      return 99
+      ;;
+  esac
+}
 """
 
 
-def run_workspace_checks(**overrides: str) -> list[str]:
+def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) -> list[str]:
+    """Runs the block with `clones` in place of the real folder of the clones."""
     text = VERIFY_BOUNDARY.read_text()
     block = text[text.index("# begin check_workspaces") : text.index("# end check_workspaces")]
+    block = block.replace("clones=/home/agent/oss-contrib", f"clones={clones}")
     env = {
         **os.environ,
         "CLONES_MODE": "directory 2775 agent:contrib",
         "HOLTGIT_MODE": "regular file 755 root:root",
         "HOLT_TOUCH": "1",
-        "SAFE_DIRECTORIES": "/home/agent/oss-contrib/*",
+        "SAFE_DIRECTORIES": f"{clones}/*",
+        "GIT_REFUSAL": "",
         **overrides,
     }
+    stubs = WORKSPACE_STUBS.replace("/home/agent/oss-contrib", clones)
+    script = "set -uo pipefail\nshopt -s nullglob\n" + stubs + block + "\ncheck_workspaces\n"
     result = subprocess.run(
-        ["bash", "-c", "set -uo pipefail\n" + WORKSPACE_STUBS + block + "\ncheck_workspaces\n"],
+        ["bash", "-c", script],
         capture_output=True,
         text=True,
         env=env,
@@ -1508,8 +1722,8 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
         self.assertEqual(
             run_workspace_checks(),
             [
-                "PASS  /home/agent/oss-contrib is 2775 agent:contrib",
-                "PASS  holt cannot create files in /home/agent/oss-contrib",
+                "PASS  /nonexistent-holt is 2775 agent:contrib",
+                "PASS  holt cannot create files in /nonexistent-holt",
                 "PASS  holtgit is 0755 root:root",
                 "PASS  your git config trusts the shared clones (safe.directory)",
             ],
@@ -1517,8 +1731,8 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
 
     def test_fails_when_holt_can_write_there_and_cleans_up(self) -> None:
         lines = run_workspace_checks(HOLT_TOUCH="0")
-        self.assertIn("FAIL  holt cannot create files in /home/agent/oss-contrib", lines)
-        self.assertIn("removed /home/agent/oss-contrib/.verify-probe", lines)
+        self.assertIn("FAIL  holt cannot create files in /nonexistent-holt", lines)
+        self.assertIn("removed as holt /nonexistent-holt/.verify-probe", lines)
 
     def test_fails_on_a_wrong_mode_wrapper_or_git_config(self) -> None:
         lines = run_workspace_checks(
@@ -1527,6 +1741,47 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             SAFE_DIRECTORIES="/srv/other",
         )
         self.assertEqual(sum(line.startswith("FAIL  ") for line in lines), 3, lines)
+
+    def test_never_removes_as_root_in_the_folder_agent_owns(self) -> None:
+        for line in VERIFY_BOUNDARY.read_text().splitlines():
+            self.assertNotRegex(line, r"sudo\s+rm\b.*\$clones")
+
+    def test_asks_git_about_each_clone_without_running_status(self) -> None:
+        with tempfile.TemporaryDirectory() as clones:
+            os.makedirs(os.path.join(clones, "o__r", ".git"))
+            os.mkdir(os.path.join(clones, "not-a-clone"))
+            lines = run_workspace_checks(clones)
+            self.assertEqual(lines[-1], f"PASS  git works for you in {clones}/o__r")
+            self.assertEqual(len(lines), 5, lines)
+            refused = run_workspace_checks(
+                clones, GIT_REFUSAL="fatal: detected dubious ownership in repository"
+            )
+            self.assertTrue(
+                refused[-1].startswith(f"FAIL  git rejects the ownership of {clones}/o__r"),
+                refused,
+            )
+            self.assertIn("2.46", refused[-1])
+            broken = run_workspace_checks(clones, GIT_REFUSAL="fatal: bad config")
+            self.assertEqual(broken[-1], f"FAIL  git cannot open {clones}/o__r")
+
+    def test_the_ownership_check_is_one_real_git_makes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            git(tmp, "init", "-q")
+            env = {
+                **os.environ,
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
+            }
+            result = subprocess.run(
+                ["git", "-C", tmp, "rev-parse", "--git-dir"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("dubious ownership", result.stderr)
 
     def test_runs_the_check(self) -> None:
         self.assertIn("\ncheck_workspaces\n", VERIFY_BOUNDARY.read_text())

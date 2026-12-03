@@ -124,6 +124,9 @@ export class WorkspaceManager {
   private readonly now: () => number;
   /** Starts still running, so a second one cannot slip in before the first is registered. */
   private readonly starting = new Map<string, ActiveWork>();
+  /** The end of each project's queue, by its name in lower case. */
+  private readonly queues = new Map<string, Promise<void>>();
+  private listing: Promise<WorkspaceSummary[]> | undefined;
 
   constructor(private readonly options: WorkspaceManagerOptions) {
     this.contribDir = options.contribDir ?? DEFAULT_CONTRIB_DIR;
@@ -139,6 +142,11 @@ export class WorkspaceManager {
     if (!isWorkspaceRepo(requested)) {
       throw new WorkspaceError(400, "bad repository name");
     }
+    return this.inTurn(requested, () => this.prepare(requested, expectedBranch));
+  }
+
+  /** `ensureWorkspace`, for a caller that already has the project's turn. */
+  private async prepare(requested: string, expectedBranch?: string): Promise<Workspace> {
     // GitHub ignores case in names: another spelling must not make a second clone.
     const known = this.options.db
       .prepare("SELECT repo FROM workspaces WHERE repo = ? COLLATE NOCASE")
@@ -167,11 +175,12 @@ export class WorkspaceManager {
     if (!status.exists) {
       throw new WorkspaceError(502, `the clone for ${repo} is missing`);
     }
-    const workspace = this.remember(repo, dir);
+    // Listed from now on, but not "used" when it is not free to work in.
+    this.remember(repo, dir);
     if (status.dirty || status.unpushed_branches.some((branch) => branch !== expectedBranch)) {
       throw new WorkspaceDirtyError(repo);
     }
-    return { workspace, status };
+    return { workspace: this.touch(repo), status };
   }
 
   /**
@@ -180,7 +189,7 @@ export class WorkspaceManager {
    * marked active.
    */
   async startWork(request: StartWorkRequest): Promise<StartWorkOutcome> {
-    const { key, repo, suggestionStatus, expectedBranch } = request;
+    const { key, repo } = request;
     if (!isActKey(key)) {
       return this.refuseStart(request, 400, "bad key");
     }
@@ -206,39 +215,44 @@ export class WorkspaceManager {
     const session: ActiveWork = { id, key, repo };
     this.starting.set(slot, session);
     try {
-      let prepared: Workspace;
-      try {
-        prepared = await this.ensureWorkspace(repo, expectedBranch);
-      } catch (error) {
-        if (!(error instanceof WorkspaceError)) {
-          throw error;
-        }
-        return this.refuseStart(request, error.status, error.message);
-      }
-      const pair = PAIRABLE_STATUSES.has(suggestionStatus);
-      if (pair) {
-        const sent = await this.options.dispatcher.dispatchAction(
-          { key, action: "pair" },
-          contextOf(request),
-        );
-        if (!sent.ok) {
-          return this.refuseStart(request, sent.status, sent.error);
-        }
-      }
-      if (!this.options.sessions.register(session)) {
-        const taken = this.options.sessions.find(repo);
-        return taken === undefined
-          ? this.refuseStart(request, 409, "this item is already active")
-          : this.refuseActive(request, taken);
-      }
-      this.record("workspace.start", request, "ok", {
-        session_id: session.id,
-        pair_dispatched: pair,
-      });
-      return { ok: true, session, pair_dispatched: pair, ...prepared };
+      return await this.inTurn(repo, () => this.begin(request, session));
     } finally {
       this.starting.delete(slot);
     }
+  }
+
+  private async begin(request: StartWorkRequest, session: ActiveWork): Promise<StartWorkOutcome> {
+    const { key, repo, suggestionStatus, expectedBranch } = request;
+    let prepared: Workspace;
+    try {
+      prepared = await this.prepare(repo, expectedBranch);
+    } catch (error) {
+      if (!(error instanceof WorkspaceError)) {
+        throw error;
+      }
+      return this.refuseStart(request, error.status, error.message);
+    }
+    const pair = PAIRABLE_STATUSES.has(suggestionStatus);
+    if (pair) {
+      const sent = await this.options.dispatcher.dispatchAction(
+        { key, action: "pair" },
+        contextOf(request),
+      );
+      if (!sent.ok) {
+        return this.refuseStart(request, sent.status, sent.error);
+      }
+    }
+    if (!this.options.sessions.register(session)) {
+      const taken = this.options.sessions.find(repo);
+      return taken === undefined
+        ? this.refuseStart(request, 409, "this item is already active")
+        : this.refuseActive(request, taken);
+    }
+    this.record("workspace.start", request, "ok", {
+      session_id: session.id,
+      pair_dispatched: pair,
+    });
+    return { ok: true, session, pair_dispatched: pair, ...prepared };
   }
 
   /**
@@ -258,6 +272,14 @@ export class WorkspaceManager {
       this.record("workspace.drop", request, "refused", { reason: shortText(error) });
       return { ok: false, status: 409, error };
     }
+    return this.inTurn(repo, () => this.end(request, repo));
+  }
+
+  private async end(request: WorkRequest, repo: string): Promise<DropWorkOutcome> {
+    const { key } = request;
+    // Read before the dispatch: work registered while it runs is not this drop's to end.
+    const held = this.options.sessions.find(repo);
+    const dropped = held?.key.toLowerCase() === key.toLowerCase() ? held : undefined;
     const sent = await this.options.dispatcher.dispatchAction(
       { key, action: "unpair" },
       contextOf(request),
@@ -267,15 +289,26 @@ export class WorkspaceManager {
       this.record("workspace.drop", request, result, { reason: shortText(sent.error) });
       return { ok: false, status: sent.status, error: sent.error };
     }
-    const released = this.options.sessions.release(key);
+    const released =
+      dropped === undefined ? undefined : this.options.sessions.release(dropped.key, dropped.id);
     this.record("workspace.drop", request, "ok", {
       ...(released === undefined ? {} : { session_id: released.id }),
     });
     return { ok: true, released };
   }
 
-  /** Every project Holt has a clone of, with its state now. */
-  async listWorkspaces(): Promise<WorkspaceSummary[]> {
+  /**
+   * Every project Holt has a clone of, with its state now. Calls made while one
+   * is running share its answer: each status walks a whole clone.
+   */
+  listWorkspaces(): Promise<WorkspaceSummary[]> {
+    this.listing ??= this.readWorkspaces().finally(() => {
+      this.listing = undefined;
+    });
+    return this.listing;
+  }
+
+  private async readWorkspaces(): Promise<WorkspaceSummary[]> {
     const rows = this.options.db
       .prepare("SELECT repo, dir, created_at, last_used_at FROM workspaces ORDER BY repo")
       .all() as WorkspaceRecord[];
@@ -315,16 +348,43 @@ export class WorkspaceManager {
     }
   }
 
-  private remember(repo: string, dir: string): WorkspaceRecord {
+  /**
+   * Runs `task` after everything queued before it for the same project, so two
+   * never work on one clone or one reservation at once.
+   */
+  private async inTurn<T>(repo: string, task: () => Promise<T>): Promise<T> {
+    const slot = repo.toLowerCase();
+    const run = (this.queues.get(slot) ?? Promise.resolve()).then(task);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.queues.set(slot, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.queues.get(slot) === tail) this.queues.delete(slot);
+    }
+  }
+
+  /** Records a project once. Its folder never changes after that. */
+  private remember(repo: string, dir: string): void {
     const at = new Date(this.now()).toISOString();
-    return this.options.db
+    this.options.db
       .prepare(
         "INSERT INTO workspaces (repo, dir, created_at, last_used_at) VALUES (?, ?, ?, ?) " +
-          "ON CONFLICT (repo) DO UPDATE SET dir = excluded.dir, " +
-          "last_used_at = excluded.last_used_at " +
+          "ON CONFLICT (repo) DO NOTHING",
+      )
+      .run(repo, dir, at, at);
+  }
+
+  private touch(repo: string): WorkspaceRecord {
+    return this.options.db
+      .prepare(
+        "UPDATE workspaces SET last_used_at = ? WHERE repo = ? " +
           "RETURNING repo, dir, created_at, last_used_at",
       )
-      .get(repo, dir, at, at) as WorkspaceRecord;
+      .get(new Date(this.now()).toISOString(), repo) as WorkspaceRecord;
   }
 
   private refuseActive(request: StartWorkRequest, held: ActiveWork): StartWorkOutcome {

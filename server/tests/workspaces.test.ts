@@ -222,6 +222,50 @@ describe("ensureWorkspace", () => {
     });
   });
 
+  it("does not count a refused start as use of the clone", async () => {
+    await withWorkspaces(async ({ h, manager, state }) => {
+      await manager.ensureWorkspace(REPO);
+      h.db.prepare("UPDATE workspaces SET last_used_at = 'before', dir = '/kept'").run();
+      state.status.dirty = true;
+      await expect(manager.ensureWorkspace(REPO)).rejects.toBeInstanceOf(WorkspaceDirtyError);
+      expect(h.db.prepare("SELECT dir, last_used_at FROM workspaces").all()).toEqual([
+        { dir: "/kept", last_used_at: "before" },
+      ]);
+      state.status.dirty = false;
+      const { workspace } = await manager.ensureWorkspace(REPO);
+      expect(workspace).toMatchObject({ dir: "/kept", last_used_at: "2026-12-01T00:00:00.000Z" });
+    });
+  });
+
+  it("keeps names and folders unique without regard to case", async () => {
+    await withWorkspaces(async ({ h }) => {
+      const insert = h.db.prepare(
+        "INSERT INTO workspaces (repo, dir, created_at, last_used_at) VALUES (?, ?, 't', 't')",
+      );
+      insert.run("o/r", "/c/o__r");
+      expect(() => insert.run("O/R", "/c/other")).toThrow(/UNIQUE/);
+      expect(() => insert.run("o/other", "/c/O__R")).toThrow(/UNIQUE/);
+    });
+  });
+
+  it("takes one project's clone in turn, whatever the case, and others at once", async () => {
+    await withWorkspaces(async ({ manager, runner }) => {
+      let finish: () => void = () => {};
+      const slow = new Promise<void>((resolve) => (finish = resolve));
+      runner.clone.mockImplementationOnce(async () => {
+        await slow;
+        return "cloned";
+      });
+      const first = manager.ensureWorkspace(REPO);
+      const second = manager.ensureWorkspace("O/R");
+      await manager.ensureWorkspace("o/other");
+      expect(runner.clone.mock.calls).toEqual([[REPO], ["o/other"]]);
+      finish();
+      await Promise.all([first, second]);
+      expect(runner.clone.mock.calls).toEqual([[REPO], ["o/other"], [REPO]]);
+    });
+  });
+
   it("does not let two projects share one folder", async () => {
     await withWorkspaces(async ({ manager, runner }) => {
       await manager.ensureWorkspace("a__b/c");
@@ -247,7 +291,7 @@ describe("ensureWorkspace", () => {
         "module = importlib.util.module_from_spec(importlib.util.spec_from_loader('agentctl', loader))",
         "sys.dont_write_bytecode = True",
         "loader.exec_module(module)",
-        "def runner(command, timeout):",
+        "def runner(command, timeout, home=None):",
         "    open(log, 'a').write(' '.join(command) + '\\n')",
         "    if 'clone' in command:",
         "        return subprocess.CompletedProcess(command, 0, '', '')",
@@ -505,6 +549,51 @@ describe("dropWork", () => {
     });
   });
 
+  /** A dispatch that waits until it is let go, to run something meanwhile. */
+  function holdDispatch(h: Harness) {
+    let letGo: () => void = () => {};
+    const held = new Promise<void>((resolve) => (letGo = resolve));
+    let reached: () => void = () => {};
+    const sent = new Promise<void>((resolve) => (reached = resolve));
+    h.answer(async () => {
+      reached();
+      await held;
+      return new Response(null, { status: 204 });
+    });
+    return { sent, letGo };
+  }
+
+  it("does not delete work started while its unpair is on the way", async () => {
+    await withWorkspaces(async ({ h, manager, start, runner, activeRows }) => {
+      const dispatch = holdDispatch(h);
+      const dropping = manager.dropWork(drop);
+      await dispatch.sent;
+      const starting = start({ suggestionStatus: "claimed", sessionId: "later" });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(runner.clone).not.toHaveBeenCalled();
+      dispatch.letGo();
+      expect(await dropping).toEqual({ ok: true, released: undefined });
+      expect(await starting).toMatchObject({ ok: true });
+      expect(activeRows()).toMatchObject([{ session_id: "later" }]);
+    });
+  });
+
+  it("ends only the session that was active when it was asked to", async () => {
+    await withWorkspaces(async ({ h, manager, start, activeRows }) => {
+      await start({ suggestionStatus: "claimed", sessionId: "first" });
+      const dispatch = holdDispatch(h);
+      const dropping = manager.dropWork(drop);
+      await dispatch.sent;
+      // Replaced by other code, which does not wait its turn here.
+      const sessions = new ActiveWorkStore(h.db);
+      sessions.release(KEY, "first");
+      sessions.register({ id: "second", key: KEY, repo: REPO });
+      dispatch.letGo();
+      expect(await dropping).toEqual({ ok: true, released: undefined });
+      expect(activeRows()).toMatchObject([{ session_id: "second" }]);
+    });
+  });
+
   it("refuses a bad key, and a drop while the project is still starting", async () => {
     await withWorkspaces(async ({ h, manager, start }) => {
       expect(await manager.dropWork({ key: "nope", actor: "owner" })).toMatchObject({
@@ -550,6 +639,21 @@ describe("GET /api/workspaces", () => {
       runner.workspaceStatus.mockRejectedValue(new AgentctlError("down"));
       const broken = await h.request({ url: "/api/workspaces" });
       expect(broken.json().workspaces[0]).toMatchObject({ status: null, size_kb: null });
+    });
+  });
+
+  it("shares one reading between requests that overlap", async () => {
+    await withWorkspaces(async ({ h, manager, runner }) => {
+      await manager.ensureWorkspace(REPO);
+      runner.workspaceStatus.mockClear();
+      const [first, second] = await Promise.all([
+        manager.listWorkspaces(),
+        manager.listWorkspaces(),
+      ]);
+      expect(second).toBe(first);
+      expect(runner.workspaceStatus).toHaveBeenCalledOnce();
+      await h.request({ url: "/api/workspaces" });
+      expect(runner.workspaceStatus).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -652,11 +756,18 @@ describe("the agentctl runner", () => {
     expect(source).not.toMatch(/\bexec\(["'`]|shell:|execSync|spawnSync/);
   });
 
-  it("checks names as agentctl does", () => {
-    expect(["o/r", "ggml-org/llama.cpp", "o/.github"].every(isWorkspaceRepo)).toBe(true);
-    expect(["o/.", "./r", "o/-r", `o/${"r".repeat(101)}`, "o/r\n", 7].some(isWorkspaceRepo)).toBe(
-      false,
-    );
+  it.each(["o/r", "ggml-org/llama.cpp", "o/.github"])("accepts %j, as agentctl does", (name) => {
+    expect(isWorkspaceRepo(name)).toBe(true);
+  });
+
+  it.each(["o/.", "./r", "o/-r", `o/${"r".repeat(101)}`, "o/r\n", 7])(
+    "refuses %j, as agentctl does",
+    (name) => {
+      expect(isWorkspaceRepo(name)).toBe(false);
+    },
+  );
+
+  it("names the clone folder", () => {
     expect(cloneFolderName("o/r")).toBe("o__r");
   });
 });
@@ -715,6 +826,17 @@ describe("holt-admin workspaces audit", () => {
     expect(result.stdout).toContain("is a symlink, not a clone");
   });
 
+  it.each(["", "/"])("refuses a folder of clones that is a symlink (%j)", async (slash) => {
+    const real = makeTempDir();
+    makeClone(join(real, "a__one"));
+    const link = join(makeTempDir(), "link");
+    symlinkSync(real, link);
+    const result = await run(["audit", "--dir", `${link}${slash}`]);
+    expect(result.code).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toContain("is not a real directory");
+  });
+
   it("says when there are no clones, also as root", async () => {
     const dir = makeTempDir();
     expect(await run(["audit", "--dir", dir], 0)).toEqual({
@@ -754,8 +876,9 @@ describe("the active work table", () => {
       expect(store.register({ id: "b", key: "o/r#2", repo: "O/R" })).toBe(false);
       expect(store.register({ id: "a", key: "p/q#1", repo: "p/q" })).toBe(false);
       expect(store.find("O/r")).toEqual({ id: "a", key: "o/r#1", repo: "o/r" });
-      expect(store.release("o/r#2")).toBeUndefined();
-      expect(store.release("o/r#1")).toMatchObject({ id: "a" });
+      expect(store.release("o/r#2", "a")).toBeUndefined();
+      expect(store.release("o/r#1", "b")).toBeUndefined();
+      expect(store.release("O/R#1", "a")).toMatchObject({ id: "a" });
       expect(store.find("o/r")).toBeUndefined();
     });
   });

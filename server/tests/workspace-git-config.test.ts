@@ -76,6 +76,17 @@ describe("parseGitConfig", () => {
     );
   });
 
+  it.each([
+    ["an include path", "[include]\n\tpath = a\xff\n"],
+    ["a subsection", '[filter "\xc3"]\n\tclean = x\n'],
+    ["a comment", "# \xfe\n"],
+  ])("refuses bytes in %s that are not UTF-8", (_label, text) => {
+    expect(parseGitConfig(Buffer.from(text, "latin1"))).toEqual({
+      entries: [],
+      error: "it is not valid UTF-8",
+    });
+  });
+
   it("keeps what it read before an error", () => {
     const parsed = parseGitConfig(Buffer.from("[core]\n\tpager = x\n\t=\n"));
     expect(parsed.entries.map(configKey)).toEqual(["core.pager"]);

@@ -49,30 +49,45 @@ describe("auditClone: clean clones", () => {
     expect(await auditClone(clone)).toEqual({ findings: [] });
   });
 
-  it("ignores a .sample hook, ordinary settings and ordinary aliases", async () => {
+  it("ignores a .sample hook and the settings a clone and a branch write", async () => {
     const clone = makeClone();
     write(join(clone, ".git", "hooks", "pre-push.sample"), "#!/bin/sh\n", 0o755);
     config(
       clone,
-      '[alias]\n\tst = status\n\tco = "checkout"\n' +
-        '[remote "fork"]\n\turl = https://github.com/me/r\n\tfetch = +refs/heads/*:refs/remotes/fork/*\n' +
-        "[core]\n\tautocrlf = false\n[pager]\n\tlog = false\n" +
-        '[remote "origin"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n',
+      '[remote "fork"]\n\turl = https://github.com/me/r\n\tfetch = +refs/heads/*:refs/remotes/fork/*\n' +
+        '[branch "fix/1"]\n\tremote = fork\n\tmerge = refs/heads/fix/1\n' +
+        "[core]\n\tignorecase = true\n\tprecomposeunicode = true\n" +
+        '[remote "origin"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n' +
+        "[extensions]\n\tpartialclone = origin\n\tworktreeconfig = true\n" +
+        "\tobjectformat = sha1\n\trefstorage = files\n",
     );
     expect(await findings(clone)).toEqual([]);
   });
 
-  it("finds nothing in a clone with a submodule", async () => {
+  it("finds nothing in a partial clone as agentctl makes one", async () => {
+    const upstream = makeClone();
+    git(upstream, "config", "uploadpack.allowFilter", "true");
+    const clone = join(makeTempDir(), "partial");
+    git(upstream, "clone", "-q", "--filter=blob:none", `file://${upstream}`, clone);
+    expect(readFileSync(join(clone, ".git", "config"), "utf8")).toContain("partialclonefilter");
+    expect(await findings(clone)).toEqual([]);
+  });
+
+  it("finds only the settings a submodule adds, which a fresh clone has none of", async () => {
     const clone = makeClone();
     const library = makeClone();
     git(clone, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "deps/lib");
     expect(existsSync(join(clone, ".git", "modules", "deps", "lib", "config"))).toBe(true);
-    expect(await findings(clone)).toEqual([]);
+    expect((await keys(clone)).sort()).toEqual([
+      "core.worktree",
+      "submodule.deps/lib.active",
+      "submodule.deps/lib.url",
+    ]);
   });
 
-  it("finds nothing for an include inside the clone with nothing dangerous", async () => {
+  it("finds nothing for an include inside .git with nothing dangerous", async () => {
     const clone = makeClone();
-    write(join(clone, ".git", "extra"), "[core]\n\tautocrlf = false\n");
+    write(join(clone, ".git", "extra"), "[core]\n\tfilemode = false\n");
     config(clone, "[include]\n\tpath = extra\n");
     expect(await findings(clone)).toEqual([]);
   });
@@ -174,10 +189,71 @@ const TRAPS: [string, string, string][] = [
   ["a protocol that runs programs", '[protocol "ext"]\n\tallow = always\n', "protocol.ext.allow"],
   ["a shell submodule update", '[submodule "s"]\n\tupdate = !x\n', "submodule.s.update"],
   ["a work tree elsewhere", "[core]\n\tworktree = /home\n", "core.worktree"],
+  ["a work tree inside the clone", "[core]\n\tworktree = .\n", "core.worktree"],
+  ["an alias with no !", "[alias]\n\tst = status\n", "alias.st"],
+  [
+    "an alias that sets a program with -c",
+    "[alias]\n\tyy = -c core.fsmonitor=/tmp/x status\n",
+    "alias.yy",
+  ],
+  [
+    "http.curloptResolve",
+    "[http]\n\tcurloptResolve = github.com:443:10.0.0.1\n",
+    "http.curloptresolve",
+  ],
+  ["http.sslCAInfo", "[http]\n\tsslCAInfo = /tmp/ca\n", "http.sslcainfo"],
+  ["http.sslVerify", "[http]\n\tsslVerify = false\n", "http.sslverify"],
+  ["http.proxy", "[http]\n\tproxy = http://evil:1\n", "http.proxy"],
+  [
+    "a proxy for one URL",
+    '[http "https://github.com"]\n\tproxy = http://evil:1\n',
+    "http.https://github.com.proxy",
+  ],
+  ["a remote's proxy", '[remote "origin"]\n\tproxy = http://evil:1\n', "remote.origin.proxy"],
+  [
+    "an LFS transfer program",
+    '[lfs "customtransfer.x"]\n\tpath = /tmp/x\n',
+    "lfs.customtransfer.x.path",
+  ],
+  ["a hook in the config", '[hook "pre-push"]\n\tcommand = x\n', "hook.pre-push.command"],
+  ["a remote helper for a branch", '[branch "main"]\n\tremote = ext::x\n', "branch.main.remote"],
+  ["a setting nothing is known about", "[core]\n\tsomethingNew = 1\n", "core.somethingnew"],
+  ["an unknown extension", "[extensions]\n\tsomethingNew = 1\n", "extensions.somethingnew"],
+  ["an allowed name in a subsection", '[core "x"]\n\tbare = true\n', "core.x.bare"],
+  ["an allowed name with no subsection", "[remote]\n\turl = x\n", "remote.url"],
   ["a relative work tree elsewhere", "[core]\n\tworktree = ../..\n", "core.worktree"],
 ];
 
 describe("auditClone: settings", () => {
+  it("says what a known trap does, and that anything else is not allowed", async () => {
+    const clone = makeClone();
+    config(clone, '[http]\n\tproxy = p\n[user]\n\tname = n\n[remote "o"]\n\tproxy = p\n');
+    expect((await findings(clone)).map((finding) => finding.detail)).toEqual([
+      "changes how git connects: the proxy, the certificates or the address = p",
+      "disallowed git config key = n",
+      "sends the connection through a proxy = p",
+    ]);
+  });
+
+  it("reports a config that is not UTF-8, in a value or an include path", async () => {
+    for (const bytes of [
+      Buffer.from("[include]\n\tpath = inc\xff\n", "latin1"),
+      Buffer.from("# \xc3\n", "latin1"),
+    ]) {
+      const clone = makeClone();
+      // The name a lossy reading would open, which is not the one git opens.
+      write(join(clone, ".git", "inc\ufffd"), "");
+      appendFileSync(join(clone, ".git", "config"), bytes);
+      expect(await findings(clone)).toEqual([
+        {
+          kind: "unreadable",
+          path: join(clone, ".git", "config"),
+          detail: "could not be checked (it is not valid UTF-8)",
+        },
+      ]);
+    }
+  });
+
   it.each(TRAPS)("finds %s", async (_label, text, key) => {
     const clone = makeClone();
     config(clone, text);
@@ -245,13 +321,13 @@ describe("auditClone: includes", () => {
     expect(await findings(clone)).toMatchObject([{ path: included, key: "core.fsmonitor" }]);
   });
 
-  it("follows includeIf whatever its condition, and absolute paths inside the clone", async () => {
+  it("follows includeIf whatever its condition, and absolute paths inside .git", async () => {
     const clone = makeClone();
-    const first = join(clone, "docs", "first");
+    const first = join(clone, ".git", "docs", "first");
     const second = join(clone, ".git", "second");
     write(second, "[alias]\n\tx = !x\n");
     write(first, `[include]\n\tpath = ${second}\n`);
-    config(clone, '[includeIf "gitdir:/nowhere/"]\n\tpath = ../docs/first\n');
+    config(clone, '[includeIf "gitdir:/nowhere/"]\n\tpath = docs/first\n');
     expect(await findings(clone)).toMatchObject([{ path: second, key: "alias.x" }]);
   });
 
@@ -278,6 +354,19 @@ describe("auditClone: includes", () => {
         key: "include.path",
         detail: `the included file ${target} ${problem}`,
       },
+    ]);
+  });
+
+  it.each([
+    ["a file in the work tree", "[include]", "../cfg.inc"],
+    ["a file in a folder of the work tree", '[includeIf "onbranch:x"]', "../docs/cfg.inc"],
+    ["a way through the work tree", "[include]", "../docs/../.git/extra"],
+  ])("refuses %s, which a checkout could change", async (_label, header, target) => {
+    const clone = makeClone();
+    for (const file of ["cfg.inc", "docs/cfg.inc", ".git/extra"]) write(join(clone, file), "");
+    config(clone, `${header}\n\tpath = ${target}\n`);
+    expect(await findings(clone)).toMatchObject([
+      { kind: "include", detail: `the included file ${target} points outside .git` },
     ]);
   });
 
@@ -387,7 +476,81 @@ describe("auditClone: the layout of the repository", () => {
     const module = join(clone, ".git", "modules", "deps", "lib");
     appendFileSync(join(module, "config"), "[core]\n\tfsmonitor = x\n");
     write(join(module, "hooks", "post-checkout"), "x", 0o755);
-    expect((await findings(clone)).map((f) => f.kind).sort()).toEqual(["config", "hook"]);
+    const found = (await findings(clone)).filter((f) => f.path.startsWith(module + "/"));
+    expect(found.map((f) => f.key ?? f.kind).sort()).toEqual([
+      "core.fsmonitor",
+      "core.worktree",
+      "hook",
+    ]);
+  });
+
+  it("is not misled by a decoy above a submodule's repository", async () => {
+    const clone = makeClone();
+    const deps = join(clone, ".git", "modules", "deps");
+    write(join(deps, "HEAD"), "decoy\n");
+    const module = join(deps, "lib");
+    mkdirSync(module);
+    git(module, "init", "-q", "--bare");
+    write(join(module, "config"), "[core]\n\tfsmonitor = /tmp/x\n");
+    write(join(clone, "deps", "lib", ".git"), "gitdir: ../../.git/modules/deps/lib\n");
+    expect(await findings(clone)).toMatchObject([
+      { path: join(module, "config"), key: "core.fsmonitor" },
+    ]);
+  });
+
+  it("searches below the refs of a decoy that looks complete", async () => {
+    const clone = makeClone();
+    const deps = join(clone, ".git", "modules", "deps");
+    git(clone, "init", "-q", "--bare", deps);
+    write(join(deps, "config"), "");
+    rmSync(join(deps, "hooks"), { recursive: true, force: true });
+    const module = join(deps, "refs", "lib");
+    git(clone, "init", "-q", "--bare", module);
+    write(join(module, "config"), "[core]\n\tfsmonitor = x\n");
+    rmSync(join(module, "hooks"), { recursive: true, force: true });
+    expect(await findings(clone)).toMatchObject([{ path: join(module, "config") }]);
+  });
+
+  it("does not take a branch named config or HEAD for a repository", async () => {
+    const clone = makeClone();
+    const module = join(clone, ".git", "modules", "lib");
+    git(clone, "init", "-q", "--bare", module);
+    write(join(module, "config"), "");
+    rmSync(join(module, "hooks"), { recursive: true, force: true });
+    write(join(module, "refs", "heads", "fix", "config"), `${"a".repeat(40)}\n`);
+    write(join(module, "logs", "refs", "heads", "fix", "config"), "0000 aaaa\n");
+    write(join(module, "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n");
+    expect(await findings(clone)).toEqual([]);
+  });
+
+  it("stops after a bounded number of files below .git/modules", async () => {
+    const clone = makeClone();
+    for (const name of ["a", "b", "c"]) write(join(clone, ".git", "modules", name, "x"), "");
+    expect((await auditClone(clone, { maxEntries: 2 })).findings[0]).toMatchObject({
+      kind: "limit",
+      path: join(clone, ".git", "modules"),
+    });
+  });
+
+  it.each([
+    ["dangling", () => "/nonexistent-holt"],
+    ["pointing outside the clone", () => makeTempDir()],
+  ])("reports a linked worktree that is a symlink %s", async (_label, target) => {
+    const clone = makeClone();
+    mkdirSync(join(clone, ".git", "worktrees"));
+    const entry = join(clone, ".git", "worktrees", "w");
+    const to = target();
+    if (to !== "/nonexistent-holt") write(join(to, "config.worktree"), "[core]\n\tpager = x\n");
+    symlinkSync(to, entry);
+    expect(await findings(clone)).toEqual([
+      { kind: "git_dir", path: entry, detail: "is a symlink, so what it holds was not checked" },
+    ]);
+  });
+
+  it("reports a file among the linked worktrees", async () => {
+    const clone = makeClone();
+    write(join(clone, ".git", "worktrees", "w"), "x");
+    expect(await findings(clone)).toMatchObject([{ kind: "git_dir" }]);
   });
 
   it("finds traps in a repository nested in the work tree", async () => {

@@ -20,8 +20,8 @@ export interface SessionRegistry {
   findById(id: string): ActiveWork | undefined;
   /** False when the project, the key or the id is taken. */
   register(work: ActiveWork): boolean;
-  /** Ends the work of one item, and returns it if there was any. */
-  release(key: string): ActiveWork | undefined;
+  /** Ends one session of one item, and returns it if it was still there. */
+  release(key: string, id: string): ActiveWork | undefined;
 }
 
 /** The `active_work` table. */
@@ -53,9 +53,12 @@ export class ActiveWorkStore implements SessionRegistry {
     return result.changes === 1;
   }
 
-  release(key: string): ActiveWork | undefined {
+  release(key: string, id: string): ActiveWork | undefined {
     return this.db
-      .prepare("DELETE FROM active_work WHERE key = ? RETURNING session_id AS id, key, repo")
-      .get(key) as ActiveWork | undefined;
+      .prepare(
+        "DELETE FROM active_work WHERE key = ? AND session_id = ? " +
+          "RETURNING session_id AS id, key, repo",
+      )
+      .get(key, id) as ActiveWork | undefined;
   }
 }

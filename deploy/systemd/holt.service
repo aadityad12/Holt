@@ -54,16 +54,20 @@ UMask=0077
 # the agent user (see #2), and NoNewPrivileges=yes would stop sudo from
 # working. The sudoers rule limits holt to that one program instead.
 ProtectSystem=strict
-# ProtectHome=yes and PrivateTmp=yes also apply to the `sudo agentctl` children
-# Holt starts: they see an empty /home and holt's private /tmp, not the real
-# ones. The agent-sessions issue (#14) must revisit both before agent sessions
-# need files under /home/agent or /tmp.
+# ProtectHome=tmpfs and PrivateTmp=yes also apply to the `sudo agentctl`
+# children Holt starts. They see an empty /home, which still hides /home/<owner>
+# and the rest of /home/agent, with only the shared clones mounted back in, and
+# holt's private /tmp. Unix permissions (agent:contrib 2775) still stop holt
+# itself from writing in /home/agent/oss-contrib. The agent-sessions issue (#14)
+# will still revisit PrivateTmp=yes and NotifyAccess=all, and /home/agent for
+# tmux and agent sessions.
 # NotifyAccess=all lets any process in this cgroup send notifications. Before
 # running agent sessions here, give them a separate scope or have the main
 # process notify systemd directly and set NotifyAccess=main.
-ProtectHome=yes
+ProtectHome=tmpfs
+BindPaths=/home/agent/oss-contrib
 PrivateTmp=yes
-ReadWritePaths=/var/lib/holt
+ReadWritePaths=/var/lib/holt /home/agent/oss-contrib
 ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes
