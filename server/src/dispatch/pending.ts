@@ -195,6 +195,17 @@ export class PendingStore {
     });
   }
 
+  /** Latest finish time of an earlier unclaimed timed-out row for the same key and action. */
+  lastTimedOutBefore(row: Pick<PendingActionDto, "id" | "key" | "action">): string | null {
+    const found = this.db
+      .prepare(
+        "SELECT MAX(finished_at) AS latest FROM pending_actions " +
+          "WHERE key = ? AND action = ? AND id < ? AND status = 'timed_out' AND run_id IS NULL",
+      )
+      .get(row.key, row.action, row.id) as { latest: string | null };
+    return found.latest;
+  }
+
   private timestamp(): string {
     return new Date(this.now()).toISOString();
   }
@@ -223,7 +234,11 @@ function findRun(
     return runs.find((run) => run.id === row.run_id);
   }
   const title = runName(row.action, row.key);
-  const earliest = Date.parse(row.dispatched_at) - MATCH_SLACK_MS;
+  const timedOutBefore = store.lastTimedOutBefore(row);
+  const earliest = Math.max(
+    Date.parse(row.dispatched_at) - MATCH_SLACK_MS,
+    timedOutBefore === null ? -Infinity : Date.parse(timedOutBefore),
+  );
   return runs
     .filter(
       (run) =>

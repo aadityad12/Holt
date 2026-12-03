@@ -535,6 +535,25 @@ describe("dry runs", () => {
     expect(s.sync.syncAfterCurrent).not.toHaveBeenCalled();
     expect(s.entries.at(-1)!.detail).toMatchObject({ dry_run: true, status });
   });
+
+  it("does not assign a run from before an earlier timed-out dry run to a later real action", async () => {
+    const s = setup();
+    s.store.insert("o/r#7", "later", true);
+    const lateDryRunCreatedAt = iso(START + 30 * MINUTE - 2_000);
+    s.advance(30 * MINUTE);
+    s.store.sweep();
+
+    const real = s.store.insert("o/r#7", "later")!;
+    // A run created 2 seconds before the dry run timed out must not match the new real row.
+    s.apply(workflowRun({ id: 401, created_at: lateDryRunCreatedAt, ...DONE }));
+    expect(s.row(real.id)).toMatchObject({ status: "dispatched", run_id: null });
+
+    // A run created at/after the real dispatch does match and completes normally.
+    const realRunCreatedAt = iso(START + 30 * MINUTE);
+    s.apply(workflowRun({ id: 402, created_at: realRunCreatedAt, ...DONE }));
+    await s.settle();
+    expect(s.row(real.id)).toMatchObject({ status: "succeeded", run_id: 402 });
+  });
 });
 
 describe("what the tracker records", () => {
