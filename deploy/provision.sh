@@ -451,6 +451,14 @@ step_folders() {
   # The tmux socket of the agent sessions. Only agent can enter, and agentctl
   # checks this again before every start.
   ensure_dir /srv/holt/tmux agent agent 700
+  # Raw terminal transcripts. agent owns them (0700) so holt cannot read the
+  # text; Holt receives a copy only through `agentctl export-transcript`.
+  # Not under /home/agent: holt.service has ProtectHome=yes, and that command
+  # runs inside it. The tmux server (holt-tmux.service) appends here too.
+  ensure_dir /srv/holt/transcripts agent agent 700
+  # Redacted archives. Inside the state directory, so holt owns them and agent
+  # cannot read them. Files written later are 0600.
+  ensure_dir /var/lib/holt/archive holt holt 700
 }
 
 step_tailscale() {

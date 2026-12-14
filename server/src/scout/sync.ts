@@ -77,10 +77,19 @@ export type ApiSyncOutcome =
   | { limited: false; sync: ScoutSyncStatus }
   | { limited: true; retryAfterSeconds: number; sync: ScoutSyncStatus };
 
+/** One pull request from `contributions.prs` in the synced dashboard. */
+export interface ScoutPullRequest {
+  repo: string;
+  number: number;
+  status: string;
+  branch: string | null;
+}
+
 interface Snapshot {
   commit: string;
   summary: SummaryBody;
   items: ReadonlyMap<string, InboxItem>;
+  pullRequests: readonly ScoutPullRequest[];
 }
 
 /** A commit whose `dashboard.json` cannot be used. A commit never changes. */
@@ -97,11 +106,46 @@ function errorText(error: unknown): string {
 }
 
 /** The snapshot of `data`, or undefined when it could not be sent to a client. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `contributions.prs` on the dashboard, ignoring entries that are not pull requests. */
+export function pullRequestsOf(data: { contributions?: unknown }): ScoutPullRequest[] {
+  const contributions = data.contributions;
+  if (!isRecord(contributions) || !Array.isArray(contributions["prs"])) {
+    return [];
+  }
+  const prs: ScoutPullRequest[] = [];
+  for (const entry of contributions["prs"]) {
+    if (
+      !isRecord(entry) ||
+      typeof entry["repo"] !== "string" ||
+      typeof entry["status"] !== "string"
+    ) {
+      continue;
+    }
+    const number = entry["number"];
+    if (typeof number !== "number" || !Number.isInteger(number) || number < 0) {
+      continue;
+    }
+    const branch = entry["branch"];
+    prs.push({
+      repo: entry["repo"],
+      number,
+      status: entry["status"],
+      branch: typeof branch === "string" ? branch : null,
+    });
+  }
+  return prs;
+}
+
 function toSnapshot({ commit, data }: LastGood): Snapshot | undefined {
   const summary = buildSummary(data);
   const items = itemsBySlug(data);
+  const pullRequests = pullRequestsOf(data as { contributions?: unknown });
   return canSerialize([summary]) && canSerialize(items.values())
-    ? { commit, summary, items }
+    ? { commit, summary, items, pullRequests }
     : undefined;
 }
 
@@ -368,6 +412,11 @@ export class ScoutSync {
   /** The full item, from memory. The slug is only ever a map key. */
   item(slug: string): InboxItem | undefined {
     return this.snapshot?.items.get(slug);
+  }
+
+  /** Open and closed pull requests from the synced `contributions.prs`. */
+  pullRequests(): readonly ScoutPullRequest[] {
+    return this.snapshot?.pullRequests ?? [];
   }
 
   private async perform(): Promise<void> {

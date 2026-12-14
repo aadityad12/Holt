@@ -213,6 +213,8 @@ const sessionsSchema = z.strictObject({
   pending_attach_timeout_seconds: wholeNumber("of seconds", 5, 3600).default(60),
   /** Where the briefings of started sessions are exported. Holt writes, agent reads. */
   briefings_dir: absolutePath("briefings_dir").default("/srv/holt/briefings"),
+  /** Redacted transcripts, gzip, mode 0600. Holt writes; agent cannot read this tree. */
+  archive_dir: absolutePath("archive_dir").default("/var/lib/holt/archive"),
   poll_interval_ms: wholeNumber("of milliseconds", 250, 60_000).default(2000),
   own_check_interval_ms: wholeNumber("of milliseconds", 1000, 3_600_000).default(300_000),
 });

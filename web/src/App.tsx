@@ -1,8 +1,10 @@
 import type {
+  HistoryEntryDto,
   PendingResponse,
   RunAgainResponse,
   RunsResponse,
   ScoutSummaryResponse,
+  SessionDto,
   StatusResponse,
 } from "@holt/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -17,14 +19,20 @@ import {
   useParams,
 } from "react-router-dom";
 import {
+  fetchHistory,
   fetchPending,
   fetchRuns,
   fetchScout,
+  fetchSession,
   fetchStatus,
+  fetchTranscript,
+  postCleanup,
   postRunAgain,
   UnauthorizedError,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
+import { CleanupConfirm } from "./components/CleanupConfirm.js";
+import { HistoryPage } from "./components/HistoryPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
@@ -37,6 +45,8 @@ export interface AppProps {
   loadRuns?: (signal: AbortSignal) => Promise<RunsResponse>;
   loadPending?: (signal: AbortSignal) => Promise<PendingResponse>;
   onRunAgain?: (signal: AbortSignal) => Promise<RunAgainResponse>;
+  loadHistory?: (signal: AbortSignal) => Promise<{ entries: HistoryEntryDto[] }>;
+  loadTranscript?: (id: number, signal: AbortSignal) => Promise<{ transcript: string }>;
   pendingKeys?: ReadonlySet<string>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
@@ -198,6 +208,31 @@ function PicksPage() {
 
 function WorkPage() {
   const { id } = useParams<{ id?: string }>();
+  const [session, setSession] = useState<SessionDto | null>(null);
+  const [cleanupError, setCleanupError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const sessionId = id !== undefined && /^holt-[0-9a-f]{8}$/.test(id) ? id : undefined;
+
+  useEffect(() => {
+    if (sessionId === undefined) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    void fetchSession(sessionId, { signal: controller.signal }).then(
+      (body) => {
+        if (!controller.signal.aborted) {
+          setSession(body.session);
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setSession(null);
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [sessionId]);
+
   return (
     <section aria-labelledby="work-heading">
       <h1 id="work-heading" className="page-title">
@@ -214,7 +249,75 @@ function WorkPage() {
           Start a session from a pick or open an existing session by ID to inspect terminal output.
         </p>
       </div>
+      {session !== null ? (
+        <CleanupConfirm
+          itemKey={session.key}
+          busy={busy}
+          error={cleanupError}
+          onCleanup={(body) => {
+            setBusy(true);
+            setCleanupError("");
+            void postCleanup(session.id, body).then(
+              () => {
+                setBusy(false);
+              },
+              (error: unknown) => {
+                setBusy(false);
+                setCleanupError(error instanceof Error ? error.message : "clean up failed");
+              },
+            );
+          }}
+        />
+      ) : null}
     </section>
+  );
+}
+
+function HistoryRoute({
+  loadHistory,
+  loadTranscript,
+}: {
+  loadHistory?: (signal: AbortSignal) => Promise<{ entries: HistoryEntryDto[] }>;
+  loadTranscript?: (id: number, signal: AbortSignal) => Promise<{ transcript: string }>;
+}) {
+  const [entries, setEntries] = useState<HistoryEntryDto[]>([]);
+  const [transcript, setTranscript] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = loadHistory ?? ((signal: AbortSignal) => fetchHistory({ signal }));
+    void load(controller.signal).then(
+      (body) => {
+        if (!controller.signal.aborted) {
+          setEntries(body.entries);
+        }
+      },
+      () => {
+        if (!controller.signal.aborted) {
+          setError("Unable to load history.");
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [loadHistory]);
+
+  return (
+    <HistoryPage
+      entries={entries}
+      transcript={transcript}
+      error={error}
+      onView={(id) => {
+        const controller = new AbortController();
+        const load =
+          loadTranscript ??
+          ((entryId: number, signal: AbortSignal) => fetchTranscript(entryId, { signal }));
+        void load(id, controller.signal).then(
+          (body) => setTranscript(body.transcript),
+          () => setError("Unable to load the transcript."),
+        );
+      }}
+    />
   );
 }
 
@@ -248,6 +351,8 @@ function AppShell({
   loadRuns,
   loadPending,
   onRunAgain,
+  loadHistory,
+  loadTranscript,
   pendingKeys,
   updateAvailable = false,
   onApplyUpdate,
@@ -525,6 +630,12 @@ function AppShell({
           <NavLink to="/work" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
             Work
           </NavLink>
+          <NavLink
+            to="/history"
+            className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
+          >
+            History
+          </NavLink>
           <a href="/audit" className="nav-item">
             Audit
           </a>
@@ -550,6 +661,15 @@ function AppShell({
             <Route path="/picks" element={<PicksPage />} />
             <Route path="/work" element={<WorkPage />} />
             <Route path="/work/:id" element={<WorkPage />} />
+            <Route
+              path="/history"
+              element={
+                <HistoryRoute
+                  {...(loadHistory === undefined ? {} : { loadHistory })}
+                  {...(loadTranscript === undefined ? {} : { loadTranscript })}
+                />
+              }
+            />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </main>

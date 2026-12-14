@@ -28,6 +28,7 @@ function fakes() {
     syncFromApi: vi.fn(),
     summary: vi.fn(),
     item: vi.fn(),
+    pullRequests: vi.fn(() => []),
     syncAfterCurrent: vi.fn(),
     status: vi.fn(),
   };

@@ -79,11 +79,14 @@ ProtectSystem=strict
 # itself cannot, as the folder is agent:contrib 2770 and holt's ACL entry only
 # reads. The briefings are exported to /srv/holt/briefings (holt writes, agent
 # reads), and the sessions' tmux socket is in /srv/holt/tmux (agent's alone,
-# where agentctl also leaves the variables of a start for a moment). These
-# folders must exist when the service starts, so run provision.sh first.
+# where agentctl also leaves the variables of a start for a moment). Raw
+# transcripts are /srv/holt/transcripts, mode 0700 agent:agent, so holt cannot
+# read them; agentctl (as agent) exports and deletes them from this unit.
+# /home/agent is not used: ProtectHome=yes would hide it from agentctl.
+# These folders must exist when the service starts, so run provision.sh first.
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux
+ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts
 ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes

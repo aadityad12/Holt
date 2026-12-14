@@ -1488,7 +1488,13 @@ describe("who may start a session", () => {
         logger: createLogger("fatal"),
         // A gate that lets everything through, with no session.
         signInGate: async () => undefined,
-        sessions: { manager: s.manager },
+        sessions: {
+          manager: s.manager,
+          cleanup: {
+            run: async () => ({ ok: false, status: 403, error: "no" }) as const,
+          },
+          history: { list: async () => [], transcript: async () => undefined },
+        },
       });
       const response = await app.inject({
         method: "POST",

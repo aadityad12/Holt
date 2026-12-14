@@ -304,7 +304,7 @@ holt_sandbox() {
   sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no \
     -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes \
     -p PrivateTmp=yes -p ProtectKernelTunables=yes \
-    -p "ReadWritePaths=/var/lib/holt $clones /srv/holt/briefings /srv/holt/tmux" \
+    -p "ReadWritePaths=/var/lib/holt $clones /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts" \
     -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes "$@"
 }
 # end holt_sandbox
@@ -608,6 +608,21 @@ check_session_folders() {
   expect_ok "agent cannot write in /srv/holt/briefings" as_agent test ! -w /srv/holt/briefings
   expect_fail "holt cannot enter /srv/holt/tmux" as_holt test -x /srv/holt/tmux
   expect_fail "holt cannot list /srv/holt/tmux" as_holt ls /srv/holt/tmux
+  mode=$(sudo stat -c '%F %a %U:%G' /srv/holt/transcripts 2>/dev/null || true)
+  if [[ $mode == "directory 700 agent:agent" ]]; then
+    pass "/srv/holt/transcripts is 700 agent:agent"
+  else
+    fail "/srv/holt/transcripts is 700 agent:agent (got ${mode:-missing})"
+  fi
+  expect_fail "holt cannot list /srv/holt/transcripts" as_holt ls /srv/holt/transcripts
+  expect_ok "agent can write /srv/holt/transcripts" as_agent test -w /srv/holt/transcripts
+  mode=$(sudo stat -c '%F %a %U:%G' /var/lib/holt/archive 2>/dev/null || true)
+  if [[ $mode == "directory 700 holt:holt" ]]; then
+    pass "/var/lib/holt/archive is 700 holt:holt"
+  else
+    fail "/var/lib/holt/archive is 700 holt:holt (got ${mode:-missing})"
+  fi
+  expect_fail "agent cannot read /var/lib/holt/archive" as_agent test -r /var/lib/holt/archive
   expect_ok "holt-tmux.service is running" systemctl is-active --quiet holt-tmux
   if [[ $(systemctl show -p User --value holt-tmux 2>/dev/null) == agent ]]; then
     pass "holt-tmux.service runs as agent"

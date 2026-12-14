@@ -21,6 +21,18 @@ Subcommands:
     capture <name>                  print the session's screen and scrollback
     attach <name>                   attach the terminal to the session (with
                                     no_new_privs set first)
+    export-transcript <id8>         stream <id8>.raw to stdout; exit 3 if absent
+    delete-transcript <id8>         unlink <id8>.raw (fine when it is gone)
+    switch-default <dir>            git switch to the clone's default branch
+                                    when the work tree is clean
+
+Transcripts are /srv/holt/transcripts/<id8>.raw. The directory is agent's, mode
+0700. holt.service sets ProtectHome=yes, so a file under /home/agent would be
+invisible to export-transcript and delete-transcript, which run in that unit.
+The folder sits next to the tmux socket, outside /home, and both units list it
+in ReadWritePaths. holt cannot read the raw files; it only receives them
+through export-transcript, which runs as agent. switch-default never pushes,
+deletes a branch, cleans, or removes the clone.
 
 Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
@@ -44,7 +56,9 @@ USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
     "agentctl workspace-status <owner/repo> | "
     "agentctl start <name> <dir> <provider> | agentctl stop <name> | agentctl list | "
-    "agentctl status <name> | agentctl capture <name> | agentctl attach <name>"
+    "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
+    "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
+    "agentctl switch-default <dir>"
 )
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
@@ -80,6 +94,13 @@ ENV_FILE = re.compile(r"\.env-[A-Za-z0-9_]{6,32}")
 ENV_FILE_PREFIX = ".env-"
 ENV_FILE_MAX_AGE_SECONDS = 300
 SESSION_NAME = re.compile(r"holt-[0-9a-f]{8}")
+# Raw pane output. Not under /home/agent: holt.service has ProtectHome=yes, and
+# export-transcript runs there. Mode 0700, owned by agent, so holt cannot read it.
+TRANSCRIPTS_DIR = "/srv/holt/transcripts"
+TRANSCRIPT_ID = re.compile(r"[0-9a-f]{8}")
+MAX_RAW_BYTES = 32 * 1024 * 1024
+# export-transcript: the file is not there. Not a failure of the command.
+NOT_FOUND = 3
 PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # A folder of the workspace is named by these characters only, so a name cannot
 # be read by tmux as a format (`#{...}`) or as anything but a name.
@@ -639,6 +660,7 @@ class Clone:
         # Set by dirty() when a submodule is in a merge conflict, and so was not
         # set aside: git status must not run then, as it would open its config.
         self.unsafe_to_status = False
+        self._porcelain = ""
 
     def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
         argv = [
@@ -692,6 +714,7 @@ class Clone:
             "--untracked-files=normal",
             "--ignore-submodules=all",
         )
+        self._porcelain = result.stdout
         if result.stdout.strip() != "":
             return True
         # That also hides a submodule added, moved or removed in the index.
@@ -708,6 +731,21 @@ class Clone:
             accept=(0, 1),
         )
         return staged.returncode != 0
+
+    def dirty_paths(self) -> list[str]:
+        """Paths from the last `status --porcelain`, for a message that names them."""
+        paths = []
+        for line in self._porcelain.splitlines():
+            if len(line) < 4 or line[2] != " ":
+                continue
+            path = line[3:]
+            if " -> " in path:
+                path = path.split(" -> ", 1)[1]
+            if len(path) >= 2 and path[0] == '"' and path[-1] == '"':
+                path = path[1:-1]
+            if path and "\0" not in path:
+                paths.append(path)
+        return paths
 
     def set_aside(self, links: list[str]) -> None:
         """Marks `links` skip-worktree, in the shadow's copy of the index."""
@@ -969,6 +1007,7 @@ def clone_status(
             "origin_url": origin_url(settings),
             "branch": branch,
             "dirty": dirty,
+            "dirty_paths": clone.dirty_paths() if dirty else [],
             "unpushed_branches": clone.unpushed_branches(),
             # What an own session is compared by (see the sessions manager).
             "head": clone.head(),
@@ -989,6 +1028,7 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         "origin_url": None,
         "branch": None,
         "dirty": False,
+        "dirty_paths": [],
         "unpushed_branches": [],
         "head": None,
         "branch_heads": {},
@@ -1292,6 +1332,242 @@ def check_env_values(env: object) -> dict[str, str]:
     return env
 
 
+def transcript_id(value: str) -> str:
+    if not TRANSCRIPT_ID.fullmatch(value):
+        raise ArgumentError("bad session id")
+    return value
+
+
+def write_raw(data: bytes) -> None:
+    """Writes bytes to stdout. A test may have replaced stdout with text."""
+    out = getattr(sys.stdout, "buffer", None)
+    if out is None:
+        sys.stdout.write(data.decode("utf-8", "replace"))
+        return
+    view = memoryview(data)
+    while view:
+        view = view[out.write(view) :]
+
+
+def transcripts_dir_fd() -> int:
+    """The transcripts directory, opened without following a symlink."""
+    check_private_directory(TRANSCRIPTS_DIR)
+    try:
+        return os.open(TRANSCRIPTS_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise Failure(f"{TRANSCRIPTS_DIR} is not a real directory") from error
+        raise
+
+
+def ensure_raw(id8: str) -> None:
+    """Creates `<id8>.raw` at mode 0600, or keeps the regular file that is there."""
+    dir_fd = transcripts_dir_fd()
+    try:
+        try:
+            fd = os.open(
+                f"{id8}.raw",
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=dir_fd,
+            )
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise Failure("the transcript is a symlink") from error
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+                raise Failure("the transcript is not a regular file of this user")
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+
+
+def start_pipe(runner, name: str) -> None:
+    """Appends the pane to `<id8>.raw`. The id is eight hex digits, so the path is fixed."""
+    id8 = transcript_id(name.removeprefix("holt-"))
+    ensure_raw(id8)
+    # pipe-pane runs this through a shell. id8 cannot carry a metacharacter.
+    piped = run_tmux(
+        runner,
+        "pipe-pane",
+        "-o",
+        "-t",
+        f"={name}:",
+        f"cat >> {TRANSCRIPTS_DIR}/{id8}.raw",
+    )
+    if piped.returncode != 0:
+        run_tmux(runner, "kill-session", "-t", f"={name}")
+        sys.stderr.write(piped.stderr or "")
+        raise Failure(f"tmux could not record the session (status {piped.returncode})")
+
+
+def cmd_export_transcript(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("export-transcript takes exactly one session id")
+    try:
+        id8 = transcript_id(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    dir_fd = transcripts_dir_fd()
+    try:
+        try:
+            fd = os.open(f"{id8}.raw", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return NOT_FOUND
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise Failure("the transcript is a symlink") from error
+            raise
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise Failure("the transcript is not a regular file")
+            if info.st_uid != os.geteuid():
+                raise Failure("the transcript is not owned by this user")
+            if info.st_size > MAX_RAW_BYTES:
+                raise Failure("the transcript is too large")
+            remaining = info.st_size
+            while remaining > 0:
+                chunk = os.read(fd, min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                write_raw(chunk)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(dir_fd)
+    return 0
+
+
+def cmd_delete_transcript(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("delete-transcript takes exactly one session id")
+    try:
+        id8 = transcript_id(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    name = f"{id8}.raw"
+    dir_fd = transcripts_dir_fd()
+    try:
+        try:
+            info = os.lstat(name, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return 0
+        if not stat.S_ISREG(info.st_mode):
+            raise Failure("the transcript is not a regular file")
+        if info.st_uid != os.geteuid():
+            raise Failure("the transcript is not owned by this user")
+        os.unlink(name, dir_fd=dir_fd)
+    finally:
+        os.close(dir_fd)
+    return 0
+
+
+def safe_switch_branch(name: str) -> bool:
+    """A branch name that cannot be read as an option or a path out of the clone."""
+    if name in ("", ".", "..", "@") or name.startswith("-") or name.endswith(("/", ".")):
+        return False
+    if ".." in name or "@{" in name or "//" in name:
+        return False
+    for part in name.split("/"):
+        if part in ("", ".", "..") or part.startswith(".") or part.endswith(".lock"):
+            return False
+    return not any(char in " ~^:?*[\\" or ord(char) < 32 or ord(char) == 127 for char in name)
+
+
+def replace_regular_file(dir_fd: int, name: str, data: bytes) -> None:
+    """Replaces a regular file in an open directory. A symlink is refused."""
+    try:
+        info = os.lstat(name, dir_fd=dir_fd)
+    except FileNotFoundError:
+        info = None
+    if info is not None and not stat.S_ISREG(info.st_mode):
+        raise Failure(f"{name} is not a regular file")
+    tmp = f".holt-replace-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+        os.fchmod(fd, 0o644)
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(tmp, dir_fd=dir_fd)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+
+def cmd_switch_default(args: list[str], runner, root: str) -> int:
+    """Checks the clone out on its default branch. Never pushes or deletes anything."""
+    if len(args) != 1:
+        return fail("switch-default takes exactly one directory")
+    try:
+        directory = session_directory(root, args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    with held_directory(directory, directory) as clone_fd:
+        if clone_fd is None:
+            raise Failure(f"{directory} does not exist")
+        try:
+            git_fd = open_directory(directory, ".git", clone_fd)
+        except Failure as error:
+            raise Failure(f"{directory} has no real .git directory") from error
+        if git_fd is None:
+            raise Failure(f"{directory} has no real .git directory")
+        try:
+            with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+                git_dir = os.path.join(directory, ".git")
+                settings = read_settings(git_fd, git_dir)
+                with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+                    clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
+                    submodules = Submodules(directory, git_fd, home, runner)
+                    if clone.dirty() or submodules.dirty(clone, clone_fd):
+                        raise Failure("the work tree is not clean")
+                    default = clone.default_branch()
+                    current = clone.branch()
+                if default is None:
+                    raise Failure("the clone has no default branch")
+                if not safe_switch_branch(default):
+                    raise Failure("the default branch name cannot be switched to")
+                if current == default:
+                    print("already")
+                    return 0
+                with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+                    clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
+                    clone.run(
+                        "-c",
+                        "core.logAllRefUpdates=false",
+                        "switch",
+                        "--no-recurse-submodules",
+                        "--no-guess",
+                        "--",
+                        default,
+                    )
+                    with open(os.path.join(shadow, "HEAD"), "rb") as head_file:
+                        head = head_file.read()
+                    index_path = os.path.join(shadow, "index")
+                    index = None
+                    if os.path.isfile(index_path):
+                        with open(index_path, "rb") as index_file:
+                            index = index_file.read()
+                replace_regular_file(git_fd, "HEAD", head)
+                if index is not None:
+                    replace_regular_file(git_fd, "index", index)
+        finally:
+            os.close(git_fd)
+    print("switched")
+    return 0
+
+
 def cmd_start(args: list[str], runner, root: str) -> int:
     if len(args) != 3:
         return fail("start takes <name> <dir> <provider>")
@@ -1309,6 +1585,8 @@ def cmd_start(args: list[str], runner, root: str) -> int:
     except ArgumentError as error:
         return fail(str(error))
     check_socket_dir()
+    # Before tmux: a missing transcripts folder must not leave a session behind.
+    check_private_directory(TRANSCRIPTS_DIR)
     existing, server_running = session_panes_and_server(runner, ["-s", "-t", f"={name}"])
     if existing:
         raise Failure(f"the session {name} exists already")
@@ -1362,6 +1640,11 @@ def cmd_start(args: list[str], runner, root: str) -> int:
             run_tmux(runner, "kill-server")
         sys.stderr.write(result.stderr or "")
         raise Failure(f"tmux could not start the session (status {result.returncode})")
+    try:
+        start_pipe(runner, name)
+    except BaseException:
+        run_tmux(runner, "kill-session", "-t", f"={name}")
+        raise
     print("started")
     return 0
 
@@ -1484,6 +1767,9 @@ COMMANDS = {
     "status": cmd_status,
     "capture": cmd_capture,
     "attach": cmd_attach,
+    "export-transcript": cmd_export_transcript,
+    "delete-transcript": cmd_delete_transcript,
+    "switch-default": cmd_switch_default,
 }
 
 

@@ -126,6 +126,16 @@ export class PendingStore {
       PendingActionDto | undefined;
   }
 
+  /** True when this item, however it is spelled, still has an unfinished action. */
+  hasUnfinished(key: string): boolean {
+    const item = canonicalItemKey(key);
+    return (
+      this.db
+        .prepare(`SELECT 1 FROM pending_actions WHERE canonical_item_key = ? AND ${UNFINISHED}`)
+        .get(item) !== undefined
+    );
+  }
+
   /** The unfinished actions, dry runs included, oldest first. */
   unfinished(): PendingRow[] {
     return this.db

@@ -1,14 +1,22 @@
 import {
+  cleanupRequestSchema,
+  cleanupResponseSchema,
+  historyResponseSchema,
   isSessionId,
   sessionResponseSchema,
   sessionsResponseSchema,
   startSessionRequestSchema,
+  transcriptResponseSchema,
+  type HistoryResponse,
   type SessionResponse,
   type SessionsResponse,
+  type TranscriptResponse,
 } from "@holt/shared";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import { isAgentSocketRequest } from "./channel.js";
+import type { CleanupOutcome, SessionCleanup } from "./cleanup.js";
+import type { HistoryStore } from "./history.js";
 import type { SessionContext, SessionManager, SessionOutcome } from "./manager.js";
 
 export interface SessionServices {
@@ -16,6 +24,8 @@ export interface SessionServices {
     SessionManager,
     "start" | "stop" | "list" | "get" | "providers" | "maxSessions" | "refuse"
   >;
+  cleanup: Pick<SessionCleanup, "run">;
+  history: Pick<HistoryStore, "list" | "transcript">;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
@@ -27,6 +37,7 @@ export interface SessionApiDependencies extends SessionServices {
 
 const START_BODY_LIMIT = 1024;
 const STOP_BODY_LIMIT = 1024;
+const CLEANUP_BODY_LIMIT = 1024;
 const NOT_JSON = Symbol("not JSON");
 
 /** Who is asking: the signed-in session and the peer, never anything the request says. */
@@ -36,6 +47,22 @@ function contextOf(request: FastifyRequest): SessionContext {
     actor: session === undefined ? "owner" : `owner:${session.device_label}`,
     peer: peerOf(request),
   };
+}
+
+function answerCleanup(reply: FastifyReply, outcome: CleanupOutcome) {
+  reply.header("cache-control", "no-store");
+  if (!outcome.ok) {
+    return reply.code(outcome.status).send({ error: outcome.error });
+  }
+  return reply.code(200).send(cleanupResponseSchema.parse({ history: outcome.history }));
+}
+
+function historyId(value: string): number | undefined {
+  if (!/^[1-9][0-9]{0,8}$/.test(value)) {
+    return undefined;
+  }
+  const id = Number(value);
+  return Number.isSafeInteger(id) ? id : undefined;
 }
 
 function answer(reply: FastifyReply, outcome: SessionOutcome, created = false) {
@@ -78,6 +105,32 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
     },
   );
 
+  api.get("/history", { onRequest }, async (_request, reply): Promise<HistoryResponse> => {
+    reply.header("cache-control", "no-store");
+    return historyResponseSchema.parse({ entries: await deps.history.list() });
+  });
+
+  api.get<{ Params: { id: string } }>(
+    "/history/:id/transcript",
+    { onRequest },
+    async (request, reply): Promise<TranscriptResponse | undefined> => {
+      reply.header("cache-control", "no-store");
+      const id = historyId(request.params.id);
+      if (id === undefined) {
+        return reply.code(400).send({ error: "bad history id" });
+      }
+      const text = await deps.history.transcript(id);
+      if (text === undefined) {
+        return reply.code(404).send({ error: "no transcript" });
+      }
+      const accept = request.headers.accept ?? "";
+      if (accept.includes("text/plain") && !accept.includes("application/json")) {
+        return reply.type("text/plain; charset=utf-8").send(text);
+      }
+      return transcriptResponseSchema.parse({ transcript: text });
+    },
+  );
+
   // A plugin of its own: its JSON parser, which lets a bad body reach the
   // handler to be refused in the audit log, is not the one the other routes
   // use. It inherits the sign-in hooks of `api`.
@@ -103,7 +156,7 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
     const refuseNonInteractive = (
       request: FastifyRequest,
       reply: FastifyReply,
-      action: "started" | "stopped",
+      action: "started" | "stopped" | "cleaned up",
     ) => {
       if (isAgentRequest(request)) {
         return answer(
@@ -180,6 +233,37 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
           return answer(reply, { ok: false, status: 400, error: "bad session id" });
         }
         return answer(reply, await deps.manager.stop(id, contextOf(request)));
+      },
+    );
+
+    scope.post<{ Params: { id: string } }>(
+      "/sessions/:id/cleanup",
+      {
+        bodyLimit: CLEANUP_BODY_LIMIT,
+        onRequest: (request, reply, done) => {
+          if (refuseNonInteractive(request, reply, "cleaned up") === undefined) done();
+        },
+        errorHandler: (error: FastifyError, request, reply) => {
+          if (error.statusCode === 413) {
+            return answer(reply, deps.manager.refuse(413, "request too large", contextOf(request)));
+          }
+          throw error;
+        },
+        config: { auditRefusals: true },
+      },
+      async (request, reply) => {
+        const { id } = request.params;
+        if (!isSessionId(id)) {
+          return answerCleanup(reply, { ok: false, status: 400, error: "bad session id" });
+        }
+        if (request.body === NOT_JSON) {
+          return answerCleanup(reply, { ok: false, status: 400, error: "bad JSON" });
+        }
+        const parsed = cleanupRequestSchema.safeParse(request.body ?? {});
+        if (!parsed.success) {
+          return answerCleanup(reply, { ok: false, status: 400, error: "bad request" });
+        }
+        return answerCleanup(reply, await deps.cleanup.run(id, parsed.data, contextOf(request)));
       },
     );
   });
