@@ -144,8 +144,9 @@ export const portfolioCountsSchema = z.object({
 });
 
 /**
- * `GET /api/scout`. Inbox items have no `patch`, `pr`, `post`, `briefing` or
- * `followup.patch`.
+ * `GET /api/scout`. Inbox items have no `patch`, `pr`, `post`, or
+ * `followup.patch`, and `briefing` keeps only `mode`, `difficulty`, and
+ * `time_estimate` metadata.
  */
 export const scoutSummaryResponseSchema = z.object({
   generated_at: z.string().nullable(),
@@ -153,6 +154,10 @@ export const scoutSummaryResponseSchema = z.object({
   note: z.string(),
   login: z.string(),
   submit_url: z.string().optional(),
+  /** Days a `later` action snoozes an item for (`act-dispatch.json`). */
+  snooze_days: z.number().int().positive().optional(),
+  /** Names from `actions.enabled` that the dispatch contract also lists. */
+  enabled_actions: z.array(z.string()).optional(),
   inbox: z.array(inboxGroupSchema),
   in_flight: inFlightSchema,
   limits: limitsSchema.nullable(),

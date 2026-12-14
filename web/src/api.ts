@@ -1,13 +1,21 @@
 import {
+  actionDispatchResponseSchema,
   pendingResponseSchema,
   runAgainResponseSchema,
   runsResponseSchema,
+  scoutItemResponseSchema,
   scoutSummaryResponseSchema,
+  sessionResponseSchema,
+  sessionsResponseSchema,
   statusResponseSchema,
+  type ActionDispatchResponse,
   type PendingResponse,
   type RunAgainResponse,
   type RunsResponse,
+  type ScoutItemResponse,
   type ScoutSummaryResponse,
+  type SessionResponse,
+  type SessionsResponse,
   type StatusResponse,
 } from "@holt/shared";
 import { z } from "zod";
@@ -140,6 +148,57 @@ export async function postRunAgain(options: FetchStatusOptions = {}): Promise<Ru
     method: "POST",
     json: {},
     schema: runAgainResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchScoutItem(
+  slug: string,
+  options: FetchStatusOptions = {},
+): Promise<ScoutItemResponse> {
+  return apiRequest(`/api/scout/item/${encodeURIComponent(slug)}`, {
+    schema: scoutItemResponseSchema,
+    ...options,
+  });
+}
+
+export interface PostActionBody {
+  key: string;
+  action: "later" | "skip";
+}
+
+export async function postAction(
+  body: PostActionBody,
+  options: FetchStatusOptions = {},
+): Promise<ActionDispatchResponse> {
+  return apiRequest("/api/actions", {
+    method: "POST",
+    json: body,
+    schema: actionDispatchResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchSessions(options: FetchStatusOptions = {}): Promise<SessionsResponse> {
+  return apiRequest("/api/sessions", {
+    schema: sessionsResponseSchema,
+    ...options,
+  });
+}
+
+export interface PostSessionBody {
+  key: string;
+  provider: string;
+}
+
+export async function postSession(
+  body: PostSessionBody,
+  options: FetchStatusOptions = {},
+): Promise<SessionResponse> {
+  return apiRequest("/api/sessions", {
+    method: "POST",
+    json: body,
+    schema: sessionResponseSchema,
     ...options,
   });
 }
