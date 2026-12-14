@@ -1,4 +1,6 @@
 :root {
+  --otter: #087c69;
+  --wordmark: #103934;
   --bg: #f7f8fa;
   --surface: #ffffff;
   --surface-alt: #eef1f6;
@@ -23,6 +25,8 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    --otter: #59d9ba;
+    --wordmark: #f0faf7;
     --bg: #0f1115;
     --surface: #171a21;
     --surface-alt: #1f242e;
@@ -44,6 +48,8 @@
 }
 
 :root[data-theme="dark"] {
+  --otter: #59d9ba;
+  --wordmark: #f0faf7;
   --bg: #0f1115;
   --surface: #171a21;
   --surface-alt: #1f242e;
@@ -104,21 +110,8 @@ a {
 .topbar-brand {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  font-weight: 700;
-  font-size: 1.0625rem;
-  letter-spacing: -0.01em;
-  color: var(--ink);
-  text-decoration: none;
+  color: var(--wordmark);
   flex-shrink: 0;
-}
-
-.brand-mark {
-  width: 0.625rem;
-  height: 0.625rem;
-  border-radius: 999px;
-  background: var(--blue);
-  display: inline-block;
 }
 
 .topbar-controls {
