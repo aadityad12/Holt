@@ -61,11 +61,17 @@ covers and what `holtgit` does not.
 
 `provision.sh` also creates `/srv/holt/briefings` (`holt:agent`, `2750`: Holt
 exports a briefing there, `agent` reads it) and `/srv/holt/tmux` (`agent:agent`,
-`0700`: the tmux socket of the sessions). The service unit lets the sessions
-write `/home/agent`, where the model logins are, keeps `/tmp` shared and does not
-kill them when Holt restarts. Copy the `[sessions]` and `[providers.*]` tables
-from `server/config.example.toml` to `/etc/holt/config.toml` and change the
-provider command lines if your `claude` or `codex` take other arguments.
+`0700`: the tmux socket of the sessions). It installs `/etc/holt/tmux.conf`
+(owned by `root`, so `agent` cannot change the tmux server's settings; `agent`
+gets search permission on `/etc/holt` through an ACL) and
+`holt-tmux.service`, which runs the tmux server as `agent` in its own cgroup.
+The sessions are therefore not in `holt.service`: that unit keeps
+`ProtectHome=yes` and `PrivateTmp=yes`, and restarting Holt does not kill the
+sessions. `provision.sh` enables and starts `holt-tmux.service` but never
+restarts it. Copy the `[sessions]` and `[providers.*]` tables from
+`server/config.example.toml` to `/etc/holt/config.toml` and change the
+provider command lines if your `claude` or `codex` take other arguments. Keep
+the programs as absolute paths (the example uses `/opt/holt/agent-cli/bin`).
 
 ## Before you start
 
@@ -234,7 +240,7 @@ that the token has no write permissions.
 
 ## Fallback: reaching a session from a phone terminal
 
-Over OpenSSH through Tailscale: `ssh <box>`, then `sudo -u agent tmux attach`.
+Over OpenSSH through Tailscale: `ssh <box>`, then `sudo -u agent tmux -S /srv/holt/tmux/holt.sock attach`.
 
 ## Maintenance notes
 

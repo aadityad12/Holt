@@ -35,14 +35,25 @@ export const workspaceStatusSchema = z.object({
   dirty: z.boolean(),
   /** Local branches with commits that no remote-tracking ref reaches. */
   unpushed_branches: z.array(z.string()),
+  /** The commit HEAD is at; null for a clone with none. */
+  head: z.string().nullable().optional(),
+  /** Each local branch with the commit it is at. */
+  branch_heads: z.record(z.string(), z.string()).optional(),
+  /** SHA-256 of the work tree's `git status --porcelain=v2 -z`; null with no clone. */
+  porcelain_sha256: z.string().nullable().optional(),
   default_branch: z.string().nullable(),
   size_kb: z.number().int().nonnegative(),
 });
 
 /** Sanitizes branch names in a `WorkspaceStatus` before displaying them in the UI. */
 export function sanitizeWorkspaceStatus(status: WorkspaceStatus): WorkspaceStatus {
+  // What the sessions compare a clone by is not for the UI.
+  const shown: WorkspaceStatus = { ...status };
+  delete shown.head;
+  delete shown.branch_heads;
+  delete shown.porcelain_sha256;
   return {
-    ...status,
+    ...shown,
     branch: status.branch === null ? null : sanitizeRefName(status.branch),
     unpushed_branches: status.unpushed_branches.map(sanitizeRefName),
     default_branch: status.default_branch === null ? null : sanitizeRefName(status.default_branch),

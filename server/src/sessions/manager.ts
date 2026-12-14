@@ -31,7 +31,7 @@ import type { SessionRegistry } from "../workspaces/active-work.js";
 import type { AgentctlRunner } from "../workspaces/agentctl.js";
 import type { StartWorkOutcome, StartWorkRequest } from "../workspaces/manager.js";
 import { DEFAULT_CONTRIB_DIR } from "../workspaces/repo.js";
-import { BriefingError, type BriefingExporter } from "./briefing.js";
+import { BriefingError, type BriefingBundle, type BriefingExporter } from "./briefing.js";
 import { buildArgv, describeProvider, modeProblem, type Providers } from "./providers.js";
 import type { SessionRunner } from "./runner.js";
 
@@ -74,6 +74,10 @@ interface OwnBaseline {
   branch: string | null;
   dirty: boolean;
   unpushed_branches: string[];
+  /** Absent in a baseline saved before the clone reported them. */
+  head?: string | null;
+  branch_heads?: Record<string, string>;
+  porcelain_sha256?: string | null;
 }
 
 export interface SessionManagerOptions {
@@ -94,6 +98,8 @@ export interface SessionManagerOptions {
   /** Where the clones are; the agent finds it as `OSS_CONTRIB_DIR`. */
   contribDir?: string;
   now?: () => number;
+  /** Tests only: the source of session ids, `holt-` and eight hex digits. */
+  generateId?: () => string;
   /** Called when the last viewer of a running `pair` or `own` session has gone. */
   onUnattended?: (session: SessionDto) => void;
   logger?: { warn: (fields: object, message: string) => void };
@@ -121,13 +127,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The project's mode as the scout wrote it: on the item, or in its briefing. */
-function rawModeOf(item: Record<string, unknown>): unknown {
-  if (item["mode"] !== undefined) {
-    return item["mode"];
-  }
+/**
+ * Why the item's own record of its mode cannot stand with the briefing's, or
+ * undefined. The briefing's mode is what the agent reads, so it decides. The
+ * `mode` field on the item is the one the scout stored when the item was first
+ * suggested: it is stale by design and never consulted. The mode of the item's
+ * current briefing, when the snapshot has one, must agree.
+ */
+function modeConflict(item: Record<string, unknown>, mode: SessionMode): string | undefined {
   const briefing = item["briefing"];
-  return isRecord(briefing) ? briefing["mode"] : undefined;
+  if (!isRecord(briefing) || briefing["mode"] === undefined) {
+    return undefined;
+  }
+  const seen = resolveProjectMode(briefing["mode"]);
+  if (!seen.ok) {
+    return `the scout data's mode for this item is not usable (${seen.reason}); sync and try again`;
+  }
+  if (seen.mode !== mode) {
+    return `the scout data says this project is ${seen.mode} but its briefing says ${mode}; sync and try again`;
+  }
+  return undefined;
+}
+
+function sortedHeads(heads: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(heads).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
 }
 
 function baselineOf(status: WorkspaceStatus): OwnBaseline {
@@ -135,6 +158,11 @@ function baselineOf(status: WorkspaceStatus): OwnBaseline {
     branch: status.branch,
     dirty: status.dirty,
     unpushed_branches: [...status.unpushed_branches].sort(),
+    ...(status.head === undefined ? {} : { head: status.head }),
+    ...(status.branch_heads === undefined
+      ? {}
+      : { branch_heads: sortedHeads(status.branch_heads) }),
+    ...(status.porcelain_sha256 === undefined ? {} : { porcelain_sha256: status.porcelain_sha256 }),
   };
 }
 
@@ -150,10 +178,20 @@ function parseBaseline(text: string | null): OwnBaseline | undefined {
       typeof value["dirty"] === "boolean" &&
       Array.isArray(value["unpushed_branches"])
     ) {
+      const heads = value["branch_heads"];
       return {
         branch: value["branch"],
         dirty: value["dirty"],
         unpushed_branches: value["unpushed_branches"].map(String).sort(),
+        ...(value["head"] === null || typeof value["head"] === "string"
+          ? { head: value["head"] }
+          : {}),
+        ...(isRecord(heads) && Object.values(heads).every((oid) => typeof oid === "string")
+          ? { branch_heads: sortedHeads(heads as Record<string, string>) }
+          : {}),
+        ...(value["porcelain_sha256"] === null || typeof value["porcelain_sha256"] === "string"
+          ? { porcelain_sha256: value["porcelain_sha256"] }
+          : {}),
       };
     }
   } catch {
@@ -171,6 +209,7 @@ export class SessionManager {
   private readonly starting = new Set<string>();
   /** Agent starts still running, so an attach and a stop wait for them. */
   private readonly launching = new Map<string, Promise<void>>();
+  private readonly stopping = new Set<string>();
   /** When each `own` session was last checked, in milliseconds. */
   private readonly ownChecked = new Map<string, number>();
   private ticking = false;
@@ -238,11 +277,22 @@ export class SessionManager {
     ) {
       return this.refuse(404, "that item is not in the scout data", context, { key });
     }
-    const resolved = resolveProjectMode(rawModeOf(item));
-    if (!resolved.ok) {
-      return this.refuse(400, resolved.reason, context, { key });
+    // First of all, before anything is cloned or sent: the briefing the agent
+    // will read says what the project's mode is.
+    let bundle: BriefingBundle;
+    try {
+      bundle = await this.options.exporter.read(slug);
+    } catch (error) {
+      if (error instanceof BriefingError) {
+        return this.refuse(error.status, error.message, context, { key });
+      }
+      throw error;
     }
-    const { mode } = resolved;
+    const { mode } = bundle;
+    const conflict = modeConflict(item, mode);
+    if (conflict !== undefined) {
+      return this.refuse(409, conflict, context, { key, mode });
+    }
     const provider = this.options.providers.get(providerName);
     if (provider === undefined) {
       return this.refuse(400, "unknown provider", context, { key, mode });
@@ -272,7 +322,18 @@ export class SessionManager {
 
     const id = this.newId();
     this.starting.add(slot);
+    let briefingDir: string;
     try {
+      // The briefing goes out before the clone is made or `pair` is sent to
+      // GitHub, so a briefing that cannot be exported leaves nothing behind.
+      try {
+        briefingDir = (await this.options.exporter.write(bundle)).dir;
+      } catch (error) {
+        if (error instanceof BriefingError) {
+          return this.refuse(error.status, error.message, context, detail);
+        }
+        throw error;
+      }
       const status = item["status"];
       const started = await this.options.workspaces.startWork({
         key,
@@ -283,17 +344,8 @@ export class SessionManager {
         sessionId: id,
       });
       if (!started.ok) {
+        await this.discardBriefing(slug);
         return this.refuse(started.status, started.error, context, detail);
-      }
-      let briefingDir: string;
-      try {
-        briefingDir = (await this.options.exporter.export(slug)).dir;
-      } catch (error) {
-        this.options.registry.release(key, id);
-        if (error instanceof BriefingError) {
-          return this.refuse(error.status, error.message, context, detail);
-        }
-        throw error;
       }
       const at = new Date(this.now()).toISOString();
       try {
@@ -316,10 +368,12 @@ export class SessionManager {
             briefingDir,
             at,
             context.actor,
-            mode === "own" ? JSON.stringify(baselineOf(started.status)) : null,
+            // Taken as the agent starts (launchNow), from the clone itself.
+            null,
           );
       } catch (error) {
         this.options.registry.release(key, id);
+        await this.discardBriefing(slug);
         if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
           return this.refuse(409, `${repo} already has an active session`, context, detail);
         }
@@ -338,12 +392,27 @@ export class SessionManager {
         return this.refuse(502, reason, context, detail);
       }
     }
+    if (this.stopping.has(id) || this.row(id)?.status === "ended") {
+      return this.refuse(409, "the session stopped while starting", context, detail);
+    }
     this.record("session.start", context, "ok", id, { ...detail, session_id: id });
     return { ok: true, session: this.get(id)! };
   }
 
+  /** Removes the exported briefing of a start that did not go on. Best effort. */
+  private async discardBriefing(slug: string): Promise<void> {
+    try {
+      await this.options.exporter.discard(slug);
+    } catch (error) {
+      this.options.logger?.warn({ err: error }, "an exported briefing could not be removed");
+    }
+  }
+
   /** The agent's process, in its tmux session. Throws when it cannot be started. */
   private launch(id: string): Promise<void> {
+    if (this.stopping.has(id)) {
+      return Promise.reject(new Error("the session is stopping"));
+    }
     const running = this.launching.get(id);
     if (running !== undefined) {
       return running;
@@ -360,6 +429,16 @@ export class SessionManager {
     if (row === undefined) {
       throw new Error("no such session");
     }
+    if (row.status === "pending_attach") {
+      const changed = this.options.db
+        .prepare(
+          "UPDATE agent_sessions SET status = 'starting' WHERE id = ? AND status = 'pending_attach'",
+        )
+        .run(id);
+      if (changed.changes !== 1) throw new Error("the session is no longer pending");
+    } else if (row.status !== "starting") {
+      throw new Error("the session is no longer starting");
+    }
     const provider = this.options.providers.get(row.provider);
     if (provider === undefined) {
       throw new Error(`provider ${row.provider} is no longer configured`);
@@ -370,21 +449,18 @@ export class SessionManager {
     }
     const argv = buildArgv(provider, row.mode, row.key);
     if (row.mode === "own") {
-      // What the clone looks like as the agent starts is what changes are measured from.
+      // What the clone looks like as the agent starts is what changes are measured
+      // from: without it, nothing could be told, so the agent does not start.
+      let current: WorkspaceStatus;
       try {
-        const current = await this.options.agentctl.workspaceStatus(row.repo);
-        this.options.db
-          .prepare("UPDATE agent_sessions SET initial_workspace_status = ? WHERE id = ?")
-          .run(JSON.stringify(baselineOf(current)), id);
+        current = await this.options.agentctl.workspaceStatus(row.repo);
       } catch (error) {
-        this.options.logger?.warn({ err: error }, "the state of an own clone could not be read");
+        throw new Error(`the clone could not be checked: ${plainReason(error)}`, { cause: error });
       }
+      this.options.db
+        .prepare("UPDATE agent_sessions SET initial_workspace_status = ? WHERE id = ?")
+        .run(JSON.stringify(baselineOf(current)), id);
     }
-    this.options.db
-      .prepare(
-        "UPDATE agent_sessions SET status = 'starting' WHERE id = ? AND status = 'pending_attach'",
-      )
-      .run(id);
     await this.options.runner.start({
       id,
       dir: row.dir,
@@ -399,13 +475,21 @@ export class SessionManager {
       },
     });
     const at = new Date(this.now()).toISOString();
-    this.options.db
+    const transitioned = this.options.db
       .prepare(
         "UPDATE agent_sessions SET status = 'running', agent_started_at = ? " +
           "WHERE id = ? AND status = 'starting'",
       )
       .run(at, id);
+    if (transitioned.changes !== 1) {
+      await this.options.runner.stop(id);
+      throw new Error("the session stopped while starting");
+    }
     this.ownChecked.set(id, this.now());
+    // A viewer that detached while the agent started has left nobody to wake the clock.
+    if (row.mode !== "draft" && (this.viewers.get(id)?.size ?? 0) === 0) {
+      this.markUnattended(id);
+    }
   }
 
   // --- viewers -------------------------------------------------------------
@@ -423,6 +507,9 @@ export class SessionManager {
     if (row.status === "exited" || row.status === "ended") {
       return { ok: false, status: 409, error: "the session has ended" };
     }
+    if (this.stopping.has(id)) {
+      return { ok: false, status: 409, error: "the session is being stopped" };
+    }
     let set = this.viewers.get(id);
     if (set === undefined) {
       set = new Set();
@@ -439,12 +526,17 @@ export class SessionManager {
         await this.launch(id);
       } catch (error) {
         set.delete(viewer);
-        this.finish(id, "ended", "start_failed", null);
-        this.record("session.exit", { actor: "system" }, "error", id, {
-          key: row.key,
-          session_id: id,
-          reason: shortText(`the agent could not be started: ${plainReason(error)}`),
-        });
+        if (this.stopping.has(id)) {
+          // A stop began first and ends the session itself.
+          return { ok: false, status: 409, error: "the session is being stopped" };
+        }
+        const finished = this.finish(id, "ended", "start_failed", null);
+        if (finished !== undefined)
+          this.record("session.exit", { actor: "system" }, "error", id, {
+            key: row.key,
+            session_id: id,
+            reason: shortText(`the agent could not be started: ${plainReason(error)}`),
+          });
         return {
           ok: false,
           status: 502,
@@ -497,35 +589,55 @@ export class SessionManager {
 
   /** Stops a session. Stopping one that has ended changes nothing. */
   async stop(id: string, context: SessionContext, reason = "stopped"): Promise<SessionOutcome> {
-    const row = this.row(id);
-    if (row === undefined) {
+    const first = this.row(id);
+    if (first === undefined) {
       return { ok: false, status: 404, error: "no such session" };
     }
-    if (row.status === "exited" || row.status === "ended") {
-      return { ok: true, session: this.toDto(row) };
+    if (first.status === "exited" || first.status === "ended") {
+      return { ok: true, session: this.toDto(first) };
     }
-    // An agent still being started would otherwise outlive the stop.
-    await this.launching.get(id)?.catch(() => undefined);
+    if (this.stopping.has(id)) {
+      return { ok: false, status: 409, error: "the session is already being stopped" };
+    }
+    // Before any wait: from here no attach or tick starts the agent.
+    this.stopping.add(id);
     try {
-      await this.options.runner.stop(id);
-    } catch (error) {
-      const text = plainReason(error);
-      this.record("session.stop", context, "error", id, {
-        key: row.key,
-        session_id: id,
-        reason: shortText(text),
-      });
-      return { ok: false, status: 502, error: text };
+      // An agent still being started would otherwise outlive the stop.
+      await this.launching.get(id)?.catch(() => undefined);
+      const row = this.row(id);
+      if (row === undefined || row.status === "exited" || row.status === "ended") {
+        return { ok: true, session: this.get(id)! };
+      }
+      // Nothing was ever started: there is no tmux session to stop.
+      if (row.status !== "pending_attach") {
+        try {
+          await this.options.runner.stop(id);
+        } catch (error) {
+          const text = plainReason(error);
+          this.record("session.stop", context, "error", id, {
+            key: row.key,
+            session_id: id,
+            reason: shortText(text),
+          });
+          return { ok: false, status: 502, error: text };
+        }
+        // The last look at the clone, so a short session cannot go unseen.
+        if (row.mode === "own") {
+          await this.checkOwn(row);
+        }
+      }
+      const done = this.finish(id, "ended", reason, null);
+      if (done !== undefined) {
+        this.record("session.stop", context, "ok", id, {
+          key: row.key,
+          session_id: id,
+          reason,
+        });
+      }
+      return { ok: true, session: this.get(id)! };
+    } finally {
+      this.stopping.delete(id);
     }
-    const done = this.finish(id, "ended", reason, null);
-    if (done !== undefined) {
-      this.record("session.stop", context, "ok", id, {
-        key: row.key,
-        session_id: id,
-        reason,
-      });
-    }
-    return { ok: true, session: this.get(id)! };
   }
 
   // --- background ----------------------------------------------------------
@@ -598,6 +710,7 @@ export class SessionManager {
     const limit = this.options.config.pair_unattended_stop_minutes * 60_000;
     for (const row of this.activeRows("starting", "running", "waiting")) {
       if (
+        this.stopping.has(row.id) ||
         row.unattended_since === null ||
         (this.viewers.get(row.id)?.size ?? 0) > 0 ||
         this.now() - Date.parse(row.unattended_since) < limit
@@ -610,11 +723,13 @@ export class SessionManager {
 
   private async pollStatuses(): Promise<void> {
     for (const row of this.activeRows("starting", "running", "waiting")) {
-      if (this.launching.has(row.id)) {
+      if (this.launching.has(row.id) || this.stopping.has(row.id)) {
         continue;
       }
       try {
-        this.observe(row, await this.options.runner.status(row.id));
+        const info = await this.options.runner.status(row.id);
+        if (row.mode === "own" && info.state !== "running") await this.checkOwn(row);
+        this.observe(row, info);
       } catch (error) {
         this.options.logger?.warn({ err: error }, "a session's state could not be read");
       }
@@ -656,7 +771,7 @@ export class SessionManager {
   private async checkOwnClones(): Promise<void> {
     const interval = this.options.config.own_check_interval_ms;
     for (const row of this.activeRows("running", "waiting")) {
-      if (row.mode !== "own" || row.own_changed === 1) {
+      if (row.mode !== "own" || row.own_changed === 1 || this.stopping.has(row.id)) {
         continue;
       }
       const last = this.ownChecked.get(row.id);
@@ -684,11 +799,24 @@ export class SessionManager {
         .run(JSON.stringify(now), row.id);
       return;
     }
+    const sameHeads =
+      now.branch_heads === undefined ||
+      before.branch_heads === undefined ||
+      JSON.stringify(now.branch_heads) === JSON.stringify(before.branch_heads);
     const dirty = now.dirty !== before.dirty;
     const branchChanged = now.branch !== before.branch;
     const unpushedChanged =
       now.unpushed_branches.join("\n") !== before.unpushed_branches.join("\n");
-    if (!dirty && !branchChanged && !unpushedChanged) {
+    // What the three above cannot see: an edit on a tree that was dirty, another
+    // commit on a branch that was unpushed, an amend, a reset.
+    const headChanged =
+      (now.head !== undefined && before.head !== undefined && now.head !== before.head) ||
+      !sameHeads;
+    const treeChanged =
+      now.porcelain_sha256 !== undefined &&
+      before.porcelain_sha256 !== undefined &&
+      now.porcelain_sha256 !== before.porcelain_sha256;
+    if (!dirty && !branchChanged && !unpushedChanged && !headChanged && !treeChanged) {
       return;
     }
     const at = new Date(this.now()).toISOString();
@@ -704,6 +832,8 @@ export class SessionManager {
         dirty: now.dirty,
         branch_changed: branchChanged,
         unpushed_changed: unpushedChanged,
+        head_changed: headChanged,
+        tree_changed: treeChanged,
       });
     }
   }
@@ -717,6 +847,10 @@ export class SessionManager {
    * from now. Throws when the tmux sessions cannot be listed.
    */
   async recover(): Promise<void> {
+    // Staging folders of an export an earlier run did not finish.
+    await this.options.exporter.cleanup().catch((error: unknown) => {
+      this.options.logger?.warn({ err: error }, "stale briefing staging folders were not removed");
+    });
     const live = new Map((await this.options.runner.list()).map((info) => [info.name, info]));
     const known = new Set<string>();
     for (const row of this.activeRows("pending_attach", "starting", "running", "waiting")) {
@@ -727,9 +861,11 @@ export class SessionManager {
         continue;
       }
       const info = live.get(row.id);
+      if (row.mode === "own" && (info === undefined || info.state !== "running"))
+        await this.checkOwn(row);
       this.observe(row, info ?? { state: "missing", exit_code: null });
       const after = this.row(row.id);
-      if (after !== undefined && after.status === "running") {
+      if (after !== undefined && (after.status === "running" || after.status === "waiting")) {
         this.keepReserved(after);
         this.markUnattended(row.id);
       }
@@ -800,8 +936,9 @@ export class SessionManager {
   }
 
   private newId(): string {
+    const generate = this.options.generateId ?? (() => `holt-${randomBytes(4).toString("hex")}`);
     for (;;) {
-      const id = `holt-${randomBytes(4).toString("hex")}`;
+      const id = generate();
       if (this.row(id) === undefined) {
         return id;
       }

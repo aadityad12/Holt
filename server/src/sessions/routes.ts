@@ -100,13 +100,17 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
      * Only a person in a browser may start a session or stop one: not the agent
      * socket, and not a request with no signed-in session behind it.
      */
-    const refuseNonInteractive = (request: FastifyRequest, reply: FastifyReply) => {
+    const refuseNonInteractive = (
+      request: FastifyRequest,
+      reply: FastifyReply,
+      action: "started" | "stopped",
+    ) => {
       if (isAgentRequest(request)) {
         return answer(
           reply,
           deps.manager.refuse(
             403,
-            "sessions cannot be started from the agent socket",
+            `sessions cannot be ${action} from the agent socket`,
             contextOf(request),
           ),
         );
@@ -124,6 +128,9 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
       "/sessions",
       {
         bodyLimit: START_BODY_LIMIT,
+        onRequest: (request, reply, done) => {
+          if (refuseNonInteractive(request, reply, "started") === undefined) done();
+        },
         // A refused attempt is recorded, also before sign-in.
         config: { auditRefusals: true },
         errorHandler: (error: FastifyError, request, reply) => {
@@ -138,10 +145,6 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         },
       },
       async (request, reply) => {
-        const refused = refuseNonInteractive(request, reply);
-        if (refused !== undefined) {
-          return refused;
-        }
         const context = contextOf(request);
         if (request.body === NOT_JSON) {
           return answer(reply, deps.manager.refuse(400, "bad JSON", context));
@@ -161,13 +164,17 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
       "/sessions/:id/stop",
       {
         bodyLimit: STOP_BODY_LIMIT,
+        onRequest: (request, reply, done) => {
+          if (refuseNonInteractive(request, reply, "stopped") === undefined) done();
+        },
+        errorHandler: (error: FastifyError, request, reply) => {
+          if (error.statusCode === 413)
+            return answer(reply, deps.manager.refuse(413, "request too large", contextOf(request)));
+          throw error;
+        },
         config: { auditRefusals: true },
       },
       async (request, reply) => {
-        const refused = refuseNonInteractive(request, reply);
-        if (refused !== undefined) {
-          return refused;
-        }
         const { id } = request.params;
         if (!isSessionId(id)) {
           return answer(reply, { ok: false, status: 400, error: "bad session id" });

@@ -359,6 +359,8 @@ export async function startServer(
       exporter: createBriefingExporter({
         sourceRoot: options.briefingsSourceDir ?? join(dataDir, DATA_REPO_DIR, "briefings"),
         destRoot: config.sessions.briefings_dir,
+        // A sync never swaps or resets the copy in the middle of a read.
+        withCopy: (read) => (scoutSync.withCopy ? scoutSync.withCopy(read) : read()),
       }),
       audit,
       config: config.sessions,

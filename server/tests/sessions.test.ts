@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sessionResponseSchema, sessionsResponseSchema, type SessionDto } from "@holt/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { ORIGIN } from "./dispatch-helpers.js";
 import { KEY, SLUG, withSessions, type SessionSetup } from "./session-helpers.js";
 
@@ -74,14 +74,6 @@ describe("the mode matrix", () => {
       status: "pending_attach",
       started: false,
     },
-    {
-      label: "a null mode is draft",
-      extra: { mode: null },
-      provider: "claude",
-      mode: "draft",
-      status: "running",
-      started: true,
-    },
   ];
 
   it.each(cases)("$label", async ({ extra, provider, mode, status: expected, started }) => {
@@ -110,7 +102,7 @@ describe("the mode matrix", () => {
     });
   });
 
-  it.each(["weird", "", "Draft", "PAIR", "own ", 7, true, ["pair"], { mode: "pair" }])(
+  it.each(["weird", "", "Draft", "PAIR", "own ", 7, true, null, ["pair"], { mode: "pair" }])(
     "refuses the mode %j with 400 and a reason, and starts nothing",
     async (mode) => {
       await withSessions(async (s) => {
@@ -217,7 +209,7 @@ describe("what the agent is started with", () => {
           id: session.id,
           dir: join(s.contribDir, "o__r"),
           provider: "claude",
-          argv: ["claude", "/contribute o/r#7"],
+          argv: ["claude", "--", "/contribute o/r#7"],
           env: {
             OSS_CONTRIB_DIR: s.contribDir,
             OSS_BRIEFING_DIR: join(s.briefingsDir, SLUG),
@@ -263,8 +255,8 @@ describe("what the agent is started with", () => {
       await s.manager.attachViewer(session.id, "a");
       expect(s.runner.starts[0]?.argv).toEqual([
         "claude",
-        "--disallowedTools",
-        "Edit Write MultiEdit NotebookEdit",
+        "--disallowedTools=Edit,Write,MultiEdit,NotebookEdit",
+        "--",
         "/contribute o/r#7",
       ]);
     });
@@ -274,7 +266,7 @@ describe("what the agent is started with", () => {
     await withSessions(async (s) => {
       s.addItem(KEY, { mode: "draft" });
       await s.startSession();
-      expect(s.runner.starts[0]?.argv).toEqual(["claude", "/contribute o/r#7"]);
+      expect(s.runner.starts[0]?.argv).toEqual(["claude", "--", "/contribute o/r#7"]);
     });
   });
 
@@ -313,7 +305,10 @@ describe("the briefing of a session", () => {
         "post.md",
         "pr.json",
       ]);
-      expect(readdirSync(join(exported, "followups"))).toEqual(["1.md"]);
+      expect(readdirSync(join(exported, "followups", "2026-12-14")).sort()).toEqual([
+        "change.patch",
+        "followup.json",
+      ]);
       expect(readFileSync(join(exported, "briefing.json"), "utf8")).toBe('{"summary":"s"}');
       // Nothing else of the scout's data went along.
       expect(readdirSync(s.briefingsDir)).toEqual([SLUG]);
@@ -769,6 +764,9 @@ describe("own: files that changed in the clone", () => {
         branch: "main",
         dirty: false,
         unpushed_branches: [],
+        head: "a".repeat(40),
+        branch_heads: { main: "a".repeat(40) },
+        porcelain_sha256: "0".repeat(64),
       });
     });
   });
@@ -809,6 +807,8 @@ describe("own: files that changed in the clone", () => {
             dirty: true,
             branch_changed: true,
             unpushed_changed: true,
+            head_changed: false,
+            tree_changed: false,
           },
         ],
       ]);
@@ -1146,12 +1146,35 @@ describe("after a restart", () => {
     });
   });
 
-  it("starts the draft session again on a start that used an id that was taken", async () => {
+  it("takes the next id when the one it drew is taken", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY);
-      await s.startSession();
-      const ids = new Set(s.sessionRows().map((row) => row["id"]));
-      expect(ids.size).toBe(1);
+      const first = await s.startSession();
+      await s.manager.stop(first.id, OWNER);
+      const drawn: string[] = [];
+      const ids = [first.id, first.id, "holt-00000002"];
+      const manager = s.restart({
+        generateId: () => {
+          const id = ids.shift() ?? "holt-ffffffff";
+          drawn.push(id);
+          return id;
+        },
+      });
+      s.addItem("o/r#8");
+      const outcome = await manager.start({ key: "o/r#8", provider: "claude" }, OWNER);
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({
+        ok: true,
+        session: { id: "holt-00000002", status: "running" },
+      });
+      // The taken id was drawn, twice, and passed over without touching its row.
+      expect(drawn).toEqual([first.id, first.id, "holt-00000002"]);
+      expect(s.sessionRows().map((row) => [row["id"], row["status"]])).toEqual(
+        expect.arrayContaining([
+          [first.id, "ended"],
+          ["holt-00000002", "running"],
+        ]),
+      );
+      expect(s.runner.starts.map((start) => start.id)).toEqual([first.id, "holt-00000002"]);
     });
   });
 });
@@ -1403,6 +1426,27 @@ describe("who may start a session", () => {
           payload: "{}",
         });
         expect(stop.statusCode).toBe(403);
+        expect(stop.json()).toEqual({ error: "sessions cannot be stopped from the agent socket" });
+        expect(s.manager.get(started!.id)?.status).toBe("running");
+        // Refused before the body is read: a large one is a 403, not a 413.
+        const large = await s.h.request({
+          method: "POST",
+          url: `/api/sessions/${started!.id}/stop`,
+          headers: { origin: ORIGIN, "content-type": "application/json", "x-test-socket": "agent" },
+          payload: JSON.stringify({ pad: "x".repeat(4000) }),
+        });
+        expect(large.statusCode).toBe(403);
+        // On the web socket, one that is too large is a 413 and is recorded.
+        const tooLarge = await s.h.request({
+          method: "POST",
+          url: `/api/sessions/${started!.id}/stop`,
+          headers: { origin: ORIGIN, "content-type": "application/json" },
+          payload: JSON.stringify({ pad: "x".repeat(4000) }),
+        });
+        expect(tooLarge.statusCode).toBe(413);
+        expect(s.rows("session.refused").map(detailOf)).toContainEqual(
+          expect.objectContaining({ status: 413 }),
+        );
         expect(s.manager.get(started!.id)?.status).toBe("running");
       },
       { isAgentRequest: (request) => request.headers["x-test-socket"] === "agent" },
@@ -1509,6 +1553,370 @@ describe("who may start a session", () => {
       ).toBe(401);
       expect(s.runner.starts).toEqual([]);
       expect(s.sessionRows()).toEqual([]);
+    });
+  });
+});
+
+describe("the mode comes from the briefing.json the agent will read", () => {
+  it.each(["pair", "own"] as const)(
+    "does not make a waiting item with no mode of its own a draft when its briefing.json says %s",
+    async (mode) => {
+      await withSessions(async (s) => {
+        // An item of the `waiting` group: no `mode`, no `briefing`.
+        s.addItem(KEY, {}, { summary: "s", mode });
+        expect(s.items.get(SLUG)).not.toHaveProperty("mode");
+        expect(s.items.get(SLUG)).not.toHaveProperty("briefing");
+        const session = await s.startSession();
+        expect(session).toMatchObject({ mode, status: "pending_attach" });
+        expect(s.runner.starts).toEqual([]);
+        expect(s.rows("session.start").map(detailOf)).toMatchObject([{ mode }]);
+      });
+    },
+  );
+
+  it("does not let a stale mode on the item downgrade a pair briefing to draft", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "draft" }, { summary: "s", mode: "pair" });
+      expect(s.items.get(SLUG)).toMatchObject({ mode: "draft" });
+      const session = await s.startSession();
+      expect(session).toMatchObject({ mode: "pair", status: "pending_attach" });
+      expect(s.runner.starts).toEqual([]);
+    });
+  });
+
+  it("reads the older name guide in the briefing as pair", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, {}, { summary: "s", mode: "guide" });
+      await expect(s.startSession()).resolves.toMatchObject({ mode: "pair" });
+    });
+  });
+
+  it("refuses a start whose item snapshot and briefing.json disagree, and sends nothing", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { briefing: { mode: "draft" } }, { summary: "s", mode: "pair" });
+      const outcome = await s.manager.start({ key: KEY, provider: "claude" }, OWNER);
+      expect(outcome).toMatchObject({ ok: false, status: 409 });
+      expect((outcome as { error: string }).error).toContain("says this project is draft");
+      expect(s.sessionRows()).toEqual([]);
+      expect(s.activeWork()).toEqual([]);
+      expect(s.h.github).not.toHaveBeenCalled();
+      expect(s.clones.runner.clone).not.toHaveBeenCalled();
+      expect(readdirSync(s.briefingsDir)).toEqual([]);
+      const [row] = s.rows("session.refused");
+      expect(row).toMatchObject({ result: "refused", target: KEY });
+      expect(detailOf(row!)).toMatchObject({ status: 409, mode: "pair" });
+    });
+  });
+
+  it("refuses a snapshot whose own briefing mode is not a mode", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { briefing: { mode: "weird" } }, { summary: "s", mode: "pair" });
+      expect(await s.manager.start({ key: KEY, provider: "claude" }, OWNER)).toMatchObject({
+        ok: false,
+        status: 409,
+      });
+      expect(s.h.github).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ["a briefing.json that is not JSON", "nope"],
+    ["a mode that is not a string", JSON.stringify({ mode: 5 })],
+  ])("refuses %s before anything is cloned or sent to GitHub", async (_label, text) => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { status: "ready" }, { summary: "s", mode: "pair" });
+      writeFileSync(join(s.sourceDir, SLUG, "briefing.json"), text);
+      const outcome = await s.manager.start({ key: KEY, provider: "claude" }, OWNER);
+      expect(outcome).toMatchObject({ ok: false, status: 400 });
+      expect(s.h.github).not.toHaveBeenCalled();
+      expect(s.clones.runner.clone).not.toHaveBeenCalled();
+      expect(s.clones.runner.workspaceStatus).not.toHaveBeenCalled();
+      expect(s.rows("workspace.start")).toEqual([]);
+      expect(s.sessionRows()).toEqual([]);
+      expect(readdirSync(s.briefingsDir)).toEqual([]);
+    });
+  });
+
+  it("exports the briefing before the clone is touched, and not draft files for pair or own", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, {}, { summary: "s", mode: "own" });
+      await s.startSession();
+      const exported = join(s.briefingsDir, SLUG);
+      expect(readdirSync(exported).sort()).toEqual(["briefing.json", "followups", "post.md"]);
+      expect(readdirSync(join(exported, "followups", "2026-12-14"))).toEqual(["followup.json"]);
+    });
+  });
+
+  it("removes the exported briefing when the workspaces refuse the start", async () => {
+    await withSessions(
+      async (s) => {
+        s.addItem(KEY);
+        expect(await s.manager.start({ key: KEY, provider: "claude" }, OWNER)).toMatchObject({
+          ok: false,
+          status: 409,
+        });
+        expect(readdirSync(s.briefingsDir)).toEqual([]);
+      },
+      { clones: { dirty: true } },
+    );
+  });
+
+  it("removes staging folders an earlier run left, when the sessions are recovered", async () => {
+    await withSessions(async (s) => {
+      mkdirSync(join(s.briefingsDir, `.${SLUG}.AbC123`));
+      await s.restart().recover();
+      expect(readdirSync(s.briefingsDir)).toEqual([]);
+    });
+  });
+});
+
+describe("races between attach, detach, stop and start", () => {
+  it("marks a pair session unattended when the viewer leaves while the agent starts", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      const release = s.runner.holdStarts();
+      const attach = s.manager.attachViewer(session.id, "a");
+      await vi.waitFor(() => expect(s.runner.start).toHaveBeenCalled());
+      s.manager.detachViewer(session.id, "a");
+      release();
+      await attach;
+      expect(s.manager.get(session.id)).toMatchObject({
+        status: "running",
+        viewers: 0,
+        unattended_since: expect.any(String) as string,
+      });
+      expect(s.unattended.map((one) => one.id)).toEqual([session.id]);
+      s.h.advance(31 * 60_000);
+      await s.manager.tick();
+      expect(s.manager.get(session.id)).toMatchObject({
+        status: "ended",
+        end_reason: "unattended",
+      });
+    });
+  });
+
+  it("starts the agent once and moves the row to starting before the first wait", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      const release = s.runner.holdStarts();
+      const first = s.manager.attachViewer(session.id, "a");
+      expect(status(s, session.id)).toBe("starting");
+      const second = s.manager.attachViewer(session.id, "b");
+      release();
+      await Promise.all([first, second]);
+      expect(s.runner.start).toHaveBeenCalledTimes(1);
+      expect(status(s, session.id)).toBe("running");
+    });
+  });
+
+  it("refuses an attach once a stop has begun, and starts no agent for it", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      const stop = s.manager.stop(session.id, OWNER);
+      const attach = await s.manager.attachViewer(session.id, "a");
+      expect(attach).toMatchObject({ ok: false, status: 409 });
+      await stop;
+      expect(s.runner.start).not.toHaveBeenCalled();
+      expect(s.runner.sessions.size).toBe(0);
+      expect(s.manager.get(session.id)).toMatchObject({ status: "ended", end_reason: "stopped" });
+      expect(s.rows("session.stop").map((row) => row.result)).toEqual(["ok"]);
+      expect(s.rows("session.exit")).toEqual([]);
+    });
+  });
+
+  it("stops a session nobody attached to without asking tmux", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      await s.manager.stop(session.id, OWNER);
+      expect(s.runner.stop).not.toHaveBeenCalled();
+      expect(s.activeWork()).toEqual([]);
+    });
+  });
+
+  it("waits for a start that is running, and stops the agent it made", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      const release = s.runner.holdStarts();
+      const attach = s.manager.attachViewer(session.id, "a");
+      const stop = s.manager.stop(session.id, OWNER);
+      release();
+      await Promise.all([attach, stop]);
+      expect(s.manager.get(session.id)?.status).toBe("ended");
+      expect(s.runner.sessions.has(session.id)).toBe(false);
+      expect(s.runner.stop).toHaveBeenCalledWith(session.id);
+    });
+  });
+
+  it("stops the agent a start made when the row moved on meanwhile", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      const release = s.runner.holdStarts();
+      const attach = s.manager.attachViewer(session.id, "a");
+      await vi.waitFor(() => expect(s.runner.start).toHaveBeenCalled());
+      s.h.db.prepare("UPDATE agent_sessions SET status = 'ended' WHERE id = ?").run(session.id);
+      release();
+      await attach;
+      expect(s.runner.stop).toHaveBeenCalledWith(session.id);
+      expect(s.runner.sessions.has(session.id)).toBe(false);
+    });
+  });
+
+  it("neither records session.start nor answers 201 for a draft stopped while it starts", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY);
+      const release = s.runner.holdStarts();
+      const start = s.manager.start({ key: KEY, provider: "claude" }, OWNER);
+      await vi.waitFor(() => expect(s.runner.start).toHaveBeenCalled());
+      const id = String(s.sessionRows()[0]?.["id"]);
+      const stop = s.manager.stop(id, OWNER);
+      release();
+      const [started, stopped] = await Promise.all([start, stop]);
+      expect(started).toMatchObject({ ok: false, status: 409 });
+      expect(stopped).toMatchObject({
+        ok: true,
+        session: { status: "ended", end_reason: "stopped" },
+      });
+      expect(s.rows("session.start")).toEqual([]);
+      expect(s.rows("session.stop")).toHaveLength(1);
+      expect(s.runner.sessions.size).toBe(0);
+    });
+  });
+
+  it("records one session.exit when two attaches fail on the same start", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      s.runner.failStart = "agentctl start failed: no tmux";
+      const [first, second] = await Promise.all([
+        s.manager.attachViewer(session.id, "a"),
+        s.manager.attachViewer(session.id, "b"),
+      ]);
+      expect([first.ok, second.ok]).toEqual([false, false]);
+      expect(s.rows("session.exit")).toHaveLength(1);
+    });
+  });
+
+  it("holds the project of a recovered waiting session and counts it as unattended", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "own" });
+      const session = await s.startSession();
+      await s.manager.attachViewer(session.id, "a");
+      s.h.db.prepare("UPDATE agent_sessions SET status = 'waiting' WHERE id = ?").run(session.id);
+      s.h.db.prepare("DELETE FROM active_work").run();
+      const restarted = s.restart();
+      await restarted.recover();
+      expect(s.activeWork()).toMatchObject([{ session_id: session.id, repo: "o/r" }]);
+      expect(restarted.get(session.id)).toMatchObject({
+        status: "waiting",
+        unattended_since: expect.any(String) as string,
+      });
+    });
+  });
+});
+
+describe("own: changes the first look cannot see", () => {
+  const FIVE_MINUTES = 300_000;
+  const SHA_B = "b".repeat(40);
+  const SHA_C = "c".repeat(40);
+  const DIRTY = {
+    branch: "fix/1",
+    dirty: true,
+    unpushed_branches: ["fix/1"],
+    head: SHA_B,
+    branch_heads: { "fix/1": SHA_B },
+    porcelain_sha256: "1".repeat(64),
+  };
+
+  /** Started on a clean clone; `before` is how the clone is when the agent starts. */
+  async function ownRunning(
+    s: SessionSetup,
+    before: Record<string, unknown> = {},
+  ): Promise<SessionDto> {
+    s.addItem(KEY, { mode: "own" });
+    const session = await s.startSession();
+    Object.assign(s.clones.state.status, before);
+    await s.manager.attachViewer(session.id, "tab");
+    return session;
+  }
+
+  it.each([
+    [
+      "an edit on a tree that was already dirty",
+      { porcelain_sha256: "2".repeat(64) },
+      "tree_changed",
+    ],
+    [
+      "another commit on a branch that was already unpushed",
+      { head: SHA_C, branch_heads: { "fix/1": SHA_C } },
+      "head_changed",
+    ],
+    ["an amend or a reset of the checked-out branch", { head: SHA_C }, "head_changed"],
+    [
+      "a commit on another branch",
+      { branch_heads: { "fix/1": SHA_B, other: SHA_C } },
+      "head_changed",
+    ],
+  ])("flags %s", async (_label, change, field) => {
+    await withSessions(async (s) => {
+      const session = await ownRunning(s, DIRTY);
+      s.h.advance(FIVE_MINUTES);
+      await s.manager.tick();
+      expect(s.manager.get(session.id)?.own_changed).toBe(false);
+      Object.assign(s.clones.state.status, change);
+      s.h.advance(FIVE_MINUTES);
+      await s.manager.tick();
+      expect(s.manager.get(session.id)?.own_changed).toBe(true);
+      expect(detailOf(s.rows("session.own_changed")[0]!)).toMatchObject({ [field]: true });
+    });
+  });
+
+  it("looks at the clone one last time when the session is stopped, however short it was", async () => {
+    await withSessions(async (s) => {
+      const session = await ownRunning(s);
+      Object.assign(s.clones.state.status, { dirty: true });
+      s.h.advance(1000);
+      const stopped = await s.manager.stop(session.id, OWNER);
+      expect(stopped).toMatchObject({
+        ok: true,
+        session: {
+          status: "ended",
+          own_changed: true,
+          own_banner: "files changed in an own project",
+        },
+      });
+      expect(s.rows("session.own_changed")).toHaveLength(1);
+    });
+  });
+
+  it("looks at the clone one last time when the agent exits on its own", async () => {
+    await withSessions(async (s) => {
+      const session = await ownRunning(s);
+      Object.assign(s.clones.state.status, { head: SHA_C, branch_heads: { main: SHA_C } });
+      s.runner.exit(session.id, 0);
+      s.h.advance(2000);
+      await s.manager.tick();
+      expect(s.manager.get(session.id)).toMatchObject({ status: "exited", own_changed: true });
+    });
+  });
+
+  it("does not start the agent of an own session whose clone cannot be read", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "own" });
+      const session = await s.startSession();
+      s.clones.runner.workspaceStatus.mockRejectedValueOnce(new Error("boom"));
+      const outcome = await s.manager.attachViewer(session.id, "tab");
+      expect(outcome).toMatchObject({ ok: false, status: 502 });
+      expect(s.runner.start).not.toHaveBeenCalled();
+      expect(s.manager.get(session.id)).toMatchObject({
+        status: "ended",
+        end_reason: "start_failed",
+      });
     });
   });
 });

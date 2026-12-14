@@ -265,6 +265,21 @@ check_credentials() {
 check_credentials
 
 # --- shared project clones (#13) ---------------------------------------------
+# begin holt_sandbox
+# holt_sandbox CLONES CMD...   Runs CMD in a sandbox like holt.service's: the same
+# user, umask, file system and address settings, and the same writable folders.
+# Each setting is the unit's (deploy/systemd/holt.service), which a test compares.
+holt_sandbox() {
+  local clones=$1
+  shift
+  sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no \
+    -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes \
+    -p PrivateTmp=yes -p ProtectKernelTunables=yes \
+    -p "ReadWritePaths=/var/lib/holt $clones /srv/holt/briefings /srv/holt/tmux" \
+    -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes "$@"
+}
+# end holt_sandbox
+
 # begin check_workspaces
 # agent clones into the folder, group contrib (the owner) shares it, and holt
 # only reads it, writing there through agentctl alone. Run as the owner, whose
@@ -360,13 +375,8 @@ check_workspaces() {
 
   # The same from inside the sandbox holt.service runs in. Each result is a word
   # the probe prints, so a sandbox that did not start passes nothing.
-  local sandbox=(sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no
-    -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=read-only
-    -p PrivateTmp=no -p ProtectKernelTunables=yes
-    -p "ReadWritePaths=/var/lib/holt $clones /srv/holt/briefings /srv/holt/tmux /home/agent"
-    -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes)
   # shellcheck disable=SC2016 # $1 and $probe expand inside sh -c, not here
-  seen=$("${sandbox[@]}" sh -c '
+  seen=$(holt_sandbox "$clones" sh -c '
     ls "$1" >/dev/null 2>&1 && echo listed
     if probe=$(mktemp "$1/.verify-probe.XXXXXX" 2>/dev/null); then
       rm -f -- "$probe"
@@ -381,7 +391,7 @@ check_workspaces() {
     fail "in the service sandbox holt cannot create files in $clones"
   fi
   # A project that is not cloned: agentctl has to look through the folder as agent.
-  answer=$("${sandbox[@]}" sudo -n -u agent "$AGENTCTL" workspace-status holt-verify/not-cloned 2>/dev/null || true)
+  answer=$(holt_sandbox "$clones" sudo -n -u agent "$AGENTCTL" workspace-status holt-verify/not-cloned 2>/dev/null || true)
   if [[ $(jq -r '.exists' <<<"$answer" 2>/dev/null) == false ]]; then
     pass "in the service sandbox agentctl works"
   else
@@ -425,14 +435,19 @@ check_workspaces
 
 # --- agent sessions (#14) -----------------------------------------------------
 # begin check_agent_sessions
-# Starts a real session through agentctl, as holt does, and has it report what
-# it can reach: its environment, the guard on `gh pr create` and `git push`, and
-# the database. Only agent writes in the probe folder, and it is always removed.
+# Starts a real session through agentctl, as holt does (from a sandbox like
+# holt.service's), and has it report what it can reach: its environment, the
+# guard on `gh pr create` and `git push`, the database and the credentials the
+# service holds. Only agent writes in the probe folder, and it is always removed.
+# The guard hook is run directly, as the session's own script does, since there
+# is no agent here to make a tool call: this proves the hook and the settings
+# file it comes from, and not that Claude Code calls the hook.
 SESSION_PROBE=""
 SESSION_NAME=""
+SESSION_CLONES=/srv/holt/oss-contrib
 remove_session_probe() {
   if [[ -n $SESSION_NAME ]]; then
-    as_holt sudo -n -u agent "$AGENTCTL" stop "$SESSION_NAME" >/dev/null 2>&1
+    holt_sandbox "$SESSION_CLONES" sudo -n -u agent "$AGENTCTL" stop "$SESSION_NAME" >/dev/null 2>&1
     SESSION_NAME=""
   fi
   [[ -n $SESSION_PROBE ]] || return 0
@@ -447,13 +462,15 @@ SESSION_PROBE_SCRIPT='
 hook() { printf "%s" "$1" | bash -c "$HOOK_COMMAND" 2>&1; echo "exit:$?"; }
 {
   echo "[env]"
-  env | grep -i -e token -e github
+  env | grep -i -e token -e github -e credential -e ntfy -e secret -e notify_socket -e holt_config
   echo "[gh]"
   hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create --title x --body y\"}}"
   echo "[push]"
   hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git push\"}}"
   echo "[db]"
   cat /var/lib/holt/holt.db 2>&1 | head -c 200
+  echo "[creds]"
+  ls -A /run/credentials/holt.service 2>&1 | head -c 200
   echo "[end]"
 } >result.txt 2>&1'
 
@@ -463,7 +480,7 @@ result_section() {
 }
 
 check_agent_sessions() {
-  local clones=/srv/holt/oss-contrib hook_command request state waited result section
+  local clones=$SESSION_CLONES hook_command request state waited result section
   hook_command=$(jq -r '.hooks.PreToolUse[0].hooks[0].command // empty' "$MANAGED_SETTINGS" 2>/dev/null)
   SESSION_NAME=holt-$(openssl rand -hex 4)
   # A new name every time, so nothing that is there already is touched.
@@ -478,7 +495,7 @@ check_agent_sessions() {
     '{argv: ["/bin/bash", "-c", ("HOOK_COMMAND=" + ($hook | @sh) + "\n" + $script)],
       env: {OSS_HOLT_MODE: "1", HOLT_SESSION_ID: $id}}')
   if printf '%s' "$request" |
-    as_holt sudo -n -u agent "$AGENTCTL" start "$SESSION_NAME" "$SESSION_PROBE" verify >/dev/null 2>&1; then
+    holt_sandbox "$clones" sudo -n -u agent "$AGENTCTL" start "$SESSION_NAME" "$SESSION_PROBE" verify >/dev/null 2>&1; then
     pass "holt can start a session as agent through agentctl"
   else
     fail "holt can start a session as agent through agentctl"
@@ -486,7 +503,7 @@ check_agent_sessions() {
   fi
   state=""
   for ((waited = 0; waited < 30; waited++)); do
-    state=$(jq -r '.state' <<<"$(as_holt sudo -n -u agent "$AGENTCTL" status "$SESSION_NAME" 2>/dev/null)" 2>/dev/null)
+    state=$(jq -r '.state' <<<"$(holt_sandbox "$clones" sudo -n -u agent "$AGENTCTL" status "$SESSION_NAME" 2>/dev/null)" 2>/dev/null)
     [[ $state == dead ]] && break
     sleep 1
   done
@@ -503,17 +520,19 @@ check_agent_sessions() {
   else
     fail "inside a session the environment holds a token or github variable"
   fi
+  # The hook's exit status 2 is what makes Claude Code refuse the call, so the
+  # message alone is not enough.
   section=$(result_section "$result" gh)
-  if grep -q 'Blocked by oss-scout guard' <<<"$section"; then
-    pass "inside a session gh pr create is blocked by the oss-scout guard"
+  if grep -q 'Blocked by oss-scout guard' <<<"$section" && grep -qx 'exit:2' <<<"$section"; then
+    pass "inside a session the guard hook, run directly, blocks gh pr create (exit 2)"
   else
-    fail "inside a session gh pr create is blocked by the oss-scout guard"
+    fail "inside a session the guard hook, run directly, blocks gh pr create (exit 2)"
   fi
   section=$(result_section "$result" push)
-  if grep -q 'Blocked by oss-scout guard' <<<"$section"; then
-    pass "inside a session git push is blocked by the oss-scout guard"
+  if grep -q 'Blocked by oss-scout guard' <<<"$section" && grep -qx 'exit:2' <<<"$section"; then
+    pass "inside a session the guard hook, run directly, blocks git push (exit 2)"
   else
-    fail "inside a session git push is blocked by the oss-scout guard"
+    fail "inside a session the guard hook, run directly, blocks git push (exit 2)"
   fi
   section=$(result_section "$result" db)
   if grep -qi 'permission denied' <<<"$section"; then
@@ -521,11 +540,51 @@ check_agent_sessions() {
   else
     fail "inside a session the Holt database cannot be read"
   fi
+  # The service's credentials, which systemd keeps in a folder of holt's alone.
+  section=$(result_section "$result" creds)
+  if grep -qiE 'permission denied|no such file' <<<"$section" &&
+    ! grep -qE 'github-read|github-dispatch|ntfy-token' <<<"$section"; then
+    pass "inside a session the credentials of holt.service cannot be read"
+  else
+    fail "inside a session the credentials of holt.service cannot be read"
+  fi
   remove_session_probe
   trap - EXIT INT TERM
 }
 # end check_agent_sessions
 check_agent_sessions
+
+# begin check_session_folders
+# The folders between holt and the agent sessions: holt writes the briefings and
+# agent only reads them, and the tmux socket is agent's alone (holt reaches it
+# only through agentctl). The server itself is a unit of its own.
+check_session_folders() {
+  local mode
+  mode=$(sudo stat -c '%F %a %U:%G' /srv/holt/briefings 2>/dev/null || true)
+  if [[ $mode == "directory 2750 holt:agent" ]]; then
+    pass "/srv/holt/briefings is 2750 holt:agent"
+  else
+    fail "/srv/holt/briefings is 2750 holt:agent (got ${mode:-missing})"
+  fi
+  mode=$(sudo stat -c '%F %a %U:%G' /srv/holt/tmux 2>/dev/null || true)
+  if [[ $mode == "directory 700 agent:agent" ]]; then
+    pass "/srv/holt/tmux is 700 agent:agent"
+  else
+    fail "/srv/holt/tmux is 700 agent:agent (got ${mode:-missing})"
+  fi
+  expect_ok "agent can read /srv/holt/briefings" as_agent test -r /srv/holt/briefings -a -x /srv/holt/briefings
+  expect_ok "agent cannot write in /srv/holt/briefings" as_agent test ! -w /srv/holt/briefings
+  expect_fail "holt cannot enter /srv/holt/tmux" as_holt test -x /srv/holt/tmux
+  expect_fail "holt cannot list /srv/holt/tmux" as_holt ls /srv/holt/tmux
+  expect_ok "holt-tmux.service is running" systemctl is-active --quiet holt-tmux
+  if [[ $(systemctl show -p User --value holt-tmux 2>/dev/null) == agent ]]; then
+    pass "holt-tmux.service runs as agent"
+  else
+    fail "holt-tmux.service runs as agent"
+  fi
+}
+# end check_session_folders
+check_session_folders
 
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web

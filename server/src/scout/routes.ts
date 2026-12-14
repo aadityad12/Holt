@@ -15,7 +15,9 @@ export type ScoutSyncService = Pick<
   | "summary"
   | "item"
   | "status"
->;
+> &
+  /** Absent in a test double, which never changes files under a reader. */
+  Partial<Pick<ScoutSync, "withCopy">>;
 export type RunsService = Pick<
   RunsPoller,
   "start" | "stop" | "getSnapshot" | "onUpdate" | "pollNow" | "expectRuns"

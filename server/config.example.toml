@@ -58,12 +58,12 @@ own_check_interval_ms = 300000      # how often the clone of an own session is c
 # acceptEdits or auto, --dangerously-bypass-approvals-and-sandbox). An own
 # session needs supports_read_only = true and adds read_only_args.
 [providers.claude]
-argv = ["claude"]
+argv = ["/opt/holt/agent-cli/bin/claude"]
 prompt = "/contribute {key}"
 supports_read_only = true
-read_only_args = ["--disallowedTools", "Edit Write MultiEdit NotebookEdit"]
+read_only_args = ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"]
 
 [providers.codex]
-argv = ["codex"]
+argv = ["/opt/holt/agent-cli/bin/codex"]
 prompt = ""
 supports_read_only = false

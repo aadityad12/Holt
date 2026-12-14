@@ -244,6 +244,7 @@ const providerSchema = z.strictObject({
   prompt: str()
     .max(MAX_PROMPT_CHARS, { error: `must be at most ${MAX_PROMPT_CHARS} characters` })
     .refine((value) => !HAS_CONTROL.test(value), { error: "must not hold control characters" })
+    .refine((value) => !value.endsWith(";"), { error: "must not end with a semicolon" })
     .refine((value) => !value.startsWith("-"), {
       error: "must not start with a dash, which the program would read as an option",
     })

@@ -44,6 +44,43 @@ describe("deniedFlags", () => {
       ["claude", "-p", "-p", "--print"],
       ["-p", "--print"],
     ],
+    [["claude", "-cp"], ["-cp"]],
+    [["claude", "-pc"], ["-pc"]],
+    [["claude", "-vp"], ["-vp"]],
+    [["claude", "-p=hello"], ["-p=hello"]],
+    [["claude", "-phello"], ["-phello"]],
+    [["claude", "--dangerously-skip-permissions=true"], ["--dangerously-skip-permissions=true"]],
+    [["claude", "--print=x"], ["--print=x"]],
+    [["codex", "--yolo=1"], ["--yolo=1"]],
+    [["codex", "--full-auto=1"], ["--full-auto=1"]],
+    [
+      ["codex", "--dangerously-bypass-approvals-and-sandbox=1"],
+      ["--dangerously-bypass-approvals-and-sandbox=1"],
+    ],
+    [["claude", "--allow-dangerously-skip-permissions"], ["--allow-dangerously-skip-permissions"]],
+    [
+      ["claude", "--allow-dangerously-skip-permissions=1"],
+      ["--allow-dangerously-skip-permissions=1"],
+    ],
+    [["claude", "--permission-mode", "dontAsk"], ["--permission-mode dontAsk"]],
+    [["claude", "--permission-mode=dontAsk"], ["--permission-mode=dontAsk"]],
+    [["claude", "--settings", "x.json"], ["--settings"]],
+    [["claude", "--settings=x.json"], ["--settings=x.json"]],
+    [["codex", "exec", "x"], ["exec"]],
+    [["codex", "e", "x"], ["e"]],
+    [["codex", "-a", "never"], ["-a"]],
+    [["codex", "-a=never"], ["-a=never"]],
+    [["codex", "-anever"], ["-anever"]],
+    [["codex", "--ask-for-approval", "never"], ["--ask-for-approval"]],
+    [["codex", "--ask-for-approval=never"], ["--ask-for-approval=never"]],
+    [["codex", "-s", "danger-full-access"], ["-s"]],
+    [["codex", "-s=danger-full-access"], ["-s=danger-full-access"]],
+    [["codex", "--sandbox", "danger-full-access"], ["--sandbox"]],
+    [["codex", "--sandbox=danger-full-access"], ["--sandbox=danger-full-access"]],
+    [["codex", "-c", "approval_policy=never"], ["-c"]],
+    [["codex", "--config", "sandbox_mode=danger-full-access"], ["--config"]],
+    [["codex", "--config=sandbox_mode=x"], ["--config=sandbox_mode=x"]],
+    [["codex", "-capproval_policy=never"], ["-capproval_policy=never"]],
   ])("finds %j", (argv, found) => {
     expect(deniedFlags(argv)).toEqual(found);
   });
@@ -56,6 +93,10 @@ describe("deniedFlags", () => {
     [["claude", "--model", "x"]],
     [["claude", "--printer"]],
     [["claude", "--permission-mode-x=auto"]],
+    [["codex", "-a", "on-request"]],
+    [["codex", "-s", "read-only"]],
+    [["codex", "-c", "model=x"]],
+    [["claude", "--disallowedTools=Edit,Write"]],
   ])("finds nothing in %j", (argv) => {
     expect(deniedFlags(argv)).toEqual([]);
   });
@@ -101,14 +142,56 @@ read_only_args = ["--full-auto"]
     expect(modeProblem(bad!, "own")).toContain("--full-auto");
   });
 
+  it("checks the arguments together, not one list at a time", () => {
+    const providers = providersOf(`
+[providers.split]
+argv = ["claude", "--permission-mode"]
+supports_read_only = true
+read_only_args = ["acceptEdits"]
+`);
+    expect(modeProblem(providers.get("split")!, "own")).toContain("acceptEdits");
+  });
+
+  it.each(["sh", "bash", "zsh", "dash", "ash", "ksh", "env", "/bin/sh", "/usr/bin/env"])(
+    "refuses %s as the program of a pair or own session",
+    (program) => {
+      const providers = providersOf(
+        `[providers.w]\nargv = ["${program}", "claude"]\nsupports_read_only = true\n`,
+      );
+      const w = providers.get("w")!;
+      expect(modeProblem(w, "draft")).toBeUndefined();
+      expect(modeProblem(w, "pair")).toContain("wrapper");
+      expect(modeProblem(w, "own")).toContain("wrapper");
+    },
+  );
+
+  it("never lets a variadic flag swallow the prompt: it is the last argument, after --", () => {
+    const claude = providersOf(`
+[providers.claude]
+argv = ["claude"]
+prompt = "/contribute {key}"
+supports_read_only = true
+read_only_args = ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"]
+`).get("claude")!;
+    const argv = buildArgv(claude, "own", "o/r#7");
+    expect(argv).toEqual([
+      "claude",
+      "--disallowedTools=Edit,Write,MultiEdit,NotebookEdit",
+      "--",
+      "/contribute o/r#7",
+    ]);
+    expect(argv.at(-2)).toBe("--");
+  });
+
   it("builds the command with the key in the prompt and read-only arguments only for own", () => {
     const claude = providersOf(TOML).get("claude")!;
-    expect(buildArgv(claude, "draft", "o/r#7")).toEqual(["claude", "/contribute o/r#7"]);
-    expect(buildArgv(claude, "pair", "o/r#7")).toEqual(["claude", "/contribute o/r#7"]);
+    expect(buildArgv(claude, "draft", "o/r#7")).toEqual(["claude", "--", "/contribute o/r#7"]);
+    expect(buildArgv(claude, "pair", "o/r#7")).toEqual(["claude", "--", "/contribute o/r#7"]);
     expect(buildArgv(claude, "own", "o/r#7")).toEqual([
       "claude",
       "--disallowedTools",
       "Edit",
+      "--",
       "/contribute o/r#7",
     ]);
   });
@@ -158,6 +241,7 @@ describe("[sessions] and [providers.*] in the config", () => {
     ['argv = ["claude"]\nprompt = "-x {key}"', "dash"],
     ['argv = ["claude"]\nprompt = "{other}"', "braces"],
     ['argv = ["claude"]\nprompt = "a\\nb"', "control"],
+    ['argv = ["claude"]\nprompt = "/x {key};"', "semicolon"],
     ['argv = ["claude"]\nsupports_read_only = "yes"', "true or false"],
     ['argv = ["claude"]\nextra = 1', "extra"],
   ])("refuses the provider %j", (body, hint) => {

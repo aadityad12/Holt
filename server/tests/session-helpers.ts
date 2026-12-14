@@ -27,8 +27,23 @@ export class FakeSessionRunner implements SessionRunner {
   failStop: string | undefined;
   failList: string | undefined;
   failStatus = false;
+  /** While set, a start waits for it, as one that takes a while does. */
+  private gate: Promise<void> | undefined;
+
+  /** Makes starts wait until the returned function is called. */
+  holdStarts(): () => void {
+    let release!: () => void;
+    this.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return () => {
+      this.gate = undefined;
+      release();
+    };
+  }
 
   start = vi.fn(async (request: StartRequest): Promise<void> => {
+    await this.gate;
     if (this.failStart !== undefined) {
       throw new AgentctlError(this.failStart);
     }
@@ -71,6 +86,9 @@ export const CLEAN: WorkspaceStatus = {
   branch: "main",
   dirty: false,
   unpushed_branches: [],
+  head: "a".repeat(40),
+  branch_heads: { main: "a".repeat(40) },
+  porcelain_sha256: "0".repeat(64),
   default_branch: "main",
   size_kb: 120,
 };
@@ -93,7 +111,7 @@ export const PROVIDERS: HoltConfig["providers"] = {
     argv: ["claude"],
     prompt: "/contribute {key}",
     supports_read_only: true,
-    read_only_args: ["--disallowedTools", "Edit Write MultiEdit NotebookEdit"],
+    read_only_args: ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"],
   },
   codex: { argv: ["codex"], prompt: "", supports_read_only: false, read_only_args: [] },
   yolo: {
@@ -122,7 +140,11 @@ export interface SessionSetup {
   contribDir: string;
   unattended: SessionDto[];
   /** Adds an item of the scout data, with a briefing folder for it. */
-  addItem: (key: string, extra?: Record<string, unknown>) => void;
+  addItem: (
+    key: string,
+    extra?: Record<string, unknown>,
+    briefingJson?: Record<string, unknown>,
+  ) => void;
   /** `POST /api/sessions` as the signed-in owner. */
   post: (body: unknown, headers?: Record<string, string>) => Promise<LightMyRequestResponse>;
   get: (url: string) => Promise<LightMyRequestResponse>;
@@ -144,14 +166,19 @@ export interface SessionSetupOptions {
 }
 
 /** Writes a briefing folder the way the scout does, with files that must not be exported. */
-export function writeBriefing(sourceDir: string, slug: string): void {
+export function writeBriefing(
+  sourceDir: string,
+  slug: string,
+  briefing: Record<string, unknown> = { summary: "s" },
+): void {
   const folder = join(sourceDir, slug);
-  mkdirSync(join(folder, "followups"), { recursive: true });
-  writeFileSync(join(folder, "briefing.json"), '{"summary":"s"}');
+  mkdirSync(join(folder, "followups", "2026-12-14"), { recursive: true });
+  writeFileSync(join(folder, "briefing.json"), JSON.stringify(briefing));
   writeFileSync(join(folder, "draft.patch"), "diff --git a/x b/x\n");
   writeFileSync(join(folder, "pr.json"), '{"title":"t"}');
   writeFileSync(join(folder, "post.md"), "post\n");
-  writeFileSync(join(folder, "followups", "1.md"), "follow up\n");
+  writeFileSync(join(folder, "followups", "2026-12-14", "followup.json"), '{"kind":"small"}');
+  writeFileSync(join(folder, "followups", "2026-12-14", "change.patch"), "diff --git a/y b/y\n");
   // None of these belongs to a session.
   writeFileSync(join(folder, "state.json"), '{"secret":"state"}');
   writeFileSync(join(folder, "notes.txt"), "private\n");
@@ -186,10 +213,32 @@ export async function withSessions(
         briefingsDir,
         contribDir,
         unattended,
-        addItem: (key, extra = {}) => {
+        // The mode of a project is in its `briefing.json`, which is what the agent
+        // reads; the item's snapshot of the briefing says the same, as the scout writes
+        // them together. `briefingJson` writes the file as given instead, and leaves
+        // `extra` as it is: the snapshot then may be stale.
+        addItem: (key, extra = {}, briefingJson) => {
           const slug = key.replace("/", "__").replace("#", "__");
-          items.set(slug, { key, slug, status: "ready", ...extra });
-          writeBriefing(sourceDir, slug);
+          if (briefingJson !== undefined) {
+            items.set(slug, { key, slug, status: "ready", ...extra });
+            writeBriefing(sourceDir, slug, briefingJson);
+            return;
+          }
+          const { mode, ...rest } = extra;
+          const snapshot = rest["briefing"];
+          const modeOfSnapshot =
+            typeof snapshot === "object" && snapshot !== null
+              ? (snapshot as Record<string, unknown>)["mode"]
+              : undefined;
+          const written = "mode" in extra ? mode : modeOfSnapshot;
+          const mark = mode === undefined ? {} : { briefing: { mode } };
+          items.set(slug, { key, slug, status: "ready", ...mark, ...rest });
+          const hasMode = "mode" in extra || modeOfSnapshot !== undefined;
+          writeBriefing(
+            sourceDir,
+            slug,
+            hasMode ? { summary: "s", mode: written } : { summary: "s" },
+          );
         },
         post: (body, headers = {}) =>
           request({

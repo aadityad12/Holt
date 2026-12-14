@@ -599,6 +599,13 @@ Holt never writes inside a clone. It asks `agentctl`, as `agent`:
   one whose folder was removed, one in a merge conflict, and a submodule added,
   moved or removed in the index. Holt replaces control, bidirectional and other
   invisible characters in the branch names, and cuts them at 255 characters.
+  It also prints `head` (the commit `HEAD` points at), `branch_heads` (each
+  local branch and its commit) and `porcelain_sha256` (a digest of
+  `git status --porcelain=v2 -z`). These three are for the own-mode detector
+  (see [Agent sessions](#agent-sessions)); Holt keeps them out of what the
+  web UI is sent. The digest sees files that appear, vanish or change state,
+  not a further edit to a tracked file that was already modified (hashing those
+  would mean reading paths the agent controls).
 
 `agent` writes the clone's config, and could change it, or the whole `.git`,
 while it is being read. So `workspace-status` never gives git the clone's git
@@ -798,9 +805,14 @@ environment.
 
 ### Modes
 
-The project's `mode` in the scout data (on the item, or in its briefing) decides
-the rules. A project with no mode is `draft`; `guide` is `pair`; any other
-word is refused with `400`.
+The project's `mode` is read from the exported `briefing.json` (the same
+`mode_of` rules as oss-scout) and decides the rules. A briefing with no mode is
+`draft`; `guide` is `pair`; any other word, and a `mode` that is not a string
+(a number, `null`, a list), is refused with `400`. Holt reads and checks the
+briefing before it prepares the clone, so a refused start changes nothing. If
+the item's snapshot says another mode in `briefing.mode`, the start is refused
+with `409` and a `session.refused` row, as the data is changing. The item's own
+top-level `mode` is a suggestion from the scout state and is ignored.
 
 | Mode    | Starts                                              | Ends                                                                          |
 | ------- | --------------------------------------------------- | ----------------------------------------------------------------------------- |
@@ -818,9 +830,12 @@ stopped. The server code calls `attachViewer(id, viewer)` and
 
 An `own` session needs a provider with `supports_read_only = true`, and Holt
 records the clone's state (`agentctl workspace-status`) when the agent starts
-and every `own_check_interval_ms` (5 minutes). If the branch, the unpushed
-branches or the dirty state change, the session gets `own_changed = true` (the
-banner "files changed in an own project") and a `session.own_changed` audit row.
+(a start fails when that cannot be read) and every `own_check_interval_ms`
+(5 minutes), and once more when the session ends or is stopped. If the branch,
+`HEAD`, any local branch's commit, the unpushed branches, the dirty flag or the
+porcelain digest change, the session gets `own_changed = true` (the banner
+"files changed in an own project") and a `session.own_changed` audit row whose
+detail names what moved (`head_changed`, `tree_changed` and the others).
 
 ### Providers
 
@@ -834,8 +849,18 @@ A provider whose arguments turn permission prompts off is refused for `pair` and
 `own` (and Holt logs a warning at start). The denied arguments are
 `--dangerously-skip-permissions`, `-p`, `--print`, `--yolo`, `--full-auto`,
 `--dangerously-bypass-approvals-and-sandbox`, and `--permission-mode` with
-`bypassPermissions`, `acceptEdits` or `auto`, written as two arguments or with
-`=`. `GET /api/sessions` lists each provider's `problems`.
+`bypassPermissions`, `acceptEdits`, `auto` or `dontAsk`, written as two
+arguments or with `=`; `--settings`; Codex's `-a never`, `-s danger-full-access`
+and `-c approval_policy=…` in any spelling; `exec`; and a shell or `env`
+wrapper (`sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`, `env`) as the program.
+The check runs on the whole command line (`argv`, then `read_only_args` for
+`own`, then the prompt), so a flag cannot be hidden in the other part. The
+prompt may not end in `;`. For `own`, write the Claude Code read-only list with
+`=` (`--disallowedTools=Edit,Write,MultiEdit,NotebookEdit`): the option takes
+any number of words, so it would otherwise swallow the prompt; Holt also puts
+`--` before the prompt. Set the programs by absolute path (the example uses
+`/opt/holt/agent-cli/bin/claude`). `GET /api/sessions` lists each provider's
+`problems`.
 
 ### API
 
@@ -857,8 +882,9 @@ project already has an active session, or its clone is not free, see
 [Workspaces](#workspaces)) and `429` (`max_sessions` are active). Each is
 recorded as `session.refused`.
 
-A start prepares the clone and the `pair` dispatch (the same as `workspace.start`),
-exports the briefing, and starts the agent with exactly this environment:
+A start reads the briefing, exports it, prepares the clone and the `pair`
+dispatch (the same as `workspace.start`), and starts the agent with exactly this
+environment:
 `OSS_CONTRIB_DIR`, `OSS_BRIEFING_DIR=<briefings_dir>/<slug>`, `OSS_HOLT_MODE=1`
 and `HOLT_SESSION_ID`.
 
@@ -866,32 +892,78 @@ and `HOLT_SESSION_ID`.
 
 `<briefings_dir>/<slug>` (`/srv/holt/briefings/<slug>`) is a copy of the item's
 folder in the scout data (`<data_dir>/data-repo/briefings/<slug>`), made by
-`holt` and readable by `agent`. Only `briefing.json` and the files beside it that
-a session uses (`draft.patch`, `pr.json`, `post.md` and the files in
-`followups/`) are copied. `state.json`, and anything outside the item's folder,
-never is. A slug with `..`, a path separator or an unsafe character, or a folder
-or file that is a symlink, is refused. The copy is made beside the target and
-renamed into place, so the agent never reads half of it.
+`holt` and readable by `agent`. What is copied follows the project's mode:
+
+- `briefing.json` and `post.md` always;
+- `draft.patch` and `pr.json` only for `draft` (a `pair` or `own` session is
+  never given a patch to apply);
+- `followups/<YYYY-MM-DD>/followup.json` (the layout oss-scout writes), and the
+  files beside it, one folder level down, with `.patch` and `.diff` files left
+  out unless the mode is `draft`.
+
+`state.json`, anything outside the item's folder, and anything that is not a
+small regular file (a symlink, a device, a folder where a file belongs, or more
+than 32 MB or too many entries in all) is never copied or is refused. A slug with `..`,
+a path separator or an unsafe character is refused. The folders are
+read without following links and checked again for a swap while they are read,
+and the copy is read while the scout sync is held off (`withCopy`), so it is not
+read half-way through a refresh. It is written into a hidden `.<slug>__<n>.XXXXXX`
+folder beside the target and renamed into place, so the agent never reads half
+of it; Holt removes such folders left by a crash when it starts.
 
 ### Restart
 
-Sessions outlive Holt: `KillMode=process` stops only the server, and the tmux
-server and the agents stay. When Holt starts it lists the `holt-*` tmux sessions
+Sessions outlive Holt: the tmux server and the agents run in their own unit,
+`holt-tmux.service`, so stopping or restarting `holt.service` leaves them
+alone. When Holt starts it lists the `holt-*` tmux sessions
 (`agentctl list`), matches them with the database and goes on watching the
 running ones. A running `pair` or `own` session counts as unattended from then,
 as no viewer is attached after a restart. Every 2 seconds (`poll_interval_ms`)
 `agentctl status` is read for each running session; when an agent has exited,
 its exit code is recorded and `session.exit` is written.
 
-### `agentctl` and the service sandbox
+### `agentctl`, `holt-tmux.service` and the service sandbox
 
-`holt` runs `agentctl` as `agent` through sudo, so the sessions start inside the
-unit's sandbox. The unit therefore sets `ProtectHome=read-only` and lists
-`/home/agent` in `ReadWritePaths=` (the agent's Claude Code and Codex logins are
-there), sets `PrivateTmp=no` (a private `/tmp` would be removed under a session
-when Holt restarts) and `KillMode=process`. It also lists `/srv/holt/briefings`
-and `/srv/holt/tmux`. The tmux socket is `/srv/holt/tmux/holt.sock`; the folder
-is `agent`'s alone, and `agentctl` refuses to run when it is not.
+The tmux server is started by systemd as `holt-tmux.service`
+(`deploy/systemd/holt-tmux.service`), as `User=agent`:
+`/usr/bin/tmux -f /etc/holt/tmux.conf -S /srv/holt/tmux/holt.sock -D`. It is
+its own cgroup, so the agents are not in `holt.service`'s cgroup, and
+`holt.service` keeps its full sandbox: `ProtectHome=yes`, `PrivateTmp=yes`, the
+default `KillMode`, and no `/home/agent` in `ReadWritePaths=`. The tmux unit
+gets `/home/agent` (the Claude Code and Codex logins) and the clones, and sets
+`ProtectSystem=strict`, `NoNewPrivileges`, a private `/tmp` and the same kernel
+protections. It holds no secret. `holt.service` has `Wants=` and `After=` on it.
+
+`holt` runs `agentctl` as `agent` through sudo and `agentctl` only asks the
+running server to start a session. It never starts the server in production: if
+the unit file is installed and the server is down, `start` fails, so a session
+cannot end up in `holt.service`'s cgroup. On a development box without the unit
+`agentctl start` starts a server itself, and only with `-f /etc/holt/tmux.conf`
+when that file is owned by root and not writable by others (it is removed again
+if the start fails).
+
+`/etc/holt/tmux.conf` is owned by `root` (`0644`), so `agent` cannot change what
+the server does (`exit-empty off`, `remain-on-exit on`, history limit).
+`provision.sh` gives `agent` search permission on `/etc/holt` with an ACL
+(`u:agent:--x`) so the file can be read. The tmux socket is
+`/srv/holt/tmux/holt.sock`; the folder is `agent`'s alone, mode `0700`, and
+`agentctl` refuses every tmux subcommand when it is not (and when the socket
+cannot be reached for a reason other than the server being down).
+
+The agent's environment is not put on the tmux command line (it would show in
+`ps`). `agentctl start` writes it to a `0600` file in `/srv/holt/tmux` and the
+pane runs `agentctl _exec <file> -- <argv…>`, which reads the file (refusing a
+link or a folder that is not private), deletes it, and replaces itself with the
+program. Files left by a crash are swept at the next start. `PATH` for the
+agent is `/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin`, so a program
+the agent could drop in a writable place never comes first.
+
+**Threat model note.** The tmux server's own options (`set -s`, hooks such as
+`set-clipboard`, and what a pane may send to the terminal through OSC 52) are
+runtime state that `agent` can change from inside a session, as it owns the
+server. `tmux.conf` sets safe defaults, but does not make them unchangeable.
+Filtering the terminal stream (OSC 52 and other control sequences) is left to
+the web terminal in #16.
 
 | Subcommand                      | Does                                                                          |
 | ------------------------------- | ----------------------------------------------------------------------------- |
@@ -908,6 +980,16 @@ inside `/srv/holt/oss-contrib`, reached without a symlink. The variables of
 (which must be the name) and `HOLT_SESSION_TOKEN`; a NUL byte anywhere is
 refused. The program runs through `env --`, so it is never given to a shell.
 `remain-on-exit` is on, so an agent that ended keeps its pane and exit code.
+
+`deploy/verify-boundary.sh` checks the sessions from inside the same sandbox
+Holt uses (`systemd-run` with the settings of `holt.service`): a session
+started that way can run, the guard hook exits `2` for `gh pr create` and
+`git push`, the agent's environment holds no token, GitHub, credential, ntfy or
+`NOTIFY_SOCKET` variable, and `/run/credentials/holt.service` cannot be read
+from it. It also checks that `/srv/holt/briefings` is `2750 holt:agent`, that
+`/srv/holt/tmux` is `700 agent:agent`, that `holt` cannot list the latter, that
+`agent` can read but not write the briefings, and that `holt-tmux.service` is
+active and runs as `agent`.
 
 The sessions' audit rows (`target` is the session id) are in
 [What is recorded](#what-is-recorded).
@@ -987,7 +1069,7 @@ permission.
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 7, mode 600
+PASS database: holt.db opens, schema version 8, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```
@@ -1067,9 +1149,8 @@ preflight instead, in this order, and stops at the first problem:
 8. The server sends readiness through `/usr/bin/systemd-notify`. With
    `Type=notify` and `NotifyAccess=all`, a successful `systemctl start holt`
    means the listeners are ready. `NotifyAccess=all` also lets any process in
-   the service cgroup send notifications, so run agent sessions in their own
-   scope or have the main process notify systemd and set `NotifyAccess=main`
-   before launching sessions in this unit. The helper has a five-second timeout.
+   the service cgroup send notifications; the agent sessions run in
+   `holt-tmux.service`, not in this unit. The helper has a five-second timeout.
    If it fails, the server logs a warning. systemd allows 90 seconds from launch
    for migrations, listener setup and readiness before it fails the start.
 
@@ -1543,10 +1624,10 @@ files.
 ## systemd hardening
 
 The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
-`ProtectHome=read-only`, `PrivateTmp=no`, `KillMode=process`,
+`ProtectHome=yes`, `PrivateTmp=yes`, the default `KillMode`,
 `ProtectKernelTunables=yes`, `LockPersonality=yes` and
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, with
-`ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /home/agent`. `LoadCredential=` mounts the three token
+`ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux`. `LoadCredential=` mounts the three token
 files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `Environment=`.
 
@@ -1554,21 +1635,24 @@ files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `sudo agentctl` (#2), and `NoNewPrivileges=yes` would stop `sudo` from working.
 The sudoers rule limits `holt` to that one program.
 
-The sandbox also applies to the `sudo agentctl` children that Holt starts, and
-the agent sessions are among them (see [Agent sessions](#agent-sessions)). That
-is why `ProtectHome=read-only` with `/home/agent` writable replaces
-`ProtectHome=yes` (the agent's logins are there), `PrivateTmp=no` replaces
-`PrivateTmp=yes` (a private `/tmp` would go when Holt restarts, under running
-sessions) and `KillMode=process` keeps a restart from killing them. The
-clones are outside `/home` (see [Workspaces](#workspaces)). `NotifyAccess=all`
-remains to be revisited.
+The sandbox also applies to the `sudo agentctl` children that Holt starts, but
+the agent sessions are not among them: the tmux server runs in
+`holt-tmux.service` (see [Agent sessions](#agent-sessions)), so
+`ProtectHome=yes`, `PrivateTmp=yes` and the default `KillMode` stay. The clones
+are outside `/home` (see [Workspaces](#workspaces)).
+
+`NotifyAccess=all` is kept on purpose. Node cannot send the readiness message
+itself, so the server runs `/usr/bin/systemd-notify` as a child process, and
+`NotifyAccess=main` would make systemd ignore it. As no agent runs in this
+unit's cgroup any more, the only processes that could send a notification are
+Holt's own.
 
 After installing, check on the box that `sudo` still works inside the same
 sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
 unit's sandbox settings):
 
 ```bash
-sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=read-only -p PrivateTmp=no -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /home/agent" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
 ```
 
 It must print `agent`.
@@ -1579,7 +1663,7 @@ would use its default of `0755`.
 ### Output of `systemd-analyze security`
 
 This is an **offline analysis** of `deploy/systemd/holt.service`, recorded on
-2026-12-03 with `systemd 259 (259.5-0ubuntu3.4)` (`systemctl --version | head -1`):
+2026-12-14 with `systemd 259 (259.5-0ubuntu3.4)` (`systemctl --version | head -1`):
 
 ```bash
 systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
@@ -1681,7 +1765,12 @@ install**, and replace the block above with the new output, its date and its
 systemd-analyze security holt.service
 ```
 
-The exposure is 8.0 because this unit sets only the options listed under
+The same offline analysis of `deploy/systemd/holt-tmux.service` gives 7.0
+MEDIUM (it adds `NoNewPrivileges`, `RestrictSUIDSGID`, `ProtectKernelModules`
+and `ProtectControlGroups`; the agents still need user namespaces, the network
+and `ptrace` for their tools).
+
+The exposure of `holt.service` is 8.0 because this unit sets only the options listed under
 `systemd hardening` above. It sets no capability bounding set, system call
 filter or namespace restriction, and `NoNewPrivileges` is left off on purpose
 (see the note above). Any of those added later must be tested with the `sudo`

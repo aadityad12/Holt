@@ -3,12 +3,15 @@
  * flags that would let an agent skip its own permission prompts, and the
  * command a session runs.
  */
+import { basename } from "node:path";
 import { isSafeIssueKey, type SessionMode, type SessionProviderDto } from "@holt/shared";
 import { PROMPT_KEY_PLACEHOLDER, type HoltConfig } from "../config.js";
 
 /** Flags that turn an agent's permission prompts off or hand it a one-shot run. */
 const DENIED_FLAGS: ReadonlySet<string> = new Set([
   "--dangerously-skip-permissions",
+  "--allow-dangerously-skip-permissions",
+  "--settings",
   "-p",
   "--print",
   "--yolo",
@@ -16,12 +19,16 @@ const DENIED_FLAGS: ReadonlySet<string> = new Set([
   "--dangerously-bypass-approvals-and-sandbox",
 ]);
 
+/** A Codex `-c key=value` that sets how it asks or what it may touch. */
+const CODEX_POLICY_SETTING = /(?:approval_policy|sandbox_mode)/;
+
 const PERMISSION_MODE_FLAG = "--permission-mode";
 /** The values of `--permission-mode` that stop the agent asking. */
 const DENIED_PERMISSION_MODES: ReadonlySet<string> = new Set([
   "bypassPermissions",
   "acceptEdits",
   "auto",
+  "dontAsk",
 ]);
 
 /**
@@ -31,17 +38,37 @@ const DENIED_PERMISSION_MODES: ReadonlySet<string> = new Set([
 export function deniedFlags(argv: readonly string[]): string[] {
   const found = new Set<string>();
   argv.forEach((arg, index) => {
-    if (DENIED_FLAGS.has(arg)) {
+    const [flag, inline] = arg.split("=", 2);
+    const value = inline ?? argv[index + 1];
+    if (DENIED_FLAGS.has(flag!) || /^-[^-]*p/.test(arg)) {
       found.add(arg);
-    } else if (arg === PERMISSION_MODE_FLAG) {
-      const value = argv[index + 1];
-      if (value !== undefined && DENIED_PERMISSION_MODES.has(value)) {
-        found.add(`${arg} ${value}`);
-      }
-    } else if (arg.startsWith(`${PERMISSION_MODE_FLAG}=`)) {
-      if (DENIED_PERMISSION_MODES.has(arg.slice(PERMISSION_MODE_FLAG.length + 1))) {
-        found.add(arg);
-      }
+    } else if (
+      flag === PERMISSION_MODE_FLAG &&
+      value !== undefined &&
+      DENIED_PERMISSION_MODES.has(value)
+    ) {
+      found.add(inline === undefined ? `${arg} ${value}` : arg);
+    } else if (
+      ((flag === "-a" || flag === "--ask-for-approval") && value === "never") ||
+      /^-a=?never$/.test(arg)
+    ) {
+      found.add(arg);
+    } else if (
+      ((flag === "-s" || flag === "--sandbox") && value === "danger-full-access") ||
+      /^-s=?danger-full-access$/.test(arg)
+    ) {
+      found.add(arg);
+    } else if (
+      ((flag === "-c" || flag === "--config") &&
+        value !== undefined &&
+        CODEX_POLICY_SETTING.test(value)) ||
+      // The value stuck to the flag: `-capproval_policy=never`.
+      (/^-c[^-]/.test(arg) && CODEX_POLICY_SETTING.test(arg))
+    ) {
+      found.add(arg);
+    } else if (index > 0 && (arg === "exec" || (index === 1 && arg === "e"))) {
+      // Codex's one-shot run, which asks for nothing.
+      found.add(arg);
     }
   });
   return [...found];
@@ -82,10 +109,16 @@ export function modeProblem(provider: Provider, mode: SessionMode): string | und
   if (mode === "draft") {
     return undefined;
   }
-  const denied = [
-    ...provider.deniedInArgv,
-    ...(mode === "own" ? provider.deniedInReadOnlyArgs : []),
-  ];
+  if (
+    ["sh", "bash", "zsh", "dash", "ash", "ksh", "env"].includes(basename(provider.argv[0] ?? ""))
+  ) {
+    return `provider ${provider.name} cannot run ${mode} sessions: wrapper executables are not allowed`;
+  }
+  const denied = deniedFlags([
+    ...provider.argv,
+    ...(mode === "own" ? provider.readOnlyArgs : []),
+    provider.prompt,
+  ]);
   if (denied.length > 0) {
     return `provider ${provider.name} cannot run ${mode} sessions: its arguments turn permission prompts off (${denied.join(", ")})`;
   }
@@ -114,7 +147,7 @@ export function buildArgv(provider: Provider, mode: SessionMode, key: string): s
   }
   const argv = [...provider.argv, ...(mode === "own" ? provider.readOnlyArgs : [])];
   if (provider.prompt !== "") {
-    argv.push(provider.prompt.split(PROMPT_KEY_PLACEHOLDER).join(key));
+    argv.push("--", provider.prompt.split(PROMPT_KEY_PLACEHOLDER).join(key));
   }
   const denied = mode === "draft" ? [] : deniedFlags(argv);
   if (denied.length > 0) {
