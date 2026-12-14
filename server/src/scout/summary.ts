@@ -8,6 +8,9 @@ import type {
 /** Item fields too large for the summary. The item route returns them. */
 export const HEAVY_ITEM_KEYS: ReadonlySet<string> = new Set(["patch", "pr", "post", "briefing"]);
 
+/** Small scalar metadata fields kept on `briefing` in the summary. */
+const SUMMARY_BRIEFING_KEYS = ["mode", "difficulty", "time_estimate"] as const;
+
 export type SummaryBody = Omit<ScoutSummaryResponse, "sync">;
 
 /** The summary before any valid `dashboard.json` has been read. */
@@ -29,14 +32,32 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isScalar(value: unknown): value is string | number | boolean {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean";
+}
+
 /**
- * A copy of `item` without the heavy fields, `followup.patch` included. The
- * item itself is not changed.
+ * A copy of `item` without the heavy fields, `followup.patch` included, keeping
+ * only small scalar metadata (`mode`, `difficulty`, `time_estimate`) from
+ * `briefing`. The item itself is not changed.
  */
 function stripped(item: InboxItem): InboxItem {
   const copy = Object.fromEntries(
     Object.entries(item).filter(([key]) => !HEAVY_ITEM_KEYS.has(key)),
   ) as InboxItem;
+  const rawBriefing = item["briefing"];
+  if (isPlainObject(rawBriefing)) {
+    const briefingMeta: Record<string, string | number | boolean> = {};
+    for (const key of SUMMARY_BRIEFING_KEYS) {
+      const value = rawBriefing[key];
+      if (isScalar(value)) {
+        briefingMeta[key] = value;
+      }
+    }
+    if (Object.keys(briefingMeta).length > 0) {
+      copy["briefing"] = briefingMeta;
+    }
+  }
   const followup = copy["followup"];
   if (isPlainObject(followup)) {
     copy["followup"] = Object.fromEntries(

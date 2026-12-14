@@ -120,6 +120,31 @@ describe("scout services in startServer", () => {
     }
   });
 
+  it("includes nightly_dispatch on GET /api/runs and act metadata on GET /api/scout", async () => {
+    const root = makeTempDir();
+    const server = await startServer(makeConfig(root), {
+      env: {},
+      logStream: createLogCapture().stream,
+      identity: allowEveryone,
+    });
+    try {
+      const { secret } = insertSession(server.db, "phone", Date.now());
+      const headers = { cookie: `__Host-holt_session=${secret}` };
+      const runs = await server.app.inject({ url: "/api/runs", headers });
+      expect(runs.statusCode).toBe(200);
+      expect(runs.json()).toHaveProperty("nightly_dispatch", null);
+
+      const scout = await server.app.inject({ url: "/api/scout", headers });
+      expect(scout.statusCode).toBe(200);
+      expect(scout.json()).toMatchObject({
+        snooze_days: expect.any(Number),
+        enabled_actions: expect.any(Array),
+      });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("loads the saved data before it reports readiness", async () => {
     const { sync, options } = fakes();
     const order: string[] = [];

@@ -309,6 +309,92 @@ describe("POST /api/sync and GET /api/scout", () => {
     });
   });
 
+  it("keeps briefing mode, difficulty, and time_estimate in summary while stripping markdown", async () => {
+    await withScout(async (s) => {
+      const payload = dashboard({
+        inbox: [
+          {
+            id: "ready",
+            label: "Ready",
+            items: [
+              {
+                key: "o/r#7",
+                slug: "o__r__7",
+                mode: "draft",
+                briefing: {
+                  mode: "own",
+                  difficulty: "medium",
+                  time_estimate: "2 hours",
+                  summary: "long secret summary",
+                  why: "secret why",
+                  walkthrough: "secret walkthrough",
+                  plan_steps: ["secret step"],
+                  risks: ["secret risk"],
+                },
+              },
+            ],
+          },
+        ],
+      });
+      s.remote.commit({ "dashboard.json": JSON.stringify(payload) });
+      await s.post();
+
+      const summaryRes = await s.request({ url: "/api/scout" });
+      expect(summaryRes.statusCode).toBe(200);
+      const summary = scoutSummaryResponseSchema.parse(summaryRes.json());
+      const summaryItem = summary.inbox[0]?.items[0];
+      expect(summaryItem).toMatchObject({
+        mode: "draft",
+        briefing: {
+          mode: "own",
+          difficulty: "medium",
+          time_estimate: "2 hours",
+        },
+      });
+      expect(summaryRes.body).not.toContain("long secret summary");
+      expect(summaryRes.body).not.toContain("secret why");
+      expect(summaryRes.body).not.toContain("secret walkthrough");
+      expect(summaryRes.body).not.toContain("secret step");
+      expect(summaryRes.body).not.toContain("secret risk");
+
+      const itemRes = await s.request({ url: "/api/scout/item/o__r__7" });
+      expect(itemRes.json().item.briefing).toMatchObject({
+        mode: "own",
+        summary: "long secret summary",
+        plan_steps: ["secret step"],
+      });
+    });
+  });
+
+  it("includes snooze_days and enabled_actions from the act contract and config", async () => {
+    const root = makeTempDir();
+    const db = openDatabase(root);
+    migrate(db);
+    const config = makeConfig(root);
+    const app = buildApp({
+      db,
+      logger: createLogger("info", createLogCapture().stream),
+      signInGate: async () => undefined,
+      scout: {
+        sync: new ScoutSync({ config: config.scout, dataDir: root }),
+        runs: new RunsPoller({ config: config.scout, credential: undefined }),
+        dataRepo: config.scout.data_repo,
+        act: { snoozeDays: 3, enabledActions: ["later", "skip", "pair", "unpair"] },
+      },
+    });
+    try {
+      const res = await app.inject({ url: "/api/scout" });
+      expect(res.statusCode).toBe(200);
+      expect(scoutSummaryResponseSchema.parse(res.json())).toMatchObject({
+        snooze_days: 3,
+        enabled_actions: expect.arrayContaining(["later", "skip"]),
+      });
+    } finally {
+      await app.close();
+      db.close();
+    }
+  });
+
   it("includes configured submit_url in GET /api/scout and omits it when unset", async () => {
     const root = makeTempDir();
     const db = openDatabase(root);

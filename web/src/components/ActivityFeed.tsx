@@ -1,11 +1,8 @@
-import {
-  isValidScoutSlug,
-  type InboxItem,
-  type ScoutSummaryResponse,
-  type ScoutSyncStatus,
-} from "@holt/shared";
+import { isValidScoutSlug, type InboxItem, type ScoutSummaryResponse } from "@holt/shared";
 import { useEffect, useId, useRef, useState } from "react";
+import { buildSubmitItemUrl } from "../pick-helpers.js";
 import { classifyHref, SafeMarkdown } from "./SafeMarkdown.js";
+import { SyncNotice } from "./SyncNotice.js";
 
 export interface ActivityFeedProps {
   scout: ScoutSummaryResponse;
@@ -39,13 +36,6 @@ const FIX_LABELS: ReadonlyMap<string, string> = new Map([
   ["none", "No quick fix"],
 ]);
 
-const SYNC_NOTES: Readonly<Record<ScoutSyncStatus["schema"], string>> = {
-  ok: "Sync problem: this feed may be out of date.",
-  schema_too_new: "The scout data is newer than this Holt can read. Update Holt.",
-  invalid: "The latest scout data could not be read.",
-  missing: "No scout data has been synced yet.",
-};
-
 function isPlainObject(value: unknown): value is FeedRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -67,22 +57,6 @@ function safeHttpsUrl(raw: unknown): string | null {
   }
   const classified = classifyHref(raw);
   return classified.kind === "external" ? classified.href : null;
-}
-
-/** `submitUrl` must be an exact https origin, as the server config requires. */
-function buildSubmitItemUrl(submitUrl: unknown, slug: string): string | null {
-  if (typeof submitUrl !== "string" || !isValidScoutSlug(slug)) {
-    return null;
-  }
-  try {
-    const url = new URL(submitUrl);
-    if (url.protocol !== "https:" || url.origin !== submitUrl) {
-      return null;
-    }
-    return `${url.origin}/#${encodeURIComponent(slug)}`;
-  } catch {
-    return null;
-  }
 }
 
 function itemSlug(item: FeedRecord): string {
@@ -367,22 +341,6 @@ function ItemMeta({ repo, itemKeyValue }: { repo: string | undefined; itemKeyVal
     );
   }
   return <span className="feed-meta">{itemKeyValue || repo}</span>;
-}
-
-function SyncNotice({ sync, hasData }: { sync: ScoutSyncStatus; hasData: boolean }) {
-  if (sync.last_error === null && sync.schema === "ok") {
-    return null;
-  }
-  const note =
-    sync.schema === "missing" && hasData
-      ? "The latest scout data is missing; showing the last synced feed."
-      : SYNC_NOTES[sync.schema];
-  return (
-    <div className="feed-notice" role="status">
-      <p>{note}</p>
-      {sync.last_error !== null ? <p>Last sync error: {sync.last_error}</p> : null}
-    </div>
-  );
 }
 
 const RUN_COUNT_KEYS = [

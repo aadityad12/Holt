@@ -141,6 +141,8 @@ export const sessionProviderSchema = z.object({
   supports_read_only: z.boolean(),
   /** Why `pair` and `own` sessions are refused for this provider; empty when they are not. */
   problems: z.array(z.string()),
+  /** Session modes this provider may run. */
+  modes: z.array(sessionModeSchema).optional(),
 });
 
 /** `GET /api/sessions`. */

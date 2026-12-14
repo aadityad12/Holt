@@ -1,0 +1,451 @@
+import {
+  isActiveSessionStatus,
+  isValidScoutSlug,
+  resolveProjectMode,
+  type InboxItem,
+  type PendingActionDto,
+  type SessionDto,
+  type SessionMode,
+  type SessionProviderDto,
+  type SessionsResponse,
+} from "@holt/shared";
+import { classifyHref } from "./components/SafeMarkdown.js";
+
+export const PICK_GROUP_IDS = ["ready", "pairing", "briefings", "snoozed"] as const;
+export type PickGroupId = (typeof PICK_GROUP_IDS)[number];
+
+const PICK_GROUP_LABELS: Readonly<Record<PickGroupId, string>> = {
+  ready: "Ready",
+  pairing: "Pairing",
+  briefings: "Briefings",
+  snoozed: "Snoozed",
+};
+
+export const LATER_SKIP_STATUSES: ReadonlySet<string> = new Set(["suggested", "ready", "approved"]);
+export const WORK_STATUSES: ReadonlySet<string> = new Set([
+  "suggested",
+  "ready",
+  "approved",
+  "claimed",
+]);
+
+type ItemRecord = Record<string, unknown>;
+
+function isPlainObject(value: unknown): value is ItemRecord {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Canonical issue key for comparisons: case-insensitive and without leading
+ * zeros on the issue number (matching the server's `canonicalItemKey`).
+ */
+export function canonicalItemKey(key: string): string {
+  return key.replace(/[A-Z]/g, (letter) => letter.toLowerCase()).replace(/#0+(?=[0-9])/, "#");
+}
+
+export function stringField(record: ItemRecord, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+export function scalarField(record: ItemRecord, key: string): string | undefined {
+  const value = record[key];
+  if (typeof value === "string" && value !== "") {
+    return value;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return String(value);
+  }
+  return undefined;
+}
+
+export function itemHeadline(item: InboxItem): string {
+  return (
+    stringField(item, "headline") ??
+    stringField(item, "title") ??
+    stringField(item, "pr_title") ??
+    item.key ??
+    item.slug ??
+    "Untitled item"
+  );
+}
+
+export function itemRepo(item: InboxItem): string | undefined {
+  return stringField(item, "repo");
+}
+
+export function itemStatus(item: InboxItem): string {
+  return stringField(item, "status") ?? "";
+}
+
+/**
+ * Resolves the project's mode using the server's rules (`briefing.mode` wins;
+ * stale top-level `item.mode` is only consulted when `briefing.mode` is absent).
+ * Returns `undefined` when a present mode is unrecognized or non-string.
+ */
+export function modeFromItem(item: InboxItem): SessionMode | undefined {
+  const briefing = item["briefing"];
+  if (isPlainObject(briefing) && briefing["mode"] !== undefined) {
+    if (briefing["mode"] === null) {
+      return undefined;
+    }
+    const fromBriefing = resolveProjectMode(briefing["mode"]);
+    return fromBriefing.ok ? fromBriefing.mode : undefined;
+  }
+  const top = resolveProjectMode(item["mode"]);
+  return top.ok ? top.mode : undefined;
+}
+
+export function modeBadgeLabel(mode: SessionMode): string {
+  return mode;
+}
+
+export function canLaterOrSkip(status: string): boolean {
+  return LATER_SKIP_STATUSES.has(status);
+}
+
+export function canWorkOn(status: string): boolean {
+  return WORK_STATUSES.has(status);
+}
+
+export function canStartWork(
+  status: string,
+  mode: SessionMode | undefined,
+  enabledActions: readonly string[] | undefined,
+): boolean {
+  if (mode === undefined || !canWorkOn(status)) {
+    return false;
+  }
+  return status === "claimed" || actionAllowed("pair", enabledActions);
+}
+
+export function laterButtonLabel(snoozeDays: number): string {
+  return `Later (${snoozeDays} ${snoozeDays === 1 ? "day" : "days"})`;
+}
+
+export function workButtonLabel(mode: SessionMode): string {
+  return mode === "draft" ? "Work on it" : "Work on it with me";
+}
+
+export function snoozedUntilLabel(raw: string): string {
+  const datePart = /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : raw;
+  return `Snoozed until ${datePart}`;
+}
+
+export function modeSessionNote(mode: SessionMode): string | undefined {
+  if (mode === "pair") {
+    return "You write every post; the agent never runs on its own.";
+  }
+  if (mode === "own") {
+    return "This project bans AI-written code, so the agent does not write code.";
+  }
+  return undefined;
+}
+
+export function claimedSessionNote(status: string): string | undefined {
+  if (status === "claimed") {
+    return "This item is already claimed on GitHub, so Holt opens the session without sending a pair action.";
+  }
+  return undefined;
+}
+
+export function actionAllowed(
+  action: "later" | "skip" | "pair",
+  enabledActions: readonly string[] | undefined,
+): boolean {
+  if (enabledActions === undefined) {
+    return false;
+  }
+  return enabledActions.includes(action);
+}
+
+/** `submitUrl` must be an exact https origin, as the server config requires. */
+export function buildSubmitItemUrl(submitUrl: unknown, slug: string): string | null {
+  if (typeof submitUrl !== "string" || !isValidScoutSlug(slug)) {
+    return null;
+  }
+  try {
+    const url = new URL(submitUrl);
+    if (url.protocol !== "https:" || url.origin !== submitUrl) {
+      return null;
+    }
+    return `${url.origin}/#${encodeURIComponent(slug)}`;
+  } catch {
+    return null;
+  }
+}
+
+export function safeGithubRunUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const classified = classifyHref(raw);
+  if (classified.kind !== "external") {
+    return null;
+  }
+  try {
+    const url = new URL(classified.href);
+    if (url.hostname !== "github.com") {
+      return null;
+    }
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+export function formatStartedAgo(dispatchedAt: string, nowMs = Date.now()): string {
+  const sinceMs = Date.parse(dispatchedAt);
+  if (Number.isNaN(sinceMs)) {
+    return `started ${dispatchedAt}`;
+  }
+  const minutes = Math.floor((nowMs - sinceMs) / 60_000);
+  if (minutes < 1) {
+    return "started just now";
+  }
+  if (minutes < 60) {
+    return `started ${minutes} min ago`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) {
+    return `started ${hours} hour${hours === 1 ? "" : "s"} ago`;
+  }
+  const days = Math.floor(hours / 24);
+  return `started ${days} day${days === 1 ? "" : "s"} ago`;
+}
+
+export function waitingForGithubLabel(action: PendingActionDto, nowMs?: number): string {
+  return `Waiting for GitHub (act: ${action.action}, ${formatStartedAgo(action.dispatched_at, nowMs)})`;
+}
+
+export interface PendingState {
+  kind: "running";
+  action: PendingActionDto;
+}
+
+export interface FailedPendingState {
+  kind: "failed";
+  action: PendingActionDto;
+}
+
+export type ItemPendingState = PendingState | FailedPendingState;
+
+/** Newest pending row per key wins; unfinished blocks; else the newest finished failure. */
+export function pendingStateForKey(
+  key: string,
+  pending: readonly PendingActionDto[],
+): ItemPendingState | undefined {
+  const target = key === "" ? "" : canonicalItemKey(key);
+  if (target === "") {
+    return undefined;
+  }
+  let newestFinished: PendingActionDto | undefined;
+  for (const entry of pending) {
+    if (canonicalItemKey(entry.key) !== target) {
+      continue;
+    }
+    if (entry.status === "dispatched" || entry.status === "running") {
+      return { kind: "running", action: entry };
+    }
+    newestFinished ??= entry;
+  }
+  if (
+    newestFinished !== undefined &&
+    (newestFinished.status === "failed" || newestFinished.status === "timed_out")
+  ) {
+    return { kind: "failed", action: newestFinished };
+  }
+  return undefined;
+}
+
+export function activeSessionForKey(
+  key: string,
+  slug: string,
+  sessions: readonly SessionDto[],
+): SessionDto | undefined {
+  const targetKey = key === "" ? "" : canonicalItemKey(key);
+  const targetSlug = slug.toLowerCase();
+  for (const session of sessions) {
+    if (!isActiveSessionStatus(session.status)) {
+      continue;
+    }
+    if (
+      (targetKey !== "" && canonicalItemKey(session.key) === targetKey) ||
+      (targetSlug !== "" && session.slug.toLowerCase() === targetSlug)
+    ) {
+      return session;
+    }
+  }
+  return undefined;
+}
+
+export function providerSupportsMode(provider: SessionProviderDto, mode: SessionMode): boolean {
+  if (provider.modes !== undefined) {
+    return provider.modes.includes(mode);
+  }
+  if (mode === "draft") {
+    return true;
+  }
+  if (mode === "pair") {
+    return !provider.problems.some((problem) => problem.includes("cannot run pair sessions"));
+  }
+  return (
+    provider.supports_read_only &&
+    !provider.problems.some((problem) => problem.includes("cannot run own sessions"))
+  );
+}
+
+export function pickProvider(
+  mode: SessionMode,
+  providers: readonly SessionProviderDto[],
+): SessionProviderDto | undefined {
+  return providers.find((provider) => providerSupportsMode(provider, mode));
+}
+
+export function unavailableProviderNote(
+  mode: SessionMode,
+  sessions: SessionsResponse | null,
+  sessionsError = false,
+): string | undefined {
+  if (sessionsError) {
+    return "Session providers could not be loaded.";
+  }
+  if (sessions === null) {
+    return "Checking session providers…";
+  }
+  if (pickProvider(mode, sessions.providers) !== undefined) {
+    return undefined;
+  }
+  if (sessions.providers.length === 0) {
+    return "No agent provider is configured.";
+  }
+  if (mode === "own") {
+    return "No configured provider supports read-only own sessions.";
+  }
+  return "No configured provider is eligible for pair sessions.";
+}
+
+export interface BriefingSection {
+  title: string;
+  markdown: string;
+}
+
+function markdownField(record: ItemRecord, key: string): string | undefined {
+  const value = record[key];
+  return typeof value === "string" && value.trim() !== "" ? value : undefined;
+}
+
+function stringOrListMarkdown(raw: unknown): string | undefined {
+  if (typeof raw === "string" && raw.trim() !== "") {
+    return raw;
+  }
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  const lines: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.trim() !== "") {
+      lines.push(`- ${entry}`);
+      continue;
+    }
+    if (isPlainObject(entry)) {
+      const text =
+        markdownField(entry, "text") ??
+        markdownField(entry, "step") ??
+        markdownField(entry, "body");
+      if (text !== undefined) {
+        lines.push(`- ${text}`);
+      }
+    }
+  }
+  return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
+/** Sections to render from a scout briefing object. */
+export function briefingSections(briefing: unknown): BriefingSection[] {
+  if (!isPlainObject(briefing)) {
+    return [];
+  }
+  const sections: BriefingSection[] = [];
+  const ordered: readonly { key: string; title: string; listCapable?: boolean }[] = [
+    { key: "summary", title: "Summary" },
+    { key: "why", title: "Why" },
+    { key: "walkthrough", title: "Walkthrough", listCapable: true },
+    { key: "plan", title: "Plan", listCapable: true },
+    { key: "plan_steps", title: "Plan", listCapable: true },
+    { key: "risks", title: "Risks", listCapable: true },
+  ];
+  const seenTitles = new Set<string>();
+  for (const { key, title, listCapable } of ordered) {
+    if (seenTitles.has(title)) {
+      continue;
+    }
+    const markdown = listCapable
+      ? stringOrListMarkdown(briefing[key])
+      : markdownField(briefing, key);
+    if (markdown !== undefined) {
+      sections.push({ title, markdown });
+      seenTitles.add(title);
+    }
+  }
+  return sections;
+}
+
+export interface PickGroup {
+  id: PickGroupId;
+  label: string;
+  items: InboxItem[];
+}
+
+function itemIdentityKeys(item: InboxItem): string[] {
+  const keys: string[] = [];
+  if (item.slug !== "") {
+    keys.push(`slug:${item.slug.toLowerCase()}`);
+  }
+  if (item.key !== "") {
+    keys.push(`key:${canonicalItemKey(item.key)}`);
+  }
+  return keys;
+}
+
+/**
+ * Collects pick groups in priority order (`ready`, `pairing`, `briefings`,
+ * `snoozed`), deduplicating repeated items so the highest-priority group wins.
+ */
+export function collectPickGroups(
+  inbox: readonly { id: string; label?: string; items: readonly InboxItem[] }[],
+): PickGroup[] {
+  const seen = new Set<string>();
+  const groups: PickGroup[] = [];
+  for (const groupId of PICK_GROUP_IDS) {
+    const group = inbox.find((entry) => entry.id === groupId);
+    if (group === undefined) {
+      continue;
+    }
+    const items: InboxItem[] = [];
+    for (const item of group.items) {
+      const ids = itemIdentityKeys(item);
+      if (ids.some((id) => seen.has(id))) {
+        continue;
+      }
+      for (const id of ids) {
+        seen.add(id);
+      }
+      items.push(item);
+    }
+    if (items.length > 0) {
+      const label =
+        typeof group.label === "string" && group.label.trim() !== ""
+          ? group.label
+          : PICK_GROUP_LABELS[groupId];
+      groups.push({ id: groupId, label, items });
+    }
+  }
+  return groups;
+}
+
+export function collectPickItems(
+  inbox: readonly { id: string; label?: string; items: readonly InboxItem[] }[],
+): InboxItem[] {
+  return collectPickGroups(inbox).flatMap((group) => group.items);
+}
