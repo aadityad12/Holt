@@ -2,19 +2,20 @@
 
 ## What Holt is
 
-Holt is a self-hosted home base for coding agents. It runs on one always-on Ubuntu mini PC. Your laptop and phone are only screens: you start an agent session, close the lid, and the work keeps going. You can watch, answer and approve from any of your devices.
+Holt brings all your AI subscriptions into one place on an always-on Ubuntu mini PC, and hosts **apps** on top of them. Each app does one kind of work and has its own panel in the web app. Your laptop and phone are only screens: you start work, close the lid, and it keeps going. You can watch, answer and approve from any of your devices. The full picture is in [vision.md](vision.md).
 
-Its first use is OSS Scout. The scout finds and prepares open source contributions every night, and Holt takes a pick from "found" to "working on it" with Claude Code or Codex running on the mini PC.
+The first app is OSS Scout. The scout finds and prepares open source contributions every night, and Holt takes a pick from "found" to "working on it" with Claude Code or Codex running on the mini PC. Next come Chat, Usage (usage, cost and limits), Arena (two agent setups side by side on the same task) and Applier (tailored resumes from your own context documents). Accordion comes with the model gateway.
 
 Safety comes before features. The server and every secret belong to one Unix user, `holt`. The agents run as a second user, `agent`, which has no GitHub write login. A guard hook blocks GitHub writes and pushes from agent sessions. Every action is written to an append-only audit log. The server listens only on a local Unix socket, and Tailscale sits in front of it. Holt is open source under the MIT license.
 
 ## Milestones
 
 - **0 Setup, 2026-11-30.** The repository, the mini PC with the two Unix users and the guard hook, and a one-page threat model.
-- **1 MVP, 2027-01-15.** Scout picks in the app, "Work on it" starting a session, the terminal in the app, phone alerts, the audit log, and the web app installed on a Mac and a phone.
-- **2 Portfolio, 2027-02-28.** The chat view, approving from the phone, the publish button, measured speed numbers, a usage and cost meter, a subscription limit tracker, usage import from your other machines, evaluations of agent setups on real outcomes, and the finished README.
-- **3 Hardening, 2027-04-30.** Per-session containers, install by other people, a model gateway, context management, project memory, and a public launch.
-- **Future, no date.** Our own private network, retiring the old phone dashboard once Holt has proven it can replace it, and a C++ terminal core only if measurements ask for it.
+- **1 MVP, 2027-01-15.** Scout picks in the app, "Work on it" starting a session, the terminal in the app, phone alerts, the audit log, and the web app installed on a Mac and a phone. Scout's code sits behind its own module boundary and uses only the core's services, so it can become the first app.
+- **2 Portfolio, 2027-02-28.** The chat view (the Chat app), approving from the phone, the publish button, measured speed numbers, the Usage app (a usage and cost meter, a subscription limit tracker with runway forecasts, usage import from your other machines), Applier as the second app, and the finished README.
+- **3 Hardening and launch, 2027-04-30.** Per-session containers, the app format (your own apps loaded from their own folder, with a manifest of permissions, untouched by updates), Arena matches on starter bulk-implementation tasks in the S and M tiers, evaluations of agent setups on real outcomes, install by other people, and a public launch.
+- **4 Depth, 2027-06-30.** The optional Arena tuning step, the other starter task kinds and the L and XL tiers, scheduling jobs by remaining quota, a model gateway, context management with Accordion, and project memory.
+- **Future, no date.** The Arena exchange for sharing setups and results, our own private network, retiring the old phone dashboard once Holt has proven it can replace it, and a C++ terminal core only if measurements ask for it.
 
 ## Ideas we are not doing now, and why
 
@@ -55,10 +56,15 @@ Each entry says what the idea is, why we are not doing it now, and what would ch
 - **Why not now:** there is one server and one client in the same repository. A small hand-written typed client that shares its schemas with the server is less to maintain than a specification and a generator.
 - **What would change it:** a second client in another language, or other people building against the API.
 
-### A plugin interface
-- **What it is:** a stable way for outsiders to add providers or features to Holt without changing its code.
-- **Why not now:** there is one owner and two providers, and a short config list is enough. A plugin interface is a promise to keep an API stable, and it is a place where untrusted code could enter. A single narrow contract, such as the context transform the gateway calls, is chosen by name from a fixed list and is not a plugin system.
-- **What would change it:** after launch, several outside contributors asking for the same extension point.
+### An app format designed before the apps, or an app store
+- **What it is:** two related ideas. The first is writing down the app format (the manifest, the services an app may use, the panel) before real apps need it. The second is a store or one-click install of apps other people wrote.
+- **Why not now:** Holt will have an app format, so an owner can add apps in their own folder without changing Holt's code (see [vision.md](vision.md)). A format designed in the abstract gets its boundaries wrong, and every later change to it breaks the owner's own apps. So OSS Scout and Usage are built first, behind a clean module boundary inside Holt. Applier is built second, and because it is not coding work it will show what that boundary got wrong. A store is a different matter: it would load code the owner did not write or read, with access to their subscriptions and tokens, which is the main risk the [threat model](threat-model.md) exists to keep out. Narrow extension points inside the core, such as providers and the context transform the gateway calls, are chosen by name from a fixed list in config and are not apps.
+- **What would change it:** for the format, two in-tree apps needing the same service through the same boundary, which is planned for milestone 3. For a store, nothing on a date. It would need per-app sandboxing that the per-session containers prove can hold, and outside owners asking for it after launch.
+
+### The Arena exchange before launch
+- **What it is:** a public repository where owners can choose to share an Arena setup, its skills and its results for a task, so others can compare, reproduce and copy what works (see [vision.md](vision.md)).
+- **Why not now:** it needs other people running Holt, and it needs Arena's tasks, checks and numbers to be stable first. A shared result is only worth something if the same task gives comparable numbers on another person's box. Shared skills and task check code also have to be read before they run, and that flow should be proven on the owner's own setups first.
+- **What would change it:** Arena results on the owner's own Holt that repeat within their stated ranges, the public launch, and at least one other owner running Arena tasks.
 
 ### Chasing a user-count target
 - **What it is:** setting a goal for installs, stars or users.
