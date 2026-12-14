@@ -477,6 +477,7 @@ SESSION_CLONES=/srv/holt/oss-contrib
 remove_session_probe() {
   if [[ -n $SESSION_NAME ]]; then
     holt_sandbox "$SESSION_CLONES" sudo -n -u agent "$AGENTCTL" stop "$SESSION_NAME" >/dev/null 2>&1
+    holt_sandbox "$SESSION_CLONES" sudo -n -u agent "$AGENTCTL" delete-transcript "${SESSION_NAME#holt-}" >/dev/null 2>&1
     SESSION_NAME=""
   fi
   [[ -n $SESSION_PROBE ]] || return 0

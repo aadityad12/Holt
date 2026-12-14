@@ -1492,6 +1492,7 @@ describe("who may start a session", () => {
           manager: s.manager,
           cleanup: {
             run: async () => ({ ok: false, status: 403, error: "no" }) as const,
+            refuseRequest: (_id, _context, status, error) => ({ ok: false, status, error }),
           },
           history: { list: async () => [], transcript: async () => undefined },
         },

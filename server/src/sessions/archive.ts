@@ -4,9 +4,14 @@
  * passes a fixed bound.
  */
 import { constants } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { promisify } from "node:util";
 import { lstat, mkdir, open, rename, rm } from "node:fs/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { gzipSync, gunzipSync } from "node:zlib";
+import { gzip, gunzip } from "node:zlib";
+
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 
 /** The most bytes a raw transcript may be, and the most its archive may expand to. */
 export const MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
@@ -37,9 +42,12 @@ export async function writeTranscriptArchive(
   if (id8 === undefined) {
     throw new ArchiveError("bad session id");
   }
-  const bytes = Buffer.from(text, "utf8");
+  let bytes = Buffer.from(text, "utf8");
   if (bytes.length > MAX_TRANSCRIPT_BYTES) {
-    throw new ArchiveError("the transcript is too large");
+    bytes = bytes.subarray(0, MAX_TRANSCRIPT_BYTES);
+    while (bytes.length > 0 && (bytes[bytes.length - 1]! & 0xc0) === 0x80)
+      bytes = bytes.subarray(0, -1);
+    if (bytes.length > 0 && bytes[bytes.length - 1]! >= 0xc0) bytes = bytes.subarray(0, -1);
   }
   const year = String(now.getUTCFullYear());
   if (!/^\d{4}$/.test(year)) {
@@ -51,19 +59,19 @@ export async function writeTranscriptArchive(
   await chmodDir(root);
   await chmodDir(dir);
   const dest = join(dir, `${id8}.log.gz`);
-  const tmp = join(dir, `.${id8}.${process.pid}.tmp`);
-  const gz = gzipSync(bytes, { level: 9 });
+  const tmp = join(dir, `.${id8}.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
+  const gz = await gzipAsync(bytes, { level: 9 });
   const handle = await open(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
   try {
-    await handle.write(gz);
+    await handle.writeFile(gz);
     await handle.chmod(0o600);
-  } catch (error) {
     await handle.close();
+    await rename(tmp, dest);
+  } catch (error) {
+    await handle.close().catch(() => undefined);
     await rm(tmp, { force: true });
     throw error;
   }
-  await handle.close();
-  await rename(tmp, dest);
   const final = await open(dest, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     await final.chmod(0o600);
@@ -92,13 +100,11 @@ export function isArchivePath(archiveDir: string, stored: string): boolean {
   }
   const root = resolve(archiveDir);
   const target = resolve(stored);
-  if (!target.startsWith(root + sep)) {
+  if (stored !== target || !target.startsWith(root + sep)) {
     return false;
   }
-  if (dirname(target) === root) {
-    return false;
-  }
-  return GZIP_NAME.test(basename(target));
+  const dir = dirname(target);
+  return dirname(dir) === root && /^\d{4}$/.test(basename(dir)) && GZIP_NAME.test(basename(target));
 }
 
 /**
@@ -113,18 +119,24 @@ export async function readTranscriptArchive(
     return undefined;
   }
   let handle;
+  let yearHandle;
   try {
-    handle = await open(stored, constants.O_RDONLY | constants.O_NOFOLLOW);
+    yearHandle = await open(
+      dirname(stored),
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    );
+    handle = await open(stored, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
+    await yearHandle?.close();
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ELOOP") {
+    if (code === "ENOENT" || code === "ELOOP" || code === "ENOTDIR") {
       return undefined;
     }
     throw error;
   }
   try {
     const info = await handle.stat();
-    if (!info.isFile() || info.size > MAX_TRANSCRIPT_BYTES) {
+    if (!info.isFile() || info.size > MAX_TRANSCRIPT_BYTES + 65536) {
       return undefined;
     }
     const gz = Buffer.alloc(info.size);
@@ -138,7 +150,9 @@ export async function readTranscriptArchive(
     }
     let text: string;
     try {
-      const plain = gunzipSync(gz.subarray(0, offset), { maxOutputLength: MAX_TRANSCRIPT_BYTES });
+      const plain = await gunzipAsync(gz.subarray(0, offset), {
+        maxOutputLength: MAX_TRANSCRIPT_BYTES,
+      });
       text = plain.toString("utf8");
     } catch {
       return undefined;
@@ -146,6 +160,7 @@ export async function readTranscriptArchive(
     return text;
   } finally {
     await handle.close();
+    await yearHandle.close();
   }
 }
 
@@ -155,8 +170,9 @@ export async function archiveExists(archiveDir: string, stored: string | null): 
     return false;
   }
   try {
+    const year = await lstat(dirname(stored));
     const info = await lstat(stored);
-    return info.isFile();
+    return year.isDirectory() && !year.isSymbolicLink() && info.isFile();
   } catch {
     return false;
   }

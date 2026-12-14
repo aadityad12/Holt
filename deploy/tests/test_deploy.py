@@ -4549,5 +4549,39 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
         self.assertIn("\ncheck_session_folders\n", VERIFY_BOUNDARY.read_text())
 
 
+class TranscriptSafetyTest(unittest.TestCase):
+    def test_export_missing_fifo_symlink_and_bounded_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(agentctl, "TRANSCRIPTS_DIR", directory), mock.patch.object(agentctl, "MAX_RAW_BYTES", 4):
+            raw = Path(directory) / "1234abcd.raw"
+            self.assertEqual(agentctl.cmd_export_transcript(["1234abcd"], None, "/"), 3)
+            os.mkfifo(raw)
+            with self.assertRaises(agentctl.Failure):
+                agentctl.cmd_export_transcript(["1234abcd"], None, "/")
+            with self.assertRaises(agentctl.Failure):
+                agentctl.ensure_raw("1234abcd")
+            raw.unlink()
+            raw.symlink_to("missing")
+            with self.assertRaises(agentctl.Failure):
+                agentctl.cmd_export_transcript(["1234abcd"], None, "/")
+            raw.unlink()
+            raw.write_bytes(b"123456")
+            output = []
+            with mock.patch.object(agentctl, "write_raw", output.append):
+                self.assertEqual(agentctl.cmd_export_transcript(["1234abcd"], None, "/"), 0)
+            self.assertEqual(b"".join(output), b"1234")
+            self.assertEqual(agentctl.cmd_delete_transcript(["1234abcd"], None, "/"), 0)
+            self.assertEqual(agentctl.cmd_delete_transcript(["1234abcd"], None, "/"), 0)
+
+    def test_replace_keeps_group_write_and_no_world_access(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            old_umask = os.umask(0o002)
+            try:
+                agentctl.replace_regular_file(fd, "HEAD", b"head")
+                self.assertEqual(os.stat(Path(directory) / "HEAD").st_mode & 0o777, 0o660)
+            finally:
+                os.umask(old_umask)
+                os.close(fd)
+
 if __name__ == "__main__":
     unittest.main()

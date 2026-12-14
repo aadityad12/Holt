@@ -11,14 +11,13 @@ const EXTRA_PATTERNS: readonly RegExp[] = [
   /github_pat_[A-Za-z0-9_]+/g,
   /sk-[A-Za-z0-9_-]{20,}/g,
   /AKIA[0-9A-Z]{16}/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
   /Authorization:\s*Bearer\s+\S+/gi,
-  /^Cookie:.*$/gim,
+  /(?:Set-)?Cookie:[^\r\n]*/gi,
 ];
 
 /** `export GITHUB_TOKEN=abc` becomes `export GITHUB_TOKEN=[redacted]`. */
 const ENV_ASSIGNMENT =
-  /(^|[\s;'"])([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY))=(?:"[^"]*"|'[^']*'|\S*)/g;
+  /(^|[\s;'"?&])([A-Z0-9_]+)=(?:"(?:[^"\\\r\n]|\\[^\r\n])*"?|'[^'\r\n]*'?|[^\s&;"']*)/gi;
 
 /**
  * Removes terminal escapes and control characters. Newlines and tabs stay.
@@ -41,7 +40,7 @@ export function stripTerminalControls(text: string): string {
       out += text[i];
       continue;
     }
-    if (code < 0x20 || code === 0x7f) {
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
       continue;
     }
     out += text[i];
@@ -65,7 +64,10 @@ function skipEscape(text: string, i: number): number {
   if (next === "P" || next === "X" || next === "^" || next === "_") {
     return skipUntilSt(text, i + 2, false) - 1;
   }
-  return i + 1;
+  let end = i + 1;
+  while (end < text.length && text.charCodeAt(end) >= 0x20 && text.charCodeAt(end) <= 0x2f)
+    end += 1;
+  return Math.min(end, text.length - 1);
 }
 
 /** The index after a CSI final byte. `from` is the first byte after CSI. */
@@ -105,7 +107,8 @@ function skipUntilSt(text: string, from: number, bell: boolean): number {
 }
 
 function redactEnvAssignments(text: string): string {
-  return text.replace(ENV_ASSIGNMENT, (_match, prefix: string, name: string) => {
+  return text.replace(ENV_ASSIGNMENT, (match, prefix: string, name: string) => {
+    if (!/(?:TOKEN|SECRET|PASSWORD|KEY)/i.test(name)) return match;
     return `${prefix}${name}=${REDACTED}`;
   });
 }
@@ -113,8 +116,27 @@ function redactEnvAssignments(text: string): string {
 /** The transcript text with escapes removed and credentials replaced by `[redacted]`. */
 export function redactTranscript(raw: string): string {
   let text = redactText(stripTerminalControls(raw));
+  text = redactPrivateKeys(text);
   for (const pattern of EXTRA_PATTERNS) {
     text = text.replace(pattern, REDACTED);
   }
   return redactEnvAssignments(text);
+}
+
+/** Scan once, including incomplete keys, without backtracking across the transcript. */
+function redactPrivateKeys(text: string): string {
+  const begin = /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
+  const end = /-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/g;
+  let result = "";
+  let cursor = 0;
+  for (;;) {
+    begin.lastIndex = cursor;
+    const match = begin.exec(text);
+    if (match === null) return result + text.slice(cursor);
+    result += text.slice(cursor, match.index) + REDACTED;
+    end.lastIndex = begin.lastIndex;
+    const close = end.exec(text);
+    if (close === null) return result;
+    cursor = end.lastIndex;
+  }
 }

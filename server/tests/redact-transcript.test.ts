@@ -61,6 +61,25 @@ describe("redactTranscript", () => {
   });
 });
 
+describe("additional transcript safety", () => {
+  it("redacts headers, query parameters, escaped values and incomplete private keys", () => {
+    const text = redactTranscript(
+      '> Cookie: secret\nSet-Cookie: session=hidden\n?api_key=abc&token=def\nTOKEN_VALUE="escaped\\"secret"\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nprivate',
+    );
+    for (const secret of ["secret", "hidden", "abc", "def", "private"])
+      expect(text).not.toContain(secret);
+  });
+  it("removes escape intermediates and C1 controls", () => {
+    expect(stripTerminalControls("a\x1b(Bb\x80c")).toBe("abc");
+  });
+  it("handles many unclosed key beginnings promptly", () => {
+    const input = "-----BEGIN PRIVATE KEY-----\n".repeat(20000);
+    const started = Date.now();
+    expect(redactTranscript(input)).toBe("[redacted]");
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+});
+
 describe("transcript archive", () => {
   it("writes mode 0600 and reads the text back", async () => {
     const dir = mkdtempSync(join(tmpdir(), "holt-archive-"));

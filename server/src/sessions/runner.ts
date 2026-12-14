@@ -70,8 +70,14 @@ class TranscriptMissing extends Error {
 export type SessionExecFn = (
   file: string,
   args: readonly string[],
-  options: { timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv; input?: string },
-) => Promise<{ stdout: string }>;
+  options: {
+    timeout: number;
+    maxBuffer: number;
+    env: NodeJS.ProcessEnv;
+    input?: string;
+    raw?: boolean;
+  },
+) => Promise<{ stdout: string | Buffer }>;
 
 const runFile: SessionExecFn = (file, args, options) =>
   new Promise((resolve, reject) => {
@@ -82,11 +88,11 @@ const runFile: SessionExecFn = (file, args, options) =>
         timeout: options.timeout,
         maxBuffer: options.maxBuffer,
         env: options.env,
-        encoding: "utf8",
+        encoding: "buffer",
       },
       (error, stdout) => {
         if (error === null) {
-          resolve({ stdout });
+          resolve({ stdout: options.raw === true ? stdout : stdout.toString("utf8") });
         } else {
           reject(error);
         }
@@ -124,7 +130,8 @@ function reason(error: unknown): string {
   if (killed === true) {
     return "it did not finish in time";
   }
-  const lines = typeof stderr === "string" ? stderr.split("\n") : [];
+  const text = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : stderr;
+  const lines = typeof text === "string" ? text.split("\n") : [];
   const line = lines.filter((text) => text !== "" && !text.startsWith("usage:")).at(-1);
   const message = line ?? (error instanceof Error ? error.message : String(error));
   return redactText(message)
@@ -140,15 +147,17 @@ export function createSessionRunner(options: { execFile?: SessionExecFn } = {}):
     timeout: number,
     input?: string,
     maxBuffer = MAX_OUTPUT_BYTES,
+    raw = false,
   ): Promise<string> {
     try {
       const { stdout } = await exec(SUDO_PATH, ["-n", "-u", "agent", AGENTCTL_PATH, ...args], {
         timeout,
         maxBuffer,
+        raw,
         env: { PATH: "/usr/bin:/bin" },
         ...(input === undefined ? {} : { input }),
       });
-      return stdout;
+      return typeof stdout === "string" ? stdout : stdout.toString("utf8");
     } catch (error) {
       if (commandStatus(error) === 3) {
         throw new TranscriptMissing();
@@ -210,6 +219,7 @@ export function createSessionRunner(options: { execFile?: SessionExecFn } = {}):
           CONTROL_TIMEOUT_MS,
           undefined,
           EXPORT_MAX_BYTES,
+          true,
         );
       } catch (error) {
         if (error instanceof TranscriptMissing) {

@@ -270,6 +270,15 @@ export class RefusalAudit {
     entry.lastRow = now;
     this.spilled = 0;
     this.rowsInWindow += 1;
+    if (detail.method === "POST" && detail.route.endsWith("/sessions/:id/cleanup")) {
+      this.audit({
+        actor: "system",
+        action: "cleanup.refused",
+        result: "refused",
+        peer: detail.peer,
+        detail: { reason: detail.reason, status: 403 },
+      });
+    }
     this.audit({
       actor: "system",
       action: "request.refused",

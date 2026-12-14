@@ -128,6 +128,7 @@ export class PendingStore {
 
   /** True when this item, however it is spelled, still has an unfinished action. */
   hasUnfinished(key: string): boolean {
+    this.sweep();
     const item = canonicalItemKey(key);
     return (
       this.db

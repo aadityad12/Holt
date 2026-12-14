@@ -2,6 +2,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
+import { openWorkReason } from "../src/sessions/cleanup.js";
 import { KEY, withSessions, type SessionSetup } from "./session-helpers.js";
 
 const OWNER = { actor: "owner:phone" };
@@ -41,6 +42,20 @@ function plant(s: SessionSetup, sessionId: string, text: string): void {
 }
 
 describe("POST /api/sessions/:id/cleanup", () => {
+  it("does not match an open branch from another repository", () => {
+    expect(
+      openWorkReason("c/d#1", "c/d", "fix/1", "paired", [
+        { repo: "a/b", number: 1, status: "OPEN", branch: "fix/1" },
+      ]),
+    ).toBeUndefined();
+  });
+  it("rejects a concurrent cleanup", async () => {
+    await withSessions(async (s) => {
+      const { id } = await stopped(s);
+      const results = await Promise.all([s.cleanup(id), s.cleanup(id)]);
+      expect(results.map((result) => result.statusCode).sort()).toEqual([200, 409]);
+    });
+  });
   it("refuses a running session", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY, { status: "merged" });
@@ -126,6 +141,7 @@ describe("POST /api/sessions/:id/cleanup", () => {
       ];
       expect(commands).toEqual([
         ["workspace-status", "o/r"],
+        ["stop", id],
         ["export-transcript", id8(id)],
         ["delete-transcript", id8(id)],
         ["switch-default", dir],
@@ -166,6 +182,7 @@ describe("POST /api/sessions/:id/cleanup", () => {
       expect(response.statusCode).toBe(200);
       expect(s.rows("cleanup.forced")).toHaveLength(1);
       expect(s.runner.commands.map((argv) => argv[0])).toEqual([
+        "stop",
         "stop",
         "export-transcript",
         "delete-transcript",

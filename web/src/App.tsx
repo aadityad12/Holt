@@ -16,9 +16,11 @@ import {
   Route,
   Routes,
   useLocation,
+  useNavigate,
   useParams,
 } from "react-router-dom";
 import {
+  ApiResponseError,
   fetchHistory,
   fetchPending,
   fetchRuns,
@@ -208,6 +210,7 @@ function PicksPage() {
 
 function WorkPage() {
   const { id } = useParams<{ id?: string }>();
+  const navigate = useNavigate();
   const [session, setSession] = useState<SessionDto | null>(null);
   const [cleanupError, setCleanupError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -215,6 +218,7 @@ function WorkPage() {
 
   useEffect(() => {
     if (sessionId === undefined) {
+      setSession(null);
       return undefined;
     }
     const controller = new AbortController();
@@ -260,10 +264,17 @@ function WorkPage() {
             void postCleanup(session.id, body).then(
               () => {
                 setBusy(false);
+                navigate("/history");
               },
               (error: unknown) => {
                 setBusy(false);
-                setCleanupError(error instanceof Error ? error.message : "clean up failed");
+                setCleanupError(
+                  error instanceof ApiResponseError && error.detail
+                    ? error.detail
+                    : error instanceof Error
+                      ? error.message
+                      : "clean up failed",
+                );
               },
             );
           }}
@@ -276,13 +287,17 @@ function WorkPage() {
 function HistoryRoute({
   loadHistory,
   loadTranscript,
+  handleUnauthorized,
 }: {
   loadHistory?: (signal: AbortSignal) => Promise<{ entries: HistoryEntryDto[] }>;
   loadTranscript?: (id: number, signal: AbortSignal) => Promise<{ transcript: string }>;
+  handleUnauthorized: () => void;
 }) {
   const [entries, setEntries] = useState<HistoryEntryDto[]>([]);
   const [transcript, setTranscript] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const transcriptController = useRef<AbortController | null>(null);
+  useEffect(() => () => transcriptController.current?.abort(), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -293,14 +308,15 @@ function HistoryRoute({
           setEntries(body.entries);
         }
       },
-      () => {
+      (error: unknown) => {
         if (!controller.signal.aborted) {
-          setError("Unable to load history.");
+          if (error instanceof UnauthorizedError) handleUnauthorized();
+          else setError("Unable to load history.");
         }
       },
     );
     return () => controller.abort();
-  }, [loadHistory]);
+  }, [loadHistory, handleUnauthorized]);
 
   return (
     <HistoryPage
@@ -308,13 +324,27 @@ function HistoryRoute({
       transcript={transcript}
       error={error}
       onView={(id) => {
+        transcriptController.current?.abort();
         const controller = new AbortController();
+        transcriptController.current = controller;
+        setTranscript(null);
+        setError("");
         const load =
           loadTranscript ??
           ((entryId: number, signal: AbortSignal) => fetchTranscript(entryId, { signal }));
         void load(id, controller.signal).then(
-          (body) => setTranscript(body.transcript),
-          () => setError("Unable to load the transcript."),
+          (body) => {
+            if (!controller.signal.aborted) {
+              setTranscript(body.transcript);
+              setError("");
+            }
+          },
+          (error: unknown) => {
+            if (!controller.signal.aborted) {
+              if (error instanceof UnauthorizedError) handleUnauthorized();
+              else setError("Unable to load the transcript.");
+            }
+          },
         );
       }}
     />
@@ -665,6 +695,7 @@ function AppShell({
               path="/history"
               element={
                 <HistoryRoute
+                  handleUnauthorized={handleUnauthorized}
                   {...(loadHistory === undefined ? {} : { loadHistory })}
                   {...(loadTranscript === undefined ? {} : { loadTranscript })}
                 />

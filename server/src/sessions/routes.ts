@@ -24,7 +24,7 @@ export interface SessionServices {
     SessionManager,
     "start" | "stop" | "list" | "get" | "providers" | "maxSessions" | "refuse"
   >;
-  cleanup: Pick<SessionCleanup, "run">;
+  cleanup: Pick<SessionCleanup, "run" | "refuseRequest">;
   history: Pick<HistoryStore, "list" | "transcript">;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
@@ -241,11 +241,29 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
       {
         bodyLimit: CLEANUP_BODY_LIMIT,
         onRequest: (request, reply, done) => {
-          if (refuseNonInteractive(request, reply, "cleaned up") === undefined) done();
+          const reason = isAgentRequest(request)
+            ? "sessions cannot be cleaned up from the agent socket"
+            : sessionOf(request) === undefined
+              ? "a session needs a signed-in browser"
+              : undefined;
+          if (reason === undefined) done();
+          else
+            answerCleanup(
+              reply,
+              deps.cleanup.refuseRequest(request.params.id, contextOf(request), 403, reason),
+            );
         },
         errorHandler: (error: FastifyError, request, reply) => {
           if (error.statusCode === 413) {
-            return answer(reply, deps.manager.refuse(413, "request too large", contextOf(request)));
+            return answerCleanup(
+              reply,
+              deps.cleanup.refuseRequest(
+                request.params.id,
+                contextOf(request),
+                413,
+                "request too large",
+              ),
+            );
           }
           throw error;
         },
@@ -254,14 +272,25 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
       async (request, reply) => {
         const { id } = request.params;
         if (!isSessionId(id)) {
-          return answerCleanup(reply, { ok: false, status: 400, error: "bad session id" });
+          return answerCleanup(
+            reply,
+            deps.cleanup.refuseRequest(id, contextOf(request), 400, "bad session id"),
+          );
         }
         if (request.body === NOT_JSON) {
-          return answerCleanup(reply, { ok: false, status: 400, error: "bad JSON" });
+          return answerCleanup(
+            reply,
+            deps.cleanup.refuseRequest(id, contextOf(request), 400, "bad JSON"),
+          );
         }
-        const parsed = cleanupRequestSchema.safeParse(request.body ?? {});
+        const parsed = cleanupRequestSchema.safeParse(
+          request.body === undefined ? {} : request.body,
+        );
         if (!parsed.success) {
-          return answerCleanup(reply, { ok: false, status: 400, error: "bad request" });
+          return answerCleanup(
+            reply,
+            deps.cleanup.refuseRequest(id, contextOf(request), 400, "bad request"),
+          );
         }
         return answerCleanup(reply, await deps.cleanup.run(id, parsed.data, contextOf(request)));
       },

@@ -134,7 +134,7 @@ export function pullRequestsOf(data: { contributions?: unknown }): ScoutPullRequ
       repo: entry["repo"],
       number,
       status: entry["status"],
-      branch: typeof branch === "string" ? branch : null,
+      branch: typeof branch === "string" && branch !== "" ? branch : null,
     });
   }
   return prs;
