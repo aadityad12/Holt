@@ -1,8 +1,8 @@
 /**
  * Which listener a request came in on. Only the web socket, with the sign-in
- * rules in front of it, is for the owner's browser. The agent socket (the
- * listener the agent sessions talk to, not served yet) marks the requests it
- * hands to the app, and a route that is for the owner alone refuses them.
+ * rules in front of it, is for the owner's browser. The agent socket marks the
+ * requests it hands to the app, and a route that is for the owner alone refuses
+ * them.
  */
 import type { IncomingMessage } from "node:http";
 import type { FastifyRequest } from "fastify";

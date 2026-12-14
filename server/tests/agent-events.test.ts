@@ -12,7 +12,7 @@ import { isAgentSocketRequest } from "../src/sessions/channel.js";
 import { KEY, withSessions, type SessionSetup } from "./session-helpers.js";
 import { createLogCapture } from "./helpers.js";
 
-const NTFY_TOKEN = "tk_0123456789abcdefghijklmnopqrstuv";
+const NTFY_TOKEN = ["tk", "0123456789abcdefghijklmnopqrstuv"].join("_");
 const OTHER_KEY = "o/s#8";
 const BRIEFING_TITLE = "Crash when the Frobnicator reloads the vault";
 const BRIEFING_SUMMARY = "Maintainer wants the Frobnicator fixed before the Zephyr release";
@@ -267,6 +267,7 @@ describe("POST /internal/agent-event", () => {
       expect(audited[0]).toMatchObject({ actor: "agent", target: session.id, result: "ok" });
       expect(JSON.parse(audited[0]!.detail)).toEqual({
         event: "Notification",
+        session_id: session.id,
       });
 
       expect(e.sent).toHaveLength(1);

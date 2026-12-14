@@ -9,11 +9,12 @@ const PATTERNS = [
   new RegExp(["gh[pousr]", "_", "[A-Za-z0-9]{20,}"].join("")),
   new RegExp(["github", "_pat_", "[A-Za-z0-9_]{20,}"].join("")),
   new RegExp(["tk_", "[A-Za-z0-9]{20,}"].join("")),
+  new RegExp(["hst_", "[A-Za-z0-9]{20,}"].join("")),
 ];
 
 describe("no token literals in tracked files", () => {
   it("self tests each token pattern", () => {
-    const samples = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "tk_"];
+    const samples = ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "tk_", "hst_"];
     for (const prefix of samples) {
       const sample = `${prefix}${"a".repeat(24)}`;
       expect(

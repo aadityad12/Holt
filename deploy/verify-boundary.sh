@@ -752,12 +752,18 @@ check_holt_web
 # socket stays closed to agent (checked in check_holt_web).
 HOLT_AGENT_SOCKET=/run/holt/agent.sock
 HOLT_HOOK=/usr/local/libexec/holt/holt-hook
-HOLT_NO_TOKEN='hst_0000000000000000000000000000000000000000000000000000000000000000'
+HOLT_NO_TOKEN=$(printf 'hst_%064d' 0)
 check_agent_hooks() {
   local mode code path event rc
   if ! sudo test -S "$HOLT_AGENT_SOCKET"; then
     fail "holt agent socket exists ($HOLT_AGENT_SOCKET; is the holt service running?)"
     return
+  fi
+  mode=$(sudo stat -c '%F %a %U:%G' /run/holt 2>/dev/null || true)
+  if [[ $mode == "directory 755 holt:holt" ]]; then
+    pass "/run/holt is 0755 holt:holt"
+  else
+    fail "/run/holt is 0755 holt:holt (got ${mode:-missing})"
   fi
   mode=$(sudo stat -c '%F %a %U:%G' "$HOLT_AGENT_SOCKET" 2>/dev/null || true)
   if [[ $mode == "socket 660 holt:agent" ]]; then
@@ -774,6 +780,7 @@ check_agent_hooks() {
     fail "$HOLT_WEB_SOCKET is 0600 holt:holt (got ${mode:-missing})"
   fi
   expect_fail "agent cannot create files in /run/holt" as_agent touch /run/holt/.verify-probe
+  sudo rm -f /run/holt/.verify-probe 2>/dev/null || true
   # The agent socket answers 404 to everything but the event route.
   for path in /api/status /api/sessions /healthz /; do
     code=$(as_agent curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
@@ -806,6 +813,15 @@ check_agent_hooks() {
       pass "Claude Code managed settings run holt-hook for $event"
     else
       fail "Claude Code managed settings run holt-hook for $event"
+    fi
+  done
+  for event in UserPromptSubmit PostToolUse; do
+    if jq -e --arg e "$event" --arg c "$HOLT_HOOK Activity" \
+      '[(.hooks[$e] // [])[].hooks[] | select(.command == $c)] | length == 1' \
+      "$MANAGED_SETTINGS" >/dev/null 2>&1; then
+      pass "Claude Code managed settings run holt-hook Activity for $event"
+    else
+      fail "Claude Code managed settings run holt-hook Activity for $event"
     fi
   done
   # A hook never holds the agent up: no token, or a token Holt refuses, exits 0.

@@ -101,41 +101,43 @@ export class AgentEventService {
     const received = new Date(this.now()).toISOString();
     const message = storedMessage(rawMessage);
     let key: string | undefined;
-    const result = db.transaction((): EventOutcome => {
-      const session = db
-        .prepare(`SELECT key, status FROM agent_sessions WHERE id = ? AND status IN ${MOVABLE}`)
-        .get(sessionId) as SessionState | undefined;
-      if (session === undefined) {
-        return { ok: false, reason: "inactive" };
-      }
-      const changed = session.status !== effect.status;
-      if (changed) {
-        db.prepare(
-          `UPDATE agent_sessions SET status = ? WHERE id = ? AND status IN ${MOVABLE}`,
-        ).run(effect.status, sessionId);
-      }
-      // An agent at work reports after every tool call; only the change from
-      // waiting is worth a row, so the quiet ones do not push real events out.
-      if (event !== "Activity" || changed) {
-        db.prepare(
-          "INSERT INTO agent_events (session_id, event, message, received_at) VALUES (?, ?, ?, ?)",
-        ).run(sessionId, event, message, received);
-        db.prepare(
-          "DELETE FROM agent_events WHERE session_id = ? AND id NOT IN " +
-            "(SELECT id FROM agent_events WHERE session_id = ? ORDER BY id DESC LIMIT ?)",
-        ).run(sessionId, sessionId, MAX_EVENTS_PER_SESSION);
-        // The event's name and the session, nothing the agent wrote.
-        this.options.audit({
-          actor: "agent",
-          action: "hook.event",
-          target: sessionId,
-          result: "ok",
-          detail: { event },
-        });
-      }
-      key = session.key;
-      return { ok: true, status: effect.status, changed };
-    })();
+    const result = db
+      .transaction((): EventOutcome => {
+        const session = db
+          .prepare(`SELECT key, status FROM agent_sessions WHERE id = ? AND status IN ${MOVABLE}`)
+          .get(sessionId) as SessionState | undefined;
+        if (session === undefined) {
+          return { ok: false, reason: "inactive" };
+        }
+        const changed = session.status !== effect.status;
+        if (changed) {
+          db.prepare(
+            `UPDATE agent_sessions SET status = ? WHERE id = ? AND status IN ${MOVABLE}`,
+          ).run(effect.status, sessionId);
+        }
+        // An agent at work reports after every tool call; only the change from
+        // waiting is worth a row, so the quiet ones do not push real events out.
+        if (event !== "Activity" || changed) {
+          db.prepare(
+            "INSERT INTO agent_events (session_id, event, message, received_at) VALUES (?, ?, ?, ?)",
+          ).run(sessionId, event, message, received);
+          db.prepare(
+            "DELETE FROM agent_events WHERE session_id = ? AND id NOT IN " +
+              "(SELECT id FROM agent_events WHERE session_id = ? ORDER BY id DESC LIMIT ?)",
+          ).run(sessionId, sessionId, MAX_EVENTS_PER_SESSION);
+          // The event's name and the session, nothing the agent wrote.
+          this.options.audit({
+            actor: "agent",
+            action: "hook.event",
+            target: sessionId,
+            result: "ok",
+            detail: { event, session_id: sessionId },
+          });
+        }
+        key = session.key;
+        return { ok: true, status: effect.status, changed };
+      })
+      .immediate();
     if (result.ok && effect.notify !== undefined) {
       this.options.notify({
         kind: effect.notify,

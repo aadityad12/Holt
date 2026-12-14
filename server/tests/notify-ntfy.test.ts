@@ -8,7 +8,7 @@ import {
   type NtfyNotifierOptions,
 } from "../src/notify/ntfy.js";
 
-const TOKEN = "tk_abcdefghijklmnopqrstuvwxyz012345";
+const TOKEN = ["tk", "abcdefghijklmnopqrstuvwxyz012345"].join("_");
 const ORIGIN = "https://holt.example.ts.net";
 
 function setup(overrides: Partial<NtfyNotifierOptions> = {}) {

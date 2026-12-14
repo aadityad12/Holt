@@ -720,10 +720,12 @@ sudo() {
     test) return "$AGENT_SOCKET_EXISTS" ;;
     stat)
       case "${*: -1}" in
+        /run/holt) printf '%s\n' "$RUN_HOLT_MODE" ;;
         /run/holt/agent.sock) printf '%s\n' "$AGENT_SOCKET_MODE" ;;
         /run/holt/web.sock) printf '%s\n' "$WEB_SOCKET_MODE" ;;
         *) printf '%s\n' "$HOOK_MODE" ;;
       esac ;;
+    rm) return 0 ;;
     *) return 99 ;;
   esac
 }
@@ -754,6 +756,7 @@ as_agent() {
 
 GOOD_HOOKS = {
     "AGENT_SOCKET_EXISTS": "0",
+    "RUN_HOLT_MODE": "directory 755 holt:holt",
     "AGENT_SOCKET_MODE": "socket 660 holt:agent",
     "WEB_SOCKET_MODE": "socket 600 holt:holt",
     "HOOK_MODE": "regular file 755 root:root",
@@ -784,6 +787,10 @@ class VerifyBoundaryAgentHooksTest(unittest.TestCase):
                 ]
                 for event in ("Notification", "PermissionRequest", "Stop")
             }
+            for event in ("UserPromptSubmit", "PostToolUse"):
+                hooks[event] = [
+                    {"hooks": [{"type": "command", "command": "/usr/local/libexec/holt/holt-hook Activity", "timeout": 5}]}
+                ]
             managed.write_text(json.dumps({"hooks": hooks} if settings is None else settings))
             env = {**os.environ, **GOOD_HOOKS, **overrides}
             script = (
@@ -805,6 +812,7 @@ class VerifyBoundaryAgentHooksTest(unittest.TestCase):
         lines = self.run_checks()
         self.assertEqual([line for line in lines if not line.startswith("PASS")], [])
         for expected in (
+            "PASS  /run/holt is 0755 holt:holt",
             "PASS  /run/holt/agent.sock is 0660 holt:agent",
             "PASS  /run/holt/web.sock is 0600 holt:holt",
             "PASS  agent cannot create files in /run/holt",
@@ -814,6 +822,8 @@ class VerifyBoundaryAgentHooksTest(unittest.TestCase):
             "PASS  holt-hook is a regular file, 0755 root:root",
             "PASS  agent cannot write holt-hook",
             "PASS  Claude Code managed settings run holt-hook for Stop",
+            "PASS  Claude Code managed settings run holt-hook Activity for UserPromptSubmit",
+            "PASS  Claude Code managed settings run holt-hook Activity for PostToolUse",
             "PASS  holt-hook exits 0 and sends nothing with no session token",
             "PASS  holt-hook exits 0 when Holt refuses its token",
         ):

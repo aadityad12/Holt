@@ -131,6 +131,8 @@ def main(
             run(argv, dict(env), data, socket_path)
     except BaseException:  # noqa: BLE001 - a hook must never fail the agent
         pass
+    finally:
+        signal.alarm(0)
     return 0
 
 
