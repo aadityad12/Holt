@@ -1,0 +1,124 @@
+/**
+ * The providers of the config (`[providers.<name>]`) as sessions use them: the
+ * flags that would let an agent skip its own permission prompts, and the
+ * command a session runs.
+ */
+import { isSafeIssueKey, type SessionMode, type SessionProviderDto } from "@holt/shared";
+import { PROMPT_KEY_PLACEHOLDER, type HoltConfig } from "../config.js";
+
+/** Flags that turn an agent's permission prompts off or hand it a one-shot run. */
+const DENIED_FLAGS: ReadonlySet<string> = new Set([
+  "--dangerously-skip-permissions",
+  "-p",
+  "--print",
+  "--yolo",
+  "--full-auto",
+  "--dangerously-bypass-approvals-and-sandbox",
+]);
+
+const PERMISSION_MODE_FLAG = "--permission-mode";
+/** The values of `--permission-mode` that stop the agent asking. */
+const DENIED_PERMISSION_MODES: ReadonlySet<string> = new Set([
+  "bypassPermissions",
+  "acceptEdits",
+  "auto",
+]);
+
+/**
+ * The denied flags in `argv`, each once, as written. `--permission-mode` is
+ * denied for three of its values, as two arguments or as one with `=`.
+ */
+export function deniedFlags(argv: readonly string[]): string[] {
+  const found = new Set<string>();
+  argv.forEach((arg, index) => {
+    if (DENIED_FLAGS.has(arg)) {
+      found.add(arg);
+    } else if (arg === PERMISSION_MODE_FLAG) {
+      const value = argv[index + 1];
+      if (value !== undefined && DENIED_PERMISSION_MODES.has(value)) {
+        found.add(`${arg} ${value}`);
+      }
+    } else if (arg.startsWith(`${PERMISSION_MODE_FLAG}=`)) {
+      if (DENIED_PERMISSION_MODES.has(arg.slice(PERMISSION_MODE_FLAG.length + 1))) {
+        found.add(arg);
+      }
+    }
+  });
+  return [...found];
+}
+
+export interface Provider {
+  name: string;
+  argv: readonly string[];
+  prompt: string;
+  supportsReadOnly: boolean;
+  readOnlyArgs: readonly string[];
+  /** Denied flags in `argv`. */
+  deniedInArgv: readonly string[];
+  /** Denied flags in `read_only_args`. */
+  deniedInReadOnlyArgs: readonly string[];
+}
+
+export type Providers = ReadonlyMap<string, Provider>;
+
+export function loadProviders(config: HoltConfig["providers"]): Providers {
+  const providers = new Map<string, Provider>();
+  for (const [name, provider] of Object.entries(config)) {
+    providers.set(name, {
+      name,
+      argv: provider.argv,
+      prompt: provider.prompt,
+      supportsReadOnly: provider.supports_read_only,
+      readOnlyArgs: provider.read_only_args,
+      deniedInArgv: deniedFlags(provider.argv),
+      deniedInReadOnlyArgs: deniedFlags(provider.read_only_args),
+    });
+  }
+  return providers;
+}
+
+/** Why the provider may not run a session of `mode`; undefined when it may. */
+export function modeProblem(provider: Provider, mode: SessionMode): string | undefined {
+  if (mode === "draft") {
+    return undefined;
+  }
+  const denied = [
+    ...provider.deniedInArgv,
+    ...(mode === "own" ? provider.deniedInReadOnlyArgs : []),
+  ];
+  if (denied.length > 0) {
+    return `provider ${provider.name} cannot run ${mode} sessions: its arguments turn permission prompts off (${denied.join(", ")})`;
+  }
+  if (mode === "own" && !provider.supportsReadOnly) {
+    return `provider ${provider.name} cannot run own sessions: it has no read-only mode (supports_read_only is false)`;
+  }
+  return undefined;
+}
+
+/** What `GET /api/sessions` says of a provider. */
+export function describeProvider(provider: Provider): SessionProviderDto {
+  const problems = (["pair", "own"] as const)
+    .map((mode) => modeProblem(provider, mode))
+    .filter((problem): problem is string => problem !== undefined);
+  return { name: provider.name, supports_read_only: provider.supportsReadOnly, problems };
+}
+
+/**
+ * The command of a session: the program, then `read_only_args` for an `own`
+ * session, then the prompt with the item's key in it. Throws for a key that is
+ * not plain text.
+ */
+export function buildArgv(provider: Provider, mode: SessionMode, key: string): string[] {
+  if (!isSafeIssueKey(key)) {
+    throw new Error("the key is not safe to put in a prompt");
+  }
+  const argv = [...provider.argv, ...(mode === "own" ? provider.readOnlyArgs : [])];
+  if (provider.prompt !== "") {
+    argv.push(provider.prompt.split(PROMPT_KEY_PLACEHOLDER).join(key));
+  }
+  const denied = mode === "draft" ? [] : deniedFlags(argv);
+  if (denied.length > 0) {
+    throw new Error(`the command holds a denied flag (${denied.join(", ")})`);
+  }
+  return argv;
+}

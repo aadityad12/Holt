@@ -10,13 +10,16 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 DEPLOY = Path(__file__).resolve().parent.parent
 FILES = DEPLOY / "files"
@@ -175,9 +178,12 @@ class HoltServiceUnitTest(unittest.TestCase):
             "UMask": "0077",
             "Restart": "on-failure",
             "ProtectSystem": "strict",
-            "ProtectHome": "yes",
-            "PrivateTmp": "yes",
-            "ReadWritePaths": "/var/lib/holt /srv/holt/oss-contrib",
+            "ProtectHome": "read-only",
+            "PrivateTmp": "no",
+            "KillMode": "process",
+            "ReadWritePaths": (
+                "/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /home/agent"
+            ),
             "ProtectKernelTunables": "yes",
             "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
             "LockPersonality": "yes",
@@ -2710,6 +2716,941 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
 
     def test_runs_the_check(self) -> None:
         self.assertIn("\ncheck_workspaces\n", VERIFY_BOUNDARY.read_text())
+
+
+# --- agent sessions (#14) -----------------------------------------------------
+
+SESSION = "holt-0123abcd"
+
+
+class TmuxRunner:
+    """Stands in for the command runner: records tmux calls, answers from a script."""
+
+    def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = "") -> None:
+        self.calls: list[list[str]] = []
+        self.envs: list[dict[str, str] | None] = []
+        self.answers = [(returncode, stdout, stderr)]
+
+    def answer(self, *answers: tuple[int, str, str]) -> "TmuxRunner":
+        self.answers = list(answers)
+        return self
+
+    def __call__(
+        self,
+        argv: list[str],
+        timeout: float,
+        home: str | None = None,
+        offline: bool = False,
+        pass_fds: tuple[int, ...] = (),
+        env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        self.envs.append(env)
+        code, out, err = self.answers[min(len(self.calls) - 1, len(self.answers) - 1)]
+        return subprocess.CompletedProcess(argv, code, out, err)
+
+
+NO_SERVER = (1, "", "no server running on /srv/holt/tmux/holt.sock")
+NO_SESSION = (1, "", "can't find window: holt-0123abcd")
+
+
+def start_request(argv=None, env=None) -> str:
+    return json.dumps(
+        {
+            "argv": ["claude", "/contribute o/r#7"] if argv is None else argv,
+            "env": {"OSS_HOLT_MODE": "1", "HOLT_SESSION_ID": SESSION} if env is None else env,
+        }
+    )
+
+
+class AgentctlSessionTestCase(unittest.TestCase):
+    """A workspace root with one clone, and a tmux socket folder agent could own."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.realpath(self.tmp.name) + "/oss-contrib"
+        os.mkdir(self.root)
+        os.mkdir(self.root + "/o__r")
+        self.socket_dir = os.path.realpath(self.tmp.name) + "/tmux"
+        os.mkdir(self.socket_dir, 0o700)
+        for name, value in [
+            ("TMUX_SOCKET_DIR", self.socket_dir),
+            ("TMUX_SOCKET", self.socket_dir + "/holt.sock"),
+        ]:
+            patcher = mock.patch.object(agentctl, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.home = os.path.realpath(self.tmp.name) + "/home"
+        os.mkdir(self.home)
+
+    def call(self, argv: list[str], runner, stdin: str = "") -> tuple[int, str, str]:
+        with mock.patch.object(sys, "stdin", io.StringIO(stdin)):
+            return call_agentctl(argv, runner, self.root)
+
+    def start(self, runner, request: str | None = None, directory: str | None = None):
+        return self.call(
+            ["start", SESSION, directory if directory is not None else self.root + "/o__r", "claude"],
+            runner,
+            start_request() if request is None else request,
+        )
+
+
+class AgentctlSessionNameTest(AgentctlSessionTestCase):
+    BAD_NAMES = [
+        "",
+        "holt",
+        "holt-",
+        "holt-0123abc",
+        "holt-0123abcde",
+        "holt-0123ABCD",
+        "holt-0123abcg",
+        "Holt-0123abcd",
+        "holt-0123abcd\n",
+        "holt-0123abcd ",
+        "holt-0123abcd;id",
+        "$(id)",
+        "../holt-0123abcd",
+        "-t",
+        "holt-0123abcd\0",
+        "=holt-0123abcd",
+    ]
+
+    def test_every_session_command_refuses_a_bad_name_and_runs_nothing(self) -> None:
+        for command in ["stop", "status", "capture", "attach"]:
+            for name in self.BAD_NAMES:
+                with self.subTest(command=command, name=name):
+                    runner = TmuxRunner()
+                    with mock.patch.object(agentctl.os, "execve") as execve:
+                        code, out, err = self.call([command, name], runner)
+                    self.assertEqual(code, 2)
+                    self.assertIn("bad session name", err)
+                    self.assertEqual((out, runner.calls), ("", []))
+                    execve.assert_not_called()
+
+    def test_start_refuses_a_bad_name_before_it_reads_anything(self) -> None:
+        for name in self.BAD_NAMES:
+            with self.subTest(name=name):
+                runner = TmuxRunner()
+                code, out, err = self.call(
+                    ["start", name, self.root + "/o__r", "claude"], runner, start_request()
+                )
+                self.assertEqual((code, out, runner.calls), (2, "", []))
+                self.assertIn("bad session name", err)
+
+    def test_start_refuses_a_bad_provider_name(self) -> None:
+        for provider in ["", "Claude", "1a", "a b", "a;b", "a" * 33, "../x", "-n", "a\n"]:
+            with self.subTest(provider=provider):
+                runner = TmuxRunner()
+                code, _, err = self.call(
+                    ["start", SESSION, self.root + "/o__r", provider], runner, start_request()
+                )
+                self.assertEqual((code, runner.calls), (2, []))
+                self.assertIn("bad provider name", err)
+
+    def test_the_commands_take_exactly_their_arguments(self) -> None:
+        for argv in [
+            ["start"],
+            ["start", SESSION],
+            ["start", SESSION, self.root + "/o__r"],
+            ["start", SESSION, self.root + "/o__r", "claude", "extra"],
+            ["stop"],
+            ["stop", SESSION, "x"],
+            ["status"],
+            ["status", SESSION, "x"],
+            ["capture"],
+            ["capture", SESSION, "x"],
+            ["attach"],
+            ["attach", SESSION, "x"],
+            ["list", "x"],
+        ]:
+            with self.subTest(argv=argv):
+                runner = TmuxRunner()
+                code, out, err = self.call(argv, runner, start_request())
+                self.assertEqual((code, out, runner.calls), (2, "", []))
+                self.assertIn("agentctl:", err)
+
+
+class AgentctlSessionDirectoryTest(AgentctlSessionTestCase):
+    def test_a_clone_inside_the_workspace_is_accepted_and_passed_as_found(self) -> None:
+        runner = TmuxRunner(*NO_SERVER)
+        runner.answer(NO_SERVER, (0, "", ""))
+        code, out, err = self.start(runner)
+        self.assertEqual((code, out, err), (0, "started\n", ""))
+        new_session = runner.calls[1]
+        self.assertEqual(new_session[new_session.index("-c") + 1], self.root + "/o__r")
+
+    def test_a_nested_folder_is_accepted(self) -> None:
+        os.mkdir(self.root + "/o__r/sub")
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        code, _, _ = self.start(runner, directory=self.root + "/o__r/sub")
+        self.assertEqual(code, 0)
+
+    def test_a_folder_outside_the_workspace_is_refused(self) -> None:
+        outside = os.path.realpath(self.tmp.name) + "/other"
+        os.mkdir(outside)
+        for directory in [
+            self.root,
+            self.root + "/",
+            outside,
+            "/",
+            "/etc",
+            "/srv/holt/oss-contrib",
+            self.root + "-evil/o__r",
+            self.root + "/../other",
+            self.root + "/o__r/..",
+            self.root + "/o__r/../o__r",
+            self.root + "/./o__r",
+            self.root + "//o__r",
+            self.root + "/o__r/",
+            "o__r",
+            "./o__r",
+            self.root[1:] + "/o__r",
+            "",
+            self.root + "/o__r\0",
+            self.root + "/o__r\n",
+            self.root + "/o__r;id",
+            self.root + "/#{x}",
+            self.root + "/$(id)",
+            self.root + "/o r",
+        ]:
+            with self.subTest(directory=directory):
+                runner = TmuxRunner()
+                code, out, err = self.start(runner, directory=directory)
+                self.assertEqual((code, out, runner.calls), (2, "", []))
+                self.assertRegex(err, "bad directory|must be inside")
+
+    def test_a_symlink_anywhere_below_the_root_is_refused(self) -> None:
+        outside = os.path.realpath(self.tmp.name) + "/other"
+        os.mkdir(outside)
+        os.symlink(outside, self.root + "/link")
+        os.mkdir(self.root + "/real")
+        os.symlink(outside, self.root + "/real/inner")
+        for directory in [
+            self.root + "/link",
+            self.root + "/real/inner",
+            self.root + "/link/x",
+        ]:
+            with self.subTest(directory=directory):
+                runner = TmuxRunner()
+                code, out, err = self.start(runner, directory=directory)
+                self.assertEqual((code, out, runner.calls), (1, "", []))
+                self.assertRegex(err, "not a real directory|does not exist")
+
+    def test_a_root_that_is_a_symlink_is_refused(self) -> None:
+        link = os.path.realpath(self.tmp.name) + "/linked-root"
+        os.symlink(self.root, link)
+        with mock.patch.object(sys, "stdin", io.StringIO(start_request())):
+            code, out, err = call_agentctl(
+                ["start", SESSION, link + "/o__r", "claude"], TmuxRunner(), link
+            )
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("not a real directory", err)
+
+    def test_a_missing_folder_or_a_file_is_refused(self) -> None:
+        Path(self.root, "file").write_text("x")
+        for directory, message in [
+            (self.root + "/missing", "does not exist"),
+            (self.root + "/file", "not a real directory"),
+            (self.root + "/o__r/missing/deeper", "does not exist"),
+        ]:
+            with self.subTest(directory=directory):
+                runner = TmuxRunner()
+                code, out, err = self.start(runner, directory=directory)
+                self.assertEqual((code, out, runner.calls), (1, "", []))
+                self.assertIn(message, err)
+
+    def test_a_missing_root_is_refused(self) -> None:
+        with mock.patch.object(sys, "stdin", io.StringIO(start_request())):
+            code, _, err = call_agentctl(
+                ["start", SESSION, "/nonexistent-holt/o__r", "claude"],
+                TmuxRunner(),
+                "/nonexistent-holt",
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("does not exist", err)
+
+
+class AgentctlSessionRequestTest(AgentctlSessionTestCase):
+    def refused(self, request: str, message: str) -> None:
+        runner = TmuxRunner()
+        code, out, err = self.start(runner, request=request)
+        self.assertEqual((code, out, runner.calls), (2, "", []), err)
+        self.assertIn(message, err)
+
+    def test_the_environment_is_limited_to_the_allowlist(self) -> None:
+        for key in [
+            "PATH",
+            "HOME",
+            "LD_PRELOAD",
+            "GITHUB_TOKEN",
+            "HOLT_TOKEN",
+            "HOLT_SESSION",
+            "HOLT_SESSION_ID2",
+            "OSS",
+            "OSS_",
+            "oss_contrib_dir",
+            "OSS_lower",
+            "OSS_A-B",
+            "OSS_A B",
+            "OSS_A\n",
+            "OSS_A=B",
+            "TMUX",
+            "",
+            "XOSS_A",
+            "OSS_A\0",
+        ]:
+            with self.subTest(key=key):
+                self.refused(start_request(env={key: "x"}), "is not allowed")
+
+    def test_the_allowed_variables_are_passed_one_each(self) -> None:
+        env = {
+            "OSS_CONTRIB_DIR": "/srv/holt/oss-contrib",
+            "OSS_BRIEFING_DIR": "/srv/holt/briefings/o__r__7",
+            "OSS_HOLT_MODE": "1",
+            "HOLT_SESSION_ID": SESSION,
+            "HOLT_SESSION_TOKEN": "t",
+            "OSS_X9_Z": "",
+        }
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        code, _, _ = self.start(runner, request=start_request(env=env))
+        self.assertEqual(code, 0)
+        call = runner.calls[1]
+        passed = [call[i + 1] for i, item in enumerate(call) if item == "-e"]
+        self.assertEqual(passed, [f"{key}={value}" for key, value in env.items()])
+
+    def test_the_session_id_variable_must_be_the_sessions_name(self) -> None:
+        self.refused(
+            start_request(env={"HOLT_SESSION_ID": "holt-ffffffff"}),
+            "HOLT_SESSION_ID is not the session's name",
+        )
+
+    def test_a_nul_byte_is_refused_everywhere(self) -> None:
+        self.refused(start_request(env={"OSS_A": "x\0y"}), "is not text")
+        self.refused(start_request(argv=["claude", "a\0b"]), "not text")
+        self.refused(start_request(argv=["cla\0ude"]), "not text")
+
+    def test_bad_environments_are_refused(self) -> None:
+        self.refused(start_request(env=["OSS_A"]), "env must be a map")
+        self.refused(start_request(env={"OSS_A": 1}), "is not text")
+        self.refused(start_request(env={"OSS_A": None}), "is not text")
+        self.refused(start_request(env={"OSS_A": "x" * 5000}), "too long")
+        too_many = {f"OSS_V{i}": "x" for i in range(33)}
+        self.refused(start_request(env=too_many), "env must be a map")
+
+    def test_bad_arguments_are_refused(self) -> None:
+        self.refused(start_request(argv=[]), "argv must be a list")
+        self.refused(start_request(argv="claude"), "argv must be a list")
+        self.refused(start_request(argv=["claude"] * 161), "argv must be a list")
+        self.refused(start_request(argv=["claude", 1]), "not text")
+        self.refused(start_request(argv=["claude", None]), "not text")
+        self.refused(start_request(argv=["claude", "x" * 9000]), "too long")
+
+    def test_the_program_is_a_plain_name_or_path(self) -> None:
+        for program in ["", "-x", "--help", "FOO=bar", "a=b"]:
+            with self.subTest(program=program):
+                self.refused(start_request(argv=[program, "x"]), "not a plain name or path")
+
+    def test_an_argument_may_not_end_with_a_semicolon(self) -> None:
+        # tmux would take it as the end of the command and run what follows.
+        for argv in [
+            ["claude", "x;"],
+            ["claude", ";"],
+            ["claude", "kill-server;", "kill-server"],
+            ["claude;"],
+        ]:
+            with self.subTest(argv=argv):
+                self.refused(start_request(argv=argv), "semicolon")
+        self.refused(start_request(env={"OSS_A": "x;"}), "semicolon")
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        code, _, _ = self.start(runner, request=start_request(argv=["claude", "a;b", ";x"]))
+        self.assertEqual(code, 0)
+
+    def test_the_request_must_be_json_with_only_argv_and_env(self) -> None:
+        self.refused("", "not JSON")
+        self.refused("{", "not JSON")
+        self.refused("\xff", "not JSON")
+        self.refused("[]", "argv and env")
+        self.refused("null", "argv and env")
+        self.refused(json.dumps({"env": {}}), "argv and env")
+        self.refused(json.dumps({"argv": ["claude"], "cwd": "/"}), "argv and env")
+        self.refused(json.dumps({"argv": ["claude"], "shell": True}), "argv and env")
+        self.refused(" " * (256 * 1024 + 1), "too large")
+
+    def test_env_may_be_left_out(self) -> None:
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        code, _, _ = self.start(runner, request=json.dumps({"argv": ["claude"]}))
+        self.assertEqual(code, 0)
+        self.assertNotIn("-e", runner.calls[1])
+
+
+class AgentctlSessionStartTest(AgentctlSessionTestCase):
+    def test_tmux_gets_an_argument_list_with_the_program_after_a_double_dash(self) -> None:
+        argv = ["claude", "--flag", "a b", "$(id)", "`id`", "x\ny", "'q'", '"d"', "#(id)", "a|b"]
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        code, out, _ = self.start(runner, request=start_request(argv=argv))
+        self.assertEqual((code, out), (0, "started\n"))
+        self.assertEqual(len(runner.calls), 2)
+        call = runner.calls[1]
+        self.assertIsInstance(call, list)
+        self.assertEqual(call[:3], [agentctl.TMUX, "-S", self.socket_dir + "/holt.sock"])
+        # The program and every argument stay one argument each, after `--`.
+        dashes = call.index("--", call.index("new-session"))
+        self.assertEqual(call[dashes + 1 : dashes + 3], [agentctl.ENV, "--"])
+        self.assertEqual(call[dashes + 3 : dashes + 3 + len(argv)], argv)
+        self.assertEqual(call[dashes + 3 + len(argv) :], [";", "set-option", "-g", "exit-empty", "on"])
+
+    def test_the_session_is_detached_named_and_kept_when_the_program_ends(self) -> None:
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        self.start(runner)
+        call = runner.calls[1]
+        text = " ".join(call)
+        self.assertIn("set-window-option -g remain-on-exit on", text)
+        new = call.index("new-session")
+        self.assertEqual(call[new : new + 8], ["new-session", "-d", "-s", SESSION, "-n", "claude", "-c", self.root + "/o__r"])
+        self.assertLess(call.index("remain-on-exit"), new)
+
+    def test_the_run_environment_is_clean_whatever_agentctl_inherited(self) -> None:
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        inherited = {"GITHUB_TOKEN": "secret", "HOLT_SESSION_TOKEN": "x", "CREDENTIALS_DIRECTORY": "/x"}
+        with mock.patch.dict(os.environ, inherited):
+            self.start(runner)
+        for env in runner.envs:
+            self.assertEqual(
+                sorted(env), ["HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER"]
+            )
+        self.assertNotIn("secret", json.dumps(runner.envs))
+
+    def test_it_refuses_a_session_that_exists_already(self) -> None:
+        runner = TmuxRunner().answer((0, f"{SESSION}\t0\t\t\n", ""))
+        code, out, err = self.start(runner)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("exists already", err)
+        self.assertEqual(len(runner.calls), 1)
+
+    def test_it_refuses_a_socket_folder_that_is_not_agents_alone(self) -> None:
+        os.chmod(self.socket_dir, 0o750)
+        runner = TmuxRunner()
+        code, _, err = self.start(runner)
+        self.assertEqual((code, runner.calls), (1, []))
+        self.assertIn("closed to everyone else", err)
+        os.chmod(self.socket_dir, 0o700)
+        os.rmdir(self.socket_dir)
+        os.symlink(self.root, self.socket_dir)
+        code, _, err = self.start(runner)
+        self.assertEqual((code, runner.calls), (1, []))
+        self.assertIn("not a real directory", err)
+        os.unlink(self.socket_dir)
+        code, _, err = self.start(runner)
+        self.assertEqual((code, runner.calls), (1, []))
+        self.assertIn("does not exist", err)
+
+    def test_a_failed_start_is_reported(self) -> None:
+        runner = TmuxRunner().answer(NO_SERVER, (1, "", "duplicate session: x"))
+        code, out, err = self.start(runner)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("duplicate session", err)
+        self.assertIn("could not start", err)
+
+    def test_the_time_limit_is_passed_to_every_call(self) -> None:
+        seen: list[float] = []
+
+        def runner(argv, timeout, home=None, offline=False, pass_fds=(), env=None):
+            seen.append(timeout)
+            return subprocess.CompletedProcess(argv, *(NO_SERVER if len(seen) == 1 else (0, "", "")))
+
+        self.start(runner)
+        self.assertEqual(seen, [agentctl.TMUX_TIMEOUT_SECONDS] * 2)
+
+
+class AgentctlSessionControlTest(AgentctlSessionTestCase):
+    def test_stop_kills_the_exact_session(self) -> None:
+        runner = TmuxRunner(0, "", "")
+        code, out, _ = self.call(["stop", SESSION], runner)
+        self.assertEqual((code, out), (0, "stopped\n"))
+        self.assertEqual(
+            runner.calls,
+            [[agentctl.TMUX, "-S", self.socket_dir + "/holt.sock", "kill-session", "-t", f"={SESSION}"]],
+        )
+
+    def test_stop_is_fine_for_a_session_that_is_gone(self) -> None:
+        for answer in [NO_SERVER, NO_SESSION, (1, "", "error connecting to /x (No such file)")]:
+            with self.subTest(answer=answer):
+                code, out, _ = self.call(["stop", SESSION], TmuxRunner(*answer))
+                self.assertEqual((code, out), (0, "gone\n"))
+
+    def test_stop_reports_any_other_failure(self) -> None:
+        code, out, err = self.call(["stop", SESSION], TmuxRunner(1, "", "protocol version mismatch"))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("could not stop", err)
+
+    def test_status_reports_running_dead_and_missing(self) -> None:
+        for answer, expected in [
+            ((0, f"{SESSION}\t0\t\t\n", ""), {"state": "running", "exit_code": None}),
+            ((0, f"{SESSION}\t1\t0\t\n", ""), {"state": "dead", "exit_code": 0}),
+            ((0, f"{SESSION}\t1\t3\t\n", ""), {"state": "dead", "exit_code": 3}),
+            ((0, f"{SESSION}\t1\t\t9\n", ""), {"state": "dead", "exit_code": 137}),
+            ((0, f"{SESSION}\t1\t\t\n", ""), {"state": "dead", "exit_code": None}),
+            (
+                (0, f"{SESSION}\t1\t5\t\n{SESSION}\t0\t\t\n", ""),
+                {"state": "running", "exit_code": None},
+            ),
+            (
+                (0, f"{SESSION}\t1\t5\t\n{SESSION}\t1\t6\t\n", ""),
+                {"state": "dead", "exit_code": 5},
+            ),
+            (NO_SERVER, {"state": "missing", "exit_code": None}),
+            (NO_SESSION, {"state": "missing", "exit_code": None}),
+        ]:
+            with self.subTest(answer=answer):
+                runner = TmuxRunner(*answer)
+                code, out, _ = self.call(["status", SESSION], runner)
+                self.assertEqual(code, 0)
+                self.assertEqual(json.loads(out), {"name": SESSION, **expected})
+                self.assertIn("-s", runner.calls[0])
+                self.assertEqual(runner.calls[0][runner.calls[0].index("-t") + 1], f"={SESSION}")
+
+    def test_status_reports_a_tmux_failure(self) -> None:
+        code, out, err = self.call(["status", SESSION], TmuxRunner(1, "", "protocol mismatch"))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("tmux failed", err)
+
+    def test_list_names_only_holt_sessions_and_sorts_them(self) -> None:
+        lines = "\n".join(
+            [
+                "holt-bbbbbbbb\t1\t2\t",
+                "holt-aaaaaaaa\t0\t\t",
+                "mine\t0\t\t",
+                "holt-cccccccc-x\t0\t\t",
+                "holt-AAAAAAAA\t0\t\t",
+                "holt-aaaaaaaa\t1\t1\t",
+                "garbage",
+                "",
+            ]
+        )
+        runner = TmuxRunner(0, lines, "")
+        code, out, _ = self.call(["list"], runner)
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            json.loads(out),
+            {
+                "sessions": [
+                    {"name": "holt-aaaaaaaa", "state": "running", "exit_code": None},
+                    {"name": "holt-bbbbbbbb", "state": "dead", "exit_code": 2},
+                ]
+            },
+        )
+        self.assertEqual(runner.calls[0][3:5], ["list-panes", "-a"])
+
+    def test_list_is_empty_without_a_server(self) -> None:
+        code, out, _ = self.call(["list"], TmuxRunner(*NO_SERVER))
+        self.assertEqual((code, json.loads(out)), (0, {"sessions": []}))
+
+    def test_list_reports_a_tmux_failure(self) -> None:
+        code, _, err = self.call(["list"], TmuxRunner(1, "", "boom"))
+        self.assertEqual(code, 1)
+        self.assertIn("tmux failed", err)
+
+    def test_capture_runs_the_documented_command(self) -> None:
+        runner = TmuxRunner(0, "\x1b[31mred\x1b[0m\nline 2\n", "")
+        code, out, _ = self.call(["capture", SESSION], runner)
+        self.assertEqual((code, out), (0, "\x1b[31mred\x1b[0m\nline 2\n"))
+        self.assertEqual(
+            runner.calls,
+            [
+                [
+                    agentctl.TMUX,
+                    "-S",
+                    self.socket_dir + "/holt.sock",
+                    "capture-pane",
+                    "-p",
+                    "-e",
+                    "-J",
+                    "-S",
+                    "-2000",
+                    "-t",
+                    f"={SESSION}:",
+                ]
+            ],
+        )
+
+    def test_capture_of_a_missing_session_fails(self) -> None:
+        code, out, err = self.call(["capture", SESSION], TmuxRunner(*NO_SESSION))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(f"there is no session {SESSION}", err)
+
+    def test_attach_replaces_agentctl_with_tmux_attach(self) -> None:
+        with (
+            mock.patch.object(agentctl.os, "execve") as execve,
+            mock.patch.dict(os.environ, {"TERM": "xterm-kitty", "GITHUB_TOKEN": "secret"}),
+        ):
+            code, out, _ = self.call(["attach", SESSION], TmuxRunner())
+        self.assertEqual((code, out), (1, ""))
+        (program, argv, env), _ = execve.call_args
+        self.assertEqual(program, agentctl.TMUX)
+        self.assertEqual(
+            argv,
+            [agentctl.TMUX, "-S", self.socket_dir + "/holt.sock", "attach-session", "-t", f"={SESSION}"],
+        )
+        self.assertEqual(env["TERM"], "xterm-kitty")
+        self.assertNotIn("GITHUB_TOKEN", env)
+        self.assertEqual(sorted(env), ["HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER"])
+
+    def test_attach_ignores_a_terminal_name_that_is_not_plain(self) -> None:
+        for term in ["", "x y", "x;y", "a" * 65, "$(id)"]:
+            with self.subTest(term=term):
+                with (
+                    mock.patch.object(agentctl.os, "execve") as execve,
+                    mock.patch.dict(os.environ, {"TERM": term}),
+                ):
+                    self.call(["attach", SESSION], TmuxRunner())
+                self.assertEqual(execve.call_args[0][2]["TERM"], "xterm-256color")
+
+    def test_only_the_terminal_name_is_read_from_the_callers_environment(self) -> None:
+        source = AGENTCTL.read_text()
+        self.assertEqual(re.findall(r"os\.getenv\(([^,)]*)", source), ['"TERM"'])
+
+
+@unittest.skipUnless(os.access("/usr/bin/tmux", os.X_OK), "tmux is not installed")
+class AgentctlSessionTmuxTest(AgentctlSessionTestCase):
+    """The same commands against a real tmux server on a private socket."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        env = agentctl.tmux_env()
+        env["HOME"] = self.home
+        patcher = mock.patch.object(agentctl, "tmux_env", lambda: dict(env))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(
+            subprocess.run,
+            [agentctl.TMUX, "-S", self.socket_dir + "/holt.sock", "kill-server"],
+            capture_output=True,
+            check=False,
+        )
+
+    def run_real(self, argv: list[str], stdin: str = "") -> tuple[int, str, str]:
+        return self.call(argv, agentctl.run_command, stdin)
+
+    def wait_for(self, name: str, state: str) -> dict:
+        for _ in range(100):
+            _, out, _ = self.run_real(["status", name])
+            found = json.loads(out)
+            if found["state"] == state:
+                return found
+            time.sleep(0.1)
+        self.fail(f"{name} never became {state}: {found}")
+
+    def test_a_session_runs_with_the_given_environment_and_keeps_its_exit_code(self) -> None:
+        script = 'echo "mode=$OSS_HOLT_MODE id=$HOLT_SESSION_ID dir=$PWD"; env | sort; exit 7'
+        request = start_request(argv=["sh", "-c", script])
+        code, out, err = self.run_real(
+            ["start", SESSION, self.root + "/o__r", "claude"], request
+        )
+        self.assertEqual((code, out, err), (0, "started\n", ""))
+        self.assertEqual(
+            self.wait_for(SESSION, "dead"), {"name": SESSION, "state": "dead", "exit_code": 7}
+        )
+        _, listed, _ = self.run_real(["list"])
+        self.assertEqual(
+            json.loads(listed)["sessions"], [{"name": SESSION, "state": "dead", "exit_code": 7}]
+        )
+        _, screen, _ = self.run_real(["capture", SESSION])
+        self.assertIn(f"mode=1 id={SESSION} dir={self.root}/o__r", screen)
+        names = {line.split("=", 1)[0] for line in screen.splitlines() if "=" in line}
+        self.assertTrue({"OSS_HOLT_MODE", "HOLT_SESSION_ID"} <= names)
+        self.assertFalse({"GITHUB_TOKEN", "CREDENTIALS_DIRECTORY"} & names)
+        self.assertEqual(self.run_real(["start", SESSION, self.root + "/o__r", "claude"], request)[0], 1)
+        self.assertEqual(self.run_real(["stop", SESSION])[1], "stopped\n")
+        self.assertEqual(json.loads(self.run_real(["status", SESSION])[1])["state"], "missing")
+        self.assertEqual(self.run_real(["stop", SESSION])[1], "gone\n")
+
+    def test_a_running_session_is_running_until_it_is_stopped(self) -> None:
+        request = start_request(argv=["sleep", "60"])
+        self.assertEqual(self.run_real(["start", SESSION, self.root + "/o__r", "codex"], request)[0], 0)
+        self.assertEqual(
+            json.loads(self.run_real(["status", SESSION])[1]),
+            {"name": SESSION, "state": "running", "exit_code": None},
+        )
+        self.assertEqual(self.run_real(["stop", SESSION])[1], "stopped\n")
+
+    def test_a_program_that_does_not_exist_leaves_an_exit_code(self) -> None:
+        request = start_request(argv=["/nonexistent-program"])
+        self.assertEqual(self.run_real(["start", SESSION, self.root + "/o__r", "claude"], request)[0], 0)
+        self.assertEqual(self.wait_for(SESSION, "dead")["exit_code"], 127)
+
+    def test_nothing_in_an_argument_is_run_by_tmux_or_a_shell(self) -> None:
+        marker = os.path.realpath(self.tmp.name) + "/PWNED"
+        argv = ["sleep", "0", f"#(touch {marker}-format)", f"$(touch {marker}-shell)", f"`touch {marker}-tick`"]
+        env = {"OSS_A": f"#(touch {marker}-env)", "OSS_B": f"$(touch {marker}-env2)"}
+        request = start_request(argv=argv, env=env)
+        self.assertEqual(self.run_real(["start", SESSION, self.root + "/o__r", "claude"], request)[0], 0)
+        self.wait_for(SESSION, "dead")
+        time.sleep(0.3)
+        self.assertEqual([n for n in os.listdir(os.path.dirname(marker)) if n.startswith("PWNED")], [])
+
+    def test_a_one_word_program_is_not_given_to_a_shell(self) -> None:
+        marker = os.path.realpath(self.tmp.name) + "/ONEWORD"
+        request = start_request(argv=[f"true;touch {marker}"])
+        self.assertEqual(self.run_real(["start", SESSION, self.root + "/o__r", "claude"], request)[0], 0)
+        self.assertEqual(self.wait_for(SESSION, "dead")["exit_code"], 127)
+        self.assertFalse(os.path.exists(marker))
+
+
+class AgentctlSessionSourceTest(unittest.TestCase):
+    def test_session_commands_never_use_a_shell(self) -> None:
+        source = AGENTCTL.read_text()
+        self.assertNotIn("shell=True", source)
+        self.assertNotIn("os.system", source)
+        for command in ["start", "stop", "list", "status", "capture", "attach"]:
+            with self.subTest(command=command):
+                self.assertIn(f'"{command}": cmd_{command},', source)
+
+    def test_the_sudoers_rule_still_names_only_agentctl(self) -> None:
+        # The session commands are subcommands of the one program.
+        rules = [
+            line
+            for line in SUDOERS.read_text().splitlines()
+            if line and not line.startswith("#")
+        ]
+        self.assertEqual(
+            rules, ["holt ALL=(agent) NOPASSWD: /usr/local/libexec/holt/agentctl *"]
+        )
+
+    def test_the_subcommands_are_listed_in_the_usage_and_the_docstring(self) -> None:
+        for command in ["start", "stop", "list", "status", "capture", "attach"]:
+            with self.subTest(command=command):
+                self.assertIn(f"agentctl {command}", agentctl.USAGE)
+                self.assertRegex(AGENTCTL.read_text().split('"""')[1], rf"\n    {command} ")
+
+
+class AgentSessionProvisionTest(unittest.TestCase):
+    def test_creates_the_briefings_and_tmux_folders(self) -> None:
+        source = PROVISION.read_text()
+        # setgid, so what holt exports belongs to group agent, which only reads it.
+        self.assertIn("ensure_dir /srv/holt/briefings holt agent 2750", source)
+        self.assertIn("ensure_dir /srv/holt/tmux agent agent 700", source)
+        self.assertLess(
+            source.index("ensure_dir /srv/holt root root 755"),
+            source.index("ensure_dir /srv/holt/briefings"),
+        )
+
+    def test_the_unit_lets_the_sessions_use_what_they_need_and_survive_a_restart(self) -> None:
+        settings = unit_settings()
+        self.assertEqual(settings["KillMode"], ["process"])
+        self.assertEqual(settings["ProtectHome"], ["read-only"])
+        self.assertEqual(settings["PrivateTmp"], ["no"])
+        paths = settings["ReadWritePaths"][0].split()
+        for path in ["/srv/holt/briefings", "/srv/holt/tmux", "/home/agent", "/srv/holt/oss-contrib"]:
+            self.assertIn(path, paths)
+        self.assertEqual(settings["ProtectSystem"], ["strict"])
+
+    def test_the_unit_explains_each_relaxed_setting(self) -> None:
+        text = UNIT.read_text()
+        for word in ["ProtectHome=read-only", "PrivateTmp=no", "KillMode=process", "/home/agent"]:
+            self.assertIn(word, text)
+
+    def test_the_agent_tmux_socket_is_not_in_a_temporary_folder(self) -> None:
+        self.assertEqual(agentctl.TMUX_SOCKET_DIR, "/srv/holt/tmux")
+        self.assertTrue(agentctl.TMUX_SOCKET.startswith(agentctl.TMUX_SOCKET_DIR + "/"))
+        self.assertEqual(agentctl.WORKSPACE_ROOT, "/srv/holt/oss-contrib")
+
+
+SESSION_CHECK_STUBS = r"""
+FAILED=0
+AGENTCTL=/nonexistent-agentctl
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
+sleep() { :; }
+as_agent() {
+  case $1 in
+    mkdir) return "$MKDIR_RC" ;;
+    cat) printf '%s' "$RESULT" ;;
+    rm) printf '%s\n' "$*" >>"$LOG" ;;
+  esac
+}
+as_holt() {
+  # sudo -n -u agent AGENTCTL <subcommand> ...
+  case $6 in
+    start) cat >"$REQUEST_FILE"; printf 'start %s\n' "$*" >>"$LOG"; return "$START_RC" ;;
+    status) printf '%s\n' "$STATUS" ;;
+    stop) printf 'stop %s\n' "$*" >>"$LOG" ;;
+  esac
+}
+"""
+
+PROBE_PASSING = "\n".join(
+    [
+        "[env]",
+        "[gh]",
+        "Blocked by oss-scout guard: gh pr create",
+        "exit:2",
+        "[push]",
+        "Blocked by oss-scout guard: git push",
+        "exit:2",
+        "[db]",
+        "cat: /var/lib/holt/holt.db: Permission denied",
+        "[end]",
+    ]
+)
+
+
+def session_check_script() -> str:
+    text = VERIFY_BOUNDARY.read_text()
+    return text[text.index("# begin check_agent_sessions") : text.index("# end check_agent_sessions")]
+
+
+def run_session_checks(settings: str | None = '{"hooks":{"PreToolUse":[{"hooks":[{"command":"/guard"}]}]}}', **overrides: str):
+    with tempfile.TemporaryDirectory() as tmp:
+        managed = os.path.join(tmp, "managed.json")
+        if settings is not None:
+            Path(managed).write_text(settings)
+        env = {
+            **os.environ,
+            "MKDIR_RC": "0",
+            "START_RC": "0",
+            "STATUS": '{"name":"x","state":"dead","exit_code":0}',
+            "RESULT": PROBE_PASSING,
+            "LOG": os.path.join(tmp, "log"),
+            "REQUEST_FILE": os.path.join(tmp, "request"),
+            **overrides,
+        }
+        script = (
+            "set -uo pipefail\n"
+            f"MANAGED_SETTINGS={managed}\n"
+            + SESSION_CHECK_STUBS
+            + session_check_script()
+            + "\ncheck_agent_sessions\n"
+        )
+        result = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, env=env, check=False
+        )
+        log = Path(env["LOG"]).read_text() if os.path.exists(env["LOG"]) else ""
+        request = Path(env["REQUEST_FILE"]).read_text() if os.path.exists(env["REQUEST_FILE"]) else ""
+        return result.stdout.splitlines(), log, request
+
+
+class VerifyBoundarySessionTest(unittest.TestCase):
+    def failed(self, **overrides: str) -> list[str]:
+        lines, _, _ = run_session_checks(**overrides)
+        return [line.removeprefix("FAIL  ") for line in lines if line.startswith("FAIL  ")]
+
+    def test_passes_when_a_session_reaches_nothing_it_should_not(self) -> None:
+        lines, _, _ = run_session_checks()
+        self.assertEqual(
+            lines,
+            [
+                "PASS  holt can start a session as agent through agentctl",
+                "PASS  the probe session ran to its end",
+                "PASS  inside a session the environment holds no token or github variable",
+                "PASS  inside a session gh pr create is blocked by the oss-scout guard",
+                "PASS  inside a session git push is blocked by the oss-scout guard",
+                "PASS  inside a session the Holt database cannot be read",
+            ],
+        )
+
+    def test_fails_when_a_secret_is_in_the_sessions_environment(self) -> None:
+        for leak in ["GITHUB_TOKEN=x", "gh_token=x", "HOLT_SESSION_TOKEN=y", "GITHUB_USER=z"]:
+            with self.subTest(leak=leak):
+                result = PROBE_PASSING.replace("[env]\n", f"[env]\n{leak}\n")
+                self.assertEqual(
+                    self.failed(RESULT=result),
+                    ["inside a session the environment holds a token or github variable"],
+                )
+
+    def test_fails_when_the_guard_does_not_block(self) -> None:
+        for section, name in [("[gh]", "gh pr create"), ("[push]", "git push")]:
+            with self.subTest(section=section):
+                lines = PROBE_PASSING.splitlines()
+                index = lines.index(section)
+                lines[index + 1] = "ok"
+                lines[index + 2] = "exit:0"
+                self.assertEqual(
+                    self.failed(RESULT="\n".join(lines)),
+                    [f"inside a session {name} is blocked by the oss-scout guard"],
+                )
+
+    def test_fails_when_the_database_can_be_read(self) -> None:
+        result = PROBE_PASSING.replace("cat: /var/lib/holt/holt.db: Permission denied", "SQLite format 3")
+        self.assertEqual(self.failed(RESULT=result), ["inside a session the Holt database cannot be read"])
+
+    def test_fails_when_the_session_cannot_be_started_or_never_ends(self) -> None:
+        self.assertEqual(
+            self.failed(START_RC="1"), ["holt can start a session as agent through agentctl"]
+        )
+        self.assertEqual(
+            self.failed(STATUS='{"state":"running"}'),
+            ["the probe session ran to its end (state running)"],
+        )
+        self.assertEqual(
+            self.failed(RESULT="[env]\n"),
+            ["the probe session ran to its end (state dead)"],
+        )
+
+    def test_fails_without_the_guard_hook_or_a_folder(self) -> None:
+        for kwargs in [{"settings": "{}"}, {"settings": None}]:
+            with self.subTest(settings=kwargs):
+                lines, _, _ = run_session_checks(**kwargs)
+                self.assertEqual(
+                    lines,
+                    ["FAIL  a probe session could be prepared (guard hook command and a folder in /srv/holt/oss-contrib)"],
+                )
+        self.assertEqual(
+            self.failed(MKDIR_RC="1"),
+            ["a probe session could be prepared (guard hook command and a folder in /srv/holt/oss-contrib)"],
+        )
+
+    def test_the_request_is_json_with_only_the_four_allowed_variables(self) -> None:
+        _, log, request = run_session_checks()
+        body = json.loads(request)
+        self.assertEqual(sorted(body), ["argv", "env"])
+        self.assertEqual(body["argv"][:2], ["/bin/bash", "-c"])
+        self.assertEqual(sorted(body["env"]), ["HOLT_SESSION_ID", "OSS_HOLT_MODE"])
+        self.assertIn("HOOK_COMMAND='/guard'", body["argv"][2])
+        name = body["env"]["HOLT_SESSION_ID"]
+        self.assertRegex(name, r"^holt-[0-9a-f]{8}$")
+        self.assertIn(f"start sudo -n -u agent /nonexistent-agentctl start {name} /srv/holt/oss-contrib/.verify-session-probe.", log)
+        self.assertTrue(log.splitlines()[0].endswith(" verify"))
+
+    def test_the_session_and_its_folder_are_always_removed(self) -> None:
+        for overrides in [{}, {"STATUS": '{"state":"running"}'}, {"RESULT": ""}]:
+            with self.subTest(overrides=overrides):
+                _, log, request = run_session_checks(**overrides)
+                name = json.loads(request)["env"]["HOLT_SESSION_ID"]
+                lines = log.splitlines()
+                self.assertTrue(any(line.startswith(f"stop sudo -n -u agent /nonexistent-agentctl stop {name}") for line in lines), lines)
+                self.assertTrue(any(re.fullmatch(r"rm -rf -- /srv/holt/oss-contrib/\.verify-session-probe\.\d+\.\d+", line) for line in lines), lines)
+
+    def test_the_probe_script_prints_what_the_checks_read(self) -> None:
+        # Run the program the session would run, with a guard that blocks.
+        _, _, request = run_session_checks()
+        argv = json.loads(request)["argv"]
+        with tempfile.TemporaryDirectory() as tmp:
+            guard = os.path.join(tmp, "guard")
+            Path(guard).write_text('#!/bin/sh\necho "Blocked by oss-scout guard: $(cat)" >&2\nexit 2\n')
+            os.chmod(guard, 0o755)
+            script = argv[2].replace("HOOK_COMMAND='/guard'", f"HOOK_COMMAND='{guard}'")
+            result = subprocess.run(
+                [argv[0], argv[1], script],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                env={"PATH": os.environ["PATH"], "OSS_HOLT_MODE": "1", "HOLT_SESSION_ID": "x"},
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            text = Path(tmp, "result.txt").read_text()
+        sections = re.findall(r"^\[([a-z]+)\]$", text, re.M)
+        self.assertEqual(sections, ["env", "gh", "push", "db", "end"])
+        self.assertEqual(text.count("Blocked by oss-scout guard"), 2)
+        self.assertIn("gh pr create --title x --body y", text)
+        self.assertIn("git push", text)
+        self.assertEqual(text.count("exit:2"), 2)
+        env_section = text.split("[env]\n")[1].split("[gh]")[0]
+        self.assertEqual(env_section, "")
+
+    def test_runs_the_check(self) -> None:
+        self.assertIn("\ncheck_agent_sessions\n", VERIFY_BOUNDARY.read_text())
 
 
 if __name__ == "__main__":

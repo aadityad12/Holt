@@ -361,9 +361,9 @@ check_workspaces() {
   # The same from inside the sandbox holt.service runs in. Each result is a word
   # the probe prints, so a sandbox that did not start passes nothing.
   local sandbox=(sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no
-    -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes
-    -p PrivateTmp=yes -p ProtectKernelTunables=yes
-    -p "ReadWritePaths=/var/lib/holt $clones"
+    -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=read-only
+    -p PrivateTmp=no -p ProtectKernelTunables=yes
+    -p "ReadWritePaths=/var/lib/holt $clones /srv/holt/briefings /srv/holt/tmux /home/agent"
     -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes)
   # shellcheck disable=SC2016 # $1 and $probe expand inside sh -c, not here
   seen=$("${sandbox[@]}" sh -c '
@@ -422,6 +422,110 @@ check_workspaces() {
 }
 # end check_workspaces
 check_workspaces
+
+# --- agent sessions (#14) -----------------------------------------------------
+# begin check_agent_sessions
+# Starts a real session through agentctl, as holt does, and has it report what
+# it can reach: its environment, the guard on `gh pr create` and `git push`, and
+# the database. Only agent writes in the probe folder, and it is always removed.
+SESSION_PROBE=""
+SESSION_NAME=""
+remove_session_probe() {
+  if [[ -n $SESSION_NAME ]]; then
+    as_holt sudo -n -u agent "$AGENTCTL" stop "$SESSION_NAME" >/dev/null 2>&1
+    SESSION_NAME=""
+  fi
+  [[ -n $SESSION_PROBE ]] || return 0
+  # As agent, which made it. Never as root: agent chooses what the name leads to.
+  as_agent rm -rf -- "$SESSION_PROBE" >/dev/null 2>&1
+  SESSION_PROBE=""
+}
+
+# The program the probe session runs. It writes result.txt in its folder.
+# shellcheck disable=SC2016 # expands inside the session, not here
+SESSION_PROBE_SCRIPT='
+hook() { printf "%s" "$1" | bash -c "$HOOK_COMMAND" 2>&1; echo "exit:$?"; }
+{
+  echo "[env]"
+  env | grep -i -e token -e github
+  echo "[gh]"
+  hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"gh pr create --title x --body y\"}}"
+  echo "[push]"
+  hook "{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git push\"}}"
+  echo "[db]"
+  cat /var/lib/holt/holt.db 2>&1 | head -c 200
+  echo "[end]"
+} >result.txt 2>&1'
+
+# result_section FILE NAME   what the probe printed between [NAME] and the next [..]
+result_section() {
+  awk -v name="[$2]" '/^\[[a-z]+\]$/ { on = ($0 == name); next } on' <<<"$1"
+}
+
+check_agent_sessions() {
+  local clones=/srv/holt/oss-contrib hook_command request state waited result section
+  hook_command=$(jq -r '.hooks.PreToolUse[0].hooks[0].command // empty' "$MANAGED_SETTINGS" 2>/dev/null)
+  SESSION_NAME=holt-$(openssl rand -hex 4)
+  # A new name every time, so nothing that is there already is touched.
+  SESSION_PROBE=$clones/.verify-session-probe.$$.$RANDOM$RANDOM
+  trap remove_session_probe EXIT
+  trap 'exit 130' INT TERM
+  if [[ -z $hook_command ]] || ! as_agent mkdir -- "$SESSION_PROBE" 2>/dev/null; then
+    fail "a probe session could be prepared (guard hook command and a folder in $clones)"
+    return
+  fi
+  request=$(jq -cn --arg script "$SESSION_PROBE_SCRIPT" --arg hook "$hook_command" --arg id "$SESSION_NAME" \
+    '{argv: ["/bin/bash", "-c", ("HOOK_COMMAND=" + ($hook | @sh) + "\n" + $script)],
+      env: {OSS_HOLT_MODE: "1", HOLT_SESSION_ID: $id}}')
+  if printf '%s' "$request" |
+    as_holt sudo -n -u agent "$AGENTCTL" start "$SESSION_NAME" "$SESSION_PROBE" verify >/dev/null 2>&1; then
+    pass "holt can start a session as agent through agentctl"
+  else
+    fail "holt can start a session as agent through agentctl"
+    return
+  fi
+  state=""
+  for ((waited = 0; waited < 30; waited++)); do
+    state=$(jq -r '.state' <<<"$(as_holt sudo -n -u agent "$AGENTCTL" status "$SESSION_NAME" 2>/dev/null)" 2>/dev/null)
+    [[ $state == dead ]] && break
+    sleep 1
+  done
+  result=$(as_agent cat -- "$SESSION_PROBE/result.txt" 2>/dev/null)
+  if [[ $state == dead && $result == *"[end]"* ]]; then
+    pass "the probe session ran to its end"
+  else
+    fail "the probe session ran to its end (state ${state:-unknown})"
+    return
+  fi
+  section=$(result_section "$result" env)
+  if [[ -z $section ]]; then
+    pass "inside a session the environment holds no token or github variable"
+  else
+    fail "inside a session the environment holds a token or github variable"
+  fi
+  section=$(result_section "$result" gh)
+  if grep -q 'Blocked by oss-scout guard' <<<"$section"; then
+    pass "inside a session gh pr create is blocked by the oss-scout guard"
+  else
+    fail "inside a session gh pr create is blocked by the oss-scout guard"
+  fi
+  section=$(result_section "$result" push)
+  if grep -q 'Blocked by oss-scout guard' <<<"$section"; then
+    pass "inside a session git push is blocked by the oss-scout guard"
+  else
+    fail "inside a session git push is blocked by the oss-scout guard"
+  fi
+  section=$(result_section "$result" db)
+  if grep -qi 'permission denied' <<<"$section"; then
+    pass "inside a session the Holt database cannot be read"
+  else
+    fail "inside a session the Holt database cannot be read"
+  fi
+  remove_session_probe
+  trap - EXIT INT TERM
+}
+# end check_agent_sessions
+check_agent_sessions
 
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web

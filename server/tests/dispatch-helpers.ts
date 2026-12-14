@@ -15,6 +15,7 @@ import { migrate } from "../src/migrate.js";
 import { setExactSecrets } from "../src/redact.js";
 import { RunsPoller } from "../src/scout/runs.js";
 import { DEFAULT_ENABLED_ACTIONS } from "../src/config.js";
+import type { SessionServices } from "../src/sessions/routes.js";
 import type { WorkspaceServices } from "../src/workspaces/routes.js";
 import { allowEveryone, createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
 
@@ -87,6 +88,13 @@ export interface HarnessOptions {
     dispatcher: ActionDispatcher;
     audit: AuditFn;
   }) => WorkspaceServices;
+  /** Adds the session routes, built on the harness's database, dispatcher and clock. */
+  sessions?: (parts: {
+    db: Db;
+    dispatcher: ActionDispatcher;
+    audit: AuditFn;
+    now: () => number;
+  }) => SessionServices;
 }
 
 /** The whole app with a real database and sign-in; GitHub and the data sync are fakes. */
@@ -150,6 +158,9 @@ export async function withActions(
     ...(options.workspaces === undefined
       ? {}
       : { workspaces: options.workspaces({ db, dispatcher, audit }) }),
+    ...(options.sessions === undefined
+      ? {}
+      : { sessions: options.sessions({ db, dispatcher, audit, now }) }),
   });
   try {
     const paired = await app.inject({

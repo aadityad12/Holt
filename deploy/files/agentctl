@@ -11,6 +11,15 @@ Subcommands:
     clone <owner/repo>              clone the project once into the workspace
                                     folder; print "cloned" or "exists"
     workspace-status <owner/repo>   print the state of that clone as JSON
+    start <name> <dir> <provider>   start an agent session in tmux, in a clone of
+                                    the workspace folder. The command and its
+                                    environment are JSON on standard input:
+                                    {"argv": [...], "env": {...}}
+    stop <name>                     end a session (fine when it is gone)
+    list                            print the holt-* sessions as JSON
+    status <name>                   print one session's state as JSON
+    capture <name>                  print the session's screen and scrollback
+    attach <name>                   attach the terminal to the session
 
 Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
@@ -29,7 +38,9 @@ import tempfile
 
 USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
-    "agentctl workspace-status <owner/repo>"
+    "agentctl workspace-status <owner/repo> | "
+    "agentctl start <name> <dir> <provider> | agentctl stop <name> | agentctl list | "
+    "agentctl status <name> | agentctl capture <name> | agentctl attach <name>"
 )
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
@@ -37,6 +48,38 @@ MAX_ARGS = 16
 WORKSPACE_ROOT = "/srv/holt/oss-contrib"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_NAME_CHARS = 100
+
+# The agent sessions: one tmux server of their own, on a socket in a folder only
+# agent can enter, so the owner's own tmux sessions never mix with them.
+TMUX = "/usr/bin/tmux"
+ENV = "/usr/bin/env"
+TMUX_SOCKET_DIR = "/srv/holt/tmux"
+TMUX_SOCKET = TMUX_SOCKET_DIR + "/holt.sock"
+TMUX_TIMEOUT_SECONDS = 20
+SESSION_NAME = re.compile(r"holt-[0-9a-f]{8}")
+PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+# A folder of the workspace is named by these characters only, so a name cannot
+# be read by tmux as a format (`#{...}`) or as anything but a name.
+DIRECTORY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,255}")
+# The only variables a session gets, besides the fixed ones of tmux_env().
+OSS_ENV_KEY = re.compile(r"OSS_[A-Z0-9_]+")
+FIXED_ENV_KEYS = ("HOLT_SESSION_ID", "HOLT_SESSION_TOKEN")
+MAX_REQUEST_BYTES = 256 * 1024
+MAX_SESSION_ARGS = 160
+MAX_ARG_BYTES = 8192
+MAX_ENV_VARIABLES = 32
+MAX_ENV_VALUE_BYTES = 4096
+CAPTURE_LINES = 2000
+# The tmux messages that say there is no such session, as opposed to a failure.
+NO_SESSION_MESSAGES = (
+    "no server running",
+    "error connecting to",
+    "can't find session",
+    "can't find window",
+    "can't find pane",
+    "no sessions",
+    "server exited unexpectedly",
+)
 
 GIT = "/usr/bin/git"
 # Holt gives up on the whole call a little later than these (workspaces/agentctl.ts).
@@ -137,15 +180,17 @@ def run_command(
     home: str | None = None,
     offline: bool = False,
     pass_fds: tuple[int, ...] = (),
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Runs one argument list, never through a shell, in the working folder.
 
     A command that has to stop (the time limit, or SIGTERM sent to agentctl) is
-    asked with SIGTERM first, so git removes a half-made clone.
+    asked with SIGTERM first, so git removes a half-made clone. `env` replaces
+    the whole environment (for tmux); it is git's own otherwise.
     """
     process = subprocess.Popen(
         argv,
-        env=git_env(home, offline),
+        env=git_env(home, offline) if env is None else env,
         cwd=".",
         pass_fds=pass_fds,
         stdin=subprocess.DEVNULL,
@@ -165,7 +210,7 @@ def run_command(
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
-            raise Failure("git did not finish in time") from error
+            raise Failure("the command did not finish in time") from error
     finally:
         signal.signal(signal.SIGTERM, previous)
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
@@ -896,10 +941,345 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
     return 0
 
 
+# --- agent sessions -----------------------------------------------------------
+
+
+def tmux_env() -> dict[str, str]:
+    """The whole environment tmux is run with, and so what its server holds.
+
+    Nothing is inherited: the sudo rule starts agentctl from the Holt service,
+    and none of its environment may reach the agent's sessions.
+    """
+    user = pwd.getpwuid(os.geteuid())
+    return {
+        "PATH": f"{user.pw_dir}/.local/bin:/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin",
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LOGNAME": user.pw_name,
+        "LANG": "C.UTF-8",
+        "TERM": "xterm-256color",
+    }
+
+
+def tmux_command(*args: str) -> list[str]:
+    return [TMUX, "-S", TMUX_SOCKET, *args]
+
+
+def check_socket_dir() -> None:
+    """The folder of the tmux socket must be agent's own and closed to others."""
+    try:
+        info = os.lstat(TMUX_SOCKET_DIR)
+    except FileNotFoundError as error:
+        raise Failure(f"{TMUX_SOCKET_DIR} does not exist (run deploy/provision.sh)") from error
+    if not stat.S_ISDIR(info.st_mode):
+        raise Failure(f"{TMUX_SOCKET_DIR} is not a real directory")
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise Failure(f"{TMUX_SOCKET_DIR} must belong to this user and be closed to everyone else")
+
+
+def run_tmux(runner, *args: str) -> subprocess.CompletedProcess[str]:
+    return runner(tmux_command(*args), timeout=TMUX_TIMEOUT_SECONDS, env=tmux_env())
+
+
+def is_no_session(result: subprocess.CompletedProcess[str]) -> bool:
+    message = (result.stderr or "").lower()
+    return any(text in message for text in NO_SESSION_MESSAGES)
+
+
+def tmux_text(value: str, what: str) -> str:
+    """A string that goes on tmux's command line.
+
+    tmux reads an argument that ends in ";" as the end of a command, so one
+    could start another. None of what Holt sends needs to end that way.
+    """
+    if value.endswith(";"):
+        raise ArgumentError(f"{what} may not end with a semicolon")
+    return value
+
+
+class ArgumentError(Exception):
+    """An argument that is refused (exit status 2)."""
+
+
+def session_name(value: str) -> str:
+    if not SESSION_NAME.fullmatch(value):
+        raise ArgumentError("bad session name")
+    return value
+
+
+def session_directory(root: str, path: str) -> str:
+    """The folder of a clone inside `root`, checked without following a symlink.
+
+    Every part below the root is opened from the one before it, so a symlink
+    anywhere in the path is refused, not followed. What is returned is the
+    folder as the open descriptor names it.
+    """
+    if "\0" in path or not path.startswith("/") or path != os.path.normpath(path):
+        raise ArgumentError("bad directory")
+    if not path.startswith(root + "/"):
+        raise ArgumentError(f"the directory must be inside {root}")
+    parts = path[len(root) + 1 :].split("/")
+    if not all(DIRECTORY_NAME.fullmatch(part) and part not in (".", "..") for part in parts):
+        raise ArgumentError("bad directory")
+    root_fd = open_directory(root, root)
+    if root_fd is None:
+        raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+    held = [root_fd]
+    try:
+        walked = root
+        for part in parts:
+            walked = os.path.join(walked, part)
+            fd = open_directory(walked, part, held[-1])
+            if fd is None:
+                raise Failure(f"{walked} does not exist")
+            held.append(fd)
+        resolved = os.readlink(f"/proc/self/fd/{held[-1]}")
+    finally:
+        for fd in held:
+            os.close(fd)
+    inside = os.path.realpath(root) + "/"
+    if not resolved.startswith(inside) or resolved != os.path.normpath(resolved):
+        raise Failure("the directory is not inside the workspace folder")
+    return resolved
+
+
+def read_session_request(stream=None) -> tuple[list[str], dict[str, str]]:
+    """The command and the environment of a session, from JSON on standard input."""
+    source = stream if stream is not None else getattr(sys.stdin, "buffer", sys.stdin)
+    data = source.read(MAX_REQUEST_BYTES + 1)
+    if isinstance(data, str):
+        data = data.encode("utf-8", "surrogatepass")
+    if len(data) > MAX_REQUEST_BYTES:
+        raise ArgumentError("the request is too large")
+    try:
+        request = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise ArgumentError("the request is not JSON") from error
+    if not isinstance(request, dict) or not set(request) <= {"argv", "env"} or "argv" not in request:
+        raise ArgumentError("the request must be an object with argv and env")
+    argv, env = request["argv"], request.get("env", {})
+    if not isinstance(argv, list) or not 1 <= len(argv) <= MAX_SESSION_ARGS:
+        raise ArgumentError("argv must be a list of arguments")
+    for argument in argv:
+        if not isinstance(argument, str) or "\0" in argument:
+            raise ArgumentError("argv holds something that is not text")
+        if len(argument.encode("utf-8", "surrogatepass")) > MAX_ARG_BYTES:
+            raise ArgumentError("an argument is too long")
+    # `env` runs the program: a name with "=" would be read as a variable, and a
+    # dash as an option.
+    if not argv[0] or argv[0].startswith("-") or "=" in argv[0]:
+        raise ArgumentError("the program is not a plain name or path")
+    if not isinstance(env, dict) or len(env) > MAX_ENV_VARIABLES:
+        raise ArgumentError("env must be a map of variables")
+    for key, value in env.items():
+        if not isinstance(key, str) or not (OSS_ENV_KEY.fullmatch(key) or key in FIXED_ENV_KEYS):
+            raise ArgumentError(f"the variable {key!r} is not allowed")
+        if not isinstance(value, str) or "\0" in value:
+            raise ArgumentError(f"the value of {key} is not text")
+        if len(value.encode("utf-8", "surrogatepass")) > MAX_ENV_VALUE_BYTES:
+            raise ArgumentError(f"the value of {key} is too long")
+    return argv, env
+
+
+def session_state(panes: list[tuple[bool, int | None]]) -> tuple[str, int | None]:
+    """running while any pane runs; otherwise dead, with the first pane's exit code."""
+    if any(not dead for dead, _ in panes):
+        return "running", None
+    return "dead", panes[0][1] if panes else None
+
+
+def parse_pane(dead: str, status: str, signal_number: str) -> tuple[bool, int | None]:
+    if dead != "1":
+        return False, None
+    if status.isdigit():
+        return True, int(status)
+    if signal_number.isdigit():
+        return True, 128 + int(signal_number)
+    return True, None
+
+
+PANE_FORMAT = "#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}"
+
+
+def session_panes(runner, target: list[str]) -> dict[str, list[tuple[bool, int | None]]]:
+    """The panes of holt-* sessions by session name. Empty when tmux has none."""
+    result = run_tmux(runner, "list-panes", *target, "-F", PANE_FORMAT)
+    if result.returncode != 0:
+        if is_no_session(result):
+            return {}
+        raise Failure(f"tmux failed with status {result.returncode}")
+    sessions: dict[str, list[tuple[bool, int | None]]] = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 4 and SESSION_NAME.fullmatch(fields[0]):
+            sessions.setdefault(fields[0], []).append(parse_pane(*fields[1:]))
+    return sessions
+
+
+def cmd_start(args: list[str], runner, root: str) -> int:
+    if len(args) != 3:
+        return fail("start takes <name> <dir> <provider>")
+    try:
+        name = session_name(args[0])
+        if not PROVIDER_NAME.fullmatch(args[2]):
+            raise ArgumentError("bad provider name")
+        provider = args[2]
+        argv, env = read_session_request()
+        if env.get("HOLT_SESSION_ID", name) != name:
+            raise ArgumentError("HOLT_SESSION_ID is not the session's name")
+        directory = session_directory(root, args[1])
+        dynamic = [directory, *argv, *(f"{key}={value}" for key, value in env.items())]
+        for text in dynamic:
+            tmux_text(text, "an argument")
+    except ArgumentError as error:
+        return fail(str(error))
+    check_socket_dir()
+    if session_panes(runner, ["-s", "-t", f"={name}"]):
+        raise Failure(f"the session {name} exists already")
+    environment = [item for key, value in env.items() for item in ("-e", f"{key}={value}")]
+    # remain-on-exit keeps the pane after the program ends, so its exit code can
+    # be read; it is set in the same command as the new session, so even a
+    # program that ends at once is kept. The server stays up while empty only
+    # for as long as this takes. `env --` runs the program with no shell, also
+    # when it is one word, which tmux would give to a shell.
+    result = run_tmux(
+        runner,
+        "start-server",
+        ";",
+        "set-option",
+        "-g",
+        "exit-empty",
+        "off",
+        ";",
+        "set-window-option",
+        "-g",
+        "remain-on-exit",
+        "on",
+        ";",
+        "new-session",
+        "-d",
+        "-s",
+        name,
+        "-n",
+        provider,
+        "-c",
+        directory,
+        *environment,
+        "--",
+        ENV,
+        "--",
+        *argv,
+        ";",
+        "set-option",
+        "-g",
+        "exit-empty",
+        "on",
+    )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"tmux could not start the session (status {result.returncode})")
+    print("started")
+    return 0
+
+
+def cmd_stop(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("stop takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    result = run_tmux(runner, "kill-session", "-t", f"={name}")
+    if result.returncode == 0:
+        print("stopped")
+        return 0
+    if is_no_session(result):
+        print("gone")
+        return 0
+    sys.stderr.write(result.stderr or "")
+    raise Failure(f"tmux could not stop the session (status {result.returncode})")
+
+
+def describe(name: str, panes: list[tuple[bool, int | None]]) -> dict[str, object]:
+    state, code = session_state(panes)
+    return {"name": name, "state": state, "exit_code": code}
+
+
+def cmd_list(args: list[str], runner, root: str) -> int:
+    if args:
+        return fail("list takes no arguments")
+    sessions = session_panes(runner, ["-a"])
+    print(json.dumps({"sessions": [describe(name, sessions[name]) for name in sorted(sessions)]}))
+    return 0
+
+
+def cmd_status(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("status takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    panes = session_panes(runner, ["-s", "-t", f"={name}"]).get(name)
+    if panes is None:
+        print(json.dumps({"name": name, "state": "missing", "exit_code": None}))
+    else:
+        print(json.dumps(describe(name, panes)))
+    return 0
+
+
+def cmd_capture(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("capture takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    result = run_tmux(
+        runner, "capture-pane", "-p", "-e", "-J", "-S", f"-{CAPTURE_LINES}", "-t", f"={name}:"
+    )
+    if result.returncode != 0:
+        if is_no_session(result):
+            raise Failure(f"there is no session {name}")
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"tmux could not capture the session (status {result.returncode})")
+    sys.stdout.write(result.stdout)
+    return 0
+
+
+def attach_env() -> dict[str, str]:
+    """tmux_env(), with the caller's terminal type when it is a plain name."""
+    env = tmux_env()
+    # The one thing read from the caller's environment: nothing but the name of
+    # its terminal, and only when that is a plain name.
+    term = os.getenv("TERM", "")
+    if re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", term):
+        env["TERM"] = term
+    return env
+
+
+def cmd_attach(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("attach takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    # Replaces agentctl: the terminal is tmux's from here on.
+    os.execve(TMUX, tmux_command("attach-session", "-t", f"={name}"), attach_env())
+    return 1  # not reached
+
+
 COMMANDS = {
     "ping": cmd_ping,
     "clone": cmd_clone,
     "workspace-status": cmd_workspace_status,
+    "start": cmd_start,
+    "stop": cmd_stop,
+    "list": cmd_list,
+    "status": cmd_status,
+    "capture": cmd_capture,
+    "attach": cmd_attach,
 }
 
 

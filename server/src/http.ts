@@ -39,6 +39,7 @@ import {
   enforceSecurityHeadersAtWrite,
   rawSecurityHeaderLines,
 } from "./security-headers.js";
+import { registerSessionApi, type SessionServices } from "./sessions/routes.js";
 import { collectStatus } from "./status.js";
 import { createWebStaticHandler } from "./web-static.js";
 import { registerWorkspaceApi, type WorkspaceServices } from "./workspaces/routes.js";
@@ -87,6 +88,8 @@ export interface AppDependencies {
   actions?: ActionServices;
   /** The project clones. Without them, no workspace route. */
   workspaces?: WorkspaceServices;
+  /** The agent sessions. Without them, no session route. */
+  sessions?: SessionServices;
   /** The `nightly.yml` run-again dispatcher and its store. Without it, no /api/run-again route. */
   runAgain?: RunAgainServices;
 }
@@ -337,6 +340,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.workspaces !== undefined) {
         registerWorkspaceApi(api, {
           ...deps.workspaces,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.sessions !== undefined) {
+        registerSessionApi(api, {
+          ...deps.sessions,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

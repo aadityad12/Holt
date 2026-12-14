@@ -438,7 +438,13 @@ step_folders() {
     ensure_agent_line "$rc" 'export DISABLE_AUTOUPDATER=1'
   done
 
-  ensure_dir /srv/holt/briefings holt agent 750
+  # Where Holt exports the briefing of each session. holt writes and agent reads:
+  # setgid, so what holt makes in it belongs to group agent, and no one else
+  # can enter. agent cannot write there.
+  ensure_dir /srv/holt/briefings holt agent 2750
+  # The tmux socket of the agent sessions. Only agent can enter, and agentctl
+  # checks this again before every start.
+  ensure_dir /srv/holt/tmux agent agent 700
 }
 
 step_tailscale() {

@@ -1,0 +1,162 @@
+import { z } from "zod";
+import { isValidScoutSlug } from "./dashboard.js";
+
+// Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
+// Set here too, so importing only this module is safe. It must run before any schema is built.
+z.config({ jitless: true });
+
+/** Where a session is in its life. The first four are "active". */
+export const SESSION_STATUSES = [
+  "pending_attach",
+  "starting",
+  "running",
+  "waiting",
+  "exited",
+  "ended",
+] as const;
+
+export const sessionStatusSchema = z.enum(SESSION_STATUSES);
+export type SessionStatus = z.infer<typeof sessionStatusSchema>;
+
+/** The statuses of a session that holds its project and counts toward the limit. */
+export const ACTIVE_SESSION_STATUSES: readonly SessionStatus[] = [
+  "pending_attach",
+  "starting",
+  "running",
+  "waiting",
+];
+
+export function isActiveSessionStatus(status: SessionStatus): boolean {
+  return ACTIVE_SESSION_STATUSES.includes(status);
+}
+
+/** What an agent session may do. `guide` in the scout's data means `pair`. */
+export const SESSION_MODES = ["draft", "pair", "own"] as const;
+export const sessionModeSchema = z.enum(SESSION_MODES);
+export type SessionMode = z.infer<typeof sessionModeSchema>;
+
+/** The banner an `own` session shows once its project's files changed. */
+export const OWN_CHANGED_BANNER = "files changed in an own project";
+
+/** A session is named `holt-` and eight hex digits, as its tmux session is. */
+export const SESSION_ID_RE = /^holt-[0-9a-f]{8}$/;
+
+export function isSessionId(value: unknown): value is string {
+  return typeof value === "string" && SESSION_ID_RE.test(value);
+}
+
+/** A provider is named in the config as `[providers.<name>]`. */
+export const PROVIDER_NAME_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export function isProviderName(value: unknown): value is string {
+  return typeof value === "string" && PROVIDER_NAME_RE.test(value);
+}
+
+/**
+ * `owner/repo#number`, spelled with nothing a shell, a prompt or a terminal
+ * would read as more than text. Checked before a key is put into a prompt.
+ */
+const SAFE_ISSUE_KEY_RE =
+  /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}#[0-9]{1,9}$/;
+
+export function isSafeIssueKey(value: unknown): value is string {
+  if (typeof value !== "string" || !SAFE_ISSUE_KEY_RE.test(value)) {
+    return false;
+  }
+  return value
+    .slice(0, value.indexOf("#"))
+    .split("/")
+    .every((part) => part !== "." && part !== "..");
+}
+
+/** The scout's slug of an item: `owner/repo#12` is `owner__repo__12`. */
+export function slugOfKey(key: string): string | undefined {
+  if (!isSafeIssueKey(key)) {
+    return undefined;
+  }
+  const slug = key.replace("/", "__").replace("#", "__");
+  return isValidScoutSlug(slug) ? slug : undefined;
+}
+
+export type ProjectModeResult = { ok: true; mode: SessionMode } | { ok: false; reason: string };
+
+const MAX_SHOWN_MODE_CHARS = 40;
+
+/**
+ * The session mode of a project's `mode` in the scout data. A project with no
+ * mode is `draft`, and the older name `guide` is `pair`. Anything else is
+ * refused rather than guessed at.
+ */
+export function resolveProjectMode(raw: unknown): ProjectModeResult {
+  if (raw === undefined || raw === null) {
+    return { ok: true, mode: "draft" };
+  }
+  if (raw === "guide") {
+    return { ok: true, mode: "pair" };
+  }
+  if (raw === "draft" || raw === "pair" || raw === "own") {
+    return { ok: true, mode: raw };
+  }
+  const shown =
+    typeof raw === "string"
+      ? JSON.stringify(raw.replace(/[^\x20-\x7e]/g, "?").slice(0, MAX_SHOWN_MODE_CHARS))
+      : typeof raw;
+  return { ok: false, reason: `unknown project mode ${shown}` };
+}
+
+/** `POST /api/sessions`. Nothing else may be in the body. */
+export const startSessionRequestSchema = z.strictObject({
+  key: z.string().refine(isSafeIssueKey, { error: "must be owner/repo#number" }),
+  provider: z.string().refine(isProviderName, { error: "must be a provider name" }),
+});
+
+export const sessionSchema = z.object({
+  id: z.string(),
+  key: z.string(),
+  slug: z.string(),
+  repo: z.string(),
+  mode: sessionModeSchema,
+  provider: z.string(),
+  tmux_name: z.string(),
+  status: sessionStatusSchema,
+  started_at: z.string(),
+  agent_started_at: z.string().nullable(),
+  ended_at: z.string().nullable(),
+  exit_code: z.number().int().nullable(),
+  /** Why the session ended, such as `stopped`, `attach_timeout` or `unattended`. */
+  end_reason: z.string().nullable(),
+  started_by: z.string(),
+  /** Since when nobody watches a `pair` or `own` session that is running. */
+  unattended_since: z.string().nullable(),
+  own_changed: z.boolean(),
+  own_changed_at: z.string().nullable(),
+  /** Set to `OWN_CHANGED_BANNER` while `own_changed` is true. */
+  own_banner: z.string().nullable(),
+  /** How many viewers are attached now. */
+  viewers: z.number().int().nonnegative(),
+});
+
+export const sessionProviderSchema = z.object({
+  name: z.string(),
+  supports_read_only: z.boolean(),
+  /** Why `pair` and `own` sessions are refused for this provider; empty when they are not. */
+  problems: z.array(z.string()),
+});
+
+/** `GET /api/sessions`. */
+export const sessionsResponseSchema = z.object({
+  sessions: z.array(sessionSchema),
+  providers: z.array(sessionProviderSchema),
+  max_sessions: z.number().int().positive(),
+});
+
+/** `GET /api/sessions/:id`, `POST /api/sessions` and `POST /api/sessions/:id/stop`. */
+export const sessionResponseSchema = z.object({ session: sessionSchema });
+
+export const sessionErrorSchema = z.object({ error: z.string() });
+
+export type StartSessionRequest = z.infer<typeof startSessionRequestSchema>;
+export type SessionDto = z.infer<typeof sessionSchema>;
+export type SessionProviderDto = z.infer<typeof sessionProviderSchema>;
+export type SessionsResponse = z.infer<typeof sessionsResponseSchema>;
+export type SessionResponse = z.infer<typeof sessionResponseSchema>;

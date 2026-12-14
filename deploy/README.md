@@ -22,8 +22,11 @@ up phone notifications.
 
 `holt` can do exactly one thing as `agent`: run
 `/usr/local/libexec/holt/agentctl`, through the rule in
-`/etc/sudoers.d/holt-agentctl`. That program has `ping`, `clone <owner/repo>`
-and `workspace-status <owner/repo>`, and checks every argument itself.
+`/etc/sudoers.d/holt-agentctl`. That program has `ping`, `clone <owner/repo>`,
+`workspace-status <owner/repo>` and the agent session commands (`start`, `stop`,
+`list`, `status`, `capture` and `attach`, see
+[docs/operations.md](../docs/operations.md), "Agent sessions"), and checks every
+argument itself.
 
 Your own login user joins group `contrib`, so you can work in the same clones.
 Log out and back in once for that to take effect.
@@ -53,6 +56,16 @@ holtgit -C /srv/holt/oss-contrib/<owner>__<repo> push https://github.com/<you>/<
 
 See [docs/operations.md](../docs/operations.md), "Workspaces", for what the audit
 covers and what `holtgit` does not.
+
+## Agent sessions
+
+`provision.sh` also creates `/srv/holt/briefings` (`holt:agent`, `2750`: Holt
+exports a briefing there, `agent` reads it) and `/srv/holt/tmux` (`agent:agent`,
+`0700`: the tmux socket of the sessions). The service unit lets the sessions
+write `/home/agent`, where the model logins are, keeps `/tmp` shared and does not
+kill them when Holt restarts. Copy the `[sessions]` and `[providers.*]` tables
+from `server/config.example.toml` to `/etc/holt/config.toml` and change the
+provider command lines if your `claude` or `codex` take other arguments.
 
 ## Before you start
 

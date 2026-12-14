@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { createAudit } from "./audit.js";
@@ -17,7 +18,11 @@ import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
-import { ScoutSync } from "./scout/sync.js";
+import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
+import { createBriefingExporter } from "./sessions/briefing.js";
+import { SessionManager } from "./sessions/manager.js";
+import { describeProvider, loadProviders } from "./sessions/providers.js";
+import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
 import {
   acquireSocketLock,
   assertDistinctSocketFiles,
@@ -102,8 +107,12 @@ export interface StartOptions {
   scoutSync?: ScoutSyncService;
   /** Replaces the runs poller. Tests inject one. */
   runsPoller?: RunsService;
-  /** Replaces the calls to `agentctl`. Tests inject one. */
+  /** Replaces the calls to `agentctl` for the clones. Tests inject one. */
   agentctl?: AgentctlRunner;
+  /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
+  sessionRunner?: SessionRunner;
+  /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
+  briefingsSourceDir?: string;
 }
 
 interface ShutdownParts {
@@ -323,12 +332,37 @@ export async function startServer(
       },
       logger,
     });
+    const clones = options.agentctl ?? createAgentctlRunner();
+    const activeWork = new ActiveWorkStore(db);
     const workspaces = new WorkspaceManager({
       db,
-      runner: options.agentctl ?? createAgentctlRunner(),
+      runner: clones,
       dispatcher,
       audit,
-      sessions: new ActiveWorkStore(db),
+      sessions: activeWork,
+      logger,
+    });
+    const providers = loadProviders(config.providers);
+    for (const provider of providers.values()) {
+      const { problems } = describeProvider(provider);
+      for (const problem of problems) {
+        logger.warn({ provider: provider.name }, problem);
+      }
+    }
+    const sessions = new SessionManager({
+      db,
+      runner: options.sessionRunner ?? createSessionRunner(),
+      workspaces,
+      registry: activeWork,
+      agentctl: clones,
+      items: scoutSync,
+      exporter: createBriefingExporter({
+        sourceRoot: options.briefingsSourceDir ?? join(dataDir, DATA_REPO_DIR, "briefings"),
+        destRoot: config.sessions.briefings_dir,
+      }),
+      audit,
+      config: config.sessions,
+      providers,
       logger,
     });
     const nightlyStore = new NightlyDispatchStore(db);
@@ -354,6 +388,7 @@ export async function startServer(
     pendingTracker.start();
     runAgainTracker.start();
     stopBackground = () => {
+      sessions.stopBackground();
       pendingTracker.stop();
       runAgainTracker.stop();
       return Promise.all([scoutSync.stop(), runsPoller.stop()]);
@@ -373,6 +408,7 @@ export async function startServer(
       },
       actions: { dispatcher, store: pendingStore },
       workspaces: { manager: workspaces },
+      sessions: { manager: sessions },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
@@ -429,6 +465,13 @@ export async function startServer(
     if (options.startBackground === true) {
       scoutSync.start();
       runsPoller.start();
+      // Sessions that were running when Holt stopped are found again and watched.
+      try {
+        await sessions.recover();
+      } catch (error) {
+        logger.warn({ err: error }, "running sessions could not be listed");
+      }
+      sessions.startBackground();
     }
 
     const runningApp = app;

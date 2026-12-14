@@ -54,20 +54,29 @@ UMask=0077
 # the agent user (see #2), and NoNewPrivileges=yes would stop sudo from
 # working. The sudoers rule limits holt to that one program instead.
 ProtectSystem=strict
-# ProtectHome=yes and PrivateTmp=yes also apply to the `sudo agentctl` children
-# Holt starts. They cannot see /home at all, and see holt's private /tmp. The
-# shared clones are in /srv/holt/oss-contrib, outside /home. They are listed in
-# ReadWritePaths= so that agentctl, running as agent, can write there; holt
+# The agent sessions (#14) are started by `sudo agentctl start`, so they run
+# inside this unit's sandbox and its control group. Three settings follow from
+# that:
+#  - ProtectHome=read-only and ReadWritePaths=/home/agent: the agent's login
+#    for Claude Code and Codex is in /home/agent, and it must write there. The
+#    other homes stay read-only, and closed by their own permissions.
+#  - PrivateTmp=no: a session outlives a restart of Holt, and a private /tmp
+#    would be removed from under it. Holt's UMask keeps what it writes private.
+#  - KillMode=process: a stop or restart of Holt ends the server, not the tmux
+#    sessions it started; the new server finds them again (agentctl list).
+# The shared clones are in /srv/holt/oss-contrib, outside /home. They are listed
+# in ReadWritePaths= so that agentctl, running as agent, can write there; holt
 # itself cannot, as the folder is agent:contrib 2770 and holt's ACL entry only
-# reads. The folder must exist when the service starts, so run provision.sh
-# first. The agent-sessions issue (#14) will still revisit these two settings for
-# tmux and agent sessions.
+# reads. The briefings are exported to /srv/holt/briefings (holt writes, agent
+# reads), and the sessions' tmux socket is in /srv/holt/tmux (agent's alone).
+# These folders must exist when the service starts, so run provision.sh first.
 # NotifyAccess=all lets any process in this cgroup send notifications. Before
 # running agent sessions here, give them a separate scope or have the main
 # process notify systemd directly and set NotifyAccess=main.
-ProtectHome=yes
-PrivateTmp=yes
-ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib
+ProtectHome=read-only
+PrivateTmp=no
+KillMode=process
+ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /home/agent
 ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes
