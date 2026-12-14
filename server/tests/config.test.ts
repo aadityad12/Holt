@@ -73,6 +73,7 @@ describe("config parsing", () => {
         poll_interval_ms: 2000,
         own_check_interval_ms: 300_000,
       },
+      terminal: { ring_bytes: 2_097_152 },
       providers: {},
     });
   });

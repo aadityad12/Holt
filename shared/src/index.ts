@@ -109,3 +109,22 @@ export {
   type SessionStatus,
   type StartSessionRequest,
 } from "./sessions.js";
+export {
+  clampTerminalSize,
+  TERMINAL_CLOSE_IDLE,
+  TERMINAL_CLOSE_SESSION_ENDED,
+  TERMINAL_CLOSE_SHUTDOWN,
+  TERMINAL_CLOSE_SIGNED_OUT,
+  TERMINAL_CLOSE_TOO_BIG,
+  TERMINAL_CLOSE_TOO_SLOW,
+  TERMINAL_MAX_COLS,
+  TERMINAL_MAX_INPUT_BYTES,
+  TERMINAL_MAX_ROWS,
+  TERMINAL_MAX_VIEWERS,
+  TERMINAL_MIN_COLS,
+  TERMINAL_MIN_ROWS,
+  terminalClientMessageSchema,
+  terminalServerMessageSchema,
+  type TerminalClientMessage,
+  type TerminalServerMessage,
+} from "./terminal.js";

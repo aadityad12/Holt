@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import websocket from "@fastify/websocket";
 import Fastify, {
   type FastifyError,
   type FastifyInstance,
@@ -40,6 +41,11 @@ import {
   rawSecurityHeaderLines,
 } from "./security-headers.js";
 import { registerSessionApi, type SessionServices } from "./sessions/routes.js";
+import {
+  registerTerminalRoute,
+  TERMINAL_MAX_PAYLOAD,
+  type TerminalServices,
+} from "./terminal/routes.js";
 import { collectStatus } from "./status.js";
 import { createWebStaticHandler } from "./web-static.js";
 import { registerWorkspaceApi, type WorkspaceServices } from "./workspaces/routes.js";
@@ -92,6 +98,8 @@ export interface AppDependencies {
   sessions?: SessionServices;
   /** The `nightly.yml` run-again dispatcher and its store. Without it, no /api/run-again route. */
   runAgain?: RunAgainServices;
+  /** The terminals of the agent sessions. Without them, no /ws/terminal route. */
+  terminal?: TerminalServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -355,6 +363,34 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
     { prefix: "/api" },
   );
+  if (deps.terminal !== undefined) {
+    const terminal = deps.terminal;
+    // Registered before the route that uses it. The request rules run on the
+    // upgrade request as on any other, before the socket is accepted.
+    // A refused upgrade (401, 403, 404) leaves its socket half open: Node
+    // detached the HTTP parser, so the client's FIN closes nothing. The
+    // WebSocket plugin destroys it only for requests that got past every
+    // earlier hook, which refused ones did not.
+    app.addHook("onResponse", (request, _reply, done) => {
+      if (request.raw.headers.upgrade?.toLowerCase() === "websocket") {
+        request.raw.socket.destroy();
+      }
+      done();
+    });
+    void app.register(websocket, {
+      options: { maxPayload: TERMINAL_MAX_PAYLOAD, perMessageDeflate: false },
+    });
+    void app.register(
+      async (sockets) => {
+        sockets.addHook("onRequest", signInGate);
+        registerTerminalRoute(sockets, { ...terminal, connections });
+      },
+      { prefix: "/ws" },
+    );
+    app.addHook("onClose", async () => {
+      terminal.hub.closeAll();
+    });
+  }
   void app.register(async (pages) => {
     pages.addHook("onRequest", signInGate);
     registerAuditPage(pages, deps.db);

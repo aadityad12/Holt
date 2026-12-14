@@ -111,6 +111,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
     "head_changed",
     "tree_changed",
   ],
+  "terminal.open": ["session_id", "device_label"],
+  "terminal.close": ["session_id", "device_label", "reason"],
   "dispatch.nightly_start": ["dispatch_id"],
   "dispatch.nightly": ["dispatch_id", "run_id", "status", "reason"],
   "dispatch.nightly_matched": ["dispatch_id", "run_id", "status", "reason"],

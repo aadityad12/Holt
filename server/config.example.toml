@@ -50,6 +50,11 @@ briefings_dir = "/srv/holt/briefings" # Holt exports each session's briefing her
 poll_interval_ms = 2000             # how often running sessions are checked
 own_check_interval_ms = 300000      # how often the clone of an own session is checked
 
+[terminal]
+# The terminal of each agent session keeps this much of its latest output, so a
+# viewer that connects later (or after a restart of the browser) sees it.
+ring_bytes = 2097152                # 2 MiB; 65536 to 67108864
+
 # One table per provider. `argv` is the program and its fixed arguments, run
 # with no shell. `prompt` is added as the last argument ({key} is the item's
 # key, such as owner/repo#12). A pair or own session is refused for a provider
