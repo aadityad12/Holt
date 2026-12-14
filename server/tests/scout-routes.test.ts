@@ -268,8 +268,11 @@ describe("POST /api/sync and GET /api/scout", () => {
       const items = body.inbox.flatMap((group) => group.items);
       expect(items).toHaveLength(3);
       for (const item of items) {
-        for (const key of ["patch", "pr", "post", "briefing"]) {
+        for (const key of ["patch", "pr", "post"]) {
           expect(item).not.toHaveProperty(key);
+        }
+        if ("briefing" in item) {
+          expect(item["briefing"]).toEqual({});
         }
       }
       expect(items[0]).toMatchObject({ headline: "Fix a crash" });
@@ -363,6 +366,33 @@ describe("POST /api/sync and GET /api/scout", () => {
         summary: "long secret summary",
         plan_steps: ["secret step"],
       });
+    });
+  });
+
+  it("preserves briefing presence and marks non-string briefing modes as null in summary", async () => {
+    await withScout(async (s) => {
+      const payload = dashboard({
+        inbox: [
+          {
+            id: "ready",
+            label: "Ready",
+            items: [
+              { key: "o/r#1", slug: "o__r__1", mode: "own", briefing: {} },
+              { key: "o/r#2", slug: "o__r__2", mode: "draft", briefing: { mode: null } },
+              { key: "o/r#3", slug: "o__r__3", mode: "draft", briefing: { mode: { nested: 1 } } },
+            ],
+          },
+        ],
+      });
+      s.remote.commit({ "dashboard.json": JSON.stringify(payload) });
+      await s.post();
+
+      const summaryRes = await s.request({ url: "/api/scout" });
+      expect(summaryRes.statusCode).toBe(200);
+      const items = scoutSummaryResponseSchema.parse(summaryRes.json()).inbox[0]?.items ?? [];
+      expect(items[0]?.["briefing"]).toEqual({});
+      expect(items[1]?.["briefing"]).toEqual({ mode: null });
+      expect(items[2]?.["briefing"]).toEqual({ mode: null });
     });
   });
 

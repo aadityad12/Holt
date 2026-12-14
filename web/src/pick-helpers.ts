@@ -79,14 +79,18 @@ export function itemStatus(item: InboxItem): string {
 }
 
 /**
- * Resolves the project's mode using the server's rules (`briefing.mode` wins;
- * stale top-level `item.mode` is only consulted when `briefing.mode` is absent).
- * Returns `undefined` when a present mode is unrecognized or non-string.
+ * Resolves the project's mode using the server's rules: when `briefing` is
+ * present, only `briefing.mode` is consulted (absent -> `draft`, any
+ * non-string including `null` -> unrecognized). Top-level `item.mode` is used
+ * only when no `briefing` object is present.
  */
 export function modeFromItem(item: InboxItem): SessionMode | undefined {
   const briefing = item["briefing"];
-  if (isPlainObject(briefing) && briefing["mode"] !== undefined) {
-    if (briefing["mode"] === null) {
+  if (isPlainObject(briefing)) {
+    if (!("mode" in briefing) || briefing["mode"] === undefined) {
+      return "draft";
+    }
+    if (typeof briefing["mode"] !== "string") {
       return undefined;
     }
     const fromBriefing = resolveProjectMode(briefing["mode"]);
@@ -307,11 +311,8 @@ export function unavailableProviderNote(
   sessions: SessionsResponse | null,
   sessionsError = false,
 ): string | undefined {
-  if (sessionsError) {
-    return "Session providers could not be loaded.";
-  }
   if (sessions === null) {
-    return "Checking session providers…";
+    return sessionsError ? "Session providers could not be loaded." : "Checking session providers…";
   }
   if (pickProvider(mode, sessions.providers) !== undefined) {
     return undefined;
@@ -322,7 +323,7 @@ export function unavailableProviderNote(
   if (mode === "own") {
     return "No configured provider supports read-only own sessions.";
   }
-  return "No configured provider is eligible for pair sessions.";
+  return `No configured provider is eligible for ${mode} sessions.`;
 }
 
 export interface BriefingSection {

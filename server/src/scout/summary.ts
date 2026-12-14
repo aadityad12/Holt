@@ -9,7 +9,8 @@ import type {
 export const HEAVY_ITEM_KEYS: ReadonlySet<string> = new Set(["patch", "pr", "post", "briefing"]);
 
 /** Small scalar metadata fields kept on `briefing` in the summary. */
-const SUMMARY_BRIEFING_KEYS = ["mode", "difficulty", "time_estimate"] as const;
+const SUMMARY_BRIEFING_META_KEYS = ["difficulty", "time_estimate"] as const;
+const MAX_SUMMARY_META_CHARS = 64;
 
 export type SummaryBody = Omit<ScoutSummaryResponse, "sync">;
 
@@ -47,16 +48,21 @@ function stripped(item: InboxItem): InboxItem {
   ) as InboxItem;
   const rawBriefing = item["briefing"];
   if (isPlainObject(rawBriefing)) {
-    const briefingMeta: Record<string, string | number | boolean> = {};
-    for (const key of SUMMARY_BRIEFING_KEYS) {
+    const briefingMeta: Record<string, string | number | boolean | null> = {};
+    if ("mode" in rawBriefing && rawBriefing["mode"] !== undefined) {
+      briefingMeta["mode"] =
+        typeof rawBriefing["mode"] === "string"
+          ? rawBriefing["mode"].slice(0, MAX_SUMMARY_META_CHARS)
+          : null;
+    }
+    for (const key of SUMMARY_BRIEFING_META_KEYS) {
       const value = rawBriefing[key];
       if (isScalar(value)) {
-        briefingMeta[key] = value;
+        briefingMeta[key] =
+          typeof value === "string" ? value.slice(0, MAX_SUMMARY_META_CHARS) : value;
       }
     }
-    if (Object.keys(briefingMeta).length > 0) {
-      copy["briefing"] = briefingMeta;
-    }
+    copy["briefing"] = briefingMeta;
   }
   const followup = copy["followup"];
   if (isPlainObject(followup)) {

@@ -413,7 +413,6 @@ function AppShell({
   const refreshSessions = useCallback(
     (signal: AbortSignal) => {
       const runner = loadSessions ?? ((s: AbortSignal) => fetchSessions({ signal: s }));
-      setSessionsError(false);
       return runner(signal).then(
         (nextSessions) => {
           if (!signal.aborted && !unauthorizedRef.current) {

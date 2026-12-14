@@ -156,6 +156,7 @@ function PickCard({
   const activeControllersRef = useRef<Set<AbortController>>(new Set());
   const skipTriggerRef = useRef<HTMLButtonElement | null>(null);
   const skipCancelRef = useRef<HTMLButtonElement | null>(null);
+  const wasSkipConfirmRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -172,7 +173,10 @@ function PickCard({
   useEffect(() => {
     if (skipConfirm) {
       skipCancelRef.current?.focus();
+    } else if (wasSkipConfirmRef.current) {
+      skipTriggerRef.current?.focus();
     }
+    wasSkipConfirmRef.current = skipConfirm;
   }, [skipConfirm]);
 
   const status = itemStatus(item);
@@ -302,7 +306,7 @@ function PickCard({
       if (controller.signal.aborted || !mountedRef.current) {
         return;
       }
-      navigate(`/work/${outcome.session.id}`);
+      navigate(`/work/${encodeURIComponent(outcome.session.id)}`);
     } catch (error: unknown) {
       if (controller.signal.aborted || !mountedRef.current) {
         return;
@@ -326,8 +330,10 @@ function PickCard({
 
   const cancelSkipConfirm = useCallback(() => {
     setSkipConfirm(false);
-    skipTriggerRef.current?.focus();
   }, []);
+
+  const failedRunUrl =
+    pendingState?.kind === "failed" ? safeGithubRunUrl(pendingState.action.run_url) : null;
 
   return (
     <article className="card feed-card pick-card">
@@ -363,9 +369,9 @@ function PickCard({
       {pendingState?.kind === "failed" ? (
         <div className="pick-action-error" role="alert">
           <p>{pendingState.action.error ?? "The action failed."}</p>
-          {safeGithubRunUrl(pendingState.action.run_url) !== null ? (
+          {failedRunUrl !== null ? (
             <a
-              href={safeGithubRunUrl(pendingState.action.run_url)!}
+              href={failedRunUrl}
               className="feed-link"
               target="_blank"
               rel="noopener noreferrer nofollow"
@@ -426,7 +432,7 @@ function PickCard({
 
       <div className="feed-actions pick-actions">
         {activeSession !== undefined ? (
-          <Link to={`/work/${activeSession.id}`} className="btn-link feed-link">
+          <Link to={`/work/${encodeURIComponent(activeSession.id)}`} className="btn-link feed-link">
             Open work view
           </Link>
         ) : null}
