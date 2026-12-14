@@ -111,6 +111,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
     "head_changed",
     "tree_changed",
   ],
+  "hook.event": ["event"],
   "dispatch.nightly_start": ["dispatch_id"],
   "dispatch.nightly": ["dispatch_id", "run_id", "status", "reason"],
   "dispatch.nightly_matched": ["dispatch_id", "run_id", "status", "reason"],

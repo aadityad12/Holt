@@ -4,18 +4,27 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
-import { createCredentialStatus, loadCredentials, type Credentials } from "./credentials.js";
+import {
+  createCredentialStatus,
+  loadCredentials,
+  type Credentials,
+  type FetchLike,
+} from "./credentials.js";
 import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { effectiveActions } from "./dispatch/contract.js";
 import { ActionDispatcher } from "./dispatch/dispatcher.js";
 import { PendingStore, PendingTracker } from "./dispatch/pending.js";
 import { NightlyDispatchStore, RunAgainDispatcher, RunAgainTracker } from "./dispatch/run-again.js";
+import { buildAgentApp } from "./events/routes.js";
+import { AgentEventService } from "./events/service.js";
+import { SessionTokens } from "./events/tokens.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { createTailnetIdentity } from "./identity/tailscale.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
+import { NtfyNotifier } from "./notify/ntfy.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
 import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
@@ -25,9 +34,12 @@ import { describeProvider, loadProviders } from "./sessions/providers.js";
 import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
 import {
   acquireSocketLock,
+  AGENT_GROUP,
+  AGENT_SOCKET_MODE,
   assertDistinctSocketFiles,
   closeServer,
   listenOnUnixSocket,
+  lookupGroupId,
   removeStaleSocket,
   type SocketLock,
 } from "./sockets.js";
@@ -57,6 +69,10 @@ export function splitShutdownBudget(totalMs: number): { drainMs: number; cleanup
 
 export interface RunningServer {
   app: HoltApp;
+  /** The router of the agent socket: `POST /internal/agent-event` and nothing else. */
+  agentApp: HoltApp;
+  /** Sends the phone notifications. */
+  notifier: NtfyNotifier;
   db: Db;
   /** The development TCP listener, `127.0.0.1:<port>`, when enabled. */
   devTcpAddress: string | undefined;
@@ -113,6 +129,15 @@ export interface StartOptions {
   sessionRunner?: SessionRunner;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
   briefingsSourceDir?: string;
+  /** Replaces the requests to ntfy. Tests inject one. */
+  ntfyFetch?: FetchLike;
+  /**
+   * The Unix group that owns the agent socket, which the service user must
+   * belong to. In production it defaults to `agent`, which must exist. Outside
+   * production it defaults to none (`null`): the socket keeps the service's
+   * own group.
+   */
+  agentSocketGroup?: string | null;
 }
 
 interface ShutdownParts {
@@ -218,6 +243,35 @@ export async function shutdown(parts: ShutdownParts): Promise<void> {
   }
 }
 
+/**
+ * The group id the agent socket is given, or undefined for none. In production
+ * the socket belongs to the `agent` group, which must exist: without it the
+ * agent could not reach the socket, and the hooks would fail quietly. Outside
+ * production (tests, a development machine) the socket keeps the service's own
+ * group unless a group is asked for.
+ */
+function resolveAgentSocketGroup(
+  env: NodeJS.ProcessEnv,
+  options: StartOptions,
+): number | undefined {
+  const name =
+    options.agentSocketGroup === undefined
+      ? env["NODE_ENV"] === "production"
+        ? AGENT_GROUP
+        : null
+      : options.agentSocketGroup;
+  if (name === null) {
+    return undefined;
+  }
+  const id = lookupGroupId(name);
+  if (id === undefined) {
+    throw new ConfigError([
+      `listen.agent_socket: the Unix group "${name}" does not exist, so the agent could not reach the socket (run deploy/provision.sh)`,
+    ]);
+  }
+  return id;
+}
+
 function assertDevTcpAllowed(config: HoltConfig, env: NodeJS.ProcessEnv): void {
   const problems = devTcpProblems(config.listen.dev_tcp, env);
   if (problems.length > 0) {
@@ -278,16 +332,19 @@ export async function startServer(
   // everything that decides whether the server can run is checked here. A
   // ConfigError exits 78, which the unit never restarts. The socket directory
   // and the socket itself are checked by the lock and the bind below.
+  const agentGroup = resolveAgentSocketGroup(env, options);
   const dataDir = resolveDataDir(config.data_dir);
   assertDataDirUsable(dataDir);
   const lock = acquireSocketLock(config.listen.web_socket);
   const extraServers: Server[] = [];
   let db: Db | undefined;
   let app: HoltApp | undefined;
+  let agentApp: HoltApp | undefined;
   let stopBackground: (() => Promise<unknown>) | undefined;
 
   try {
     await removeStaleSocket(config.listen.web_socket);
+    await removeStaleSocket(config.listen.agent_socket);
     db = openDatabase(dataDir);
     const result =
       options.migrationsDir === undefined ? migrate(db) : migrate(db, options.migrationsDir);
@@ -342,6 +399,14 @@ export async function startServer(
       sessions: activeWork,
       logger,
     });
+    const notifier = new NtfyNotifier({
+      baseUrl: config.ntfy.base_url,
+      topic: config.ntfy.topic,
+      publicOrigin: config.public_origin,
+      token: credentials?.ntfyToken,
+      logger,
+      ...(options.ntfyFetch === undefined ? {} : { fetchFn: options.ntfyFetch }),
+    });
     const providers = loadProviders(config.providers);
     for (const provider of providers.values()) {
       const { problems } = describeProvider(provider);
@@ -365,6 +430,9 @@ export async function startServer(
       audit,
       config: config.sessions,
       providers,
+      onUnattendedWarning: (session) => {
+        notifier.notifyInBackground({ kind: "unattended_warning", sessionId: session.id });
+      },
       logger,
     });
     const nightlyStore = new NightlyDispatchStore(db);
@@ -393,7 +461,7 @@ export async function startServer(
       sessions.stopBackground();
       pendingTracker.stop();
       runAgainTracker.stop();
-      return Promise.all([scoutSync.stop(), runsPoller.stop()]);
+      return Promise.all([scoutSync.stop(), runsPoller.stop(), agentApp?.close()]);
     };
     app = buildApp({
       db,
@@ -414,13 +482,32 @@ export async function startServer(
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
+    agentApp = buildAgentApp({
+      logger,
+      tokens: new SessionTokens(db),
+      events: new AgentEventService({
+        db,
+        audit,
+        notify: (request) => {
+          notifier.notifyInBackground(request);
+        },
+      }),
+    });
+    extraServers.push(agentApp.server);
     await app.ready();
+    await agentApp.ready();
     // Before anything listens, so the first request already sees the saved data.
     // Local files and git only: it does not wait on the network.
     await scoutSync.loadCached();
 
     await listenOnUnixSocket(app.server, config.listen.web_socket);
     logger.info({ socket: config.listen.web_socket }, "listening on unix socket");
+    // The agent's group may connect to this one, and it serves the agent hooks only.
+    await listenOnUnixSocket(agentApp.server, config.listen.agent_socket, {
+      mode: AGENT_SOCKET_MODE,
+      ...(agentGroup === undefined ? {} : { group: agentGroup }),
+    });
+    logger.info({ socket: config.listen.agent_socket }, "listening on the agent unix socket");
 
     let devTcpAddress: string | undefined;
     if (config.listen.dev_tcp !== "") {
@@ -477,6 +564,7 @@ export async function startServer(
     }
 
     const runningApp = app;
+    const runningAgentApp = agentApp;
     const runningDb = db;
     const stopRunning = stopBackground;
     const { drainMs, cleanupMs } = splitShutdownBudget(
@@ -485,6 +573,8 @@ export async function startServer(
     let closing: Promise<void> | undefined;
     return {
       app: runningApp,
+      agentApp: runningAgentApp,
+      notifier,
       db: runningDb,
       devTcpAddress,
       close: (closeOptions = {}) =>

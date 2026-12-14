@@ -14,11 +14,12 @@ export const REDACTED = "[redacted]";
 /**
  * Values that look like a credential, wherever they appear in a string:
  * GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and fine-grained
- * `github_pat_`) and ntfy access tokens (`tk_`). A match is replaced even
- * inside a longer string such as an error message or a URL.
+ * `github_pat_`), ntfy access tokens (`tk_`) and the per-session hook tokens
+ * of the agent sessions (`hst_`). A match is replaced even inside a longer
+ * string such as an error message or a URL.
  */
 export const TOKEN_PATTERN =
-  /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|tk_[A-Za-z0-9]{20,}/g;
+  /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|tk_[A-Za-z0-9]{20,}|hst_[A-Za-z0-9]{20,}/g;
 
 /**
  * Exact credential values to remove, longest first, so one value that contains

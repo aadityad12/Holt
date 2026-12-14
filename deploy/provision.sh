@@ -46,6 +46,8 @@ GUARD_DIR=/usr/local/lib/holt/guard
 GUARD_RUNNER=$GUARD_DIR/run-guard
 MANAGED_SETTINGS_DIR=/etc/claude-code/managed-settings.d
 MANAGED_SETTINGS_FILE=$MANAGED_SETTINGS_DIR/50-holt-guard.json
+# The hook that tells Holt, over /run/holt/agent.sock, what an agent session is doing.
+HOLT_HOOK=/usr/local/libexec/holt/holt-hook
 
 NTFY_PORT=2586
 NTFY_SERVE_PORT=8443
@@ -519,6 +521,9 @@ step_bridge() {
   # run any subcommand of agentctl as agent inside holt.service's cgroup, and
   # must not be able to run an arbitrary program there.
   ensure_file "$FILES_DIR/agent-exec" /usr/local/libexec/holt/agent-exec root root 0755
+  # The Claude Code hook of the agent sessions (managed settings name it, below):
+  # root's file, so the agent cannot change what it sends or where.
+  ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755
   visudo -cqf "$FILES_DIR/holt-agentctl.sudoers" >/dev/null ||
     die "the sudoers file did not pass visudo"
   ensure_file "$FILES_DIR/holt-agentctl.sudoers" /etc/sudoers.d/holt-agentctl root root 0440
@@ -607,7 +612,16 @@ step_claude_settings() {
   # every Claude Code on the machine, the owner's included: disableBypassPermissionsMode
   # means --dangerously-skip-permissions does not work for the owner either. The
   # guard hook itself is a no-op for any user but agent (see run-guard).
-  jq --arg runner "$GUARD_RUNNER" '
+  #
+  # The Holt hooks tell Holt when the agent needs the owner (Notification,
+  # PermissionRequest), has finished a turn (Stop) or is working again
+  # (UserPromptSubmit, PostToolUse). holt-hook does nothing in any Claude Code
+  # that has no HOLT_SESSION_TOKEN (the owner's own), always exits 0, and has no
+  # onFailure: block, so it can never hold the agent up.
+  jq --arg runner "$GUARD_RUNNER" --arg hook "$HOLT_HOOK" '
+    def holt($event; $matcher):
+      [{hooks: [{type: "command", command: ($hook + " " + $event), timeout: 5}]}
+        + (if $matcher == "" then {} else {matcher: $matcher} end)];
     .permissions = {"disableBypassPermissionsMode": "disable"}
     | .hooks.PreToolUse |= map(.hooks |= map(
         if (.command // "") | contains("guard.py")
@@ -615,6 +629,11 @@ step_claude_settings() {
         else .
         end
       ))
+    | .hooks.Notification = ((.hooks.Notification // []) + holt("Notification"; ""))
+    | .hooks.PermissionRequest = ((.hooks.PermissionRequest // []) + holt("PermissionRequest"; ""))
+    | .hooks.Stop = ((.hooks.Stop // []) + holt("Stop"; ""))
+    | .hooks.UserPromptSubmit = ((.hooks.UserPromptSubmit // []) + holt("Activity"; ""))
+    | .hooks.PostToolUse = ((.hooks.PostToolUse // []) + holt("Activity"; "*"))
   ' "$GUARD_DIR/settings.agent.json" >"$TMP_DIR/managed-guard.json"
   ensure_file "$TMP_DIR/managed-guard.json" "$MANAGED_SETTINGS_FILE" root root 0644
 }

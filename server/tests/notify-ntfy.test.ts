@@ -1,0 +1,175 @@
+import { describe, expect, it, vi } from "vitest";
+import { Secret, type FetchLike } from "../src/credentials.js";
+import {
+  MAX_PER_HOUR,
+  NOTIFICATION_KINDS,
+  NtfyNotifier,
+  notificationText,
+  type NtfyNotifierOptions,
+} from "../src/notify/ntfy.js";
+
+const TOKEN = "tk_abcdefghijklmnopqrstuvwxyz012345";
+const ORIGIN = "https://holt.example.ts.net";
+
+function setup(overrides: Partial<NtfyNotifierOptions> = {}) {
+  let clock = 1_000_000;
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetchFn = vi.fn<FetchLike>(async (url, init) => {
+    calls.push({ url, init });
+    return new Response(null, { status: 200 });
+  });
+  const logger = { warn: vi.fn<(fields: object, message: string) => void>() };
+  const notifier = new NtfyNotifier({
+    baseUrl: "http://127.0.0.1:2586",
+    topic: "holt-abc123",
+    publicOrigin: ORIGIN,
+    token: new Secret(TOKEN),
+    logger,
+    fetchFn,
+    now: () => clock,
+    ...overrides,
+  });
+  return {
+    notifier,
+    calls,
+    fetchFn,
+    logger,
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+}
+
+describe("what a notification says", () => {
+  it("uses fixed texts, and names a session by its key only", () => {
+    expect(notificationText("waiting", "o/r#7")).toBe("Session waiting for you (o/r#7)");
+    expect(notificationText("waiting")).toBe("Session waiting for you");
+    expect(notificationText("finished", "o/r#7")).toBe("Session finished");
+    expect(notificationText("send_failed", "o/r#7")).toBe("Send failed");
+    expect(notificationText("unattended_warning", "o/r#7")).toBe(
+      "Unattended session will stop in 5 minutes",
+    );
+    expect(notificationText("disk_full", "o/r#7")).toBe("Disk almost full");
+  });
+
+  it("sends the topic, the token, the title, the priority, the tags and a link to the session", async () => {
+    const { notifier, calls } = setup();
+    for (const [index, kind] of NOTIFICATION_KINDS.entries()) {
+      await expect(
+        notifier.notify({ kind, sessionId: `holt-0000000${index}`, key: "o/r#7" }),
+      ).resolves.toBe("sent");
+    }
+    expect(calls).toHaveLength(NOTIFICATION_KINDS.length);
+    for (const [index, call] of calls.entries()) {
+      expect(call.url).toBe("http://127.0.0.1:2586/holt-abc123");
+      expect(call.init).toMatchObject({ method: "POST", redirect: "error", cache: "no-store" });
+      const headers = call.init.headers as Record<string, string>;
+      expect(headers["Authorization"]).toBe(`Bearer ${TOKEN}`);
+      expect(headers["Click"]).toBe(`${ORIGIN}/work/holt-0000000${index}`);
+      expect(headers["Title"]).toMatch(/^Holt/);
+      expect(["default", "high", "urgent"]).toContain(headers["Priority"]);
+      expect(headers["Tags"]).toMatch(/^[a-z_]+$/);
+    }
+  });
+
+  it("links the box's own warnings to the app", async () => {
+    const { notifier, calls } = setup();
+    await notifier.notify({ kind: "disk_full" });
+    expect((calls[0]!.init.headers as Record<string, string>)["Click"]).toBe(`${ORIGIN}/`);
+  });
+});
+
+describe("when nothing is sent", () => {
+  it("without a topic or without the token", async () => {
+    for (const overrides of [{ topic: "" }, { token: undefined }]) {
+      const { notifier, fetchFn } = setup(overrides);
+      expect(notifier.enabled).toBe(false);
+      await expect(notifier.notify({ kind: "finished", sessionId: "holt-00000001" })).resolves.toBe(
+        "disabled",
+      );
+      expect(fetchFn).not.toHaveBeenCalled();
+    }
+  });
+
+  it("the same kind for the same session within a minute; other kinds and sessions are not held", async () => {
+    const { notifier, advance, calls } = setup();
+    const a = "holt-0000000a";
+    const b = "holt-0000000b";
+    expect(await notifier.notify({ kind: "waiting", sessionId: a })).toBe("sent");
+    expect(await notifier.notify({ kind: "waiting", sessionId: a })).toBe("throttled");
+    expect(await notifier.notify({ kind: "finished", sessionId: a })).toBe("sent");
+    expect(await notifier.notify({ kind: "waiting", sessionId: b })).toBe("sent");
+    advance(59_999);
+    expect(await notifier.notify({ kind: "waiting", sessionId: a })).toBe("throttled");
+    advance(1);
+    expect(await notifier.notify({ kind: "waiting", sessionId: a })).toBe("sent");
+    expect(calls).toHaveLength(4);
+    expect(notifier.stats()).toEqual({ sent: 4, failed: 0, throttled: 2, dropped: 0 });
+  });
+
+  it("more than 30 an hour: the 31st is dropped and counted, and the minute rule does not count", async () => {
+    const { notifier, advance, logger } = setup();
+    for (let n = 0; n < MAX_PER_HOUR; n += 1) {
+      expect(
+        await notifier.notify({
+          kind: "waiting",
+          sessionId: `holt-${n.toString(16).padStart(8, "0")}`,
+        }),
+      ).toBe("sent");
+    }
+    expect(await notifier.notify({ kind: "finished", sessionId: "holt-ffffffff" })).toBe("dropped");
+    expect(await notifier.notify({ kind: "disk_full" })).toBe("dropped");
+    expect(notifier.stats()).toMatchObject({ sent: 30, dropped: 2 });
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "finished", dropped: 1 }),
+      expect.stringContaining("hourly limit"),
+    );
+    advance(3_600_000);
+    expect(await notifier.notify({ kind: "finished", sessionId: "holt-ffffffff" })).toBe("sent");
+  });
+});
+
+describe("when ntfy does not answer", () => {
+  it("reports failed, logs it, and never throws", async () => {
+    const failures: FetchLike[] = [
+      async () => {
+        throw new Error("connect ECONNREFUSED");
+      },
+      async () => new Response("denied", { status: 403 }),
+    ];
+    for (const fetchFn of failures) {
+      const { notifier, logger } = setup({ fetchFn });
+      await expect(notifier.notify({ kind: "finished", sessionId: "holt-00000001" })).resolves.toBe(
+        "failed",
+      );
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(notifier.stats().failed).toBe(1);
+    }
+  });
+
+  it("gives up on a request that never answers", async () => {
+    const { notifier } = setup({
+      timeoutMs: 20,
+      fetchFn: (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          (init.signal as AbortSignal).addEventListener("abort", () => {
+            reject(new Error("aborted"));
+          });
+        }),
+    });
+    await expect(notifier.notify({ kind: "finished", sessionId: "holt-00000001" })).resolves.toBe(
+      "failed",
+    );
+  });
+
+  it("does not let a background notification reject", async () => {
+    const { notifier } = setup({
+      fetchFn: async () => {
+        throw new Error("boom");
+      },
+    });
+    notifier.notifyInBackground({ kind: "finished", sessionId: "holt-00000001" });
+    await notifier.idle();
+    expect(notifier.stats().failed).toBe(1);
+  });
+});

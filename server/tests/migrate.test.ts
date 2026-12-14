@@ -350,14 +350,16 @@ describe("migrations", () => {
         "0006_workspaces.sql",
         "0007_pending_canonical_key.sql",
         "0008_sessions.sql",
+        "0009_agent_events.sql",
       ]);
-      expect(result.version).toBe(8);
+      expect(result.version).toBe(9);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
       // sqlite_sequence is SQLite's own table for the audit table's AUTOINCREMENT.
       expect(tables).toEqual([
         { name: "active_work" },
+        { name: "agent_events" },
         { name: "agent_sessions" },
         { name: "audit" },
         { name: "meta" },
@@ -365,6 +367,7 @@ describe("migrations", () => {
         { name: "pairing_codes" },
         { name: "pending_actions" },
         { name: "schema_migrations" },
+        { name: "session_tokens" },
         { name: "sessions" },
         { name: "sqlite_sequence" },
         { name: "workspaces" },
@@ -377,11 +380,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(8);
+      expect(migrate(db).applied).toHaveLength(9);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(8);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 8 });
+      expect(second.version).toBe(9);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 9 });
     } finally {
       db.close();
     }

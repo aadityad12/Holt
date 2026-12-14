@@ -745,6 +745,89 @@ check_holt_web() {
 # end check_holt_web
 check_holt_web
 
+# --- the agent hook socket and the hook (#18) --------------------------------
+# begin check_agent_hooks
+# agent.sock is the one door the agent has into Holt: 0660 holt:agent, and it
+# serves only POST /internal/agent-event, with the session's own token. The web
+# socket stays closed to agent (checked in check_holt_web).
+HOLT_AGENT_SOCKET=/run/holt/agent.sock
+HOLT_HOOK=/usr/local/libexec/holt/holt-hook
+HOLT_NO_TOKEN='hst_0000000000000000000000000000000000000000000000000000000000000000'
+check_agent_hooks() {
+  local mode code path event rc
+  if ! sudo test -S "$HOLT_AGENT_SOCKET"; then
+    fail "holt agent socket exists ($HOLT_AGENT_SOCKET; is the holt service running?)"
+    return
+  fi
+  mode=$(sudo stat -c '%F %a %U:%G' "$HOLT_AGENT_SOCKET" 2>/dev/null || true)
+  if [[ $mode == "socket 660 holt:agent" ]]; then
+    pass "$HOLT_AGENT_SOCKET is 0660 holt:agent"
+  else
+    fail "$HOLT_AGENT_SOCKET is 0660 holt:agent (got ${mode:-missing})"
+  fi
+  # agent may enter /run/holt to reach agent.sock, so what keeps it from the web
+  # socket is the socket's own mode, and it cannot change anything in the folder.
+  mode=$(sudo stat -c '%F %a %U:%G' "$HOLT_WEB_SOCKET" 2>/dev/null || true)
+  if [[ $mode == "socket 600 holt:holt" ]]; then
+    pass "$HOLT_WEB_SOCKET is 0600 holt:holt"
+  else
+    fail "$HOLT_WEB_SOCKET is 0600 holt:holt (got ${mode:-missing})"
+  fi
+  expect_fail "agent cannot create files in /run/holt" as_agent touch /run/holt/.verify-probe
+  # The agent socket answers 404 to everything but the event route.
+  for path in /api/status /api/sessions /healthz /; do
+    code=$(as_agent curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+      --unix-socket "$HOLT_AGENT_SOCKET" "http://localhost$path" 2>/dev/null)
+    if [[ $code == 404 ]]; then
+      pass "the agent socket answers 404 for $path"
+    else
+      fail "the agent socket answers 404 for $path (got ${code:-no answer})"
+    fi
+  done
+  code=$(as_agent curl -s -o /dev/null -w '%{http_code}' --max-time 5 --unix-socket "$HOLT_AGENT_SOCKET" \
+    -X POST -H 'Content-Type: application/json' -d '{}' http://localhost/internal/agent-event 2>/dev/null)
+  if [[ $code == 401 ]]; then
+    pass "the agent socket refuses an event with no token (401)"
+  else
+    fail "the agent socket refuses an event with no token (got ${code:-no answer})"
+  fi
+  # The hook is root's, and managed settings name it for the events Holt needs.
+  mode=$(sudo stat -c '%F %a %U:%G' "$HOLT_HOOK" 2>/dev/null || true)
+  if [[ $mode == "regular file 755 root:root" ]]; then
+    pass "holt-hook is a regular file, 0755 root:root"
+  else
+    fail "holt-hook is a regular file, 0755 root:root (got ${mode:-missing})"
+  fi
+  expect_fail "agent cannot write holt-hook" as_agent test -w "$HOLT_HOOK"
+  for event in Notification PermissionRequest Stop; do
+    if jq -e --arg e "$event" --arg c "$HOLT_HOOK $event" \
+      '[(.hooks[$e] // [])[].hooks[] | select(.command == $c)] | length == 1' \
+      "$MANAGED_SETTINGS" >/dev/null 2>&1; then
+      pass "Claude Code managed settings run holt-hook for $event"
+    else
+      fail "Claude Code managed settings run holt-hook for $event"
+    fi
+  done
+  # A hook never holds the agent up: no token, or a token Holt refuses, exits 0.
+  rc=0
+  as_agent env -u HOLT_SESSION_TOKEN -u HOLT_SESSION_ID "$HOLT_HOOK" Stop </dev/null >/dev/null 2>&1 || rc=$?
+  if [[ $rc == 0 ]]; then
+    pass "holt-hook exits 0 and sends nothing with no session token"
+  else
+    fail "holt-hook exits 0 and sends nothing with no session token (exit $rc)"
+  fi
+  rc=0
+  as_agent env HOLT_SESSION_ID=holt-00000000 "HOLT_SESSION_TOKEN=$HOLT_NO_TOKEN" "$HOLT_HOOK" Stop \
+    <<<'{}' >/dev/null 2>&1 || rc=$?
+  if [[ $rc == 0 ]]; then
+    pass "holt-hook exits 0 when Holt refuses its token"
+  else
+    fail "holt-hook exits 0 when Holt refuses its token (exit $rc)"
+  fi
+}
+# end check_agent_hooks
+check_agent_hooks
+
 echo
 if ((FAILED)); then
   echo "Some checks FAILED."
