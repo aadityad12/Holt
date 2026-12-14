@@ -210,8 +210,15 @@ It is registered via a drop-in at
 settings cannot override, and which leaves any existing `managed-settings.json`
 alone). The hook runs `/usr/local/lib/holt/guard/run-guard`, a root-owned
 Python `-I` wrapper that enforces `guard.py --profile agent` **only** when the
-effective user is `agent`, so your own Claude Code sessions on the same machine
-are unaffected.
+effective user is `agent`, so the guard does not touch your own Claude Code
+sessions on the same machine.
+
+Managed settings cannot be limited to one user, though, so the drop-in's one
+other setting applies **machine-wide, to your own Claude Code too**:
+`permissions.disableBypassPermissionsMode` is `"disable"`, which means
+`--dangerously-skip-permissions` and the `bypassPermissions` mode do not work for
+you on this box either. The pinned file's `permissions.deny` list is left out so
+that nothing else changes for you.
 
 The guard is defense in depth for Claude Code (it blocks `git push`, GitHub
 writes, `sudo`, and Holt paths, though shell-level hooks have inherent limits;

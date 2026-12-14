@@ -232,14 +232,27 @@ const providerArg = (): z.ZodString =>
   str()
     .min(1, { error: "must not be empty" })
     .max(MAX_ARG_CHARS, { error: `must be at most ${MAX_ARG_CHARS} characters` })
-    .refine((value) => !value.includes("\0"), { error: "must not hold a NUL byte" });
+    .refine((value) => !value.includes("\0"), { error: "must not hold a NUL byte" })
+    // tmux reads an argument that ends in ";" as the end of its command.
+    .refine((value) => !value.endsWith(";"), { error: "must not end with a semicolon" });
+
+/** The program of a provider: an absolute path, or a bare name found on the agent's PATH. */
+const isProgram = (value: string | undefined): boolean =>
+  value !== undefined &&
+  !value.startsWith("-") &&
+  !value.includes("=") &&
+  (value.startsWith("/") || !value.includes("/"));
 
 const providerSchema = z.strictObject({
   /** The program and its fixed arguments, run as an argument list and never by a shell. */
   argv: z
     .array(providerArg(), { error: "must be a list of arguments" })
     .min(1, { error: "must name the program to run" })
-    .max(MAX_PROVIDER_ARGS, { error: `must be at most ${MAX_PROVIDER_ARGS} arguments` }),
+    .max(MAX_PROVIDER_ARGS, { error: `must be at most ${MAX_PROVIDER_ARGS} arguments` })
+    .refine((value) => isProgram(value[0]), {
+      error:
+        "the program must be an absolute path or a bare name (not a relative path such as bin/claude, not starting with a dash)",
+    }),
   /** The first message, with `{key}` for the item's key. Empty for none. */
   prompt: str()
     .max(MAX_PROMPT_CHARS, { error: `must be at most ${MAX_PROMPT_CHARS} characters` })

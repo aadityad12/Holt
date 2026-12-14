@@ -116,16 +116,17 @@ describe("createSessionRunner", () => {
   );
 
   it("says what agentctl said went wrong, without secrets or control characters", async () => {
+    // Built at run time, so no token-shaped literal is in the file.
+    const token = ["ghp", "a".repeat(36)].join("_");
     const failure = Object.assign(new Error("Command failed"), {
-      stderr:
-        "usage: agentctl start\nagentctl: no tmux\u0007 ghp_abcdefghijklmnopqrstuvwxyz0123456789ab\n",
+      stderr: `usage: agentctl start\nagentctl: no tmux\u0007 ${token}\n`,
     });
     const { runner } = runnerWith(failure);
     const error = await runner.stop(ID).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(AgentctlError);
     const message = (error as Error).message;
     expect(message).toContain("agentctl stop failed: agentctl: no tmux?");
-    expect(message).not.toContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789ab");
+    expect(message).not.toContain(token);
     expect(message).not.toContain("usage:");
   });
 

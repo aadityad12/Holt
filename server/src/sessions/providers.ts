@@ -17,6 +17,11 @@ const DENIED_FLAGS: ReadonlySet<string> = new Set([
   "--yolo",
   "--full-auto",
   "--dangerously-bypass-approvals-and-sandbox",
+  // Claude Code: tools it may use without asking.
+  "--allowedTools",
+  "--allowed-tools",
+  // Codex: a profile of the user's own config can set any policy.
+  "--profile",
 ]);
 
 /** A Codex `-c key=value` that sets how it asks or what it may touch. */
@@ -33,14 +38,18 @@ const DENIED_PERMISSION_MODES: ReadonlySet<string> = new Set([
 
 /**
  * The denied flags in `argv`, each once, as written. `--permission-mode` is
- * denied for three of its values, as two arguments or as one with `=`.
+ * denied for four of its values, as two arguments or as one with `=`. A flag is
+ * split from its value at the first `=` only, so a value that holds more of them
+ * (`--config=foo={approval_policy="never"}`) is kept whole.
  */
 export function deniedFlags(argv: readonly string[]): string[] {
   const found = new Set<string>();
   argv.forEach((arg, index) => {
-    const [flag, inline] = arg.split("=", 2);
+    const equals = arg.indexOf("=");
+    const flag = equals < 0 ? arg : arg.slice(0, equals);
+    const inline = equals < 0 ? undefined : arg.slice(equals + 1);
     const value = inline ?? argv[index + 1];
-    if (DENIED_FLAGS.has(flag!) || /^-[^-]*p/.test(arg)) {
+    if (DENIED_FLAGS.has(flag) || /^-[^-]*p/.test(arg)) {
       found.add(arg);
     } else if (
       flag === PERMISSION_MODE_FLAG &&
@@ -66,8 +75,9 @@ export function deniedFlags(argv: readonly string[]): string[] {
       (/^-c[^-]/.test(arg) && CODEX_POLICY_SETTING.test(arg))
     ) {
       found.add(arg);
-    } else if (index > 0 && (arg === "exec" || (index === 1 && arg === "e"))) {
-      // Codex's one-shot run, which asks for nothing.
+    } else if (index > 0 && (arg === "exec" || arg === "e")) {
+      // Codex's one-shot run (`e` is its alias), which asks for nothing. It may
+      // come after global flags, such as `codex --model o3 e`.
       found.add(arg);
     }
   });
@@ -80,10 +90,6 @@ export interface Provider {
   prompt: string;
   supportsReadOnly: boolean;
   readOnlyArgs: readonly string[];
-  /** Denied flags in `argv`. */
-  deniedInArgv: readonly string[];
-  /** Denied flags in `read_only_args`. */
-  deniedInReadOnlyArgs: readonly string[];
 }
 
 export type Providers = ReadonlyMap<string, Provider>;
@@ -97,8 +103,6 @@ export function loadProviders(config: HoltConfig["providers"]): Providers {
       prompt: provider.prompt,
       supportsReadOnly: provider.supports_read_only,
       readOnlyArgs: provider.read_only_args,
-      deniedInArgv: deniedFlags(provider.argv),
-      deniedInReadOnlyArgs: deniedFlags(provider.read_only_args),
     });
   }
   return providers;

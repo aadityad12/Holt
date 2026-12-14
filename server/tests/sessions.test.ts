@@ -1920,3 +1920,107 @@ describe("own: changes the first look cannot see", () => {
     });
   });
 });
+
+describe("a start that fails or races a stop", () => {
+  it("asks tmux to stop a session whose start call failed, in case it was made", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY);
+      s.runner.failStart = "agentctl start failed: agentctl did not finish in time";
+      const outcome = await s.manager.start({ key: KEY, provider: "claude" }, OWNER);
+      expect(outcome).toMatchObject({ ok: false, status: 502 });
+      const [row] = s.sessionRows() as { id: string }[];
+      expect(s.runner.stop).toHaveBeenCalledWith(row!.id);
+    });
+  });
+
+  it("still ends the session when that stop fails too", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY);
+      s.runner.failStart = "agentctl start failed: timeout";
+      s.runner.failStop = "agentctl stop failed: no tmux";
+      const outcome = await s.manager.start({ key: KEY, provider: "claude" }, OWNER);
+      expect(outcome).toMatchObject({ ok: false, status: 502 });
+      expect(s.sessionRows()).toMatchObject([{ status: "ended", end_reason: "start_failed" }]);
+    });
+  });
+
+  it("asks tmux to stop the session when the agent cannot be started on attach", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      s.runner.failStart = "agentctl start failed: timeout";
+      await s.manager.attachViewer(session.id, "a");
+      expect(s.runner.stop).toHaveBeenCalledWith(session.id);
+    });
+  });
+
+  it("removes the exported briefing of a draft session that could not be started", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY);
+      s.runner.failStart = "agentctl start failed: no tmux";
+      await s.manager.start({ key: KEY, provider: "claude" }, OWNER);
+      expect(readdirSync(s.briefingsDir)).toEqual([]);
+    });
+  });
+
+  it("does not start the agent of an own session that was stopped while its clone was read", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "own" });
+      const session = await s.startSession();
+      let stopped: Promise<unknown> | undefined;
+      s.clones.runner.workspaceStatus.mockImplementationOnce(async (repo) => {
+        // After this call returns to launch(), as a stop request that arrives later.
+        stopped = Promise.resolve().then(() => s.manager.stop(session.id, OWNER));
+        return { ...s.clones.state.status, origin_url: `https://github.com/${repo}` };
+      });
+      const outcome = await s.manager.attachViewer(session.id, "a");
+      await stopped;
+      expect(outcome).toMatchObject({ ok: false, status: 409 });
+      expect(s.runner.start).not.toHaveBeenCalled();
+      expect(s.manager.get(session.id)).toMatchObject({ status: "ended", end_reason: "stopped" });
+    });
+  });
+
+  it("leaves a session that a stop began on while tmux was asked about it", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY);
+      const session = await s.startSession();
+      let stopped: Promise<unknown> | undefined;
+      s.runner.status.mockImplementationOnce(async (id) => {
+        stopped = s.manager.stop(id, OWNER);
+        // What tmux said before the stop: the agent is gone.
+        return { name: id, state: "dead", exit_code: 1 };
+      });
+      await s.manager.tick();
+      await stopped;
+      expect(s.manager.get(session.id)).toMatchObject({ status: "ended", end_reason: "stopped" });
+      expect(s.rows("session.exit")).toEqual([]);
+    });
+  });
+
+  it("reads a session again before it stops it as unattended", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      s.addItem("p/q#1", { mode: "pair" });
+      const first = await s.startSession(KEY);
+      const second = await s.startSession("p/q#1");
+      for (const one of [first, second]) {
+        await s.manager.attachViewer(one.id, "tab");
+        s.manager.detachViewer(one.id, "tab");
+      }
+      s.h.advance(31 * 60_000);
+      // While the first is being stopped, a viewer comes and leaves the other:
+      // its clock starts over, which the list taken before does not show.
+      s.runner.stop.mockImplementationOnce(async (id) => {
+        const other = id === first.id ? second.id : first.id;
+        await s.manager.attachViewer(other, "late");
+        s.manager.detachViewer(other, "late");
+        s.runner.sessions.delete(id);
+      });
+      await s.manager.tick();
+      const states = [first, second].map((one) => s.manager.get(one.id)?.status);
+      expect(states.sort()).toEqual(["ended", "running"]);
+      expect(s.runner.stop).toHaveBeenCalledTimes(1);
+    });
+  });
+});

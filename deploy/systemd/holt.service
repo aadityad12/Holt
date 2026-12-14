@@ -60,6 +60,13 @@ UMask=0077
 # NoNewPrivileges is deliberately NOT set. Holt runs `sudo agentctl` to reach
 # the agent user (see #2), and NoNewPrivileges=yes would stop sudo from
 # working. The sudoers rule limits holt to that one program instead.
+# Everything agentctl can be made to do runs here as agent, so it holds no way to
+# run a program of the agent's (what a session runs is agent-exec, which sudoers
+# does not name, started by tmux in holt-tmux.service). The one command that
+# leaves a tmux client in this cgroup, `agentctl attach`, sets no_new_privs on
+# itself before it runs tmux, as a server may tell an attached client to run a
+# command (detach-client -E, lock-command): that command cannot use sudo or any
+# other setuid program.
 ProtectSystem=strict
 # The agent sessions (#14) are not in this unit: they run in the tmux server of
 # holt-tmux.service, as agent, in a cgroup and a /tmp and /home of their own.

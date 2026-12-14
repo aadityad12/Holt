@@ -53,10 +53,13 @@ own_check_interval_ms = 300000      # how often the clone of an own session is c
 # One table per provider. `argv` is the program and its fixed arguments, run
 # with no shell. `prompt` is added as the last argument ({key} is the item's
 # key, such as owner/repo#12). A pair or own session is refused for a provider
-# whose arguments turn permission prompts off (--dangerously-skip-permissions,
-# -p, --print, --yolo, --full-auto, --permission-mode bypassPermissions,
-# acceptEdits or auto, --dangerously-bypass-approvals-and-sandbox). An own
-# session needs supports_read_only = true and adds read_only_args.
+# whose arguments turn permission prompts off or hand the agent a wider policy
+# (--dangerously-skip-permissions, -p, --print, --yolo, --full-auto,
+# --dangerously-bypass-approvals-and-sandbox, --permission-mode bypassPermissions,
+# acceptEdits, auto or dontAsk, --allowedTools, --settings, --profile, codex's
+# -a never, -s danger-full-access, -c approval_policy=..., exec and e). The
+# program is an absolute path or a bare name, and no argument ends with ";".
+# An own session needs supports_read_only = true and adds read_only_args.
 [providers.claude]
 argv = ["/opt/holt/agent-cli/bin/claude"]
 prompt = "/contribute {key}"

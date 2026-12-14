@@ -19,12 +19,14 @@ Subcommands:
     list                            print the holt-* sessions as JSON
     status <name>                   print one session's state as JSON
     capture <name>                  print the session's screen and scrollback
-    attach <name>                   attach the terminal to the session
+    attach <name>                   attach the terminal to the session (with
+                                    no_new_privs set first)
 
 Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
 
 import contextlib
+import ctypes
 import errno
 import hashlib
 import json
@@ -68,9 +70,12 @@ TMUX_CONF_TRUSTED_UIDS = (0,)
 # Where provision.sh installs the unit that runs the server.
 TMUX_UNIT = "/etc/systemd/system/holt-tmux.service"
 TMUX_TIMEOUT_SECONDS = 20
-# What tmux runs for a session: this file, through `agentctl _exec`.
+# What tmux runs for a session: agent-exec, installed beside this file. It is not
+# a subcommand of agentctl, because the sudo rule lets holt run any subcommand
+# (and so anything in this file) as agent inside the Holt service's cgroup.
 AGENTCTL_SELF = os.path.abspath(__file__)
-# The variables of a session are handed over in a file, read by `agentctl _exec`.
+AGENT_EXEC = os.path.join(os.path.dirname(AGENTCTL_SELF), "agent-exec")
+# The variables of a session are handed over in a file, read by agent-exec.
 ENV_FILE = re.compile(r"\.env-[A-Za-z0-9_]{6,32}")
 ENV_FILE_PREFIX = ".env-"
 ENV_FILE_MAX_AGE_SECONDS = 300
@@ -631,6 +636,9 @@ class Clone:
         self.pinned = pinned
         self.home = home
         self.runner = runner
+        # Set by dirty() when a submodule is in a merge conflict, and so was not
+        # set aside: git status must not run then, as it would open its config.
+        self.unsafe_to_status = False
 
     def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
         argv = [
@@ -667,7 +675,10 @@ class Clone:
     def dirty(self) -> bool:
         links = self.gitlinks()
         if None in links.values():
-            return True  # a submodule in a merge conflict
+            # A submodule in a merge conflict cannot be set aside, so no git
+            # status may run in this clone (see porcelain_sha256).
+            self.unsafe_to_status = True
+            return True
         # git opens a submodule, and reads its config, to compare it, whatever
         # --ignore-submodules says. It leaves alone an entry marked skip-worktree.
         self.set_aside(list(links))
@@ -776,7 +787,17 @@ class Clone:
     def porcelain_sha256(self) -> str:
         """A digest of the status of the work tree, so a tree that was dirty and is
         dirty in another way is told apart. Call after dirty(), which sets aside the
-        submodules."""
+        submodules.
+
+        When a submodule is in a merge conflict it could not be set aside, and git
+        status would open its config. The digest is then taken of the index entries
+        (`ls-files --stage`), which never enter a submodule; it still changes when
+        the conflict is resolved or a path is staged."""
+        if self.unsafe_to_status:
+            staged = self.run("ls-files", "--stage", "-z")
+            return hashlib.sha256(
+                b"index\0" + staged.stdout.encode("utf-8", "replace")
+            ).hexdigest()
         result = self.run(
             "status",
             "--porcelain=v2",
@@ -1139,10 +1160,17 @@ def read_session_request(stream=None) -> tuple[list[str], dict[str, str]]:
             raise ArgumentError("argv holds something that is not text")
         if len(argument.encode("utf-8", "surrogatepass")) > MAX_ARG_BYTES:
             raise ArgumentError("an argument is too long")
-    # `env` runs the program: a name with "=" would be read as a variable, and a
-    # dash as an option.
-    if not argv[0] or argv[0].startswith("-") or "=" in argv[0]:
-        raise ArgumentError("the program is not a plain name or path")
+    # agent-exec runs the program: a dash would be read as an option, an "=" is
+    # never part of a program name, and a path relative to the clone (`bin/claude`)
+    # would run a program of the repository. It is an absolute path, or a bare name
+    # looked up on the fixed PATH.
+    if (
+        not argv[0]
+        or argv[0].startswith("-")
+        or "=" in argv[0]
+        or ("/" in argv[0] and not argv[0].startswith("/"))
+    ):
+        raise ArgumentError("the program is not a plain name or an absolute path")
     return argv, check_env_values(env)
 
 
@@ -1264,84 +1292,6 @@ def check_env_values(env: object) -> dict[str, str]:
     return env
 
 
-def read_env_file(path: str) -> dict[str, str]:
-    """Reads a variable file written by write_env_file, and removes it.
-
-    Opened from the socket folder without following a link, and refused unless it
-    is agent's own regular file that nobody else can read. It is removed before it
-    is parsed, so a session never leaves its variables on disk.
-    """
-    directory, name = os.path.split(path)
-    if (
-        not ENV_FILE.fullmatch(name)
-        or not directory.startswith("/")
-        or directory != os.path.normpath(directory)
-    ):
-        raise ArgumentError("the variable file is not one of agentctl's")
-    # Whichever folder it is in, it must be one only this user can write to.
-    check_private_directory(directory)
-    dir_fd = open_directory(directory, directory)
-    if dir_fd is None:
-        raise Failure(f"{directory} does not exist")
-    try:
-        try:
-            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-        except OSError as error:
-            raise Failure("the variable file cannot be opened") from error
-        try:
-            info = os.fstat(fd)
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or info.st_mode & 0o077
-                or info.st_size > MAX_REQUEST_BYTES
-            ):
-                raise Failure("the variable file is not agent's own private file")
-            data = os.read(fd, MAX_REQUEST_BYTES + 1)
-        finally:
-            os.close(fd)
-            try:
-                os.unlink(name, dir_fd=dir_fd)
-            except OSError:
-                pass
-    finally:
-        os.close(dir_fd)
-    try:
-        env = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as error:
-        raise ArgumentError("the variable file is not JSON") from error
-    return check_env_values(env)
-
-
-def cmd_handover(args: list[str], runner, root: str) -> int:
-    """`agentctl _exec <variable file> -- <program> [argument...]`: what tmux runs.
-
-    Meant for tmux alone: the file must be one only agent could have written, so
-    no other caller has one to give. It replaces itself with the program, with the
-    fixed environment of tmux_env() and the variables of the file.
-    """
-    if len(args) < 3 or args[1] != "--":
-        return fail("_exec takes <variable file> -- <program> [argument...]")
-    try:
-        env = read_env_file(args[0])
-    except ArgumentError as error:
-        return fail(str(error))
-    program = args[2:]
-    if not program[0] or program[0].startswith("-") or "=" in program[0]:
-        return fail("the program is not a plain name or path")
-    environment = {**tmux_env(), **env}
-    # Looked up on the fixed PATH, not on the one agentctl was started with.
-    try:
-        os.execvpe(program[0], program, environment)
-    except FileNotFoundError:
-        print(f"agentctl: {program[0]}: not found", file=sys.stderr)
-        return 127
-    except OSError as error:
-        print(f"agentctl: {program[0]}: {error.strerror}", file=sys.stderr)
-        return 126
-    return 1  # not reached
-
-
 def cmd_start(args: list[str], runner, root: str) -> int:
     if len(args) != 3:
         return fail("start takes <name> <dir> <provider>")
@@ -1374,33 +1324,36 @@ def cmd_start(args: list[str], runner, root: str) -> int:
     env_path = write_env_file(env)
     # remain-on-exit keeps the pane after the program ends, so its exit code can
     # be read; it is set in the same command as the new session, so even a
-    # program that ends at once is kept. The program runs through `agentctl _exec`,
-    # which reads the variables from the file and removes it, with no shell.
-    result = run_tmux(
-        runner,
-        "set-window-option",
-        "-g",
-        "remain-on-exit",
-        "on",
-        ";",
-        "new-session",
-        "-d",
-        "-s",
-        name,
-        "-n",
-        provider,
-        "-c",
-        directory,
-        "--",
-        sys.executable,
-        "-I",
-        AGENTCTL_SELF,
-        "_exec",
-        env_path,
-        "--",
-        *argv,
-        conf=autostart,
-    )
+    # program that ends at once is kept. The program runs through agent-exec, which
+    # tmux (as agent, in holt-tmux.service) runs itself: it reads the variables
+    # from the file and removes it, with no shell and no sudo.
+    try:
+        result = run_tmux(
+            runner,
+            "set-window-option",
+            "-g",
+            "remain-on-exit",
+            "on",
+            ";",
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "-n",
+            provider,
+            "-c",
+            directory,
+            "--",
+            AGENT_EXEC,
+            env_path,
+            "--",
+            *argv,
+            conf=autostart,
+        )
+    except BaseException:
+        # A timeout or an error must not leave the 0600 variable file behind.
+        remove_quietly(env_path)
+        raise
     if result.returncode != 0:
         remove_quietly(env_path)
         if autostart:
@@ -1489,6 +1442,24 @@ def attach_env() -> dict[str, str]:
     return env
 
 
+PR_SET_NO_NEW_PRIVS = 38
+
+
+def set_no_new_privs() -> None:
+    """Forbids this process, and what it runs, to gain privilege with exec.
+
+    The tmux client that `attach` runs is a process of whoever called, and a
+    server can tell an attached client to run a command (`detach-client -E`,
+    `lock-command`). Where the caller's own unit has no NoNewPrivileges (the Holt
+    service, which needs sudo), that command must not be able to use a setuid
+    program such as sudo.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise Failure(f"could not set no_new_privs: {os.strerror(error)}")
+
+
 def cmd_attach(args: list[str], runner, root: str) -> int:
     if len(args) != 1:
         return fail("attach takes exactly one name")
@@ -1498,6 +1469,7 @@ def cmd_attach(args: list[str], runner, root: str) -> int:
         return fail(str(error))
     # Replaces agentctl: the terminal is tmux's from here on.
     check_socket_dir()
+    set_no_new_privs()
     os.execve(TMUX, tmux_command("attach-session", "-t", f"={name}"), attach_env())
     return 1  # not reached
 
@@ -1512,7 +1484,6 @@ COMMANDS = {
     "status": cmd_status,
     "capture": cmd_capture,
     "attach": cmd_attach,
-    "_exec": cmd_handover,
 }
 
 
@@ -1521,11 +1492,10 @@ def main(argv: list[str], runner=run_command, root: str = WORKSPACE_ROOT) -> int
     line and the environment cannot change them."""
     if not argv:
         return fail("missing subcommand")
-    # `_exec` carries the whole command of a session.
-    if len(argv) > (MAX_SESSION_ARGS + 3 if argv[0] == "_exec" else MAX_ARGS):
+    if len(argv) > MAX_ARGS:
         return fail("too many arguments")
     name, args = argv[0], argv[1:]
-    if (not SUBCOMMAND.fullmatch(name) and name != "_exec") or name not in COMMANDS:
+    if not SUBCOMMAND.fullmatch(name) or name not in COMMANDS:
         return fail("unknown subcommand")
     try:
         return COMMANDS[name](args, runner, root)

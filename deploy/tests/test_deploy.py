@@ -24,6 +24,7 @@ from unittest import mock
 DEPLOY = Path(__file__).resolve().parent.parent
 FILES = DEPLOY / "files"
 AGENTCTL = FILES / "agentctl"
+AGENT_EXEC = FILES / "agent-exec"
 GUARD_HOOK = FILES / "holt-guard-hook"
 SUDOERS = FILES / "holt-agentctl.sudoers"
 PROVISION = DEPLOY / "provision.sh"
@@ -137,6 +138,7 @@ class SudoersTest(unittest.TestCase):
         self.assertEqual(
             rules, ["holt ALL=(agent) NOPASSWD: /usr/local/libexec/holt/agentctl *"]
         )
+        self.assertNotIn("agent-exec", SUDOERS.read_text())
 
 
 class ProvisionSafetyTest(unittest.TestCase):
@@ -985,6 +987,7 @@ class VerifyBoundaryCredentialsTest(unittest.TestCase):
 
 
 agentctl = load_script_module("holt_agentctl", AGENTCTL)
+agent_exec = load_script_module("holt_agent_exec", AGENT_EXEC)
 
 BAD_REPOS = [
     "../x",
@@ -1798,6 +1801,45 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
             check=True,
         )
         self.assertTrue(self.status()["dirty"])
+
+    def test_a_conflicted_submodule_never_has_its_config_read_by_git_status(self) -> None:
+        self.make_clone()
+        self.add_submodule()
+        oid = git(self.dir, "rev-parse", "HEAD:lib").strip()
+        entries = "".join(f"160000 {oid} {stage}\tlib\n" for stage in (1, 2, 3))
+        subprocess.run(
+            ["git", "-C", self.dir, "update-index", "--index-info"],
+            input=f"0 {'0' * 40}\tlib\n{entries}",
+            text=True,
+            check=True,
+        )
+        config = Path(self.dir, ".git", "modules", "lib", "config")
+        original = config.read_text()
+        top = os.stat(self.dir).st_ino
+        seen = []
+
+        def runner(argv, timeout, home=None, offline=False, pass_fds=()):
+            # Any git command that entered the submodule would fail on this config.
+            if os.stat(".").st_ino == top:
+                seen.append(argv)
+                config.write_text("garbage [\n")
+            try:
+                return agentctl.run_command(
+                    argv, timeout, home=home, offline=offline, pass_fds=pass_fds
+                )
+            finally:
+                config.write_text(original)
+
+        code, out, err = call_agentctl(["workspace-status", "o/r"], runner, self.root)
+        self.assertEqual(code, 0, err)
+        status = json.loads(out)
+        self.assertTrue(status["dirty"])
+        self.assertRegex(status["porcelain_sha256"], r"^[0-9a-f]{64}$")
+        # Neither the dirty check nor the digest ran git status.
+        self.assertFalse(any("status" in argv for argv in seen), seen)
+        # The digest still follows the conflict: resolving it changes it.
+        git(self.dir, "update-index", "--force-remove", "lib")
+        self.assertNotEqual(self.status()["porcelain_sha256"], status["porcelain_sha256"])
 
     def test_the_clones_git_commands_never_read_a_submodules_config(self) -> None:
         self.make_clone()
@@ -3155,8 +3197,8 @@ class AgentctlSessionRequestTest(AgentctlSessionTestCase):
         path = os.path.join(self.socket_dir, files[0])
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertEqual(json.loads(Path(path).read_text()), env)
-        # tmux runs `agentctl _exec <that file> -- argv`.
-        handover = call.index("_exec")
+        # tmux runs `agent-exec <that file> -- argv`.
+        handover = call.index(agentctl.AGENT_EXEC)
         self.assertEqual(call[handover + 1], path)
         self.assertEqual(call[handover + 2], "--")
         self.assertEqual(call[handover + 3 :], ["claude", "/contribute o/r#7"])
@@ -3168,6 +3210,23 @@ class AgentctlSessionRequestTest(AgentctlSessionTestCase):
         self.assertEqual([n for n in os.listdir(self.socket_dir) if n.startswith(".env-")], [])
         # The server this start made is not left behind, empty, with exit-empty off.
         self.assertEqual(runner.calls[-1][-1], "kill-server")
+
+    def test_the_variable_file_is_removed_when_the_tmux_call_raises_or_times_out(self) -> None:
+        for error in [subprocess.TimeoutExpired("tmux", 20), KeyboardInterrupt(), RuntimeError("x")]:
+            with self.subTest(error=type(error).__name__):
+                answers = [NO_SERVER]
+
+                def runner(argv, timeout, home=None, offline=False, pass_fds=(), env=None):
+                    if len(answers) == 1:
+                        answers.append(None)
+                        return subprocess.CompletedProcess(argv, *NO_SERVER)
+                    raise error
+
+                with self.assertRaises(type(error)):
+                    self.start(runner, request=start_request(env={"HOLT_SESSION_TOKEN": "t0ps3cret"}))
+                self.assertEqual(
+                    [n for n in os.listdir(self.socket_dir) if n.startswith(".env-")], []
+                )
 
     def test_old_variable_files_are_swept_and_new_ones_kept(self) -> None:
         old = os.path.join(self.socket_dir, ".env-abcdefgh")
@@ -3211,10 +3270,16 @@ class AgentctlSessionRequestTest(AgentctlSessionTestCase):
         self.refused(start_request(argv=["claude", None]), "not text")
         self.refused(start_request(argv=["claude", "x" * 9000]), "too long")
 
-    def test_the_program_is_a_plain_name_or_path(self) -> None:
-        for program in ["", "-x", "--help", "FOO=bar", "a=b"]:
+    def test_the_program_is_a_plain_name_or_an_absolute_path(self) -> None:
+        for program in ["", "-x", "--help", "FOO=bar", "a=b", "bin/claude", "./claude", "../x/claude", "a/b"]:
             with self.subTest(program=program):
-                self.refused(start_request(argv=[program, "x"]), "not a plain name or path")
+                self.refused(
+                    start_request(argv=[program, "x"]), "not a plain name or an absolute path"
+                )
+        for program in ["claude", "/opt/holt/agent-cli/bin/claude"]:
+            with self.subTest(program=program):
+                runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+                self.assertEqual(self.start(runner, request=start_request(argv=[program]))[0], 0)
 
     def test_an_argument_may_not_end_with_a_semicolon(self) -> None:
         # tmux would take it as the end of the command and run what follows.
@@ -3267,14 +3332,13 @@ class AgentctlSessionStartTest(AgentctlSessionTestCase):
         self.assertEqual(
             call[:5], [agentctl.TMUX, "-f", self.conf, "-S", self.socket_dir + "/holt.sock"]
         )
-        # Every argument stays one argument each, after `--` and `agentctl _exec`.
+        # Every argument stays one argument each, after `--` and agent-exec, which
+        # tmux runs itself: no sudo, and not a subcommand of agentctl.
         dashes = call.index("--", call.index("new-session"))
-        self.assertEqual(
-            call[dashes + 1 : dashes + 4], [sys.executable, "-I", agentctl.AGENTCTL_SELF]
-        )
-        self.assertEqual(call[dashes + 4], "_exec")
-        self.assertEqual(call[dashes + 6], "--")
-        self.assertEqual(call[dashes + 7 :], argv)
+        self.assertEqual(call[dashes + 1], agentctl.AGENT_EXEC)
+        self.assertEqual(agentctl.AGENT_EXEC, str(AGENT_EXEC))
+        self.assertEqual(call[dashes + 3], "--")
+        self.assertEqual(call[dashes + 4 :], argv)
         self.assertNotIn("exit-empty", call)
 
     def test_a_running_server_is_not_given_a_settings_file_and_is_not_started(self) -> None:
@@ -3540,6 +3604,39 @@ class AgentctlSessionControlTest(AgentctlSessionTestCase):
         self.assertNotIn("GITHUB_TOKEN", env)
         self.assertEqual(sorted(env), ["HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER"])
 
+    def test_attach_forbids_gaining_privilege_before_it_runs_tmux(self) -> None:
+        order = []
+        with (
+            mock.patch.object(agentctl, "set_no_new_privs", lambda: order.append("nnp")),
+            mock.patch.object(agentctl.os, "execve", lambda *a: order.append("exec")),
+        ):
+            self.call(["attach", SESSION], TmuxRunner())
+        self.assertEqual(order, ["nnp", "exec"])
+
+    def test_attach_does_not_run_tmux_when_no_new_privs_cannot_be_set(self) -> None:
+        libc = mock.Mock()
+        libc.prctl.return_value = -1
+        with (
+            mock.patch.object(agentctl.ctypes, "CDLL", return_value=libc),
+            mock.patch.object(agentctl.os, "execve") as execve,
+        ):
+            code, _, err = self.call(["attach", SESSION], TmuxRunner())
+        self.assertEqual(code, 1)
+        self.assertIn("no_new_privs", err)
+        execve.assert_not_called()
+        libc.prctl.assert_called_once_with(agentctl.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+
+    def test_set_no_new_privs_really_sets_it_in_a_child_process(self) -> None:
+        code = (
+            "import importlib.machinery as m, importlib.util as u, sys;"
+            f"l=m.SourceFileLoader('a', {str(AGENTCTL)!r});"
+            "s=u.spec_from_loader('a', l); mod=u.module_from_spec(s); l.exec_module(mod);"
+            "mod.set_no_new_privs();"
+            "print([x for x in open('/proc/self/status') if x.startswith('NoNewPrivs')][0].split()[1])"
+        )
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, "1"), result.stderr)
+
     def test_attach_ignores_a_terminal_name_that_is_not_plain(self) -> None:
         for term in ["", "x y", "x;y", "a" * 65, "$(id)"]:
             with self.subTest(term=term):
@@ -3555,8 +3652,14 @@ class AgentctlSessionControlTest(AgentctlSessionTestCase):
         self.assertEqual(re.findall(r"os\.getenv\(([^,)]*)", source), ['"TERM"'])
 
 
-class AgentctlSessionHandoverTest(AgentctlSessionTestCase):
-    """`agentctl _exec`: what tmux runs, which reads the variables and starts the program."""
+class AgentExecTest(AgentctlSessionTestCase):
+    """`agent-exec`: what tmux runs, which reads the variables and starts the program."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(agent_exec, "TMUX_SOCKET_DIR", self.socket_dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def env_file(self, env: dict | None = None, name: str = ".env-abcdef123456", mode: int = 0o600) -> str:
         path = os.path.join(self.socket_dir, name)
@@ -3564,10 +3667,16 @@ class AgentctlSessionHandoverTest(AgentctlSessionTestCase):
         os.chmod(path, mode)
         return path
 
+    def exec_call(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = agent_exec.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
     def run_handover(self, path: str, argv: list[str] | None = None):
         argv = ["claude", "/contribute o/r#7"] if argv is None else argv
-        with mock.patch.object(agentctl.os, "execvpe") as execvpe:
-            result = self.call(["_exec", path, "--", *argv], TmuxRunner())
+        with mock.patch.object(agent_exec.os, "execvpe") as execvpe:
+            result = self.exec_call([path, "--", *argv])
         return result, execvpe
 
     def test_it_runs_the_program_with_the_fixed_environment_and_the_variables(self) -> None:
@@ -3583,6 +3692,9 @@ class AgentctlSessionHandoverTest(AgentctlSessionTestCase):
         )
         self.assertTrue(env["PATH"].startswith("/opt/holt/agent-cli/bin:"))
         self.assertNotIn("GITHUB_TOKEN", env)
+
+    def test_its_fixed_environment_is_the_one_agentctl_gives_tmux(self) -> None:
+        self.assertEqual(agent_exec.tmux_env(), agentctl.tmux_env())
 
     def test_it_removes_the_file_before_anything_runs_even_when_it_refuses_it(self) -> None:
         path = self.env_file()
@@ -3609,6 +3721,13 @@ class AgentctlSessionHandoverTest(AgentctlSessionTestCase):
                 self.assertIn(code, (1, 2))
                 execvpe.assert_not_called()
 
+    def test_a_file_that_is_refused_is_not_removed(self) -> None:
+        # Only a file known to be agent's own and private is unlinked.
+        loose = self.env_file(mode=0o640)
+        (code, _, _), _ = self.run_handover(loose)
+        self.assertEqual(code, 1)
+        self.assertTrue(os.path.exists(loose))
+
     def test_it_does_not_follow_a_symlink_or_read_outside_the_folder(self) -> None:
         secret = os.path.join(os.path.dirname(self.socket_dir), "secret.json")
         Path(secret).write_text(json.dumps({"OSS_X": "stolen"}))
@@ -3618,48 +3737,119 @@ class AgentctlSessionHandoverTest(AgentctlSessionTestCase):
         (code, _, _), execvpe = self.run_handover(link)
         self.assertEqual(code, 1)
         execvpe.assert_not_called()
-        # A folder of the same shape but not closed to others is not trusted either.
-        other = os.path.join(os.path.dirname(self.socket_dir), "open")
-        os.mkdir(other, 0o755)
+        self.assertTrue(os.path.exists(secret))
+        # No other folder is read, whatever its mode: the socket folder is pinned.
+        other = os.path.join(os.path.dirname(self.socket_dir), "other")
+        os.mkdir(other, 0o700)
         Path(other, ".env-abcdef123456").write_text("{}")
         os.chmod(Path(other, ".env-abcdef123456"), 0o600)
         (code, _, err), execvpe = self.run_handover(os.path.join(other, ".env-abcdef123456"))
+        self.assertEqual(code, 2)
+        self.assertIn("not one of agentctl's", err)
+        execvpe.assert_not_called()
+
+    def test_it_refuses_a_socket_folder_that_others_can_enter(self) -> None:
+        path = self.env_file()
+        os.chmod(self.socket_dir, 0o755)
+        (code, _, err), execvpe = self.run_handover(path)
         self.assertEqual(code, 1)
         self.assertIn("closed to everyone else", err)
         execvpe.assert_not_called()
+        self.assertTrue(os.path.exists(path))
 
-    def test_it_refuses_a_program_that_is_not_a_plain_name_or_path(self) -> None:
-        for program in ["", "-x", "A=b"]:
+    def test_it_refuses_a_file_that_is_larger_than_a_request(self) -> None:
+        big = json.dumps({"OSS_X": "x" * agent_exec.MAX_REQUEST_BYTES})
+        path = os.path.join(self.socket_dir, ".env-bigbigbig123")
+        Path(path).write_text(big)
+        os.chmod(path, 0o600)
+        (code, _, _), execvpe = self.run_handover(path)
+        self.assertEqual(code, 1)
+        execvpe.assert_not_called()
+
+    def test_it_reads_no_more_than_a_request_even_if_the_size_is_not_known(self) -> None:
+        # A file that reports a small size but yields more (a growing file, or
+        # one on a file system that does not know its size).
+        path = self.env_file()
+        real = os.fstat
+
+        def lying(fd):
+            info = real(fd)
+            if stat.S_ISREG(info.st_mode):
+                return os.stat_result((*tuple(info)[:6], 1, *tuple(info)[7:]))
+            return info
+
+        Path(path).write_text(json.dumps({"OSS_X": "x" * (agent_exec.MAX_REQUEST_BYTES + 10)}))
+        with mock.patch.object(agent_exec.os, "fstat", side_effect=lying):
+            (code, _, err), execvpe = self.run_handover(path)
+        self.assertEqual(code, 2)
+        self.assertIn("too large", err)
+        execvpe.assert_not_called()
+
+    def test_it_refuses_a_program_that_is_not_a_plain_name_or_an_absolute_path(self) -> None:
+        for program in ["", "-x", "A=b", "bin/claude", "./claude", "../claude", "a/b"]:
             with self.subTest(program=program):
                 (code, _, err), execvpe = self.run_handover(self.env_file(), [program, "x"])
                 self.assertEqual(code, 2)
-                self.assertIn("not a plain name or path", err)
+                self.assertIn("not a plain name or an absolute path", err)
                 execvpe.assert_not_called()
+        for program in ["claude", "/usr/bin/env"]:
+            with self.subTest(program=program):
+                (code, _, _), execvpe = self.run_handover(self.env_file(), [program])
+                execvpe.assert_called_once()
 
     def test_it_takes_the_arguments_of_a_whole_command_line(self) -> None:
         argv = ["claude"] + ["x"] * 159
-        path = self.env_file()
-        (code, _, err), execvpe = self.run_handover(path, argv)
-        self.assertNotIn("too many arguments", err)
+        (code, _, err), execvpe = self.run_handover(self.env_file(), argv)
+        self.assertNotIn("takes", err)
         execvpe.assert_called_once()
-        # Other commands keep their small limit, and _exec needs its shape.
-        self.assertIn("too many arguments", self.call(["ping", *["x"] * 20], TmuxRunner())[2])
-        self.assertEqual(self.call(["_exec"], TmuxRunner())[0], 2)
-        self.assertEqual(self.call(["_exec", path, "claude"], TmuxRunner())[0], 2)
+        self.assertEqual(self.exec_call([])[0], 2)
+        self.assertEqual(self.exec_call([self.env_file(), "claude"])[0], 2)
+        too_many = ["claude"] + ["x"] * 160
+        (code, _, err), _ = self.run_handover(self.env_file(), too_many)
+        self.assertEqual(code, 2)
 
     def test_a_program_that_cannot_be_run_ends_with_the_shells_codes(self) -> None:
-        with mock.patch.object(agentctl.os, "execvpe", side_effect=FileNotFoundError):
-            code, _, err = self.call(["_exec", self.env_file(), "--", "nope"], TmuxRunner())
+        with mock.patch.object(agent_exec.os, "execvpe", side_effect=FileNotFoundError):
+            code, _, err = self.exec_call([self.env_file(), "--", "nope"])
         self.assertEqual(code, 127)
         self.assertIn("not found", err)
-        with mock.patch.object(agentctl.os, "execvpe", side_effect=PermissionError(13, "Permission denied")):
-            code, _, err = self.call(["_exec", self.env_file(), "--", "nope"], TmuxRunner())
+        with mock.patch.object(agent_exec.os, "execvpe", side_effect=PermissionError(13, "Permission denied")):
+            code, _, err = self.exec_call([self.env_file(), "--", "nope"])
         self.assertEqual(code, 126)
 
-    def test_it_is_not_one_of_the_commands_a_caller_names_by_the_usual_pattern(self) -> None:
-        # Spelled with a leading underscore, which no ordinary subcommand has.
-        self.assertIsNone(agentctl.SUBCOMMAND.fullmatch("_exec"))
-        self.assertIn("_exec", agentctl.COMMANDS)
+
+class AgentExecIsolationTest(unittest.TestCase):
+    """agentctl is what holt may run as agent through sudo, so it cannot hold `_exec`."""
+
+    def test_it_is_not_a_subcommand_of_agentctl(self) -> None:
+        self.assertNotIn("_exec", agentctl.COMMANDS)
+        self.assertNotIn("_exec", AGENTCTL.read_text())
+        self.assertNotIn("read_env_file", AGENTCTL.read_text())
+        code, _, err = call_agentctl(["_exec", "/x", "--", "id"], TmuxRunner(), "/")
+        self.assertEqual((code, "unknown subcommand" in err), (2, True))
+
+    def test_it_is_named_nowhere_in_the_sudoers_rule(self) -> None:
+        text = SUDOERS.read_text()
+        self.assertNotIn("agent-exec", text)
+        self.assertNotIn("_exec", text)
+
+    def test_it_is_a_program_of_its_own_that_provision_installs_for_root(self) -> None:
+        self.assertTrue(os.access(AGENT_EXEC, os.X_OK))
+        self.assertEqual(AGENT_EXEC.read_text().splitlines()[0], "#!/usr/bin/python3 -I")
+        source = PROVISION.read_text()
+        self.assertIn(
+            'ensure_file "$FILES_DIR/agent-exec" /usr/local/libexec/holt/agent-exec root root 0755',
+            source,
+        )
+        # Next to agentctl, which is where tmux is told to find it.
+        self.assertEqual(os.path.dirname(agentctl.AGENT_EXEC), os.path.dirname(agentctl.AGENTCTL_SELF))
+        self.assertEqual(os.path.basename(agentctl.AGENT_EXEC), "agent-exec")
+
+    def test_it_never_runs_a_shell(self) -> None:
+        source = AGENT_EXEC.read_text()
+        self.assertNotIn("shell=True", source)
+        self.assertNotIn("os.system", source)
+        self.assertNotIn("subprocess", source)
 
 
 @unittest.skipUnless(os.access("/usr/bin/tmux", os.X_OK), "tmux is not installed")
@@ -3671,6 +3861,19 @@ class AgentctlSessionTmuxTest(AgentctlSessionTestCase):
         env = agentctl.tmux_env()
         env["HOME"] = self.home
         patcher = mock.patch.object(agentctl, "tmux_env", lambda: dict(env))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        # agent-exec pins the socket folder it reads from; this copy pins the test's.
+        copy = os.path.join(os.path.realpath(self.tmp.name), "agent-exec")
+        source = AGENT_EXEC.read_text()
+        pinned = source.replace('TMUX_SOCKET_DIR = "/srv/holt/tmux"', f"TMUX_SOCKET_DIR = {self.socket_dir!r}")
+        self.assertNotEqual(source, pinned)
+        pinned = pinned.replace(
+            '"HOME": user.pw_dir,', f'"HOME": {self.home!r},'
+        )
+        Path(copy).write_text(pinned)
+        os.chmod(copy, 0o755)
+        patcher = mock.patch.object(agentctl, "AGENT_EXEC", copy)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.addCleanup(
@@ -3741,10 +3944,11 @@ class AgentctlSessionTmuxTest(AgentctlSessionTestCase):
         self.assertEqual([n for n in os.listdir(os.path.dirname(marker)) if n.startswith("PWNED")], [])
 
     def test_a_one_word_program_is_not_given_to_a_shell(self) -> None:
-        marker = os.path.realpath(self.tmp.name) + "/ONEWORD"
-        request = start_request(argv=[f"true;touch {marker}"])
+        marker = self.root + "/o__r/ONEWORD"
+        request = start_request(argv=["true;touch ONEWORD"])
         self.assertEqual(self.run_real(["start", SESSION, self.root + "/o__r", "claude"], request)[0], 0)
-        self.assertEqual(self.wait_for(SESSION, "dead")["exit_code"], 127)
+        # Not found (or not runnable): never run by a shell.
+        self.assertIn(self.wait_for(SESSION, "dead")["exit_code"], (126, 127))
         self.assertFalse(os.path.exists(marker))
 
 
@@ -4051,12 +4255,18 @@ class VerifyBoundarySessionTest(unittest.TestCase):
         self.assertTrue(started.endswith(" verify"))
 
     def test_the_session_and_its_folder_are_always_removed(self) -> None:
-        for overrides in [{}, {"STATUS": '{"state":"running"}'}, {"RESULT": ""}]:
+        # Also when a check returns early: not only when the script exits.
+        for overrides in [
+            {},
+            {"STATUS": '{"state":"running"}'},
+            {"RESULT": ""},
+            {"START_RC": "1"},
+            {"MKDIR_RC": "1"},
+        ]:
             with self.subTest(overrides=overrides):
-                _, log, request = run_session_checks(**overrides)
-                name = json.loads(request)["env"]["HOLT_SESSION_ID"]
+                _, log, _ = run_session_checks(**overrides)
                 lines = log.splitlines()
-                self.assertTrue(any(line.startswith(f"stop sudo -n -u agent /nonexistent-agentctl stop {name}") for line in lines), lines)
+                self.assertTrue(any(re.fullmatch(r"stop sudo -n -u agent /nonexistent-agentctl stop holt-[0-9a-f]{8}", line) for line in lines), lines)
                 self.assertTrue(any(re.fullmatch(r"rm -rf -- /srv/holt/oss-contrib/\.verify-session-probe\.\d+\.\d+", line) for line in lines), lines)
 
     def test_the_probe_script_prints_what_the_checks_read(self) -> None:
@@ -4151,6 +4361,88 @@ def run_folder_checks(**overrides: str) -> list[str]:
     script = "set -uo pipefail\n" + SESSION_FOLDER_STUBS + block + "\ncheck_session_folders\n"
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
     return result.stdout.splitlines()
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class ClaudeManagedSettingsRewriteTest(unittest.TestCase):
+    """The jq program of step_claude_settings, run on a sample of the pinned file."""
+
+    SAMPLE = {
+        "permissions": {"deny": ["Bash(gh pr create:*)"], "allow": ["Read"]},
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {"type": "command", "command": "python3 guard/guard.py --profile agent"},
+                        {"type": "command", "command": "echo other"},
+                    ],
+                }
+            ]
+        },
+        "env": {"X": "1"},
+    }
+
+    def rewrite(self, sample: dict) -> dict:
+        source = PROVISION.read_text()
+        start = source.index("jq --arg runner \"$GUARD_RUNNER\" '") + len("jq --arg runner \"$GUARD_RUNNER\" '")
+        program = source[start : source.index("' \"$GUARD_DIR/settings.agent.json\"", start)]
+        result = subprocess.run(
+            ["jq", "--arg", "runner", "/usr/local/lib/holt/guard/run-guard", program],
+            input=json.dumps(sample),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(result.stdout)
+
+    def test_the_guard_runs_through_the_wrapper_and_blocks_on_failure(self) -> None:
+        hooks = self.rewrite(self.SAMPLE)["hooks"]["PreToolUse"][0]["hooks"]
+        self.assertEqual(
+            hooks[0],
+            {"type": "command", "command": "/usr/local/lib/holt/guard/run-guard", "onFailure": "block"},
+        )
+        # A hook that is not the guard is left as it is.
+        self.assertEqual(hooks[1], {"type": "command", "command": "echo other"})
+
+    def test_only_bypass_mode_is_disabled_machine_wide_and_no_deny_list_is_kept(self) -> None:
+        result = self.rewrite(self.SAMPLE)
+        self.assertEqual(result["permissions"], {"disableBypassPermissionsMode": "disable"})
+        self.assertEqual(result["env"], {"X": "1"})
+
+    def test_the_machine_wide_effect_is_documented_where_it_is_set(self) -> None:
+        source = PROVISION.read_text()
+        step = source[source.index("step_claude_settings() {") : source.index("installed_npm_pkg_version() {")]
+        self.assertIn("every Claude Code on the machine, the owner's included", step)
+        self.assertIn("disableBypassPermissionsMode", step.split("jq --arg")[0])
+        docs = (DEPLOY.parent / "docs" / "operations.md").read_text()
+        self.assertRegex(docs, r"disableBypassPermissionsMode[^\n]*\n?[^\n]*(owner|machine)")
+
+
+class VerifyBoundaryAgentExecTest(unittest.TestCase):
+    """The checks of the session bridge: what tmux runs is not what holt may run."""
+
+    def test_it_checks_the_agent_exec_file_and_that_sudoers_does_not_name_it(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("AGENT_EXEC=/usr/local/libexec/holt/agent-exec", text)
+        self.assertIn('"regular file 755 root:root"', text)
+        self.assertIn('grep -q \'agent-exec\\|_exec\' "$SUDOERS"', text)
+        self.assertIn('as_holt sudo -n -u agent "$AGENT_EXEC"', text)
+
+    def test_it_checks_the_tmux_settings_file_and_the_bypass_setting(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("TMUX_CONF=/etc/holt/tmux.conf", text)
+        self.assertIn('"regular file 644 root:root"', text)
+        self.assertIn('.permissions.disableBypassPermissionsMode == "disable"', text)
+
+    def test_the_probe_is_removed_before_each_early_return(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        body = text[text.index("check_agent_sessions() {") : text.index("# end check_agent_sessions")]
+        lines = [line.strip() for line in body.splitlines()]
+        returns = [i for i, line in enumerate(lines) if line == "return"]
+        self.assertEqual(len(returns), 3)
+        for index in returns:
+            self.assertEqual(lines[index - 1], "remove_session_probe")
 
 
 class VerifyBoundarySessionFoldersTest(unittest.TestCase):

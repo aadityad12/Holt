@@ -81,6 +81,18 @@ describe("deniedFlags", () => {
     [["codex", "--config", "sandbox_mode=danger-full-access"], ["--config"]],
     [["codex", "--config=sandbox_mode=x"], ["--config=sandbox_mode=x"]],
     [["codex", "-capproval_policy=never"], ["-capproval_policy=never"]],
+    // The value is split at the first "=" only, so what follows is kept whole.
+    [['--config=foo={approval_policy="never"}'], ['--config=foo={approval_policy="never"}']],
+    [["codex", "-c", "x={a=1,sandbox_mode=2}"], ["-c"]],
+    // The `e` alias after global flags, not only as the first argument.
+    [["codex", "--model", "o3", "e", "x"], ["e"]],
+    [["codex", "--search", "-m", "o3", "e"], ["e"]],
+    [["claude", "--allowedTools", "Bash"], ["--allowedTools"]],
+    [["claude", "--allowedTools=Bash(git:*)"], ["--allowedTools=Bash(git:*)"]],
+    [["claude", "--allowed-tools", "Bash"], ["--allowed-tools"]],
+    [["claude", "--allowed-tools=Edit"], ["--allowed-tools=Edit"]],
+    [["codex", "--profile", "full"], ["--profile"]],
+    [["codex", "--profile=full"], ["--profile=full"]],
   ])("finds %j", (argv, found) => {
     expect(deniedFlags(argv)).toEqual(found);
   });
@@ -97,6 +109,8 @@ describe("deniedFlags", () => {
     [["codex", "-s", "read-only"]],
     [["codex", "-c", "model=x"]],
     [["claude", "--disallowedTools=Edit,Write"]],
+    [["claude", "--disallowed-tools", "Edit"]],
+    [["codex", "--config=model=x"]],
   ])("finds nothing in %j", (argv) => {
     expect(deniedFlags(argv)).toEqual([]);
   });
@@ -242,11 +256,25 @@ describe("[sessions] and [providers.*] in the config", () => {
     ['argv = ["claude"]\nprompt = "{other}"', "braces"],
     ['argv = ["claude"]\nprompt = "a\\nb"', "control"],
     ['argv = ["claude"]\nprompt = "/x {key};"', "semicolon"],
+    ['argv = ["claude;"]', "semicolon"],
+    ['argv = ["claude", "x;"]', "semicolon"],
+    ['argv = ["claude"]\nread_only_args = ["--x;"]', "semicolon"],
+    ['argv = ["bin/claude"]', "absolute path or a bare name"],
+    ['argv = ["./claude"]', "absolute path or a bare name"],
+    ['argv = ["../claude", "x"]', "absolute path or a bare name"],
+    ['argv = ["--help"]', "absolute path or a bare name"],
+    ['argv = ["A=b"]', "absolute path or a bare name"],
     ['argv = ["claude"]\nsupports_read_only = "yes"', "true or false"],
     ['argv = ["claude"]\nextra = 1', "extra"],
   ])("refuses the provider %j", (body, hint) => {
     const problems = refusedWith(`[providers.claude]\n${body}\n`);
     expect(problems.join("\n")).toContain(hint);
+  });
+
+  it("accepts an absolute path or a bare name for the program, and a relative path in a later argument", () => {
+    for (const program of ["claude", "/opt/holt/agent-cli/bin/claude"]) {
+      expect(providersOf(`[providers.c]\nargv = ["${program}", "bin/x"]\n`).has("c")).toBe(true);
+    }
   });
 
   it.each(["Claude", "1x", "a b", "a.b"])("refuses the provider name %j", (name) => {

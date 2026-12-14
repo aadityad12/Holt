@@ -514,6 +514,11 @@ step_firewall() {
 step_bridge() {
   ensure_dir /usr/local/libexec/holt root root 755
   ensure_file "$FILES_DIR/agentctl" /usr/local/libexec/holt/agentctl root root 0755
+  # What tmux (as agent, in holt-tmux.service) runs for every session. It is
+  # deliberately not part of agentctl and not in the sudoers rule below: holt may
+  # run any subcommand of agentctl as agent inside holt.service's cgroup, and
+  # must not be able to run an arbitrary program there.
+  ensure_file "$FILES_DIR/agent-exec" /usr/local/libexec/holt/agent-exec root root 0755
   visudo -cqf "$FILES_DIR/holt-agentctl.sudoers" >/dev/null ||
     die "the sudoers file did not pass visudo"
   ensure_file "$FILES_DIR/holt-agentctl.sudoers" /etc/sudoers.d/holt-agentctl root root 0440
@@ -593,9 +598,15 @@ step_claude_settings() {
   ensure_dir /etc/claude-code root root 755
   ensure_dir "$MANAGED_SETTINGS_DIR" root root 755
   jq -e . "$GUARD_DIR/settings.agent.json" >/dev/null || die "guard settings are not valid JSON"
-  # Rewrite the hook command to the root-owned isolated wrapper (scoped to agent UID)
-  # and omit machine-wide permissions.deny so the owner's own Claude Code on this box
-  # keeps working while agent is strictly enforced by guard.py --profile agent.
+  # Rewrite the hook command to the root-owned isolated wrapper (run-guard, which
+  # acts on the agent user only) and omit machine-wide permissions.deny so the
+  # owner's own Claude Code on this box keeps working while agent is enforced by
+  # guard.py --profile agent.
+  #
+  # Managed settings cannot be scoped to a user, so what is kept here applies to
+  # every Claude Code on the machine, the owner's included: disableBypassPermissionsMode
+  # means --dangerously-skip-permissions does not work for the owner either. The
+  # guard hook itself is a no-op for any user but agent (see run-guard).
   jq --arg runner "$GUARD_RUNNER" '
     .permissions = {"disableBypassPermissionsMode": "disable"}
     | .hooks.PreToolUse |= map(.hooks |= map(

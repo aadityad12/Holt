@@ -105,6 +105,7 @@ export interface SessionManagerOptions {
   logger?: { warn: (fields: object, message: string) => void };
 }
 
+// `waiting` is reserved for the agent events of #18: nothing sets it yet.
 const ACTIVE = "('pending_attach', 'starting', 'running', 'waiting')";
 const MAX_AUDIT_TEXT_CHARS = 140;
 const MAX_LISTED_SESSIONS = 200;
@@ -389,6 +390,8 @@ export class SessionManager {
       } catch (error) {
         const reason = `the agent could not be started: ${plainReason(error)}`;
         this.finish(id, "ended", "start_failed", null);
+        // As the other ways a start ends without a session: nothing of it stays.
+        await this.discardBriefing(slug);
         return this.refuse(502, reason, context, detail);
       }
     }
@@ -457,23 +460,34 @@ export class SessionManager {
       } catch (error) {
         throw new Error(`the clone could not be checked: ${plainReason(error)}`, { cause: error });
       }
+      // A stop that came while the clone was read ends the session itself.
+      if (this.stopping.has(id)) {
+        throw new Error("the session is stopping");
+      }
       this.options.db
         .prepare("UPDATE agent_sessions SET initial_workspace_status = ? WHERE id = ?")
         .run(JSON.stringify(baselineOf(current)), id);
     }
-    await this.options.runner.start({
-      id,
-      dir: row.dir,
-      provider: row.provider,
-      argv,
-      // Nothing else: no Holt secret, and nothing of Holt's own environment.
-      env: {
-        OSS_CONTRIB_DIR: this.contribDir,
-        OSS_BRIEFING_DIR: row.briefing_dir,
-        OSS_HOLT_MODE: "1",
-        HOLT_SESSION_ID: id,
-      },
-    });
+    try {
+      await this.options.runner.start({
+        id,
+        dir: row.dir,
+        provider: row.provider,
+        argv,
+        // Nothing else: no Holt secret, and nothing of Holt's own environment.
+        env: {
+          OSS_CONTRIB_DIR: this.contribDir,
+          OSS_BRIEFING_DIR: row.briefing_dir,
+          OSS_HOLT_MODE: "1",
+          HOLT_SESSION_ID: id,
+        },
+      });
+    } catch (error) {
+      // A call that timed out (or died) may have left tmux with the session
+      // already made, and nothing of Holt's would know of it. Best effort.
+      await this.options.runner.stop(id).catch(() => undefined);
+      throw error;
+    }
     const at = new Date(this.now()).toISOString();
     const transitioned = this.options.db
       .prepare(
@@ -708,8 +722,13 @@ export class SessionManager {
 
   private async expireUnattended(): Promise<void> {
     const limit = this.options.config.pair_unattended_stop_minutes * 60_000;
-    for (const row of this.activeRows("starting", "running", "waiting")) {
+    for (const listed of this.activeRows("starting", "running", "waiting")) {
+      // Read again: a viewer that attached or left during an earlier stop (the
+      // awaits below) changed the row since the list was taken.
+      const row = this.row(listed.id);
       if (
+        row === undefined ||
+        !["starting", "running", "waiting"].includes(row.status) ||
         this.stopping.has(row.id) ||
         row.unattended_since === null ||
         (this.viewers.get(row.id)?.size ?? 0) > 0 ||
@@ -728,7 +747,13 @@ export class SessionManager {
       }
       try {
         const info = await this.options.runner.status(row.id);
-        if (row.mode === "own" && info.state !== "running") await this.checkOwn(row);
+        // A stop (or a launch) that began during the await owns the session now,
+        // and what tmux said may be from before it.
+        if (this.stopping.has(row.id) || this.launching.has(row.id)) continue;
+        if (row.mode === "own" && info.state !== "running") {
+          await this.checkOwn(row);
+          if (this.stopping.has(row.id) || this.launching.has(row.id)) continue;
+        }
         this.observe(row, info);
       } catch (error) {
         this.options.logger?.warn({ err: error }, "a session's state could not be read");

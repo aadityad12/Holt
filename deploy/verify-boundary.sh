@@ -15,6 +15,8 @@ MANAGED_SETTINGS=/etc/claude-code/managed-settings.d/50-holt-guard.json
 AGENT_CLI_PREFIX=/opt/holt/agent-cli
 CLAUDE_CODE_MIN_VERSION=2.1.295
 AGENTCTL=/usr/local/libexec/holt/agentctl
+AGENT_EXEC=/usr/local/libexec/holt/agent-exec
+TMUX_CONF=/etc/holt/tmux.conf
 SUDOERS=/etc/sudoers.d/holt-agentctl
 FAILED=0
 
@@ -120,6 +122,20 @@ if [[ $rules == "holt ALL=(agent) NOPASSWD: $AGENTCTL *" ]]; then
 else
   fail "sudoers drop-in contains only the agentctl rule"
 fi
+# What tmux runs for a session lives beside agentctl but is not in the rule: holt
+# could otherwise run any program as agent inside holt.service's cgroup.
+if [[ $(sudo stat -c '%F %a %U:%G' "$AGENT_EXEC" 2>/dev/null) == "regular file 755 root:root" ]]; then
+  pass "agent-exec is a regular file, 0755 root:root"
+else
+  fail "agent-exec is a regular file, 0755 root:root"
+fi
+if sudo grep -q 'agent-exec\|_exec' "$SUDOERS" 2>/dev/null; then
+  fail "agent-exec is not named in the sudoers drop-in"
+else
+  pass "agent-exec is not named in the sudoers drop-in"
+fi
+expect_fail "holt cannot run agent-exec as agent" as_holt sudo -n -u agent "$AGENT_EXEC" /x -- id
+expect_fail "holt cannot run agentctl _exec as agent" as_holt sudo -n -u agent "$AGENTCTL" _exec /x -- id
 
 # --- the guard hook and pinned CLIs -----------------------------------------
 if [[ $(/usr/bin/python3 -I "$GUARD" --version 2>/dev/null) == "guard 1" ]]; then
@@ -134,6 +150,12 @@ if jq -e --arg r "$GUARD_RUNNER" '
   pass "Claude Code managed settings run the guard with onFailure: block"
 else
   fail "Claude Code managed settings run the guard with onFailure: block"
+fi
+# Managed settings apply to every Claude Code on the box, the owner's included.
+if jq -e '.permissions.disableBypassPermissionsMode == "disable"' "$MANAGED_SETTINGS" >/dev/null 2>&1; then
+  pass "Claude Code managed settings disable bypass-permissions mode"
+else
+  fail "Claude Code managed settings disable bypass-permissions mode"
 fi
 # Positive controls (must block) and negative control (must allow) through the real hook
 for cmd in "gh pr create --title x --body y" "git push origin main"; do
@@ -173,6 +195,13 @@ fi
 expect_fail "agent cannot modify $AGENT_CLI_PREFIX" as_agent touch "$AGENT_CLI_PREFIX/.verify-probe"
 
 # --- tmux -------------------------------------------------------------------
+# The settings file of the agent sessions' server is root's: agent cannot change
+# what its own server allows.
+if [[ $(sudo stat -c '%F %a %U:%G' "$TMUX_CONF" 2>/dev/null) == "regular file 644 root:root" ]]; then
+  pass "$TMUX_CONF is a regular file, 0644 root:root"
+else
+  fail "$TMUX_CONF is a regular file, 0644 root:root"
+fi
 tmux_version=$(tmux -V 2>/dev/null | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
 if [[ -n $tmux_version ]] && dpkg --compare-versions "$tmux_version" ge 3.2; then
   pass "tmux is 3.2 or newer ($tmux_version)"
@@ -489,6 +518,7 @@ check_agent_sessions() {
   trap 'exit 130' INT TERM
   if [[ -z $hook_command ]] || ! as_agent mkdir -- "$SESSION_PROBE" 2>/dev/null; then
     fail "a probe session could be prepared (guard hook command and a folder in $clones)"
+    remove_session_probe
     return
   fi
   request=$(jq -cn --arg script "$SESSION_PROBE_SCRIPT" --arg hook "$hook_command" --arg id "$SESSION_NAME" \
@@ -499,6 +529,7 @@ check_agent_sessions() {
     pass "holt can start a session as agent through agentctl"
   else
     fail "holt can start a session as agent through agentctl"
+    remove_session_probe
     return
   fi
   state=""
@@ -512,6 +543,7 @@ check_agent_sessions() {
     pass "the probe session ran to its end"
   else
     fail "the probe session ran to its end (state ${state:-unknown})"
+    remove_session_probe
     return
   fi
   section=$(result_section "$result" env)

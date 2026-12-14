@@ -850,12 +850,18 @@ A provider whose arguments turn permission prompts off is refused for `pair` and
 `--dangerously-skip-permissions`, `-p`, `--print`, `--yolo`, `--full-auto`,
 `--dangerously-bypass-approvals-and-sandbox`, and `--permission-mode` with
 `bypassPermissions`, `acceptEdits`, `auto` or `dontAsk`, written as two
-arguments or with `=`; `--settings`; Codex's `-a never`, `-s danger-full-access`
-and `-c approval_policy=…` in any spelling; `exec`; and a shell or `env`
-wrapper (`sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`, `env`) as the program.
+arguments or with `=`; `--settings`; Claude Code's `--allowedTools` and
+`--allowed-tools`; Codex's `--profile`, `-a never`, `-s danger-full-access` and
+`-c approval_policy=…` in any spelling (a flag is split from its value at the
+first `=` only); `exec` and its alias `e`, wherever they come among the
+arguments (`codex --model o3 e`); and a shell or `env` wrapper (`sh`, `bash`,
+`zsh`, `dash`, `ash`, `ksh`, `env`) as the program.
 The check runs on the whole command line (`argv`, then `read_only_args` for
 `own`, then the prompt), so a flag cannot be hidden in the other part. The
-prompt may not end in `;`. For `own`, write the Claude Code read-only list with
+prompt may not end in `;`, and neither may any argument of `argv` or
+`read_only_args` (tmux would read it as the end of its command): the config is
+refused at start. The program (`argv[0]`) is an absolute path or a bare name;
+a relative path such as `bin/claude` is refused too. For `own`, write the Claude Code read-only list with
 `=` (`--disallowedTools=Edit,Write,MultiEdit,NotebookEdit`): the option takes
 any number of words, so it would otherwise swallow the prompt; Holt also puts
 `--` before the prompt. Set the programs by absolute path (the example uses
@@ -952,11 +958,30 @@ cannot be reached for a reason other than the server being down).
 
 The agent's environment is not put on the tmux command line (it would show in
 `ps`). `agentctl start` writes it to a `0600` file in `/srv/holt/tmux` and the
-pane runs `agentctl _exec <file> -- <argv…>`, which reads the file (refusing a
-link or a folder that is not private), deletes it, and replaces itself with the
-program. Files left by a crash are swept at the next start. `PATH` for the
+pane runs `/usr/local/libexec/holt/agent-exec <file> -- <argv…>` (`root:root`
+`0755`, started by tmux itself as `agent` in `holt-tmux.service`, with no sudo).
+It reads the file, deletes it, and replaces itself with the program. It is a
+file of its own and **not** a subcommand of `agentctl`, and it is not named in
+`/etc/sudoers.d/holt-agentctl`: `holt` may run any `agentctl` subcommand as
+`agent` inside `holt.service`'s cgroup, so a subcommand that runs an arbitrary
+program would be a way to run agent's code there. `agent-exec` opens
+`/srv/holt/tmux` without following a link and judges it by its descriptor (owned
+by `agent`, closed to others), refuses anything but a regular file of `agent`'s
+that others cannot read and that fits in 256 KiB, and unlinks it only after
+those checks. `agentctl start` removes the file itself when the tmux call fails,
+times out or is interrupted. Files left by a crash are swept at the next start. `PATH` for the
 agent is `/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin`, so a program
 the agent could drop in a writable place never comes first.
+
+**Claude Code managed settings.** `provision.sh` writes
+`/etc/claude-code/managed-settings.d/50-holt-guard.json`: the guard hook, run
+through `run-guard` (which acts only when the user is `agent`), and
+`permissions.disableBypassPermissionsMode: "disable"`. Managed settings cannot be
+scoped to one user, so `disableBypassPermissionsMode` applies machine-wide,
+including to the owner's own Claude Code on the box: `--dangerously-skip-permissions`
+and the `bypassPermissions` mode do not work for the owner either. The pinned
+`permissions.deny` list is deliberately not copied, so nothing else changes for
+the owner. `verify-boundary.sh` checks that the setting is there.
 
 **Threat model note.** The tmux server's own options (`set -s`, hooks such as
 `set-clipboard`, and what a pane may send to the terminal through OSC 52) are
@@ -972,13 +997,15 @@ the web terminal in #16.
 | `list`                          | `{"sessions": [{name, state, exit_code}]}` for the `holt-*` sessions          |
 | `status <name>`                 | one session; `state` is `running`, `dead` or `missing`                        |
 | `capture <name>`                | the pane's text with colors, up to 2000 lines back                            |
-| `attach <name>`                 | runs `tmux attach-session` in place of `agentctl`                             |
+| `attach <name>`                 | sets `no_new_privs`, then runs `tmux attach-session` in place of `agentctl`   |
 
 `<name>` is `holt-` and 8 lower-case hex digits. `<dir>` must be a folder
 inside `/srv/holt/oss-contrib`, reached without a symlink. The variables of
 `env` may only be `OSS_` and capital letters, digits and `_`, `HOLT_SESSION_ID`
 (which must be the name) and `HOLT_SESSION_TOKEN`; a NUL byte anywhere is
-refused. The program runs through `env --`, so it is never given to a shell.
+refused. The program is an absolute path or a bare name (found on the fixed
+`PATH`); a relative path such as `bin/claude` is refused. `agent-exec` starts it
+with `execvpe`, so it is never given to a shell.
 `remain-on-exit` is on, so an agent that ended keeps its pane and exit code.
 
 `deploy/verify-boundary.sh` checks the sessions from inside the same sandbox
@@ -1359,26 +1386,26 @@ so a request without a valid session answers `401`.
 
 ### What is recorded
 
-| Action                      | Actor                              | When                                                                                                                                                          | `detail` keys                                       |
-| --------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| `server.start`              | `system`                           | every listener is up, before systemd is told the server is ready                                                                                              | `version`, `schema_version`, `migrations_applied`   |
-| `server.stop`               | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                    | `signal`, `forced`, `uptime_seconds`                |
-| `admin.migrate`             | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                    | `command`, `applied`, `schema_version`, `sudo_user` |
-| `admin.audit_verify`        | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                           | `rows`, `broken_id`, `sudo_user`                    |
-| `pair.create`               | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored)                                                                                              | `expires_at`, `sudo_user`                           |
-| `pair.ok`                   | `owner`                            | a code was redeemed and a session created                                                                                                                     | `session_id`, `device_label`                        |
-| `pair.failed`               | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                    | `reason`, `locked`                                  |
-| `session.revoke`            | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                                     | `session_id`, `all`, `count`, `sudo_user`           |
-| `request.refused`           | `system`                           | the identity or Origin check refused a request, or `POST /api/actions` or `/api/run-again` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`  |
-| `scout.sync`                | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                                             | `commit`, `schema`, `error`                         |
-| `action.dispatch_start`     | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                                           | see below                                           |
-| `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                       | see below                                           |
-| `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                             | see below                                           |
-| `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                     | see below                                           |
-| `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                              | `dispatch_id`                                       |
-| `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                              | `dispatch_id`, `run_id`, `status`, `reason`         |
-| `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                               | `dispatch_id`, `run_id`, `status`, `reason`         |
-| `dispatch.nightly_finished` | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                             | `dispatch_id`, `run_id`, `status`, `reason`         |
+| Action                      | Actor                              | When                                                                                                                                                                                                                    | `detail` keys                                       |
+| --------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| `server.start`              | `system`                           | every listener is up, before systemd is told the server is ready                                                                                                                                                        | `version`, `schema_version`, `migrations_applied`   |
+| `server.stop`               | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                                                                              | `signal`, `forced`, `uptime_seconds`                |
+| `admin.migrate`             | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                                                                              | `command`, `applied`, `schema_version`, `sudo_user` |
+| `admin.audit_verify`        | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                                                                                     | `rows`, `broken_id`, `sudo_user`                    |
+| `pair.create`               | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored)                                                                                                                                                        | `expires_at`, `sudo_user`                           |
+| `pair.ok`                   | `owner`                            | a code was redeemed and a session created                                                                                                                                                                               | `session_id`, `device_label`                        |
+| `pair.failed`               | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                                                                              | `reason`, `locked`                                  |
+| `session.revoke`            | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                                                                                               | `session_id`, `all`, `count`, `sudo_user`           |
+| `request.refused`           | `system`                           | the identity or Origin check refused a request, or `POST /api/actions`, `POST /api/run-again`, `POST /api/sessions` or `POST /api/sessions/:id/stop` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`  |
+| `scout.sync`                | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                                                                                                       | `commit`, `schema`, `error`                         |
+| `action.dispatch_start`     | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                     | see below                                           |
+| `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                 | see below                                           |
+| `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                       | see below                                           |
+| `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                               | see below                                           |
+| `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                        | `dispatch_id`                                       |
+| `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                        | `dispatch_id`, `run_id`, `status`, `reason`         |
+| `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                         | `dispatch_id`, `run_id`, `status`, `reason`         |
+| `dispatch.nightly_finished` | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                                                                                       | `dispatch_id`, `run_id`, `status`, `reason`         |
 
 The two dispatch rows have the item's key as `target` and the details `key`,
 `action`, `title_length`, `body_length` (in characters), `body_sha256` and, when
@@ -1424,13 +1451,13 @@ The `session.*` rows (see [Agent sessions](#agent-sessions)) have the session id
 as `target` (the item's key for a refusal) and the actor of the caller, or `system`
 for what Holt does by itself:
 
-| Action                | When                                                                   | `detail` keys                                                      |
-| --------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)       | `key`, `mode`, `provider`, `session_id`                            |
-| `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)            | `key`, `reason`, `status`, `mode`, `provider`                      |
-| `session.stop`        | a session was stopped, or timed out waiting for a viewer or unattended | `key`, `session_id`, `reason`                                      |
-| `session.exit`        | the agent ended by itself, was lost, or could not be started           | `key`, `session_id`, `exit_code`, `reason`                         |
-| `session.own_changed` | the clone of an `own` session changed                                  | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed` |
+| Action                | When                                                                   | `detail` keys                                                                                      |
+| --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)       | `key`, `mode`, `provider`, `session_id`                                                            |
+| `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)            | `key`, `reason`, `status`, `mode`, `provider`                                                      |
+| `session.stop`        | a session was stopped, or timed out waiting for a viewer or unattended | `key`, `session_id`, `reason`                                                                      |
+| `session.exit`        | the agent ended by itself, was lost, or could not be started           | `key`, `session_id`, `exit_code`, `reason`                                                         |
+| `session.own_changed` | the clone of an `own` session changed                                  | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |
 
 Later issues add their own actions (`terminal.open`, `owner_shell.open`,
 `publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
@@ -1633,7 +1660,11 @@ files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 
 `NoNewPrivileges` is deliberately not set. Holt reaches the `agent` user with
 `sudo agentctl` (#2), and `NoNewPrivileges=yes` would stop `sudo` from working.
-The sudoers rule limits `holt` to that one program.
+The sudoers rule limits `holt` to that one program. `agentctl attach` is the one
+subcommand that leaves a tmux client in this cgroup, and a tmux server can tell
+an attached client to run a command (`detach-client -E`, `lock-command`), so it
+calls `prctl(PR_SET_NO_NEW_PRIVS)` before it runs tmux: that command cannot use
+`sudo` or another setuid program.
 
 The sandbox also applies to the `sudo agentctl` children that Holt starts, but
 the agent sessions are not among them: the tmux server runs in
