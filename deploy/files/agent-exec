@@ -1,0 +1,170 @@
+#!/usr/bin/python3 -I
+"""What tmux runs for an agent session: reads its variables and starts the program.
+
+    agent-exec <variable file> -- <program> [argument...]
+
+This is deliberately NOT a subcommand of agentctl. The holt user may run
+`agentctl *` as agent through sudo (holt-agentctl.sudoers), so anything inside
+agentctl is reachable from the Holt service. This file is installed beside it
+(/usr/local/libexec/holt/agent-exec, root:root 0755) but is named nowhere in
+sudoers: only the tmux server of holt-tmux.service, which is agent's own, runs it.
+It never starts a program inside holt.service's cgroup, and a caller that has no
+variable file of agent's own gets nothing from it.
+
+The variable file is the 0600 file that `agentctl start` wrote in the socket
+folder. It is opened from that folder without following a link, refused unless it
+is agent's own regular file that nobody else can read, and removed before it is
+parsed, so a session never leaves its variables on disk.
+
+The program is started with the fixed environment of tmux_env() and the variables
+of the file, looked up on that fixed PATH, with no shell.
+
+Exit status: 126 the program could not be run, 127 it was not found, 2 the
+arguments or the file were refused, 1 any other failure.
+"""
+
+import json
+import os
+import pwd
+import re
+import stat
+import sys
+
+# The folder of the tmux socket: the one place a variable file may be.
+TMUX_SOCKET_DIR = "/srv/holt/tmux"
+ENV_FILE = re.compile(r"\.env-[A-Za-z0-9_]{6,32}")
+OSS_ENV_KEY = re.compile(r"OSS_[A-Z0-9_]+")
+FIXED_ENV_KEYS = ("HOLT_SESSION_ID", "HOLT_SESSION_TOKEN")
+MAX_REQUEST_BYTES = 256 * 1024
+MAX_SESSION_ARGS = 160
+MAX_ENV_VARIABLES = 32
+MAX_ENV_VALUE_BYTES = 4096
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+class Failure(Exception):
+    """Something went wrong (exit status 1)."""
+
+
+class ArgumentError(Exception):
+    """An argument or file that is refused (exit status 2)."""
+
+
+def tmux_env() -> dict[str, str]:
+    """The fixed environment of a session. Keep in step with agentctl's tmux_env()."""
+    user = pwd.getpwuid(os.geteuid())
+    return {
+        "PATH": "/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin",
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LOGNAME": user.pw_name,
+        "LANG": "C.UTF-8",
+        "TERM": "xterm-256color",
+    }
+
+
+def check_env_values(env: object) -> dict[str, str]:
+    if not isinstance(env, dict) or len(env) > MAX_ENV_VARIABLES:
+        raise ArgumentError("env must be a map of variables")
+    for key, value in env.items():
+        if not isinstance(key, str) or not (OSS_ENV_KEY.fullmatch(key) or key in FIXED_ENV_KEYS):
+            raise ArgumentError(f"the variable {key!r} is not allowed")
+        if not isinstance(value, str) or "\0" in value:
+            raise ArgumentError(f"the value of {key} is not text")
+        if len(value.encode("utf-8", "surrogatepass")) > MAX_ENV_VALUE_BYTES:
+            raise ArgumentError(f"the value of {key} is too long")
+    return env
+
+
+def read_env_file(path: str) -> dict[str, str]:
+    """Reads a variable file written by agentctl start, and removes it.
+
+    Only the socket folder is accepted. It is opened first, without following a
+    link, and judged by its descriptor (so nothing can be swapped between the check and the use): it must
+    be this user's own and closed to everyone else. The file is opened from that
+    descriptor, and is unlinked only once it is known to be agent's own regular
+    file, so a file that is not the caller's is never removed.
+    """
+    directory, name = os.path.split(path)
+    if (
+        not ENV_FILE.fullmatch(name)
+        or directory != TMUX_SOCKET_DIR
+    ):
+        raise ArgumentError("the variable file is not one of agentctl's")
+    try:
+        dir_fd = os.open(directory, DIRECTORY_FLAGS)
+    except OSError as error:
+        raise Failure(f"{directory} cannot be opened") from error
+    try:
+        folder = os.fstat(dir_fd)
+        if folder.st_uid != os.geteuid() or folder.st_mode & 0o077:
+            raise Failure(f"{directory} must belong to this user and be closed to everyone else")
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        except OSError as error:
+            raise Failure("the variable file cannot be opened") from error
+        # The handle owns the descriptor from here and closes it on every path.
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_mode & 0o077
+                or info.st_size > MAX_REQUEST_BYTES
+            ):
+                raise Failure("the variable file is not agent's own private file")
+            # It is agent's own: remove it now, before it is parsed.
+            try:
+                os.unlink(name, dir_fd=dir_fd)
+            except OSError:
+                pass
+            data = handle.read(MAX_REQUEST_BYTES + 1)
+    finally:
+        os.close(dir_fd)
+    if len(data) > MAX_REQUEST_BYTES:
+        raise ArgumentError("the variable file is too large")
+    try:
+        env = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise ArgumentError("the variable file is not JSON") from error
+    return check_env_values(env)
+
+
+def fail(message: str) -> int:
+    print(f"agent-exec: {message}", file=sys.stderr)
+    return 2
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 3 or argv[1] != "--" or len(argv) > MAX_SESSION_ARGS + 2:
+        return fail("takes <variable file> -- <program> [argument...]")
+    try:
+        env = read_env_file(argv[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    except (Failure, OSError, ValueError) as error:
+        print(f"agent-exec: {error}", file=sys.stderr)
+        return 1
+    program = argv[2:]
+    if (
+        not program[0]
+        or program[0].startswith("-")
+        or "=" in program[0]
+        or ("/" in program[0] and not program[0].startswith("/"))
+    ):
+        return fail("the program is not a plain name or an absolute path")
+    environment = {**tmux_env(), **env}
+    # Looked up on the fixed PATH, not on the one this was started with.
+    try:
+        os.execvpe(program[0], program, environment)
+    except FileNotFoundError:
+        print(f"agent-exec: {program[0]}: not found", file=sys.stderr)
+        return 127
+    except OSError as error:
+        print(f"agent-exec: {program[0]}: {error.strerror}", file=sys.stderr)
+        return 126
+    return 1  # not reached
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

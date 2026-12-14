@@ -423,6 +423,12 @@ ensure_shared_clones() {
 step_folders() {
   ensure_dir /var/lib/holt holt holt 700
   ensure_dir /etc/holt root holt 750
+  # agent may pass through /etc/holt, and never list it, to read tmux.conf. What
+  # else is in it (the config, the credentials) is closed to agent by its own mode.
+  if ! getfacl -cp /etc/holt | grep -qx 'user:agent:--x'; then
+    setfacl -m u:agent:--x /etc/holt
+    changed
+  fi
   ensure_dir /etc/holt/credentials root root 700
   ensure_dir /home/agent agent agent 750
 
@@ -438,7 +444,13 @@ step_folders() {
     ensure_agent_line "$rc" 'export DISABLE_AUTOUPDATER=1'
   done
 
-  ensure_dir /srv/holt/briefings holt agent 750
+  # Where Holt exports the briefing of each session. holt writes and agent reads:
+  # setgid, so what holt makes in it belongs to group agent, and no one else
+  # can enter. agent cannot write there.
+  ensure_dir /srv/holt/briefings holt agent 2750
+  # The tmux socket of the agent sessions. Only agent can enter, and agentctl
+  # checks this again before every start.
+  ensure_dir /srv/holt/tmux agent agent 700
 }
 
 step_tailscale() {
@@ -502,6 +514,11 @@ step_firewall() {
 step_bridge() {
   ensure_dir /usr/local/libexec/holt root root 755
   ensure_file "$FILES_DIR/agentctl" /usr/local/libexec/holt/agentctl root root 0755
+  # What tmux (as agent, in holt-tmux.service) runs for every session. It is
+  # deliberately not part of agentctl and not in the sudoers rule below: holt may
+  # run any subcommand of agentctl as agent inside holt.service's cgroup, and
+  # must not be able to run an arbitrary program there.
+  ensure_file "$FILES_DIR/agent-exec" /usr/local/libexec/holt/agent-exec root root 0755
   visudo -cqf "$FILES_DIR/holt-agentctl.sudoers" >/dev/null ||
     die "the sudoers file did not pass visudo"
   ensure_file "$FILES_DIR/holt-agentctl.sudoers" /etc/sudoers.d/holt-agentctl root root 0440
@@ -581,11 +598,17 @@ step_claude_settings() {
   ensure_dir /etc/claude-code root root 755
   ensure_dir "$MANAGED_SETTINGS_DIR" root root 755
   jq -e . "$GUARD_DIR/settings.agent.json" >/dev/null || die "guard settings are not valid JSON"
-  # Rewrite the hook command to the root-owned isolated wrapper (scoped to agent UID)
-  # and omit machine-wide permissions.deny so the owner's own Claude Code on this box
-  # keeps working while agent is strictly enforced by guard.py --profile agent.
+  # Rewrite the hook command to the root-owned isolated wrapper (run-guard, which
+  # acts on the agent user only) and omit machine-wide permissions.deny so the
+  # owner's own Claude Code on this box keeps working while agent is enforced by
+  # guard.py --profile agent.
+  #
+  # Managed settings cannot be scoped to a user, so what is kept here applies to
+  # every Claude Code on the machine, the owner's included: disableBypassPermissionsMode
+  # means --dangerously-skip-permissions does not work for the owner either. The
+  # guard hook itself is a no-op for any user but agent (see run-guard).
   jq --arg runner "$GUARD_RUNNER" '
-    del(.permissions)
+    .permissions = {"disableBypassPermissionsMode": "disable"}
     | .hooks.PreToolUse |= map(.hooks |= map(
         if (.command // "") | contains("guard.py")
         then .command = $runner | .onFailure = "block"
@@ -629,8 +652,27 @@ step_agent_clis() {
   fi
 }
 
-step_tmux_conf() {
-  ensure_agent_file "$FILES_DIR/agent.tmux.conf" /home/agent/.tmux.conf 0644
+# The tmux server of the agent sessions is a system unit of its own, run as agent
+# and outside holt.service: its processes are in no cgroup of Holt's, so the
+# Holt service keeps its sandbox (PrivateTmp, ProtectHome, KillMode=control-group)
+# and a restart of it leaves the sessions running. Its settings are in a file of
+# root's, which agent cannot change. A change to either takes effect when the unit
+# restarts, which ends the sessions, so it is not restarted from here.
+step_tmux() {
+  local unit=/etc/systemd/system/holt-tmux.service reload=0
+  ensure_file "$FILES_DIR/tmux.conf" /etc/holt/tmux.conf root root 0644
+  refuse_symlink "$unit"
+  cmp -s "$SYSTEMD_FILES_DIR/holt-tmux.service" "$unit" || reload=1
+  ensure_file "$SYSTEMD_FILES_DIR/holt-tmux.service" "$unit" root root 0644
+  ((reload == 0)) || systemctl daemon-reload
+  if ! systemctl is-enabled --quiet holt-tmux; then
+    systemctl enable holt-tmux >/dev/null 2>&1
+    changed
+  fi
+  if ! systemctl is-active --quiet holt-tmux; then
+    systemctl start holt-tmux
+    changed
+  fi
 }
 
 step_ntfy() {
@@ -791,7 +833,7 @@ step holt-service step_holt_service
 step guard step_guard
 step claude-settings step_claude_settings
 step agent-clis step_agent_clis
-step tmux-conf step_tmux_conf
+step tmux step_tmux
 step ntfy step_ntfy
 step ntfy-serve step_ntfy_serve
 

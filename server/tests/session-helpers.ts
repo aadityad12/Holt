@@ -1,0 +1,327 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { SessionDto, WorkspaceStatus } from "@holt/shared";
+import type { InjectOptions, LightMyRequestResponse } from "fastify";
+import { vi } from "vitest";
+import type { AuditRow } from "../src/audit.js";
+import type { HoltConfig } from "../src/config.js";
+import { createBriefingExporter } from "../src/sessions/briefing.js";
+import { SessionManager, type SessionManagerOptions } from "../src/sessions/manager.js";
+import { loadProviders } from "../src/sessions/providers.js";
+import type { SessionRunner, StartRequest, TmuxSessionInfo } from "../src/sessions/runner.js";
+import type { SessionServices } from "../src/sessions/routes.js";
+import { ActiveWorkStore } from "../src/workspaces/active-work.js";
+import { AgentctlError, type AgentctlRunner } from "../src/workspaces/agentctl.js";
+import { WorkspaceManager } from "../src/workspaces/manager.js";
+import { ORIGIN, withActions, type Harness } from "./dispatch-helpers.js";
+import { makeConfig, makeTempDir } from "./helpers.js";
+
+export const KEY = "o/r#7";
+export const SLUG = "o__r__7";
+
+/** An agent that does what the config says, with no tmux. */
+export class FakeSessionRunner implements SessionRunner {
+  readonly sessions = new Map<string, TmuxSessionInfo>();
+  readonly starts: StartRequest[] = [];
+  failStart: string | undefined;
+  failStop: string | undefined;
+  failList: string | undefined;
+  failStatus = false;
+  /** While set, a start waits for it, as one that takes a while does. */
+  private gate: Promise<void> | undefined;
+
+  /** Makes starts wait until the returned function is called. */
+  holdStarts(): () => void {
+    let release!: () => void;
+    this.gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return () => {
+      this.gate = undefined;
+      release();
+    };
+  }
+
+  start = vi.fn(async (request: StartRequest): Promise<void> => {
+    await this.gate;
+    if (this.failStart !== undefined) {
+      throw new AgentctlError(this.failStart);
+    }
+    this.starts.push(request);
+    this.sessions.set(request.id, { name: request.id, state: "running", exit_code: null });
+  });
+
+  stop = vi.fn(async (id: string): Promise<void> => {
+    if (this.failStop !== undefined) {
+      throw new AgentctlError(this.failStop);
+    }
+    this.sessions.delete(id);
+  });
+
+  list = vi.fn(async (): Promise<TmuxSessionInfo[]> => {
+    if (this.failList !== undefined) {
+      throw new AgentctlError(this.failList);
+    }
+    return [...this.sessions.values()];
+  });
+
+  status = vi.fn(async (id: string): Promise<TmuxSessionInfo> => {
+    if (this.failStatus) {
+      throw new AgentctlError("tmux failed");
+    }
+    return this.sessions.get(id) ?? { name: id, state: "missing", exit_code: null };
+  });
+
+  capture = vi.fn(async (): Promise<string> => "");
+
+  /** The agent of a session ends by itself. */
+  exit(id: string, code: number | null): void {
+    this.sessions.set(id, { name: id, state: "dead", exit_code: code });
+  }
+}
+
+export const CLEAN: WorkspaceStatus = {
+  exists: true,
+  origin_url: "https://github.com/o/r",
+  branch: "main",
+  dirty: false,
+  unpushed_branches: [],
+  head: "a".repeat(40),
+  branch_heads: { main: "a".repeat(40) },
+  porcelain_sha256: "0".repeat(64),
+  default_branch: "main",
+  size_kb: 120,
+};
+
+/** The clones: always there, as `status` says. */
+export function fakeClones(initial: Partial<WorkspaceStatus> = {}) {
+  const state = { status: { ...CLEAN, ...initial } };
+  const runner = {
+    clone: vi.fn<AgentctlRunner["clone"]>(async () => "cloned"),
+    workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) => ({
+      ...state.status,
+      origin_url: `https://github.com/${repo}`,
+    })),
+  };
+  return { runner, state };
+}
+
+export const PROVIDERS: HoltConfig["providers"] = {
+  claude: {
+    argv: ["claude"],
+    prompt: "/contribute {key}",
+    supports_read_only: true,
+    read_only_args: ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"],
+  },
+  codex: { argv: ["codex"], prompt: "", supports_read_only: false, read_only_args: [] },
+  yolo: {
+    argv: ["claude", "--dangerously-skip-permissions"],
+    prompt: "",
+    supports_read_only: true,
+    read_only_args: [],
+  },
+  looseown: {
+    argv: ["claude"],
+    prompt: "",
+    supports_read_only: true,
+    read_only_args: ["--permission-mode", "bypassPermissions"],
+  },
+};
+
+export interface SessionSetup {
+  h: Harness;
+  manager: SessionManager;
+  runner: FakeSessionRunner;
+  clones: ReturnType<typeof fakeClones>;
+  items: Map<string, Record<string, unknown>>;
+  /** The scout's briefings folder, and where they are exported to. */
+  sourceDir: string;
+  briefingsDir: string;
+  contribDir: string;
+  unattended: SessionDto[];
+  /** Adds an item of the scout data, with a briefing folder for it. */
+  addItem: (
+    key: string,
+    extra?: Record<string, unknown>,
+    briefingJson?: Record<string, unknown>,
+  ) => void;
+  /** `POST /api/sessions` as the signed-in owner. */
+  post: (body: unknown, headers?: Record<string, string>) => Promise<LightMyRequestResponse>;
+  get: (url: string) => Promise<LightMyRequestResponse>;
+  stopRequest: (id: string) => Promise<LightMyRequestResponse>;
+  rows: (action: string) => AuditRow[];
+  sessionRows: () => Record<string, unknown>[];
+  activeWork: () => Record<string, unknown>[];
+  /** A second manager on the same database, as after a restart. */
+  restart: (overrides?: Partial<SessionManagerOptions>) => SessionManager;
+  /** Starts a session through the manager as the owner and returns its id. */
+  startSession: (key?: string, provider?: string) => Promise<SessionDto>;
+}
+
+export interface SessionSetupOptions {
+  sessions?: Partial<HoltConfig["sessions"]>;
+  providers?: HoltConfig["providers"];
+  isAgentRequest?: SessionServices["isAgentRequest"];
+  clones?: Partial<WorkspaceStatus>;
+}
+
+/** Writes a briefing folder the way the scout does, with files that must not be exported. */
+export function writeBriefing(
+  sourceDir: string,
+  slug: string,
+  briefing: Record<string, unknown> = { summary: "s" },
+): void {
+  const folder = join(sourceDir, slug);
+  mkdirSync(join(folder, "followups", "2026-12-14"), { recursive: true });
+  writeFileSync(join(folder, "briefing.json"), JSON.stringify(briefing));
+  writeFileSync(join(folder, "draft.patch"), "diff --git a/x b/x\n");
+  writeFileSync(join(folder, "pr.json"), '{"title":"t"}');
+  writeFileSync(join(folder, "post.md"), "post\n");
+  writeFileSync(join(folder, "followups", "2026-12-14", "followup.json"), '{"kind":"small"}');
+  writeFileSync(join(folder, "followups", "2026-12-14", "change.patch"), "diff --git a/y b/y\n");
+  // None of these belongs to a session.
+  writeFileSync(join(folder, "state.json"), '{"secret":"state"}');
+  writeFileSync(join(folder, "notes.txt"), "private\n");
+  writeFileSync(join(sourceDir, "state.json"), '{"secret":"root state"}');
+}
+
+export async function withSessions(
+  test: (s: SessionSetup) => Promise<void>,
+  options: SessionSetupOptions = {},
+): Promise<void> {
+  const fake = fakeClones(options.clones);
+  const runner = new FakeSessionRunner();
+  const contribDir = makeTempDir();
+  const sourceDir = join(makeTempDir(), "briefings");
+  mkdirSync(sourceDir);
+  const briefingsDir = join(makeTempDir(), "out");
+  mkdirSync(briefingsDir);
+  const items = new Map<string, Record<string, unknown>>();
+  const unattended: SessionDto[] = [];
+  let manager: SessionManager | undefined;
+  let build: ((overrides?: Partial<SessionManagerOptions>) => SessionManager) | undefined;
+  await withActions(
+    async (h) => {
+      const request = (init: InjectOptions & { url: string }) => h.request(init);
+      await test({
+        h,
+        manager: manager!,
+        runner,
+        clones: fake,
+        items,
+        sourceDir,
+        briefingsDir,
+        contribDir,
+        unattended,
+        // The mode of a project is in its `briefing.json`, which is what the agent
+        // reads; the item's snapshot of the briefing says the same, as the scout writes
+        // them together. `briefingJson` writes the file as given instead, and leaves
+        // `extra` as it is: the snapshot then may be stale.
+        addItem: (key, extra = {}, briefingJson) => {
+          const slug = key.replace("/", "__").replace("#", "__");
+          if (briefingJson !== undefined) {
+            items.set(slug, { key, slug, status: "ready", ...extra });
+            writeBriefing(sourceDir, slug, briefingJson);
+            return;
+          }
+          const { mode, ...rest } = extra;
+          const snapshot = rest["briefing"];
+          const modeOfSnapshot =
+            typeof snapshot === "object" && snapshot !== null
+              ? (snapshot as Record<string, unknown>)["mode"]
+              : undefined;
+          const written = "mode" in extra ? mode : modeOfSnapshot;
+          const mark = mode === undefined ? {} : { briefing: { mode } };
+          items.set(slug, { key, slug, status: "ready", ...mark, ...rest });
+          const hasMode = "mode" in extra || modeOfSnapshot !== undefined;
+          writeBriefing(
+            sourceDir,
+            slug,
+            hasMode ? { summary: "s", mode: written } : { summary: "s" },
+          );
+        },
+        post: (body, headers = {}) =>
+          request({
+            method: "POST",
+            url: "/api/sessions",
+            headers: { origin: ORIGIN, "content-type": "application/json", ...headers },
+            payload: typeof body === "string" ? body : JSON.stringify(body),
+          }),
+        get: (url) => request({ url }),
+        stopRequest: (id) =>
+          request({
+            method: "POST",
+            url: `/api/sessions/${id}/stop`,
+            headers: { origin: ORIGIN, "content-type": "application/json" },
+            payload: "{}",
+          }),
+        rows: (action) =>
+          h.db
+            .prepare("SELECT * FROM audit WHERE action = ? ORDER BY id")
+            .all(action) as AuditRow[],
+        sessionRows: () =>
+          h.db.prepare("SELECT * FROM agent_sessions ORDER BY started_at, id").all() as Record<
+            string,
+            unknown
+          >[],
+        activeWork: () =>
+          h.db.prepare("SELECT * FROM active_work ORDER BY repo").all() as Record<
+            string,
+            unknown
+          >[],
+        restart: (overrides) => build!(overrides),
+        startSession: async (key = KEY, provider = "claude") => {
+          const outcome = await manager!.start({ key, provider }, { actor: "owner:phone" });
+          if (!outcome.ok) {
+            throw new Error(`start refused: ${outcome.error}`);
+          }
+          return outcome.session;
+        },
+      });
+    },
+    {
+      sessions: ({ db, dispatcher, audit, now }) => {
+        const config = makeConfig(contribDir, {
+          sessions: { briefings_dir: briefingsDir, ...options.sessions },
+          providers: options.providers ?? PROVIDERS,
+        });
+        const registry = new ActiveWorkStore(db, now);
+        const workspaces = new WorkspaceManager({
+          db,
+          runner: fake.runner,
+          dispatcher,
+          audit,
+          sessions: registry,
+          contribDir,
+          now,
+        });
+        build = (overrides = {}) =>
+          new SessionManager({
+            db,
+            runner,
+            workspaces,
+            registry,
+            agentctl: fake.runner,
+            items: { item: (slug) => items.get(slug) },
+            exporter: createBriefingExporter({ sourceRoot: sourceDir, destRoot: briefingsDir }),
+            audit,
+            config: config.sessions,
+            providers: loadProviders(config.providers),
+            contribDir,
+            now,
+            onUnattended: (session) => {
+              unattended.push(session);
+            },
+            ...overrides,
+          });
+        manager = build();
+        return {
+          manager,
+          ...(options.isAgentRequest === undefined
+            ? {}
+            : { isAgentRequest: options.isAgentRequest }),
+        };
+      },
+    },
+  );
+}

@@ -1,0 +1,53 @@
+[Unit]
+Description=Holt agent sessions (tmux server)
+Documentation=https://github.com/aadityad12/Holt
+After=network.target
+
+# The tmux server of the agent sessions (#14), run as the agent user and in a
+# cgroup of its own, outside holt.service. The Holt service starts and watches
+# the sessions through `sudo -u agent agentctl`, which only connects to this
+# server's socket; every session, and what it runs, is a process of this unit.
+# That is why holt.service can keep ProtectHome=yes, PrivateTmp=yes and
+# KillMode=control-group, and why restarting Holt leaves the sessions running.
+# Restarting this unit ends them.
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+# -D keeps the server in the foreground (and keeps it up with no session). The
+# settings file is root's: agent cannot change what its own server allows.
+ExecStart=/usr/bin/tmux -f /etc/holt/tmux.conf -S /srv/holt/tmux/holt.sock -D
+# A stop ends every session; give the agents a moment to finish writing.
+KillMode=control-group
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+UMask=0077
+Environment=HOME=/home/agent
+Environment=USER=agent
+Environment=LOGNAME=agent
+Environment=LANG=C.UTF-8
+Environment=PATH=/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin
+
+# agent needs no more privilege than it has: nothing here uses sudo or a setuid
+# program, so none may be gained.
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Only the agent's own home is seen of /home, and it is the one place besides the
+# clones and the socket folder that sessions write. The agent's login for Claude
+# Code and Codex is in it.
+ProtectHome=tmpfs
+BindPaths=/home/agent
+ReadWritePaths=/home/agent /srv/holt/oss-contrib /srv/holt/tmux
+# A /tmp of its own: not Holt's, and not the owner's.
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

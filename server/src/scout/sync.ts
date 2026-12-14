@@ -217,6 +217,8 @@ export class ScoutSync {
   private followUp: Promise<ScoutSyncStatus> | undefined;
   private periodic = false;
   private cancelTimer: (() => void) | undefined;
+  /** Serializes every change to the copy's work tree with the reads of `withCopy`. */
+  private copyChain: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly options: ScoutSyncOptions) {
     const env = options.env ?? process.env;
@@ -275,6 +277,17 @@ export class ScoutSync {
       this.loading = undefined;
     });
     return this.loading;
+  }
+
+  /**
+   * Runs `read` while no sync changes the copy's files, so what it reads comes
+   * from one commit. A reset, a clean or a swap of the copy waits for it, and
+   * it waits for those. `read` must not call `withCopy` itself.
+   */
+  withCopy<T>(read: () => Promise<T>): Promise<T> {
+    const run = this.copyChain.then(read, read);
+    this.copyChain = run.catch(() => undefined);
+    return run;
   }
 
   /** How long after a sync ends the next periodic one starts. */
@@ -483,10 +496,12 @@ export class ScoutSync {
   }
 
   /** Puts back the copy that a stop between the two renames of a swap left aside. */
-  private async restoreOldCopy(): Promise<void> {
-    if (!(await exists(this.dir)) && (await isRealDirectory(this.oldDir))) {
-      await rename(this.oldDir, this.dir);
-    }
+  private restoreOldCopy(): Promise<void> {
+    return this.withCopy(async () => {
+      if (!(await exists(this.dir)) && (await isRealDirectory(this.oldDir))) {
+        await rename(this.oldDir, this.dir);
+      }
+    });
   }
 
   /** True when there is a clone git can read. Symlinks do not count. */
@@ -535,10 +550,12 @@ export class ScoutSync {
     ]);
   }
 
-  private async resetTo(revision: string): Promise<void> {
-    await removeStaleLocks(this.gitDir);
-    await this.runInCopy(["reset", "--hard", revision]);
-    await this.runInCopy(["clean", "-fdx"]);
+  private resetTo(revision: string): Promise<void> {
+    return this.withCopy(async () => {
+      await removeStaleLocks(this.gitDir);
+      await this.runInCopy(["reset", "--hard", revision]);
+      await this.runInCopy(["clean", "-fdx"]);
+    });
   }
 
   /**
@@ -575,18 +592,20 @@ export class ScoutSync {
    * Replaces the copy with the staged clone. The old copy is moved aside, not
    * removed, until the new one is in place, so one of them is always on disk.
    */
-  private async swapIn(): Promise<void> {
-    await rm(this.oldDir, { recursive: true, force: true });
-    if (await exists(this.dir)) {
-      await rename(this.dir, this.oldDir);
-    }
-    try {
-      await rename(this.stagingDir, this.dir);
-    } catch (error) {
-      await rename(this.oldDir, this.dir).catch(() => undefined);
-      throw error;
-    }
-    await rm(this.oldDir, { recursive: true, force: true }).catch(() => undefined);
+  private swapIn(): Promise<void> {
+    return this.withCopy(async () => {
+      await rm(this.oldDir, { recursive: true, force: true });
+      if (await exists(this.dir)) {
+        await rename(this.dir, this.oldDir);
+      }
+      try {
+        await rename(this.stagingDir, this.dir);
+      } catch (error) {
+        await rename(this.oldDir, this.dir).catch(() => undefined);
+        throw error;
+      }
+      await rm(this.oldDir, { recursive: true, force: true }).catch(() => undefined);
+    });
   }
 
   /** A quick check that git can still read the copy and its commit. */
@@ -640,7 +659,7 @@ export class ScoutSync {
     } catch (error) {
       // A damaged copy cannot be reset. It is disposable: the next sync clones.
       if (!this.abort.signal.aborted) {
-        await rm(this.dir, { recursive: true, force: true });
+        await this.withCopy(() => rm(this.dir, { recursive: true, force: true }));
       }
       throw error;
     }

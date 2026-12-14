@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
+import { PROVIDER_NAME_RE } from "@holt/shared";
 import { z } from "zod";
 import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
 
@@ -194,6 +195,93 @@ const actionsSchema = z.strictObject({
     .default(() => [...DEFAULT_ENABLED_ACTIONS]),
 });
 
+function wholeNumber(label: string, min: number, max: number): z.ZodNumber {
+  const message = `must be a whole number ${label} from ${min} to ${max}`;
+  return z
+    .number({ error: message })
+    .int({ error: message })
+    .min(min, { error: message })
+    .max(max, { error: message });
+}
+
+const sessionsSchema = z.strictObject({
+  /** Agent sessions that may be active at once. */
+  max_sessions: wholeNumber("of sessions", 1, 32).default(3),
+  /** How long a `pair` or `own` session may run with nobody watching. */
+  pair_unattended_stop_minutes: wholeNumber("of minutes", 1, 1440).default(30),
+  /** How long a `pair` or `own` session waits for its first viewer. */
+  pending_attach_timeout_seconds: wholeNumber("of seconds", 5, 3600).default(60),
+  /** Where the briefings of started sessions are exported. Holt writes, agent reads. */
+  briefings_dir: absolutePath("briefings_dir").default("/srv/holt/briefings"),
+  poll_interval_ms: wholeNumber("of milliseconds", 250, 60_000).default(2000),
+  own_check_interval_ms: wholeNumber("of milliseconds", 1000, 3_600_000).default(300_000),
+});
+
+const MAX_ARG_CHARS = 4096;
+const MAX_PROVIDER_ARGS = 64;
+const MAX_PROMPT_CHARS = 2000;
+
+/** The one placeholder a prompt may hold. */
+export const PROMPT_KEY_PLACEHOLDER = "{key}";
+
+// Matching control characters is the point of these patterns.
+// eslint-disable-next-line no-control-regex
+const HAS_CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
+
+const providerArg = (): z.ZodString =>
+  str()
+    .min(1, { error: "must not be empty" })
+    .max(MAX_ARG_CHARS, { error: `must be at most ${MAX_ARG_CHARS} characters` })
+    .refine((value) => !value.includes("\0"), { error: "must not hold a NUL byte" })
+    // tmux reads an argument that ends in ";" as the end of its command.
+    .refine((value) => !value.endsWith(";"), { error: "must not end with a semicolon" });
+
+/** The program of a provider: an absolute path, or a bare name found on the agent's PATH. */
+const isProgram = (value: string | undefined): boolean =>
+  value !== undefined &&
+  !value.startsWith("-") &&
+  !value.includes("=") &&
+  (value.startsWith("/") || !value.includes("/"));
+
+const providerSchema = z.strictObject({
+  /** The program and its fixed arguments, run as an argument list and never by a shell. */
+  argv: z
+    .array(providerArg(), { error: "must be a list of arguments" })
+    .min(1, { error: "must name the program to run" })
+    .max(MAX_PROVIDER_ARGS, { error: `must be at most ${MAX_PROVIDER_ARGS} arguments` })
+    .refine((value) => isProgram(value[0]), {
+      error:
+        "the program must be an absolute path or a bare name (not a relative path such as bin/claude, not starting with a dash)",
+    }),
+  /** The first message, with `{key}` for the item's key. Empty for none. */
+  prompt: str()
+    .max(MAX_PROMPT_CHARS, { error: `must be at most ${MAX_PROMPT_CHARS} characters` })
+    .refine((value) => !HAS_CONTROL.test(value), { error: "must not hold control characters" })
+    .refine((value) => !value.endsWith(";"), { error: "must not end with a semicolon" })
+    .refine((value) => !value.startsWith("-"), {
+      error: "must not start with a dash, which the program would read as an option",
+    })
+    .refine((value) => !/[{}]/.test(value.split(PROMPT_KEY_PLACEHOLDER).join("")), {
+      error: `may hold no braces except the placeholder ${PROMPT_KEY_PLACEHOLDER}`,
+    })
+    .default(""),
+  supports_read_only: z.boolean({ error: "must be true or false" }).default(false),
+  /** Added to `argv` for an `own` session. */
+  read_only_args: z
+    .array(providerArg(), { error: "must be a list of arguments" })
+    .max(MAX_PROVIDER_ARGS, { error: `must be at most ${MAX_PROVIDER_ARGS} arguments` })
+    .default(() => []),
+});
+
+const providersSchema = z.record(
+  z.string().refine((name) => PROVIDER_NAME_RE.test(name), {
+    error: 'a provider name is lower case letters, digits, "_" and "-", starting with a letter',
+  }),
+  providerSchema,
+);
+
+export type ProviderConfig = z.infer<typeof providerSchema>;
+
 export const configSchema = z
   .strictObject({
     public_origin: str().refine(isExactOrigin, {
@@ -217,6 +305,8 @@ export const configSchema = z
     ntfy: ntfySchema.prefault({}),
     scout: scoutSchema.prefault({}),
     actions: actionsSchema.prefault({}),
+    sessions: sessionsSchema.prefault({}),
+    providers: providersSchema.default(() => ({})),
   })
   // Only identical strings are rejected here. Whether two different spellings
   // name one file depends on the filesystem (symlinks, and a `..` that follows

@@ -1,0 +1,186 @@
+import {
+  isSessionId,
+  sessionResponseSchema,
+  sessionsResponseSchema,
+  startSessionRequestSchema,
+  type SessionResponse,
+  type SessionsResponse,
+} from "@holt/shared";
+import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
+import { isAgentSocketRequest } from "./channel.js";
+import type { SessionContext, SessionManager, SessionOutcome } from "./manager.js";
+
+export interface SessionServices {
+  manager: Pick<
+    SessionManager,
+    "start" | "stop" | "list" | "get" | "providers" | "maxSessions" | "refuse"
+  >;
+  /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
+  isAgentRequest?: (request: FastifyRequest) => boolean;
+}
+
+export interface SessionApiDependencies extends SessionServices {
+  /** `public_origin` from the config. Without it, every `Origin` is foreign. */
+  publicOrigin?: string;
+}
+
+const START_BODY_LIMIT = 1024;
+const STOP_BODY_LIMIT = 1024;
+const NOT_JSON = Symbol("not JSON");
+
+/** Who is asking: the signed-in session and the peer, never anything the request says. */
+function contextOf(request: FastifyRequest): SessionContext {
+  const session = sessionOf(request);
+  return {
+    actor: session === undefined ? "owner" : `owner:${session.device_label}`,
+    peer: peerOf(request),
+  };
+}
+
+function answer(reply: FastifyReply, outcome: SessionOutcome, created = false) {
+  reply.header("cache-control", "no-store");
+  if (!outcome.ok) {
+    return reply.code(outcome.status).send({ error: outcome.error });
+  }
+  const body: SessionResponse = sessionResponseSchema.parse({ session: outcome.session });
+  return reply.code(created ? 201 : 200).send(body);
+}
+
+/** The session routes, under /api. The plugin's hooks require sign-in. */
+export function registerSessionApi(api: FastifyInstance, deps: SessionApiDependencies): void {
+  const isAgentRequest = deps.isAgentRequest ?? isAgentSocketRequest;
+  const onRequest = refuseForeignOrigin(deps.publicOrigin);
+
+  api.get("/sessions", { onRequest }, async (_request, reply): Promise<SessionsResponse> => {
+    reply.header("cache-control", "no-store");
+    return sessionsResponseSchema.parse({
+      sessions: deps.manager.list(),
+      providers: deps.manager.providers(),
+      max_sessions: deps.manager.maxSessions,
+    });
+  });
+
+  api.get<{ Params: { id: string } }>(
+    "/sessions/:id",
+    { onRequest },
+    async (request, reply): Promise<SessionResponse | undefined> => {
+      reply.header("cache-control", "no-store");
+      const { id } = request.params;
+      if (!isSessionId(id)) {
+        return reply.code(400).send({ error: "bad session id" });
+      }
+      const session = deps.manager.get(id);
+      if (session === undefined) {
+        return reply.code(404).send({ error: "no such session" });
+      }
+      return sessionResponseSchema.parse({ session });
+    },
+  );
+
+  // A plugin of its own: its JSON parser, which lets a bad body reach the
+  // handler to be refused in the audit log, is not the one the other routes
+  // use. It inherits the sign-in hooks of `api`.
+  void api.register(async (scope) => {
+    scope.removeContentTypeParser("application/json");
+    scope.addContentTypeParser(
+      "application/json",
+      { parseAs: "string" },
+      (_request, body, done) => {
+        const text = String(body);
+        try {
+          done(null, text === "" ? undefined : (JSON.parse(text) as unknown));
+        } catch {
+          done(null, NOT_JSON);
+        }
+      },
+    );
+
+    /**
+     * Only a person in a browser may start a session or stop one: not the agent
+     * socket, and not a request with no signed-in session behind it.
+     */
+    const refuseNonInteractive = (
+      request: FastifyRequest,
+      reply: FastifyReply,
+      action: "started" | "stopped",
+    ) => {
+      if (isAgentRequest(request)) {
+        return answer(
+          reply,
+          deps.manager.refuse(
+            403,
+            `sessions cannot be ${action} from the agent socket`,
+            contextOf(request),
+          ),
+        );
+      }
+      if (sessionOf(request) === undefined) {
+        return answer(
+          reply,
+          deps.manager.refuse(403, "a session needs a signed-in browser", contextOf(request)),
+        );
+      }
+      return undefined;
+    };
+
+    scope.post(
+      "/sessions",
+      {
+        bodyLimit: START_BODY_LIMIT,
+        onRequest: (request, reply, done) => {
+          if (refuseNonInteractive(request, reply, "started") === undefined) done();
+        },
+        // A refused attempt is recorded, also before sign-in.
+        config: { auditRefusals: true },
+        errorHandler: (error: FastifyError, request, reply) => {
+          if (error.statusCode === 413) {
+            return answer(reply, deps.manager.refuse(413, "request too large", contextOf(request)));
+          }
+          if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+            deps.manager.refuse(400, "bad request", contextOf(request));
+          }
+          // The app's own handler answers everything else.
+          throw error;
+        },
+      },
+      async (request, reply) => {
+        const context = contextOf(request);
+        if (request.body === NOT_JSON) {
+          return answer(reply, deps.manager.refuse(400, "bad JSON", context));
+        }
+        const parsed = startSessionRequestSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return answer(
+            reply,
+            deps.manager.refuse(400, "bad request: key and provider only", context),
+          );
+        }
+        return answer(reply, await deps.manager.start(parsed.data, context), true);
+      },
+    );
+
+    scope.post<{ Params: { id: string } }>(
+      "/sessions/:id/stop",
+      {
+        bodyLimit: STOP_BODY_LIMIT,
+        onRequest: (request, reply, done) => {
+          if (refuseNonInteractive(request, reply, "stopped") === undefined) done();
+        },
+        errorHandler: (error: FastifyError, request, reply) => {
+          if (error.statusCode === 413)
+            return answer(reply, deps.manager.refuse(413, "request too large", contextOf(request)));
+          throw error;
+        },
+        config: { auditRefusals: true },
+      },
+      async (request, reply) => {
+        const { id } = request.params;
+        if (!isSessionId(id)) {
+          return answer(reply, { ok: false, status: 400, error: "bad session id" });
+        }
+        return answer(reply, await deps.manager.stop(id, contextOf(request)));
+      },
+    );
+  });
+}

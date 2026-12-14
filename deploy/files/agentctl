@@ -11,12 +11,24 @@ Subcommands:
     clone <owner/repo>              clone the project once into the workspace
                                     folder; print "cloned" or "exists"
     workspace-status <owner/repo>   print the state of that clone as JSON
+    start <name> <dir> <provider>   start an agent session in tmux, in a clone of
+                                    the workspace folder. The command and its
+                                    environment are JSON on standard input:
+                                    {"argv": [...], "env": {...}}
+    stop <name>                     end a session (fine when it is gone)
+    list                            print the holt-* sessions as JSON
+    status <name>                   print one session's state as JSON
+    capture <name>                  print the session's screen and scrollback
+    attach <name>                   attach the terminal to the session (with
+                                    no_new_privs set first)
 
 Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 """
 
 import contextlib
+import ctypes
 import errno
+import hashlib
 import json
 import os
 import pwd
@@ -26,10 +38,13 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
-    "agentctl workspace-status <owner/repo>"
+    "agentctl workspace-status <owner/repo> | "
+    "agentctl start <name> <dir> <provider> | agentctl stop <name> | agentctl list | "
+    "agentctl status <name> | agentctl capture <name> | agentctl attach <name>"
 )
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
@@ -37,6 +52,57 @@ MAX_ARGS = 16
 WORKSPACE_ROOT = "/srv/holt/oss-contrib"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_NAME_CHARS = 100
+
+# The agent sessions: one tmux server of their own, on a socket in a folder only
+# agent can enter, so the owner's own tmux sessions never mix with them.
+#
+# The server runs as the unit holt-tmux.service (deploy/systemd), outside the
+# Holt service and its cgroup, so a restart of Holt leaves the sessions alone.
+# agentctl only starts a server itself where that unit is not installed (a
+# development machine), and then with the same root-owned settings file.
+TMUX = "/usr/bin/tmux"
+TMUX_SOCKET_DIR = "/srv/holt/tmux"
+TMUX_SOCKET = TMUX_SOCKET_DIR + "/holt.sock"
+# Root's file, never agent's: the owner's tmux options (and so what the server
+# lets a session do) cannot be changed by what runs as agent.
+TMUX_CONF = "/etc/holt/tmux.conf"
+TMUX_CONF_TRUSTED_UIDS = (0,)
+# Where provision.sh installs the unit that runs the server.
+TMUX_UNIT = "/etc/systemd/system/holt-tmux.service"
+TMUX_TIMEOUT_SECONDS = 20
+# What tmux runs for a session: agent-exec, installed beside this file. It is not
+# a subcommand of agentctl, because the sudo rule lets holt run any subcommand
+# (and so anything in this file) as agent inside the Holt service's cgroup.
+AGENTCTL_SELF = os.path.abspath(__file__)
+AGENT_EXEC = os.path.join(os.path.dirname(AGENTCTL_SELF), "agent-exec")
+# The variables of a session are handed over in a file, read by agent-exec.
+ENV_FILE = re.compile(r"\.env-[A-Za-z0-9_]{6,32}")
+ENV_FILE_PREFIX = ".env-"
+ENV_FILE_MAX_AGE_SECONDS = 300
+SESSION_NAME = re.compile(r"holt-[0-9a-f]{8}")
+PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
+# A folder of the workspace is named by these characters only, so a name cannot
+# be read by tmux as a format (`#{...}`) or as anything but a name.
+DIRECTORY_NAME = re.compile(r"[A-Za-z0-9_.-]{1,255}")
+# The only variables a session gets, besides the fixed ones of tmux_env().
+OSS_ENV_KEY = re.compile(r"OSS_[A-Z0-9_]+")
+FIXED_ENV_KEYS = ("HOLT_SESSION_ID", "HOLT_SESSION_TOKEN")
+MAX_REQUEST_BYTES = 256 * 1024
+MAX_SESSION_ARGS = 160
+MAX_ARG_BYTES = 8192
+MAX_ENV_VARIABLES = 32
+MAX_ENV_VALUE_BYTES = 4096
+CAPTURE_LINES = 2000
+# The tmux messages that say there is no such session, as opposed to a failure.
+NO_SESSION_MESSAGES = (
+    "no server running",
+    "can't find session",
+    "can't find window",
+    "can't find pane",
+    "no sessions",
+    "no current target",
+    "server exited unexpectedly",
+)
 
 GIT = "/usr/bin/git"
 # Holt gives up on the whole call a little later than these (workspaces/agentctl.ts).
@@ -137,15 +203,17 @@ def run_command(
     home: str | None = None,
     offline: bool = False,
     pass_fds: tuple[int, ...] = (),
+    env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Runs one argument list, never through a shell, in the working folder.
 
     A command that has to stop (the time limit, or SIGTERM sent to agentctl) is
-    asked with SIGTERM first, so git removes a half-made clone.
+    asked with SIGTERM first, so git removes a half-made clone. `env` replaces
+    the whole environment (for tmux); it is git's own otherwise.
     """
     process = subprocess.Popen(
         argv,
-        env=git_env(home, offline),
+        env=git_env(home, offline) if env is None else env,
         cwd=".",
         pass_fds=pass_fds,
         stdin=subprocess.DEVNULL,
@@ -165,7 +233,7 @@ def run_command(
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.communicate()
-            raise Failure("git did not finish in time") from error
+            raise Failure("the command did not finish in time") from error
     finally:
         signal.signal(signal.SIGTERM, previous)
     return subprocess.CompletedProcess(argv, process.returncode, out, err)
@@ -568,6 +636,9 @@ class Clone:
         self.pinned = pinned
         self.home = home
         self.runner = runner
+        # Set by dirty() when a submodule is in a merge conflict, and so was not
+        # set aside: git status must not run then, as it would open its config.
+        self.unsafe_to_status = False
 
     def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
         argv = [
@@ -604,7 +675,10 @@ class Clone:
     def dirty(self) -> bool:
         links = self.gitlinks()
         if None in links.values():
-            return True  # a submodule in a merge conflict
+            # A submodule in a merge conflict cannot be set aside, so no git
+            # status may run in this clone (see porcelain_sha256).
+            self.unsafe_to_status = True
+            return True
         # git opens a submodule, and reads its config, to compare it, whatever
         # --ignore-submodules says. It leaves alone an entry marked skip-worktree.
         self.set_aside(list(links))
@@ -693,6 +767,46 @@ class Clone:
             if int(count.strip()) > 0:
                 unpushed.append(ref.removeprefix("refs/heads/"))
         return unpushed
+
+    def branch_heads(self) -> dict[str, str]:
+        """Each local branch with the commit it is at, so a commit added to a branch
+        that was already unpushed, an amend and a reset each change the answer."""
+        raw = self.run("for-each-ref", "--format=%(objectname) %(refname)", "refs/heads").stdout
+        heads: dict[str, str] = {}
+        for line in raw.split("\n"):
+            if not line:
+                continue
+            oid, ref = line.split(" ", 1)
+            if "\ufffd" in ref:
+                raise Failure(
+                    f"{self.path} has a branch name that is not UTF-8, so it cannot be checked"
+                )
+            heads[ref.removeprefix("refs/heads/")] = oid
+        return dict(sorted(heads.items()))
+
+    def porcelain_sha256(self) -> str:
+        """A digest of the status of the work tree, so a tree that was dirty and is
+        dirty in another way is told apart. Call after dirty(), which sets aside the
+        submodules.
+
+        When a submodule is in a merge conflict it could not be set aside, and git
+        status would open its config. The digest is then taken of the index entries
+        (`ls-files --stage`), which never enter a submodule; it still changes when
+        the conflict is resolved or a path is staged."""
+        if self.unsafe_to_status:
+            staged = self.run("ls-files", "--stage", "-z")
+            return hashlib.sha256(
+                b"index\0" + staged.stdout.encode("utf-8", "replace")
+            ).hexdigest()
+        result = self.run(
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=all",
+        )
+        return hashlib.sha256(result.stdout.encode("utf-8", "replace")).hexdigest()
 
     def default_branch(self) -> str | None:
         prefix = "refs/remotes/origin/"
@@ -846,14 +960,20 @@ def clone_status(
     with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
         clone = Clone(path, clone_fd, shadow, pinned, home, runner)
         submodules = Submodules(path, git_fd, home, runner)
+        branch = clone.branch()
+        dirty = clone.dirty() or submodules.dirty(clone, clone_fd)
         return {
             "exists": True,
             # The folder as it is spelled on disk.
             "dir_name": os.path.basename(path),
             "origin_url": origin_url(settings),
-            "branch": clone.branch(),
-            "dirty": clone.dirty() or submodules.dirty(clone, clone_fd),
+            "branch": branch,
+            "dirty": dirty,
             "unpushed_branches": clone.unpushed_branches(),
+            # What an own session is compared by (see the sessions manager).
+            "head": clone.head(),
+            "branch_heads": clone.branch_heads(),
+            "porcelain_sha256": clone.porcelain_sha256(),
             "default_branch": clone.default_branch(),
             "size_kb": size_kb(clone_fd),
         }
@@ -870,6 +990,9 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         "branch": None,
         "dirty": False,
         "unpushed_branches": [],
+        "head": None,
+        "branch_heads": {},
+        "porcelain_sha256": None,
         "default_branch": None,
         "size_kb": 0,
     }
@@ -896,10 +1019,471 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
     return 0
 
 
+# --- agent sessions -----------------------------------------------------------
+
+
+def tmux_env() -> dict[str, str]:
+    """The whole environment tmux is run with, and so what its server holds.
+
+    Nothing is inherited: the sudo rule starts agentctl from the Holt service,
+    and none of its environment may reach the agent's sessions.
+    """
+    user = pwd.getpwuid(os.geteuid())
+    return {
+        "PATH": "/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin",
+        "HOME": user.pw_dir,
+        "USER": user.pw_name,
+        "LOGNAME": user.pw_name,
+        "LANG": "C.UTF-8",
+        "TERM": "xterm-256color",
+    }
+
+
+def tmux_command(*args: str, conf: bool = False) -> list[str]:
+    # -f only matters to a command that starts the server; it is root's file.
+    settings = ["-f", TMUX_CONF] if conf else []
+    return [TMUX, *settings, "-S", TMUX_SOCKET, *args]
+
+
+def check_private_directory(path: str) -> None:
+    """A folder that is this user's own and closed to everyone else."""
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError as error:
+        raise Failure(f"{path} does not exist (run deploy/provision.sh)") from error
+    if not stat.S_ISDIR(info.st_mode):
+        raise Failure(f"{path} is not a real directory")
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise Failure(f"{path} must belong to this user and be closed to everyone else")
+
+
+def check_socket_dir() -> None:
+    """The folder of the tmux socket must be agent's own and closed to others."""
+    check_private_directory(TMUX_SOCKET_DIR)
+
+
+def run_tmux(runner, *args: str, conf: bool = False) -> subprocess.CompletedProcess[str]:
+    check_socket_dir()
+    return runner(tmux_command(*args, conf=conf), timeout=TMUX_TIMEOUT_SECONDS, env=tmux_env())
+
+
+def is_no_session(result: subprocess.CompletedProcess[str]) -> bool:
+    message = (result.stderr or "").lower()
+    if any(text in message for text in NO_SESSION_MESSAGES):
+        return True
+    # tmux says this when there is no socket, which is no server. Any other
+    # reason it could not connect (a permission, say) is a failure, not "gone".
+    return "error connecting to" in message and "no such file or directory" in message
+
+
+def tmux_text(value: str, what: str) -> str:
+    """A string that goes on tmux's command line.
+
+    tmux reads an argument that ends in ";" as the end of a command, so one
+    could start another. None of what Holt sends needs to end that way.
+    """
+    if value.endswith(";"):
+        raise ArgumentError(f"{what} may not end with a semicolon")
+    return value
+
+
+class ArgumentError(Exception):
+    """An argument that is refused (exit status 2)."""
+
+
+def session_name(value: str) -> str:
+    if not SESSION_NAME.fullmatch(value):
+        raise ArgumentError("bad session name")
+    return value
+
+
+def session_directory(root: str, path: str) -> str:
+    """The folder of a clone inside `root`, checked without following a symlink.
+
+    Every part below the root is opened from the one before it, so a symlink
+    anywhere in the path is refused, not followed. What is returned is the
+    folder as the open descriptor names it.
+    """
+    if "\0" in path or not path.startswith("/") or path != os.path.normpath(path):
+        raise ArgumentError("bad directory")
+    if not path.startswith(root + "/"):
+        raise ArgumentError(f"the directory must be inside {root}")
+    parts = path[len(root) + 1 :].split("/")
+    # One clone folder directly under the root: never a folder inside a clone,
+    # and never a .git, which is what a clone's own configuration lives in.
+    if len(parts) != 1 or not all(
+        DIRECTORY_NAME.fullmatch(part) and part not in (".", "..") and part.lower() != ".git"
+        for part in parts
+    ):
+        raise ArgumentError("bad directory")
+    root_fd = open_directory(root, root)
+    if root_fd is None:
+        raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+    held = [root_fd]
+    try:
+        walked = root
+        for part in parts:
+            walked = os.path.join(walked, part)
+            fd = open_directory(walked, part, held[-1])
+            if fd is None:
+                raise Failure(f"{walked} does not exist")
+            held.append(fd)
+        resolved = os.readlink(f"/proc/self/fd/{held[-1]}")
+    finally:
+        for fd in held:
+            os.close(fd)
+    inside = os.path.realpath(root) + "/"
+    if not resolved.startswith(inside) or resolved != os.path.normpath(resolved):
+        raise Failure("the directory is not inside the workspace folder")
+    return resolved
+
+
+def read_session_request(stream=None) -> tuple[list[str], dict[str, str]]:
+    """The command and the environment of a session, from JSON on standard input."""
+    source = stream if stream is not None else getattr(sys.stdin, "buffer", sys.stdin)
+    data = source.read(MAX_REQUEST_BYTES + 1)
+    if isinstance(data, str):
+        data = data.encode("utf-8", "surrogatepass")
+    if len(data) > MAX_REQUEST_BYTES:
+        raise ArgumentError("the request is too large")
+    try:
+        request = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise ArgumentError("the request is not JSON") from error
+    if not isinstance(request, dict) or not set(request) <= {"argv", "env"} or "argv" not in request:
+        raise ArgumentError("the request must be an object with argv and env")
+    argv, env = request["argv"], request.get("env", {})
+    if not isinstance(argv, list) or not 1 <= len(argv) <= MAX_SESSION_ARGS:
+        raise ArgumentError("argv must be a list of arguments")
+    for argument in argv:
+        if not isinstance(argument, str) or "\0" in argument:
+            raise ArgumentError("argv holds something that is not text")
+        if len(argument.encode("utf-8", "surrogatepass")) > MAX_ARG_BYTES:
+            raise ArgumentError("an argument is too long")
+    # agent-exec runs the program: a dash would be read as an option, an "=" is
+    # never part of a program name, and a path relative to the clone (`bin/claude`)
+    # would run a program of the repository. It is an absolute path, or a bare name
+    # looked up on the fixed PATH.
+    if (
+        not argv[0]
+        or argv[0].startswith("-")
+        or "=" in argv[0]
+        or ("/" in argv[0] and not argv[0].startswith("/"))
+    ):
+        raise ArgumentError("the program is not a plain name or an absolute path")
+    return argv, check_env_values(env)
+
+
+def session_state(panes: list[tuple[bool, int | None]]) -> tuple[str, int | None]:
+    """running while any pane runs; otherwise dead, with the first pane's exit code."""
+    if any(not dead for dead, _ in panes):
+        return "running", None
+    return "dead", panes[0][1] if panes else None
+
+
+def parse_pane(dead: str, status: str, signal_number: str) -> tuple[bool, int | None]:
+    if dead != "1":
+        return False, None
+    if status.isdigit():
+        return True, int(status)
+    if signal_number.isdigit():
+        return True, 128 + int(signal_number)
+    return True, None
+
+
+PANE_FORMAT = "#{session_name}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_dead_signal}"
+
+
+def session_panes_and_server(
+    runner, target: list[str]
+) -> tuple[dict[str, list[tuple[bool, int | None]]], bool]:
+    """The panes of holt-* sessions by session name, and whether a server answered."""
+    result = run_tmux(runner, "list-panes", *target, "-F", PANE_FORMAT)
+    if result.returncode != 0:
+        if is_no_session(result):
+            message = (result.stderr or "").lower()
+            return {}, not ("no server running" in message or "error connecting to" in message)
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"tmux failed with status {result.returncode}")
+    sessions: dict[str, list[tuple[bool, int | None]]] = {}
+    for line in result.stdout.splitlines():
+        fields = line.split("\t")
+        if len(fields) == 4 and SESSION_NAME.fullmatch(fields[0]):
+            sessions.setdefault(fields[0], []).append(parse_pane(*fields[1:]))
+    return sessions, True
+
+
+def session_panes(runner, target: list[str]) -> dict[str, list[tuple[bool, int | None]]]:
+    """The panes of holt-* sessions by session name. Empty when tmux has none."""
+    return session_panes_and_server(runner, target)[0]
+
+
+def tmux_conf_trusted() -> bool:
+    """True when TMUX_CONF is a regular file of root's that nobody else can write."""
+    try:
+        info = os.lstat(TMUX_CONF)
+    except OSError:
+        return False
+    return (
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid in TMUX_CONF_TRUSTED_UIDS
+        and not info.st_mode & 0o022
+    )
+
+
+def sweep_env_files(now: float) -> None:
+    """Removes the variable files a start left behind, such as after a crash."""
+    try:
+        names = os.listdir(TMUX_SOCKET_DIR)
+    except OSError:
+        return
+    for name in names:
+        if not ENV_FILE.fullmatch(name):
+            continue
+        path = os.path.join(TMUX_SOCKET_DIR, name)
+        try:
+            info = os.lstat(path)
+            if stat.S_ISREG(info.st_mode) and now - info.st_mtime > ENV_FILE_MAX_AGE_SECONDS:
+                os.unlink(path)
+        except OSError:
+            continue
+
+
+def write_env_file(env: dict[str, str]) -> str:
+    """The session's variables in a 0600 file of the socket folder, and its path.
+
+    They go in a file and not on tmux's command line, which every user of the
+    machine can read in /proc/<pid>/cmdline.
+    """
+    fd, path = tempfile.mkstemp(prefix=ENV_FILE_PREFIX, dir=TMUX_SOCKET_DIR)
+    try:
+        os.fchmod(fd, 0o600)
+        data = json.dumps(env).encode("utf-8")
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+    except BaseException:
+        os.close(fd)
+        remove_quietly(path)
+        raise
+    os.close(fd)
+    return path
+
+
+def remove_quietly(path: str) -> None:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        pass
+
+
+def check_env_values(env: object) -> dict[str, str]:
+    if not isinstance(env, dict) or len(env) > MAX_ENV_VARIABLES:
+        raise ArgumentError("env must be a map of variables")
+    for key, value in env.items():
+        if not isinstance(key, str) or not (OSS_ENV_KEY.fullmatch(key) or key in FIXED_ENV_KEYS):
+            raise ArgumentError(f"the variable {key!r} is not allowed")
+        if not isinstance(value, str) or "\0" in value:
+            raise ArgumentError(f"the value of {key} is not text")
+        if len(value.encode("utf-8", "surrogatepass")) > MAX_ENV_VALUE_BYTES:
+            raise ArgumentError(f"the value of {key} is too long")
+    return env
+
+
+def cmd_start(args: list[str], runner, root: str) -> int:
+    if len(args) != 3:
+        return fail("start takes <name> <dir> <provider>")
+    try:
+        name = session_name(args[0])
+        if not PROVIDER_NAME.fullmatch(args[2]):
+            raise ArgumentError("bad provider name")
+        provider = args[2]
+        argv, env = read_session_request()
+        if env.get("HOLT_SESSION_ID", name) != name:
+            raise ArgumentError("HOLT_SESSION_ID is not the session's name")
+        directory = session_directory(root, args[1])
+        for text in [directory, *argv]:
+            tmux_text(text, "an argument")
+    except ArgumentError as error:
+        return fail(str(error))
+    check_socket_dir()
+    existing, server_running = session_panes_and_server(runner, ["-s", "-t", f"={name}"])
+    if existing:
+        raise Failure(f"the session {name} exists already")
+    autostart = not server_running
+    if autostart:
+        # With the unit installed, the server is its job, in its own cgroup: one
+        # started from here would be part of the Holt service's.
+        if os.path.exists(TMUX_UNIT):
+            raise Failure("the tmux server is not running (systemctl status holt-tmux)")
+        if not tmux_conf_trusted():
+            raise Failure(f"{TMUX_CONF} must be a file of root's that nobody else can write")
+    sweep_env_files(time.time())
+    env_path = write_env_file(env)
+    # remain-on-exit keeps the pane after the program ends, so its exit code can
+    # be read; it is set in the same command as the new session, so even a
+    # program that ends at once is kept. The program runs through agent-exec, which
+    # tmux (as agent, in holt-tmux.service) runs itself: it reads the variables
+    # from the file and removes it, with no shell and no sudo.
+    try:
+        result = run_tmux(
+            runner,
+            "set-window-option",
+            "-g",
+            "remain-on-exit",
+            "on",
+            ";",
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "-n",
+            provider,
+            "-c",
+            directory,
+            "--",
+            AGENT_EXEC,
+            env_path,
+            "--",
+            *argv,
+            conf=autostart,
+        )
+    except BaseException:
+        # A timeout or an error must not leave the 0600 variable file behind.
+        remove_quietly(env_path)
+        raise
+    if result.returncode != 0:
+        remove_quietly(env_path)
+        if autostart:
+            # A server we started that has no session must not stay (exit-empty
+            # is off in the settings file).
+            run_tmux(runner, "kill-server")
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"tmux could not start the session (status {result.returncode})")
+    print("started")
+    return 0
+
+
+def cmd_stop(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("stop takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    result = run_tmux(runner, "kill-session", "-t", f"={name}")
+    if result.returncode == 0:
+        print("stopped")
+        return 0
+    if is_no_session(result):
+        print("gone")
+        return 0
+    sys.stderr.write(result.stderr or "")
+    raise Failure(f"tmux could not stop the session (status {result.returncode})")
+
+
+def describe(name: str, panes: list[tuple[bool, int | None]]) -> dict[str, object]:
+    state, code = session_state(panes)
+    return {"name": name, "state": state, "exit_code": code}
+
+
+def cmd_list(args: list[str], runner, root: str) -> int:
+    if args:
+        return fail("list takes no arguments")
+    sessions = session_panes(runner, ["-a"])
+    print(json.dumps({"sessions": [describe(name, sessions[name]) for name in sorted(sessions)]}))
+    return 0
+
+
+def cmd_status(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("status takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    panes = session_panes(runner, ["-s", "-t", f"={name}"]).get(name)
+    if panes is None:
+        print(json.dumps({"name": name, "state": "missing", "exit_code": None}))
+    else:
+        print(json.dumps(describe(name, panes)))
+    return 0
+
+
+def cmd_capture(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("capture takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    result = run_tmux(
+        runner, "capture-pane", "-p", "-e", "-J", "-S", f"-{CAPTURE_LINES}", "-t", f"={name}:"
+    )
+    if result.returncode != 0:
+        if is_no_session(result):
+            raise Failure(f"there is no session {name}")
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"tmux could not capture the session (status {result.returncode})")
+    sys.stdout.write(result.stdout)
+    return 0
+
+
+def attach_env() -> dict[str, str]:
+    """tmux_env(), with the caller's terminal type when it is a plain name."""
+    env = tmux_env()
+    # The one thing read from the caller's environment: nothing but the name of
+    # its terminal, and only when that is a plain name.
+    term = os.getenv("TERM", "")
+    if re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", term):
+        env["TERM"] = term
+    return env
+
+
+PR_SET_NO_NEW_PRIVS = 38
+
+
+def set_no_new_privs() -> None:
+    """Forbids this process, and what it runs, to gain privilege with exec.
+
+    The tmux client that `attach` runs is a process of whoever called, and a
+    server can tell an attached client to run a command (`detach-client -E`,
+    `lock-command`). Where the caller's own unit has no NoNewPrivileges (the Holt
+    service, which needs sudo), that command must not be able to use a setuid
+    program such as sudo.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise Failure(f"could not set no_new_privs: {os.strerror(error)}")
+
+
+def cmd_attach(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("attach takes exactly one name")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    # Replaces agentctl: the terminal is tmux's from here on.
+    check_socket_dir()
+    set_no_new_privs()
+    os.execve(TMUX, tmux_command("attach-session", "-t", f"={name}"), attach_env())
+    return 1  # not reached
+
+
 COMMANDS = {
     "ping": cmd_ping,
     "clone": cmd_clone,
     "workspace-status": cmd_workspace_status,
+    "start": cmd_start,
+    "stop": cmd_stop,
+    "list": cmd_list,
+    "status": cmd_status,
+    "capture": cmd_capture,
+    "attach": cmd_attach,
 }
 
 

@@ -40,3 +40,33 @@ sync_interval_seconds = 120         # 10 to 86400
 # the act.yml contract (server/src/contract/act-dispatch.json) does not list is
 # ignored. An empty list turns dispatching off.
 enabled = ["later", "skip", "pair", "unpair"]
+
+[sessions]
+# Agent sessions run in tmux as the agent user (docs/operations.md, "Agent sessions").
+max_sessions = 3                    # active sessions at once, 1 to 32
+pair_unattended_stop_minutes = 30   # a pair or own session nobody watches is stopped after this
+pending_attach_timeout_seconds = 60 # a pair or own session waits this long for its first viewer
+briefings_dir = "/srv/holt/briefings" # Holt exports each session's briefing here
+poll_interval_ms = 2000             # how often running sessions are checked
+own_check_interval_ms = 300000      # how often the clone of an own session is checked
+
+# One table per provider. `argv` is the program and its fixed arguments, run
+# with no shell. `prompt` is added as the last argument ({key} is the item's
+# key, such as owner/repo#12). A pair or own session is refused for a provider
+# whose arguments turn permission prompts off or hand the agent a wider policy
+# (--dangerously-skip-permissions, -p, --print, --yolo, --full-auto,
+# --dangerously-bypass-approvals-and-sandbox, --permission-mode bypassPermissions,
+# acceptEdits, auto or dontAsk, --allowedTools, --settings, --profile, codex's
+# -a never, -s danger-full-access, -c approval_policy=..., exec and e). The
+# program is an absolute path or a bare name, and no argument ends with ";".
+# An own session needs supports_read_only = true and adds read_only_args.
+[providers.claude]
+argv = ["/opt/holt/agent-cli/bin/claude"]
+prompt = "/contribute {key}"
+supports_read_only = true
+read_only_args = ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"]
+
+[providers.codex]
+argv = ["/opt/holt/agent-cli/bin/codex"]
+prompt = ""
+supports_read_only = false

@@ -65,6 +65,15 @@ describe("config parsing", () => {
         sync_interval_seconds: 120,
       },
       actions: { enabled: ["later", "skip", "pair", "unpair"] },
+      sessions: {
+        max_sessions: 3,
+        pair_unattended_stop_minutes: 30,
+        pending_attach_timeout_seconds: 60,
+        briefings_dir: "/srv/holt/briefings",
+        poll_interval_ms: 2000,
+        own_check_interval_ms: 300_000,
+      },
+      providers: {},
     });
   });
 

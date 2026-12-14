@@ -22,8 +22,11 @@ up phone notifications.
 
 `holt` can do exactly one thing as `agent`: run
 `/usr/local/libexec/holt/agentctl`, through the rule in
-`/etc/sudoers.d/holt-agentctl`. That program has `ping`, `clone <owner/repo>`
-and `workspace-status <owner/repo>`, and checks every argument itself.
+`/etc/sudoers.d/holt-agentctl`. That program has `ping`, `clone <owner/repo>`,
+`workspace-status <owner/repo>` and the agent session commands (`start`, `stop`,
+`list`, `status`, `capture` and `attach`, see
+[docs/operations.md](../docs/operations.md), "Agent sessions"), and checks every
+argument itself.
 
 Your own login user joins group `contrib`, so you can work in the same clones.
 Log out and back in once for that to take effect.
@@ -53,6 +56,22 @@ holtgit -C /srv/holt/oss-contrib/<owner>__<repo> push https://github.com/<you>/<
 
 See [docs/operations.md](../docs/operations.md), "Workspaces", for what the audit
 covers and what `holtgit` does not.
+
+## Agent sessions
+
+`provision.sh` also creates `/srv/holt/briefings` (`holt:agent`, `2750`: Holt
+exports a briefing there, `agent` reads it) and `/srv/holt/tmux` (`agent:agent`,
+`0700`: the tmux socket of the sessions). It installs `/etc/holt/tmux.conf`
+(owned by `root`, so `agent` cannot change the tmux server's settings; `agent`
+gets search permission on `/etc/holt` through an ACL) and
+`holt-tmux.service`, which runs the tmux server as `agent` in its own cgroup.
+The sessions are therefore not in `holt.service`: that unit keeps
+`ProtectHome=yes` and `PrivateTmp=yes`, and restarting Holt does not kill the
+sessions. `provision.sh` enables and starts `holt-tmux.service` but never
+restarts it. Copy the `[sessions]` and `[providers.*]` tables from
+`server/config.example.toml` to `/etc/holt/config.toml` and change the
+provider command lines if your `claude` or `codex` take other arguments. Keep
+the programs as absolute paths (the example uses `/opt/holt/agent-cli/bin`).
 
 ## Before you start
 
@@ -191,8 +210,15 @@ It is registered via a drop-in at
 settings cannot override, and which leaves any existing `managed-settings.json`
 alone). The hook runs `/usr/local/lib/holt/guard/run-guard`, a root-owned
 Python `-I` wrapper that enforces `guard.py --profile agent` **only** when the
-effective user is `agent`, so your own Claude Code sessions on the same machine
-are unaffected.
+effective user is `agent`, so the guard does not touch your own Claude Code
+sessions on the same machine.
+
+Managed settings cannot be limited to one user, though, so the drop-in's one
+other setting applies **machine-wide, to your own Claude Code too**:
+`permissions.disableBypassPermissionsMode` is `"disable"`, which means
+`--dangerously-skip-permissions` and the `bypassPermissions` mode do not work for
+you on this box either. The pinned file's `permissions.deny` list is left out so
+that nothing else changes for you.
 
 The guard is defense in depth for Claude Code (it blocks `git push`, GitHub
 writes, `sudo`, and Holt paths, though shell-level hooks have inherent limits;
@@ -221,7 +247,7 @@ that the token has no write permissions.
 
 ## Fallback: reaching a session from a phone terminal
 
-Over OpenSSH through Tailscale: `ssh <box>`, then `sudo -u agent tmux attach`.
+Over OpenSSH through Tailscale: `ssh <box>`, then `sudo -u agent tmux -S /srv/holt/tmux/holt.sock attach`.
 
 ## Maintenance notes
 
