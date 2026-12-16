@@ -193,6 +193,8 @@ export interface SessionSetup {
   restart: (overrides?: Partial<SessionManagerOptions>) => SessionManager;
   archiveDir: string;
   pullRequests: ScoutPullRequest[];
+  /** `synced: false` is a scout with no snapshot; `inFlight` maps a slug to its row's status. */
+  scout: { synced: boolean; inFlight: Map<string, string> };
   /** `POST /api/sessions/:id/cleanup` as the signed-in owner. */
   cleanup: (id: string, body?: unknown) => Promise<LightMyRequestResponse>;
   /** Starts a session through the manager as the owner and returns its id. */
@@ -204,6 +206,7 @@ export interface SessionSetupOptions {
   providers?: HoltConfig["providers"];
   isAgentRequest?: SessionServices["isAgentRequest"];
   clones?: Partial<WorkspaceStatus>;
+  revokeHookToken?: (sessionId: string) => Promise<void>;
 }
 
 /** Writes a briefing folder the way the scout does, with files that must not be exported. */
@@ -237,6 +240,7 @@ export async function withSessions(
   runner.transcriptDir = join(makeTempDir(), "transcripts");
   mkdirSync(runner.transcriptDir, { recursive: true });
   const pullRequests: ScoutPullRequest[] = [];
+  const scout = { synced: true, inFlight: new Map<string, string>() };
   const contribDir = makeTempDir();
   const sourceDir = join(makeTempDir(), "briefings");
   mkdirSync(sourceDir);
@@ -318,6 +322,7 @@ export async function withSessions(
         restart: (overrides) => build!(overrides),
         archiveDir,
         pullRequests,
+        scout,
         cleanup: (id, body = {}) =>
           request({
             method: "POST",
@@ -381,13 +386,17 @@ export async function withSessions(
           pending: new PendingStore(db, now),
           scout: {
             item: (slug) => items.get(slug),
-            pullRequests: () => pullRequests,
+            pullRequests: () => (scout.synced ? pullRequests : undefined),
+            inFlightStatus: (slug) => scout.inFlight.get(slug),
           },
           dispatcher,
           exporter,
           audit,
           archiveDir,
           now,
+          ...(options.revokeHookToken === undefined
+            ? {}
+            : { revokeHookToken: options.revokeHookToken }),
         });
         return {
           manager,

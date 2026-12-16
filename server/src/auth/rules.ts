@@ -276,7 +276,10 @@ export class RefusalAudit {
         action: "cleanup.refused",
         result: "refused",
         peer: detail.peer,
-        detail: { reason: detail.reason, status: 403 },
+        detail: {
+          reason: detail.reason,
+          status: detail.check === "session" ? 401 : detail.check === "content_type" ? 415 : 403,
+        },
       });
     }
     this.audit({

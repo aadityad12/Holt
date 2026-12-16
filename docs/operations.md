@@ -1032,24 +1032,40 @@ The sessions' audit rows (`target` is the session id) are in
 ### Clean up
 
 `POST /api/sessions/:id/cleanup` needs a signed-in browser, the same Origin
-check as the other session posts, and refuses the agent socket. It refuses,
-with a plain reason, when the session is still running (unless the body has
-`"stopFirst": true`), the clone has uncommitted files (the names are in the
-reason), a local branch has commits that are not on a remote, the synced scout
-data has an open pull request for the item or its branch, the suggestion status
-is `submitting`, or a GitHub action for the key is still pending.
+check as the other session posts, and refuses the agent socket. The History and
+Work pages ask for confirmation before they send it. It refuses, with a plain
+reason, when:
+
+- the session is still running (unless the body has `"stopFirst": true`);
+- another session of the same repository or item is active;
+- the clone has uncommitted files (the names are in the reason), is on a
+  detached HEAD, or has a local branch with commits that are not on a remote;
+- the scout data has not been synced yet, so pull requests cannot be checked;
+- the synced data has an open pull request for the item or its branch, or the
+  suggestion is `submitting`;
+- a GitHub action for the key is still pending.
+
+A refusal leaves an exited session's pane and its scrollback as they are.
 
 `"force": true` also needs `"confirmKey"` equal to the session's key. That path
-writes `cleanup.forced`, stops the session and archives the transcript. It does
-not switch a dirty tree, and it never deletes a branch or the clone.
+writes `cleanup.forced` and goes on past a step that fails (the transcript,
+switching the clone, `unpair` and so on), naming each one in the history row and
+in the audit row's `warnings`. It does not switch a dirty tree or a detached
+HEAD, and it never deletes a branch or the clone. While another session holds
+the project, it leaves the clone, the briefing and the pairing alone.
 
-What a clean up does: stop the session when asked, redact and gzip the
-transcript to `sessions.archive_dir/<year>/<id8>.log.gz` (mode `0600`), delete
-the raw file, `git switch` the clone to its default branch only when the tree
-is clean, dispatch `unpair` when the item is still paired and has no open or
-submitted pull request, remove the exported briefing, revoke the session's hook
-token when one is registered, and write `session_history`. It never runs
-`git push`, `git branch -D`, `git clean`, or `rm -r` on the clone.
+What a clean up does, in order: stop the session (when asked, or to end an
+exited pane), redact and gzip the transcript to
+`sessions.archive_dir/<year>/<id8>.log.gz` (mode `0600`), `git switch` the clone
+to its default branch only when the tree is clean, remove the exported
+briefing, revoke the session's hook token when one is registered, dispatch
+`unpair` when the item is still paired and has no open pull request, write
+`session_history` and delete the raw file. It never runs `git push`,
+`git branch -D`, `git clean`, or `rm -r` on the clone. No session of the
+repository starts while it runs.
+
+`agentctl switch-default` also refuses a clone or a default branch with
+submodules, and one where git holds `index.lock` or `HEAD.lock`.
 
 `GET /api/history` lists those rows newest first. `GET /api/history/:id/transcript`
 returns the redacted text. The History page shows it as escaped plain text.

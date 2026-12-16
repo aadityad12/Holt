@@ -112,7 +112,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
     "tree_changed",
   ],
   "cleanup.done": ["key", "session_id", "archived", "unpaired", "switched"],
-  "cleanup.forced": ["key", "session_id", "archived", "unpaired", "switched"],
+  "cleanup.forced": ["key", "session_id", "archived", "unpaired", "switched", "warnings"],
   "cleanup.refused": ["key", "session_id", "reason", "status", "forced"],
   "dispatch.nightly_start": ["dispatch_id"],
   "dispatch.nightly": ["dispatch_id", "run_id", "status", "reason"],

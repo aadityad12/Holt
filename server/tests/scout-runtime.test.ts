@@ -29,6 +29,7 @@ function fakes() {
     summary: vi.fn(),
     item: vi.fn(),
     pullRequests: vi.fn(() => []),
+    inFlightStatus: vi.fn(() => undefined),
     syncAfterCurrent: vi.fn(),
     status: vi.fn(),
   };

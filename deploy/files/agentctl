@@ -24,7 +24,9 @@ Subcommands:
     export-transcript <id8>         stream <id8>.raw to stdout; exit 3 if absent
     delete-transcript <id8>         unlink <id8>.raw (fine when it is gone)
     switch-default <dir>            git switch to the clone's default branch
-                                    when the work tree is clean
+                                    when the work tree is clean, HEAD is on a
+                                    branch, there are no submodules and git
+                                    holds no lock
 
 Transcripts are /srv/holt/transcripts/<id8>.raw. The directory is agent's, mode
 0700. holt.service sets ProtectHome=yes, so a file under /home/agent would be
@@ -663,10 +665,14 @@ class Clone:
         self.unsafe_to_status = False
         self._porcelain = ""
 
-    def run(self, *args: str, accept: tuple[int, ...] = (0,)) -> subprocess.CompletedProcess[str]:
+    def run(
+        self, *args: str, accept: tuple[int, ...] = (0,), config: tuple[str, ...] = ()
+    ) -> subprocess.CompletedProcess[str]:
+        """`config` holds more `name=value` settings; `args` starts with the command."""
         argv = [
             GIT,
             *STATUS_SETTINGS,
+            *[word for setting in config for word in ("-c", setting)],
             "--no-optional-locks",
             f"--git-dir={self.shadow}",
             "--work-tree=.",
@@ -784,6 +790,23 @@ class Clone:
                 raise Failure(f"{self.path} has a submodule path that is not inside it")
             links[link] = oid if stage == "0" else None
         return dict(sorted(links.items()))
+
+    def detached_unpushed(self) -> bool:
+        """For a detached HEAD: it is at a commit that no remote-tracking ref
+        reaches, or at none that can be found."""
+        if self.head() is None:
+            return True
+        count = self.run("rev-list", "--count", "HEAD", "--not", "--remotes", "--").stdout
+        return int(count.strip()) > 0
+
+    def has_local_branch(self, name: str) -> bool:
+        found = self.run("show-ref", "--verify", "--quiet", f"refs/heads/{name}", accept=(0, 1))
+        return found.returncode == 0
+
+    def tree_has_gitlinks(self, ref: str) -> bool:
+        """True when the commit at `ref` records a submodule."""
+        listed = self.run("ls-tree", "-r", "-z", "--full-tree", ref).stdout
+        return any(entry.startswith("160000 ") for entry in listed.split("\0"))
 
     def head(self) -> str | None:
         """The checked-out commit, or None when there is none to be found."""
@@ -1007,6 +1030,7 @@ def clone_status(
             "dir_name": os.path.basename(path),
             "origin_url": origin_url(settings),
             "branch": branch,
+            "detached_unpushed": branch is None and clone.detached_unpushed(),
             "dirty": dirty,
             "dirty_paths": clone.dirty_paths() if dirty else [],
             "unpushed_branches": clone.unpushed_branches(),
@@ -1028,6 +1052,7 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         "exists": False,
         "origin_url": None,
         "branch": None,
+        "detached_unpushed": False,
         "dirty": False,
         "dirty_paths": [],
         "unpushed_branches": [],
@@ -1382,6 +1407,8 @@ def ensure_raw(id8: str) -> int:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
                 raise Failure("the transcript is not a regular file of this user")
+            if info.st_nlink != 1:
+                raise Failure("the transcript has more than one link")
             os.fchmod(fd, 0o600)
             return info.st_size
         finally:
@@ -1431,6 +1458,8 @@ def cmd_export_transcript(args: list[str], runner, root: str) -> int:
                 raise Failure("the transcript is not a regular file")
             if info.st_uid != os.geteuid():
                 raise Failure("the transcript is not owned by this user")
+            if info.st_nlink != 1:
+                raise Failure("the transcript has more than one link")
             remaining = min(info.st_size, MAX_RAW_BYTES)
             while remaining > 0:
                 chunk = os.read(fd, min(65536, remaining))
@@ -1495,29 +1524,58 @@ def replace_regular_file(dir_fd: int, name: str, data: bytes) -> None:
     tmp = f".holt-replace-{os.getpid()}-{secrets.token_hex(8)}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660, dir_fd=dir_fd)
     try:
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view) :]
-    except BaseException:
-        os.close(fd)
         try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view) :]
+        finally:
+            os.close(fd)
+        os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except BaseException:
+        with contextlib.suppress(OSError):
             os.unlink(tmp, dir_fd=dir_fd)
-        except OSError:
-            pass
         raise
+
+
+@contextlib.contextmanager
+def held_lock(git_fd: int, path: str, name: str):
+    """git's own lock of `name` in the git directory, so no git command of the
+    agent's changes it while it is replaced. A lock that is there is left alone."""
+    lock = f"{name}.lock"
+    try:
+        fd = os.open(
+            lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o660, dir_fd=git_fd
+        )
+    except FileExistsError as error:
+        shown = os.path.join(path, lock)
+        raise Failure(f"{shown} exists: another git command may be running") from error
     os.close(fd)
-    os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(lock, dir_fd=git_fd)
 
 
 def cmd_switch_default(args: list[str], runner, root: str) -> int:
     """Checks the clone out on its default branch. Never pushes or deletes anything."""
-    os.umask(0o002)
     if len(args) != 1:
         return fail("switch-default takes exactly one directory")
     try:
         directory = session_directory(root, args[0])
     except ArgumentError as error:
         return fail(str(error))
+    # Holt's service runs with umask 0077, which would keep group contrib out.
+    previous = os.umask(0o002)
+    try:
+        print(switch_default(directory, runner))
+    finally:
+        os.umask(previous)
+    return 0
+
+
+def switch_default(directory: str, runner) -> str:
+    """"already" or "switched"; a Failure says why the clone is left as it is."""
     with held_directory(directory, directory) as clone_fd:
         if clone_fd is None:
             raise Failure(f"{directory} does not exist")
@@ -1529,50 +1587,63 @@ def cmd_switch_default(args: list[str], runner, root: str) -> int:
             raise Failure(f"{directory} has no real .git directory")
         try:
             with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
-                git_dir = os.path.join(directory, ".git")
-                settings = read_settings(git_fd, git_dir)
-                with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
-                    clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
-                    submodules = Submodules(directory, git_fd, home, runner)
-                    if clone.dirty() or submodules.dirty(clone, clone_fd):
-                        raise Failure("the work tree is not clean")
-                    default = clone.default_branch()
-                    current = clone.branch()
-                if default is None:
-                    raise Failure("the clone has no default branch")
-                if not safe_switch_branch(default):
-                    raise Failure("the default branch name cannot be switched to")
-                if current == default:
-                    print("already")
-                    return 0
-                with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
-                    clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
-                    clone.run(
-                        "-c",
-                        "core.logAllRefUpdates=false",
-                        "-c",
-                        "core.splitIndex=false",
-                        "switch",
-                        "--no-recurse-submodules",
-                        "--no-guess",
-                        "--",
-                        default,
-                    )
-                    clone.run("-c", "core.splitIndex=false", "update-index", "--no-split-index")
-                    with open(os.path.join(shadow, "HEAD"), "rb") as head_file:
-                        head = head_file.read()
-                    index_path = os.path.join(shadow, "index")
-                    index = None
-                    if os.path.isfile(index_path):
-                        with open(index_path, "rb") as index_file:
-                            index = index_file.read()
-                replace_regular_file(git_fd, "HEAD", head)
-                if index is not None:
-                    replace_regular_file(git_fd, "index", index)
+                return switch_clone(directory, clone_fd, git_fd, home, runner)
         finally:
             os.close(git_fd)
-    print("switched")
-    return 0
+
+
+def switch_clone(directory: str, clone_fd: int, git_fd: int, home: str, runner) -> str:
+    git_dir = os.path.join(directory, ".git")
+    settings = read_settings(git_fd, git_dir)
+    with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+        clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
+        # git switch would open a submodule, and read its config, which is the
+        # agent's: a clone that has one is left as it is.
+        if clone.gitlinks():
+            raise Failure("the clone has submodules, so it is not switched")
+        if clone.dirty():
+            raise Failure("the work tree is not clean")
+        current = clone.branch()
+        # Commits made on a detached HEAD have no other name once it moves.
+        if current is None:
+            raise Failure("the clone is on a detached HEAD")
+        default = clone.default_branch()
+        if default is None:
+            raise Failure("the clone has no default branch")
+        if not safe_switch_branch(default):
+            raise Failure("the default branch name cannot be switched to")
+        if current == default:
+            return "already"
+        if not clone.has_local_branch(default):
+            raise Failure("the clone has no local default branch")
+        if clone.tree_has_gitlinks(f"refs/heads/{default}"):
+            raise Failure("the default branch has submodules, so it is not switched to")
+    # Both locks before git touches the work tree, so it is never left half done
+    # because one of them was held.
+    with held_lock(git_fd, git_dir, "index"), held_lock(git_fd, git_dir, "HEAD"):
+        with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+            clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
+            settings_of_switch = ("core.logAllRefUpdates=false", "core.splitIndex=false")
+            clone.run(
+                "switch",
+                "--no-recurse-submodules",
+                "--no-guess",
+                "--",
+                default,
+                config=settings_of_switch,
+            )
+            clone.run("update-index", "--no-split-index", config=("core.splitIndex=false",))
+            with open(os.path.join(shadow, "HEAD"), "rb") as head_file:
+                head = head_file.read()
+            index_path = os.path.join(shadow, "index")
+            index = None
+            if os.path.isfile(index_path):
+                with open(index_path, "rb") as index_file:
+                    index = index_file.read()
+        replace_regular_file(git_fd, "HEAD", head)
+        if index is not None:
+            replace_regular_file(git_fd, "index", index)
+    return "switched"
 
 
 def cmd_start(args: list[str], runner, root: str) -> int:

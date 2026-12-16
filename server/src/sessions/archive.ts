@@ -18,6 +18,19 @@ export const MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
 
 const GZIP_NAME = /^[0-9a-f]{8}\.log\.gz$/;
 
+const TRUNCATED = Buffer.from("\n[truncated]\n", "utf8");
+
+/** `bytes`, cut between two characters and marked when over the bound. */
+function bounded(bytes: Buffer): Buffer {
+  if (bytes.length <= MAX_TRANSCRIPT_BYTES) {
+    return bytes;
+  }
+  let end = MAX_TRANSCRIPT_BYTES - TRUNCATED.length;
+  // Back to the first byte of the character the cut would fall inside.
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end -= 1;
+  return Buffer.concat([bytes.subarray(0, end), TRUNCATED]);
+}
+
 export class ArchiveError extends Error {
   override readonly name = "ArchiveError";
 }
@@ -42,13 +55,7 @@ export async function writeTranscriptArchive(
   if (id8 === undefined) {
     throw new ArchiveError("bad session id");
   }
-  let bytes = Buffer.from(text, "utf8");
-  if (bytes.length > MAX_TRANSCRIPT_BYTES) {
-    bytes = bytes.subarray(0, MAX_TRANSCRIPT_BYTES);
-    while (bytes.length > 0 && (bytes[bytes.length - 1]! & 0xc0) === 0x80)
-      bytes = bytes.subarray(0, -1);
-    if (bytes.length > 0 && bytes[bytes.length - 1]! >= 0xc0) bytes = bytes.subarray(0, -1);
-  }
+  const bytes = bounded(Buffer.from(text, "utf8"));
   const year = String(now.getUTCFullYear());
   if (!/^\d{4}$/.test(year)) {
     throw new ArchiveError("bad archive year");
@@ -65,18 +72,14 @@ export async function writeTranscriptArchive(
   try {
     await handle.writeFile(gz);
     await handle.chmod(0o600);
+    // The raw file is deleted next, so this copy has to be on the disk.
+    await handle.sync();
     await handle.close();
     await rename(tmp, dest);
   } catch (error) {
     await handle.close().catch(() => undefined);
     await rm(tmp, { force: true });
     throw error;
-  }
-  const final = await open(dest, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    await final.chmod(0o600);
-  } finally {
-    await final.close();
   }
   return dest;
 }

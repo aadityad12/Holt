@@ -15,6 +15,7 @@ export type ScoutSyncService = Pick<
   | "summary"
   | "item"
   | "pullRequests"
+  | "inFlightStatus"
   | "status"
 > &
   /** Absent in a test double, which never changes files under a reader. */

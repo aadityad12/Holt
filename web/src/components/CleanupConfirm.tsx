@@ -8,12 +8,16 @@ export interface CleanupConfirmProps {
   onCleanup: (body: { stopFirst?: boolean; force?: boolean; confirmKey?: string }) => void;
 }
 
+/** A normal clean up that was asked for and not confirmed yet. */
+type Asked = "clean" | "stop";
+
 /**
  * Confirms a normal clean up, or a forced one after the owner types the key.
  * The key is rendered as text, never as HTML.
  */
 export function CleanupConfirm({ itemKey, busy = false, error, onCleanup }: CleanupConfirmProps) {
   const [confirmKey, setConfirmKey] = useState("");
+  const [asked, setAsked] = useState<Asked | null>(null);
   const forceReady = confirmKey === itemKey && itemKey !== "";
 
   return (
@@ -23,19 +27,52 @@ export function CleanupConfirm({ itemKey, busy = false, error, onCleanup }: Clea
         Clean up stops a finished session, keeps a redacted transcript, and leaves the clone and its
         branches in place.
       </p>
-      <div className="cleanup-actions">
-        <button type="button" className="btn-primary" disabled={busy} onClick={() => onCleanup({})}>
-          Clean up
-        </button>
-        <button
-          type="button"
-          className="btn-secondary"
-          disabled={busy}
-          onClick={() => onCleanup({ stopFirst: true })}
-        >
-          Stop and clean up
-        </button>
-      </div>
+      {asked === null ? (
+        <div className="cleanup-actions">
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => setAsked("clean")}
+          >
+            Clean up
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={busy}
+            onClick={() => setAsked("stop")}
+          >
+            Stop and clean up
+          </button>
+        </div>
+      ) : (
+        <div className="cleanup-actions" role="group" aria-label="Confirm clean up">
+          <p>
+            {asked === "stop" ? "Stop the session and clean up" : "Clean up"}{" "}
+            <span className="cleanup-key">{itemKey}</span>?
+          </p>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => {
+              setAsked(null);
+              onCleanup(asked === "stop" ? { stopFirst: true } : {});
+            }}
+          >
+            {asked === "stop" ? "Confirm stop and clean up" : "Confirm clean up"}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={busy}
+            onClick={() => setAsked(null)}
+          >
+            Cancel
+          </button>
+        </div>
+      )}
       <form
         className="cleanup-force"
         onSubmit={(event) => {

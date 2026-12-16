@@ -1323,6 +1323,7 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 "exists": False,
                 "origin_url": None,
                 "branch": None,
+                "detached_unpushed": False,
                 "dirty": False,
                 "dirty_paths": [],
                 "unpushed_branches": [],
@@ -1348,6 +1349,7 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 # A local path, which is not given back.
                 "origin_url": None,
                 "branch": "main",
+                "detached_unpushed": False,
                 "dirty": False,
                 "dirty_paths": [],
                 "unpushed_branches": [],
@@ -1443,7 +1445,14 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
     def test_a_detached_head_has_no_branch(self) -> None:
         self.make_clone()
         git(self.dir, "switch", "-q", "--detach")
-        self.assertIsNone(self.status()["branch"])
+        status = self.status()
+        self.assertIsNone(status["branch"])
+        self.assertFalse(status["detached_unpushed"])
+        # A commit made there is on no branch and no remote.
+        commit(self.dir, "loose")
+        status = self.status()
+        self.assertTrue(status["detached_unpushed"])
+        self.assertEqual(status["unpushed_branches"], [])
 
     def test_the_default_branch_falls_back_to_main_then_master(self) -> None:
         self.make_clone()
@@ -3380,6 +3389,29 @@ class AgentctlSessionStartTest(AgentctlSessionTestCase):
         os.unlink(self.conf)
         self.assertEqual(self.start(TmuxRunner().answer(NO_SERVER))[0], 1)
 
+    def test_the_pane_is_recorded_up_to_the_bound_and_no_further(self) -> None:
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        self.assertEqual(self.start(runner)[0], 0)
+        id8 = SESSION.removeprefix("holt-")
+        self.assertEqual(
+            runner.calls[2],
+            [
+                agentctl.TMUX,
+                "-S",
+                self.socket_dir + "/holt.sock",
+                "pipe-pane",
+                "-o",
+                "-t",
+                f"={SESSION}:",
+                f"head -c {agentctl.MAX_RAW_BYTES} >> {agentctl.TRANSCRIPTS_DIR}/{id8}.raw",
+            ],
+        )
+        # What was recorded already counts against it.
+        Path(agentctl.TRANSCRIPTS_DIR, f"{id8}.raw").write_bytes(b"x" * 100)
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        self.assertEqual(self.start(runner)[0], 0)
+        self.assertTrue(runner.calls[2][-1].startswith(f"head -c {agentctl.MAX_RAW_BYTES - 100} >> "))
+
     def test_the_session_is_detached_named_and_kept_when_the_program_ends(self) -> None:
         runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
         self.start(runner)
@@ -4547,6 +4579,223 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
 
     def test_runs_the_check(self) -> None:
         self.assertIn("\ncheck_session_folders\n", VERIFY_BOUNDARY.read_text())
+
+
+class AgentctlSwitchDefaultTest(unittest.TestCase):
+    """Real git, in temporary repositories."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(os.path.realpath(self.tmp.name), "oss-contrib")
+        os.mkdir(self.root)
+        self.dir = os.path.join(self.root, "o__r")
+        upstream = os.path.join(self.tmp.name, "upstream")
+        os.mkdir(upstream)
+        git(upstream, "init", "-q", "-b", "main")
+        commit(upstream, "README")
+        git(self.tmp.name, "clone", "-q", upstream, self.dir)
+
+    def on_a_fix_branch(self) -> None:
+        git(self.dir, "switch", "-q", "-c", "fix/1")
+        commit(self.dir, "fix")
+
+    def switch(self) -> tuple[int, str, str]:
+        return call_agentctl(["switch-default", self.dir], agentctl.run_command, self.root)
+
+    def head_file(self) -> str:
+        return Path(self.dir, ".git", "HEAD").read_text()
+
+    def locks(self) -> list[str]:
+        return [name for name in os.listdir(os.path.join(self.dir, ".git")) if name.endswith(".lock")]
+
+    def assert_refused(self, message: str) -> None:
+        before = self.head_file()
+        code, out, err = self.switch()
+        self.assertEqual((code, out), (1, ""), err)
+        self.assertIn(message, err)
+        self.assertEqual(self.head_file(), before)
+
+    def test_a_clean_clone_is_switched_and_keeps_its_branch(self) -> None:
+        self.on_a_fix_branch()
+        before = os.umask(0o077)
+        try:
+            code, out, err = self.switch()
+            after = os.umask(0o077)
+        finally:
+            os.umask(before)
+        self.assertEqual((code, out), (0, "switched\n"), err)
+        # The caller's umask is put back.
+        self.assertEqual(after, 0o077)
+        self.assertEqual(self.head_file(), "ref: refs/heads/main\n")
+        self.assertFalse(Path(self.dir, "fix").exists())
+        for name in ("HEAD", "index"):
+            mode = stat.S_IMODE(os.stat(Path(self.dir, ".git", name)).st_mode)
+            self.assertEqual(mode, 0o660, name)
+        self.assertEqual(self.locks(), [])
+        self.assertEqual(git(self.dir, "status", "--porcelain").strip(), "")
+        self.assertIn("fix/1", git(self.dir, "branch", "--list", "fix/1"))
+
+    def test_a_clone_on_its_default_branch_is_left_as_it_is(self) -> None:
+        self.assertEqual(self.switch()[:2], (0, "already\n"))
+
+    def test_a_dirty_tree_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        Path(self.dir, "new").write_text("x")
+        self.assert_refused("not clean")
+
+    def test_a_detached_head_is_refused(self) -> None:
+        git(self.dir, "switch", "-q", "--detach")
+        commit(self.dir, "loose")
+        self.assert_refused("detached HEAD")
+        self.assertTrue(Path(self.dir, "loose").exists())
+
+    def test_a_split_index_is_written_back_whole(self) -> None:
+        self.on_a_fix_branch()
+        git(self.dir, "config", "core.splitIndex", "true")
+        git(self.dir, "update-index", "--split-index")
+        self.assertNotEqual(git(self.dir, "rev-parse", "--shared-index-path").strip(), "")
+        self.assertEqual(self.switch()[0], 0)
+        # With the setting on, git splits the index again as it reads it.
+        git(self.dir, "config", "--unset", "core.splitIndex")
+        self.assertEqual(git(self.dir, "rev-parse", "--shared-index-path").strip(), "")
+        # The new index needs none of the old shared halves.
+        for shared in Path(self.dir, ".git").glob("sharedindex.*"):
+            shared.unlink()
+        self.assertEqual(git(self.dir, "status", "--porcelain").strip(), "")
+
+    def add_gitlink(self) -> None:
+        oid = git(self.dir, "rev-parse", "HEAD").strip()
+        git(self.dir, "update-index", "--add", "--cacheinfo", f"160000,{oid},sub")
+        git(self.dir, "commit", "-q", "-m", "submodule")
+        os.mkdir(os.path.join(self.dir, "sub"))
+
+    def test_a_clone_with_a_submodule_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        self.add_gitlink()
+        self.assert_refused("has submodules")
+
+    def test_a_default_branch_with_a_submodule_is_refused(self) -> None:
+        self.add_gitlink()
+        git(self.dir, "switch", "-q", "-c", "fix/1", "origin/main")
+        self.assert_refused("default branch has submodules")
+
+    def test_a_symlinked_head_or_index_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        for name in ("HEAD", "index"):
+            with self.subTest(name=name):
+                path = Path(self.dir, ".git", name)
+                elsewhere = Path(self.tmp.name, f"other-{name}")
+                elsewhere.write_bytes(path.read_bytes())
+                path.unlink()
+                path.symlink_to(elsewhere)
+                before = elsewhere.read_bytes()
+                code, out, err = self.switch()
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(elsewhere.read_bytes(), before)
+                path.unlink()
+                path.write_bytes(before)
+
+    def test_no_local_default_branch_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        git(self.dir, "branch", "-q", "-D", "main")
+        self.assert_refused("no local default branch")
+
+    def test_a_lock_of_gits_is_respected(self) -> None:
+        self.on_a_fix_branch()
+        for name in ("index.lock", "HEAD.lock"):
+            with self.subTest(name=name):
+                lock = Path(self.dir, ".git", name)
+                lock.write_text("theirs")
+                self.assert_refused(f"{name} exists")
+                # Theirs is left, ours are gone, and the work tree was not touched.
+                self.assertEqual(self.locks(), [name])
+                self.assertEqual(lock.read_text(), "theirs")
+                self.assertTrue(Path(self.dir, "fix").exists())
+                lock.unlink()
+
+
+class TranscriptFileTest(unittest.TestCase):
+    """What the raw file may be swapped for by the agent, which owns it."""
+
+    ID = "1234abcd"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name, "transcripts")
+        self.dir.mkdir(mode=0o700)
+        self.dir.chmod(0o700)
+        self.raw = self.dir / f"{self.ID}.raw"
+        self.other = Path(self.tmp.name, "other")
+        self.other.write_text("private")
+        patcher = mock.patch.object(agentctl, "TRANSCRIPTS_DIR", str(self.dir))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def export(self) -> list[bytes]:
+        output: list[bytes] = []
+        with mock.patch.object(agentctl, "write_raw", output.append):
+            agentctl.cmd_export_transcript([self.ID], None, "/")
+        return output
+
+    def delete(self) -> int:
+        return agentctl.cmd_delete_transcript([self.ID], None, "/")
+
+    def test_a_symlink_is_not_followed(self) -> None:
+        self.raw.symlink_to(self.other)
+        with self.assertRaisesRegex(agentctl.Failure, "symlink"):
+            self.export()
+        self.assertEqual(self.delete(), 0)
+        self.assertFalse(self.raw.is_symlink())
+        self.assertEqual(self.other.read_text(), "private")
+
+    def test_a_fifo_is_not_read_and_can_be_removed(self) -> None:
+        os.mkfifo(self.raw)
+        with self.assertRaisesRegex(agentctl.Failure, "not a regular file"):
+            self.export()
+        self.assertEqual(self.delete(), 0)
+        self.assertFalse(self.raw.exists())
+
+    def test_a_directory_is_neither_read_nor_removed(self) -> None:
+        self.raw.mkdir()
+        with self.assertRaisesRegex(agentctl.Failure, "not a regular file"):
+            self.export()
+        with self.assertRaisesRegex(agentctl.Failure, "is a directory"):
+            self.delete()
+        self.assertTrue(self.raw.is_dir())
+
+    def test_a_hard_linked_file_is_neither_read_nor_appended_to(self) -> None:
+        os.link(self.other, self.raw)
+        with self.assertRaisesRegex(agentctl.Failure, "more than one link"):
+            self.export()
+        with self.assertRaisesRegex(agentctl.Failure, "more than one link"):
+            agentctl.ensure_raw(self.ID)
+        self.assertEqual(self.delete(), 0)
+        self.assertEqual(self.other.read_text(), "private")
+
+    def test_a_file_of_another_user_is_refused(self) -> None:
+        self.raw.write_text("theirs")
+        with (
+            mock.patch.object(agentctl, "check_private_directory", lambda _path: None),
+            mock.patch.object(agentctl.os, "geteuid", return_value=os.geteuid() + 1),
+        ):
+            with self.assertRaisesRegex(agentctl.Failure, "not owned"):
+                self.export()
+            with self.assertRaisesRegex(agentctl.Failure, "not owned"):
+                self.delete()
+            with self.assertRaisesRegex(agentctl.Failure, "of this user"):
+                agentctl.ensure_raw(self.ID)
+        self.assertEqual(self.raw.read_text(), "theirs")
+
+    def test_a_failed_rename_leaves_no_temporary_file(self) -> None:
+        fd = os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(agentctl.os, "rename", side_effect=OSError("no")):
+            with self.assertRaises(OSError):
+                agentctl.replace_regular_file(fd, "HEAD", b"head")
+        self.assertEqual(os.listdir(self.dir), [])
 
 
 class TranscriptSafetyTest(unittest.TestCase):

@@ -208,34 +208,40 @@ function PicksPage() {
   );
 }
 
-function WorkPage() {
+function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
   const { id } = useParams<{ id?: string }>();
   const navigate = useNavigate();
   const [session, setSession] = useState<SessionDto | null>(null);
   const [cleanupError, setCleanupError] = useState("");
   const [busy, setBusy] = useState(false);
   const sessionId = id !== undefined && /^holt-[0-9a-f]{8}$/.test(id) ? id : undefined;
+  /** Aborted once this view of a session is left: a late answer changes nothing. */
+  const view = useRef(new AbortController());
 
   useEffect(() => {
-    if (sessionId === undefined) {
-      setSession(null);
-      return undefined;
-    }
     const controller = new AbortController();
+    view.current = controller;
+    setSession(null);
+    setCleanupError("");
+    setBusy(false);
+    if (sessionId === undefined) {
+      return () => controller.abort();
+    }
     void fetchSession(sessionId, { signal: controller.signal }).then(
       (body) => {
         if (!controller.signal.aborted) {
           setSession(body.session);
         }
       },
-      () => {
+      (error: unknown) => {
         if (!controller.signal.aborted) {
+          if (error instanceof UnauthorizedError) handleUnauthorized();
           setSession(null);
         }
       },
     );
     return () => controller.abort();
-  }, [sessionId]);
+  }, [sessionId, handleUnauthorized]);
 
   return (
     <section aria-labelledby="work-heading">
@@ -255,18 +261,27 @@ function WorkPage() {
       </div>
       {session !== null ? (
         <CleanupConfirm
+          key={session.id}
           itemKey={session.key}
           busy={busy}
           error={cleanupError}
           onCleanup={(body) => {
+            const { signal } = view.current;
             setBusy(true);
             setCleanupError("");
+            // Not aborted with the view: a clean up that was sent runs to its end.
             void postCleanup(session.id, body).then(
               () => {
+                if (signal.aborted) return;
                 setBusy(false);
                 navigate("/history");
               },
               (error: unknown) => {
+                if (error instanceof UnauthorizedError) {
+                  handleUnauthorized();
+                  return;
+                }
+                if (signal.aborted) return;
                 setBusy(false);
                 setCleanupError(
                   error instanceof ApiResponseError && error.detail
@@ -689,8 +704,11 @@ function AppShell({
               }
             />
             <Route path="/picks" element={<PicksPage />} />
-            <Route path="/work" element={<WorkPage />} />
-            <Route path="/work/:id" element={<WorkPage />} />
+            <Route path="/work" element={<WorkPage handleUnauthorized={handleUnauthorized} />} />
+            <Route
+              path="/work/:id"
+              element={<WorkPage handleUnauthorized={handleUnauthorized} />}
+            />
             <Route
               path="/history"
               element={

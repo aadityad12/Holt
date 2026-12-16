@@ -105,14 +105,27 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
     },
   );
 
-  api.get("/history", { onRequest }, async (_request, reply): Promise<HistoryResponse> => {
-    reply.header("cache-control", "no-store");
-    return historyResponseSchema.parse({ entries: await deps.history.list() });
-  });
+  /** The history and its transcripts are for the owner, never for what runs as `agent`. */
+  const refuseAgentRead = async (request: FastifyRequest, reply: FastifyReply) => {
+    if (isAgentRequest(request)) {
+      return reply.code(403).header("cache-control", "no-store").send({ error: "forbidden" });
+    }
+    return undefined;
+  };
+  const historyHooks = [onRequest, refuseAgentRead];
+
+  api.get(
+    "/history",
+    { onRequest: historyHooks },
+    async (_request, reply): Promise<HistoryResponse> => {
+      reply.header("cache-control", "no-store");
+      return historyResponseSchema.parse({ entries: await deps.history.list() });
+    },
+  );
 
   api.get<{ Params: { id: string } }>(
     "/history/:id/transcript",
-    { onRequest },
+    { onRequest: historyHooks },
     async (request, reply): Promise<TranscriptResponse | undefined> => {
       reply.header("cache-control", "no-store");
       const id = historyId(request.params.id);
@@ -265,6 +278,10 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
               ),
             );
           }
+          if (error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500) {
+            deps.cleanup.refuseRequest(request.params.id, contextOf(request), 400, "bad request");
+          }
+          // The app's own handler answers everything else.
           throw error;
         },
         config: { auditRefusals: true },

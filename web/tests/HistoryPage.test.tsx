@@ -46,18 +46,37 @@ describe("clean up confirmation", () => {
     cleanup();
   });
 
+  const click = (name: string): void => {
+    fireEvent.click(screen.getByRole("button", { name }));
+  };
+
+  it.each([
+    ["Clean up", "Confirm clean up", {}],
+    ["Stop and clean up", "Confirm stop and clean up", { stopFirst: true }],
+  ])("asks before it sends %s", (first, confirm, body) => {
+    const onCleanup = vi.fn();
+    render(<CleanupConfirm itemKey="o/r#7" onCleanup={onCleanup} />);
+    click(first);
+    expect(onCleanup).not.toHaveBeenCalled();
+    click("Cancel");
+    expect(onCleanup).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: confirm })).toBeNull();
+    click(first);
+    click(confirm);
+    expect(onCleanup.mock.calls).toEqual([[body]]);
+    expect(screen.queryByRole("button", { name: confirm })).toBeNull();
+  });
+
   it("requires the exact key before force clean up", () => {
     const onCleanup = vi.fn();
     render(<CleanupConfirm itemKey="o/r#7" onCleanup={onCleanup} />);
     const force = screen.getByRole("button", { name: "Force clean up" });
     expect(force.hasAttribute("disabled")).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Clean up" }));
-    expect(onCleanup).toHaveBeenCalledWith({});
     fireEvent.change(screen.getByLabelText(/Force clean up/), { target: { value: "o/r#7 " } });
     expect(force.hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText(/Force clean up/), { target: { value: "o/r#7" } });
     expect(force.hasAttribute("disabled")).toBe(false);
     fireEvent.click(force);
-    expect(onCleanup).toHaveBeenCalledWith({ force: true, confirmKey: "o/r#7" });
+    expect(onCleanup.mock.calls).toEqual([[{ force: true, confirmKey: "o/r#7" }]]);
   });
 });
