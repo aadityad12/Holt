@@ -1,5 +1,25 @@
 import { expect, test } from "@playwright/test";
 
+const ROUTES = [
+  ["/", "Dashboard"],
+  ["/picks", "Picks"],
+  ["/work", "Work"],
+  ["/work/holt-0123abcd", "Session holt-0123abcd"],
+] as const;
+
+const EXCLUDED_ENDPOINTS = [
+  "/api/status",
+  "/api/scout",
+  "/api/runs",
+  "/api/pending",
+  "/api/sessions",
+  "/ws",
+  "/audit",
+  "/pair",
+  "/pair.js",
+  "/healthz",
+] as const;
+
 test("manifest, service worker and private request cache isolation", async ({ page, request }) => {
   const response = await request.get("/manifest.webmanifest");
   expect(response.status()).toBe(200);
@@ -21,40 +41,40 @@ test("manifest, service worker and private request cache isolation", async ({ pa
   await expect
     .poll(() => page.evaluate(() => Boolean(navigator.serviceWorker.controller)))
     .toBe(true);
-  for (const [route, heading] of [
-    ["/", "Dashboard"],
-    ["/picks", "Picks"],
-    ["/work", "Work"],
-    ["/work/holt-0123abcd", "Session holt-0123abcd"],
-  ]) {
-    await page.goto(route!);
-    await expect(page.getByRole("heading", { name: heading!, exact: true })).toBeVisible();
+  // Confirms the app's own /api/status, /api/scout, and /api/runs fetches succeeded and parsed.
+  await expect(page.getByText("Synced", { exact: true })).toBeVisible();
+
+  for (const [route, heading] of ROUTES) {
+    await page.goto(route);
+    await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
     expect(await page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
   }
-  const cachedUrls = await page.evaluate(async () => {
-    await Promise.all(
-      [
-        "/api/status",
-        "/api/scout",
-        "/api/runs",
-        "/api/pending",
-        "/api/sessions",
-        "/ws",
-        "/auth",
-      ].map((url) => fetch(url)),
+
+  const { statuses, cacheNames, cachedUrls } = await page.evaluate(async (urls) => {
+    const fetched = await Promise.all(
+      urls.map(async (url) => ({ url, status: (await fetch(url)).status })),
     );
     const names = await caches.keys();
-    return (
+    const entries = (
       await Promise.all(
         names.map(async (name) =>
           (await (await caches.open(name)).keys()).map((entry) => entry.url),
         ),
       )
     ).flat();
-  });
+    return { statuses: fetched, cacheNames: names, cachedUrls: entries };
+  }, EXCLUDED_ENDPOINTS);
+
+  for (const entry of statuses) {
+    expect(entry.status, `${entry.url} should return 200`).toBe(200);
+  }
+  expect(cacheNames.some((name) => /^holt-shell-[0-9a-f]{12}$/.test(name))).toBe(true);
   const paths = cachedUrls.map((url) => new URL(url).pathname);
   expect(paths).toEqual(
     expect.arrayContaining(["/", "/index.html", "/manifest.webmanifest", "/icons/icon-192.png"]),
   );
-  expect(paths.some((path) => /^\/(api|ws|auth)(\/|$)/i.test(path))).toBe(false);
+  expect(paths.some((path) => /^\/assets\/.+\.js$/.test(path))).toBe(true);
+  expect(
+    paths.some((path) => /^\/(api|ws|audit|pair|pair\.js|healthz|sw\.js)(\/|$)/i.test(path)),
+  ).toBe(false);
 });

@@ -7,8 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run tests",
-    "e2e": "playwright test"
+    "test": "vitest run",
+    "e2e": "vite build && playwright test"
   },
   "dependencies": {
     "@holt/shared": "workspace:*",
