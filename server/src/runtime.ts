@@ -32,6 +32,8 @@ import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { describeProvider, loadProviders } from "./sessions/providers.js";
+import { SessionCleanup } from "./sessions/cleanup.js";
+import { HistoryStore } from "./sessions/history.js";
 import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
 import { TerminalHub } from "./terminal/hub.js";
 import { createNodePtyFactory, type PtyFactory } from "./terminal/pty.js";
@@ -419,7 +421,14 @@ export async function startServer(
         logger.warn({ provider: provider.name }, problem);
       }
     }
+    const history = new HistoryStore(db, config.sessions.archive_dir);
     const sessionRunner = options.sessionRunner ?? createSessionRunner();
+    const exporter = createBriefingExporter({
+      sourceRoot: options.briefingsSourceDir ?? join(dataDir, DATA_REPO_DIR, "briefings"),
+      destRoot: config.sessions.briefings_dir,
+      // A sync never swaps or resets the copy in the middle of a read.
+      withCopy: (read) => (scoutSync.withCopy ? scoutSync.withCopy(read) : read()),
+    });
     const sessions = new SessionManager({
       db,
       runner: sessionRunner,
@@ -427,12 +436,7 @@ export async function startServer(
       registry: activeWork,
       agentctl: clones,
       items: scoutSync,
-      exporter: createBriefingExporter({
-        sourceRoot: options.briefingsSourceDir ?? join(dataDir, DATA_REPO_DIR, "briefings"),
-        destRoot: config.sessions.briefings_dir,
-        // A sync never swaps or resets the copy in the middle of a read.
-        withCopy: (read) => (scoutSync.withCopy ? scoutSync.withCopy(read) : read()),
-      }),
+      exporter,
       audit,
       config: config.sessions,
       providers,
@@ -451,6 +455,23 @@ export async function startServer(
         });
       },
       logger,
+    });
+    const sessionTokens = new SessionTokens(db);
+    const cleanup = new SessionCleanup({
+      db,
+      history,
+      manager: sessions,
+      agentctl: clones,
+      runner: sessionRunner,
+      pending: pendingStore,
+      scout: scoutSync,
+      dispatcher,
+      exporter,
+      audit,
+      archiveDir: config.sessions.archive_dir,
+      revokeHookToken: async (id) => {
+        sessionTokens.revoke(id);
+      },
     });
     const terminals = new TerminalHub({
       factory: options.ptyFactory ?? createNodePtyFactory(),
@@ -508,14 +529,14 @@ export async function startServer(
       },
       actions: { dispatcher, store: pendingStore },
       workspaces: { manager: workspaces },
-      sessions: { manager: sessions },
+      sessions: { manager: sessions, cleanup, history },
       terminal: { hub: terminals },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
     agentApp = buildAgentApp({
       logger,
-      tokens: new SessionTokens(db),
+      tokens: sessionTokens,
       events: new AgentEventService({
         db,
         audit,

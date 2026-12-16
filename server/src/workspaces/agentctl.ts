@@ -25,7 +25,9 @@ export type CloneResult = "cloned" | "exists";
 /** What the workspaces code needs from `agentctl`. Tests inject a fake. */
 export interface AgentctlRunner {
   clone(repo: string): Promise<CloneResult>;
-  workspaceStatus(repo: string): Promise<WorkspaceStatus>;
+  workspaceStatus(repo: string): Promise<WorkspaceStatus & { dirty_paths?: readonly string[] }>;
+  /** `git switch` to the clone's default branch. Refuses a dirty tree. */
+  switchDefault(dir: string): Promise<void>;
 }
 
 export type ExecFileFn = (
@@ -40,6 +42,33 @@ const runFile: ExecFileFn = async (file, args, options) => {
 };
 
 /** The last line agentctl or git wrote, which says what went wrong. */
+/** File names from `workspace-status`, when agentctl sent them. Absent means none. */
+function dirtyPathsOf(json: unknown): readonly string[] | undefined {
+  if (typeof json !== "object" || json === null || !("dirty_paths" in json)) {
+    return undefined;
+  }
+  const raw = (json as { dirty_paths?: unknown }).dirty_paths;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const paths: string[] = [];
+  for (const entry of raw) {
+    if (
+      typeof entry !== "string" ||
+      entry.length === 0 ||
+      entry.length > 4096 ||
+      entry.includes("\0")
+    ) {
+      continue;
+    }
+    paths.push(entry);
+    if (paths.length === 32) {
+      break;
+    }
+  }
+  return paths;
+}
+
 function reason(error: unknown): string {
   const { stderr, killed } = error as { stderr?: unknown; killed?: unknown };
   if (killed === true) {
@@ -94,7 +123,24 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
       if (!status.success) {
         throw new AgentctlError("agentctl workspace-status did not print a status");
       }
-      return status.data;
+      const dirty_paths = dirtyPathsOf(json);
+      return dirty_paths === undefined ? status.data : { ...status.data, dirty_paths };
+    },
+    async switchDefault(dir) {
+      if (!dir.startsWith("/") || dir.includes("\0") || dir.includes("\n")) {
+        throw new AgentctlError("bad directory");
+      }
+      try {
+        await exec(SUDO_PATH, ["-n", "-u", "agent", AGENTCTL_PATH, "switch-default", dir], {
+          timeout: STATUS_TIMEOUT_MS,
+          maxBuffer: MAX_OUTPUT_BYTES,
+          env: { PATH: "/usr/bin:/bin" },
+        });
+      } catch (error) {
+        throw new AgentctlError(`agentctl switch-default failed: ${reason(error)}`, {
+          cause: error,
+        });
+      }
     },
   };
 }

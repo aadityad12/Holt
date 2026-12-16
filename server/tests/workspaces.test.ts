@@ -58,6 +58,7 @@ function fakeRunner(status: Partial<WorkspaceStatus> = {}) {
         ? state.status
         : { ...state.status, origin_url: `https://github.com/${repo}` },
     ),
+    switchDefault: vi.fn<AgentctlRunner["switchDefault"]>(async () => undefined),
   };
   return { runner, state };
 }

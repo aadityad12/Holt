@@ -1433,3 +1433,45 @@ describe("syncAfterCurrent", () => {
     expect(recording.commands("fetch")).toBe(fetches);
   });
 });
+
+describe("pull requests and in-flight items", () => {
+  it("knows nothing before a dashboard has been read", () => {
+    const { sync } = makeSync(makeRemote());
+    expect(sync.pullRequests()).toBeUndefined();
+    expect(sync.inFlightStatus("o__r__7")).toBeUndefined();
+  });
+
+  it("reads open pull requests and submitting items from the in_flight rows", async () => {
+    const remote = makeRemote();
+    remote.publish(
+      dashboard({
+        in_flight: [
+          { kind: "open_pr", key: "o/r#7", repo: "o/r", number: 12, status: "in_review" },
+          { kind: "suggestion", key: "o/r#8", repo: "o/r", number: 8, status: "pr_open" },
+          {
+            kind: "suggestion",
+            key: "o/r#9",
+            slug: "o__r__9",
+            repo: "o/r",
+            number: 9,
+            status: "submitting",
+          },
+          { kind: "open_pr", repo: "o/r", status: "in_review" },
+          "not a row",
+        ].filter((row) => typeof row === "object"),
+        contributions: {
+          prs: [{ repo: "a/b", number: 1, status: "merged", branch: "fix/1" }, { repo: "a/b" }],
+        },
+      }),
+    );
+    const { sync } = makeSync(remote);
+    await sync.syncNow();
+    expect(sync.pullRequests()).toEqual([
+      { repo: "a/b", number: 1, status: "merged", branch: "fix/1" },
+      { repo: "o/r", number: 12, status: "open", branch: null, key: "o/r#7" },
+      { repo: "o/r", number: 8, status: "open", branch: null, key: "o/r#8" },
+    ]);
+    expect(sync.inFlightStatus("o__r__9")).toBe("submitting");
+    expect(sync.inFlightStatus("o__r__7")).toBeUndefined();
+  });
+});

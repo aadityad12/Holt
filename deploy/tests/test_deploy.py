@@ -187,7 +187,7 @@ class HoltServiceUnitTest(unittest.TestCase):
             "ProtectSystem": "strict",
             "ProtectHome": "yes",
             "PrivateTmp": "yes",
-            "ReadWritePaths": "/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux",
+            "ReadWritePaths": "/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts",
             "ProtectKernelTunables": "yes",
             "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
             "LockPersonality": "yes",
@@ -1925,7 +1925,9 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 "exists": False,
                 "origin_url": None,
                 "branch": None,
+                "detached_unpushed": False,
                 "dirty": False,
+                "dirty_paths": [],
                 "unpushed_branches": [],
                 "head": None,
                 "branch_heads": {},
@@ -1949,7 +1951,9 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 # A local path, which is not given back.
                 "origin_url": None,
                 "branch": "main",
+                "detached_unpushed": False,
                 "dirty": False,
+                "dirty_paths": [],
                 "unpushed_branches": [],
                 "branch_heads": {"main": head},
                 "default_branch": "main",
@@ -1970,6 +1974,8 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
         Path(self.dir, "other").write_text("y")
         dirtier = self.status()
         self.assertTrue(dirty["dirty"] and dirtier["dirty"])
+        self.assertIn("new", dirty["dirty_paths"])
+        self.assertIn("other", dirtier["dirty_paths"])
         self.assertNotEqual(dirtier["porcelain_sha256"], dirty["porcelain_sha256"])
         # Unchanged state, unchanged digest.
         self.assertEqual(self.status()["porcelain_sha256"], dirtier["porcelain_sha256"])
@@ -2041,7 +2047,14 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
     def test_a_detached_head_has_no_branch(self) -> None:
         self.make_clone()
         git(self.dir, "switch", "-q", "--detach")
-        self.assertIsNone(self.status()["branch"])
+        status = self.status()
+        self.assertIsNone(status["branch"])
+        self.assertFalse(status["detached_unpushed"])
+        # A commit made there is on no branch and no remote.
+        commit(self.dir, "loose")
+        status = self.status()
+        self.assertTrue(status["detached_unpushed"])
+        self.assertEqual(status["unpushed_branches"], [])
 
     def test_the_default_branch_falls_back_to_main_then_master(self) -> None:
         self.make_clone()
@@ -3545,6 +3558,12 @@ class AgentctlSessionTestCase(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.home = os.path.realpath(self.tmp.name) + "/home"
         os.mkdir(self.home)
+        transcripts = os.path.realpath(self.tmp.name) + "/transcripts"
+        os.mkdir(transcripts, 0o700)
+        os.chmod(transcripts, 0o700)
+        patcher = mock.patch.object(agentctl, "TRANSCRIPTS_DIR", transcripts)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def call(self, argv: list[str], runner, stdin: str = "") -> tuple[int, str, str]:
         with mock.patch.object(sys, "stdin", io.StringIO(stdin)):
@@ -3927,7 +3946,7 @@ class AgentctlSessionStartTest(AgentctlSessionTestCase):
         runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
         code, out, _ = self.start(runner, request=start_request(argv=argv))
         self.assertEqual((code, out), (0, "started\n"))
-        self.assertEqual(len(runner.calls), 2)
+        self.assertEqual(len(runner.calls), 3)
         call = runner.calls[1]
         self.assertIsInstance(call, list)
         # The server is started from root's settings file: nothing agent can write.
@@ -3971,6 +3990,29 @@ class AgentctlSessionStartTest(AgentctlSessionTestCase):
                 self.assertEqual(self.start(TmuxRunner().answer(NO_SERVER))[0], 1)
         os.unlink(self.conf)
         self.assertEqual(self.start(TmuxRunner().answer(NO_SERVER))[0], 1)
+
+    def test_the_pane_is_recorded_up_to_the_bound_and_no_further(self) -> None:
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        self.assertEqual(self.start(runner)[0], 0)
+        id8 = SESSION.removeprefix("holt-")
+        self.assertEqual(
+            runner.calls[2],
+            [
+                agentctl.TMUX,
+                "-S",
+                self.socket_dir + "/holt.sock",
+                "pipe-pane",
+                "-o",
+                "-t",
+                f"={SESSION}:",
+                f"head -c {agentctl.MAX_RAW_BYTES} >> {agentctl.TRANSCRIPTS_DIR}/{id8}.raw",
+            ],
+        )
+        # What was recorded already counts against it.
+        Path(agentctl.TRANSCRIPTS_DIR, f"{id8}.raw").write_bytes(b"x" * 100)
+        runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
+        self.assertEqual(self.start(runner)[0], 0)
+        self.assertTrue(runner.calls[2][-1].startswith(f"head -c {agentctl.MAX_RAW_BYTES - 100} >> "))
 
     def test_the_session_is_detached_named_and_kept_when_the_program_ends(self) -> None:
         runner = TmuxRunner().answer(NO_SERVER, (0, "", ""))
@@ -4032,7 +4074,7 @@ class AgentctlSessionStartTest(AgentctlSessionTestCase):
             return subprocess.CompletedProcess(argv, *(NO_SERVER if len(seen) == 1 else (0, "", "")))
 
         self.start(runner)
-        self.assertEqual(seen, [agentctl.TMUX_TIMEOUT_SECONDS] * 2)
+        self.assertEqual(seen, [agentctl.TMUX_TIMEOUT_SECONDS] * 3)
 
 
 class AgentctlSessionControlTest(AgentctlSessionTestCase):
@@ -4559,9 +4601,19 @@ class AgentctlSessionSourceTest(unittest.TestCase):
         source = AGENTCTL.read_text()
         self.assertNotIn("shell=True", source)
         self.assertNotIn("os.system", source)
-        for command in ["start", "stop", "list", "status", "capture", "attach"]:
+        for command in [
+            "start",
+            "stop",
+            "list",
+            "status",
+            "capture",
+            "attach",
+            "export-transcript",
+            "delete-transcript",
+            "switch-default",
+        ]:
             with self.subTest(command=command):
-                self.assertIn(f'"{command}": cmd_{command},', source)
+                self.assertIn(f'"{command}": cmd_{command.replace("-", "_")},', source)
 
     def test_the_sudoers_rule_still_names_only_agentctl(self) -> None:
         # The session commands are subcommands of the one program.
@@ -4575,7 +4627,17 @@ class AgentctlSessionSourceTest(unittest.TestCase):
         )
 
     def test_the_subcommands_are_listed_in_the_usage_and_the_docstring(self) -> None:
-        for command in ["start", "stop", "list", "status", "capture", "attach"]:
+        for command in [
+            "start",
+            "stop",
+            "list",
+            "status",
+            "capture",
+            "attach",
+            "export-transcript",
+            "delete-transcript",
+            "switch-default",
+        ]:
             with self.subTest(command=command):
                 self.assertIn(f"agentctl {command}", agentctl.USAGE)
                 self.assertRegex(AGENTCTL.read_text().split('"""')[1], rf"\n    {command} ")
@@ -4587,6 +4649,8 @@ class AgentSessionProvisionTest(unittest.TestCase):
         # setgid, so what holt exports belongs to group agent, which only reads it.
         self.assertIn("ensure_dir /srv/holt/briefings holt agent 2750", source)
         self.assertIn("ensure_dir /srv/holt/tmux agent agent 700", source)
+        self.assertIn("ensure_dir /srv/holt/transcripts agent agent 700", source)
+        self.assertIn("ensure_dir /var/lib/holt/archive holt holt 700", source)
         self.assertLess(
             source.index("ensure_dir /srv/holt root root 755"),
             source.index("ensure_dir /srv/holt/briefings"),
@@ -4614,7 +4678,10 @@ class AgentSessionProvisionTest(unittest.TestCase):
         self.assertEqual(tmux["ProtectHome"], ["tmpfs"])
         self.assertEqual(tmux["BindPaths"], ["/home/agent"])
         paths = tmux["ReadWritePaths"][0].split()
-        self.assertEqual(sorted(paths), ["/home/agent", "/srv/holt/oss-contrib", "/srv/holt/tmux"])
+        self.assertEqual(
+            sorted(paths),
+            ["/home/agent", "/srv/holt/oss-contrib", "/srv/holt/tmux", "/srv/holt/transcripts"],
+        )
         # Nothing of Holt's is handed to it.
         for key in ["LoadCredential", "EnvironmentFile", "Requires", "BindsTo", "PartOf"]:
             self.assertNotIn(key, tmux)
@@ -4911,6 +4978,8 @@ sudo() {
   case "$*" in
     "stat -c %F %a %U:%G /srv/holt/briefings") printf '%s\n' "$BRIEFINGS_MODE" ;;
     "stat -c %F %a %U:%G /srv/holt/tmux") printf '%s\n' "$TMUX_MODE" ;;
+    "stat -c %F %a %U:%G /srv/holt/transcripts") printf '%s\n' "$TRANSCRIPTS_MODE" ;;
+    "stat -c %F %a %U:%G /var/lib/holt/archive") printf '%s\n' "$ARCHIVE_MODE" ;;
     *) return 99 ;;
   esac
 }
@@ -4928,12 +4997,14 @@ as_agent() {
   case "$*" in
     "test -r /srv/holt/briefings -a -x /srv/holt/briefings") return "$AGENT_READS" ;;
     "test ! -w /srv/holt/briefings") return "$AGENT_NO_WRITE" ;;
+    "test -w /srv/holt/transcripts") return "$AGENT_TRANSCRIPTS" ;;
+    "test -r /var/lib/holt/archive") return "$AGENT_ARCHIVE" ;;
     *) return 99 ;;
   esac
 }
 as_holt() {
   case "$*" in
-    "test -x /srv/holt/tmux" | "ls /srv/holt/tmux") return "$HOLT_ENTERS" ;;
+    "test -x /srv/holt/tmux" | "ls /srv/holt/tmux" | "ls /srv/holt/transcripts") return "$HOLT_ENTERS" ;;
     *) return 99 ;;
   esac
 }
@@ -4953,8 +5024,12 @@ def run_folder_checks(**overrides: str) -> list[str]:
         **os.environ,
         "BRIEFINGS_MODE": "directory 2750 holt:agent",
         "TMUX_MODE": "directory 700 agent:agent",
+        "TRANSCRIPTS_MODE": "directory 700 agent:agent",
+        "ARCHIVE_MODE": "directory 700 holt:holt",
         "AGENT_READS": "0",
         "AGENT_NO_WRITE": "0",
+        "AGENT_TRANSCRIPTS": "0",
+        "AGENT_ARCHIVE": "1",
         "HOLT_ENTERS": "1",
         "TMUX_ACTIVE": "0",
         "TMUX_USER": "agent",
@@ -5063,6 +5138,11 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
                 "PASS  agent cannot write in /srv/holt/briefings",
                 "PASS  holt cannot enter /srv/holt/tmux",
                 "PASS  holt cannot list /srv/holt/tmux",
+                "PASS  /srv/holt/transcripts is 700 agent:agent",
+                "PASS  holt cannot list /srv/holt/transcripts",
+                "PASS  agent can write /srv/holt/transcripts",
+                "PASS  /var/lib/holt/archive is 700 holt:holt",
+                "PASS  agent cannot read /var/lib/holt/archive",
                 "PASS  holt-tmux.service is running",
                 "PASS  holt-tmux.service runs as agent",
             ],
@@ -5086,7 +5166,11 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
         self.assertEqual(self.failed(AGENT_NO_WRITE="1"), ["agent cannot write in /srv/holt/briefings"])
         self.assertEqual(
             self.failed(HOLT_ENTERS="0"),
-            ["holt cannot enter /srv/holt/tmux", "holt cannot list /srv/holt/tmux"],
+            [
+                "holt cannot enter /srv/holt/tmux",
+                "holt cannot list /srv/holt/tmux",
+                "holt cannot list /srv/holt/transcripts",
+            ],
         )
 
     def test_fails_when_the_tmux_unit_is_not_running_as_agent(self) -> None:
@@ -5096,6 +5180,257 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
     def test_runs_the_check(self) -> None:
         self.assertIn("\ncheck_session_folders\n", VERIFY_BOUNDARY.read_text())
 
+
+class AgentctlSwitchDefaultTest(unittest.TestCase):
+    """Real git, in temporary repositories."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(os.path.realpath(self.tmp.name), "oss-contrib")
+        os.mkdir(self.root)
+        self.dir = os.path.join(self.root, "o__r")
+        upstream = os.path.join(self.tmp.name, "upstream")
+        os.mkdir(upstream)
+        git(upstream, "init", "-q", "-b", "main")
+        commit(upstream, "README")
+        git(self.tmp.name, "clone", "-q", upstream, self.dir)
+
+    def on_a_fix_branch(self) -> None:
+        git(self.dir, "switch", "-q", "-c", "fix/1")
+        commit(self.dir, "fix")
+
+    def switch(self) -> tuple[int, str, str]:
+        return call_agentctl(["switch-default", self.dir], agentctl.run_command, self.root)
+
+    def head_file(self) -> str:
+        return Path(self.dir, ".git", "HEAD").read_text()
+
+    def locks(self) -> list[str]:
+        return [name for name in os.listdir(os.path.join(self.dir, ".git")) if name.endswith(".lock")]
+
+    def assert_refused(self, message: str) -> None:
+        before = self.head_file()
+        code, out, err = self.switch()
+        self.assertEqual((code, out), (1, ""), err)
+        self.assertIn(message, err)
+        self.assertEqual(self.head_file(), before)
+
+    def test_a_clean_clone_is_switched_and_keeps_its_branch(self) -> None:
+        self.on_a_fix_branch()
+        before = os.umask(0o077)
+        try:
+            code, out, err = self.switch()
+            after = os.umask(0o077)
+        finally:
+            os.umask(before)
+        self.assertEqual((code, out), (0, "switched\n"), err)
+        # The caller's umask is put back.
+        self.assertEqual(after, 0o077)
+        self.assertEqual(self.head_file(), "ref: refs/heads/main\n")
+        self.assertFalse(Path(self.dir, "fix").exists())
+        for name in ("HEAD", "index"):
+            mode = stat.S_IMODE(os.stat(Path(self.dir, ".git", name)).st_mode)
+            self.assertEqual(mode, 0o660, name)
+        self.assertEqual(self.locks(), [])
+        self.assertEqual(git(self.dir, "status", "--porcelain").strip(), "")
+        self.assertIn("fix/1", git(self.dir, "branch", "--list", "fix/1"))
+
+    def test_a_clone_on_its_default_branch_is_left_as_it_is(self) -> None:
+        self.assertEqual(self.switch()[:2], (0, "already\n"))
+
+    def test_a_dirty_tree_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        Path(self.dir, "new").write_text("x")
+        self.assert_refused("not clean")
+
+    def test_a_detached_head_is_refused(self) -> None:
+        git(self.dir, "switch", "-q", "--detach")
+        commit(self.dir, "loose")
+        self.assert_refused("detached HEAD")
+        self.assertTrue(Path(self.dir, "loose").exists())
+
+    def test_a_split_index_is_written_back_whole(self) -> None:
+        self.on_a_fix_branch()
+        git(self.dir, "config", "core.splitIndex", "true")
+        git(self.dir, "update-index", "--split-index")
+        self.assertNotEqual(git(self.dir, "rev-parse", "--shared-index-path").strip(), "")
+        self.assertEqual(self.switch()[0], 0)
+        # With the setting on, git splits the index again as it reads it.
+        git(self.dir, "config", "--unset", "core.splitIndex")
+        self.assertEqual(git(self.dir, "rev-parse", "--shared-index-path").strip(), "")
+        # The new index needs none of the old shared halves.
+        for shared in Path(self.dir, ".git").glob("sharedindex.*"):
+            shared.unlink()
+        self.assertEqual(git(self.dir, "status", "--porcelain").strip(), "")
+
+    def add_gitlink(self) -> None:
+        oid = git(self.dir, "rev-parse", "HEAD").strip()
+        git(self.dir, "update-index", "--add", "--cacheinfo", f"160000,{oid},sub")
+        git(self.dir, "commit", "-q", "-m", "submodule")
+        os.mkdir(os.path.join(self.dir, "sub"))
+
+    def test_a_clone_with_a_submodule_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        self.add_gitlink()
+        self.assert_refused("has submodules")
+
+    def test_a_default_branch_with_a_submodule_is_refused(self) -> None:
+        self.add_gitlink()
+        git(self.dir, "switch", "-q", "-c", "fix/1", "origin/main")
+        self.assert_refused("default branch has submodules")
+
+    def test_a_symlinked_head_or_index_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        for name in ("HEAD", "index"):
+            with self.subTest(name=name):
+                path = Path(self.dir, ".git", name)
+                elsewhere = Path(self.tmp.name, f"other-{name}")
+                elsewhere.write_bytes(path.read_bytes())
+                path.unlink()
+                path.symlink_to(elsewhere)
+                before = elsewhere.read_bytes()
+                code, out, err = self.switch()
+                self.assertEqual((code, out), (1, ""), err)
+                self.assertTrue(path.is_symlink())
+                self.assertEqual(elsewhere.read_bytes(), before)
+                path.unlink()
+                path.write_bytes(before)
+
+    def test_no_local_default_branch_is_refused(self) -> None:
+        self.on_a_fix_branch()
+        git(self.dir, "branch", "-q", "-D", "main")
+        self.assert_refused("no local default branch")
+
+    def test_a_lock_of_gits_is_respected(self) -> None:
+        self.on_a_fix_branch()
+        for name in ("index.lock", "HEAD.lock"):
+            with self.subTest(name=name):
+                lock = Path(self.dir, ".git", name)
+                lock.write_text("theirs")
+                self.assert_refused(f"{name} exists")
+                # Theirs is left, ours are gone, and the work tree was not touched.
+                self.assertEqual(self.locks(), [name])
+                self.assertEqual(lock.read_text(), "theirs")
+                self.assertTrue(Path(self.dir, "fix").exists())
+                lock.unlink()
+
+
+class TranscriptFileTest(unittest.TestCase):
+    """What the raw file may be swapped for by the agent, which owns it."""
+
+    ID = "1234abcd"
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name, "transcripts")
+        self.dir.mkdir(mode=0o700)
+        self.dir.chmod(0o700)
+        self.raw = self.dir / f"{self.ID}.raw"
+        self.other = Path(self.tmp.name, "other")
+        self.other.write_text("private")
+        patcher = mock.patch.object(agentctl, "TRANSCRIPTS_DIR", str(self.dir))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def export(self) -> list[bytes]:
+        output: list[bytes] = []
+        with mock.patch.object(agentctl, "write_raw", output.append):
+            agentctl.cmd_export_transcript([self.ID], None, "/")
+        return output
+
+    def delete(self) -> int:
+        return agentctl.cmd_delete_transcript([self.ID], None, "/")
+
+    def test_a_symlink_is_not_followed(self) -> None:
+        self.raw.symlink_to(self.other)
+        with self.assertRaisesRegex(agentctl.Failure, "symlink"):
+            self.export()
+        self.assertEqual(self.delete(), 0)
+        self.assertFalse(self.raw.is_symlink())
+        self.assertEqual(self.other.read_text(), "private")
+
+    def test_a_fifo_is_not_read_and_can_be_removed(self) -> None:
+        os.mkfifo(self.raw)
+        with self.assertRaisesRegex(agentctl.Failure, "not a regular file"):
+            self.export()
+        self.assertEqual(self.delete(), 0)
+        self.assertFalse(self.raw.exists())
+
+    def test_a_directory_is_neither_read_nor_removed(self) -> None:
+        self.raw.mkdir()
+        with self.assertRaisesRegex(agentctl.Failure, "not a regular file"):
+            self.export()
+        with self.assertRaisesRegex(agentctl.Failure, "is a directory"):
+            self.delete()
+        self.assertTrue(self.raw.is_dir())
+
+    def test_a_hard_linked_file_is_neither_read_nor_appended_to(self) -> None:
+        os.link(self.other, self.raw)
+        with self.assertRaisesRegex(agentctl.Failure, "more than one link"):
+            self.export()
+        with self.assertRaisesRegex(agentctl.Failure, "more than one link"):
+            agentctl.ensure_raw(self.ID)
+        self.assertEqual(self.delete(), 0)
+        self.assertEqual(self.other.read_text(), "private")
+
+    def test_a_file_of_another_user_is_refused(self) -> None:
+        self.raw.write_text("theirs")
+        with (
+            mock.patch.object(agentctl, "check_private_directory", lambda _path: None),
+            mock.patch.object(agentctl.os, "geteuid", return_value=os.geteuid() + 1),
+        ):
+            with self.assertRaisesRegex(agentctl.Failure, "not owned"):
+                self.export()
+            with self.assertRaisesRegex(agentctl.Failure, "not owned"):
+                self.delete()
+            with self.assertRaisesRegex(agentctl.Failure, "of this user"):
+                agentctl.ensure_raw(self.ID)
+        self.assertEqual(self.raw.read_text(), "theirs")
+
+    def test_a_failed_rename_leaves_no_temporary_file(self) -> None:
+        fd = os.open(self.dir, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        with mock.patch.object(agentctl.os, "rename", side_effect=OSError("no")):
+            with self.assertRaises(OSError):
+                agentctl.replace_regular_file(fd, "HEAD", b"head")
+        self.assertEqual(os.listdir(self.dir), [])
+
+
+class TranscriptSafetyTest(unittest.TestCase):
+    def test_export_missing_fifo_symlink_and_bounded_file(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(agentctl, "TRANSCRIPTS_DIR", directory), mock.patch.object(agentctl, "MAX_RAW_BYTES", 4):
+            raw = Path(directory) / "1234abcd.raw"
+            self.assertEqual(agentctl.cmd_export_transcript(["1234abcd"], None, "/"), 3)
+            os.mkfifo(raw)
+            with self.assertRaises(agentctl.Failure):
+                agentctl.cmd_export_transcript(["1234abcd"], None, "/")
+            with self.assertRaises(agentctl.Failure):
+                agentctl.ensure_raw("1234abcd")
+            raw.unlink()
+            raw.symlink_to("missing")
+            with self.assertRaises(agentctl.Failure):
+                agentctl.cmd_export_transcript(["1234abcd"], None, "/")
+            raw.unlink()
+            raw.write_bytes(b"123456")
+            output = []
+            with mock.patch.object(agentctl, "write_raw", output.append):
+                self.assertEqual(agentctl.cmd_export_transcript(["1234abcd"], None, "/"), 0)
+            self.assertEqual(b"".join(output), b"1234")
+            self.assertEqual(agentctl.cmd_delete_transcript(["1234abcd"], None, "/"), 0)
+            self.assertEqual(agentctl.cmd_delete_transcript(["1234abcd"], None, "/"), 0)
+
+    def test_replace_keeps_group_write_and_no_world_access(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+            old_umask = os.umask(0o002)
+            try:
+                agentctl.replace_regular_file(fd, "HEAD", b"head")
+                self.assertEqual(os.stat(Path(directory) / "HEAD").st_mode & 0o777, 0o660)
+            finally:
+                os.umask(old_umask)
+                os.close(fd)
 
 if __name__ == "__main__":
     unittest.main()

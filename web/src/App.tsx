@@ -1,9 +1,11 @@
 import {
   isSessionId,
+  type HistoryEntryDto,
   type PendingResponse,
   type RunAgainResponse,
   type RunsResponse,
   type ScoutSummaryResponse,
+  type SessionDto,
   type SessionsResponse,
   type StatusResponse,
 } from "@holt/shared";
@@ -16,18 +18,26 @@ import {
   Route,
   Routes,
   useLocation,
+  useNavigate,
   useParams,
 } from "react-router-dom";
 import {
+  ApiResponseError,
+  fetchHistory,
   fetchPending,
   fetchRuns,
   fetchScout,
+  fetchSession,
   fetchSessions,
   fetchStatus,
+  fetchTranscript,
+  postCleanup,
   postRunAgain,
   UnauthorizedError,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
+import { CleanupConfirm } from "./components/CleanupConfirm.js";
+import { HistoryPage } from "./components/HistoryPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PicksList } from "./components/PicksList.js";
 import { TerminalView } from "./terminal/TerminalView.js";
@@ -43,6 +53,8 @@ export interface AppProps {
   loadPending?: (signal: AbortSignal) => Promise<PendingResponse>;
   loadSessions?: (signal: AbortSignal) => Promise<SessionsResponse>;
   onRunAgain?: (signal: AbortSignal) => Promise<RunAgainResponse>;
+  loadHistory?: (signal: AbortSignal) => Promise<{ entries: HistoryEntryDto[] }>;
+  loadTranscript?: (id: number, signal: AbortSignal) => Promise<{ transcript: string }>;
   pendingKeys?: ReadonlySet<string>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
@@ -243,9 +255,40 @@ function PicksPage({
   );
 }
 
-function WorkPage() {
+function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
   const { id } = useParams<{ id?: string }>();
-  const validSession = id !== undefined && isSessionId(id);
+  const navigate = useNavigate();
+  const [session, setSession] = useState<SessionDto | null>(null);
+  const [cleanupError, setCleanupError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
+  /** Aborted once this view of a session is left: a late answer changes nothing. */
+  const view = useRef(new AbortController());
+
+  useEffect(() => {
+    const controller = new AbortController();
+    view.current = controller;
+    setSession(null);
+    setCleanupError("");
+    setBusy(false);
+    if (sessionId === undefined) {
+      return () => controller.abort();
+    }
+    void fetchSession(sessionId, { signal: controller.signal }).then(
+      (body) => {
+        if (!controller.signal.aborted) {
+          setSession(body.session);
+        }
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          if (error instanceof UnauthorizedError) handleUnauthorized();
+          setSession(null);
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [sessionId, handleUnauthorized]);
   return (
     <section aria-labelledby="work-heading">
       <h1 id="work-heading" className="page-title">
@@ -256,10 +299,10 @@ function WorkPage() {
           ? `Session view for work item ${id}.`
           : "Active and recent agent sessions will appear here."}
       </p>
-      {validSession ? (
+      {sessionId !== undefined ? (
         <div className="card">
-          <h2>Session {id}</h2>
-          <TerminalView sessionId={id} />
+          <h2>Session {sessionId}</h2>
+          <TerminalView sessionId={sessionId} />
         </div>
       ) : (
         <div className="card">
@@ -270,7 +313,110 @@ function WorkPage() {
           </p>
         </div>
       )}
+      {session !== null ? (
+        <CleanupConfirm
+          key={session.id}
+          itemKey={session.key}
+          busy={busy}
+          error={cleanupError}
+          onCleanup={(body) => {
+            const { signal } = view.current;
+            setBusy(true);
+            setCleanupError("");
+            // Not aborted with the view: a clean up that was sent runs to its end.
+            void postCleanup(session.id, body).then(
+              () => {
+                if (signal.aborted) return;
+                setBusy(false);
+                navigate("/history");
+              },
+              (error: unknown) => {
+                if (error instanceof UnauthorizedError) {
+                  handleUnauthorized();
+                  return;
+                }
+                if (signal.aborted) return;
+                setBusy(false);
+                setCleanupError(
+                  error instanceof ApiResponseError && error.detail
+                    ? error.detail
+                    : error instanceof Error
+                      ? error.message
+                      : "clean up failed",
+                );
+              },
+            );
+          }}
+        />
+      ) : null}
     </section>
+  );
+}
+
+function HistoryRoute({
+  loadHistory,
+  loadTranscript,
+  handleUnauthorized,
+}: {
+  loadHistory?: (signal: AbortSignal) => Promise<{ entries: HistoryEntryDto[] }>;
+  loadTranscript?: (id: number, signal: AbortSignal) => Promise<{ transcript: string }>;
+  handleUnauthorized: () => void;
+}) {
+  const [entries, setEntries] = useState<HistoryEntryDto[]>([]);
+  const [transcript, setTranscript] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const transcriptController = useRef<AbortController | null>(null);
+  useEffect(() => () => transcriptController.current?.abort(), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = loadHistory ?? ((signal: AbortSignal) => fetchHistory({ signal }));
+    void load(controller.signal).then(
+      (body) => {
+        if (!controller.signal.aborted) {
+          setEntries(body.entries);
+        }
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted) {
+          if (error instanceof UnauthorizedError) handleUnauthorized();
+          else setError("Unable to load history.");
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [loadHistory, handleUnauthorized]);
+
+  return (
+    <HistoryPage
+      entries={entries}
+      transcript={transcript}
+      error={error}
+      onView={(id) => {
+        transcriptController.current?.abort();
+        const controller = new AbortController();
+        transcriptController.current = controller;
+        setTranscript(null);
+        setError("");
+        const load =
+          loadTranscript ??
+          ((entryId: number, signal: AbortSignal) => fetchTranscript(entryId, { signal }));
+        void load(id, controller.signal).then(
+          (body) => {
+            if (!controller.signal.aborted) {
+              setTranscript(body.transcript);
+              setError("");
+            }
+          },
+          (error: unknown) => {
+            if (!controller.signal.aborted) {
+              if (error instanceof UnauthorizedError) handleUnauthorized();
+              else setError("Unable to load the transcript.");
+            }
+          },
+        );
+      }}
+    />
   );
 }
 
@@ -305,6 +451,8 @@ function AppShell({
   loadPending,
   loadSessions,
   onRunAgain,
+  loadHistory,
+  loadTranscript,
   pendingKeys,
   updateAvailable = false,
   onApplyUpdate,
@@ -642,6 +790,12 @@ function AppShell({
           <NavLink to="/work" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
             Work
           </NavLink>
+          <NavLink
+            to="/history"
+            className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
+          >
+            History
+          </NavLink>
           <a href="/audit" className="nav-item">
             Audit
           </a>
@@ -680,8 +834,21 @@ function AppShell({
                 />
               }
             />
-            <Route path="/work" element={<WorkPage />} />
-            <Route path="/work/:id" element={<WorkPage />} />
+            <Route path="/work" element={<WorkPage handleUnauthorized={handleUnauthorized} />} />
+            <Route
+              path="/work/:id"
+              element={<WorkPage handleUnauthorized={handleUnauthorized} />}
+            />
+            <Route
+              path="/history"
+              element={
+                <HistoryRoute
+                  handleUnauthorized={handleUnauthorized}
+                  {...(loadHistory === undefined ? {} : { loadHistory })}
+                  {...(loadTranscript === undefined ? {} : { loadTranscript })}
+                />
+              }
+            />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </main>

@@ -35,6 +35,8 @@ export const workspaceStatusSchema = z.object({
   dirty: z.boolean(),
   /** Local branches with commits that no remote-tracking ref reaches. */
   unpushed_branches: z.array(z.string()),
+  /** HEAD is detached at a commit that no remote-tracking ref reaches. */
+  detached_unpushed: z.boolean().optional(),
   /** The commit HEAD is at; null for a clone with none. */
   head: z.string().nullable().optional(),
   /** Each local branch with the commit it is at. */

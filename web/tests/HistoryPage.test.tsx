@@ -1,0 +1,82 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { HistoryEntryDto } from "@holt/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { CleanupConfirm } from "../src/components/CleanupConfirm.js";
+import { HistoryPage } from "../src/components/HistoryPage.js";
+
+const ENTRY: HistoryEntryDto = {
+  id: 1,
+  session_id: "holt-0123abcd",
+  key: "o/r#7",
+  repo: "o/r",
+  mode: "draft",
+  provider: "claude",
+  started_at: "2026-12-01T00:00:00.000Z",
+  ended_at: "2026-12-01T00:05:00.000Z",
+  exit_code: 0,
+  duration_seconds: 300,
+  outcome_note: "cleaned up",
+  transcript_available: true,
+  created_at: "2026-12-01T00:05:01.000Z",
+};
+
+describe("history transcript", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders a transcript containing a script tag as escaped text", () => {
+    const hostile = "<script>alert(1)</script>";
+    const { container } = render(
+      <HistoryPage entries={[ENTRY]} transcript={hostile} onView={() => undefined} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "View transcript" }));
+    expect(container.querySelector("script")).toBeNull();
+    const block = container.querySelector("pre.transcript");
+    expect(block).not.toBeNull();
+    expect(block?.textContent).toBe(hostile);
+    expect(block?.innerHTML).toContain("&lt;script&gt;");
+    expect(block?.innerHTML).not.toContain("<script>");
+  });
+});
+
+describe("clean up confirmation", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const click = (name: string): void => {
+    fireEvent.click(screen.getByRole("button", { name }));
+  };
+
+  it.each([
+    ["Clean up", "Confirm clean up", {}],
+    ["Stop and clean up", "Confirm stop and clean up", { stopFirst: true }],
+  ])("asks before it sends %s", (first, confirm, body) => {
+    const onCleanup = vi.fn();
+    render(<CleanupConfirm itemKey="o/r#7" onCleanup={onCleanup} />);
+    click(first);
+    expect(onCleanup).not.toHaveBeenCalled();
+    click("Cancel");
+    expect(onCleanup).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: confirm })).toBeNull();
+    click(first);
+    click(confirm);
+    expect(onCleanup.mock.calls).toEqual([[body]]);
+    expect(screen.queryByRole("button", { name: confirm })).toBeNull();
+  });
+
+  it("requires the exact key before force clean up", () => {
+    const onCleanup = vi.fn();
+    render(<CleanupConfirm itemKey="o/r#7" onCleanup={onCleanup} />);
+    const force = screen.getByRole("button", { name: "Force clean up" });
+    expect(force.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Force clean up/), { target: { value: "o/r#7 " } });
+    expect(force.hasAttribute("disabled")).toBe(true);
+    fireEvent.change(screen.getByLabelText(/Force clean up/), { target: { value: "o/r#7" } });
+    expect(force.hasAttribute("disabled")).toBe(false);
+    fireEvent.click(force);
+    expect(onCleanup.mock.calls).toEqual([[{ force: true, confirmKey: "o/r#7" }]]);
+  });
+});

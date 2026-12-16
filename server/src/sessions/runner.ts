@@ -13,6 +13,8 @@ import { AGENTCTL_PATH, AgentctlError, SUDO_PATH } from "../workspaces/agentctl.
 export const START_TIMEOUT_MS = 30_000;
 export const CONTROL_TIMEOUT_MS = 30_000;
 export const CAPTURE_TIMEOUT_MS = 30_000;
+/** Matches agentctl's cap on a raw transcript. */
+export const EXPORT_MAX_BYTES = 32 * 1024 * 1024;
 const MAX_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_ERROR_CHARS = 300;
 
@@ -51,13 +53,31 @@ export interface SessionRunner {
   status(id: string): Promise<TmuxSessionInfo>;
   /** The pane's text with its colors, up to 2000 lines back. */
   capture(id: string): Promise<string>;
+  /**
+   * The raw transcript as text, or null when agentctl has none.
+   * `id` is `holt-` plus eight hex digits, or the eight digits alone.
+   */
+  exportTranscript(id: string): Promise<string | null>;
+  /** Removes the raw transcript. Fine when it is already gone. */
+  deleteTranscript(id: string): Promise<void>;
+}
+
+/** agentctl exits 3 when `export-transcript` has no file. That is not a failure. */
+class TranscriptMissing extends Error {
+  override readonly name = "TranscriptMissing";
 }
 
 export type SessionExecFn = (
   file: string,
   args: readonly string[],
-  options: { timeout: number; maxBuffer: number; env: NodeJS.ProcessEnv; input?: string },
-) => Promise<{ stdout: string }>;
+  options: {
+    timeout: number;
+    maxBuffer: number;
+    env: NodeJS.ProcessEnv;
+    input?: string;
+    raw?: boolean;
+  },
+) => Promise<{ stdout: string | Buffer }>;
 
 const runFile: SessionExecFn = (file, args, options) =>
   new Promise((resolve, reject) => {
@@ -68,11 +88,11 @@ const runFile: SessionExecFn = (file, args, options) =>
         timeout: options.timeout,
         maxBuffer: options.maxBuffer,
         env: options.env,
-        encoding: "utf8",
+        encoding: "buffer",
       },
       (error, stdout) => {
         if (error === null) {
-          resolve({ stdout });
+          resolve({ stdout: options.raw === true ? stdout : stdout.toString("utf8") });
         } else {
           reject(error);
         }
@@ -83,13 +103,35 @@ const runFile: SessionExecFn = (file, args, options) =>
     child.stdin?.end(options.input ?? "");
   });
 
+/** Eight lower-case hex digits: the transcript's name, from a session id or alone. */
+export function transcriptId(id: string): string {
+  const id8 = id.startsWith("holt-") ? id.slice("holt-".length) : id;
+  if (!/^[0-9a-f]{8}$/.test(id8)) {
+    throw new AgentctlError("bad session id");
+  }
+  return id8;
+}
+
+function commandStatus(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+  const status = (error as { status?: unknown }).status;
+  if (typeof status === "number") {
+    return status;
+  }
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "number" ? code : undefined;
+}
+
 /** The last line agentctl wrote, which says what went wrong. */
 function reason(error: unknown): string {
   const { stderr, killed } = error as { stderr?: unknown; killed?: unknown };
   if (killed === true) {
     return "it did not finish in time";
   }
-  const lines = typeof stderr === "string" ? stderr.split("\n") : [];
+  const text = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : stderr;
+  const lines = typeof text === "string" ? text.split("\n") : [];
   const line = lines.filter((text) => text !== "" && !text.startsWith("usage:")).at(-1);
   const message = line ?? (error instanceof Error ? error.message : String(error));
   return redactText(message)
@@ -100,16 +142,26 @@ function reason(error: unknown): string {
 export function createSessionRunner(options: { execFile?: SessionExecFn } = {}): SessionRunner {
   const exec = options.execFile ?? runFile;
 
-  async function run(args: readonly string[], timeout: number, input?: string): Promise<string> {
+  async function run(
+    args: readonly string[],
+    timeout: number,
+    input?: string,
+    maxBuffer = MAX_OUTPUT_BYTES,
+    raw = false,
+  ): Promise<string> {
     try {
       const { stdout } = await exec(SUDO_PATH, ["-n", "-u", "agent", AGENTCTL_PATH, ...args], {
         timeout,
-        maxBuffer: MAX_OUTPUT_BYTES,
+        maxBuffer,
+        raw,
         env: { PATH: "/usr/bin:/bin" },
         ...(input === undefined ? {} : { input }),
       });
-      return stdout;
+      return typeof stdout === "string" ? stdout : stdout.toString("utf8");
     } catch (error) {
+      if (commandStatus(error) === 3) {
+        throw new TranscriptMissing();
+      }
       throw new AgentctlError(`agentctl ${args[0] ?? ""} failed: ${reason(error)}`, {
         cause: error,
       });
@@ -159,6 +211,25 @@ export function createSessionRunner(options: { execFile?: SessionExecFn } = {}):
     },
     capture(id) {
       return run(["capture", named(id)], CAPTURE_TIMEOUT_MS);
+    },
+    async exportTranscript(id) {
+      try {
+        return await run(
+          ["export-transcript", transcriptId(id)],
+          CONTROL_TIMEOUT_MS,
+          undefined,
+          EXPORT_MAX_BYTES,
+          true,
+        );
+      } catch (error) {
+        if (error instanceof TranscriptMissing) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    async deleteTranscript(id) {
+      await run(["delete-transcript", transcriptId(id)], CONTROL_TIMEOUT_MS);
     },
   };
 }
