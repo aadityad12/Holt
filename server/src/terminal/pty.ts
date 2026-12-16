@@ -43,6 +43,7 @@ export interface NodePtyModule {
     write(data: string | Buffer): void;
     resize(cols: number, rows: number): void;
     kill(signal?: string): void;
+    destroy?(): void;
   };
 }
 
@@ -102,7 +103,8 @@ export function createNodePtyFactory(
           child.resize(c, r);
         },
         kill: () => {
-          child.kill();
+          if (child.destroy !== undefined) child.destroy();
+          else child.kill();
         },
       };
     },

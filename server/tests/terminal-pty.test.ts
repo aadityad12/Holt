@@ -13,6 +13,22 @@ describe("createNodePtyFactory", () => {
     expect(load).not.toHaveBeenCalled();
   });
 
+  it("destroys the PTY master when supported", async () => {
+    const child = {
+      onData: vi.fn(),
+      onExit: vi.fn(),
+      write: vi.fn(),
+      resize: vi.fn(),
+      kill: vi.fn(),
+      destroy: vi.fn(),
+    };
+    const factory = createNodePtyFactory({ load: async () => ({ spawn: () => child }) });
+    const pty = await factory.spawn({ name: SESSION, cols: 80, rows: 24 });
+    pty.kill();
+    expect(child.destroy).toHaveBeenCalledOnce();
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
   it("spawns sudo -n -u agent agentctl attach <session> with raw bytes and forwards events", async () => {
     let dataCb: ((data: Buffer | string) => void) | undefined;
     let exitCb: ((event: { exitCode: number }) => void) | undefined;

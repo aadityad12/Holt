@@ -372,16 +372,21 @@ export function buildApp(deps: AppDependencies): HoltApp {
     // WebSocket plugin destroys it only for requests that got past every
     // earlier hook, which refused ones did not.
     app.addHook("onResponse", (request, _reply, done) => {
-      if (request.raw.headers.upgrade?.toLowerCase() === "websocket") {
+      if (request.raw.headers.upgrade !== undefined) {
         request.raw.socket.destroy();
       }
       done();
     });
-    void app.register(websocket, {
-      options: { maxPayload: TERMINAL_MAX_PAYLOAD, perMessageDeflate: false },
-    });
     void app.register(
       async (sockets) => {
+        await sockets.register(websocket, {
+          options: { maxPayload: TERMINAL_MAX_PAYLOAD, perMessageDeflate: false },
+          preClose: function (done) {
+            terminal.hub.closeAll();
+            for (const client of this.websocketServer.clients) client.close();
+            this.websocketServer.close(done);
+          },
+        });
         sockets.addHook("onRequest", signInGate);
         registerTerminalRoute(sockets, { ...terminal, connections });
       },

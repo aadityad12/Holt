@@ -2,7 +2,7 @@ import type { AddressInfo } from "node:net";
 import { once } from "node:events";
 import type { IncomingMessage } from "node:http";
 import { WebSocket } from "ws";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAudit, type AuditRow } from "../src/audit.js";
 import { formatPairingCode } from "../src/auth/codes.js";
 import { createPairingCode } from "../src/auth/pairing.js";
@@ -42,6 +42,7 @@ interface Rig {
   hub: TerminalHub;
   cookie: string;
   port: number;
+  logs: () => string;
   rows: (action: string) => AuditRow[];
   /** Opens a WebSocket as the owner's phone. */
   connect: (options?: {
@@ -69,7 +70,8 @@ async function rig(heartbeat?: { pingMs: number; idleMs: number }): Promise<Rig>
   });
   const db = openDatabase(makeTempDir());
   migrate(db);
-  const logger = createLogger("info", createLogCapture().stream);
+  const capture = createLogCapture();
+  const logger = createLogger("info", capture.stream);
   const audit = createAudit({ db, logger });
   const identity = createTailnetIdentity({ ownerLogin: OWNER_LOGIN, socketPath: fake.socketPath });
   const factory = new FakePtyFactory();
@@ -188,6 +190,7 @@ async function rig(heartbeat?: { pingMs: number; idleMs: number }): Promise<Rig>
     hub,
     cookie,
     port,
+    logs: capture.text,
     rows: (action) =>
       db.prepare("SELECT * FROM audit WHERE action = ? ORDER BY id").all(action) as AuditRow[],
     connect,
@@ -223,6 +226,30 @@ describe("GET /ws/terminal/:sessionId: the upgrade", () => {
     const client = await r.connect();
     await client.until(hello);
     expect(r.host.attachCalls).toHaveLength(1);
+  });
+
+  it("does not log a query secret on an upgrade to a page", async () => {
+    const r = await rig();
+    await r.refused("/pair?token=secret", {
+      cookie: r.cookie,
+      origin: ORIGIN,
+      "x-forwarded-for": PHONE,
+    });
+    expect(r.logs()).not.toContain("secret");
+  });
+
+  it("closes connected viewers with the shutdown status", async () => {
+    const r = await rig();
+    const client = await r.connect();
+    await client.until(hello);
+    await r.app.close();
+    expect(await client.closed).toMatchObject({ code: 1001 });
+    expect(
+      client.frames.some(
+        (f) => !f.binary && f.json["type"] === "status" && f.json["reason"] === "shutdown",
+      ),
+    ).toBe(true);
+    expect(r.rows("terminal.close")[0]?.detail).toContain("shutdown");
   });
 
   it("ignores a token in the query string: no cookie stays 401, and it makes no difference with one", async () => {
@@ -413,6 +440,47 @@ describe("GET /ws/terminal/:sessionId: the stream", () => {
     expect(r.host.attached.get(SESSION)?.size).toBe(0);
     expect(r.host.detachCalls).toHaveLength(1);
   });
+
+  for (const scenario of ["disconnect during attach", "revocation during spawn"] as const) {
+    it(`cancels an open on ${scenario}`, async () => {
+      const r = await rig();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let signal!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        signal = resolve;
+      });
+      if (scenario === "disconnect during attach") {
+        const attach = r.host.attachViewer;
+        r.host.attachViewer = async (id, viewer) => {
+          signal();
+          await gate;
+          return attach(id, viewer);
+        };
+      } else {
+        const spawn = r.factory.spawn.bind(r.factory);
+        r.factory.spawn = async (options) => {
+          signal();
+          await gate;
+          return spawn(options);
+        };
+      }
+      const client = await r.connect();
+      await entered;
+      if (scenario === "disconnect during attach") client.ws.terminate();
+      else revokeAllSessions(r.db, Date.now());
+      await client.closed;
+      // The server receives the close after the client socket reports it.
+      if (scenario === "disconnect during attach") await sleep(100);
+      release();
+      await vi.waitFor(() => expect(r.host.detachCalls).toHaveLength(1));
+      expect(r.hub.viewerCount(SESSION)).toBe(0);
+      expect(r.rows("terminal.open")).toHaveLength(0);
+      expect(client.frames).toHaveLength(0);
+    });
+  }
 
   it("closes the terminal when the owner's session is revoked", async () => {
     const r = await rig();

@@ -63,4 +63,5 @@ export function activateLink(text: string, env: LinkEnvironment = browserEnviron
 }
 
 /** Matches only `https://` addresses: the link provider underlines nothing else. */
-export const HTTPS_LINK_REGEX = /https:\/\/[^\s"'<>\u007f-\u009f]{1,2000}/;
+export const HTTPS_LINK_REGEX =
+  /https:\/\/[^\s"'<>\u007f-\u009f]{0,1999}[^\s"'<>\u007f-\u009f.,;:)\]]/;

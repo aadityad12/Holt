@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createGuardedTerminal } from "../src/terminal/guards.js";
+import { createGuardedTerminal, TerminalStreamSanitizer } from "../src/terminal/guards.js";
 import {
   activateLink,
   HTTPS_LINK_REGEX,
@@ -83,6 +83,38 @@ describe("terminal security guards (OSC 52, DCS tmux, and links)", () => {
     }
   });
 
+  it("sanitizes split control sequences including doubled escapes", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const term = createGuardedTerminal();
+    const sanitizer = new TerminalStreamSanitizer();
+    const sequences = [
+      "\x1b]52;c;secret\x07",
+      "\x1b]52;c;secret\x1b\\",
+      "\x1bPtmux;\x1b\x1b[31mLEAKED\x1b\x1b[0m\x1b\\",
+      "\x1bPtmux;\x1b\x1b]52;c;secret\x1b\x1b\\\x1b\\",
+      "\x9d52;c;secret\x9c",
+      "\x90tmux;secret\x9c",
+      "\xc2\x9d52;c;secret\xc2\x9c",
+      "\xc2\x90tmux;\xe2\x9c\x93LEAKED\xc2\x9c",
+    ];
+    try {
+      for (const sequence of sequences) {
+        for (const char of sequence) {
+          const bytes = sanitizer.write(Uint8Array.of(char.charCodeAt(0)));
+          await new Promise<void>((resolve) => term.write(bytes, resolve));
+        }
+      }
+      await new Promise<void>((resolve) =>
+        term.write(sanitizer.write(new TextEncoder().encode("safe")), resolve),
+      );
+      expect(readAllLines(term)).toBe("safe");
+      expect(writeText).not.toHaveBeenCalled();
+    } finally {
+      term.dispose();
+    }
+  });
+
   it("never asks or opens javascript:, http:, data:, file:, or credentialed links", () => {
     const env: LinkEnvironment = {
       confirm: vi.fn(() => true),
@@ -108,6 +140,14 @@ describe("terminal security guards (OSC 52, DCS tmux, and links)", () => {
     expect(HTTPS_LINK_REGEX.test("javascript:alert(1)")).toBe(false);
     expect(HTTPS_LINK_REGEX.test("http://example.com")).toBe(false);
     expect(HTTPS_LINK_REGEX.test("https://example.com/ok")).toBe(true);
+  });
+
+  it("leaves trailing sentence punctuation out of detected links", () => {
+    for (const mark of [".", ",", ";", ":", ")", "]"]) {
+      expect(`See https://example.com/path${mark}`.match(HTTPS_LINK_REGEX)?.[0]).toBe(
+        "https://example.com/path",
+      );
+    }
   });
 
   it("prompts for confirmation before opening https:// links with noopener,noreferrer", () => {

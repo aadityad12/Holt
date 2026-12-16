@@ -113,6 +113,7 @@ export class SharedTerminal {
         this.options.logger?.warn({ err: error }, "the terminal history could not be captured");
       }
     }
+    if (this.ended) return;
     const pty = await this.options.factory.spawn({
       name: this.options.name,
       cols: this.cols,

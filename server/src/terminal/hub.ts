@@ -29,6 +29,7 @@ export interface OpenRequest {
   /** Who is watching: the signed-in session's device label and the tailnet peer. */
   deviceLabel: string;
   peer: string;
+  cancelled?: () => boolean;
 }
 
 export type OpenOutcome =
@@ -115,6 +116,10 @@ export class TerminalHub {
       return refusal(attached.status, attached.error);
     }
     const { lease } = attached;
+    if (request.cancelled?.()) {
+      lease.release();
+      return { ok: false, code: CLOSE_UNAVAILABLE, reason: "cancelled" };
+    }
 
     let terminal = this.terminals.get(sessionId);
     if (terminal === undefined || terminal.isEnded) {
@@ -130,6 +135,10 @@ export class TerminalHub {
       }
       lease.release();
       return { ok: false, code: CLOSE_UNAVAILABLE, reason: "terminal unavailable" };
+    }
+    if (request.cancelled?.()) {
+      lease.release();
+      return { ok: false, code: CLOSE_UNAVAILABLE, reason: "cancelled" };
     }
     if (terminal.isEnded) {
       lease.release();

@@ -94,11 +94,13 @@ export function registerTerminalRoute(
       }
       let viewer: OpenViewer | undefined;
       let closed = false;
+      let closingReason: "closed" | "signed_out" | "idle" | undefined;
       let lastSeen = Date.now();
       const sink = sinkOf(socket);
 
       const untrack = deps.connections.track(session.id, {
         close: () => {
+          closingReason ??= "signed_out";
           if (viewer !== undefined) {
             viewer.drop(TERMINAL_CLOSE_SIGNED_OUT, "signed out", "signed_out");
           } else {
@@ -108,6 +110,7 @@ export function registerTerminalRoute(
       });
       const timer = setInterval(() => {
         if (Date.now() - lastSeen >= idleMs) {
+          closingReason ??= "idle";
           if (viewer !== undefined) {
             viewer.drop(TERMINAL_CLOSE_IDLE, "idle", "idle");
           } else {
@@ -165,6 +168,7 @@ export function registerTerminalRoute(
           return;
         }
         closed = true;
+        closingReason ??= "closed";
         clearInterval(timer);
         untrack();
         viewer?.leave("closed");
@@ -182,7 +186,12 @@ export function registerTerminalRoute(
             sink,
             deviceLabel: session.device_label,
             peer: peerOf(request),
+            cancelled: () => closingReason !== undefined,
           });
+          if (closingReason !== undefined) {
+            if (outcome.ok) outcome.viewer.leave(closingReason);
+            return;
+          }
           if (!outcome.ok) {
             send(socket, { type: "error", reason: outcome.reason });
             sink.close(outcome.code, outcome.reason);

@@ -8,6 +8,7 @@ import {
   type SocketLike,
   type TimerApi,
 } from "./connection.js";
+import { TerminalStreamSanitizer } from "./guards.js";
 import { createEngine, type TerminalEngine } from "./engine.js";
 import {
   applyModifiers,
@@ -113,6 +114,7 @@ export function TerminalView({
       engine.term.resize(size.cols, size.rows);
     }
     connectionRef.current?.sendMessage({ type: "resize", cols: size.cols, rows: size.rows });
+    return true;
   }, []);
 
   useEffect(() => {
@@ -123,6 +125,7 @@ export function TerminalView({
     const engine = makeEngine();
     engineRef.current = engine;
     const { term } = engine;
+    const sanitizer = new TerminalStreamSanitizer();
     term.open(screen);
 
     const connection = new TerminalConnection({
@@ -138,17 +141,16 @@ export function TerminalView({
         }
       },
       onBytes: (data) => {
-        term.write(data);
+        term.write(sanitizer.write(data));
       },
       onMessage: (message) => {
         switch (message.type) {
           case "hello": {
+            sanitizer.reset();
             term.reset();
             controllerRef.current = message.controller;
             setController(message.controller);
-            if (message.controller) {
-              fitAndSend();
-            } else {
+            if (!message.controller || !fitAndSend()) {
               const size = clampTerminalSize(message.cols, message.rows);
               term.resize(size.cols, size.rows);
             }
@@ -235,7 +237,8 @@ export function TerminalView({
   };
 
   const fitToMyScreen = (): void => {
-    connectionRef.current?.sendMessage({ type: "claim_control" });
+    if (!connectionRef.current?.isOpen) return;
+    connectionRef.current.sendMessage({ type: "claim_control" });
     controllerRef.current = true;
     setController(true);
     fitAndSend();
@@ -283,10 +286,20 @@ export function TerminalView({
           {controller ? "You set the size" : "Size set by another screen"}
         </span>
         <div className="terminal-actions">
-          <button type="button" className="terminal-btn" onClick={fitToMyScreen}>
+          <button
+            type="button"
+            className="terminal-btn"
+            disabled={status !== "connected"}
+            onClick={fitToMyScreen}
+          >
             Fit to my screen
           </button>
-          <button type="button" className="terminal-btn" onClick={redraw}>
+          <button
+            type="button"
+            className="terminal-btn"
+            disabled={status !== "connected"}
+            onClick={redraw}
+          >
             Redraw
           </button>
           <button type="button" className="terminal-btn" onClick={copySelection}>
@@ -305,6 +318,7 @@ export function TerminalView({
             type="button"
             className="terminal-key"
             aria-label={key.name}
+            onPointerDown={keepFocus}
             onMouseDown={keepFocus}
             onClick={() => {
               pressKey(key.id);
@@ -319,6 +333,7 @@ export function TerminalView({
             type="button"
             className="terminal-key terminal-key-sticky"
             aria-pressed={mods[modifier]}
+            onPointerDown={keepFocus}
             onMouseDown={keepFocus}
             onClick={() => {
               toggle(modifier);
@@ -333,6 +348,7 @@ export function TerminalView({
             type="button"
             className="terminal-key"
             aria-label={key.name}
+            onPointerDown={keepFocus}
             onMouseDown={keepFocus}
             onClick={() => {
               pressKey(key.id);
