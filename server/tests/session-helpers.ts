@@ -72,7 +72,7 @@ export class FakeSessionRunner implements SessionRunner {
     return this.sessions.get(id) ?? { name: id, state: "missing", exit_code: null };
   });
 
-  capture = vi.fn(async (): Promise<string> => "");
+  capture = vi.fn<(id: string) => Promise<string>>(async () => "");
 
   /** The agent of a session ends by itself. */
   exit(id: string, code: number | null): void {

@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { TERMINAL_MAX_VIEWERS } from "@holt/shared";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
@@ -32,6 +33,8 @@ import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { describeProvider, loadProviders } from "./sessions/providers.js";
 import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
+import { TerminalHub } from "./terminal/hub.js";
+import { createNodePtyFactory, type PtyFactory } from "./terminal/pty.js";
 import {
   acquireSocketLock,
   AGENT_GROUP,
@@ -127,6 +130,8 @@ export interface StartOptions {
   agentctl?: AgentctlRunner;
   /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
   sessionRunner?: SessionRunner;
+  /** Replaces the PTY that attaches a terminal to a tmux session. Tests inject one. */
+  ptyFactory?: PtyFactory;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
   briefingsSourceDir?: string;
   /** Replaces the requests to ntfy. Tests inject one. */
@@ -414,9 +419,10 @@ export async function startServer(
         logger.warn({ provider: provider.name }, problem);
       }
     }
+    const sessionRunner = options.sessionRunner ?? createSessionRunner();
     const sessions = new SessionManager({
       db,
-      runner: options.sessionRunner ?? createSessionRunner(),
+      runner: sessionRunner,
       workspaces,
       registry: activeWork,
       agentctl: clones,
@@ -444,6 +450,15 @@ export async function startServer(
           key: session.key,
         });
       },
+      logger,
+    });
+    const terminals = new TerminalHub({
+      factory: options.ptyFactory ?? createNodePtyFactory(),
+      sessions,
+      capture: (name) => sessionRunner.capture(name),
+      audit,
+      ringBytes: config.terminal.ring_bytes,
+      maxViewers: TERMINAL_MAX_VIEWERS,
       logger,
     });
     const nightlyStore = new NightlyDispatchStore(db);
@@ -494,6 +509,7 @@ export async function startServer(
       actions: { dispatcher, store: pendingStore },
       workspaces: { manager: workspaces },
       sessions: { manager: sessions },
+      terminal: { hub: terminals },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

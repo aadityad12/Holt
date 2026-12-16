@@ -73,6 +73,13 @@ restarts it. Copy the `[sessions]` and `[providers.*]` tables from
 provider command lines if your `claude` or `codex` take other arguments. Keep
 the programs as absolute paths (the example uses `/opt/holt/agent-cli/bin`).
 
+The web terminal attaches a shared PTY per session using `node-pty`, whose
+native C++ addon is compiled during `pnpm install` (enabled via
+`onlyBuiltDependencies` in `pnpm-workspace.yaml`). That build needs a C++
+toolchain (`build-essential`: `g++`, `make`) and `python3`. `provision.sh`
+installs both on Ubuntu; on any other build host, install a C++ toolchain and
+Python 3 before running `pnpm install`.
+
 The agent tells Holt when it needs you through a second socket,
 `/run/holt/agent.sock` (`0660`, `holt:agent`), which serves one route
 (`POST /internal/agent-event`) and checks a per-session token. `/run/holt` is

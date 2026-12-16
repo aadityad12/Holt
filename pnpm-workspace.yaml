@@ -2,3 +2,6 @@ packages:
   - "shared"
   - "server"
   - "web"
+
+onlyBuiltDependencies:
+  - node-pty

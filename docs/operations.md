@@ -56,7 +56,9 @@ Run these from a checkout of the repository on the mini PC.
    ```
 
 3. Build the app and copy it into place. The copy belongs to root, so the
-   `holt` user cannot modify its own code:
+   `holt` user cannot modify its own code (`pnpm install` also compiles the
+   native `node-pty` C++ addon, which needs `build-essential` and `python3` from
+   step 1):
 
    ```bash
    pnpm install --frozen-lockfile
@@ -1641,7 +1643,15 @@ for what Holt does by itself:
 | `session.exit`        | the agent ended by itself, was lost, or could not be started           | `key`, `session_id`, `exit_code`, `reason`                                                         |
 | `session.own_changed` | the clone of an `own` session changed                                  | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |
 
-Later issues add their own actions (`terminal.open`, `owner_shell.open`,
+The `terminal.*` rows (see [Agent sessions](#agent-sessions)) record only who
+opened and closed a terminal stream — never any terminal input or output bytes:
+
+| Action           | When                               | `detail` keys                          |
+| ---------------- | ---------------------------------- | -------------------------------------- |
+| `terminal.open`  | a viewer opened `/ws/terminal/:id` | `session_id`, `device_label`           |
+| `terminal.close` | a viewer left or was dropped       | `session_id`, `device_label`, `reason` |
+
+Later issues add their own actions (`owner_shell.open`,
 `publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
 caller sets it. A failed write never stops the server or a command: the server
 logs `audit write failed`, and `holt-admin` prints a warning on `stderr` and
@@ -1788,6 +1798,12 @@ The `[sessions]` section and the `[providers.<name>]` tables (see
 | `providers.<name>.prompt`                 | `""`                  | the last argument; `{key}` is the item's key |
 | `providers.<name>.supports_read_only`     | `false`               | needed for `own`                             |
 | `providers.<name>.read_only_args`         | `[]`                  | added to `argv` for `own`                    |
+
+The `[terminal]` section:
+
+| Key                   | Default           | Notes                                  |
+| --------------------- | ----------------- | -------------------------------------- |
+| `terminal.ring_bytes` | `2097152` (2 MiB) | whole bytes from `65536` to `67108864` |
 
 `data_dir` also holds the `data-repo` copy. `holt-admin credentials check`
 always probes the repositories named under [Check the scopes](#check-the-scopes),

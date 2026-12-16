@@ -1,10 +1,11 @@
-import type {
-  PendingResponse,
-  RunAgainResponse,
-  RunsResponse,
-  ScoutSummaryResponse,
-  SessionsResponse,
-  StatusResponse,
+import {
+  isSessionId,
+  type PendingResponse,
+  type RunAgainResponse,
+  type RunsResponse,
+  type ScoutSummaryResponse,
+  type SessionsResponse,
+  type StatusResponse,
 } from "@holt/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -29,6 +30,7 @@ import {
 import { ActivityFeed } from "./components/ActivityFeed.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PicksList } from "./components/PicksList.js";
+import { TerminalView } from "./terminal/TerminalView.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -243,6 +245,7 @@ function PicksPage({
 
 function WorkPage() {
   const { id } = useParams<{ id?: string }>();
+  const validSession = id !== undefined && isSessionId(id);
   return (
     <section aria-labelledby="work-heading">
       <h1 id="work-heading" className="page-title">
@@ -253,12 +256,20 @@ function WorkPage() {
           ? `Session view for work item ${id}.`
           : "Active and recent agent sessions will appear here."}
       </p>
-      <div className="card">
-        <h2>{id !== undefined ? `Session ${id}` : "No active session selected"}</h2>
-        <p className="page-lead">
-          Start a session from a pick or open an existing session by ID to inspect terminal output.
-        </p>
-      </div>
+      {validSession ? (
+        <div className="card">
+          <h2>Session {id}</h2>
+          <TerminalView sessionId={id} />
+        </div>
+      ) : (
+        <div className="card">
+          <h2>{id !== undefined ? `Session ${id}` : "No active session selected"}</h2>
+          <p className="page-lead">
+            Start a session from a pick or open an existing session by ID to inspect terminal
+            output.
+          </p>
+        </div>
+      )}
     </section>
   );
 }

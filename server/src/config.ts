@@ -217,6 +217,11 @@ const sessionsSchema = z.strictObject({
   own_check_interval_ms: wholeNumber("of milliseconds", 1000, 3_600_000).default(300_000),
 });
 
+const terminalSchema = z.strictObject({
+  /** How much of each terminal's output is kept for a viewer that connects later. */
+  ring_bytes: wholeNumber("of bytes", 65_536, 67_108_864).default(2 * 1024 * 1024),
+});
+
 const MAX_ARG_CHARS = 4096;
 const MAX_PROVIDER_ARGS = 64;
 const MAX_PROMPT_CHARS = 2000;
@@ -306,6 +311,7 @@ export const configSchema = z
     scout: scoutSchema.prefault({}),
     actions: actionsSchema.prefault({}),
     sessions: sessionsSchema.prefault({}),
+    terminal: terminalSchema.prefault({}),
     providers: providersSchema.default(() => ({})),
   })
   // Only identical strings are rejected here. Whether two different spellings
