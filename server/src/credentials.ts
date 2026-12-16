@@ -351,7 +351,7 @@ function actionsUrl(repo: string, workflow: string): string {
   return `${repoPath(repo)}/actions/workflows/${encodeURIComponent(workflow)}/runs?per_page=1`;
 }
 
-function ntfyUrl(base: string, path: string): string {
+export function ntfyUrl(base: string, path: string): string {
   const url = new URL(base);
   url.username = "";
   url.password = "";

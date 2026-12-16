@@ -12,7 +12,7 @@ log_level = "info" # fatal, error, warn, info, debug or trace
 
 [listen]
 web_socket = "/run/holt/web.sock"     # reached through tailscale serve
-agent_socket = "/run/holt/agent.sock" # added with the agent hooks issue
+agent_socket = "/run/holt/agent.sock" # 0660 holt:agent: the agent's hooks, one route only
 
 # Local development only. Needs HOLT_DEV=1, must start with 127.0.0.1:, and is
 # refused when NODE_ENV=production. Leave empty on the mini PC.
@@ -23,7 +23,8 @@ tailscale_login = "" # used by the sign-in issue
 
 [ntfy]
 # The server on this box. The phone uses the tailnet URL instead (deploy/README.md).
-# topic is the name in /etc/holt/ntfy-topic. Empty until you copy it here.
+# topic is the name in /etc/holt/ntfy-topic. Empty until you copy it here; with no
+# topic, agent events still update the sessions but nothing is sent to the phone.
 base_url = "http://127.0.0.1:2586"
 topic = ""
 

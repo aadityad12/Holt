@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { join } from "node:path";
 import { sessionResponseSchema, sessionsResponseSchema, type SessionDto } from "@holt/shared";
 import { describe, expect, it, vi } from "vitest";
+import { AgentEventService } from "../src/events/service.js";
 import { ORIGIN } from "./dispatch-helpers.js";
 import { KEY, SLUG, withSessions, type SessionSetup } from "./session-helpers.js";
 
@@ -200,7 +201,7 @@ describe("the mode matrix", () => {
 });
 
 describe("what the agent is started with", () => {
-  it("runs the provider with the prompt, in the clone, with exactly four variables", async () => {
+  it("runs the provider with the prompt, in the clone, with exactly five variables", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY);
       const session = await s.startSession();
@@ -215,6 +216,7 @@ describe("what the agent is started with", () => {
             OSS_BRIEFING_DIR: join(s.briefingsDir, SLUG),
             OSS_HOLT_MODE: "1",
             HOLT_SESSION_ID: session.id,
+            HOLT_SESSION_TOKEN: expect.stringMatching(/^hst_[0-9a-f]{64}$/),
           },
         },
       ]);
@@ -232,6 +234,7 @@ describe("what the agent is started with", () => {
       }
       expect(Object.keys(s.runner.starts[0]!.env).sort()).toEqual([
         "HOLT_SESSION_ID",
+        "HOLT_SESSION_TOKEN",
         "OSS_BRIEFING_DIR",
         "OSS_CONTRIB_DIR",
         "OSS_HOLT_MODE",
@@ -1676,6 +1679,28 @@ describe("the mode comes from the briefing.json the agent will read", () => {
 });
 
 describe("races between attach, detach, stop and start", () => {
+  it("preserves a hook event received while the agent is starting", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY, { mode: "pair" });
+      const session = await s.startSession();
+      const release = s.runner.holdStarts();
+      const attach = s.manager.attachViewer(session.id, "a");
+      await vi.waitFor(() => expect(s.runner.start).toHaveBeenCalled());
+      const events = new AgentEventService({
+        db: s.h.db,
+        audit: () => ({ ok: true, id: 1 }),
+        notify: () => {},
+      });
+      expect(events.apply(session.id, "Notification", undefined).ok).toBe(true);
+      release();
+      await attach;
+      expect(s.manager.get(session.id)).toMatchObject({
+        status: "waiting",
+        agent_started_at: expect.any(String) as string,
+      });
+    });
+  });
+
   it("marks a pair session unattended when the viewer leaves while the agent starts", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY, { mode: "pair" });

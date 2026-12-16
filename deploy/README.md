@@ -80,6 +80,18 @@ toolchain (`build-essential`: `g++`, `make`) and `python3`. `provision.sh`
 installs both on Ubuntu; on any other build host, install a C++ toolchain and
 Python 3 before running `pnpm install`.
 
+The agent tells Holt when it needs you through a second socket,
+`/run/holt/agent.sock` (`0660`, `holt:agent`), which serves one route
+(`POST /internal/agent-event`) and checks a per-session token. `/run/holt` is
+`0711` (`holt:holt`), so `agent` can traverse it to reach `agent.sock` without
+being able to list the directory. `provision.sh`
+installs the hook it uses, `/usr/local/libexec/holt/holt-hook` (`root:root`,
+`0755`), and names it in `/etc/claude-code/managed-settings.d/50-holt-guard.json`
+for `Notification`, `PermissionRequest`, `Stop` and the agent's activity. The
+unit runs with the extra group `agent` (`SupplementaryGroups=agent`) so that it
+can give the socket to that group; `web.sock` stays `0600 holt`, which `agent`
+cannot open. See `docs/operations.md`, "Agent events and notifications".
+
 ## Before you start
 
 1. Make sure you can reach the box over Tailscale (for example
@@ -139,8 +151,9 @@ again.
 
 ## Holt over Tailscale
 
-Holt listens only on the Unix socket `/run/holt/web.sock` (mode `0600`, owned
-by `holt`). Never on `0.0.0.0`, never through Funnel, and the server does not
+Holt's web app listens only on the Unix socket `/run/holt/web.sock` (mode `0600`,
+owned by `holt`); the only other socket is `/run/holt/agent.sock`, which the agent
+sessions use for their hooks and which `tailscale serve` never publishes. Never on `0.0.0.0`, never through Funnel, and the server does not
 embed Tailscale (no `tsnet`). `tailscaled` runs as root, so it can connect to
 the socket and publish it on the tailnet only:
 
@@ -200,6 +213,18 @@ topic=$(sudo cat /etc/holt/ntfy-topic)
 ```
 
 Passing the header through `curl -K -` keeps the token out of `ps` arguments.
+
+**Android: let both apps run unrestricted.** Holt's "session waiting for you"
+messages only arrive at once while the ntfy app holds its connection open over
+Tailscale. In Android's Settings, Apps, set **Battery** to **Unrestricted** for
+both the ntfy app and the Tailscale app, and keep Tailscale connected (Always-on
+VPN). With battery restrictions on, Android puts the connection to sleep, and a
+message can arrive minutes late, or only when you pick the phone up. There is no
+Google push service in the path of a self-hosted server, so this is the only
+way to get instant delivery; it stops while the phone is offline or Tailscale is
+off. Holt sends at most one message per session and kind a minute, and 30 an
+hour in all.
+
 Once Holt is installed, you can also run `holt-admin credentials check --send-test`
 through `systemd-run` (see `docs/operations.md`, "Check the scopes").
 
