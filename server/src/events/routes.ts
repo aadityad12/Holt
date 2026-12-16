@@ -25,11 +25,16 @@ import {
 import { bearerToken, type SessionTokens } from "./tokens.js";
 
 export const AGENT_EVENT_PATH = "/internal/agent-event";
+export const AGENT_SOCKET_TIMEOUT_MS = 5_000;
+export const AGENT_SOCKET_MAX_CONNECTIONS = 32;
+export const AGENT_RATE_LIMIT_PER_SECOND = 10;
+export const AGENT_RATE_LIMIT_BURST = 20;
 
 export interface AgentAppDependencies {
   logger: Logger;
   tokens: Pick<SessionTokens, "check">;
   events: Pick<AgentEventService, "apply">;
+  now?: () => number;
 }
 
 const CLIENT_ERROR_BODY = '{"error":"bad_request"}';
@@ -37,12 +42,61 @@ const CLIENT_ERROR_BODY = '{"error":"bad_request"}';
 /** The session a request's token belongs to, kept for the handler. */
 const tokenSessions = new WeakMap<FastifyRequest, string>();
 
+interface Bucket {
+  tokens: number;
+  lastRefillMs: number;
+}
+
+/** Per-session token bucket so a prompt-injected agent cannot flood Holt over `agent.sock`. */
+class SessionRateLimiter {
+  private readonly buckets = new Map<string, Bucket>();
+
+  constructor(private readonly now: () => number) {}
+
+  allow(sessionId: string): boolean {
+    const now = this.now();
+    const existing = this.buckets.get(sessionId);
+    let tokens = AGENT_RATE_LIMIT_BURST;
+    if (existing !== undefined) {
+      const elapsedMs = Math.max(0, now - existing.lastRefillMs);
+      tokens = Math.min(
+        AGENT_RATE_LIMIT_BURST,
+        existing.tokens + (elapsedMs * AGENT_RATE_LIMIT_PER_SECOND) / 1000,
+      );
+    }
+    if (tokens < 1) {
+      if (existing !== undefined) {
+        existing.tokens = tokens;
+        existing.lastRefillMs = now;
+      }
+      return false;
+    }
+    if (this.buckets.size > 128 && existing === undefined) {
+      for (const [id, bucket] of this.buckets) {
+        const ageMs = Math.max(0, now - bucket.lastRefillMs);
+        if (
+          bucket.tokens + (ageMs * AGENT_RATE_LIMIT_PER_SECOND) / 1000 >=
+          AGENT_RATE_LIMIT_BURST
+        ) {
+          this.buckets.delete(id);
+        }
+      }
+    }
+    this.buckets.set(sessionId, { tokens: tokens - 1, lastRefillMs: now });
+    return true;
+  }
+}
+
 export function buildAgentApp(deps: AgentAppDependencies): HoltApp {
+  const rateLimiter = new SessionRateLimiter(deps.now ?? Date.now);
   const app = Fastify({
     loggerInstance: deps.logger,
     genReqId: () => randomUUID(),
     requestIdHeader: false,
     bodyLimit: EVENT_BODY_LIMIT,
+    connectionTimeout: AGENT_SOCKET_TIMEOUT_MS,
+    requestTimeout: AGENT_SOCKET_TIMEOUT_MS,
+    keepAliveTimeout: AGENT_SOCKET_TIMEOUT_MS,
     // A hook reports after every tool call: one line for each would drown the log.
     logController: new LogController({ disableRequestLogging: true }),
     clientErrorHandler: (error, socket) => {
@@ -62,6 +116,7 @@ export function buildAgentApp(deps: AgentAppDependencies): HoltApp {
       return plain.code(400).type("application/json; charset=utf-8").send(CLIENT_ERROR_BODY);
     },
   });
+  app.server.maxConnections = AGENT_SOCKET_MAX_CONNECTIONS;
 
   app.addHook("onRequest", async (request, reply) => {
     // First of all, so a route that is for the owner alone can tell where this came from.
@@ -94,9 +149,11 @@ export function buildAgentApp(deps: AgentAppDependencies): HoltApp {
         ? "payload_too_large"
         : status === 415
           ? "unsupported_media_type"
-          : status >= 500
-            ? "internal_error"
-            : "bad_request";
+          : status === 429
+            ? "too_many_requests"
+            : status >= 500
+              ? "internal_error"
+              : "bad_request";
     return reply.code(status).send({ error: text });
   });
 
@@ -107,6 +164,10 @@ export function buildAgentApp(deps: AgentAppDependencies): HoltApp {
     if (!checked.ok) {
       request.log.info({ reason: checked.reason }, "agent event refused: no valid token");
       return reply.code(401).header("www-authenticate", "Bearer").send({ error: "unauthorized" });
+    }
+    if (!rateLimiter.allow(checked.sessionId)) {
+      request.log.debug({ session: checked.sessionId }, "agent event refused: rate limited");
+      return reply.code(429).header("retry-after", "1").send({ error: "too_many_requests" });
     }
     tokenSessions.set(request, checked.sessionId);
     return undefined;

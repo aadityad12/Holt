@@ -760,10 +760,10 @@ check_agent_hooks() {
     return
   fi
   mode=$(sudo stat -c '%F %a %U:%G' /run/holt 2>/dev/null || true)
-  if [[ $mode == "directory 755 holt:holt" ]]; then
-    pass "/run/holt is 0755 holt:holt"
+  if [[ $mode == "directory 711 holt:holt" ]]; then
+    pass "/run/holt is 0711 holt:holt"
   else
-    fail "/run/holt is 0755 holt:holt (got ${mode:-missing})"
+    fail "/run/holt is 0711 holt:holt (got ${mode:-missing})"
   fi
   mode=$(sudo stat -c '%F %a %U:%G' "$HOLT_AGENT_SOCKET" 2>/dev/null || true)
   if [[ $mode == "socket 660 holt:agent" ]]; then
@@ -771,14 +771,15 @@ check_agent_hooks() {
   else
     fail "$HOLT_AGENT_SOCKET is 0660 holt:agent (got ${mode:-missing})"
   fi
-  # agent may enter /run/holt to reach agent.sock, so what keeps it from the web
-  # socket is the socket's own mode, and it cannot change anything in the folder.
+  # agent may traverse /run/holt to reach agent.sock, without being able to list
+  # the directory; web.sock is 0600 holt, and agent cannot write in the folder.
   mode=$(sudo stat -c '%F %a %U:%G' "$HOLT_WEB_SOCKET" 2>/dev/null || true)
   if [[ $mode == "socket 600 holt:holt" ]]; then
     pass "$HOLT_WEB_SOCKET is 0600 holt:holt"
   else
     fail "$HOLT_WEB_SOCKET is 0600 holt:holt (got ${mode:-missing})"
   fi
+  expect_fail "agent cannot list /run/holt" as_agent ls /run/holt
   expect_fail "agent cannot create files in /run/holt" as_agent touch /run/holt/.verify-probe
   sudo rm -f /run/holt/.verify-probe 2>/dev/null || true
   # The agent socket answers 404 to everything but the event route.

@@ -75,7 +75,9 @@ the programs as absolute paths (the example uses `/opt/holt/agent-cli/bin`).
 
 The agent tells Holt when it needs you through a second socket,
 `/run/holt/agent.sock` (`0660`, `holt:agent`), which serves one route
-(`POST /internal/agent-event`) and checks a per-session token. `provision.sh`
+(`POST /internal/agent-event`) and checks a per-session token. `/run/holt` is
+`0711` (`holt:holt`), so `agent` can traverse it to reach `agent.sock` without
+being able to list the directory. `provision.sh`
 installs the hook it uses, `/usr/local/libexec/holt/holt-hook` (`root:root`,
 `0755`), and names it in `/etc/claude-code/managed-settings.d/50-holt-guard.json`
 for `Notification`, `PermissionRequest`, `Stop` and the agent's activity. The

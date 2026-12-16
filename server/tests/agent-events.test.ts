@@ -51,7 +51,11 @@ interface Events {
 
 async function withEvents(
   test: (e: Events) => Promise<void>,
-  options: { fetchFn?: FetchLike; topic?: string } = {},
+  options: {
+    fetchFn?: FetchLike;
+    topic?: string;
+    hasViewers?: (id: string) => boolean;
+  } = {},
 ): Promise<void> {
   await withSessions(async (s) => {
     let clock = Date.parse("2026-12-14T12:00:00.000Z");
@@ -86,11 +90,13 @@ async function withEvents(
       events: new AgentEventService({
         db: s.h.db,
         audit,
+        hasViewers: options.hasViewers ?? ((id) => s.manager.viewerCount(id) > 0),
         notify: (request) => {
           notifier.notifyInBackground(request);
         },
         now,
       }),
+      now,
     });
     const post: Events["post"] = async (token, body, headers = {}) => {
       const response = await app.inject({
@@ -297,15 +303,41 @@ describe("POST /internal/agent-event", () => {
       expect(e.statusOf(session.id)).toBe("running");
       e.advance(61_000);
       await e.event(session.id, "Stop");
-      // Stop is the end of a turn, not of the process: the tmux poll finds an exit.
+      // Stop is the end of a turn, not of the process: it maps to waiting and
+      // sends "Session waiting for you" (throttled within 60s), while the tmux
+      // poll finds an exit.
       expect(e.statusOf(session.id)).toBe("waiting");
       expect(e.sent.map((request) => request.body)).toEqual([
         "Session waiting for you (o/r#7)",
-        "Session finished",
+        "Session waiting for you (o/r#7)",
       ]);
       e.s.runner.exit(session.id, 0);
       await e.s.manager.tick();
       expect(e.statusOf(session.id)).toBe("exited");
+    });
+  });
+
+  it("sends zero notifications for Stop and Notification when a viewer is attached", async () => {
+    await withEvents(async (e) => {
+      e.s.addItem(KEY, { mode: "pair" });
+      const session = await e.s.startSession();
+      await e.s.manager.attachViewer(session.id, "v1");
+      expect(e.s.manager.viewerCount(session.id)).toBe(1);
+
+      expect((await e.event(session.id, "Notification")).status).toBe(200);
+      expect(e.statusOf(session.id)).toBe("waiting");
+      await e.event(session.id, "Activity");
+      expect(e.statusOf(session.id)).toBe("running");
+      e.advance(61_000);
+      expect((await e.event(session.id, "Stop")).status).toBe(200);
+      expect(e.statusOf(session.id)).toBe("waiting");
+      expect(e.sent).toEqual([]);
+
+      // Once the last viewer leaves, waiting / Stop notifies again.
+      e.s.manager.detachViewer(session.id, "v1");
+      expect(e.s.manager.viewerCount(session.id)).toBe(0);
+      await e.event(session.id, "Stop");
+      expect(e.sent.map((request) => request.body)).toEqual(["Session waiting for you (o/r#7)"]);
     });
   });
 
@@ -354,6 +386,7 @@ describe("POST /internal/agent-event", () => {
       const other = await e.s.startSession(OTHER_KEY);
       await e.event(other.id, "Notification", { message: "other" });
       for (let n = 0; n < MAX_EVENTS_PER_SESSION + 50; n += 1) {
+        e.advance(200);
         await e.event(session.id, "Notification", { message: `m${n}` });
       }
       const rows = e.eventRows(session.id);
@@ -364,12 +397,60 @@ describe("POST /internal/agent-event", () => {
     });
   });
 
+  it("rate-limits per session on POST /internal/agent-event with 429", async () => {
+    await withEvents(async (e) => {
+      e.s.addItem(KEY);
+      e.s.addItem(OTHER_KEY);
+      const session = await e.s.startSession(KEY);
+      const other = await e.s.startSession(OTHER_KEY);
+      // Burst of 20 succeeds; the 21st at the same instant is 429.
+      for (let n = 0; n < 20; n += 1) {
+        expect((await e.event(session.id, "Activity")).status).toBe(200);
+      }
+      const limited = await e.event(session.id, "Activity");
+      expect(limited).toEqual({ status: 429, body: { error: "too_many_requests" } });
+      // Another session has its own independent bucket.
+      expect((await e.event(other.id, "Activity")).status).toBe(200);
+      // 100ms refills 1 token at 10 req/s.
+      e.advance(100);
+      expect((await e.event(session.id, "Activity")).status).toBe(200);
+      expect((await e.event(session.id, "Activity")).status).toBe(429);
+    });
+  });
+
+  it("throttles repeat hook.event audit rows when state did not change", async () => {
+    await withEvents(async (e) => {
+      e.s.addItem(KEY);
+      const session = await e.s.startSession();
+      // running -> waiting (changed = true): audited.
+      await e.event(session.id, "Notification");
+      expect(e.s.rows("hook.event")).toHaveLength(1);
+      // Unchanged repeat within 10s: event stored, audit throttled.
+      e.advance(5_000);
+      await e.event(session.id, "Notification");
+      expect(e.eventRows(session.id)).toHaveLength(2);
+      expect(e.s.rows("hook.event")).toHaveLength(1);
+      // Different event on the same session: audited once, repeat throttled.
+      await e.event(session.id, "PermissionRequest");
+      await e.event(session.id, "PermissionRequest");
+      expect(e.s.rows("hook.event")).toHaveLength(2);
+      // After 10s from the first Notification, an unchanged Notification audits again.
+      e.advance(5_000);
+      await e.event(session.id, "Notification");
+      expect(e.s.rows("hook.event")).toHaveLength(3);
+      // A state change always audits immediately even inside 10s.
+      await e.event(session.id, "Activity");
+      await e.event(session.id, "Notification");
+      expect(e.s.rows("hook.event")).toHaveLength(5);
+    });
+  });
+
   it("keeps a message short and plain, and never a token-like value", async () => {
     await withEvents(async (e) => {
       e.s.addItem(KEY);
       const session = await e.s.startSession();
       await e.event(session.id, "Notification", {
-        message: `line one\nline two\u0007 ghp_${"a".repeat(30)} ${"x".repeat(400)}`,
+        message: `line one\nline two\u0007 ghp_${"a".repeat(30)} ${"x".repeat(120)}`,
       });
       const [row] = e.eventRows(session.id);
       // eslint-disable-next-line no-control-regex
@@ -475,7 +556,7 @@ describe("POST /internal/agent-event", () => {
           { event: "Notification", session_id: "holt-xyz" },
           { event: "Notification", session_id: id, extra: 1 },
           { event: "Notification", session_id: id, message: 5 },
-          { event: "Notification", session_id: id, message: "x".repeat(501) },
+          { event: "Notification", session_id: id, message: "x".repeat(201) },
           [],
           "just text",
           null,
@@ -589,7 +670,7 @@ describe("what a phone is told", () => {
       expect(e.sent.map((request) => request.body)).toEqual([
         "Session waiting for you (o/r#7)",
         "Session waiting for you (o/r#7)",
-        "Session finished",
+        "Session waiting for you (o/r#7)",
       ]);
       for (const request of e.sent) {
         for (const value of Object.values(request.headers)) {
@@ -778,5 +859,60 @@ describe("the unattended warning", () => {
       },
       { sessions: { pair_unattended_stop_minutes: 5 } },
     );
+  });
+});
+
+describe("real session exit notification", () => {
+  it("sends Session finished when a session genuinely exits with no viewer, and nothing when watched or stopped", async () => {
+    const sent: string[] = [];
+    await withSessions(async (s) => {
+      const notifier = new NtfyNotifier({
+        baseUrl: "http://127.0.0.1:2586",
+        topic: "holt-topic1",
+        publicOrigin: "https://holt.example.ts.net",
+        token: new Secret(NTFY_TOKEN),
+        logger: createLogger("info", createLogCapture().stream),
+        fetchFn: async (_url, init) => {
+          sent.push(String(init.body));
+          return new Response(null, { status: 200 });
+        },
+      });
+      const manager = s.restart({
+        onFinished: (session) => {
+          notifier.notifyInBackground({
+            kind: "finished",
+            sessionId: session.id,
+            key: session.key,
+          });
+        },
+      });
+      s.addItem(KEY);
+      s.addItem(OTHER_KEY, { mode: "pair" });
+
+      // Draft session with no viewer exits on its own -> "Session finished".
+      const draftOutcome = await manager.start(
+        { key: KEY, provider: "claude" },
+        { actor: "owner" },
+      );
+      if (!draftOutcome.ok) throw new Error(draftOutcome.error);
+      s.runner.exit(draftOutcome.session.id, 0);
+      await manager.tick();
+      await notifier.idle();
+      expect(manager.get(draftOutcome.session.id)?.status).toBe("exited");
+      expect(sent).toEqual(["Session finished"]);
+
+      // Pair session with a viewer attached exits -> nothing sent.
+      const pairOutcome = await manager.start(
+        { key: OTHER_KEY, provider: "claude" },
+        { actor: "owner" },
+      );
+      if (!pairOutcome.ok) throw new Error(pairOutcome.error);
+      await manager.attachViewer(pairOutcome.session.id, "v1");
+      s.runner.exit(pairOutcome.session.id, 0);
+      await manager.tick();
+      await notifier.idle();
+      expect(manager.get(pairOutcome.session.id)?.status).toBe("exited");
+      expect(sent).toEqual(["Session finished"]);
+    });
   });
 });

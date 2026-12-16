@@ -1042,9 +1042,10 @@ having come in on the agent socket, so a route that is for the owner alone
 (`POST /api/sessions`, `POST /api/sessions/:id/stop`) would refuse it with
 `403` even if one were mounted there.
 
-`/run/holt` is `0755` (`RuntimeDirectoryMode=` in the unit), so `agent` can enter
-it to reach `agent.sock`. It cannot create, rename or remove anything in it, and
-`web.sock` and the lock files are `0600 holt`: `sudo -u agent ls /run/holt` works,
+`/run/holt` is `0711` (`RuntimeDirectoryMode=0711` in the unit), so `agent` can
+traverse it to reach `agent.sock` without being able to list its contents or
+create, rename or remove anything in it. `web.sock` and the lock files are `0600
+holt`: `sudo -u agent ls /run/holt` fails, and
 `sudo -u agent curl --unix-socket /run/holt/web.sock http://localhost/healthz`
 fails with `curl: (7)`. The socket belongs to group `agent`, and only a member of
 a group may give a file to it, so `holt.service` has `SupplementaryGroups=agent`
@@ -1072,15 +1073,18 @@ compared in constant time.
 | Request                                                                              | Answer               |
 | ------------------------------------------------------------------------------------ | -------------------- |
 | no `Authorization: Bearer`, a wrong, malformed or revoked token                      | `401`                |
+| per-session rate limit exceeded (10 req/s, burst 20)                                 | `429`                |
 | a valid token, naming another session                                                | `403`                |
 | body not JSON (`Content-Type`)                                                       | `415`                |
 | body over 4 KiB                                                                      | `413`                |
-| unknown `event`, an extra field, a bad `session_id`, a `message` over 500 characters | `400`                |
+| unknown `event`, an extra field, a bad `session_id`, a `message` over 200 characters | `400`                |
 | the session is no longer active                                                      | `409`                |
 | accepted                                                                             | `200`, `{"ok":true}` |
 
-The token is checked first, so a refused caller learns nothing about the body, and
-a refused request changes nothing.
+The token is checked first (and rate-limited per session), so a refused caller
+learns nothing about the body, and a refused request changes nothing.
+Connection, request and keep-alive timeouts on the agent socket are 5 seconds,
+with at most 32 concurrent connections.
 
 ### The hook
 
@@ -1094,6 +1098,13 @@ next to the guard, so the agent cannot change it:
 | `PermissionRequest`               | `holt-hook PermissionRequest` |
 | `Stop`                            | `holt-hook Stop`              |
 | `UserPromptSubmit`, `PostToolUse` | `holt-hook Activity`          |
+
+Note on `PostToolUse`: Claude Code spawns `holt-hook Activity` as a fresh
+Python process after every tool call (for the owner's own Claude Code sessions
+as well, though it exits `0` immediately before reading stdin when
+`HOLT_SESSION_TOKEN` is unset). Requests from an agent session are rate-limited
+on `agent.sock` (10 req/s, burst 20), and repeated `Activity` calls while the
+session is already `running` write no `agent_events` or `hook.event` audit rows.
 
 It reads the event's JSON on standard input, and sends `{"event", "session_id",
 "message"}` to `http://localhost/internal/agent-event` over `/run/holt/agent.sock`,
@@ -1113,21 +1124,26 @@ error in the script itself: still `0`. The whole run is cut off after 3 seconds
 
 ### What an event does
 
-| Event                               | State     | Tells your phone                  |
-| ----------------------------------- | --------- | --------------------------------- |
-| `Notification`, `PermissionRequest` | `waiting` | `Session waiting for you (o/r#7)` |
-| `Stop`                              | `waiting` | `Session finished`                |
-| `Activity`                          | `running` | nothing                           |
+| Event                               | State     | Tells your phone (when no viewer is attached) |
+| ----------------------------------- | --------- | --------------------------------------------- |
+| `Notification`, `PermissionRequest` | `waiting` | `Session waiting for you (o/r#7)`             |
+| `Stop`                              | `waiting` | `Session waiting for you (o/r#7)`             |
+| `Activity`                          | `running` | nothing                                       |
 
-Only a session that is `starting`, `running` or `waiting` moves. `Stop` does not
-end the session: Claude Code runs it after every turn, while the process sits at
-its prompt, so `exited` would end a `pair` session the owner is still typing in.
-An agent that really exits is found by the tmux poll (`agentctl status`, every
-`poll_interval_ms`), which alone moves a session to `exited` and releases its
-project, so the two never disagree. The last 200 events of each session are kept
+Only a session that is `starting`, `running` or `waiting` moves. `Stop` maps to
+`waiting` and sends `Session waiting for you` rather than ending the session or
+sending `Session finished`: Claude Code runs `Stop` after every turn while the
+process sits at its prompt, so `exited` would end a `pair` session the owner is
+still typing in. An agent that really exits is found by the tmux poll
+(`agentctl status`, every `poll_interval_ms`), which alone moves a session to
+`exited`, releases its project, and sends `Session finished` (when no viewer is
+attached). Neither hook notifications nor `Session finished` are sent while a
+viewer is attached in the browser. The last 200 events of each session are kept
 in `agent_events` (`event`, `message`, `received_at`; older rows are deleted as
 new ones come), and every event but a quiet `Activity` writes a `hook.event` audit
-row with the event name and the session id, never the message.
+row with the event name and the session id (never the message), throttled when
+the session state did not change to at most once every 10 seconds per
+`(sessionId, event)`.
 
 ### Phone notifications
 
@@ -1150,11 +1166,14 @@ has 5 minutes left of `pair_unattended_stop_minutes` (not at all when that is 5
 or less), and again after a viewer came back and left. `Send failed` and
 `Disk almost full` are for the features that send them (#19, #28).
 
-At most one message per session and kind every 60 seconds, and 30 in any hour for
-all of them: the 31st is dropped, counted and logged at `warn` with the number
-dropped so far. A message that cannot be sent (ntfy down, slow, or refusing) is
-logged, redacted, and never holds up an event: the request is answered first. With
-no `ntfy.topic` nothing is sent. Check the whole path by hand with
+At most one message per session and kind every 60 seconds, and 30 routine
+session notifications (`waiting`, `finished`) in any hour: the 31st is dropped,
+counted and logged at `warn` with the number dropped so far. Critical alerts
+(`unattended_warning`, `disk_full`, `send_failed`) are exempt from the 30/hour
+routine cap so active session pushes cannot starve them. A message that cannot
+be sent (ntfy down, slow, or refusing) is logged, redacted, and never holds up
+an event: the request is answered first. With no `ntfy.topic` nothing is sent.
+Check the whole path by hand with
 `sudo -u holt holt-admin credentials check --send-test` (see
 [Check the scopes](#check-the-scopes)).
 
@@ -1171,9 +1190,9 @@ is offline or Tailscale is off.
 
 ### Check
 
-`deploy/verify-boundary.sh` checks that `agent.sock` is `0660 holt:agent` and
-`web.sock` is `0600 holt:holt`, that `agent` cannot create anything in `/run/holt`,
-that the agent socket answers `404` for `/api/status`, `/api/sessions`, `/healthz`
+`deploy/verify-boundary.sh` checks that `/run/holt` is `0711 holt:holt` and
+`agent` cannot list it or create anything in it, that `agent.sock` is `0660
+holt:agent` and `web.sock` is `0600 holt:holt`, that the agent socket answers `404` for `/api/status`, `/api/sessions`, `/healthz`
 and `/` and `401` for an event with no token, that `holt-hook` is `0755 root:root`
 and not writable by `agent`, that the managed settings name it for `Notification`,
 `PermissionRequest` and `Stop`, and that it exits `0` with no token and with a token
@@ -1564,7 +1583,7 @@ so a request without a valid session answers `401`.
 | `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                 | see below                                           |
 | `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                       | see below                                           |
 | `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                               | see below                                           |
-| `hook.event`                | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state. `target` is the session id                                                                               | `event`, `session_id`                               |
+| `hook.event`                | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state (throttled to once per 10s per `(sessionId, event)` when state is unchanged). `target` is the session id  | `event`, `session_id`                               |
 | `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                        | `dispatch_id`                                       |
 | `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                        | `dispatch_id`, `run_id`, `status`, `reason`         |
 | `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                         | `dispatch_id`, `run_id`, `status`, `reason`         |
@@ -1851,11 +1870,10 @@ sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p Prote
 
 It must print `agent`.
 
-`RuntimeDirectoryMode=0755` and `SupplementaryGroups=agent` are for the agent
-socket. The agent must be able to enter `/run/holt` to reach
-`agent.sock`, so the folder is open to enter and closed to write (`agent` cannot
-create, rename or remove anything in it), and what is in it decides who gets
-in: `web.sock` and the lock file are `0600 holt`, which `agent` cannot open,
+`RuntimeDirectoryMode=0711` and `SupplementaryGroups=agent` are for the agent
+socket. The agent must be able to traverse `/run/holt` to reach
+`agent.sock`, without being able to list the directory or create, rename or
+remove anything in it, and what is in it decides who gets in: `web.sock` and the lock file are `0600 holt`, which `agent` cannot open,
 and `agent.sock` is `0660 holt:agent`. A file can only be given to a group
 its owner belongs to, so the service runs with the one extra group `agent`.
 That is not a way into the agent's files: `ProtectHome=yes` hides `/home`, the

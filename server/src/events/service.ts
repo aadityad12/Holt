@@ -34,11 +34,13 @@ export const MAX_EVENTS_PER_SESSION = 200;
 export const EVENT_BODY_LIMIT = 4096;
 /** The longest message kept, in characters. */
 export const MAX_MESSAGE_CHARS = 200;
+/** How soon an unchanged `(sessionId, event)` writes another `hook.event` audit row. */
+export const HOOK_AUDIT_INTERVAL_MS = 10_000;
 
 export const agentEventSchema = z.strictObject({
   event: z.enum(AGENT_EVENTS, { error: "unknown event" }),
   session_id: z.string().refine(isSessionId, { error: "not a session id" }),
-  message: z.string().max(500).optional(),
+  message: z.string().max(MAX_MESSAGE_CHARS).optional(),
 });
 
 export type AgentEventRequest = z.infer<typeof agentEventSchema>;
@@ -49,7 +51,9 @@ const EFFECTS: Readonly<
 > = {
   Notification: { status: "waiting", notify: "waiting" },
   PermissionRequest: { status: "waiting", notify: "waiting" },
-  Stop: { status: "waiting", notify: "finished" },
+  // Claude Code runs Stop after every turn while the process sits at its prompt.
+  // A genuine exit is detected by SessionManager.observe and sends "finished".
+  Stop: { status: "waiting", notify: "waiting" },
   Activity: { status: "running" },
 };
 
@@ -81,11 +85,15 @@ export interface AgentEventServiceOptions {
   audit: AuditFn;
   /** Tells the owner. Never awaited: a failure to reach ntfy cannot hold up an event. */
   notify: (request: NotifyRequest) => void;
+  /** True when at least one viewer is watching the session in the browser. */
+  hasViewers?: (sessionId: string) => boolean;
   now?: () => number;
 }
 
 export class AgentEventService {
   private readonly now: () => number;
+  /** When `hook.event` was last audited for each `${sessionId}:${event}`. */
+  private readonly lastAudited = new Map<string, number>();
 
   constructor(private readonly options: AgentEventServiceOptions) {
     this.now = options.now ?? Date.now;
@@ -98,7 +106,8 @@ export class AgentEventService {
   apply(sessionId: string, event: AgentEventName, rawMessage: string | undefined): EventOutcome {
     const effect = EFFECTS[event];
     const { db } = this.options;
-    const received = new Date(this.now()).toISOString();
+    const nowMs = this.now();
+    const received = new Date(nowMs).toISOString();
     const message = storedMessage(rawMessage);
     let key: string | undefined;
     const result = db
@@ -125,20 +134,40 @@ export class AgentEventService {
             "DELETE FROM agent_events WHERE session_id = ? AND id NOT IN " +
               "(SELECT id FROM agent_events WHERE session_id = ? ORDER BY id DESC LIMIT ?)",
           ).run(sessionId, sessionId, MAX_EVENTS_PER_SESSION);
-          // The event's name and the session, nothing the agent wrote.
-          this.options.audit({
-            actor: "agent",
-            action: "hook.event",
-            target: sessionId,
-            result: "ok",
-            detail: { event, session_id: sessionId },
-          });
+          const auditKey = `${sessionId}:${event}`;
+          const lastAuditAt = this.lastAudited.get(auditKey);
+          if (
+            changed ||
+            lastAuditAt === undefined ||
+            nowMs - lastAuditAt >= HOOK_AUDIT_INTERVAL_MS
+          ) {
+            // The event's name and the session, nothing the agent wrote.
+            this.options.audit({
+              actor: "agent",
+              action: "hook.event",
+              target: sessionId,
+              result: "ok",
+              detail: { event, session_id: sessionId },
+            });
+            if (this.lastAudited.size > 256 && lastAuditAt === undefined) {
+              for (const [k, at] of this.lastAudited) {
+                if (nowMs - at >= HOOK_AUDIT_INTERVAL_MS) {
+                  this.lastAudited.delete(k);
+                }
+              }
+            }
+            this.lastAudited.set(auditKey, nowMs);
+          }
         }
         key = session.key;
         return { ok: true, status: effect.status, changed };
       })
       .immediate();
-    if (result.ok && effect.notify !== undefined) {
+    if (
+      result.ok &&
+      effect.notify !== undefined &&
+      !(this.options.hasViewers?.(sessionId) ?? false)
+    ) {
       this.options.notify({
         kind: effect.notify,
         sessionId,

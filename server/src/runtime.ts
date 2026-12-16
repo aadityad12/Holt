@@ -431,7 +431,18 @@ export async function startServer(
       config: config.sessions,
       providers,
       onUnattendedWarning: (session) => {
-        notifier.notifyInBackground({ kind: "unattended_warning", sessionId: session.id });
+        notifier.notifyInBackground({
+          kind: "unattended_warning",
+          sessionId: session.id,
+          key: session.key,
+        });
+      },
+      onFinished: (session) => {
+        notifier.notifyInBackground({
+          kind: "finished",
+          sessionId: session.id,
+          key: session.key,
+        });
       },
       logger,
     });
@@ -488,6 +499,7 @@ export async function startServer(
       events: new AgentEventService({
         db,
         audit,
+        hasViewers: (id) => sessions.viewerCount(id) > 0,
         notify: (request) => {
           notifier.notifyInBackground(request);
         },

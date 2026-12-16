@@ -36,6 +36,14 @@ export function rememberSecret(value: string): void {
   exactSecrets.sort((left, right) => right.length - left.length);
 }
 
+/** Removes a previously remembered secret value (e.g. a revoked session token). */
+export function forgetSecret(value: string): void {
+  const index = exactSecrets.indexOf(value);
+  if (index !== -1) {
+    exactSecrets.splice(index, 1);
+  }
+}
+
 /** Replaces the remembered credential values. Tests use this to isolate themselves. */
 export function setExactSecrets(values: readonly string[]): void {
   exactSecrets.length = 0;

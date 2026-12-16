@@ -111,6 +111,8 @@ export interface SessionManagerOptions {
    * before it is stopped. Not called when the limit is that short or shorter.
    */
   onUnattendedWarning?: (session: SessionDto) => void;
+  /** Called when a session genuinely exits (`status === "exited"`) with no viewer attached. */
+  onFinished?: (session: SessionDto) => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
 
@@ -267,6 +269,11 @@ export class SessionManager {
       .prepare(`SELECT COUNT(*) AS n FROM agent_sessions WHERE status IN ${ACTIVE}`)
       .get() as { n: number };
     return row.n + this.starting.size;
+  }
+
+  /** Number of viewers currently attached to `id`. */
+  viewerCount(id: string): number {
+    return this.viewers.get(id)?.size ?? 0;
   }
 
   // --- start ---------------------------------------------------------------
@@ -823,6 +830,7 @@ export class SessionManager {
       return;
     }
     const exited = info.state === "dead";
+    const hadViewers = this.viewerCount(row.id) > 0;
     const done = this.finish(
       row.id,
       exited ? "exited" : "ended",
@@ -836,6 +844,13 @@ export class SessionManager {
         ...(exited && info.exit_code !== null ? { exit_code: info.exit_code } : {}),
         reason: exited ? "exited" : "lost",
       });
+      if (exited && !hadViewers) {
+        try {
+          this.options.onFinished?.(this.toDto(done));
+        } catch (error) {
+          this.options.logger?.warn({ err: error }, "the finished hook failed");
+        }
+      }
     }
   }
 

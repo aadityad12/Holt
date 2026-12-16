@@ -107,7 +107,7 @@ describe("when nothing is sent", () => {
     expect(notifier.stats()).toEqual({ sent: 4, failed: 0, throttled: 2, dropped: 0 });
   });
 
-  it("more than 30 an hour: the 31st is dropped and counted, and the minute rule does not count", async () => {
+  it("caps routine notifications at 30 an hour while critical alerts still deliver", async () => {
     const { notifier, advance, logger } = setup();
     for (let n = 0; n < MAX_PER_HOUR; n += 1) {
       expect(
@@ -118,8 +118,14 @@ describe("when nothing is sent", () => {
       ).toBe("sent");
     }
     expect(await notifier.notify({ kind: "finished", sessionId: "holt-ffffffff" })).toBe("dropped");
-    expect(await notifier.notify({ kind: "disk_full" })).toBe("dropped");
-    expect(notifier.stats()).toMatchObject({ sent: 30, dropped: 2 });
+    expect(await notifier.notify({ kind: "waiting", sessionId: "holt-eeeeeeee" })).toBe("dropped");
+    // Critical alerts bypass the routine hourly cap so active sessions cannot starve them.
+    expect(await notifier.notify({ kind: "unattended_warning", sessionId: "holt-00000001" })).toBe(
+      "sent",
+    );
+    expect(await notifier.notify({ kind: "disk_full" })).toBe("sent");
+    expect(await notifier.notify({ kind: "send_failed" })).toBe("sent");
+    expect(notifier.stats()).toMatchObject({ sent: 33, dropped: 2 });
     expect(logger.warn).toHaveBeenCalledWith(
       expect.objectContaining({ kind: "finished", dropped: 1 }),
       expect.stringContaining("hourly limit"),

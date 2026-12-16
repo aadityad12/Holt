@@ -56,9 +56,11 @@ describe("SessionTokens", () => {
     expect(tokens.check(second)).toEqual({ ok: true, sessionId: "holt-00000001" });
   });
 
-  it("is redacted from any text the moment it is made, and by its shape after a restart", () => {
+  it("is redacted from any text the moment it is made, and by its shape after a restart or revocation", () => {
     const { tokens } = setup();
     const token = tokens.issue("holt-00000001");
+    expect(redactText(`failed: ${token}`)).toBe("failed: [redacted]");
+    tokens.revoke("holt-00000001");
     expect(redactText(`failed: ${token}`)).toBe("failed: [redacted]");
     const forgotten = `hst_${"ab".repeat(32)}`;
     expect(redactText(`failed: ${forgotten}`)).toBe("failed: [redacted]");

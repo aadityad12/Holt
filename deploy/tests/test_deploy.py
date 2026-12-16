@@ -201,7 +201,7 @@ class HoltServiceUnitTest(unittest.TestCase):
         # The agent socket is holt:agent 0660, and only a member of group agent may give
         # a file to it. The folder is open to enter and closed to write.
         self.assertEqual(settings["SupplementaryGroups"], ["agent"])
-        self.assertEqual(settings["RuntimeDirectoryMode"], ["0755"])
+        self.assertEqual(settings["RuntimeDirectoryMode"], ["0711"])
         text = UNIT.read_text()
         self.assertIn("0660 holt:agent", text)
         self.assertIn("web.sock", text)
@@ -743,6 +743,7 @@ as_agent() {
            esac ;;
       esac ;;
     touch) return "$TOUCH_EXIT" ;;
+    ls) return "$LS_RUN_HOLT_EXIT" ;;
     test) return "$HOOK_WRITE_EXIT" ;;
     env)
       case " $* " in
@@ -756,7 +757,7 @@ as_agent() {
 
 GOOD_HOOKS = {
     "AGENT_SOCKET_EXISTS": "0",
-    "RUN_HOLT_MODE": "directory 755 holt:holt",
+    "RUN_HOLT_MODE": "directory 711 holt:holt",
     "AGENT_SOCKET_MODE": "socket 660 holt:agent",
     "WEB_SOCKET_MODE": "socket 600 holt:holt",
     "HOOK_MODE": "regular file 755 root:root",
@@ -764,6 +765,7 @@ GOOD_HOOKS = {
     "SESSIONS_CODE": "404",
     "OTHER_CODE": "404",
     "POST_CODE": "401",
+    "LS_RUN_HOLT_EXIT": "2",
     "TOUCH_EXIT": "1",
     "HOOK_WRITE_EXIT": "1",
     "NO_TOKEN_EXIT": "0",
@@ -812,9 +814,10 @@ class VerifyBoundaryAgentHooksTest(unittest.TestCase):
         lines = self.run_checks()
         self.assertEqual([line for line in lines if not line.startswith("PASS")], [])
         for expected in (
-            "PASS  /run/holt is 0755 holt:holt",
+            "PASS  /run/holt is 0711 holt:holt",
             "PASS  /run/holt/agent.sock is 0660 holt:agent",
             "PASS  /run/holt/web.sock is 0600 holt:holt",
+            "PASS  agent cannot list /run/holt",
             "PASS  agent cannot create files in /run/holt",
             "PASS  the agent socket answers 404 for /api/status",
             "PASS  the agent socket answers 404 for /api/sessions",
@@ -852,6 +855,13 @@ class VerifyBoundaryAgentHooksTest(unittest.TestCase):
                 )
 
     def test_fails_when_agent_can_write_the_runtime_folder_or_the_hook(self) -> None:
+        self.assertIn(
+            "FAIL  /run/holt is 0711 holt:holt (got directory 755 holt:holt)",
+            self.run_checks(RUN_HOLT_MODE="directory 755 holt:holt"),
+        )
+        self.assertIn(
+            "FAIL  agent cannot list /run/holt", self.run_checks(LS_RUN_HOLT_EXIT="0")
+        )
         self.assertIn(
             "FAIL  agent cannot create files in /run/holt", self.run_checks(TOUCH_EXIT="0")
         )

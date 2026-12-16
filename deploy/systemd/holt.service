@@ -55,11 +55,12 @@ TimeoutStopSec=15
 StateDirectory=holt
 StateDirectoryMode=0700
 RuntimeDirectory=holt
-# /run/holt is holt's alone to write but anyone may enter it, so that the agent can
-# reach agent.sock. What is in it decides who gets in: web.sock and the lock file
-# are 0600 holt, which the agent cannot open, and agent.sock is 0660 holt:agent.
-# `agent` cannot create, rename or remove anything in the folder.
-RuntimeDirectoryMode=0755
+# /run/holt is holt's alone to write and list, while others only get search
+# (traverse) permission (`0711`), so `agent` can reach `agent.sock` without being
+# able to `ls /run/holt`. What is in it decides who gets in: web.sock and the
+# lock file are 0600 holt, which the agent cannot open, and agent.sock is
+# 0660 holt:agent. `agent` cannot create, rename or remove anything in the folder.
+RuntimeDirectoryMode=0711
 UMask=0077
 # The agent socket (listen.agent_socket) belongs to group agent, and only a member
 # of a group may give a file to it, so the service runs with that one extra group.

@@ -7,7 +7,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Db } from "../db.js";
-import { rememberSecret } from "../redact.js";
+import { forgetSecret, rememberSecret } from "../redact.js";
 
 /**
  * A token is `hst_` and 64 hex digits (32 random bytes). The prefix lets the
@@ -37,6 +37,9 @@ export type TokenCheck =
   { ok: true; sessionId: string } | { ok: false; reason: "missing" | "unknown" | "revoked" };
 
 export class SessionTokens {
+  /** Active tokens issued by this instance, so revoke/replace forgets them from `exactSecrets`. */
+  private readonly liveTokens = new Map<string, string>();
+
   constructor(
     private readonly db: Db,
     private readonly now: () => number = Date.now,
@@ -47,22 +50,42 @@ export class SessionTokens {
    * exists nowhere else. A token the session had before is replaced.
    */
   issue(sessionId: string): string {
+    const previous = this.liveTokens.get(sessionId);
     const token = `${SESSION_TOKEN_PREFIX}${randomBytes(32).toString("hex")}`;
     // Before anything else can log it: from here on, text that holds it is redacted.
     rememberSecret(token);
-    this.db
-      .prepare(
-        "INSERT INTO session_tokens (session_id, token_hash, created_at, revoked_at) " +
-          "VALUES (?, ?, ?, NULL) " +
-          "ON CONFLICT (session_id) DO UPDATE SET token_hash = excluded.token_hash, " +
-          "created_at = excluded.created_at, revoked_at = NULL",
-      )
-      .run(sessionId, hashToken(token), new Date(this.now()).toISOString());
+    this.liveTokens.set(sessionId, token);
+    try {
+      this.db
+        .prepare(
+          "INSERT INTO session_tokens (session_id, token_hash, created_at, revoked_at) " +
+            "VALUES (?, ?, ?, NULL) " +
+            "ON CONFLICT (session_id) DO UPDATE SET token_hash = excluded.token_hash, " +
+            "created_at = excluded.created_at, revoked_at = NULL",
+        )
+        .run(sessionId, hashToken(token), new Date(this.now()).toISOString());
+    } catch (error) {
+      forgetSecret(token);
+      if (previous !== undefined) {
+        this.liveTokens.set(sessionId, previous);
+      } else {
+        this.liveTokens.delete(sessionId);
+      }
+      throw error;
+    }
+    if (previous !== undefined) {
+      forgetSecret(previous);
+    }
     return token;
   }
 
   /** Ends a session's token. Safe to call again, and for a session that never had one. */
   revoke(sessionId: string): void {
+    const live = this.liveTokens.get(sessionId);
+    if (live !== undefined) {
+      forgetSecret(live);
+      this.liveTokens.delete(sessionId);
+    }
     this.db
       .prepare(
         "UPDATE session_tokens SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL",

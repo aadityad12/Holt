@@ -87,6 +87,9 @@ describe("the agent socket of a running server", () => {
       );
       expect(onWeb.status).toBe(401);
       expect(onWeb.body).not.toContain('"ok"');
+      expect(server.agentApp.server.maxConnections).toBe(32);
+      expect(server.agentApp.server.requestTimeout).toBe(5_000);
+      expect(server.agentApp.server.keepAliveTimeout).toBe(5_000);
     } finally {
       await server.close();
     }

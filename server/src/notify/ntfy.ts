@@ -22,8 +22,14 @@ export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
 /** How soon the same kind may be sent again for the same session. */
 export const SESSION_KIND_INTERVAL_MS = 60_000;
-/** Notifications of all kinds that may be sent in one hour. */
+/** Routine session notifications (`waiting`, `finished`) that may be sent in one hour. */
 export const MAX_PER_HOUR = 30;
+/** Critical alerts exempt from the hourly routine cap so routine pushes never starve them. */
+export const CRITICAL_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Set([
+  "unattended_warning",
+  "disk_full",
+  "send_failed",
+]);
 const HOUR_MS = 3_600_000;
 const REQUEST_TIMEOUT_MS = 5_000;
 
@@ -180,8 +186,9 @@ export class NtfyNotifier {
       this.counts.throttled += 1;
       return "throttled";
     }
+    const critical = CRITICAL_NOTIFICATION_KINDS.has(request.kind);
     this.sentAt = this.sentAt.filter((at) => now - at < HOUR_MS);
-    if (this.sentAt.length >= MAX_PER_HOUR) {
+    if (!critical && this.sentAt.length >= MAX_PER_HOUR) {
       this.counts.dropped += 1;
       this.options.logger.warn(
         { kind: request.kind, dropped: this.counts.dropped, limit: MAX_PER_HOUR },
@@ -195,7 +202,9 @@ export class NtfyNotifier {
       }
     }
     this.lastSent.set(slot, now);
-    this.sentAt.push(now);
+    if (!critical) {
+      this.sentAt.push(now);
+    }
     return undefined;
   }
 
