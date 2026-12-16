@@ -114,6 +114,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "cleanup.done": ["key", "session_id", "archived", "unpaired", "switched"],
   "cleanup.forced": ["key", "session_id", "archived", "unpaired", "switched", "warnings"],
   "cleanup.refused": ["key", "session_id", "reason", "status", "forced"],
+  "terminal.open": ["session_id", "device_label"],
+  "terminal.close": ["session_id", "device_label", "reason"],
   "hook.event": ["event", "session_id"],
   "dispatch.nightly_start": ["dispatch_id"],
   "dispatch.nightly": ["dispatch_id", "run_id", "status", "reason"],

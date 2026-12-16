@@ -1,4 +1,5 @@
 import { createServer, type Server } from "node:http";
+import { TERMINAL_MAX_VIEWERS } from "@holt/shared";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
@@ -34,6 +35,8 @@ import { describeProvider, loadProviders } from "./sessions/providers.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
 import { HistoryStore } from "./sessions/history.js";
 import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
+import { TerminalHub } from "./terminal/hub.js";
+import { createNodePtyFactory, type PtyFactory } from "./terminal/pty.js";
 import {
   acquireSocketLock,
   AGENT_GROUP,
@@ -129,6 +132,8 @@ export interface StartOptions {
   agentctl?: AgentctlRunner;
   /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
   sessionRunner?: SessionRunner;
+  /** Replaces the PTY that attaches a terminal to a tmux session. Tests inject one. */
+  ptyFactory?: PtyFactory;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
   briefingsSourceDir?: string;
   /** Replaces the requests to ntfy. Tests inject one. */
@@ -468,6 +473,15 @@ export async function startServer(
         sessionTokens.revoke(id);
       },
     });
+    const terminals = new TerminalHub({
+      factory: options.ptyFactory ?? createNodePtyFactory(),
+      sessions,
+      capture: (name) => sessionRunner.capture(name),
+      audit,
+      ringBytes: config.terminal.ring_bytes,
+      maxViewers: TERMINAL_MAX_VIEWERS,
+      logger,
+    });
     const nightlyStore = new NightlyDispatchStore(db);
     const runAgainTracker = new RunAgainTracker({
       store: nightlyStore,
@@ -516,6 +530,7 @@ export async function startServer(
       actions: { dispatcher, store: pendingStore },
       workspaces: { manager: workspaces },
       sessions: { manager: sessions, cleanup, history },
+      terminal: { hub: terminals },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

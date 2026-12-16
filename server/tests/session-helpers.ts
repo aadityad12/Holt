@@ -76,7 +76,7 @@ export class FakeSessionRunner implements SessionRunner {
     return this.sessions.get(id) ?? { name: id, state: "missing", exit_code: null };
   });
 
-  capture = vi.fn(async (): Promise<string> => "");
+  capture = vi.fn<(id: string) => Promise<string>>(async () => "");
 
   /** Every agentctl subcommand this fake was asked to run, in order. */
   readonly commands: string[][] = [];

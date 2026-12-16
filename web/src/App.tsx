@@ -1,12 +1,13 @@
-import type {
-  HistoryEntryDto,
-  PendingResponse,
-  RunAgainResponse,
-  RunsResponse,
-  ScoutSummaryResponse,
-  SessionDto,
-  SessionsResponse,
-  StatusResponse,
+import {
+  isSessionId,
+  type HistoryEntryDto,
+  type PendingResponse,
+  type RunAgainResponse,
+  type RunsResponse,
+  type ScoutSummaryResponse,
+  type SessionDto,
+  type SessionsResponse,
+  type StatusResponse,
 } from "@holt/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -39,6 +40,7 @@ import { CleanupConfirm } from "./components/CleanupConfirm.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PicksList } from "./components/PicksList.js";
+import { TerminalView } from "./terminal/TerminalView.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -259,7 +261,7 @@ function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
   const [session, setSession] = useState<SessionDto | null>(null);
   const [cleanupError, setCleanupError] = useState("");
   const [busy, setBusy] = useState(false);
-  const sessionId = id !== undefined && /^holt-[0-9a-f]{8}$/.test(id) ? id : undefined;
+  const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
   /** Aborted once this view of a session is left: a late answer changes nothing. */
   const view = useRef(new AbortController());
 
@@ -287,7 +289,6 @@ function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
     );
     return () => controller.abort();
   }, [sessionId, handleUnauthorized]);
-
   return (
     <section aria-labelledby="work-heading">
       <h1 id="work-heading" className="page-title">
@@ -298,12 +299,20 @@ function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
           ? `Session view for work item ${id}.`
           : "Active and recent agent sessions will appear here."}
       </p>
-      <div className="card">
-        <h2>{id !== undefined ? `Session ${id}` : "No active session selected"}</h2>
-        <p className="page-lead">
-          Start a session from a pick or open an existing session by ID to inspect terminal output.
-        </p>
-      </div>
+      {sessionId !== undefined ? (
+        <div className="card">
+          <h2>Session {sessionId}</h2>
+          <TerminalView sessionId={sessionId} />
+        </div>
+      ) : (
+        <div className="card">
+          <h2>{id !== undefined ? `Session ${id}` : "No active session selected"}</h2>
+          <p className="page-lead">
+            Start a session from a pick or open an existing session by ID to inspect terminal
+            output.
+          </p>
+        </div>
+      )}
       {session !== null ? (
         <CleanupConfirm
           key={session.id}

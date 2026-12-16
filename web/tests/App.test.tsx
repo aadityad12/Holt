@@ -84,6 +84,38 @@ describe("App shell layout, routing, and styles", () => {
     expect(screen.getByText(/Session view for work item job-42/)).toBeTruthy();
 
     cleanup();
+    class StubWebSocket {
+      binaryType = "blob";
+      readyState = 0;
+      onopen: ((event: unknown) => void) | null = null;
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      onclose: ((event: { code: number; reason: string }) => void) | null = null;
+      onerror: ((event: unknown) => void) | null = null;
+      send = vi.fn();
+      close = vi.fn();
+    }
+    vi.stubGlobal("WebSocket", StubWebSocket);
+    vi.stubGlobal("matchMedia", () => ({
+      matches: false,
+      media: "",
+      onchange: null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      addListener: () => undefined,
+      removeListener: () => undefined,
+      dispatchEvent: () => false,
+    }));
+    try {
+      render(<App initialEntries={["/work/holt-0a1b2c3d"]} loadStatus={okStatus} />);
+      expect(screen.getByRole("heading", { name: "Session holt-0a1b2c3d" })).toBeTruthy();
+      expect(screen.getByRole("region", { name: "Terminal" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Fit to my screen" })).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+
+    cleanup();
     render(<App initialEntries={["/pair"]} loadStatus={okStatus} />);
     expect(screen.getByRole("heading", { name: "Page not found" })).toBeTruthy();
 

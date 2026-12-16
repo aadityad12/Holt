@@ -3,6 +3,10 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 
+vi.mock("../src/terminal/TerminalView.js", () => ({
+  TerminalView: () => null,
+}));
+
 const FIRST = "holt-0123abcd";
 
 const session = (id: string) => ({
