@@ -26,6 +26,10 @@ export interface TerminalHubOptions {
   logger?: { warn: (fields: object, message: string) => void };
   /** How often terminals whose session ended are removed. Defaults to 5 seconds. */
   sweepMs?: number;
+  /** Called once per terminal when the PTY emits its first non-empty output chunk. */
+  onFirstOutput?: (sessionId: string) => void;
+  /** Called when an output chunk arrives after an input chunk was written to the PTY. */
+  onInputToEcho?: (durationSeconds: number) => void;
 }
 
 export interface OpenRequest {
@@ -35,6 +39,8 @@ export interface OpenRequest {
   deviceLabel: string;
   peer: string;
   cancelled?: () => boolean;
+  /** Called once when initial hello + replay bytes have flushed to the socket. */
+  onReplayFlushed?: () => void;
 }
 
 export type OpenOutcome =
@@ -94,6 +100,15 @@ export class TerminalHub {
   /** Viewers of a session now, for tests. */
   viewerCount(sessionId: string): number {
     return this.registry.count(sessionId);
+  }
+
+  /** Total open terminal viewers across all active terminals. */
+  totalViewers(): number {
+    let total = 0;
+    for (const terminal of this.terminals.values()) {
+      total += terminal.viewerCount;
+    }
+    return total;
   }
 
   /** The session ids that have a terminal, for tests. */
@@ -167,6 +182,9 @@ export class TerminalHub {
       sink: request.sink,
       replaying: false,
       replayBytes: 0,
+      ...(request.onReplayFlushed === undefined
+        ? {}
+        : { onReplayFlushed: request.onReplayFlushed }),
     };
     this.records.set(viewer, {
       lease,
@@ -253,6 +271,12 @@ export class TerminalHub {
           this.terminals.delete(sessionId);
         }
       },
+      onFirstOutput: () => {
+        this.options.onFirstOutput?.(sessionId);
+      },
+      ...(this.options.onInputToEcho === undefined
+        ? {}
+        : { onInputToEcho: this.options.onInputToEcho }),
       ...(this.options.logger === undefined ? {} : { logger: this.options.logger }),
     });
     return terminal;

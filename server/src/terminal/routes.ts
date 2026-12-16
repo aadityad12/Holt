@@ -24,6 +24,8 @@ export interface TerminalServices {
   hub: TerminalHub;
   /** Tests only: shorter intervals than the real ones. */
   heartbeat?: { pingMs: number; idleMs: number };
+  /** Called once per viewer when initial hello + replay bytes have flushed to the socket. */
+  onReconnectReplay?: (durationSeconds: number) => void;
 }
 
 /** The largest frame the WebSocket server reads. Longer ones close the connection (1009). */
@@ -38,7 +40,17 @@ function sinkOf(socket: WebSocket): ViewerSink {
     },
     sendBinary(data, flushed) {
       if (socket.readyState === socket.OPEN) {
-        socket.send(data, { binary: true }, flushed === undefined ? undefined : () => flushed());
+        socket.send(
+          data,
+          { binary: true },
+          flushed === undefined
+            ? undefined
+            : (err) => {
+                if (err == null) {
+                  flushed();
+                }
+              },
+        );
       }
     },
     bufferedAmount: () => socket.bufferedAmount,
@@ -86,6 +98,7 @@ export function registerTerminalRoute(
     "/terminal/:sessionId",
     { websocket: true, config: { auditRefusals: true } },
     (socket, request) => {
+      const connectedAtNs = process.hrtime.bigint();
       const session = sessionOf(request);
       if (session === undefined) {
         // The rules put the session there; without it nothing may go on.
@@ -187,6 +200,17 @@ export function registerTerminalRoute(
             deviceLabel: session.device_label,
             peer: peerOf(request),
             cancelled: () => closingReason !== undefined,
+            ...(deps.onReconnectReplay === undefined
+              ? {}
+              : {
+                  onReplayFlushed: () => {
+                    const durationSeconds = Math.max(
+                      0,
+                      Number(process.hrtime.bigint() - connectedAtNs) / 1e9,
+                    );
+                    deps.onReconnectReplay?.(durationSeconds);
+                  },
+                }),
           });
           if (closingReason !== undefined) {
             if (outcome.ok) outcome.viewer.leave(closingReason);

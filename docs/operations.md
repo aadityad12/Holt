@@ -369,8 +369,8 @@ lost: start-up finishes, then the server shuts down and exits `0`.
 `GET /api/status` (version, uptime, database state, and the credential summary
 from [Credentials](#credentials)) answers `401` to everyone
 without a valid session. So does every other request whose path starts with
-`/api/`, whichever file registers the route, and the `/audit` page (see
-[Audit log](#audit-log)).
+`/api/`, whichever file registers the route, the `/audit` page (see
+[Audit log](#audit-log)), and `/metrics` (see [Metrics](#metrics)).
 
 ## Scout data
 
@@ -1808,6 +1808,43 @@ zones the server recognizes, including aliases such as `Asia/Kolkata` and
 form and paging links use the name resolved by the server. An invalid or
 repeated zone returns `400`. The page has no script, and its
 `Content-Security-Policy` allows none: `default-src 'none'`, its one style by hash, `form-action 'self'`.
+
+## Metrics
+
+`GET /metrics` exposes Prometheus text exposition format (`text/plain; version=0.0.4; charset=utf-8`)
+with `Cache-Control: no-store`. It is excluded from the service worker (`web/public/sw.js`)
+so responses are never cached.
+
+Access rules:
+
+- **Owner session + tailnet identity required**: requests without a valid `__Host-holt_session`
+  cookie answer `401`; requests failing tailnet identity or sending a foreign `Origin`
+  answer `403`.
+- **Agent socket refused**: requests on `/run/holt/agent.sock` receive `404` (only
+  `POST /internal/agent-event` is mounted there), and any request marked as arriving
+  from the agent socket is refused with `403`.
+- **Bounded enum labels only**: metric labels never contain issue keys, repository
+  names, session IDs, user text, or secrets.
+
+| Metric                                       | Type        | Labels             | Meaning                                                                                                |
+| -------------------------------------------- | ----------- | ------------------ | ------------------------------------------------------------------------------------------------------ |
+| `holt_session_start_to_first_output_seconds` | `histogram` | `provider`, `mode` | Time from `POST /api/sessions` accepted to the first PTY output byte (observed once per session start) |
+| `holt_terminal_reconnect_replay_seconds`     | `histogram` | —                  | Time from WebSocket upgrade accepted to the last replay byte flushed to the viewer                     |
+| `holt_terminal_input_to_echo_seconds`        | `histogram` | —                  | Server-side time from writing an input chunk to the PTY to the next output chunk received from it      |
+| `holt_ws_viewers`                            | `gauge`     | —                  | Current number of open terminal WebSocket viewers across all sessions                                  |
+| `holt_sessions_running`                      | `gauge`     | —                  | Current number of active sessions (`pending_attach`, `starting`, `running`, `waiting`)                 |
+| `holt_dispatch_total`                        | `counter`   | `action`, `result` | Total action dispatches by contract action (or `unknown`) and result (`ok`, `refused`, `error`)        |
+| `holt_sync_last_ok_timestamp_seconds`        | `gauge`     | —                  | Unix timestamp in seconds of the last successful scout sync (`0` if never synced)                      |
+| `holt_audit_rows`                            | `gauge`     | —                  | Current row count in the `audit` SQLite table                                                          |
+
+Example scrape from an authorized tailnet device using an active owner cookie:
+
+```bash
+curl -fsS -H "Cookie: __Host-holt_session=<cookie-value>" \
+  https://<box>.<tailnet>.ts.net/metrics
+```
+
+See [measurements.md](measurements.md) for the latency and reconnect benchmark suite.
 
 ## Config reference
 

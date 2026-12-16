@@ -109,6 +109,7 @@ describe("Vite build output (CSP and PWA assets)", () => {
       "/pair",
       "/pair.js",
       "/healthz",
+      "/metrics",
       "/sw.js",
       "//audit",
       "/%61pi/status",

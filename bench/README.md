@@ -1,0 +1,68 @@
+# Holt Benchmarks (`bench`)
+
+Latency and reconnect benchmark scripts for measuring an installed Holt server over Tailscale or localhost.
+
+## Authentication & Cookie Hygiene
+
+All scripts read the owner session cookie **only** from the `HOLT_COOKIE` environment variable and the server origin from `HOLT_URL`:
+
+```bash
+export HOLT_URL="https://<box>.<tailnet>.ts.net"
+export HOLT_COOKIE="__Host-holt_session=<cookie-value>"
+```
+
+- **Never** write `HOLT_COOKIE` to disk (no `.env` files, no shell history files you share).
+- **Never** pass the cookie as a command-line argument (the scripts explicitly reject `--cookie`).
+- **Revoke the benchmark browser/CLI session when you finish:**
+
+```bash
+sudo -u holt holt-admin sessions
+sudo -u holt holt-admin revoke <id>
+```
+
+## Benchmarks
+
+### 1. Terminal keystroke round-trip (`roundtrip`)
+
+Start or attach to an interactive session and run `stty raw -echo; cat` inside it so every byte written to the PTY echoes back untouched without line buffering or local echo.
+
+```bash
+HOLT_SESSION_ID=holt-1234abcd pnpm --filter bench roundtrip
+```
+
+Options:
+
+- `--session <id>` (or `HOLT_SESSION_ID`)
+- `--warmup <n>` (default `100`)
+- `--samples <n>` (default `1000`)
+- `--interval-ms <ms>` (default `20`)
+- `--timeout-ms <ms>` (default `5000`)
+
+### 2. Session start to first output (`start`)
+
+Starts N sessions sequentially for an item (`--key` / `HOLT_KEY`), opens `/ws/terminal/:id`, measures until the first non-reset PTY byte arrives, and stops each session cleanly.
+
+```bash
+HOLT_KEY="owner/repo#12" pnpm --filter bench start -- --runs 20 --provider claude
+```
+
+Options:
+
+- `--key <owner/repo#n>` (or `HOLT_KEY`)
+- `--provider <name>` (or `HOLT_PROVIDER`, default `claude`)
+- `--runs <n>` (default `20`)
+- `--timeout-ms <ms>` (default `30000`)
+
+### 3. Terminal reconnect & ring replay (`reconnect`)
+
+Against an active session whose ring buffer has output (for example after `seq 1 50000`), connects, waits for `hello` + the last replay byte, and closes N times sequentially.
+
+```bash
+HOLT_SESSION_ID=holt-1234abcd pnpm --filter bench reconnect -- --runs 50
+```
+
+Options:
+
+- `--session <id>` (or `HOLT_SESSION_ID`)
+- `--runs <n>` (default `50`)
+- `--timeout-ms <ms>` (default `10000`)

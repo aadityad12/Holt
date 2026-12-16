@@ -22,6 +22,7 @@ import { SessionTokens } from "./events/tokens.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { createTailnetIdentity } from "./identity/tailscale.js";
+import { createHoltMetrics, isoTimestampToUnixSeconds } from "./holt-metrics.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
@@ -374,6 +375,12 @@ export async function startServer(
     const webDistDir = options.webDistDir ?? existingWebDistDir();
     const scoutSync =
       options.scoutSync ?? new ScoutSync({ config: config.scout, dataDir, env, logger });
+    const metrics = createHoltMetrics({
+      db,
+      wsViewers: () => terminals.totalViewers(),
+      sessionsRunning: () => sessions.activeCount(),
+      lastSyncTimestampSeconds: () => isoTimestampToUnixSeconds(scoutSync.status().last_ok_at),
+    });
     const runsPoller =
       options.runsPoller ??
       new RunsPoller({ config: config.scout, credential: credentials?.githubDispatch, logger });
@@ -393,6 +400,9 @@ export async function startServer(
       credential: credentials?.githubDispatch,
       onDispatched: () => {
         pendingTracker.expect();
+      },
+      onOutcome: (action, outcomeResult) => {
+        metrics.recordDispatch(action, outcomeResult);
       },
       logger,
     });
@@ -454,6 +464,9 @@ export async function startServer(
           key: session.key,
         });
       },
+      onStartToFirstOutput: (observation) => {
+        metrics.recordStartToFirstOutput(observation);
+      },
       logger,
     });
     const sessionTokens = new SessionTokens(db);
@@ -480,6 +493,12 @@ export async function startServer(
       audit,
       ringBytes: config.terminal.ring_bytes,
       maxViewers: TERMINAL_MAX_VIEWERS,
+      onFirstOutput: (sessionId) => {
+        sessions.noteFirstOutput(sessionId);
+      },
+      onInputToEcho: (durationSeconds) => {
+        metrics.recordInputToEcho(durationSeconds);
+      },
       logger,
     });
     const nightlyStore = new NightlyDispatchStore(db);
@@ -530,7 +549,13 @@ export async function startServer(
       actions: { dispatcher, store: pendingStore },
       workspaces: { manager: workspaces },
       sessions: { manager: sessions, cleanup, history },
-      terminal: { hub: terminals },
+      terminal: {
+        hub: terminals,
+        onReconnectReplay: (durationSeconds) => {
+          metrics.recordReconnectReplay(durationSeconds);
+        },
+      },
+      metrics: { registry: metrics.registry },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

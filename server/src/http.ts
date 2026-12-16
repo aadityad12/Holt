@@ -32,7 +32,13 @@ import {
   type RunAgainServices,
 } from "./dispatch/routes.js";
 import type { IdentityCheck } from "./identity/identity.js";
+import {
+  countActiveSessionRows,
+  createHoltMetrics,
+  isoTimestampToUnixSeconds,
+} from "./holt-metrics.js";
 import { knownErrorCode } from "./logger.js";
+import { registerMetricsRoute, type MetricsServices } from "./metrics/routes.js";
 import { sanitizeUrlPath } from "./safe-url.js";
 import { registerScoutApi, type ScoutServices } from "./scout/routes.js";
 import {
@@ -100,6 +106,8 @@ export interface AppDependencies {
   runAgain?: RunAgainServices;
   /** The terminals of the agent sessions. Without them, no /ws/terminal route. */
   terminal?: TerminalServices;
+  /** Prometheus metrics registry and route options. */
+  metrics?: MetricsServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -162,6 +170,19 @@ export type HoltApp = FastifyInstance<Server, IncomingMessage, ServerResponse, L
 /** The audit function of an app without sign-in, where no pairing can succeed anyway. */
 const refuseAudit: AuditFn = () => ({ ok: false });
 
+function isMetricsRequest(request: FastifyRequest): boolean {
+  const path = sanitizeUrlPath(request.url).replace(/\/+/g, "/").toLowerCase();
+  if (path === "/metrics" || path.startsWith("/metrics/")) {
+    return true;
+  }
+  try {
+    const decoded = decodeURIComponent(path).replace(/\/+/g, "/").toLowerCase();
+    return decoded === "/metrics" || decoded.startsWith("/metrics/");
+  } catch {
+    return false;
+  }
+}
+
 export function buildApp(deps: AppDependencies): HoltApp {
   const startedAtMs = deps.startedAtMs ?? Date.now();
   const credentialStatus = deps.credentialStatus ?? (async () => UNCHECKED_CREDENTIALS);
@@ -176,6 +197,17 @@ export function buildApp(deps: AppDependencies): HoltApp {
   const webStatic =
     deps.webDistDir !== undefined ? createWebStaticHandler(deps.webDistDir) : undefined;
   const hasWebApp = webStatic !== undefined;
+  const defaultMetrics =
+    deps.metrics === undefined
+      ? createHoltMetrics({
+          db: deps.db,
+          wsViewers: () => deps.terminal?.hub.totalViewers() ?? 0,
+          sessionsRunning: () => countActiveSessionRows(deps.db),
+          lastSyncTimestampSeconds: () =>
+            isoTimestampToUnixSeconds(deps.scout?.sync.status().last_ok_at),
+        })
+      : undefined;
+  const metricsServices: MetricsServices = deps.metrics ?? { registry: defaultMetrics!.registry };
 
   const rules: RequestRules =
     signIn === undefined
@@ -253,13 +285,14 @@ export function buildApp(deps: AppDependencies): HoltApp {
   // route cannot drop them. The baseline CSP is always sent; a route's own CSP
   // is sent next to it, never in its place.
   app.addHook("onRequest", async (request, reply) => {
-    applySecurityHeaders(reply, isApiRequest(request));
+    const noStore = isApiRequest(request) || isMetricsRequest(request);
+    applySecurityHeaders(reply, noStore);
     // Route-scoped onSend hooks run after the one below, and a raw reply skips
     // it, so the headers are also enforced where they are written.
-    enforceSecurityHeadersAtWrite(reply.raw, isApiRequest(request));
+    enforceSecurityHeadersAtWrite(reply.raw, noStore);
   });
   app.addHook("onSend", async (request, reply, payload) => {
-    applySecurityHeaders(reply, isApiRequest(request));
+    applySecurityHeaders(reply, isApiRequest(request) || isMetricsRequest(request));
     return payload;
   });
 
@@ -388,7 +421,17 @@ export function buildApp(deps: AppDependencies): HoltApp {
           },
         });
         sockets.addHook("onRequest", signInGate);
-        registerTerminalRoute(sockets, { ...terminal, connections });
+        registerTerminalRoute(sockets, {
+          ...terminal,
+          ...(terminal.onReconnectReplay === undefined && defaultMetrics !== undefined
+            ? {
+                onReconnectReplay: (seconds) => {
+                  defaultMetrics.recordReconnectReplay(seconds);
+                },
+              }
+            : {}),
+          connections,
+        });
       },
       { prefix: "/ws" },
     );
@@ -400,6 +443,10 @@ export function buildApp(deps: AppDependencies): HoltApp {
     pages.addHook("onRequest", signInGate);
     registerAuditPage(pages, deps.db);
     registerPairPage(pages, { redirectTo: hasWebApp ? "/" : "/audit" });
+    registerMetricsRoute(pages, {
+      ...metricsServices,
+      ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+    });
     if (webStatic !== undefined) {
       pages.get("/", async (request, reply) => {
         return webStatic.serveIndex(request, reply) ?? reply.code(404).send({ error: "not_found" });

@@ -113,6 +113,12 @@ export interface SessionManagerOptions {
   onUnattendedWarning?: (session: SessionDto) => void;
   /** Called when a session genuinely exits (`status === "exited"`) with no viewer attached. */
   onFinished?: (session: SessionDto) => void;
+  /** Called once per session start when the first byte of PTY output arrives. */
+  onStartToFirstOutput?: (observation: {
+    provider: string;
+    mode: SessionMode;
+    durationSeconds: number;
+  }) => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
 
@@ -230,6 +236,11 @@ export class SessionManager {
   private readonly ownChecked = new Map<string, number>();
   /** Unattended sessions whose warning was sent, until a viewer comes back or they end. */
   private readonly warned = new Set<string>();
+  /** Accepted starts waiting for the first byte of PTY output. */
+  private readonly pendingFirstOutput = new Map<
+    string,
+    { startedAtNs: bigint; provider: string; mode: SessionMode }
+  >();
   /** The hook tokens of the sessions. */
   private readonly tokens: SessionTokens;
   private ticking = false;
@@ -276,6 +287,27 @@ export class SessionManager {
   /** Number of viewers currently attached to `id`. */
   viewerCount(id: string): number {
     return this.viewers.get(id)?.size ?? 0;
+  }
+
+  /**
+   * Records the first PTY output byte for `id`, once per session start.
+   * Safe to call repeatedly or for sessions without a pending start timer.
+   */
+  noteFirstOutput(id: string): void {
+    const pending = this.pendingFirstOutput.get(id);
+    if (pending === undefined) {
+      return;
+    }
+    this.pendingFirstOutput.delete(id);
+    const durationSeconds = Math.max(
+      0,
+      Number(process.hrtime.bigint() - pending.startedAtNs) / 1e9,
+    );
+    this.options.onStartToFirstOutput?.({
+      provider: pending.provider,
+      mode: pending.mode,
+      durationSeconds,
+    });
   }
 
   // --- start ---------------------------------------------------------------
@@ -350,6 +382,11 @@ export class SessionManager {
     }
 
     const id = this.newId();
+    this.pendingFirstOutput.set(id, {
+      startedAtNs: process.hrtime.bigint(),
+      provider: provider.name,
+      mode,
+    });
     this.starting.add(slot);
     let briefingDir: string;
     try {
@@ -358,6 +395,7 @@ export class SessionManager {
       try {
         briefingDir = (await this.options.exporter.write(bundle)).dir;
       } catch (error) {
+        this.pendingFirstOutput.delete(id);
         if (error instanceof BriefingError) {
           return this.refuse(error.status, error.message, context, detail);
         }
@@ -373,6 +411,7 @@ export class SessionManager {
         sessionId: id,
       });
       if (!started.ok) {
+        this.pendingFirstOutput.delete(id);
         await this.discardBriefing(slug);
         return this.refuse(started.status, started.error, context, detail);
       }
@@ -401,6 +440,7 @@ export class SessionManager {
             null,
           );
       } catch (error) {
+        this.pendingFirstOutput.delete(id);
         this.options.registry.release(key, id);
         await this.discardBriefing(slug);
         if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
@@ -416,6 +456,7 @@ export class SessionManager {
       try {
         await this.launch(id);
       } catch (error) {
+        this.pendingFirstOutput.delete(id);
         const reason = `the agent could not be started: ${plainReason(error)}`;
         this.finish(id, "ended", "start_failed", null);
         // As the other ways a start ends without a session: nothing of it stays.
@@ -424,6 +465,7 @@ export class SessionManager {
       }
     }
     if (this.stopping.has(id) || this.row(id)?.status === "ended") {
+      this.pendingFirstOutput.delete(id);
       return this.refuse(409, "the session stopped while starting", context, detail);
     }
     this.record("session.start", context, "ok", id, { ...detail, session_id: id });
@@ -1087,6 +1129,7 @@ export class SessionManager {
     this.viewers.delete(id);
     this.ownChecked.delete(id);
     this.warned.delete(id);
+    this.pendingFirstOutput.delete(id);
     return row;
   }
 

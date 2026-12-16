@@ -28,6 +28,8 @@ export interface TerminalViewer {
   /** True while the replay of the history is still on its way. */
   replaying: boolean;
   replayBytes: number;
+  /** Called once when initial hello + replay bytes have flushed to the socket. */
+  onReplayFlushed?: (() => void) | undefined;
 }
 
 /** Why a viewer left. Recorded in the audit log, so a short word. */
@@ -58,6 +60,10 @@ export interface SharedTerminalOptions {
   onLeave: (viewer: TerminalViewer, reason: LeaveReason) => void;
   /** Called once when the PTY has ended or the terminal was disposed. */
   onEnd: () => void;
+  /** Called once when the PTY produces its first non-empty output chunk. */
+  onFirstOutput?: () => void;
+  /** Called when an output chunk arrives after an input chunk was written to the PTY. */
+  onInputToEcho?: (durationSeconds: number) => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
 
@@ -77,6 +83,8 @@ export class SharedTerminal {
   private starting: Promise<void> | undefined;
   private nudgeTimer: NodeJS.Timeout | undefined;
   private ended = false;
+  private sawFirstOutput = false;
+  private pendingInputAtNs: bigint | undefined;
 
   constructor(private readonly options: SharedTerminalOptions) {
     this.ring = new TerminalRing(options.ringBytes);
@@ -161,20 +169,20 @@ export class SharedTerminal {
       seq: this.ring.seq,
       wrapped: this.ring.wrapped,
     });
-    viewer.sink.sendBinary(Buffer.from(RESET_SEQUENCE));
     viewer.replayBytes = history.length;
     viewer.replaying = history.length > 0;
+    const onReplayDone = (): void => {
+      viewer.replaying = false;
+      viewer.onReplayFlushed?.();
+    };
+    viewer.sink.sendBinary(
+      Buffer.from(RESET_SEQUENCE),
+      history.length === 0 ? onReplayDone : undefined,
+    );
     for (let offset = 0; offset < history.length; offset += REPLAY_FRAME_BYTES) {
       const frame = history.subarray(offset, offset + REPLAY_FRAME_BYTES);
       const last = offset + REPLAY_FRAME_BYTES >= history.length;
-      viewer.sink.sendBinary(
-        frame,
-        last
-          ? () => {
-              viewer.replaying = false;
-            }
-          : undefined,
-      );
+      viewer.sink.sendBinary(frame, last ? onReplayDone : undefined);
     }
     // The history was cut: a full-screen program has to draw itself again.
     if (this.ring.wrapped) {
@@ -208,7 +216,7 @@ export class SharedTerminal {
           this.drop(viewer, 1009, "frame too big", "too_big");
           return;
         }
-        this.pty?.write(message.data);
+        this.writePty(message.data);
         return;
       }
       case "resize": {
@@ -246,7 +254,18 @@ export class SharedTerminal {
       this.drop(viewer, 1009, "frame too big", "too_big");
       return;
     }
-    this.pty?.write(data);
+    this.writePty(data);
+  }
+
+  private writePty(data: string | Uint8Array): void {
+    const pty = this.pty;
+    if (pty === undefined || this.ended) {
+      return;
+    }
+    if (data.length > 0 && this.pendingInputAtNs === undefined) {
+      this.pendingInputAtNs = process.hrtime.bigint();
+    }
+    pty.write(data);
   }
 
   /** Ends the terminal: the PTY is killed and every viewer is closed. Does not touch tmux. */
@@ -314,6 +333,18 @@ export class SharedTerminal {
   }
 
   private output(data: Uint8Array): void {
+    if (data.length > 0) {
+      const nowNs = process.hrtime.bigint();
+      if (!this.sawFirstOutput) {
+        this.sawFirstOutput = true;
+        this.options.onFirstOutput?.();
+      }
+      if (this.pendingInputAtNs !== undefined) {
+        const durationSeconds = Math.max(0, Number(nowNs - this.pendingInputAtNs) / 1e9);
+        this.pendingInputAtNs = undefined;
+        this.options.onInputToEcho?.(durationSeconds);
+      }
+    }
     this.ring.append(data);
     for (const viewer of [...this.viewers.values()]) {
       viewer.sink.sendBinary(data);

@@ -11,6 +11,7 @@ const EXCLUDED_ASSET_PREFIXES = [
   "/pair",
   "/pair.js",
   "/healthz",
+  "/metrics",
   "/sw.js",
 ];
 

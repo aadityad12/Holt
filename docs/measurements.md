@@ -1,0 +1,90 @@
+# Measurements
+
+This document describes Holt's latency and reconnect benchmarks (`bench/`) and records results from real hardware runs.
+
+## What each benchmark measures
+
+1. **Keystroke round-trip (`roundtrip`)**
+   - Opens one authenticated WebSocket to `/ws/terminal/<sessionId>` against a session running `stty raw -echo; cat`.
+   - Waits for the initial `hello`, reset sequence, and any buffered replay (`ping`/`pong` fence).
+   - Sends `100` warm-up single-byte binary frames, then `1,000` measured single-byte keystrokes spaced `20 ms` apart (`1` byte per WebSocket binary frame).
+   - Measures client-side round-trip time from `ws.send()` until the matching echoed byte arrives back on the WebSocket, and counts any unreturned bytes as `lost`.
+
+2. **Session start to first output (`start`)**
+   - Sequentially runs `20` session lifecycles (`POST /api/sessions`, WebSocket `/ws/terminal/<id>`, `POST /api/sessions/<id>/stop`).
+   - Measures client-side time from starting `POST /api/sessions` until the first non-reset PTY byte arrives over the WebSocket.
+   - Stops each session before starting the next.
+
+3. **Terminal reconnect & ring replay (`reconnect`)**
+   - Connects, receives `hello`, reset, and the full ring-buffer replay (`terminal.ring_bytes`, default `2 MiB` when filled), and closes the WebSocket `50` times sequentially.
+   - Measures client-side time from opening the WebSocket until the last replay byte arrives.
+
+Server-side distributions are also exposed at `GET /metrics` (see [docs/operations.md](operations.md#metrics)).
+
+## How to run
+
+Set `HOLT_URL` and `HOLT_COOKIE` in the shell environment (never write the cookie to disk or pass it as a CLI flag):
+
+```bash
+export HOLT_URL="https://<box>.<tailnet>.ts.net"
+export HOLT_COOKIE="__Host-holt_session=<cookie-value>"
+```
+
+Record the Tailscale path before each run:
+
+```bash
+tailscale status
+```
+
+Run the three benchmarks:
+
+```bash
+# 1. Keystroke round-trip (inside the target session first run: stty raw -echo; cat)
+HOLT_SESSION_ID="<holt-xxxxxxxx>" pnpm --filter bench roundtrip
+
+# 2. Session start to first output
+HOLT_KEY="<owner/repo#n>" pnpm --filter bench start -- --runs 20 --provider claude
+
+# 3. Reconnect & replay (against an active session with output in the ring buffer)
+HOLT_SESSION_ID="<holt-xxxxxxxx>" pnpm --filter bench reconnect -- --runs 50
+```
+
+Run the suite on both:
+
+1. **Home network over Tailscale** (typically direct peer-to-peer WireGuard path).
+2. **Mobile connection** (for example cellular tether or phone away from the home LAN, noting whether `tailscale status` shows `direct` or `relay "<derp>"`).
+
+When finished, revoke the benchmark session on the box:
+
+```bash
+sudo -u holt holt-admin sessions
+sudo -u holt holt-admin revoke <id>
+```
+
+## Metadata to record per run
+
+Every row in the results table below should record:
+
+- **Device**: client machine / phone model and OS
+- **Network & Tailscale path**: e.g. `home LAN (Tailscale direct)` or `cellular (Tailscale relay: sfo)` from `tailscale status`
+- **Date**: ISO 8601 date (`YYYY-MM-DD`)
+- **Holt & Node versions**: `git rev-parse --short HEAD` and `node -v`
+- **Sample size**: e.g. `100 warmup + 1000 samples @ 20ms`, `20 runs`, `50 runs`
+
+## Limits
+
+- **Single box, single owner network**: numbers reflect one mini PC and one Tailscale tailnet, not a multi-region fleet.
+- **Test program vs. real coding agent**: `roundtrip` uses `stty raw -echo; cat` to isolate transport + PTY + tmux overhead without LLM or TUI rendering delays; a real Claude Code or Codex turn adds model and UI latency on top.
+- **Tailscale path dominates round-trip**: whether Tailscale establishes a direct UDP path or routes through a DERP relay has a larger effect on `p50`/`p95`/`p99` than server-side PTY overhead.
+- **`start` includes provider startup**: `start` covers workspace preparation, tmux launch, PTY attach, and the configured provider command emitting its first byte.
+
+## Results
+
+| Environment      | Benchmark   | Device                           | Network & Tailscale path | Date    | Holt / Node | Sample size                | p50 (ms) | p95 (ms) | p99 (ms) | min (ms) | max (ms) | Lost / Failures |
+| ---------------- | ----------- | -------------------------------- | ------------------------ | ------- | ----------- | -------------------------- | -------: | -------: | -------: | -------: | -------: | --------------: |
+| Home Tailscale   | `roundtrip` | Pending (not yet run on mini PC) | Pending                  | Pending | Pending     | `100 warmup + 1000 @ 20ms` |        — |        — |        — |        — |        — |               — |
+| Home Tailscale   | `start`     | Pending (not yet run on mini PC) | Pending                  | Pending | Pending     | `20 runs`                  |        — |        — |        — |        — |        — |               — |
+| Home Tailscale   | `reconnect` | Pending (not yet run on mini PC) | Pending                  | Pending | Pending     | `50 runs`                  |        — |        — |        — |        — |        — |               — |
+| Mobile Tailscale | `roundtrip` | Pending (not yet run on mini PC) | Pending                  | Pending | Pending     | `100 warmup + 1000 @ 20ms` |        — |        — |        — |        — |        — |               — |
+| Mobile Tailscale | `start`     | Pending (not yet run on mini PC) | Pending                  | Pending | Pending     | `20 runs`                  |        — |        — |        — |        — |        — |               — |
+| Mobile Tailscale | `reconnect` | Pending (not yet run on mini PC) | Pending                  | Pending | Pending     | `50 runs`                  |        — |        — |        — |        — |        — |               — |
