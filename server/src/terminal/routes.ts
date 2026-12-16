@@ -197,10 +197,6 @@ export function registerTerminalRoute(
             sink.close(outcome.code, outcome.reason);
             return;
           }
-          if (closed) {
-            outcome.viewer.leave("closed");
-            return;
-          }
           viewer = outcome.viewer;
         } catch (error) {
           request.log.warn({ err: error }, "the terminal could not be opened");

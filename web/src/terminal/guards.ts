@@ -46,7 +46,21 @@ export function createGuardedTerminal(options: ITerminalOptions = {}): Terminal 
   return term;
 }
 
-/** Removes clipboard and tmux passthrough controls before xterm parses them. */
+const SANITIZER_TARGETS: readonly (readonly number[])[] = [
+  [0x1b, 0x5d, 0x35, 0x32, 0x3b],
+  [0x9d, 0x35, 0x32, 0x3b],
+  [0xc2, 0x9d, 0x35, 0x32, 0x3b],
+  [0x1b, 0x50, 0x74, 0x6d, 0x75, 0x78, 0x3b],
+  [0x90, 0x74, 0x6d, 0x75, 0x78, 0x3b],
+  [0xc2, 0x90, 0x74, 0x6d, 0x75, 0x78, 0x3b],
+];
+
+/**
+ * Best-effort stream sanitizer that removes clipboard (OSC 52) and tmux
+ * passthrough (`DCS tmux;`) controls before xterm parses them. xterm's own
+ * OSC 52 / DCS handlers and the absence of the clipboard addon remain the
+ * backstop for unusual prefix encodings.
+ */
 export class TerminalStreamSanitizer {
   private prefix: number[] = [];
   private mode: "normal" | "osc" | "tmux" = "normal";
@@ -66,14 +80,6 @@ export class TerminalStreamSanitizer {
 
   write(data: Uint8Array): Uint8Array {
     const output: number[] = [];
-    const targets = [
-      [0x1b, 0x5d, 0x35, 0x32, 0x3b],
-      [0x9d, 0x35, 0x32, 0x3b],
-      [0xc2, 0x9d, 0x35, 0x32, 0x3b],
-      [0x1b, 0x50, 0x74, 0x6d, 0x75, 0x78, 0x3b],
-      [0x90, 0x74, 0x6d, 0x75, 0x78, 0x3b],
-      [0xc2, 0x90, 0x74, 0x6d, 0x75, 0x78, 0x3b],
-    ];
     const normal = (byte: number): void => {
       if (this.prefix.length === 0 && this.utf8Remaining > 0 && byte >= 0x80 && byte <= 0xbf) {
         this.utf8Remaining -= 1;
@@ -101,7 +107,7 @@ export class TerminalStreamSanitizer {
         return;
       }
       this.prefix.push(byte);
-      const matches = targets.filter((target) =>
+      const matches = SANITIZER_TARGETS.filter((target) =>
         this.prefix.every((value, index) => target[index] === value),
       );
       if (matches.length === 0) {
@@ -120,22 +126,46 @@ export class TerminalStreamSanitizer {
     for (const byte of data) {
       if (this.mode === "normal") {
         normal(byte);
-      } else if (this.bodyUtf8Remaining > 0 && byte >= 0x80 && byte <= 0xbf) {
-        this.bodyUtf8Remaining -= 1;
-        if (this.bodyC2 && byte === 0x9c) this.mode = "normal";
+        continue;
+      }
+      if (this.escape) {
+        this.escape = false;
+        if (byte === 0x5c) {
+          this.mode = "normal";
+          continue;
+        }
+        if (byte === 0x1b && this.mode === "tmux") {
+          // Doubled ESC inside tmux passthrough stays swallowed.
+          continue;
+        }
+        // Any other ESC-prefixed byte aborts the control string, matching xterm.
+        this.mode = "normal";
+        this.bodyUtf8Remaining = 0;
         this.bodyC2 = false;
-      } else if (byte >= 0xc2 && byte <= 0xf4) {
-        this.bodyUtf8Remaining = byte <= 0xdf ? 1 : byte <= 0xef ? 2 : 3;
-        this.bodyC2 = byte === 0xc2;
-        this.escape = false;
-      } else if (this.escape) {
-        this.escape = false;
-        if (byte === 0x5c) this.mode = "normal";
-        else if (byte === 0x1b && this.mode === "osc") this.escape = true;
+        normal(0x1b);
+        normal(byte);
+        continue;
+      }
+      if (this.bodyUtf8Remaining > 0) {
+        if (byte >= 0x80 && byte <= 0xbf) {
+          this.bodyUtf8Remaining -= 1;
+          if (this.bodyC2 && byte === 0x9c) this.mode = "normal";
+          this.bodyC2 = false;
+          continue;
+        }
+        this.bodyUtf8Remaining = 0;
+        this.bodyC2 = false;
+      }
+      if (byte === 0x18 || byte === 0x1a) {
+        // CAN / SUB immediately abort OSC and DCS strings in ECMA-48 / xterm.
+        this.mode = "normal";
       } else if (byte === 0x9c || (byte === 0x07 && this.mode === "osc")) {
         this.mode = "normal";
       } else if (byte === 0x1b) {
         this.escape = true;
+      } else if (byte >= 0xc2 && byte <= 0xf4) {
+        this.bodyUtf8Remaining = byte <= 0xdf ? 1 : byte <= 0xef ? 2 : 3;
+        this.bodyC2 = byte === 0xc2;
       }
     }
     return Uint8Array.from(output);

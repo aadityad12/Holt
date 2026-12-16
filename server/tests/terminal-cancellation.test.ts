@@ -63,4 +63,54 @@ describe("terminal open cancellation", () => {
       }
     });
   }
+
+  it("closes with retryable code 1012 when the PTY detaches while the session still runs", async () => {
+    const host = new FakeViewerHost();
+    host.add(SESSION, "running");
+    const factory = new FakePtyFactory();
+    const hub = new TerminalHub({
+      factory,
+      sessions: host,
+      capture: async () => "",
+      audit: () => ({ ok: true, id: 1 }),
+      ringBytes: 4096,
+      maxViewers: 5,
+    });
+    const sink = new FakeSink();
+    try {
+      const outcome = await hub.open({
+        sessionId: SESSION,
+        sink,
+        deviceLabel: "laptop",
+        peer: "",
+      });
+      expect(outcome.ok).toBe(true);
+      factory.last.exit(0);
+      expect(sink.closed).toEqual({ code: 1012, reason: "detached" });
+    } finally {
+      hub.closeAll();
+    }
+  });
+
+  it("refuses new opens with shutdown code 1001 after closeAll()", async () => {
+    const host = new FakeViewerHost();
+    host.add(SESSION, "running");
+    const factory = new FakePtyFactory();
+    const hub = new TerminalHub({
+      factory,
+      sessions: host,
+      capture: async () => "",
+      audit: () => ({ ok: true, id: 1 }),
+      ringBytes: 4096,
+      maxViewers: 5,
+    });
+    hub.closeAll();
+    const outcome = await hub.open({
+      sessionId: SESSION,
+      sink: new FakeSink(),
+      deviceLabel: "laptop",
+      peer: "",
+    });
+    expect(outcome).toEqual({ ok: false, code: 1001, reason: "shutdown" });
+  });
 });

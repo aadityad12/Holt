@@ -115,6 +115,27 @@ describe("terminal security guards (OSC 52, DCS tmux, and links)", () => {
     }
   });
 
+  it("aborts unclosed OSC 52 or tmux DCS on ESC+non-backslash, CAN, and SUB without hiding later output", () => {
+    const enc = new TextEncoder();
+    const dec = new TextDecoder();
+    const sanitizer = new TerminalStreamSanitizer();
+
+    const afterEsc = dec.decode(sanitizer.write(enc.encode("\x1b]52;c;QUJD\x1b[31mhello")));
+    expect(afterEsc).toBe("\x1b[31mhello");
+    expect(dec.decode(sanitizer.write(enc.encode(" more")))).toBe(" more");
+
+    const afterCan = dec.decode(sanitizer.write(enc.encode("\x1b]52;c;QUJD\x18visible")));
+    expect(afterCan).toBe("visible");
+
+    const afterSub = dec.decode(sanitizer.write(enc.encode("\x1bPtmux;unclosed\x1aafter-sub")));
+    expect(afterSub).toBe("after-sub");
+
+    const afterSingleEscInTmux = dec.decode(
+      sanitizer.write(enc.encode("\x1bPtmux;\x1b\x1b[31mhidden\x1b[0mshown")),
+    );
+    expect(afterSingleEscInTmux).toBe("\x1b[0mshown");
+  });
+
   it("never asks or opens javascript:, http:, data:, file:, or credentialed links", () => {
     const env: LinkEnvironment = {
       confirm: vi.fn(() => true),

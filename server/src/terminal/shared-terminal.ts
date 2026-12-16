@@ -32,7 +32,7 @@ export interface TerminalViewer {
 
 /** Why a viewer left. Recorded in the audit log, so a short word. */
 export type LeaveReason =
-  "closed" | "slow" | "too_big" | "idle" | "session_ended" | "shutdown" | "signed_out";
+  "closed" | "slow" | "too_big" | "idle" | "detached" | "session_ended" | "shutdown" | "signed_out";
 
 export const SLOW_VIEWER_BYTES = 1024 * 1024;
 /** The history goes out in frames of this size. */
@@ -52,6 +52,8 @@ export interface SharedTerminalOptions {
   ringBytes: number;
   /** The text to put in the history before the PTY starts (`agentctl capture`). */
   seed?: () => Promise<Uint8Array | undefined>;
+  /** Returns true when the backing session is still alive after a PTY detach. */
+  isSessionAlive?: () => boolean;
   /** Called for every viewer that goes, whoever ended it. */
   onLeave: (viewer: TerminalViewer, reason: LeaveReason) => void;
   /** Called once when the PTY has ended or the terminal was disposed. */
@@ -131,7 +133,13 @@ export class SharedTerminal {
       if (this.pty === pty) {
         this.pty = undefined;
       }
-      this.end("session_ended", TERMINAL_CLOSE_SESSION_ENDED);
+      if (this.options.isSessionAlive?.()) {
+        // The attach client detached while the tmux session still runs; close
+        // with a retryable code so viewers reconnect and spawn a fresh attach.
+        this.end("detached", 1012);
+      } else {
+        this.end("session_ended", TERMINAL_CLOSE_SESSION_ENDED);
+      }
     });
   }
 
@@ -338,7 +346,13 @@ export class SharedTerminal {
       } catch {
         // Closing follows.
       }
-      this.drop(viewer, code, reason === "shutdown" ? "server stopping" : "session ended", reason);
+      const closeReason =
+        reason === "shutdown"
+          ? "server stopping"
+          : reason === "detached"
+            ? "detached"
+            : "session ended";
+      this.drop(viewer, code, closeReason, reason);
     }
     try {
       pty?.kill();

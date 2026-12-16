@@ -492,12 +492,22 @@ describe("GET /ws/terminal/:sessionId: the stream", () => {
     expect(r.rows("terminal.close")[0]?.detail).toContain("signed_out");
   });
 
-  it("closes viewers when the session's PTY ends", async () => {
+  it("closes viewers with 4410 when the session's PTY ends after the session exits", async () => {
+    const r = await rig();
+    const client = await r.connect();
+    await client.until(hello);
+    r.host.add(SESSION, "exited");
+    r.factory.last.exit(0);
+    expect(await client.closed).toMatchObject({ code: 4410 });
+    expect(client.frames.some((f) => !f.binary && f.json["type"] === "status")).toBe(true);
+  });
+
+  it("closes viewers with retryable 1012 when the PTY detaches while the session still runs", async () => {
     const r = await rig();
     const client = await r.connect();
     await client.until(hello);
     r.factory.last.exit(0);
-    expect(await client.closed).toMatchObject({ code: 4410 });
+    expect(await client.closed).toMatchObject({ code: 1012, reason: "detached" });
     expect(client.frames.some((f) => !f.binary && f.json["type"] === "status")).toBe(true);
   });
 });

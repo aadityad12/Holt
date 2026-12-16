@@ -1,4 +1,9 @@
-import { isSessionId, TERMINAL_CLOSE_SESSION_ENDED, type SessionDto } from "@holt/shared";
+import {
+  isSessionId,
+  TERMINAL_CLOSE_SESSION_ENDED,
+  TERMINAL_CLOSE_SHUTDOWN,
+  type SessionDto,
+} from "@holt/shared";
 import type { AuditFn } from "../audit.js";
 import type { PtyFactory } from "./pty.js";
 import {
@@ -76,6 +81,7 @@ export class TerminalHub {
   private readonly records = new WeakMap<TerminalViewer, ViewerRecord>();
   private readonly registry: ViewerRegistry;
   private sweepTimer: NodeJS.Timeout | undefined;
+  private closed = false;
 
   constructor(private readonly options: TerminalHubOptions) {
     this.registry = new ViewerRegistry(options.sessions, options.maxViewers);
@@ -96,6 +102,9 @@ export class TerminalHub {
   }
 
   async open(request: OpenRequest): Promise<OpenOutcome> {
+    if (this.closed) {
+      return { ok: false, code: TERMINAL_CLOSE_SHUTDOWN, reason: "shutdown" };
+    }
     const { sessionId } = request;
     if (!isSessionId(sessionId)) {
       return { ok: false, code: CLOSE_NOT_FOUND, reason: "no such session" };
@@ -116,6 +125,10 @@ export class TerminalHub {
       return refusal(attached.status, attached.error);
     }
     const { lease } = attached;
+    if (this.closed) {
+      lease.release();
+      return { ok: false, code: TERMINAL_CLOSE_SHUTDOWN, reason: "shutdown" };
+    }
     if (request.cancelled?.()) {
       lease.release();
       return { ok: false, code: CLOSE_UNAVAILABLE, reason: "cancelled" };
@@ -135,6 +148,10 @@ export class TerminalHub {
       }
       lease.release();
       return { ok: false, code: CLOSE_UNAVAILABLE, reason: "terminal unavailable" };
+    }
+    if (this.closed) {
+      lease.release();
+      return { ok: false, code: TERMINAL_CLOSE_SHUTDOWN, reason: "shutdown" };
     }
     if (request.cancelled?.()) {
       lease.release();
@@ -189,6 +206,7 @@ export class TerminalHub {
 
   /** Ends every terminal and closes every viewer. */
   closeAll(): void {
+    this.closed = true;
     if (this.sweepTimer !== undefined) {
       clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
@@ -221,6 +239,12 @@ export class TerminalHub {
             seed: async () => seedBytes(await this.options.capture(sessionId)),
           }
         : {}),
+      isSessionAlive: () => {
+        const current = this.options.sessions.get(sessionId);
+        return (
+          current !== undefined && (current.status === "running" || current.status === "waiting")
+        );
+      },
       onLeave: (viewer, reason) => {
         this.left(viewer, reason);
       },
