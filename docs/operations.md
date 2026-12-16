@@ -6,28 +6,29 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 
 ## What gets installed
 
-| Path                                     | Owner        | Mode   | What it is                                                                   |
-| ---------------------------------------- | ------------ | ------ | ---------------------------------------------------------------------------- |
-| `/etc/systemd/system/holt.service`       | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                 |
-| `/usr/local/bin/holt-admin`              | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                      |
-| `/opt/holt/app/`                         | `root`       | `0755` | the built app. `holt` can read it but cannot change it                       |
-| `/etc/holt/config.toml`                  | `root:holt`  | `0640` | the config file                                                              |
-| `/etc/holt/credentials/`                 | `root:root`  | `0700` | directory for the three token files                                          |
-| `/etc/holt/credentials/github-read`      | `root:root`  | `0600` | fine-grained token, Contents read on the data repo                           |
-| `/etc/holt/credentials/github-dispatch`  | `root:root`  | `0600` | fine-grained token, Actions read and write on two repos                      |
-| `/etc/holt/credentials/ntfy-token`       | `root:root`  | `0600` | write-only ntfy token for `holtpub`                                          |
-| `/usr/local/bin/holtgit`                 | `root`       | `0755` | git with hooks off, see [Workspaces](#workspaces)                            |
-| `/usr/local/libexec/holt/holt-askpass`   | `root:holt`  | `0750` | prints one credential for git; `agent` cannot read or run it                 |
-| `/srv/holt/`                             | `root`       | `0755` | only `root` can change it                                                    |
-| `/srv/holt/oss-contrib/`                 | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)            |
-| `/srv/holt/briefings/`                   | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)  |
-| `/srv/holt/tmux/`                        | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions) |
-| `/var/lib/holt/holt.db`                  | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)           |
-| `/var/lib/holt/data-repo/`               | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)       |
-| `/var/lib/holt/dashboard-last-good.json` | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)            |
-| `/run/holt/web.sock`                     | `holt`       | `0600` | the web socket, reached through `tailscale serve`                            |
-| `/run/holt/web.sock.lock`                | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                     |
-| `/run/holt/agent.sock` (later issue)     | `holt`       | `0660` | the agent hook socket, added with the agent hooks issue                      |
+| Path                                     | Owner        | Mode   | What it is                                                                                 |
+| ---------------------------------------- | ------------ | ------ | ------------------------------------------------------------------------------------------ |
+| `/etc/systemd/system/holt.service`       | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                               |
+| `/usr/local/bin/holt-admin`              | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                                    |
+| `/opt/holt/app/`                         | `root`       | `0755` | the built app. `holt` can read it but cannot change it                                     |
+| `/etc/holt/config.toml`                  | `root:holt`  | `0640` | the config file                                                                            |
+| `/etc/holt/credentials/`                 | `root:root`  | `0700` | directory for the three token files                                                        |
+| `/etc/holt/credentials/github-read`      | `root:root`  | `0600` | fine-grained token, Contents read on the data repo                                         |
+| `/etc/holt/credentials/github-dispatch`  | `root:root`  | `0600` | fine-grained token, Actions read and write on two repos                                    |
+| `/etc/holt/credentials/ntfy-token`       | `root:root`  | `0600` | write-only ntfy token for `holtpub`                                                        |
+| `/usr/local/bin/holtgit`                 | `root`       | `0755` | git with hooks off, see [Workspaces](#workspaces)                                          |
+| `/usr/local/libexec/holt/holt-askpass`   | `root:holt`  | `0750` | prints one credential for git; `agent` cannot read or run it                               |
+| `/srv/holt/`                             | `root`       | `0755` | only `root` can change it                                                                  |
+| `/srv/holt/oss-contrib/`                 | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                          |
+| `/srv/holt/briefings/`                   | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                |
+| `/srv/holt/tmux/`                        | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)               |
+| `/var/lib/holt/holt.db`                  | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                         |
+| `/var/lib/holt/data-repo/`               | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                     |
+| `/var/lib/holt/dashboard-last-good.json` | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                          |
+| `/run/holt/web.sock`                     | `holt`       | `0600` | the web socket, reached through `tailscale serve`                                          |
+| `/run/holt/web.sock.lock`                | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                                   |
+| `/run/holt/agent.sock`                   | `holt:agent` | `0660` | the agent hook socket, see [Agent events](#agent-events-and-notifications)                 |
+| `/usr/local/libexec/holt/holt-hook`      | `root`       | `0755` | the Claude Code hook that posts to it, see [Agent events](#agent-events-and-notifications) |
 
 The server listens on Unix sockets only. In production it opens no TCP port.
 `tailscaled` runs as root, so it can still connect to a socket owned by `holt`
@@ -282,7 +283,8 @@ and left out when it is not an absolute http or https URL.
 
 Any field named `token`, `secret`, `password` or `code` is `[redacted]` at any
 depth, and so is any part of a string that looks like a token (`ghp_`, `gho_`,
-`ghu_`, `ghs_`, `ghr_` or `github_pat_` GitHub tokens, `tk_` ntfy tokens). The
+`ghu_`, `ghs_`, `ghr_` or `github_pat_` GitHub tokens, `tk_` ntfy tokens, `hst_`
+session hook tokens). The
 exact values loaded from the credential files are removed the same way, even
 when they do not look like those tokens. The rules live in `server/src/redact.ts`,
 which the audit log uses too. A `Secret` stringifies to `[redacted]`, so a
@@ -891,8 +893,9 @@ recorded as `session.refused`.
 A start reads the briefing, exports it, prepares the clone and the `pair`
 dispatch (the same as `workspace.start`), and starts the agent with exactly this
 environment:
-`OSS_CONTRIB_DIR`, `OSS_BRIEFING_DIR=<briefings_dir>/<slug>`, `OSS_HOLT_MODE=1`
-and `HOLT_SESSION_ID`.
+`OSS_CONTRIB_DIR`, `OSS_BRIEFING_DIR=<briefings_dir>/<slug>`, `OSS_HOLT_MODE=1`,
+`HOLT_SESSION_ID` and `HOLT_SESSION_TOKEN` (made for this session: see
+[Agent events](#agent-events-and-notifications)).
 
 ### Briefings
 
@@ -926,7 +929,8 @@ alone. When Holt starts it lists the `holt-*` tmux sessions
 running ones. A running `pair` or `own` session counts as unattended from then,
 as no viewer is attached after a restart. Every 2 seconds (`poll_interval_ms`)
 `agentctl status` is read for each running session; when an agent has exited,
-its exit code is recorded and `session.exit` is written.
+its exit code is recorded and `session.exit` is written. A session's hook token
+is stored as a hash, so it keeps working across a restart of Holt.
 
 ### `agentctl`, `holt-tmux.service` and the service sandbox
 
@@ -1021,6 +1025,180 @@ active and runs as `agent`.
 The sessions' audit rows (`target` is the session id) are in
 [What is recorded](#what-is-recorded).
 
+## Agent events and notifications
+
+A session's agent tells Holt when it needs you, and Holt tells your phone. The
+agent never reaches the web app for this: it has its own socket, its own token
+and one route.
+
+### The agent socket
+
+`listen.agent_socket` (`/run/holt/agent.sock`) is a second listener, `0660`
+`holt:agent`. It serves `POST /internal/agent-event` and nothing else: every other
+path and method (`/api/status`, `/api/sessions`, `/healthz`, the pages, the
+static files, the sign-in routes) answers `404` and has no route behind it. It
+has no tailnet identity check and no cookie. Every request on it is marked as
+having come in on the agent socket, so a route that is for the owner alone
+(`POST /api/sessions`, `POST /api/sessions/:id/stop`) would refuse it with
+`403` even if one were mounted there.
+
+`/run/holt` is `0711` (`RuntimeDirectoryMode=0711` in the unit), so `agent` can
+traverse it to reach `agent.sock` without being able to list its contents or
+create, rename or remove anything in it. `web.sock` and the lock files are `0600
+holt`: `sudo -u agent ls /run/holt` fails, and
+`sudo -u agent curl --unix-socket /run/holt/web.sock http://localhost/healthz`
+fails with `curl: (7)`. The socket belongs to group `agent`, and only a member of
+a group may give a file to it, so `holt.service` has `SupplementaryGroups=agent`
+(see [systemd hardening](#systemd-hardening)). In production the server refuses to
+start (exit `78`, before the lock or the database) when the group `agent` does
+not exist.
+
+### The session token
+
+When a session's agent starts, Holt makes a token for it: `hst_` and 64 hex
+digits (32 random bytes), stored only as its SHA-256 in `session_tokens`
+(`session_id`, `token_hash`, `created_at`, `revoked_at`). The agent gets it as
+`HOLT_SESSION_TOKEN` with the other variables of `agentctl start`: through the
+`0600` file that `agent-exec` reads and deletes, never as an argument, so `ps` and
+`/proc/<pid>/cmdline` do not show it. It is registered with the redactor when it
+is made (and any `hst_` text is redacted by its shape), so it appears in no log
+line, audit row or error text.
+
+The token is good for events of its own session and for nothing else. It is
+revoked (`revoked_at`) when the session ends, however it ends (stopped, exited,
+lost, timed out, or the agent could not be started); `SessionTokens.revoke(id)`
+(`server/src/events/tokens.ts`) is the one call that does it. The hash is looked up and
+compared in constant time.
+
+| Request                                                                              | Answer               |
+| ------------------------------------------------------------------------------------ | -------------------- |
+| no `Authorization: Bearer`, a wrong, malformed or revoked token                      | `401`                |
+| per-session rate limit exceeded (10 req/s, burst 20)                                 | `429`                |
+| a valid token, naming another session                                                | `403`                |
+| body not JSON (`Content-Type`)                                                       | `415`                |
+| body over 4 KiB                                                                      | `413`                |
+| unknown `event`, an extra field, a bad `session_id`, a `message` over 200 characters | `400`                |
+| the session is no longer active                                                      | `409`                |
+| accepted                                                                             | `200`, `{"ok":true}` |
+
+The token is checked first (and rate-limited per session), so a refused caller
+learns nothing about the body, and a refused request changes nothing.
+Connection, request and keep-alive timeouts on the agent socket are 5 seconds,
+with at most 32 concurrent connections.
+
+### The hook
+
+`/usr/local/libexec/holt/holt-hook` (`root:root`, `0755`, installed by
+`provision.sh`) is named in `/etc/claude-code/managed-settings.d/50-holt-guard.json`,
+next to the guard, so the agent cannot change it:
+
+| Claude Code event                 | Command                       |
+| --------------------------------- | ----------------------------- |
+| `Notification`                    | `holt-hook Notification`      |
+| `PermissionRequest`               | `holt-hook PermissionRequest` |
+| `Stop`                            | `holt-hook Stop`              |
+| `UserPromptSubmit`, `PostToolUse` | `holt-hook Activity`          |
+
+Note on `PostToolUse`: Claude Code spawns `holt-hook Activity` as a fresh
+Python process after every tool call (for the owner's own Claude Code sessions
+as well, though it exits `0` immediately before reading stdin when
+`HOLT_SESSION_TOKEN` is unset). Requests from an agent session are rate-limited
+on `agent.sock` (10 req/s, burst 20), and repeated `Activity` calls while the
+session is already `running` write no `agent_events` or `hook.event` audit rows.
+
+It reads the event's JSON on standard input, and sends `{"event", "session_id",
+"message"}` to `http://localhost/internal/agent-event` over `/run/holt/agent.sock`,
+with `Authorization: Bearer $HOLT_SESSION_TOKEN`. `session_id` is
+`$HOLT_SESSION_ID` (Holt's id, not Claude's), and of the event only the
+`message`, cut to 200 characters, is passed on: not the tool input, the
+transcript path or anything the agent read. The script is Python in isolated
+mode and starts no program, so the token has no command line to appear in, and it
+prints nothing.
+
+A hook must never hold the agent up. Without `HOLT_SESSION_TOKEN` and
+`HOLT_SESSION_ID` (the owner's own Claude Code on this box, for one) it exits `0` at once and
+sends nothing. Holt stopped, the socket missing, a refusal, a slow answer or an
+error in the script itself: still `0`. The whole run is cut off after 3 seconds
+(the hook's `timeout` in the settings is 5), and the hooks have no
+`onFailure: block`.
+
+### What an event does
+
+| Event                               | State     | Tells your phone (when no viewer is attached) |
+| ----------------------------------- | --------- | --------------------------------------------- |
+| `Notification`, `PermissionRequest` | `waiting` | `Session waiting for you (o/r#7)`             |
+| `Stop`                              | `waiting` | `Session waiting for you (o/r#7)`             |
+| `Activity`                          | `running` | nothing                                       |
+
+Only a session that is `starting`, `running` or `waiting` moves. `Stop` maps to
+`waiting` and sends `Session waiting for you` rather than ending the session or
+sending `Session finished`: Claude Code runs `Stop` after every turn while the
+process sits at its prompt, so `exited` would end a `pair` session the owner is
+still typing in. An agent that really exits is found by the tmux poll
+(`agentctl status`, every `poll_interval_ms`), which alone moves a session to
+`exited`, releases its project, and sends `Session finished` (when no viewer is
+attached). Neither hook notifications nor `Session finished` are sent while a
+viewer is attached in the browser. The last 200 events of each session are kept
+in `agent_events` (`event`, `message`, `received_at`; older rows are deleted as
+new ones come), and every event but a quiet `Activity` writes a `hook.event` audit
+row with the event name and the session id (never the message), throttled when
+the session state did not change to at most once every 10 seconds per
+`(sessionId, event)`.
+
+### Phone notifications
+
+`server/src/notify/ntfy.ts` posts to `<ntfy.base_url>/<ntfy.topic>` with the
+`ntfy-token` as `Authorization: Bearer`, the headers `Title`, `Priority`,
+`Tags`, and `Click: <public_origin>/work/<session id>`, so a tap opens the
+session. The texts are fixed, and none carries the item's title, summary or
+briefing, or anything the agent wrote:
+
+| Kind               | Text                                        |
+| ------------------ | ------------------------------------------- |
+| waiting            | `Session waiting for you (<owner/repo#n>)`  |
+| finished           | `Session finished`                          |
+| send failed        | `Send failed`                               |
+| unattended warning | `Unattended session will stop in 5 minutes` |
+| disk               | `Disk almost full`                          |
+
+The unattended warning is given once, when an unattended `pair` or `own` session
+has 5 minutes left of `pair_unattended_stop_minutes` (not at all when that is 5
+or less), and again after a viewer came back and left. `Send failed` and
+`Disk almost full` are for the features that send them (#19, #28).
+
+At most one message per session and kind every 60 seconds, and 30 routine
+session notifications (`waiting`, `finished`) in any hour: the 31st is dropped,
+counted and logged at `warn` with the number dropped so far. Critical alerts
+(`unattended_warning`, `disk_full`, `send_failed`) are exempt from the 30/hour
+routine cap so active session pushes cannot starve them. A message that cannot
+be sent (ntfy down, slow, or refusing) is logged, redacted, and never holds up
+an event: the request is answered first. With no `ntfy.topic` nothing is sent.
+Check the whole path by hand with
+`sudo -u holt holt-admin credentials check --send-test` (see
+[Check the scopes](#check-the-scopes)).
+
+On the phone, install the ntfy app and subscribe over Tailscale as described in
+[deploy/README.md](../deploy/README.md#phone-notifications-ntfy). Android needs two
+settings for messages to arrive at once: keep Tailscale connected (turn on
+"Always-on VPN" and do not let the system stop it), and set the battery use of both
+the ntfy and Tailscale apps to **Unrestricted** (Settings, Apps, Battery). ntfy's
+instant delivery needs a connection it keeps open itself, since there is no Google
+service in the path of a self-hosted server; with battery restrictions on, Android
+puts the connection to sleep, and a "waiting for you" message can arrive minutes
+late, or when you next wake the phone. Instant delivery also stops while the phone
+is offline or Tailscale is off.
+
+### Check
+
+`deploy/verify-boundary.sh` checks that `/run/holt` is `0711 holt:holt` and
+`agent` cannot list it or create anything in it, that `agent.sock` is `0660
+holt:agent` and `web.sock` is `0600 holt:holt`, that the agent socket answers `404` for `/api/status`, `/api/sessions`, `/healthz`
+and `/` and `401` for an event with no token, that `holt-hook` is `0755 root:root`
+and not writable by `agent`, that the managed settings name it for `Notification`,
+`PermissionRequest` and `Stop`, and that it exits `0` with no token and with a token
+that Holt refuses. `web.sock` stays closed to `agent`: the check that `curl` exits `7` is
+in the sign-in checks.
+
 ## Run again
 
 The dashboard's "Run again" button starts one more nightly scan, which also
@@ -1096,7 +1274,7 @@ permission.
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 8, mode 600
+PASS database: holt.db opens, schema version 9, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```
@@ -1171,8 +1349,11 @@ preflight instead, in this order, and stops at the first problem:
    Holt tightens `holt.db` and any existing `-wal`, `-shm`, and `-journal` files
    to mode `0600`. A symlink at a sidecar path causes an error naming that path.
    `holt-admin check` and `holt-admin migrate` use the same preparation.
-7. The server binds the web socket and any enabled development TCP listener.
-   The agent socket is reserved for the agent hooks issue.
+7. The server binds the web socket, then the agent socket (`0660`, group
+   `agent`; in production the group must exist, or the start exits `78`
+   before anything is created, and `holt` must belong to it, which the unit's
+   `SupplementaryGroups=agent` does), and any enabled development TCP
+   listener.
 8. The server sends readiness through `/usr/bin/systemd-notify`. With
    `Type=notify` and `NotifyAccess=all`, a successful `systemctl start holt`
    means the listeners are ready. `NotifyAccess=all` also lets any process in
@@ -1402,6 +1583,7 @@ so a request without a valid session answers `401`.
 | `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                 | see below                                           |
 | `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                       | see below                                           |
 | `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                               | see below                                           |
+| `hook.event`                | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state (throttled to once per 10s per `(sessionId, event)` when state is unchanged). `target` is the session id  | `event`, `session_id`                               |
 | `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                        | `dispatch_id`                                       |
 | `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                        | `dispatch_id`, `run_id`, `status`, `reason`         |
 | `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                         | `dispatch_id`, `run_id`, `status`, `reason`         |
@@ -1563,18 +1745,18 @@ repeated zone returns `400`. The page has no script, and its
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                   | Notes                                                                               |
-| ----------------------- | ------------------------- | ----------------------------------------------------------------------------------- |
-| `public_origin`         | required                  | exact origin browsers use: `https`, no path, no trailing slash                      |
-| `submit_url`            | `https://me.aadityad.dev` | exact `https` origin of the scout's web page, no path, no trailing slash            |
-| `data_dir`              | `/var/lib/holt`           | absolute path. Holds `holt.db`                                                      |
-| `log_level`             | `info`                    | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                |
-| `listen.web_socket`     | `/run/holt/web.sock`      | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)               |
-| `listen.agent_socket`   | `/run/holt/agent.sock`    | same limit. Must differ from `web_socket` and from its `.lock` file. Not served yet |
-| `listen.dev_tcp`        | `""`                      | development only, see below                                                         |
-| `owner.tailscale_login` | `""`                      | the one Tailscale login allowed to sign in. Empty refuses every sign-in             |
-| `ntfy.base_url`         | `http://127.0.0.1:2586`   | loopback http, or an https origin. No path, user or query                           |
-| `ntfy.topic`            | `""`                      | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it     |
+| Key                     | Default                   | Notes                                                                                  |
+| ----------------------- | ------------------------- | -------------------------------------------------------------------------------------- |
+| `public_origin`         | required                  | exact origin browsers use: `https`, no path, no trailing slash                         |
+| `submit_url`            | `https://me.aadityad.dev` | exact `https` origin of the scout's web page, no path, no trailing slash               |
+| `data_dir`              | `/var/lib/holt`           | absolute path. Holds `holt.db`                                                         |
+| `log_level`             | `info`                    | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                   |
+| `listen.web_socket`     | `/run/holt/web.sock`      | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)                  |
+| `listen.agent_socket`   | `/run/holt/agent.sock`    | same limit. Must differ from `web_socket` and from its `.lock` file. `0660 holt:agent` |
+| `listen.dev_tcp`        | `""`                      | development only, see below                                                            |
+| `owner.tailscale_login` | `""`                      | the one Tailscale login allowed to sign in. Empty refuses every sign-in                |
+| `ntfy.base_url`         | `http://127.0.0.1:2586`   | loopback http, or an https origin. No path, user or query                              |
+| `ntfy.topic`            | `""`                      | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it        |
 
 The `[scout]` section (see [Scout data](#scout-data)):
 
@@ -1688,6 +1870,19 @@ sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p Prote
 
 It must print `agent`.
 
+`RuntimeDirectoryMode=0711` and `SupplementaryGroups=agent` are for the agent
+socket. The agent must be able to traverse `/run/holt` to reach
+`agent.sock`, without being able to list the directory or create, rename or
+remove anything in it, and what is in it decides who gets in: `web.sock` and the lock file are `0600 holt`, which `agent` cannot open,
+and `agent.sock` is `0660 holt:agent`. A file can only be given to a group
+its owner belongs to, so the service runs with the one extra group `agent`.
+That is not a way into the agent's files: `ProtectHome=yes` hides `/home`, the
+clones are group `contrib`, and `/srv/holt/tmux` is `0700 agent`. What it does
+give `holt` is group read of anything else that is group `agent` and not
+private; there is nothing of that kind on the box today (the agent CLIs in
+`/opt/holt/agent-cli`, `root:agent 0750`, are the one case, and they are public
+programs).
+
 `StateDirectoryMode=0700` keeps `/var/lib/holt` private. Without it, systemd
 would use its default of `0755`.
 
@@ -1704,6 +1899,7 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
   NAME                                                        DESCRIPTION                                                                   EXPOSURE
 ✗ RemoveIPC=                                                  Service user may leave SysV IPC objects around                                     0.1
 ✗ RootDirectory=/RootImage=                                   Service runs within the host's root directory                                      0.1
+✗ SupplementaryGroups=                                        Service runs with supplementary groups                                             0.1
 ✓ User=/DynamicUser=                                          Service runs under a static non-root user identity
 ✗ CapabilityBoundingSet=~CAP_SYS_TIME                         Service processes may change the system clock                                      0.2
 ✗ NoNewPrivileges=                                            Service processes may acquire new privileges                                       0.2
@@ -1748,7 +1944,6 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✗ CapabilityBoundingSet=~CAP_SYS_RAWIO                        Service has raw I/O access                                                         0.2
 ✗ CapabilityBoundingSet=~CAP_SYS_PTRACE                       Service has ptrace() debugging abilities                                           0.3
 ✗ CapabilityBoundingSet=~CAP_SYS_(NICE|RESOURCE)              Service has privileges to change resource use parameters                           0.1
-✓ SupplementaryGroups=                                        Service has no supplementary groups
 ✗ DeviceAllow=                                                Service has no device ACL                                                          0.2
 ✓ PrivateTmp=                                                 Service has no access to other software's temporary files
 ✓ ProtectHome=                                                Service has no access to home directories
@@ -1784,7 +1979,7 @@ systemd-analyze security --offline=yes --no-pager deploy/systemd/holt.service
 ✓ RestrictAddressFamilies=~…                                  Service cannot allocate exotic sockets
 ✓ UMask=                                                      Files created by service are accessible only by service's own user by default
 
-→ Overall exposure level for holt.service: 8.0 EXPOSED :-(
+→ Overall exposure level for holt.service: 8.1 EXPOSED :-(
 ```
 
 Offline mode reads the unit file only. It does not see the installed unit, the
@@ -1801,7 +1996,7 @@ MEDIUM (it adds `NoNewPrivileges`, `RestrictSUIDSGID`, `ProtectKernelModules`
 and `ProtectControlGroups`; the agents still need user namespaces, the network
 and `ptrace` for their tools).
 
-The exposure of `holt.service` is 8.0 because this unit sets only the options listed under
+The exposure of `holt.service` is 8.1 because this unit sets only the options listed under
 `systemd hardening` above. It sets no capability bounding set, system call
 filter or namespace restriction, and `NoNewPrivileges` is left off on purpose
 (see the note above). Any of those added later must be tested with the `sudo`
