@@ -1303,7 +1303,12 @@ describe("the session API", () => {
         name: "claude",
         supports_read_only: true,
         problems: [],
+        modes: ["draft", "pair", "own"],
       });
+      expect(listed.providers.find((provider) => provider.name === "codex")?.modes).toEqual([
+        "draft",
+        "pair",
+      ]);
       expect(listed.providers.find((provider) => provider.name === "codex")?.problems).toEqual([
         expect.stringContaining("cannot run own sessions"),
       ]);

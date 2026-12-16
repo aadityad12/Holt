@@ -3,6 +3,7 @@ import type {
   RunAgainResponse,
   RunsResponse,
   ScoutSummaryResponse,
+  SessionsResponse,
   StatusResponse,
 } from "@holt/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -20,12 +21,14 @@ import {
   fetchPending,
   fetchRuns,
   fetchScout,
+  fetchSessions,
   fetchStatus,
   postRunAgain,
   UnauthorizedError,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
+import { PicksList } from "./components/PicksList.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -36,6 +39,7 @@ export interface AppProps {
   loadScout?: (signal: AbortSignal) => Promise<ScoutSummaryResponse>;
   loadRuns?: (signal: AbortSignal) => Promise<RunsResponse>;
   loadPending?: (signal: AbortSignal) => Promise<PendingResponse>;
+  loadSessions?: (signal: AbortSignal) => Promise<SessionsResponse>;
   onRunAgain?: (signal: AbortSignal) => Promise<RunAgainResponse>;
   pendingKeys?: ReadonlySet<string>;
   updateAvailable?: boolean;
@@ -179,19 +183,60 @@ function DashboardPage({
   );
 }
 
-function PicksPage() {
+function PicksPage({
+  scout,
+  scoutError,
+  pending,
+  sessions,
+  sessionsError,
+  onRefreshScout,
+  onRefreshPending,
+  onRefreshSessions,
+  onUnauthorized,
+}: {
+  scout: ScoutSummaryResponse | null;
+  scoutError: boolean;
+  pending: PendingResponse | null;
+  sessions: SessionsResponse | null;
+  sessionsError: boolean;
+  onRefreshScout: () => Promise<void>;
+  onRefreshPending: () => Promise<void>;
+  onRefreshSessions: () => Promise<void>;
+  onUnauthorized: () => void;
+}) {
   return (
     <section aria-labelledby="picks-heading">
       <h1 id="picks-heading" className="page-title">
         Picks
       </h1>
-      <p className="page-lead">Nightly OSS Scout issues ready for triage will appear here.</p>
-      <div className="card">
-        <h2>No picks synced yet</h2>
-        <p className="page-lead">
-          Once scout sync is configured, ranked repositories and drafts appear on this tab.
-        </p>
-      </div>
+      <p className="page-lead">Scout suggestions you can snooze, skip, or start working on.</p>
+      {scout !== null ? (
+        <>
+          {scoutError ? (
+            <div className="feed-notice" role="status">
+              <p>Couldn&apos;t refresh picks.</p>
+            </div>
+          ) : null}
+          <PicksList
+            scout={scout}
+            pending={pending?.pending ?? []}
+            sessions={sessions}
+            sessionsError={sessionsError}
+            onUnauthorized={onUnauthorized}
+            onRefreshScout={() => onRefreshScout()}
+            onRefreshPending={() => onRefreshPending()}
+            onRefreshSessions={() => onRefreshSessions()}
+          />
+        </>
+      ) : scoutError ? (
+        <div className="card">
+          <p className="error-text">Unable to load picks.</p>
+        </div>
+      ) : (
+        <div className="card">
+          <p className="page-lead">Loading picks…</p>
+        </div>
+      )}
     </section>
   );
 }
@@ -247,6 +292,7 @@ function AppShell({
   loadScout,
   loadRuns,
   loadPending,
+  loadSessions,
   onRunAgain,
   pendingKeys,
   updateAvailable = false,
@@ -260,6 +306,8 @@ function AppShell({
   const [scoutError, setScoutError] = useState(false);
   const [runs, setRuns] = useState<RunsResponse | null>(null);
   const [pending, setPending] = useState<PendingResponse | null>(null);
+  const [sessions, setSessions] = useState<SessionsResponse | null>(null);
+  const [sessionsError, setSessionsError] = useState(false);
   const [unauthorized, setUnauthorized] = useState(false);
   // Terminal for this shell: a sibling request that settles later must not bring it back.
   const unauthorizedRef = useRef(false);
@@ -284,6 +332,8 @@ function AppShell({
     setScout(null);
     setRuns(null);
     setPending(null);
+    setSessions(null);
+    setSessionsError(false);
     unauthorizedRef.current = true;
     lifetimeRef.current.abort();
     setUnauthorized(true);
@@ -360,6 +410,49 @@ function AppShell({
     [handleUnauthorized, loadPending],
   );
 
+  const refreshSessions = useCallback(
+    (signal: AbortSignal) => {
+      const runner = loadSessions ?? ((s: AbortSignal) => fetchSessions({ signal: s }));
+      return runner(signal).then(
+        (nextSessions) => {
+          if (!signal.aborted && !unauthorizedRef.current) {
+            setSessions(nextSessions);
+            setSessionsError(false);
+          }
+        },
+        (error: unknown) => {
+          if (signal.aborted || unauthorizedRef.current) {
+            return;
+          }
+          if (error instanceof UnauthorizedError) {
+            handleUnauthorized();
+            return;
+          }
+          setSessionsError(true);
+        },
+      );
+    },
+    [handleUnauthorized, loadSessions],
+  );
+
+  const refreshScoutForPicks = useCallback(async () => {
+    const controller = requestController();
+    await refreshScout(controller.signal);
+    controller.abort();
+  }, [refreshScout, requestController]);
+
+  const refreshPendingForPicks = useCallback(async () => {
+    const controller = requestController();
+    await refreshPending(controller.signal);
+    controller.abort();
+  }, [refreshPending, requestController]);
+
+  const refreshSessionsForPicks = useCallback(async () => {
+    const controller = requestController();
+    await refreshSessions(controller.signal);
+    controller.abort();
+  }, [refreshSessions, requestController]);
+
   useEffect(() => {
     if (unauthorizedRef.current) {
       return undefined;
@@ -391,17 +484,22 @@ function AppShell({
   }, [handleUnauthorized, loadStatus, pathname, requestController]);
 
   useEffect(() => {
-    if (pathname !== "/" || unauthorizedRef.current) {
+    if ((pathname !== "/" && pathname !== "/picks") || unauthorizedRef.current) {
       return undefined;
     }
     const controller = requestController();
     void refreshScout(controller.signal);
-    void refreshRuns(controller.signal);
     void refreshPending(controller.signal);
+    if (pathname === "/") {
+      void refreshRuns(controller.signal);
+    }
+    if (pathname === "/picks") {
+      void refreshSessions(controller.signal);
+    }
     return () => {
       controller.abort();
     };
-  }, [pathname, refreshPending, refreshRuns, refreshScout, requestController]);
+  }, [pathname, refreshPending, refreshRuns, refreshScout, refreshSessions, requestController]);
 
   const nightlyActive = hasActiveNightlyRun(runs);
   const pendingActive = hasActivePendingActions(pending);
@@ -411,7 +509,7 @@ function AppShell({
     const was = wasActiveRef.current;
     wasActiveRef.current = { nightly: nightlyActive, pending: pendingActive };
     const ended = (was.nightly && !nightlyActive) || (was.pending && !pendingActive);
-    if (ended && pathname === "/" && !unauthorizedRef.current) {
+    if (ended && (pathname === "/" || pathname === "/picks") && !unauthorizedRef.current) {
       // Not aborted by the next change: only unmounting or a 401 discards it.
       const controller = requestController();
       void refreshScout(controller.signal).finally(() => controller.abort());
@@ -420,16 +518,23 @@ function AppShell({
 
   // Faster while something runs, but runs started elsewhere must show too.
   useEffect(() => {
-    if (pathname !== "/" || unauthorized) {
+    if ((pathname !== "/" && pathname !== "/picks") || unauthorized) {
       return undefined;
     }
     const controller = requestController();
     const timer = window.setInterval(
       () => {
-        void refreshRuns(controller.signal);
+        if (pathname === "/") {
+          void refreshRuns(controller.signal);
+        }
         void refreshPending(controller.signal);
+        if (pathname === "/picks") {
+          void refreshSessions(controller.signal);
+        }
       },
-      nightlyActive || pendingActive ? ACTIVE_POLL_INTERVAL_MS : IDLE_POLL_INTERVAL_MS,
+      pathname === "/picks" || nightlyActive || pendingActive
+        ? ACTIVE_POLL_INTERVAL_MS
+        : IDLE_POLL_INTERVAL_MS,
     );
     return () => {
       window.clearInterval(timer);
@@ -441,6 +546,7 @@ function AppShell({
     pendingActive,
     refreshPending,
     refreshRuns,
+    refreshSessions,
     requestController,
     unauthorized,
   ]);
@@ -547,7 +653,22 @@ function AppShell({
                 />
               }
             />
-            <Route path="/picks" element={<PicksPage />} />
+            <Route
+              path="/picks"
+              element={
+                <PicksPage
+                  scout={scout}
+                  scoutError={scoutError}
+                  pending={pending}
+                  sessions={sessions}
+                  sessionsError={sessionsError}
+                  onRefreshScout={refreshScoutForPicks}
+                  onRefreshPending={refreshPendingForPicks}
+                  onRefreshSessions={refreshSessionsForPicks}
+                  onUnauthorized={handleUnauthorized}
+                />
+              }
+            />
             <Route path="/work" element={<WorkPage />} />
             <Route path="/work/:id" element={<WorkPage />} />
             <Route path="*" element={<NotFoundPage />} />

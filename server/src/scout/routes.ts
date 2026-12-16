@@ -23,6 +23,13 @@ export type RunsService = Pick<
   "start" | "stop" | "getSnapshot" | "onUpdate" | "pollNow" | "expectRuns"
 >;
 
+export interface ScoutActMeta {
+  /** `snooze_days` from the vendored `act-dispatch.json` contract. */
+  snoozeDays: number;
+  /** The actions Holt may dispatch (`actions.enabled` ∩ contract). */
+  enabledActions: readonly string[];
+}
+
 export interface ScoutServices {
   sync: ScoutSyncService;
   runs: RunsService;
@@ -30,6 +37,8 @@ export interface ScoutServices {
   dataRepo: string;
   /** `submit_url` from the config. */
   submitUrl?: string;
+  /** Contract and config for the Picks screen. */
+  act?: ScoutActMeta;
   /** Current or recent Holt-dispatched nightly run, if tracked. */
   nightlyDispatch?: () => NightlyDispatchDto | null;
 }
@@ -65,7 +74,13 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
   api.get("/scout", { onRequest }, async (_request, reply) => {
     reply.header("cache-control", "no-store");
     const summary = deps.sync.summary();
-    return deps.submitUrl === undefined ? summary : { ...summary, submit_url: deps.submitUrl };
+    return {
+      ...summary,
+      ...(deps.submitUrl === undefined ? {} : { submit_url: deps.submitUrl }),
+      ...(deps.act === undefined
+        ? {}
+        : { snooze_days: deps.act.snoozeDays, enabled_actions: [...deps.act.enabledActions] }),
+    };
   });
 
   api.get<{ Params: { slug: string } }>(
