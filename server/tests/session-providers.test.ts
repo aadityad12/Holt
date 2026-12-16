@@ -139,9 +139,12 @@ read_only_args = ["--full-auto"]
       name: "claude",
       supports_read_only: true,
       problems: [],
+      modes: ["draft", "pair", "own"],
     });
     expect(describeProvider(providers.get("codex")!).problems).toHaveLength(1);
+    expect(describeProvider(providers.get("codex")!).modes).toEqual(["draft", "pair"]);
     expect(describeProvider(providers.get("bad")!).problems).toHaveLength(2);
+    expect(describeProvider(providers.get("bad")!).modes).toEqual(["draft"]);
   });
 
   it("checks a provider against the mode", () => {

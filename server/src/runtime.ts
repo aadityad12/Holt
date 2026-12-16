@@ -7,7 +7,7 @@ import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
 import { createCredentialStatus, loadCredentials, type Credentials } from "./credentials.js";
 import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
-import { effectiveActions } from "./dispatch/contract.js";
+import { ACT_CONTRACT, effectiveActions } from "./dispatch/contract.js";
 import { ActionDispatcher } from "./dispatch/dispatcher.js";
 import { PendingStore, PendingTracker } from "./dispatch/pending.js";
 import { NightlyDispatchStore, RunAgainDispatcher, RunAgainTracker } from "./dispatch/run-again.js";
@@ -421,6 +421,10 @@ export async function startServer(
         runs: runsPoller,
         dataRepo: config.scout.data_repo,
         submitUrl: config.submit_url,
+        act: {
+          snoozeDays: ACT_CONTRACT.snooze_days,
+          enabledActions: [...effectiveActions(config.actions.enabled)],
+        },
         nightlyDispatch: () => nightlyStore.current(),
       },
       actions: { dispatcher, store: pendingStore },

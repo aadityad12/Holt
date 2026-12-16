@@ -137,7 +137,10 @@ export function describeProvider(provider: Provider): SessionProviderDto {
   const problems = (["pair", "own"] as const)
     .map((mode) => modeProblem(provider, mode))
     .filter((problem): problem is string => problem !== undefined);
-  return { name: provider.name, supports_read_only: provider.supportsReadOnly, problems };
+  const modes = (["draft", "pair", "own"] as const).filter(
+    (mode) => modeProblem(provider, mode) === undefined,
+  );
+  return { name: provider.name, supports_read_only: provider.supportsReadOnly, problems, modes };
 }
 
 /**

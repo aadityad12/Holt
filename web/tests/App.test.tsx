@@ -285,8 +285,22 @@ describe("App shell layout, routing, and styles", () => {
     const loadScout = vi
       .fn<() => ReturnType<typeof oneItemScout>>()
       .mockImplementationOnce(oneItemScout)
-      .mockRejectedValueOnce(new Error("offline"));
-    render(<App initialEntries={["/"]} loadStatus={okStatus} loadScout={loadScout} />);
+      .mockImplementationOnce(oneItemScout)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockImplementation(oneItemScout);
+    const loadSessions = vi.fn(async () => ({
+      sessions: [],
+      providers: [{ name: "claude", supports_read_only: false, problems: [] }],
+      max_sessions: 2,
+    }));
+    render(
+      <App
+        initialEntries={["/"]}
+        loadStatus={okStatus}
+        loadScout={loadScout}
+        loadSessions={loadSessions}
+      />,
+    );
     await waitFor(() => {
       expect(screen.getByText("Dashboard item")).toBeTruthy();
     });
