@@ -590,6 +590,23 @@ describe("clean up: refused requests are audited", () => {
       expect(statuses(s)).toEqual([status]);
     });
   });
+
+  it("refuses the agent socket on cleanup and records 403", async () => {
+    await withSessions(
+      async (s) => {
+        const response = await s.h.request({
+          method: "POST",
+          url,
+          headers: json,
+          payload: "{}",
+        });
+        expect(response.statusCode).toBe(403);
+        expect(response.headers["cache-control"]).toBe("no-store");
+        expect(statuses(s)).toEqual([403]);
+      },
+      { isAgentRequest: () => true },
+    );
+  });
 });
 
 describe("GET /api/history", () => {

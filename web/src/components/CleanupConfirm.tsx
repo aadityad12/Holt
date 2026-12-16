@@ -77,7 +77,7 @@ export function CleanupConfirm({ itemKey, busy = false, error, onCleanup }: Clea
         className="cleanup-force"
         onSubmit={(event) => {
           event.preventDefault();
-          if (forceReady) {
+          if (!busy && forceReady) {
             onCleanup({ force: true, confirmKey });
           }
         }}

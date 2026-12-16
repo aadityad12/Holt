@@ -1594,35 +1594,33 @@ def switch_default(directory: str, runner) -> str:
 
 def switch_clone(directory: str, clone_fd: int, git_fd: int, home: str, runner) -> str:
     git_dir = os.path.join(directory, ".git")
-    settings = read_settings(git_fd, git_dir)
-    with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
-        clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
-        # git switch would open a submodule, and read its config, which is the
-        # agent's: a clone that has one is left as it is.
-        if clone.gitlinks():
-            raise Failure("the clone has submodules, so it is not switched")
-        if clone.dirty():
-            raise Failure("the work tree is not clean")
-        current = clone.branch()
-        # Commits made on a detached HEAD have no other name once it moves.
-        if current is None:
-            raise Failure("the clone is on a detached HEAD")
-        default = clone.default_branch()
-        if default is None:
-            raise Failure("the clone has no default branch")
-        if not safe_switch_branch(default):
-            raise Failure("the default branch name cannot be switched to")
-        if current == default:
-            return "already"
-        if not clone.has_local_branch(default):
-            raise Failure("the clone has no local default branch")
-        if clone.tree_has_gitlinks(f"refs/heads/{default}"):
-            raise Failure("the default branch has submodules, so it is not switched to")
-    # Both locks before git touches the work tree, so it is never left half done
-    # because one of them was held.
+    # Both locks before reading or touching the work tree, so nothing can change
+    # HEAD or the index between the safety checks and `git switch`.
     with held_lock(git_fd, git_dir, "index"), held_lock(git_fd, git_dir, "HEAD"):
+        settings = read_settings(git_fd, git_dir)
         with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
             clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
+            # git switch would open a submodule, and read its config, which is the
+            # agent's: a clone that has one is left as it is.
+            if clone.gitlinks():
+                raise Failure("the clone has submodules, so it is not switched")
+            if clone.dirty():
+                raise Failure("the work tree is not clean")
+            current = clone.branch()
+            # Commits made on a detached HEAD have no other name once it moves.
+            if current is None:
+                raise Failure("the clone is on a detached HEAD")
+            default = clone.default_branch()
+            if default is None:
+                raise Failure("the clone has no default branch")
+            if not safe_switch_branch(default):
+                raise Failure("the default branch name cannot be switched to")
+            if current == default:
+                return "already"
+            if not clone.has_local_branch(default):
+                raise Failure("the clone has no local default branch")
+            if clone.tree_has_gitlinks(f"refs/heads/{default}"):
+                raise Failure("the default branch has submodules, so it is not switched to")
             settings_of_switch = ("core.logAllRefUpdates=false", "core.splitIndex=false")
             clone.run(
                 "switch",

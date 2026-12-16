@@ -1032,9 +1032,8 @@ The sessions' audit rows (`target` is the session id) are in
 ### Clean up
 
 `POST /api/sessions/:id/cleanup` needs a signed-in browser, the same Origin
-check as the other session posts, and refuses the agent socket. The History and
-Work pages ask for confirmation before they send it. It refuses, with a plain
-reason, when:
+check as the other session posts, and refuses the agent socket. The Work page
+asks for confirmation before it sends it. It refuses, with a plain reason, when:
 
 - the session is still running (unless the body has `"stopFirst": true`);
 - another session of the same repository or item is active;
@@ -1045,7 +1044,8 @@ reason, when:
   suggestion is `submitting`;
 - a GitHub action for the key is still pending.
 
-A refusal leaves an exited session's pane and its scrollback as they are.
+A safety refusal before cleanup starts leaves an exited session's pane and its
+scrollback as they are.
 
 `"force": true` also needs `"confirmKey"` equal to the session's key. That path
 writes `cleanup.forced` and goes on past a step that fails (the transcript,
