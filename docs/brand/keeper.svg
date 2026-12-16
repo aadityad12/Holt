@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Holt — Keeper</title>
+  <g fill="#528aff">
+    <circle cx="12" cy="18" r="9"/>
+    <circle cx="52" cy="18" r="9"/>
+    <path d="M32 6C13 6 3 23 3 38c0 14 14 21 29 21s29-7 29-21C61 23 51 6 32 6Z"/>
+  </g>
+  <path fill="#e0f5ff" d="M5 38Q15 41 23 34Q32 26 41 34Q49 41 59 38C59 49 47 57 32 57S5 49 5 38Z"/>
+  <g fill="#10234b">
+    <circle cx="18" cy="27" r="3.8"/>
+    <circle cx="46" cy="27" r="3.8"/>
+    <path d="M24 37C24 33 40 33 40 37Q40 40 32 44Q24 40 24 37Z"/>
+  </g>
+</svg>

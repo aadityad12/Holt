@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Holt — Hearth</title>
+  <path fill="#ff9447" d="M4 30Q4 27 7 24L28 6Q32 3 36 6L57 24Q60 27 60 30V52Q60 59 53 59H11Q4 59 4 52Z"/>
+  <path fill="none" stroke="#361d18" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" d="m18 29 9 8-9 8m16 0h12"/>
+</svg>
