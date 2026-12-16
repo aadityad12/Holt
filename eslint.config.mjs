@@ -138,7 +138,13 @@ function sinkSelectorRules() {
 
 export default tseslint.config(
   {
-    ignores: ["**/dist/**", "**/node_modules/**", "**/coverage/**"],
+    ignores: [
+      "**/dist/**",
+      "**/node_modules/**",
+      "**/coverage/**",
+      "**/test-results/**",
+      "**/playwright-report/**",
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -169,7 +175,14 @@ export default tseslint.config(
     },
   },
   {
-    files: ["server/**/*.ts", "shared/**/*.ts", "scripts/**/*.{js,mjs}", "*.config.{js,mjs,ts}"],
+    files: [
+      "web/e2e/**/*.mjs",
+      "web/playwright.config.ts",
+      "server/**/*.ts",
+      "shared/**/*.ts",
+      "scripts/**/*.{js,mjs}",
+      "*.config.{js,mjs,ts}",
+    ],
     languageOptions: {
       globals: {
         ...globals.node,
