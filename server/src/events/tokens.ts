@@ -81,16 +81,16 @@ export class SessionTokens {
 
   /** Ends a session's token. Safe to call again, and for a session that never had one. */
   revoke(sessionId: string): void {
-    const live = this.liveTokens.get(sessionId);
-    if (live !== undefined) {
-      forgetSecret(live);
-      this.liveTokens.delete(sessionId);
-    }
     this.db
       .prepare(
         "UPDATE session_tokens SET revoked_at = ? WHERE session_id = ? AND revoked_at IS NULL",
       )
       .run(new Date(this.now()).toISOString(), sessionId);
+    const live = this.liveTokens.get(sessionId);
+    if (live !== undefined) {
+      forgetSecret(live);
+      this.liveTokens.delete(sessionId);
+    }
   }
 
   /** Which session a presented token belongs to, if it is live. */

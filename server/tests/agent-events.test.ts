@@ -888,6 +888,8 @@ describe("real session exit notification", () => {
       });
       s.addItem(KEY);
       s.addItem(OTHER_KEY, { mode: "pair" });
+      const thirdKey = "o/t#9";
+      s.addItem(thirdKey);
 
       // Draft session with no viewer exits on its own -> "Session finished".
       const draftOutcome = await manager.start(
@@ -912,6 +914,19 @@ describe("real session exit notification", () => {
       await manager.tick();
       await notifier.idle();
       expect(manager.get(pairOutcome.session.id)?.status).toBe("exited");
+      expect(sent).toEqual(["Session finished"]);
+
+      // Draft session stopped by the owner -> nothing sent.
+      const stoppedOutcome = await manager.start(
+        { key: thirdKey, provider: "claude" },
+        { actor: "owner" },
+      );
+      if (!stoppedOutcome.ok) throw new Error(stoppedOutcome.error);
+      const stopResult = await manager.stop(stoppedOutcome.session.id, { actor: "owner" });
+      expect(stopResult.ok).toBe(true);
+      await manager.tick();
+      await notifier.idle();
+      expect(manager.get(stoppedOutcome.session.id)?.status).toBe("ended");
       expect(sent).toEqual(["Session finished"]);
     });
   });
