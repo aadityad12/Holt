@@ -4,7 +4,8 @@ import { z } from "zod";
 z.config({ jitless: true });
 
 /**
- * The terminal's WebSocket protocol (`GET /ws/terminal/:sessionId`).
+ * The terminal's WebSocket protocol (`GET /ws/terminal/:sessionId` and
+ * `GET /ws/owner-shell`).
  *
  * Binary frames carry raw terminal bytes: server to client, the output of the
  * session's one shared PTY; client to server, keyboard input. Text frames
@@ -28,6 +29,8 @@ export const TERMINAL_CLOSE_IDLE = 4408;
 export const TERMINAL_CLOSE_SESSION_ENDED = 4410;
 /** The viewer's sign-in ended: do not reconnect. */
 export const TERMINAL_CLOSE_SIGNED_OUT = 4401;
+/** A check refused the terminal after the upgrade: do not reconnect. */
+export const TERMINAL_CLOSE_REFUSED = 4403;
 /** The server is shutting down: reconnect. */
 export const TERMINAL_CLOSE_SHUTDOWN = 1001;
 

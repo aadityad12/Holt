@@ -56,6 +56,16 @@ own_check_interval_ms = 300000      # how often the clone of an own session is c
 # viewer that connects later (or after a restart of the browser) sees it.
 ring_bytes = 2097152                # 2 MiB; 65536 to 67108864
 
+# A terminal that runs as your own Linux login, beside the agent's terminal in
+# the work view, so you can push and post yourself (docs/operations.md, "Owner
+# shell"). Off by default. After turning it on, run deploy/provision.sh again,
+# which installs its tmux unit and sudo rule, then restart holt.
+[owner_shell]
+enabled = false
+unix_user = ""                      # your login user; not root, holt or agent
+max_session_age_hours = 12          # 1 to 168: an older sign-in must pair again
+socket_dir = "/srv/holt/owner-tmux" # fixed: ownerctl and its unit use this path
+
 # One table per provider. `argv` is the program and its fixed arguments, run
 # with no shell. `prompt` is added as the last argument ({key} is the item's
 # key, such as owner/repo#12). A pair or own session is refused for a provider

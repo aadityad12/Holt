@@ -1177,3 +1177,152 @@ a {
   margin-top: 0.5rem;
   font-size: 0.875rem;
 }
+
+/* The work view: the briefing beside the terminals. */
+.work-view {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.work-view > .card,
+.work-columns > .card {
+  margin: 0;
+}
+
+.work-actions,
+.work-briefing-head,
+.work-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.work-actions {
+  margin-top: 0.75rem;
+}
+
+.work-notice,
+.work-shell-banner {
+  margin: 0.75rem 0;
+  padding: 0.625rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.work-shell-banner p,
+.work-shell-banner ul {
+  margin: 0.25rem 0;
+}
+
+.work-shell-banner code,
+.work-findings code,
+.work-command {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.work-columns {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.work-columns > * {
+  min-width: 0;
+}
+
+.work-briefing {
+  overflow-wrap: anywhere;
+}
+
+.work-key {
+  margin: 0 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.work-field-tag .safe-markdown p {
+  margin: 0;
+}
+
+.work-briefing-head h2 {
+  margin: 0;
+}
+
+.work-briefing-toggle {
+  display: none;
+  margin-left: auto;
+}
+
+.work-briefing-section h3 {
+  margin: 0.875rem 0 0.25rem;
+  font-size: 0.8125rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.work-tabs {
+  margin-bottom: 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.work-tab {
+  min-height: 2.5rem;
+  padding: 0 0.875rem;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.work-tab[aria-selected="true"] {
+  border-bottom-color: var(--blue);
+  color: var(--ink);
+}
+
+@media (min-width: 1000px) {
+  .work-columns {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: start;
+  }
+
+  .work-briefing {
+    max-height: 85vh;
+    overflow-y: auto;
+  }
+}
+
+/* A phone: the briefing is a drawer above the terminal, which fills the screen
+   and keeps the extra keys in view. */
+@media (max-width: 640px) {
+  .work-briefing-toggle {
+    display: inline-block;
+  }
+
+  .work-briefing-body {
+    display: none;
+  }
+
+  .work-briefing[data-open="true"] .work-briefing-body {
+    display: block;
+    max-height: 50vh;
+    overflow-y: auto;
+  }
+
+  .work-terminals {
+    padding: 0.5rem;
+  }
+
+  .work-terminals .terminal-screen {
+    min-height: 10rem;
+    height: calc(100vh - 20rem);
+    height: calc(100dvh - 20rem);
+  }
+}

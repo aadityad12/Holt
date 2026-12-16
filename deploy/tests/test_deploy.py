@@ -38,6 +38,9 @@ HOLT_ADMIN = FILES / "holt-admin"
 VERIFY_BOUNDARY = DEPLOY / "verify-boundary.sh"
 ASKPASS = DEPLOY / "bin" / "holt-askpass"
 HOLTGIT = DEPLOY / "bin" / "holtgit"
+OWNERCTL = FILES / "ownerctl"
+OWNER_SUDOERS = FILES / "holt-ownerctl.sudoers"
+OWNER_UNIT = DEPLOY / "systemd" / "holt-owner-shell.service"
 
 
 def load_script_module(name: str, path: Path):
@@ -939,7 +942,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-owner-shell)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()
@@ -5431,6 +5434,701 @@ class TranscriptSafetyTest(unittest.TestCase):
             finally:
                 os.umask(old_umask)
                 os.close(fd)
+
+OWNERCTL_INSTALLED = "/usr/local/libexec/holt/ownerctl"
+
+
+def bash_functions(path: Path, *names: str) -> str:
+    """The text of these functions of a shell script."""
+    source = path.read_text()
+    found = []
+    for name in names:
+        match = re.search(rf"^{name}\(\) \{{.*?^\}}\n", source, re.MULTILINE | re.DOTALL)
+        assert match is not None, f"{path.name} has no function {name}"
+        found.append(match.group(0))
+    return "".join(found)
+
+
+class OwnerctlTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.ownerctl = load_script_module("ownerctl", OWNERCTL)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = os.path.realpath(temporary.name)
+        self.socket_dir = os.path.join(self.tmp, "owner-tmux")
+        os.mkdir(self.socket_dir, 0o700)
+        self.ownerctl.SOCKET_DIR = self.socket_dir
+
+    def run_main(self, argv: list[str]) -> tuple[int, str, list]:
+        """main() with exec and no_new_privs recorded instead of done."""
+        calls: list = []
+        error = io.StringIO()
+        with (
+            mock.patch.object(
+                self.ownerctl, "set_no_new_privs", lambda: calls.append("no_new_privs")
+            ),
+            mock.patch.object(self.ownerctl.os, "execve", lambda *a: calls.append(a)),
+            contextlib.redirect_stderr(error),
+        ):
+            code = self.ownerctl.main(argv)
+        return code, error.getvalue(), calls
+
+    def test_is_an_isolated_python_script_on_the_fixed_paths(self) -> None:
+        source = OWNERCTL.read_text()
+        self.assertEqual(source.splitlines()[0], "#!/usr/bin/python3 -I")
+        self.assertTrue(os.access(OWNERCTL, os.X_OK))
+        module = load_script_module("ownerctl_paths", OWNERCTL)
+        self.assertEqual(module.SOCKET_DIR, "/srv/holt/owner-tmux")
+        self.assertEqual(module.TMUX, "/usr/bin/tmux")
+        self.assertEqual(module.TMUX_CONF, "/etc/holt/tmux.conf")
+        for forbidden in ["subprocess", "os.system", "shell=True"]:
+            self.assertNotIn(forbidden, source)
+
+    def test_refuses_everything_but_attach_with_no_argument(self) -> None:
+        for argv in [
+            [],
+            ["ping"],
+            ["Attach"],
+            ["attach\n"],
+            [" attach"],
+            ["attach;id"],
+            ["attach", ""],
+            ["attach", "owner-shell"],
+            ["attach", "-t", "x"],
+            ["--", "attach"],
+            ["--help"],
+        ]:
+            with self.subTest(argv=argv):
+                code, error, calls = self.run_main(argv)
+                self.assertEqual(code, 2)
+                self.assertIn("the only command is: attach", error)
+                self.assertEqual(calls, [])
+                result = subprocess.run(
+                    [sys.executable, "-I", str(OWNERCTL), *argv],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    @unittest.skipIf(os.getuid() == 0, "ownerctl refuses root")
+    def test_attaches_without_starting_a_server_after_no_new_privs(self) -> None:
+        with mock.patch.dict(os.environ, {"TERM": "screen-256color", "SECRET": "x", "TMUX": "y"}):
+            code, _, calls = self.run_main(["attach"])
+        self.assertEqual(code, 1, "execve was stubbed, so main went on")
+        self.assertEqual(calls[0], "no_new_privs")
+        program, args, env = calls[1]
+        self.assertEqual(program, "/usr/bin/tmux")
+        self.assertEqual(
+            args,
+            [
+                "/usr/bin/tmux",
+                "-N",
+                "-f",
+                "/etc/holt/tmux.conf",
+                "-S",
+                f"{self.socket_dir}/sock",
+                "attach-session",
+                "-t",
+                "owner-shell",
+            ],
+        )
+        self.assertEqual(
+            env, {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TERM": "screen-256color"}
+        )
+        for term in ["", "x y", "$(id)", "a" * 65]:
+            with self.subTest(term=term), mock.patch.dict(os.environ, {"TERM": term}):
+                self.assertEqual(self.ownerctl.attach_env()["TERM"], "xterm-256color")
+
+    def test_refuses_root_holt_and_agent_under_any_name(self) -> None:
+        ownerctl = self.ownerctl
+
+        def account(name: str, uid: int):
+            return mock.Mock(pw_name=name, pw_uid=uid)
+
+        def no_such(name: str):
+            raise KeyError(name)
+
+        cases = [
+            ("uid 0", 0, account("toor", 0), no_such),
+            ("named holt", 990, account("holt", 990), no_such),
+            ("named agent", 991, account("agent", 991), no_such),
+            ("another name for agent", 991, account("alias", 991), lambda n: account(n, 991)),
+        ]
+        for label, uid, entry, by_name in cases:
+            with (
+                self.subTest(label),
+                mock.patch.object(ownerctl.os, "getuid", return_value=uid),
+                mock.patch.object(ownerctl.os, "geteuid", return_value=uid),
+                mock.patch.object(ownerctl.pwd, "getpwuid", return_value=entry),
+                mock.patch.object(ownerctl.pwd, "getpwnam", by_name),
+            ):
+                code, error, calls = self.run_main(["attach"])
+                self.assertEqual((code, calls), (1, []))
+                self.assertIn("will not run as root, holt or agent", error)
+        with mock.patch.object(ownerctl.pwd, "getpwuid", side_effect=KeyError(1)):
+            code, error, calls = self.run_main(["attach"])
+            self.assertEqual((code, calls), (1, []))
+            self.assertIn("no account", error)
+
+    @unittest.skipIf(os.getuid() == 0, "ownerctl refuses root")
+    def test_refuses_a_socket_folder_that_is_not_the_owners_alone(self) -> None:
+        def refused(expected: str) -> None:
+            code, error, calls = self.run_main(["attach"])
+            self.assertEqual((code, calls), (1, []), error)
+            self.assertIn(expected, error)
+
+        for mode in [0o750, 0o770, 0o707, 0o701, 0o2710]:
+            with self.subTest(mode=oct(mode)):
+                os.chmod(self.socket_dir, mode)
+                refused("closed to everyone else")
+        os.chmod(self.socket_dir, 0o700)
+        with mock.patch.object(self.ownerctl.os, "fstat") as fstat:
+            fstat.return_value = mock.Mock(st_uid=os.getuid() + 1, st_mode=stat.S_IFDIR | 0o700)
+            refused("must belong to this user")
+        real = self.socket_dir
+        link = os.path.join(self.tmp, "link")
+        os.symlink(real, link)
+        plain = os.path.join(self.tmp, "file")
+        Path(plain).write_text("")
+        for path, expected in [
+            (link, "is not a real directory"),
+            (plain, "is not a real directory"),
+            (os.path.join(self.tmp, "missing"), "does not exist"),
+        ]:
+            with self.subTest(path=path):
+                self.ownerctl.SOCKET_DIR = path
+                refused(expected)
+
+    @unittest.skipUnless(sys.platform == "linux", "PR_SET_NO_NEW_PRIVS is Linux's")
+    def test_sets_no_new_privs_for_real(self) -> None:
+        script = (
+            "import importlib.machinery, sys\n"
+            "m = importlib.machinery.SourceFileLoader('ownerctl', sys.argv[1]).load_module()\n"
+            "m.set_no_new_privs()\n"
+            "print([l for l in open('/proc/self/status') if l.startswith('NoNewPrivs')][0])\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(OWNERCTL)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(result.stdout.split(), ["NoNewPrivs:", "1"])
+        with mock.patch.object(self.ownerctl.ctypes, "CDLL") as libc:
+            libc.return_value.prctl.return_value = -1
+            with self.assertRaisesRegex(self.ownerctl.Failure, "no_new_privs"):
+                self.ownerctl.set_no_new_privs()
+
+    @unittest.skipUnless(sys.platform == "linux" and os.getuid() != 0, "needs Linux, not root")
+    def test_really_execs_the_program_with_no_new_privs(self) -> None:
+        fake = os.path.join(self.tmp, "tmux")
+        Path(fake).write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@"\ngrep NoNewPrivs /proc/self/status\nenv | sort\n'
+        )
+        os.chmod(fake, 0o755)
+        script = (
+            "import importlib.machinery, sys\n"
+            "m = importlib.machinery.SourceFileLoader('ownerctl', sys.argv[1]).load_module()\n"
+            "m.TMUX, m.SOCKET_DIR = sys.argv[2], sys.argv[3]\n"
+            "sys.exit(m.main(['attach']))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(OWNERCTL), fake, self.socket_dir],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={"TERM": "xterm", "SECRET": "x", "PATH": "/usr/bin:/bin"},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[:4], ["-N", "-f", "/etc/holt/tmux.conf", "-S"])
+        self.assertIn("NoNewPrivs:\t1", lines)
+        self.assertIn("TERM=xterm", lines)
+        self.assertNotIn("SECRET=x", lines)
+
+
+class OwnerShellSudoersTest(unittest.TestCase):
+    def rules(self) -> list[str]:
+        return [
+            line.strip()
+            for line in OWNER_SUDOERS.read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")
+        ]
+
+    def test_allows_ownerctl_attach_and_nothing_else(self) -> None:
+        self.assertEqual(
+            self.rules(), [f"holt ALL=(@OWNER_USER@) NOPASSWD: {OWNERCTL_INSTALLED} attach"]
+        )
+        for unwanted in ["*", "ALL:ALL", "(ALL", "(root", "SETENV"]:
+            self.assertNotIn(unwanted, self.rules()[0])
+
+    def test_is_rendered_with_the_owners_name_and_passes_visudo(self) -> None:
+        rendered = OWNER_SUDOERS.read_text().replace("@OWNER_USER@", "aadi")
+        self.assertNotIn("@", rendered)
+        if shutil.which("visudo") is None:
+            self.skipTest("needs visudo")
+        with tempfile.NamedTemporaryFile("w", delete=False) as file:
+            file.write(rendered)
+        self.addCleanup(os.unlink, file.name)
+        result = subprocess.run(
+            ["visudo", "-cf", file.name], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_the_server_runs_the_command_the_rule_names(self) -> None:
+        server = DEPLOY.parent / "server" / "src"
+        self.assertIn(
+            f'OWNERCTL_PATH = "{OWNERCTL_INSTALLED}"',
+            (server / "owner-shell" / "pty.ts").read_text(),
+        )
+        self.assertIn(
+            '["-n", "-u", unixUser, OWNERCTL_PATH, "attach"]',
+            (server / "owner-shell" / "pty.ts").read_text(),
+        )
+        self.assertIn(
+            'OWNER_SHELL_SOCKET_DIR = "/srv/holt/owner-tmux"', (server / "config.ts").read_text()
+        )
+
+
+class OwnerShellUnitTest(unittest.TestCase):
+    def test_runs_the_owners_tmux_server_in_a_unit_of_its_own(self) -> None:
+        settings = unit_settings(OWNER_UNIT)
+        self.assertEqual(settings["User"], ["@OWNER_USER@"])
+        self.assertEqual(settings["Type"], ["forking"])
+        self.assertEqual(settings["KillMode"], ["control-group"])
+        self.assertEqual(settings["Restart"], ["always"])
+        self.assertEqual(settings["WantedBy"], ["multi-user.target"])
+        self.assertEqual(
+            settings["ExecStart"],
+            [
+                "/usr/bin/tmux -f /etc/holt/tmux.conf -S /srv/holt/owner-tmux/sock"
+                " new-session -d -s owner-shell \\; set-option -s exit-empty on"
+                " \\; set-option -g remain-on-exit off"
+            ],
+        )
+        # The owner's own shell: none of the service's sandbox, and no part of it.
+        for key in ["NoNewPrivileges", "ProtectHome", "ProtectSystem", "PrivateTmp"]:
+            self.assertNotIn(key, settings)
+        self.assertNotIn("owner-shell", UNIT.read_text())
+        self.assertNotIn("owner-tmux", UNIT.read_text())
+
+    @unittest.skipIf(shutil.which("tmux") is None, "needs tmux")
+    def test_the_command_line_gives_a_shell_that_ends_the_server_on_exit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            socket_path = os.path.join(directory, "sock")
+            env = {**os.environ, "SHELL": "/bin/sh", "TERM": "xterm-256color"}
+            env.pop("TMUX", None)
+
+            def tmux(*args: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["tmux", "-f", str(TMUX_CONF), "-S", socket_path, *args],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    env=env,
+                    timeout=20,
+                )
+
+            self.addCleanup(tmux, "kill-server")
+            # What ownerctl runs: with no server, -N starts none.
+            self.assertNotEqual(tmux("-N", "attach-session", "-t", "owner-shell").returncode, 0)
+            self.assertNotEqual(tmux("-N", "list-sessions").returncode, 0)
+
+            command = unit_settings(OWNER_UNIT)["ExecStart"][0].split()
+            started = command[command.index("new-session") :]
+            result = tmux(*[";" if word == "\\;" else word for word in started])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            listed = tmux("-N", "list-sessions", "-F", "#{session_name}")
+            self.assertEqual(listed.stdout.split(), ["owner-shell"])
+            tmux("send-keys", "-t", "owner-shell", "exit", "Enter")
+            for _ in range(200):
+                if tmux("-N", "list-sessions").returncode != 0:
+                    break
+                time.sleep(0.05)
+            else:
+                self.fail("the server stayed up after the shell exited")
+
+
+class OwnerShellProvisionTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(os.path.realpath(temporary.name))
+        (self.tmp / "work").mkdir()
+        self.config = self.tmp / "config.toml"
+        self.unit = self.tmp / "holt-owner-shell.service"
+        self.sudoers = self.tmp / "sudoers-holt-ownerctl"
+
+    def enable(self, user: str = "aadi") -> None:
+        self.config.write_text(f'[owner_shell]\nenabled = true\nunix_user = "{user}"\n')
+
+    def run_step(self, **stubbed: str) -> list[str]:
+        """step_owner_shell with every system call stubbed; only temporary files change."""
+        stubs = r"""
+set -euo pipefail
+STATUS=unchanged
+WARNINGS=()
+die() { echo "die: $*"; exit 1; }
+changed() { [[ $STATUS == skipped ]] || STATUS=changed; }
+skipped() { STATUS=skipped; WARNINGS+=("$1"); }
+refuse_symlink() { [[ ! -L $1 ]] || die "symlink $1"; }
+ensure_dir() { echo "ensure_dir $*"; }
+ensure_file() {
+  if ! cmp -s "$1" "$2"; then
+    cp "$1" "$2"
+    changed
+  fi
+  echo "ensure_file ${*:2}"
+}
+id() {
+  local flag= name
+  [[ $1 != -* ]] || { flag=$1; shift; }
+  name=$1
+  grep -qw -- "$name" <<<"$KNOWN_USERS" || return 1
+  case $flag in
+    -u) echo "$STUB_UID" ;;
+    -gn) echo "$name" ;;
+    -nG) echo "$STUB_GROUPS" ;;
+  esac
+}
+usermod() { echo "usermod $*"; }
+getfacl() { printf '%s\n' "$STUB_ACL"; }
+setfacl() { echo "setfacl $*"; }
+# The script sends what these print to /dev/null: record on a descriptor of their own.
+exec 3>&1
+visudo() { echo "visudo $1" >&3; return "$STUB_VISUDO"; }
+systemctl() {
+  case $1 in
+    is-enabled) [[ $STUB_ENABLED == 1 ]] ;;
+    is-active) [[ $STUB_ACTIVE == 1 ]] ;;
+    *) echo "systemctl $*" >&3 ;;
+  esac
+}
+"""
+        variables = "".join(
+            f"{name}={value}\n"
+            for name, value in {
+                "HOLT_CONFIG": self.config,
+                "OWNER_SOCKET_DIR": self.tmp / "owner-tmux",
+                "OWNER_SHELL_UNIT": self.unit,
+                "OWNER_SHELL_SUDOERS": self.sudoers,
+                "SYSTEMD_FILES_DIR": DEPLOY / "systemd",
+                "FILES_DIR": FILES,
+                "TMP_DIR": self.tmp / "work",
+                "OWNER": "aadi",
+            }.items()
+        )
+        functions = bash_functions(
+            PROVISION, "owner_shell_setting", "remove_owner_shell_bridge", "step_owner_shell"
+        )
+        script = (
+            stubs
+            + variables
+            + functions
+            + 'step_owner_shell\necho "status $STATUS"\n'
+            + 'for warning in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "warning: $warning"; done\n'
+        )
+        env = {
+            **os.environ,
+            "KNOWN_USERS": "aadi sam root holt agent",
+            "STUB_UID": "1000",
+            "STUB_GROUPS": "aadi sudo",
+            "STUB_ACL": "user::rwx",
+            "STUB_VISUDO": "0",
+            "STUB_ENABLED": "0",
+            "STUB_ACTIVE": "0",
+            **stubbed,
+        }
+        result = subprocess.run(
+            ["bash", "-c", script], capture_output=True, text=True, check=False, env=env
+        )
+        return [line.replace(str(self.tmp), "TMP") for line in result.stdout.splitlines()]
+
+    def test_is_a_step_after_tmux_and_ownerctl_is_installed_with_the_bridge(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn("step tmux step_tmux\nstep owner-shell step_owner_shell\n", source)
+        self.assertIn(
+            f'ensure_file "$FILES_DIR/ownerctl" {OWNERCTL_INSTALLED} root root 0755',
+            bash_functions(PROVISION, "step_bridge"),
+        )
+        self.assertIn("HOLT_CONFIG=/etc/holt/config.toml\n", source)
+        self.assertIn("OWNER_SHELL_SUDOERS=/etc/sudoers.d/holt-ownerctl\n", source)
+        self.assertIn("OWNER_SOCKET_DIR=/srv/holt/owner-tmux\n", source)
+        # A restart ends the owner's shell.
+        self.assertNotRegex(source, r"(?m)^\s*systemctl\s+(restart|stop)\s+holt-owner-shell")
+
+    def test_installs_nothing_while_the_shell_is_off(self) -> None:
+        for label, text in [
+            ("no config", None),
+            ("no table", 'public_origin = "x"\n'),
+            ("disabled", '[owner_shell]\nenabled = false\nunix_user = "aadi"\n'),
+            ("not a boolean", '[owner_shell]\nenabled = "yes"\nunix_user = "aadi"\n'),
+            ("not a table", "owner_shell = 1\n"),
+        ]:
+            with self.subTest(label):
+                self.config.unlink(missing_ok=True)
+                if text is not None:
+                    self.config.write_text(text)
+                self.assertEqual(self.run_step(), ["status unchanged"])
+                self.assertFalse(self.unit.exists())
+                self.assertFalse(self.sudoers.exists())
+
+    def test_sets_up_the_folder_the_server_and_then_the_rule(self) -> None:
+        self.enable()
+        lines = self.run_step()
+        self.assertEqual(
+            lines,
+            [
+                "usermod -aG contrib aadi",
+                "setfacl -m u:aadi:--x /etc/holt",
+                "ensure_dir TMP/owner-tmux aadi aadi 700",
+                "ensure_file TMP/holt-owner-shell.service root root 0644",
+                "systemctl daemon-reload",
+                "systemctl enable holt-owner-shell",
+                "systemctl start holt-owner-shell",
+                "visudo -cqf",
+                "ensure_file TMP/sudoers-holt-ownerctl root root 0440",
+                "visudo -cq",
+                "status changed",
+            ],
+        )
+        self.assertIn("User=aadi\n", self.unit.read_text())
+        self.assertNotIn("@OWNER_USER@", self.unit.read_text())
+        self.assertIn(
+            f"holt ALL=(aadi) NOPASSWD: {OWNERCTL_INSTALLED} attach\n", self.sudoers.read_text()
+        )
+
+    def test_a_second_run_changes_and_restarts_nothing(self) -> None:
+        self.enable()
+        self.run_step()
+        lines = self.run_step(
+            STUB_GROUPS="aadi contrib",
+            STUB_ACL="user:aadi:--x",
+            STUB_ENABLED="1",
+            STUB_ACTIVE="1",
+        )
+        self.assertEqual(lines[-1], "status unchanged", lines)
+        self.assertFalse([line for line in lines if line.startswith("systemctl")], lines)
+
+    def test_warns_instead_of_restarting_a_running_shell(self) -> None:
+        self.enable("sam")
+        self.unit.write_text("old\n")
+        lines = self.run_step(STUB_ENABLED="1", STUB_ACTIVE="1")
+        self.assertIn("systemctl daemon-reload", lines)
+        self.assertFalse(
+            [line for line in lines if re.match(r"systemctl (re)?start", line)], lines
+        )
+        self.assertTrue(any("restart holt-owner-shell" in line for line in lines), lines)
+        self.assertTrue(any("HOLT_OWNER=sam" in line for line in lines), lines)
+
+    def test_refuses_a_user_that_is_not_the_owners_own_login(self) -> None:
+        for user in ["root", "holt", "agent", "a;id", "A", "-x", "", "x y", "ALL"]:
+            with self.subTest(user=user):
+                self.enable(user)
+                lines = self.run_step()
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn("must be your own login user", lines[0])
+        self.enable("nobody-here")
+        self.assertIn("does not exist", self.run_step()[0])
+        self.enable()
+        self.assertIn("is root under another name", self.run_step(STUB_UID="0")[0])
+        self.assertFalse(self.sudoers.exists())
+        self.assertFalse(self.unit.exists())
+
+    def test_installs_no_rule_that_visudo_rejects(self) -> None:
+        self.enable()
+        lines = self.run_step(STUB_VISUDO="1")
+        self.assertIn("did not pass visudo", lines[-1])
+        self.assertFalse(self.sudoers.exists())
+
+    def test_turning_it_off_removes_the_rule_and_leaves_the_shell_running(self) -> None:
+        self.config.write_text("[owner_shell]\nenabled = false\n")
+        self.unit.write_text("unit\n")
+        self.sudoers.write_text("rule\n")
+        lines = self.run_step(STUB_ENABLED="1", STUB_ACTIVE="1")
+        self.assertFalse(self.sudoers.exists())
+        self.assertEqual(lines[:2], ["systemctl disable holt-owner-shell", "status changed"])
+        self.assertTrue(any("systemctl stop holt-owner-shell" in line for line in lines), lines)
+
+    def test_changes_nothing_when_the_config_cannot_be_read(self) -> None:
+        self.config.write_text("[owner_shell\n")
+        self.sudoers.write_text("rule\n")
+        lines = self.run_step()
+        self.assertEqual(lines[0], "status skipped", lines)
+        self.assertIn("cannot be read as TOML", lines[1])
+        self.assertTrue(self.sudoers.exists())
+
+
+class VerifyBoundaryOwnerShellTest(unittest.TestCase):
+    RULE = f"holt ALL=(aadi) NOPASSWD: {OWNERCTL_INSTALLED} attach"
+
+    def run_checks(self, **overrides: str) -> list[str]:
+        source = VERIFY_BOUNDARY.read_text()
+        start = source.index("# begin check_owner_shell")
+        block = source[start : source.index("# end check_owner_shell", start)]
+        helpers = "FAILED=0\n" + "".join(
+            re.search(rf"^{name}\(\).*?(?:^\}}\n|\}}\n)", source, re.MULTILINE | re.DOTALL).group(0)
+            for name in ["pass", "fail", "expect_ok", "expect_fail"]
+        )
+        stubs = r"""
+set -uo pipefail
+sudo() {
+  case $1 in
+    sed) [[ $STUB_INSTALLED == 1 ]] && echo aadi ;;
+    test) [[ $STUB_INSTALLED == 1 ]] ;;
+    stat)
+      case $4 in
+        */ownerctl) echo "$STUB_OWNERCTL_STAT" ;;
+        */owner-tmux) echo "$STUB_DIR_STAT" ;;
+        *) echo "$STUB_RULES_STAT" ;;
+      esac
+      ;;
+    visudo) return 0 ;;
+    grep) printf '%s\n' "$STUB_RULES" ;;
+  esac
+}
+as_agent() {
+  case "$*" in
+    *" sudo -n -u "*) echo "$STUB_AGENT_SUDO_OUT"; return "$STUB_AGENT_SUDO_RC" ;;
+    *" ls "*) echo "$STUB_LS_OUT"; return "$STUB_LS_RC" ;;
+    *" tmux -S "*) echo "$STUB_TMUX_OUT"; return "$STUB_TMUX_RC" ;;
+    *) return "$STUB_AGENT_CTL_RC" ;;
+  esac
+}
+as_holt() {
+  local args="$*"
+  case $args in
+    "sudo -n -u aadi id"*) return "$STUB_HOLT_ID_RC" ;;
+    "sudo -n -l -u aadi /usr/local/libexec/holt/ownerctl attach") return "$STUB_HOLT_ATTACH_RC" ;;
+    *) return "$STUB_HOLT_OTHER_RC" ;;
+  esac
+}
+getent() { echo "$2:x:1000:1000::/home/$2:/bin/bash"; }
+id() { echo aadi; }
+systemctl() {
+  case $1 in
+    is-active) return "$STUB_UNIT_ACTIVE" ;;
+    show) echo "$STUB_UNIT_USER" ;;
+  esac
+}
+"""
+        env = {
+            **os.environ,
+            "STUB_INSTALLED": "1",
+            "STUB_OWNERCTL_STAT": "regular file 755 root:root",
+            "STUB_DIR_STAT": "directory 700 aadi",
+            "STUB_RULES_STAT": "440 root:root",
+            "STUB_RULES": self.RULE,
+            "STUB_AGENT_CTL_RC": "1",
+            "STUB_AGENT_SUDO_OUT": "sudo: a password is required",
+            "STUB_AGENT_SUDO_RC": "1",
+            "STUB_LS_OUT": "ls: cannot open directory '/home/aadi': Permission denied",
+            "STUB_LS_RC": "2",
+            "STUB_TMUX_OUT": "error connecting to sock (Permission denied)",
+            "STUB_TMUX_RC": "1",
+            "STUB_HOLT_ID_RC": "1",
+            "STUB_HOLT_ATTACH_RC": "0",
+            "STUB_HOLT_OTHER_RC": "1",
+            "STUB_UNIT_ACTIVE": "0",
+            "STUB_UNIT_USER": "aadi",
+            **overrides,
+        }
+        result = subprocess.run(
+            ["bash", "-c", stubs + helpers + block + "check_owner_shell\n"],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(result.stderr, "")
+        return result.stdout.splitlines()
+
+    def failed(self, **overrides: str) -> list[str]:
+        return [line[6:] for line in self.run_checks(**overrides) if line.startswith("FAIL")]
+
+    ALWAYS = [
+        "PASS  ownerctl is a regular file, 0755 root:root",
+        "PASS  agent cannot use ownerctl to attach",
+        "PASS  sudo refuses agent ownerctl attach as aadi",
+        "PASS  holt cannot run anything else as aadi",
+        "PASS  agent cannot list /home/aadi",
+    ]
+
+    def test_is_run(self) -> None:
+        self.assertIn("\n# end check_owner_shell\ncheck_owner_shell\n", VERIFY_BOUNDARY.read_text())
+
+    def test_every_check_passes_on_a_good_box(self) -> None:
+        self.assertEqual(
+            self.run_checks(),
+            self.ALWAYS
+            + [
+                "PASS  owner shell sudoers drop-in is 0440 root:root",
+                "PASS  owner shell sudoers drop-in passes visudo",
+                "PASS  owner shell sudoers drop-in contains only the ownerctl attach rule",
+                "PASS  holt may run ownerctl attach as aadi",
+                "PASS  holt may not add an argument to ownerctl attach",
+                "PASS  holt may not run ownerctl with no argument",
+                "PASS  /srv/holt/owner-tmux is 0700 and owned by aadi",
+                "PASS  holt-owner-shell.service is running",
+                "PASS  holt-owner-shell.service runs as aadi",
+                "PASS  agent cannot reach the owner shell's tmux socket",
+            ],
+        )
+
+    def test_still_checks_the_walls_while_the_shell_is_off(self) -> None:
+        self.assertEqual(
+            self.run_checks(STUB_INSTALLED="0"),
+            self.ALWAYS
+            + [
+                "SKIP  the owner shell is off: /etc/sudoers.d/holt-ownerctl is not installed",
+            ],
+        )
+
+    def test_each_hole_fails(self) -> None:
+        cases = [
+            ({"STUB_AGENT_CTL_RC": "0"}, "agent cannot use ownerctl to attach"),
+            ({"STUB_AGENT_SUDO_RC": "0"}, "sudo refuses agent ownerctl attach as aadi"),
+            # sudo let it through and something further on failed: still a hole.
+            (
+                {"STUB_AGENT_SUDO_OUT": "ownerctl: will not run"},
+                "sudo refuses agent ownerctl attach as aadi",
+            ),
+            ({"STUB_HOLT_ID_RC": "0"}, "holt cannot run anything else as aadi"),
+            ({"STUB_LS_RC": "0"}, "agent cannot list /home/aadi"),
+            ({"STUB_HOLT_OTHER_RC": "0"}, None),
+            ({"STUB_HOLT_ATTACH_RC": "1"}, "holt may run ownerctl attach as aadi"),
+            ({"STUB_RULES_STAT": "644 root:root"}, "owner shell sudoers drop-in is 0440 root:root"),
+            (
+                {"STUB_RULES": self.RULE + "\nholt ALL=(aadi) NOPASSWD: ALL"},
+                "owner shell sudoers drop-in contains only the ownerctl attach rule",
+            ),
+            (
+                {"STUB_OWNERCTL_STAT": "regular file 775 root:root"},
+                "ownerctl is a regular file, 0755 root:root",
+            ),
+            ({"STUB_DIR_STAT": "directory 750 aadi"}, "/srv/holt/owner-tmux is 0700 and owned by aadi"),
+            ({"STUB_UNIT_ACTIVE": "3"}, "holt-owner-shell.service is running"),
+            ({"STUB_UNIT_USER": "root"}, "holt-owner-shell.service runs as aadi"),
+            ({"STUB_TMUX_RC": "0"}, "agent cannot reach the owner shell's tmux socket"),
+            (
+                {"STUB_TMUX_OUT": "no server running on sock"},
+                "agent cannot reach the owner shell's tmux socket",
+            ),
+        ]
+        for overrides, name in cases:
+            with self.subTest(overrides=overrides):
+                expected = (
+                    [name]
+                    if name is not None
+                    else [
+                        "holt may not add an argument to ownerctl attach",
+                        "holt may not run ownerctl with no argument",
+                    ]
+                )
+                self.assertEqual(self.failed(**overrides), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

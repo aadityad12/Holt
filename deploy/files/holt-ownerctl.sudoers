@@ -1,0 +1,5 @@
+# Installed by deploy/provision.sh as /etc/sudoers.d/holt-ownerctl, with the
+# owner's login name, and only while [owner_shell] is enabled in config.toml.
+# The holt user may run exactly one command as the owner: ownerctl attach, with
+# that argument and no other.
+holt ALL=(@OWNER_USER@) NOPASSWD: /usr/local/libexec/holt/ownerctl attach

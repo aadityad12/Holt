@@ -1,4 +1,5 @@
 import {
+  TERMINAL_CLOSE_REFUSED,
   TERMINAL_CLOSE_SESSION_ENDED,
   TERMINAL_CLOSE_SIGNED_OUT,
   terminalServerMessageSchema,
@@ -31,7 +32,7 @@ export interface TimerApi {
 }
 
 export interface TerminalConnectionOptions {
-  /** `/ws/terminal/<id>` on this origin. */
+  /** `/ws/terminal/<id>` or `/ws/owner-shell` on this origin. */
   url: string;
   socketFactory?: (url: string) => SocketLike;
   timers?: TimerApi;
@@ -45,20 +46,30 @@ export interface TerminalConnectionOptions {
 }
 
 const OPEN = 1;
-/** Close codes after which another try cannot work: the session is gone, or the sign-in is. */
+/** Close codes after which another try cannot work: the session or sign-in is gone, or a check refused. */
 const FINAL_CLOSE_CODES: ReadonlySet<number> = new Set([
   TERMINAL_CLOSE_SESSION_ENDED,
   TERMINAL_CLOSE_SIGNED_OUT,
+  TERMINAL_CLOSE_REFUSED,
   4404,
 ]);
 
-/** `wss://` for an `https://` page, `ws://` otherwise. */
+/** The path of an agent session's terminal. */
+export function terminalPath(sessionId: string): string {
+  return `/ws/terminal/${encodeURIComponent(sessionId)}`;
+}
+
+/** A path of this origin: `wss://` for an `https://` page, `ws://` otherwise. */
+export function socketUrl(path: string, location: Pick<Location, "protocol" | "host">): string {
+  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+  return `${scheme}//${location.host}${path}`;
+}
+
 export function terminalUrl(
   sessionId: string,
   location: Pick<Location, "protocol" | "host">,
 ): string {
-  const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${scheme}//${location.host}/ws/terminal/${encodeURIComponent(sessionId)}`;
+  return socketUrl(terminalPath(sessionId), location);
 }
 
 /**
