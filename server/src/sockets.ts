@@ -1,9 +1,11 @@
 import {
   chmodSync,
+  chownSync,
   closeSync,
   constants,
   lstatSync,
   openSync,
+  readFileSync,
   realpathSync,
   unlinkSync,
   type Stats,
@@ -18,6 +20,11 @@ import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
 export { MAX_SOCKET_PATH_BYTES, maxSocketPathBytes } from "./socket-path.js";
 
 const SOCKET_MODE = 0o600;
+
+/** The agent socket: the agent user's group may connect, nobody else. */
+export const AGENT_SOCKET_MODE = 0o660;
+/** The Unix group of the agent user, which owns the agent socket's group. */
+export const AGENT_GROUP = "agent";
 
 /** How long to wait for a listener to answer before treating the socket as in use. */
 const PROBE_TIMEOUT_MS = 2000;
@@ -345,12 +352,46 @@ export async function removeStaleSocket(path: string): Promise<void> {
 }
 
 /**
- * Binds `server` to a Unix socket that only the current user can use (0600).
- * The umask is tightened for the bind itself so the socket is never briefly
- * more open, and the mode is set and checked again afterwards. If anything
- * fails after the bind, the server is closed again before the error is thrown.
+ * The numeric id of the Unix group `name`, read from /etc/group, or undefined
+ * when there is no such group (a development machine has no `agent`).
  */
-export async function listenOnUnixSocket(server: Server, path: string): Promise<void> {
+export function lookupGroupId(name: string, file = "/etc/group"): number | undefined {
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch {
+    return undefined;
+  }
+  for (const line of text.split("\n")) {
+    const [group, , id] = line.split(":");
+    if (group === name && id !== undefined && /^\d{1,10}$/.test(id)) {
+      return Number(id);
+    }
+  }
+  return undefined;
+}
+
+export interface ListenOptions {
+  /** The socket's mode. Defaults to 0600, for the current user alone. */
+  mode?: number;
+  /** Gives the socket to this group (the process must belong to it). */
+  group?: number;
+}
+
+/**
+ * Binds `server` to a Unix socket. It is 0600 (only the current user) unless
+ * `options.mode` says otherwise. The umask is tightened for the bind itself so
+ * the socket is never briefly more open than its final mode, and the group,
+ * when given, is set before the mode opens it to the group. The mode and the
+ * group are checked again afterwards. If anything fails after the bind, the
+ * server is closed again before the error is thrown.
+ */
+export async function listenOnUnixSocket(
+  server: Server,
+  path: string,
+  options: ListenOptions = {},
+): Promise<void> {
+  const mode = options.mode ?? SOCKET_MODE;
   const length = Buffer.byteLength(path);
   if (length > MAX_SOCKET_PATH_BYTES) {
     throw new Error(
@@ -359,6 +400,7 @@ export async function listenOnUnixSocket(server: Server, path: string): Promise<
   }
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
+    // Never wider than the mode wanted, and 0600 for the bind of a group socket.
     const previousUmask = process.umask(0o177);
     try {
       server.listen({ path }, () => {
@@ -370,10 +412,26 @@ export async function listenOnUnixSocket(server: Server, path: string): Promise<
     }
   });
   try {
-    chmodSync(path, SOCKET_MODE);
-    const mode = lstatSync(path).mode & 0o777;
-    if (mode !== SOCKET_MODE) {
-      throw new Error(`${path} has mode ${mode.toString(8)}, expected 600`);
+    if (options.group !== undefined) {
+      try {
+        chownSync(path, lstatSync(path).uid, options.group);
+      } catch (error) {
+        throw new Error(
+          `cannot give ${path} to group ${options.group} (${(error as NodeJS.ErrnoException).code ?? "unknown error"}): ` +
+            "the service user must belong to that group",
+          { cause: error },
+        );
+      }
+    }
+    chmodSync(path, mode);
+    const after = lstatSync(path);
+    if ((after.mode & 0o777) !== mode) {
+      throw new Error(
+        `${path} has mode ${(after.mode & 0o777).toString(8)}, expected ${mode.toString(8)}`,
+      );
+    }
+    if (options.group !== undefined && after.gid !== options.group) {
+      throw new Error(`${path} belongs to group ${after.gid}, expected ${options.group}`);
     }
   } catch (error) {
     await closeServer(server);

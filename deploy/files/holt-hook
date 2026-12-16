@@ -1,0 +1,140 @@
+#!/usr/bin/python3 -I
+"""Tell Holt what an agent session is doing: a Claude Code hook.
+
+    holt-hook <Notification|PermissionRequest|Stop|Activity>
+
+Installed by deploy/provision.sh as /usr/local/libexec/holt/holt-hook
+(root:root, 0755) and named in /etc/claude-code/managed-settings.d/50-holt-guard.json,
+so the agent cannot change it. Claude Code runs it with the event's JSON on
+standard input. It sends Holt one small request on the agent socket:
+
+    POST http://localhost/internal/agent-event   (over /run/holt/agent.sock)
+    Authorization: Bearer $HOLT_SESSION_TOKEN
+    {"event": "...", "session_id": "$HOLT_SESSION_ID", "message": "..."}
+
+The token is in the environment of the session (agentctl start puts it there
+through a 0600 file) and goes into the request over the socket. It is never an
+argument, so `ps` and /proc/<pid>/cmdline do not show it, and this script never
+prints it. Of the event's JSON only the short `message` is passed on.
+
+A hook must never get in the agent's way: whatever happens here (no token, Holt
+stopped, the socket unreachable, a slow answer, an error in this file), nothing
+is printed and the exit status is 0. The whole run is cut off after
+TIMEOUT_SECONDS. Without HOLT_SESSION_TOKEN and HOLT_SESSION_ID (every Claude
+Code that is not an agent session of Holt's) it does nothing and sends nothing.
+"""
+
+import http.client
+import json
+import os
+import re
+import signal
+import socket
+import sys
+
+SOCKET_PATH = "/run/holt/agent.sock"
+EVENT_PATH = "/internal/agent-event"
+EVENTS = ("Notification", "PermissionRequest", "Stop", "Activity")
+TIMEOUT_SECONDS = 3
+MAX_STDIN_BYTES = 1024 * 1024
+MAX_MESSAGE_CHARS = 200
+SESSION_ID = re.compile(r"holt-[0-9a-f]{8}")
+SESSION_TOKEN = re.compile(r"hst_[0-9a-f]{64}")
+
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    """An HTTP connection to a Unix socket, with the one timeout for every step."""
+
+    def __init__(self, path: str, timeout: float) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        try:
+            sock.connect(self._socket_path)
+        except BaseException:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def message_of(stdin: bytes) -> str | None:
+    """The `message` of the event, cut short, or None when there is none."""
+    try:
+        event = json.loads(stdin.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    message = event.get("message") if isinstance(event, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return None
+    return message[:MAX_MESSAGE_CHARS]
+
+
+def request_body(event: str, session_id: str, stdin: bytes) -> bytes:
+    body: dict[str, str] = {"event": event, "session_id": session_id}
+    message = message_of(stdin)
+    if message is not None:
+        body["message"] = message
+    return json.dumps(body, ensure_ascii=True).encode("ascii")
+
+
+def send(path: str, token: str, body: bytes) -> None:
+    connection = UnixHTTPConnection(path, TIMEOUT_SECONDS)
+    try:
+        connection.request(
+            "POST",
+            EVENT_PATH,
+            body=body,
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Content-Type": "application/json",
+                "Content-Length": str(len(body)),
+            },
+        )
+        connection.getresponse().read(1024)
+    finally:
+        connection.close()
+
+
+def run(argv: list[str], environ: dict[str, str], stdin: bytes, socket_path: str) -> None:
+    token = environ.get("HOLT_SESSION_TOKEN", "")
+    session_id = environ.get("HOLT_SESSION_ID", "")
+    if not token or not session_id:
+        return
+    if len(argv) != 1 or argv[0] not in EVENTS:
+        return
+    if not SESSION_TOKEN.fullmatch(token) or not SESSION_ID.fullmatch(session_id):
+        return
+    send(socket_path, token, request_body(argv[0], session_id, stdin))
+
+
+def give_up(_signal: int, _frame: object) -> None:
+    os._exit(0)
+
+
+def main(
+    argv: list[str],
+    environ: dict[str, str] | None = None,
+    stdin: bytes | None = None,
+    socket_path: str = SOCKET_PATH,
+) -> int:
+    """Always 0."""
+    try:
+        signal.signal(signal.SIGALRM, give_up)
+        signal.alarm(TIMEOUT_SECONDS)
+        env = os.environ if environ is None else environ
+        # Nothing is read, or sent, unless this is an agent session of Holt's.
+        if env.get("HOLT_SESSION_TOKEN") and env.get("HOLT_SESSION_ID"):
+            data = sys.stdin.buffer.read(MAX_STDIN_BYTES) if stdin is None else stdin
+            run(argv, dict(env), data, socket_path)
+    except BaseException:  # noqa: BLE001 - a hook must never fail the agent
+        pass
+    finally:
+        signal.alarm(0)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

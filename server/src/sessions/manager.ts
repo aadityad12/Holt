@@ -8,8 +8,11 @@
  *  - `own` is `pair` with a read-only agent, and is checked for changes in the
  *    clone while it runs.
  *
- * Holt never writes inside a clone and never gives the agent a secret: the
- * agent gets four environment variables and the briefing folder, nothing else.
+ * Holt never writes inside a clone and never gives the agent a secret of its
+ * own: the agent gets five environment variables and the briefing folder,
+ * nothing else. The fifth, HOLT_SESSION_TOKEN, is made for the session and is
+ * good for posting that session's hook events on the agent socket and for
+ * nothing more (events/tokens.ts). It ends with the session.
  */
 import { randomBytes } from "node:crypto";
 import {
@@ -26,6 +29,7 @@ import {
 import type { AuditFn, AuditResult } from "../audit.js";
 import type { HoltConfig } from "../config.js";
 import type { Db } from "../db.js";
+import { SessionTokens } from "../events/tokens.js";
 import { redactText } from "../redact.js";
 import type { SessionRegistry } from "../workspaces/active-work.js";
 import type { AgentctlRunner } from "../workspaces/agentctl.js";
@@ -102,14 +106,23 @@ export interface SessionManagerOptions {
   generateId?: () => string;
   /** Called when the last viewer of a running `pair` or `own` session has gone. */
   onUnattended?: (session: SessionDto) => void;
+  /**
+   * Called once when an unattended session has `UNATTENDED_WARNING_MS` left
+   * before it is stopped. Not called when the limit is that short or shorter.
+   */
+  onUnattendedWarning?: (session: SessionDto) => void;
+  /** Called when a session genuinely exits (`status === "exited"`) with no viewer attached. */
+  onFinished?: (session: SessionDto) => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
 
-// `waiting` is reserved for the agent events of #18: nothing sets it yet.
+// `waiting` is set by the agent's hook events (events/service.ts).
 const ACTIVE = "('pending_attach', 'starting', 'running', 'waiting')";
 const MAX_AUDIT_TEXT_CHARS = 140;
 const MAX_LISTED_SESSIONS = 200;
 const MAX_REASON_CHARS = 300;
+/** How long before an unattended session is stopped its owner is warned. */
+export const UNATTENDED_WARNING_MS = 5 * 60_000;
 
 function shortText(text: string): string {
   return redactText(text)
@@ -215,12 +228,17 @@ export class SessionManager {
   private readonly stopping = new Set<string>();
   /** When each `own` session was last checked, in milliseconds. */
   private readonly ownChecked = new Map<string, number>();
+  /** Unattended sessions whose warning was sent, until a viewer comes back or they end. */
+  private readonly warned = new Set<string>();
+  /** The hook tokens of the sessions. */
+  private readonly tokens: SessionTokens;
   private ticking = false;
   private timer: NodeJS.Timeout | undefined;
 
   constructor(private readonly options: SessionManagerOptions) {
     this.contribDir = options.contribDir ?? DEFAULT_CONTRIB_DIR;
     this.now = options.now ?? Date.now;
+    this.tokens = new SessionTokens(options.db, this.now);
   }
 
   // --- queries -------------------------------------------------------------
@@ -253,6 +271,11 @@ export class SessionManager {
       .prepare(`SELECT COUNT(*) AS n FROM agent_sessions WHERE status IN ${ACTIVE}`)
       .get() as { n: number };
     return row.n + this.starting.size;
+  }
+
+  /** Number of viewers currently attached to `id`. */
+  viewerCount(id: string): number {
+    return this.viewers.get(id)?.size ?? 0;
   }
 
   // --- start ---------------------------------------------------------------
@@ -473,6 +496,10 @@ export class SessionManager {
         .prepare("UPDATE agent_sessions SET initial_workspace_status = ? WHERE id = ?")
         .run(JSON.stringify(baselineOf(current)), id);
     }
+    // Made as the agent starts, and only stored as a hash. It reaches the agent
+    // in the variable file of `agentctl start` (0600, read by agent-exec), never
+    // as an argument, so `ps` and /proc/<pid>/cmdline do not show it.
+    const token = this.tokens.issue(id);
     try {
       await this.options.runner.start({
         id,
@@ -485,9 +512,11 @@ export class SessionManager {
           OSS_BRIEFING_DIR: row.briefing_dir,
           OSS_HOLT_MODE: "1",
           HOLT_SESSION_ID: id,
+          HOLT_SESSION_TOKEN: token,
         },
       });
     } catch (error) {
+      this.tokens.revoke(id);
       // A call that timed out (or died) may have left tmux with the session
       // already made, and nothing of Holt's would know of it. Best effort.
       await this.options.runner.stop(id).catch(() => undefined);
@@ -496,11 +525,12 @@ export class SessionManager {
     const at = new Date(this.now()).toISOString();
     const transitioned = this.options.db
       .prepare(
-        "UPDATE agent_sessions SET status = 'running', agent_started_at = ? " +
-          "WHERE id = ? AND status = 'starting'",
+        "UPDATE agent_sessions SET status = CASE WHEN status = 'starting' THEN 'running' ELSE status END, " +
+          "agent_started_at = ? WHERE id = ? AND status IN ('starting', 'running', 'waiting')",
       )
       .run(at, id);
     if (transitioned.changes !== 1) {
+      this.tokens.revoke(id);
       await this.options.runner.stop(id);
       throw new Error("the session stopped while starting");
     }
@@ -540,6 +570,7 @@ export class SessionManager {
         .prepare("UPDATE agent_sessions SET unattended_since = NULL WHERE id = ?")
         .run(id);
     }
+    this.warned.delete(id);
     if (row.status === "pending_attach" || this.launching.has(id)) {
       try {
         await this.launch(id);
@@ -597,6 +628,7 @@ export class SessionManager {
     this.options.db
       .prepare("UPDATE agent_sessions SET unattended_since = ? WHERE id = ?")
       .run(new Date(this.now()).toISOString(), id);
+    this.warned.delete(id);
     try {
       this.options.onUnattended?.(this.get(id)!);
     } catch (error) {
@@ -761,12 +793,33 @@ export class SessionManager {
         !["starting", "running", "waiting"].includes(row.status) ||
         this.stopping.has(row.id) ||
         row.unattended_since === null ||
-        (this.viewers.get(row.id)?.size ?? 0) > 0 ||
-        this.now() - Date.parse(row.unattended_since) < limit
+        (this.viewers.get(row.id)?.size ?? 0) > 0
       ) {
         continue;
       }
+      const unattendedFor = this.now() - Date.parse(row.unattended_since);
+      if (unattendedFor < limit) {
+        this.warnUnattended(row, unattendedFor, limit);
+        continue;
+      }
       await this.stop(row.id, { actor: "system" }, "unattended");
+    }
+  }
+
+  /** Tells the owner, once, that an unattended session is about to be stopped. */
+  private warnUnattended(row: SessionRow, unattendedFor: number, limit: number): void {
+    if (
+      limit <= UNATTENDED_WARNING_MS ||
+      unattendedFor < limit - UNATTENDED_WARNING_MS ||
+      this.warned.has(row.id)
+    ) {
+      return;
+    }
+    this.warned.add(row.id);
+    try {
+      this.options.onUnattendedWarning?.(this.toDto(row));
+    } catch (error) {
+      this.options.logger?.warn({ err: error }, "the unattended warning hook failed");
     }
   }
 
@@ -807,6 +860,7 @@ export class SessionManager {
       return;
     }
     const exited = info.state === "dead";
+    const hadViewers = this.viewerCount(row.id) > 0;
     const done = this.finish(
       row.id,
       exited ? "exited" : "ended",
@@ -820,6 +874,13 @@ export class SessionManager {
         ...(exited && info.exit_code !== null ? { exit_code: info.exit_code } : {}),
         reason: exited ? "exited" : "lost",
       });
+      if (exited && !hadViewers) {
+        try {
+          this.options.onFinished?.(this.toDto(done));
+        } catch (error) {
+          this.options.logger?.warn({ err: error }, "the finished hook failed");
+        }
+      }
     }
   }
 
@@ -1021,8 +1082,11 @@ export class SessionManager {
       return undefined;
     }
     this.options.registry.release(row.key, row.id);
+    // The agent's hook token stops working with its session.
+    this.tokens.revoke(id);
     this.viewers.delete(id);
     this.ownChecked.delete(id);
+    this.warned.delete(id);
     return row;
   }
 

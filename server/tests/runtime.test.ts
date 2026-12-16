@@ -180,7 +180,10 @@ describe("startServer", () => {
       expect(status.status).toBe(403);
 
       expect(server.devTcpAddress).toBeUndefined();
-      expect(existsSync(config.listen.agent_socket)).toBe(false);
+      // The agent socket is open to the agent's group (the tests' own group here) and serves no web route.
+      expect(statSync(config.listen.agent_socket).mode & 0o777).toBe(0o660);
+      const viaAgent = await getOverSocket(config.listen.agent_socket, "/healthz");
+      expect(viaAgent.status).toBe(404);
     } finally {
       await server.close();
     }

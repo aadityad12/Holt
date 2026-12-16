@@ -55,7 +55,20 @@ TimeoutStopSec=15
 StateDirectory=holt
 StateDirectoryMode=0700
 RuntimeDirectory=holt
+# /run/holt is holt's alone to write and list, while others only get search
+# (traverse) permission (`0711`), so `agent` can reach `agent.sock` without being
+# able to `ls /run/holt`. What is in it decides who gets in: web.sock and the
+# lock file are 0600 holt, which the agent cannot open, and agent.sock is
+# 0660 holt:agent. `agent` cannot create, rename or remove anything in the folder.
+RuntimeDirectoryMode=0711
 UMask=0077
+# The agent socket (listen.agent_socket) belongs to group agent, and only a member
+# of a group may give a file to it, so the service runs with that one extra group.
+# It is not a way into the agent's files: ProtectHome=yes hides /home, the clones
+# are group contrib, and the tmux folder is agent's alone (0700). In exchange the
+# agent's hooks can reach their one route and nothing else (events/routes.ts).
+# The server refuses to start in production if the group does not exist.
+SupplementaryGroups=agent
 
 # NoNewPrivileges is deliberately NOT set. Holt runs `sudo agentctl` to reach
 # the agent user (see #2), and NoNewPrivileges=yes would stop sudo from

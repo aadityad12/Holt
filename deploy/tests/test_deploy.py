@@ -12,10 +12,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -26,6 +28,7 @@ FILES = DEPLOY / "files"
 AGENTCTL = FILES / "agentctl"
 AGENT_EXEC = FILES / "agent-exec"
 GUARD_HOOK = FILES / "holt-guard-hook"
+HOLT_HOOK = FILES / "holt-hook"
 SUDOERS = FILES / "holt-agentctl.sudoers"
 PROVISION = DEPLOY / "provision.sh"
 UNIT = DEPLOY / "systemd" / "holt.service"
@@ -193,6 +196,16 @@ class HoltServiceUnitTest(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(settings.get(key), [value])
 
+    def test_lets_the_agent_reach_the_agent_socket_and_nothing_else_in_the_runtime_folder(self) -> None:
+        settings = unit_settings()
+        # The agent socket is holt:agent 0660, and only a member of group agent may give
+        # a file to it. The folder is open to enter and closed to write.
+        self.assertEqual(settings["SupplementaryGroups"], ["agent"])
+        self.assertEqual(settings["RuntimeDirectoryMode"], ["0711"])
+        text = UNIT.read_text()
+        self.assertIn("0660 holt:agent", text)
+        self.assertIn("web.sock", text)
+
     def test_keeps_the_default_kill_mode_and_gives_the_agent_no_write_path_in_home(self) -> None:
         settings = unit_settings()
         # No KillMode: a stop or restart ends every process of the unit.
@@ -305,6 +318,595 @@ class HoltServiceUnitTest(unittest.TestCase):
                 "ntfy-token:/etc/holt/credentials/ntfy-token",
             ],
         )
+
+
+class FakeAgentSocket:
+    """A Unix socket that answers like Holt's agent socket, and records what it was sent."""
+
+    def __init__(self, answer: bytes = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}", hang: bool = False) -> None:
+        self.directory = tempfile.mkdtemp(prefix="hk")
+        self.path = os.path.join(self.directory, "a.sock")
+        self.answer = answer
+        self.hang = hang
+        self.requests: list[tuple[str, dict[str, str], bytes]] = []
+        self.connections = 0
+        self._server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._server.bind(self.path)
+        self._server.listen(8)
+        self._server.settimeout(0.2)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self) -> None:
+        while not self._stop.is_set():
+            try:
+                connection, _ = self._server.accept()
+            except (socket.timeout, OSError):
+                continue
+            self.connections += 1
+            with connection:
+                connection.settimeout(2)
+                data = b""
+                try:
+                    while b"\r\n\r\n" not in data:
+                        chunk = connection.recv(65536)
+                        if not chunk:
+                            break
+                        data += chunk
+                    head, _, rest = data.partition(b"\r\n\r\n")
+                    lines = head.decode("latin-1").split("\r\n")
+                    headers = {
+                        name.lower(): value.strip()
+                        for name, _, value in (line.partition(":") for line in lines[1:])
+                    }
+                    length = int(headers.get("content-length", "0"))
+                    while len(rest) < length:
+                        chunk = connection.recv(65536)
+                        if not chunk:
+                            break
+                        rest += chunk
+                    self.requests.append((lines[0], headers, rest))
+                    if self.hang:
+                        self._stop.wait(10)
+                    else:
+                        connection.sendall(self.answer)
+                except (OSError, ValueError):
+                    pass
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=3)
+        self._server.close()
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+
+SESSION_ID = "holt-0a1b2c3d"
+SESSION_TOKEN = "hst_" + "ab12" * 16
+HOOK_ENV = {"HOLT_SESSION_ID": SESSION_ID, "HOLT_SESSION_TOKEN": SESSION_TOKEN}
+
+# Runs the hook's main() with the socket of the test, in a process of its own, as Claude Code
+# would run it (the real script has its socket path fixed).
+HOOK_RUNNER = (
+    "import importlib.machinery, importlib.util, os, sys\n"
+    "loader = importlib.machinery.SourceFileLoader('holt_hook', sys.argv[1])\n"
+    "spec = importlib.util.spec_from_loader('holt_hook', loader)\n"
+    "module = importlib.util.module_from_spec(spec)\n"
+    "loader.exec_module(module)\n"
+    "sys.exit(module.main(sys.argv[3:], dict(os.environ), sys.stdin.buffer.read(), sys.argv[2]))\n"
+)
+
+
+def run_hook_process(
+    socket_path: str, *args: str, env: dict[str, str] | None = None, stdin: bytes = b"{}"
+) -> subprocess.CompletedProcess[bytes]:
+    return subprocess.run(
+        [sys.executable, "-I", "-c", HOOK_RUNNER, str(HOLT_HOOK), socket_path, *args],
+        input=stdin,
+        capture_output=True,
+        env={"PATH": "/usr/bin:/bin", **(HOOK_ENV if env is None else env)},
+        check=False,
+        timeout=20,
+    )
+
+
+class HoltHookTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = FakeAgentSocket()
+        self.addCleanup(self.server.close)
+
+    def test_is_a_root_run_script_in_isolated_mode_that_runs_no_other_program(self) -> None:
+        lines = HOLT_HOOK.read_text().splitlines()
+        self.assertEqual(lines[0], "#!/usr/bin/python3 -I")
+        self.assertTrue(os.access(HOLT_HOOK, os.X_OK))
+        code = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+        # Nothing here starts a program, so the token has no command line to appear in.
+        for banned in ("subprocess", "os.system", "os.exec", "os.popen", "pty", "shell=True"):
+            self.assertNotIn(banned, code)
+        self.assertEqual(code.count("sys.argv"), 1)  # the event name, from the last line
+
+    def test_sends_the_event_with_the_token_in_a_header_and_the_session_in_the_body(self) -> None:
+        stdin = json.dumps(
+            {
+                "session_id": "claude-own-id",
+                "transcript_path": "/home/agent/x.jsonl",
+                "message": "Claude needs your permission to use Bash",
+                "tool_input": {"command": "cat /etc/secret"},
+            }
+        ).encode()
+        result = run_hook_process(self.server.path, "PermissionRequest", stdin=stdin)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        self.assertEqual(len(self.server.requests), 1)
+        line, headers, body = self.server.requests[0]
+        self.assertEqual(line, "POST /internal/agent-event HTTP/1.1")
+        self.assertEqual(headers["authorization"], f"Bearer {SESSION_TOKEN}")
+        self.assertEqual(headers["content-type"], "application/json")
+        # The session is Holt's own id, and only the message of the event is passed on.
+        self.assertEqual(
+            json.loads(body),
+            {
+                "event": "PermissionRequest",
+                "session_id": SESSION_ID,
+                "message": "Claude needs your permission to use Bash",
+            },
+        )
+        self.assertNotIn(b"secret", body)
+        self.assertNotIn(SESSION_TOKEN.encode(), body)
+
+    def test_sends_every_event_name_and_nothing_for_another(self) -> None:
+        for event in ("Notification", "PermissionRequest", "Stop", "Activity"):
+            with self.subTest(event=event):
+                self.assertEqual(run_hook_process(self.server.path, event).returncode, 0)
+        self.assertEqual(
+            [json.loads(body)["event"] for _, _, body in self.server.requests],
+            ["Notification", "PermissionRequest", "Stop", "Activity"],
+        )
+        before = len(self.server.requests)
+        for args in (("PreToolUse",), ("stop",), (), ("Stop", "extra"), ("",)):
+            with self.subTest(args=args):
+                result = run_hook_process(self.server.path, *args)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        self.assertEqual(len(self.server.requests), before)
+
+    def test_exits_0_and_sends_nothing_without_a_session_token_or_id(self) -> None:
+        cases = {
+            "no token": {"HOLT_SESSION_ID": SESSION_ID},
+            "empty token": {**HOOK_ENV, "HOLT_SESSION_TOKEN": ""},
+            "no session": {"HOLT_SESSION_TOKEN": SESSION_TOKEN},
+            "neither": {},
+            "a token of another shape": {**HOOK_ENV, "HOLT_SESSION_TOKEN": "x" * 40},
+            "a session id of another shape": {**HOOK_ENV, "HOLT_SESSION_ID": "../../x"},
+        }
+        for label, env in cases.items():
+            with self.subTest(label):
+                result = run_hook_process(self.server.path, "Stop", env=env)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        self.assertEqual((self.server.connections, self.server.requests), (0, []))
+
+    def test_the_real_script_does_nothing_without_a_token_and_never_touches_the_socket(self) -> None:
+        # The way Claude Code runs it for the owner, whose environment has no token.
+        result = subprocess.run(
+            [str(HOLT_HOOK), "Stop"],
+            input=b"{}",
+            capture_output=True,
+            env={"PATH": "/usr/bin:/bin"},
+            check=False,
+            timeout=20,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_the_real_script_exits_0_when_holts_socket_is_not_there(self) -> None:
+        if os.path.exists("/run/holt/agent.sock"):
+            self.skipTest("a Holt is running here")
+        result = subprocess.run(
+            [str(HOLT_HOOK), "Stop"],
+            input=b"{}",
+            capture_output=True,
+            env={"PATH": "/usr/bin:/bin", **HOOK_ENV},
+            check=False,
+            timeout=20,
+        )
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_passes_on_only_a_short_text_message(self) -> None:
+        cases: list[tuple[str, bytes, dict[str, str]]] = [
+            ("long", json.dumps({"message": "é" * 5000}).encode(), {"message": "é" * 200}),
+            ("not text", json.dumps({"message": ["a"]}).encode(), {}),
+            ("blank", json.dumps({"message": "  "}).encode(), {}),
+            ("not an object", b"[1,2]", {}),
+            ("not json", b"\xff\xfe nonsense", {}),
+            ("empty", b"", {}),
+        ]
+        for label, stdin, extra in cases:
+            with self.subTest(label):
+                self.server.requests.clear()
+                self.assertEqual(run_hook_process(self.server.path, "Notification", stdin=stdin).returncode, 0)
+                (_, _, body), = self.server.requests
+                self.assertEqual(
+                    json.loads(body),
+                    {"event": "Notification", "session_id": SESSION_ID, **extra},
+                )
+                # Well inside the 4 KiB the agent socket reads.
+                self.assertLess(len(body), 2048)
+                self.assertTrue(body.isascii())
+
+    def test_a_huge_event_does_not_make_the_hook_slow_or_fail(self) -> None:
+        stdin = json.dumps({"message": "ok", "tool_response": "x" * (6 * 1024 * 1024)}).encode()
+        started = time.monotonic()
+        result = run_hook_process(self.server.path, "Stop", stdin=stdin)
+        self.assertEqual(result.returncode, 0)
+        self.assertLess(time.monotonic() - started, 5)
+        (_, _, body), = self.server.requests
+        self.assertLess(len(body), 4096)
+
+    def test_exits_0_when_holt_is_not_listening(self) -> None:
+        missing = os.path.join(self.server.directory, "missing.sock")
+        dead = os.path.join(self.server.directory, "dead.sock")
+        bound = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        bound.bind(dead)  # a socket file with nobody listening: connection refused
+        bound.close()
+        for path in (missing, dead, os.path.join(self.server.directory, "no", "such", "dir")):
+            with self.subTest(path=os.path.basename(path)):
+                result = run_hook_process(path, "Stop")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_exits_0_silently_when_holt_refuses_or_fails(self) -> None:
+        for status in ("401 Unauthorized", "403 Forbidden", "413 Payload Too Large", "500 Internal Server Error"):
+            with self.subTest(status=status):
+                server = FakeAgentSocket(
+                    answer=f"HTTP/1.1 {status}\r\nContent-Length: 2\r\n\r\n{{}}".encode()
+                )
+                self.addCleanup(server.close)
+                result = run_hook_process(server.path, "Stop")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                self.assertEqual(len(server.requests), 1)
+        # Not even HTTP.
+        server = FakeAgentSocket(answer=b"garbage\r\n\r\n")
+        self.addCleanup(server.close)
+        self.assertEqual(run_hook_process(server.path, "Stop").returncode, 0)
+
+    def test_gives_up_after_three_seconds_on_a_server_that_never_answers(self) -> None:
+        hanging = FakeAgentSocket(hang=True)
+        self.addCleanup(hanging.close)
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-c", HOOK_RUNNER, str(HOLT_HOOK), hanging.path, "Stop"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={"PATH": "/usr/bin:/bin", **HOOK_ENV},
+        )
+        started = time.monotonic()
+        assert process.stdin is not None
+        process.stdin.write(b"{}")
+        process.stdin.close()
+        # While it waits, the token is not in the command line that `ps` shows.
+        deadline = time.monotonic() + 1
+        while not hanging.requests and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(process.poll(), None)
+        cmdline = Path(f"/proc/{process.pid}/cmdline").read_bytes()
+        self.assertNotIn(SESSION_TOKEN.encode(), cmdline)
+        self.assertNotIn(b"hst_", cmdline)
+        stdout, stderr = process.communicate(timeout=10)
+        elapsed = time.monotonic() - started
+        self.assertEqual((process.returncode, stdout, stderr), (0, b"", b""))
+        self.assertGreater(elapsed, 2.5)
+        self.assertLess(elapsed, 5.5)
+
+    def test_the_token_is_never_printed(self) -> None:
+        # Not on a failure either: stdout and stderr stay empty whatever goes wrong.
+        for path in (self.server.path, os.path.join(self.server.directory, "missing.sock")):
+            result = run_hook_process(path, "Stop")
+            self.assertNotIn(SESSION_TOKEN.encode(), result.stdout + result.stderr)
+            self.assertEqual(result.stdout + result.stderr, b"")
+
+
+def holt_hook_settings_filter() -> str:
+    """The jq program provision.sh runs to make the managed settings."""
+    source = PROVISION.read_text()
+    match = re.search(
+        r"jq --arg runner \"\$GUARD_RUNNER\" --arg hook \"\$HOLT_HOOK\" '(.*?)' \"\$GUARD_DIR/settings\.agent\.json\"",
+        source,
+        re.DOTALL,
+    )
+    assert match is not None, "provision.sh no longer builds the managed settings with jq"
+    return match.group(1)
+
+
+GUARD_SETTINGS_FIXTURE = {
+    "permissions": {"deny": ["Bash(sudo:*)"]},
+    "hooks": {
+        "PreToolUse": [
+            {
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": "/usr/bin/python3 -I /x/guard.py --profile agent"}],
+            }
+        ]
+    },
+}
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is needed, as on the box")
+class HoltHookSettingsTest(unittest.TestCase):
+    def managed(self, fixture: dict | None = None) -> dict:
+        result = subprocess.run(
+            [
+                "jq",
+                "--arg",
+                "runner",
+                "/usr/local/lib/holt/guard/run-guard",
+                "--arg",
+                "hook",
+                "/usr/local/libexec/holt/holt-hook",
+                holt_hook_settings_filter(),
+            ],
+            input=json.dumps(fixture or GUARD_SETTINGS_FIXTURE),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(result.stdout)
+
+    def test_registers_the_hook_for_the_events_holt_needs(self) -> None:
+        hooks = self.managed()["hooks"]
+        hook = "/usr/local/libexec/holt/holt-hook"
+        expected = {
+            "Notification": "Notification",
+            "PermissionRequest": "PermissionRequest",
+            "Stop": "Stop",
+            "UserPromptSubmit": "Activity",
+            "PostToolUse": "Activity",
+        }
+        for settings_event, argument in expected.items():
+            with self.subTest(settings_event):
+                commands = [h for group in hooks[settings_event] for h in group["hooks"]]
+                self.assertEqual(
+                    commands, [{"type": "command", "command": f"{hook} {argument}", "timeout": 5}]
+                )
+
+    def test_keeps_the_guard_hook_and_the_bypass_setting(self) -> None:
+        settings = self.managed()
+        self.assertEqual(settings["permissions"], {"disableBypassPermissionsMode": "disable"})
+        self.assertEqual(
+            settings["hooks"]["PreToolUse"],
+            [
+                {
+                    "matcher": "Bash",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": "/usr/local/lib/holt/guard/run-guard",
+                            "onFailure": "block",
+                        }
+                    ],
+                }
+            ],
+        )
+
+    def test_the_holt_hooks_can_never_block_the_agent(self) -> None:
+        text = json.dumps(self.managed()["hooks"])
+        self.assertEqual(text.count("onFailure"), 1)  # the guard's own
+        hooks = self.managed()["hooks"]
+        for event in ("Notification", "PermissionRequest", "Stop", "UserPromptSubmit", "PostToolUse"):
+            for group in hooks[event]:
+                for hook in group["hooks"]:
+                    self.assertNotIn("onFailure", hook)
+                    self.assertLessEqual(hook["timeout"], 5)
+
+    def test_adds_to_hooks_the_pinned_settings_already_have(self) -> None:
+        fixture = json.loads(json.dumps(GUARD_SETTINGS_FIXTURE))
+        fixture["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "/x/other"}]}]
+        stop = self.managed(fixture)["hooks"]["Stop"]
+        self.assertEqual(len(stop), 2)
+        self.assertEqual(stop[0]["hooks"][0]["command"], "/x/other")
+
+    def test_the_hook_is_installed_by_root_and_not_writable_by_anyone_else(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn("HOLT_HOOK=/usr/local/libexec/holt/holt-hook", source)
+        self.assertIn('ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755', source)
+        self.assertIn("ensure_dir /usr/local/libexec/holt root root 755", source)
+        self.assertEqual(stat.S_IMODE(HOLT_HOOK.stat().st_mode) & 0o022, 0)
+
+
+HOOK_STUBS = r"""
+FAILED=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
+expect_ok() { local name=$1; shift; if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name"; fi; }
+expect_fail() { local name=$1; shift; if "$@" >/dev/null 2>&1; then fail "$name"; else pass "$name"; fi; }
+HOLT_WEB_SOCKET=/run/holt/web.sock
+sudo() {
+  case "$1" in
+    test) return "$AGENT_SOCKET_EXISTS" ;;
+    stat)
+      case "${*: -1}" in
+        /run/holt) printf '%s\n' "$RUN_HOLT_MODE" ;;
+        /run/holt/agent.sock) printf '%s\n' "$AGENT_SOCKET_MODE" ;;
+        /run/holt/web.sock) printf '%s\n' "$WEB_SOCKET_MODE" ;;
+        *) printf '%s\n' "$HOOK_MODE" ;;
+      esac ;;
+    rm) return 0 ;;
+    *) return 99 ;;
+  esac
+}
+as_agent() {
+  case "$1" in
+    curl)
+      local arg url=
+      for arg in "$@"; do url=$arg; done
+      case " $* " in
+        *" -X POST "*) printf '%s' "$POST_CODE" ;;
+        *) case "$url" in
+             http://localhost/api/status) printf '%s' "$STATUS_CODE" ;;
+             http://localhost/api/sessions) printf '%s' "$SESSIONS_CODE" ;;
+             *) printf '%s' "$OTHER_CODE" ;;
+           esac ;;
+      esac ;;
+    touch) return "$TOUCH_EXIT" ;;
+    ls) return "$LS_RUN_HOLT_EXIT" ;;
+    test) return "$HOOK_WRITE_EXIT" ;;
+    env)
+      case " $* " in
+        *" -u "*) return "$NO_TOKEN_EXIT" ;;
+        *) return "$BAD_TOKEN_EXIT" ;;
+      esac ;;
+    *) return 98 ;;
+  esac
+}
+"""
+
+GOOD_HOOKS = {
+    "AGENT_SOCKET_EXISTS": "0",
+    "RUN_HOLT_MODE": "directory 711 holt:holt",
+    "AGENT_SOCKET_MODE": "socket 660 holt:agent",
+    "WEB_SOCKET_MODE": "socket 600 holt:holt",
+    "HOOK_MODE": "regular file 755 root:root",
+    "STATUS_CODE": "404",
+    "SESSIONS_CODE": "404",
+    "OTHER_CODE": "404",
+    "POST_CODE": "401",
+    "LS_RUN_HOLT_EXIT": "2",
+    "TOUCH_EXIT": "1",
+    "HOOK_WRITE_EXIT": "1",
+    "NO_TOKEN_EXIT": "0",
+    "BAD_TOKEN_EXIT": "0",
+}
+
+
+def holt_hooks_block() -> str:
+    text = VERIFY_BOUNDARY.read_text()
+    return text[text.index("# begin check_agent_hooks") : text.index("# end check_agent_hooks")]
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is needed, as on the box")
+class VerifyBoundaryAgentHooksTest(unittest.TestCase):
+    def run_checks(self, settings: dict | None = None, **overrides: str) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            managed = Path(directory) / "50-holt-guard.json"
+            hooks = {
+                event: [
+                    {"hooks": [{"type": "command", "command": f"/usr/local/libexec/holt/holt-hook {event}", "timeout": 5}]}
+                ]
+                for event in ("Notification", "PermissionRequest", "Stop")
+            }
+            for event in ("UserPromptSubmit", "PostToolUse"):
+                hooks[event] = [
+                    {"hooks": [{"type": "command", "command": "/usr/local/libexec/holt/holt-hook Activity", "timeout": 5}]}
+                ]
+            managed.write_text(json.dumps({"hooks": hooks} if settings is None else settings))
+            env = {**os.environ, **GOOD_HOOKS, **overrides}
+            script = (
+                HOOK_STUBS
+                + f"MANAGED_SETTINGS={managed}\n"
+                + holt_hooks_block()
+                + "\ncheck_agent_hooks\n"
+            )
+            result = subprocess.run(
+                ["bash", "-c", "set -uo pipefail\n" + script],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+        return result.stdout.splitlines()
+
+    def test_passes_when_every_wall_holds(self) -> None:
+        lines = self.run_checks()
+        self.assertEqual([line for line in lines if not line.startswith("PASS")], [])
+        for expected in (
+            "PASS  /run/holt is 0711 holt:holt",
+            "PASS  /run/holt/agent.sock is 0660 holt:agent",
+            "PASS  /run/holt/web.sock is 0600 holt:holt",
+            "PASS  agent cannot list /run/holt",
+            "PASS  agent cannot create files in /run/holt",
+            "PASS  the agent socket answers 404 for /api/status",
+            "PASS  the agent socket answers 404 for /api/sessions",
+            "PASS  the agent socket refuses an event with no token (401)",
+            "PASS  holt-hook is a regular file, 0755 root:root",
+            "PASS  agent cannot write holt-hook",
+            "PASS  Claude Code managed settings run holt-hook for Stop",
+            "PASS  Claude Code managed settings run holt-hook Activity for UserPromptSubmit",
+            "PASS  Claude Code managed settings run holt-hook Activity for PostToolUse",
+            "PASS  holt-hook exits 0 and sends nothing with no session token",
+            "PASS  holt-hook exits 0 when Holt refuses its token",
+        ):
+            self.assertIn(expected, lines)
+
+    def test_stops_when_the_agent_socket_is_missing(self) -> None:
+        self.assertEqual(
+            self.run_checks(AGENT_SOCKET_EXISTS="1"),
+            ["FAIL  holt agent socket exists (/run/holt/agent.sock; is the holt service running?)"],
+        )
+
+    def test_fails_a_socket_that_is_not_holt_agent_0660(self) -> None:
+        for mode in ("socket 666 holt:holt", "socket 660 holt:holt", "socket 600 holt:agent", "socket 660 agent:agent"):
+            with self.subTest(mode=mode):
+                self.assertIn(
+                    f"FAIL  /run/holt/agent.sock is 0660 holt:agent (got {mode})",
+                    self.run_checks(AGENT_SOCKET_MODE=mode),
+                )
+
+    def test_fails_a_web_socket_the_agent_could_open(self) -> None:
+        for mode in ("socket 660 holt:agent", "socket 666 holt:holt", "socket 660 holt:holt"):
+            with self.subTest(mode=mode):
+                self.assertIn(
+                    f"FAIL  /run/holt/web.sock is 0600 holt:holt (got {mode})",
+                    self.run_checks(WEB_SOCKET_MODE=mode),
+                )
+
+    def test_fails_when_agent_can_write_the_runtime_folder_or_the_hook(self) -> None:
+        self.assertIn(
+            "FAIL  /run/holt is 0711 holt:holt (got directory 755 holt:holt)",
+            self.run_checks(RUN_HOLT_MODE="directory 755 holt:holt"),
+        )
+        self.assertIn(
+            "FAIL  agent cannot list /run/holt", self.run_checks(LS_RUN_HOLT_EXIT="0")
+        )
+        self.assertIn(
+            "FAIL  agent cannot create files in /run/holt", self.run_checks(TOUCH_EXIT="0")
+        )
+        self.assertIn("FAIL  agent cannot write holt-hook", self.run_checks(HOOK_WRITE_EXIT="0"))
+
+    def test_fails_when_the_agent_socket_serves_anything_but_the_event_route(self) -> None:
+        for name, code in (("STATUS_CODE", "200"), ("SESSIONS_CODE", "401"), ("OTHER_CODE", "200")):
+            with self.subTest(name=name):
+                lines = self.run_checks(**{name: code})
+                self.assertTrue(any(line.startswith("FAIL  the agent socket answers 404 for") for line in lines), lines)
+        self.assertIn(
+            "FAIL  the agent socket refuses an event with no token (got 200)",
+            self.run_checks(POST_CODE="200"),
+        )
+        self.assertIn(
+            "FAIL  the agent socket answers 404 for /api/status (got no answer)",
+            self.run_checks(STATUS_CODE=""),
+        )
+
+    def test_fails_a_hook_that_is_not_roots_or_not_in_the_managed_settings(self) -> None:
+        self.assertIn(
+            "FAIL  holt-hook is a regular file, 0755 root:root (got regular file 775 agent:agent)",
+            self.run_checks(HOOK_MODE="regular file 775 agent:agent"),
+        )
+        lines = self.run_checks(settings={"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/x"}]}]}})
+        for event in ("Notification", "PermissionRequest", "Stop"):
+            self.assertIn(f"FAIL  Claude Code managed settings run holt-hook for {event}", lines)
+
+    def test_fails_a_hook_that_exits_non_zero(self) -> None:
+        self.assertIn(
+            "FAIL  holt-hook exits 0 and sends nothing with no session token (exit 3)",
+            self.run_checks(NO_TOKEN_EXIT="3"),
+        )
+        self.assertIn(
+            "FAIL  holt-hook exits 0 when Holt refuses its token (exit 1)",
+            self.run_checks(BAD_TOKEN_EXIT="1"),
+        )
+
+    def test_runs_the_checks_and_documents_them(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("\ncheck_agent_hooks\n", text)
+        operations = (DEPLOY.parent / "docs" / "operations.md").read_text()
+        self.assertIn("agent.sock", operations)
+        self.assertIn("holt-hook", operations)
+
 
 
 class HoltAdminWrapperTest(unittest.TestCase):
@@ -4459,11 +5061,9 @@ class ClaudeManagedSettingsRewriteTest(unittest.TestCase):
     }
 
     def rewrite(self, sample: dict) -> dict:
-        source = PROVISION.read_text()
-        start = source.index("jq --arg runner \"$GUARD_RUNNER\" '") + len("jq --arg runner \"$GUARD_RUNNER\" '")
-        program = source[start : source.index("' \"$GUARD_DIR/settings.agent.json\"", start)]
         result = subprocess.run(
-            ["jq", "--arg", "runner", "/usr/local/lib/holt/guard/run-guard", program],
+            ["jq", "--arg", "runner", "/usr/local/lib/holt/guard/run-guard",
+             "--arg", "hook", "/usr/local/libexec/holt/holt-hook", holt_hook_settings_filter()],
             input=json.dumps(sample),
             capture_output=True,
             text=True,

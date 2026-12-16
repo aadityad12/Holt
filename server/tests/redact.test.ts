@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { createLogger } from "../src/logger.js";
-import { redact, redactText, setExactSecrets } from "../src/redact.js";
+import {
+  forgetSecret,
+  redact,
+  redactText,
+  rememberSecret,
+  setExactSecrets,
+} from "../src/redact.js";
 import { createLogCapture } from "./helpers.js";
 
 /** Built at run time, so no source file holds a credential-shaped string. */
@@ -83,5 +89,13 @@ describe("redaction of object keys", () => {
     } finally {
       setExactSecrets([]);
     }
+  });
+
+  it("can forget a previously remembered secret without leaving it in exactSecrets", () => {
+    setExactSecrets([]);
+    rememberSecret("ephemeral-secret");
+    expect(redactText("contains ephemeral-secret")).toBe("contains [redacted]");
+    forgetSecret("ephemeral-secret");
+    expect(redactText("contains ephemeral-secret")).toBe("contains ephemeral-secret");
   });
 });
