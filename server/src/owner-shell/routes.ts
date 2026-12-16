@@ -117,12 +117,17 @@ export function registerOwnerShellApi(
 /** `GET /ws/owner-shell`, under /ws. */
 export function registerOwnerShellRoute(
   scope: FastifyInstance,
-  deps: OwnerShellServices & { gate: OwnerShellGate; connections: SessionConnections },
+  deps: OwnerShellServices & {
+    gate: OwnerShellGate;
+    connections: SessionConnections;
+    publicOrigin?: string;
+  },
 ): void {
   scope.get(
     "/owner-shell",
     {
       websocket: true,
+      onRequest: refuseForeignOrigin(deps.publicOrigin),
       config: { auditRefusals: true },
       // Before the upgrade, so a refusal is an HTTP status.
       preValidation: async (request, reply) => {

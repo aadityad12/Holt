@@ -136,8 +136,8 @@ export function OwnerShellTab({ sessionId, onUnauthorized }: OwnerShellTabProps)
   };
 
   const onStatus = (status: ConnectionStatus): void => {
-    // A browser is not told why an upgrade was refused: ask.
-    if (status === "reconnecting") check(true);
+    // A browser is not told why an upgrade was refused or a session expired/refused: ask.
+    if (status === "reconnecting" || status === "disconnected") check(true);
     if (status === "disconnected") setEnded(true);
     if (status === "connected") setEnded(false);
   };

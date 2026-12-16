@@ -226,7 +226,7 @@ export const OWNER_SHELL_SOCKET_DIR = "/srv/holt/owner-tmux";
 export const UNIX_USER_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
 
 /** The users the owner shell may never run as: root, the service and the agents. */
-const REFUSED_OWNER_USERS: ReadonlySet<string> = new Set(["root", "holt", "agent"]);
+export const REFUSED_OWNER_USERS: ReadonlySet<string> = new Set(["root", "holt", "agent"]);
 
 const SESSION_AGE_ERROR = "must be a number of hours from 1 to 168";
 

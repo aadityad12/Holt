@@ -892,6 +892,12 @@ check_owner_shell() {
     fail "sudo refuses agent ownerctl attach as $owner"
   fi
   expect_fail "holt cannot run anything else as $owner" as_holt sudo -n -u "$owner" id
+  if [[ $(sudo stat -c '%F %a %U' "$home" 2>/dev/null) == "directory 700 $owner" ]]; then
+    pass "$home is 0700 and owned by $owner"
+  else
+    fail "$home is 0700 and owned by $owner"
+  fi
+  expect_fail "agent cannot traverse $home" as_agent test -x "$home"
   if ! out=$(as_agent env LC_ALL=C ls "$home" 2>&1) && grep -q 'Permission denied' <<<"$out"; then
     pass "agent cannot list $home"
   else

@@ -413,7 +413,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
           registerTerminalRoute(sockets, { ...terminal, connections });
         }
         if (ownerShell !== undefined && ownerShellGate !== undefined) {
-          registerOwnerShellRoute(sockets, { ...ownerShell, gate: ownerShellGate, connections });
+          registerOwnerShellRoute(sockets, {
+            ...ownerShell,
+            gate: ownerShellGate,
+            connections,
+            ...(signIn !== undefined ? { publicOrigin: signIn.publicOrigin } : {}),
+          });
         }
       },
       { prefix: "/ws" },

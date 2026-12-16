@@ -5982,6 +5982,7 @@ sudo() {
       case $4 in
         */ownerctl) echo "$STUB_OWNERCTL_STAT" ;;
         */owner-tmux) echo "$STUB_DIR_STAT" ;;
+        /home/*) echo "$STUB_HOME_STAT" ;;
         *) echo "$STUB_RULES_STAT" ;;
       esac
       ;;
@@ -5992,6 +5993,7 @@ sudo() {
 as_agent() {
   case "$*" in
     *" sudo -n -u "*) echo "$STUB_AGENT_SUDO_OUT"; return "$STUB_AGENT_SUDO_RC" ;;
+    "test -x "*) return "$STUB_HOME_X_RC" ;;
     *" ls "*) echo "$STUB_LS_OUT"; return "$STUB_LS_RC" ;;
     *" tmux -S "*) echo "$STUB_TMUX_OUT"; return "$STUB_TMUX_RC" ;;
     *) return "$STUB_AGENT_CTL_RC" ;;
@@ -6019,6 +6021,8 @@ systemctl() {
             "STUB_INSTALLED": "1",
             "STUB_OWNERCTL_STAT": "regular file 755 root:root",
             "STUB_DIR_STAT": "directory 700 aadi",
+            "STUB_HOME_STAT": "directory 700 aadi",
+            "STUB_HOME_X_RC": "1",
             "STUB_RULES_STAT": "440 root:root",
             "STUB_RULES": self.RULE,
             "STUB_AGENT_CTL_RC": "1",
@@ -6053,6 +6057,8 @@ systemctl() {
         "PASS  agent cannot use ownerctl to attach",
         "PASS  sudo refuses agent ownerctl attach as aadi",
         "PASS  holt cannot run anything else as aadi",
+        "PASS  /home/aadi is 0700 and owned by aadi",
+        "PASS  agent cannot traverse /home/aadi",
         "PASS  agent cannot list /home/aadi",
     ]
 
@@ -6096,6 +6102,8 @@ systemctl() {
                 "sudo refuses agent ownerctl attach as aadi",
             ),
             ({"STUB_HOLT_ID_RC": "0"}, "holt cannot run anything else as aadi"),
+            ({"STUB_HOME_STAT": "directory 750 aadi"}, "/home/aadi is 0700 and owned by aadi"),
+            ({"STUB_HOME_X_RC": "0"}, "agent cannot traverse /home/aadi"),
             ({"STUB_LS_RC": "0"}, "agent cannot list /home/aadi"),
             ({"STUB_HOLT_OTHER_RC": "0"}, None),
             ({"STUB_HOLT_ATTACH_RC": "1"}, "holt may run ownerctl attach as aadi"),

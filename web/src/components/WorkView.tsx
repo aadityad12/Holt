@@ -9,7 +9,6 @@ import { useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   fetchSession,
-  postAction,
   postCleanup,
   postStopSession,
   UnauthorizedError,
@@ -39,6 +38,8 @@ const TABS: readonly { id: Tab; label: string }[] = [
 export interface WorkViewProps {
   sessionId: string;
   onUnauthorized: () => void;
+  /** Dispatches the app-specific drop action (e.g. Scout `unpair`). */
+  onDrop?: (key: string) => Promise<unknown>;
   /** The panel about the work item of the session. */
   renderPanel: (session: SessionDto) => ReactNode;
 }
@@ -72,7 +73,7 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-export function WorkView({ sessionId, onUnauthorized, renderPanel }: WorkViewProps) {
+export function WorkView({ sessionId, onUnauthorized, onDrop, renderPanel }: WorkViewProps) {
   const navigate = useNavigate();
   const [session, setSession] = useState<SessionDto | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -159,9 +160,10 @@ export function WorkView({ sessionId, onUnauthorized, renderPanel }: WorkViewPro
   };
 
   const drop = (key: string): void => {
+    if (onDrop === undefined) return;
     setDropAsked(false);
     run(
-      postAction({ key, action: "unpair" }),
+      onDrop(key),
       () => setNote("Unpair sent. The session keeps running until you stop it."),
       setActionError,
       "the item could not be dropped",
@@ -236,14 +238,16 @@ export function WorkView({ sessionId, onUnauthorized, renderPanel }: WorkViewPro
               >
                 Stop session
               </button>
-              <button
-                type="button"
-                className="btn-secondary"
-                disabled={busy || dropAsked}
-                onClick={() => setDropAsked(true)}
-              >
-                Drop it
-              </button>
+              {onDrop === undefined ? null : (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy || dropAsked}
+                  onClick={() => setDropAsked(true)}
+                >
+                  Drop it
+                </button>
+              )}
               <button
                 type="button"
                 className="btn-secondary"

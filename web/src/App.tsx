@@ -27,6 +27,7 @@ import {
   fetchSessions,
   fetchStatus,
   fetchTranscript,
+  postAction,
   postRunAgain,
   UnauthorizedError,
 } from "./api.js";
@@ -269,6 +270,7 @@ function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
           key={sessionId}
           sessionId={sessionId}
           onUnauthorized={handleUnauthorized}
+          onDrop={(key) => postAction({ key, action: "unpair" })}
           renderPanel={(session) => (
             <WorkBriefing
               slug={session.slug}
