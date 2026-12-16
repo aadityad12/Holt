@@ -5,6 +5,7 @@ const ROUTES = [
   ["/picks", "Picks"],
   ["/work", "Work"],
   ["/work/holt-0123abcd", "Session holt-0123abcd"],
+  ["/history", "History"],
 ] as const;
 
 const EXCLUDED_ENDPOINTS = [
@@ -13,6 +14,7 @@ const EXCLUDED_ENDPOINTS = [
   "/api/runs",
   "/api/pending",
   "/api/sessions",
+  "/api/history",
   "/ws",
   "/audit",
   "/pair",
