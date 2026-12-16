@@ -66,6 +66,8 @@ pnpm -r test
 pnpm -r build
 ```
 
+For installed Mac and Android app checks, see the [install checklist](docs/install-checklist.md).
+
 ## Security
 
 See the [threat model](docs/threat-model.md) for what Holt is designed to
