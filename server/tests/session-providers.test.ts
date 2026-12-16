@@ -228,6 +228,7 @@ describe("[sessions] and [providers.*] in the config", () => {
       pair_unattended_stop_minutes: 30,
       pending_attach_timeout_seconds: 60,
       briefings_dir: "/srv/holt/briefings",
+      archive_dir: "/var/lib/holt/archive",
       poll_interval_ms: 2000,
       own_check_interval_ms: 300000,
     });

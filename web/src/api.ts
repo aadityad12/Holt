@@ -1,5 +1,7 @@
 import {
   actionDispatchResponseSchema,
+  cleanupResponseSchema,
+  historyResponseSchema,
   pendingResponseSchema,
   runAgainResponseSchema,
   runsResponseSchema,
@@ -8,7 +10,10 @@ import {
   sessionResponseSchema,
   sessionsResponseSchema,
   statusResponseSchema,
+  transcriptResponseSchema,
   type ActionDispatchResponse,
+  type CleanupResponse,
+  type HistoryResponse,
   type PendingResponse,
   type RunAgainResponse,
   type RunsResponse,
@@ -17,6 +22,7 @@ import {
   type SessionResponse,
   type SessionsResponse,
   type StatusResponse,
+  type TranscriptResponse,
 } from "@holt/shared";
 import { z } from "zod";
 
@@ -139,6 +145,46 @@ export async function fetchRuns(options: FetchStatusOptions = {}): Promise<RunsR
 export async function fetchPending(options: FetchStatusOptions = {}): Promise<PendingResponse> {
   return apiRequest("/api/pending", {
     schema: pendingResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchSession(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<SessionResponse> {
+  return apiRequest(`/api/sessions/${id}`, {
+    schema: sessionResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchHistory(options: FetchStatusOptions = {}): Promise<HistoryResponse> {
+  return apiRequest("/api/history", {
+    schema: historyResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchTranscript(
+  id: number,
+  options: FetchStatusOptions = {},
+): Promise<TranscriptResponse> {
+  return apiRequest(`/api/history/${id}/transcript`, {
+    schema: transcriptResponseSchema,
+    ...options,
+  });
+}
+
+export async function postCleanup(
+  id: string,
+  body: { stopFirst?: boolean; force?: boolean; confirmKey?: string },
+  options: FetchStatusOptions = {},
+): Promise<CleanupResponse> {
+  return apiRequest(`/api/sessions/${id}/cleanup`, {
+    method: "POST",
+    json: body,
+    schema: cleanupResponseSchema,
     ...options,
   });
 }

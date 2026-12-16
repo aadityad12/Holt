@@ -77,10 +77,21 @@ export type ApiSyncOutcome =
   | { limited: false; sync: ScoutSyncStatus }
   | { limited: true; retryAfterSeconds: number; sync: ScoutSyncStatus };
 
+/** One pull request in the synced dashboard. */
+export interface ScoutPullRequest {
+  repo: string;
+  number: number;
+  status: string;
+  branch: string | null;
+  /** The item an `in_flight` row is filed under. */
+  key?: string;
+}
+
 interface Snapshot {
   commit: string;
   summary: SummaryBody;
   items: ReadonlyMap<string, InboxItem>;
+  pullRequests: readonly ScoutPullRequest[];
 }
 
 /** A commit whose `dashboard.json` cannot be used. A commit never changes. */
@@ -97,11 +108,70 @@ function errorText(error: unknown): string {
 }
 
 /** The snapshot of `data`, or undefined when it could not be sent to a client. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function pullRequestOf(entry: unknown, status?: string): ScoutPullRequest | undefined {
+  if (!isRecord(entry) || typeof entry["repo"] !== "string") {
+    return undefined;
+  }
+  const state = status ?? entry["status"];
+  const number = entry["number"];
+  if (typeof state !== "string" || typeof number !== "number") {
+    return undefined;
+  }
+  if (!Number.isInteger(number) || number < 0) {
+    return undefined;
+  }
+  const branch = entry["branch"];
+  const key = entry["key"];
+  return {
+    repo: entry["repo"],
+    number,
+    status: state,
+    branch: typeof branch === "string" && branch !== "" ? branch : null,
+    ...(typeof key === "string" && key !== "" ? { key } : {}),
+  };
+}
+
+/**
+ * The pull requests on the dashboard: the open ones the scout publishes as
+ * `in_flight` rows, and `contributions.prs` where a dashboard has it. Entries
+ * that are not pull requests are ignored.
+ */
+export function pullRequestsOf(data: {
+  contributions?: unknown;
+  in_flight?: unknown;
+}): ScoutPullRequest[] {
+  const prs: (ScoutPullRequest | undefined)[] = [];
+  const contributions = data.contributions;
+  if (isRecord(contributions) && Array.isArray(contributions["prs"])) {
+    prs.push(...contributions["prs"].map((entry) => pullRequestOf(entry)));
+  }
+  if (Array.isArray(data.in_flight)) {
+    for (const row of data.in_flight) {
+      if (!isRecord(row)) {
+        continue;
+      }
+      const open =
+        row["kind"] === "open_pr" ||
+        row["status"] === "pr_open" ||
+        row["status"] === "waiting_on_you";
+      if (open) {
+        prs.push(pullRequestOf(row, "open"));
+      }
+    }
+  }
+  return prs.filter((pr) => pr !== undefined);
+}
+
 function toSnapshot({ commit, data }: LastGood): Snapshot | undefined {
   const summary = buildSummary(data);
   const items = itemsBySlug(data);
+  const pullRequests = pullRequestsOf(data);
   return canSerialize([summary]) && canSerialize(items.values())
-    ? { commit, summary, items }
+    ? { commit, summary, items, pullRequests }
     : undefined;
 }
 
@@ -368,6 +438,21 @@ export class ScoutSync {
   /** The full item, from memory. The slug is only ever a map key. */
   item(slug: string): InboxItem | undefined {
     return this.snapshot?.items.get(slug);
+  }
+
+  /** The synced pull requests; undefined until a dashboard has been read. */
+  pullRequests(): readonly ScoutPullRequest[] | undefined {
+    return this.snapshot?.pullRequests;
+  }
+
+  /** The status of the item's own `in_flight` row, such as `submitting`. */
+  inFlightStatus(slug: string): string | undefined {
+    for (const row of this.snapshot?.summary.in_flight ?? []) {
+      if (row["slug"] === slug && row["kind"] === "suggestion") {
+        return typeof row["status"] === "string" ? row["status"] : undefined;
+      }
+    }
+    return undefined;
   }
 
   private async perform(): Promise<void> {

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionDto, WorkspaceStatus } from "@holt/shared";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
@@ -6,11 +6,14 @@ import { vi } from "vitest";
 import type { AuditRow } from "../src/audit.js";
 import type { HoltConfig } from "../src/config.js";
 import { createBriefingExporter } from "../src/sessions/briefing.js";
+import { SessionCleanup, type ScoutPullRequest } from "../src/sessions/cleanup.js";
+import { HistoryStore } from "../src/sessions/history.js";
 import { SessionManager, type SessionManagerOptions } from "../src/sessions/manager.js";
 import { loadProviders } from "../src/sessions/providers.js";
 import type { SessionRunner, StartRequest, TmuxSessionInfo } from "../src/sessions/runner.js";
 import type { SessionServices } from "../src/sessions/routes.js";
 import { ActiveWorkStore } from "../src/workspaces/active-work.js";
+import { PendingStore } from "../src/dispatch/pending.js";
 import { AgentctlError, type AgentctlRunner } from "../src/workspaces/agentctl.js";
 import { WorkspaceManager } from "../src/workspaces/manager.js";
 import { ORIGIN, withActions, type Harness } from "./dispatch-helpers.js";
@@ -52,6 +55,7 @@ export class FakeSessionRunner implements SessionRunner {
   });
 
   stop = vi.fn(async (id: string): Promise<void> => {
+    this.commands.push(["stop", id]);
     if (this.failStop !== undefined) {
       throw new AgentctlError(this.failStop);
     }
@@ -74,6 +78,31 @@ export class FakeSessionRunner implements SessionRunner {
 
   capture = vi.fn<(id: string) => Promise<string>>(async () => "");
 
+  /** Every agentctl subcommand this fake was asked to run, in order. */
+  readonly commands: string[][] = [];
+  /** Raw transcripts, named by the eight hex digits. */
+  transcriptDir = "";
+
+  exportTranscript = vi.fn(async (id: string): Promise<string | null> => {
+    const id8 = id.startsWith("holt-") ? id.slice(5) : id;
+    this.commands.push(["export-transcript", id8]);
+    try {
+      return readFileSync(join(this.transcriptDir, `${id8}.raw`), "utf8");
+    } catch {
+      return null;
+    }
+  });
+
+  deleteTranscript = vi.fn(async (id: string): Promise<void> => {
+    const id8 = id.startsWith("holt-") ? id.slice(5) : id;
+    this.commands.push(["delete-transcript", id8]);
+    try {
+      unlinkSync(join(this.transcriptDir, `${id8}.raw`));
+    } catch {
+      // Already gone.
+    }
+  });
+
   /** The agent of a session ends by itself. */
   exit(id: string, code: number | null): void {
     this.sessions.set(id, { name: id, state: "dead", exit_code: code });
@@ -94,14 +123,22 @@ export const CLEAN: WorkspaceStatus = {
 };
 
 /** The clones: always there, as `status` says. */
-export function fakeClones(initial: Partial<WorkspaceStatus> = {}) {
+export function fakeClones(initial: Partial<WorkspaceStatus> & { dirty_paths?: string[] } = {}) {
   const state = { status: { ...CLEAN, ...initial } };
+  const commands: string[][] = [];
   const runner = {
     clone: vi.fn<AgentctlRunner["clone"]>(async () => "cloned"),
-    workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) => ({
-      ...state.status,
-      origin_url: `https://github.com/${repo}`,
-    })),
+    workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) => {
+      commands.push(["workspace-status", repo]);
+      return {
+        ...state.status,
+        origin_url: `https://github.com/${repo}`,
+      };
+    }),
+    switchDefault: vi.fn<AgentctlRunner["switchDefault"]>(async (dir) => {
+      commands.push(["switch-default", dir]);
+    }),
+    commands,
   };
   return { runner, state };
 }
@@ -154,6 +191,12 @@ export interface SessionSetup {
   activeWork: () => Record<string, unknown>[];
   /** A second manager on the same database, as after a restart. */
   restart: (overrides?: Partial<SessionManagerOptions>) => SessionManager;
+  archiveDir: string;
+  pullRequests: ScoutPullRequest[];
+  /** `synced: false` is a scout with no snapshot; `inFlight` maps a slug to its row's status. */
+  scout: { synced: boolean; inFlight: Map<string, string> };
+  /** `POST /api/sessions/:id/cleanup` as the signed-in owner. */
+  cleanup: (id: string, body?: unknown) => Promise<LightMyRequestResponse>;
   /** Starts a session through the manager as the owner and returns its id. */
   startSession: (key?: string, provider?: string) => Promise<SessionDto>;
 }
@@ -163,6 +206,7 @@ export interface SessionSetupOptions {
   providers?: HoltConfig["providers"];
   isAgentRequest?: SessionServices["isAgentRequest"];
   clones?: Partial<WorkspaceStatus>;
+  revokeHookToken?: (sessionId: string) => Promise<void>;
 }
 
 /** Writes a briefing folder the way the scout does, with files that must not be exported. */
@@ -191,6 +235,12 @@ export async function withSessions(
 ): Promise<void> {
   const fake = fakeClones(options.clones);
   const runner = new FakeSessionRunner();
+  const archiveDir = join(makeTempDir(), "archive");
+  mkdirSync(archiveDir, { recursive: true });
+  runner.transcriptDir = join(makeTempDir(), "transcripts");
+  mkdirSync(runner.transcriptDir, { recursive: true });
+  const pullRequests: ScoutPullRequest[] = [];
+  const scout = { synced: true, inFlight: new Map<string, string>() };
   const contribDir = makeTempDir();
   const sourceDir = join(makeTempDir(), "briefings");
   mkdirSync(sourceDir);
@@ -270,6 +320,16 @@ export async function withSessions(
             unknown
           >[],
         restart: (overrides) => build!(overrides),
+        archiveDir,
+        pullRequests,
+        scout,
+        cleanup: (id, body = {}) =>
+          request({
+            method: "POST",
+            url: `/api/sessions/${id}/cleanup`,
+            headers: { origin: ORIGIN, "content-type": "application/json" },
+            payload: JSON.stringify(body),
+          }),
         startSession: async (key = KEY, provider = "claude") => {
           const outcome = await manager!.start({ key, provider }, { actor: "owner:phone" });
           if (!outcome.ok) {
@@ -282,7 +342,7 @@ export async function withSessions(
     {
       sessions: ({ db, dispatcher, audit, now }) => {
         const config = makeConfig(contribDir, {
-          sessions: { briefings_dir: briefingsDir, ...options.sessions },
+          sessions: { briefings_dir: briefingsDir, archive_dir: archiveDir, ...options.sessions },
           providers: options.providers ?? PROVIDERS,
         });
         const registry = new ActiveWorkStore(db, now);
@@ -295,6 +355,7 @@ export async function withSessions(
           contribDir,
           now,
         });
+        const exporter = createBriefingExporter({ sourceRoot: sourceDir, destRoot: briefingsDir });
         build = (overrides = {}) =>
           new SessionManager({
             db,
@@ -303,7 +364,7 @@ export async function withSessions(
             registry,
             agentctl: fake.runner,
             items: { item: (slug) => items.get(slug) },
-            exporter: createBriefingExporter({ sourceRoot: sourceDir, destRoot: briefingsDir }),
+            exporter,
             audit,
             config: config.sessions,
             providers: loadProviders(config.providers),
@@ -315,8 +376,32 @@ export async function withSessions(
             ...overrides,
           });
         manager = build();
+        const history = new HistoryStore(db, archiveDir, now);
+        const cleanup = new SessionCleanup({
+          db,
+          history,
+          manager,
+          agentctl: fake.runner,
+          runner,
+          pending: new PendingStore(db, now),
+          scout: {
+            item: (slug) => items.get(slug),
+            pullRequests: () => (scout.synced ? pullRequests : undefined),
+            inFlightStatus: (slug) => scout.inFlight.get(slug),
+          },
+          dispatcher,
+          exporter,
+          audit,
+          archiveDir,
+          now,
+          ...(options.revokeHookToken === undefined
+            ? {}
+            : { revokeHookToken: options.revokeHookToken }),
+        });
         return {
           manager,
+          cleanup,
+          history,
           ...(options.isAgentRequest === undefined
             ? {}
             : { isAgentRequest: options.isAgentRequest }),

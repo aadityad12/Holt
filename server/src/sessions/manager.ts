@@ -221,6 +221,8 @@ export class SessionManager {
   private readonly viewers = new Map<string, Set<string>>();
   /** Projects with a start still running, by lower-case name. */
   private readonly starting = new Set<string>();
+  /** Projects being cleaned up, with how many clean ups hold each. */
+  private readonly held = new Map<string, number>();
   /** Agent starts still running, so an attach and a stop wait for them. */
   private readonly launching = new Map<string, Promise<void>>();
   private readonly stopping = new Set<string>();
@@ -334,6 +336,9 @@ export class SessionManager {
     if (active !== undefined || this.starting.has(slot)) {
       const held = active === undefined ? "a session is starting" : `session ${active.id}`;
       return this.refuse(409, `${repo} already has an active session: ${held}`, context, detail);
+    }
+    if (this.held.has(slot)) {
+      return this.refuse(409, `${repo} is being cleaned up; try again shortly`, context, detail);
     }
     if (this.activeCount() >= this.options.config.max_sessions) {
       return this.refuse(
@@ -629,6 +634,31 @@ export class SessionManager {
     } catch (error) {
       this.options.logger?.warn({ err: error }, "the unattended hook failed");
     }
+  }
+
+  /**
+   * Refuses new sessions of `repo` until `release` is called, for a clean up
+   * that changes its clone. `starting` says one is on its way already.
+   */
+  holdRepo(repo: string): { starting: boolean; release: () => void } {
+    const slot = repo.toLowerCase();
+    this.held.set(slot, (this.held.get(slot) ?? 0) + 1);
+    let released = false;
+    return {
+      starting: this.starting.has(slot),
+      release: () => {
+        if (released) {
+          return;
+        }
+        released = true;
+        const left = (this.held.get(slot) ?? 1) - 1;
+        if (left > 0) {
+          this.held.set(slot, left);
+        } else {
+          this.held.delete(slot);
+        }
+      },
+    };
   }
 
   // --- stop ----------------------------------------------------------------

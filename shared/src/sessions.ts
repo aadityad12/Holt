@@ -155,6 +155,45 @@ export const sessionsResponseSchema = z.object({
 /** `GET /api/sessions/:id`, `POST /api/sessions` and `POST /api/sessions/:id/stop`. */
 export const sessionResponseSchema = z.object({ session: sessionSchema });
 
+/** `POST /api/sessions/:id/cleanup`. Every field is optional; `force` needs `confirmKey`. */
+export const cleanupRequestSchema = z.strictObject({
+  stopFirst: z.boolean().optional(),
+  force: z.boolean().optional(),
+  confirmKey: z.string().max(300).optional(),
+});
+
+/** One cleaned-up session, as `GET /api/history` lists it. */
+export const historyEntrySchema = z.object({
+  id: z.number().int().positive(),
+  session_id: z.string(),
+  key: z.string(),
+  repo: z.string(),
+  mode: sessionModeSchema,
+  provider: z.string(),
+  started_at: z.string(),
+  ended_at: z.string().nullable(),
+  exit_code: z.number().int().nullable(),
+  duration_seconds: z.number().int().nullable(),
+  outcome_note: z.string(),
+  transcript_available: z.boolean(),
+  created_at: z.string(),
+});
+
+/** `GET /api/history`. Newest first. */
+export const historyResponseSchema = z.object({
+  entries: z.array(historyEntrySchema),
+});
+
+/** `GET /api/history/:id/transcript` as JSON. */
+export const transcriptResponseSchema = z.object({
+  transcript: z.string(),
+});
+
+/** `POST /api/sessions/:id/cleanup` when it is allowed. */
+export const cleanupResponseSchema = z.object({
+  history: historyEntrySchema,
+});
+
 export const sessionErrorSchema = z.object({ error: z.string() });
 
 export type StartSessionRequest = z.infer<typeof startSessionRequestSchema>;
@@ -162,3 +201,8 @@ export type SessionDto = z.infer<typeof sessionSchema>;
 export type SessionProviderDto = z.infer<typeof sessionProviderSchema>;
 export type SessionsResponse = z.infer<typeof sessionsResponseSchema>;
 export type SessionResponse = z.infer<typeof sessionResponseSchema>;
+export type CleanupRequest = z.infer<typeof cleanupRequestSchema>;
+export type HistoryEntryDto = z.infer<typeof historyEntrySchema>;
+export type HistoryResponse = z.infer<typeof historyResponseSchema>;
+export type TranscriptResponse = z.infer<typeof transcriptResponseSchema>;
+export type CleanupResponse = z.infer<typeof cleanupResponseSchema>;

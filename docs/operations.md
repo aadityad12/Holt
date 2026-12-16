@@ -22,6 +22,8 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/srv/holt/oss-contrib/`                 | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                          |
 | `/srv/holt/briefings/`                   | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                |
 | `/srv/holt/tmux/`                        | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)               |
+| `/srv/holt/transcripts/`                 | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                  |
+| `/var/lib/holt/archive/`                 | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                     |
 | `/var/lib/holt/holt.db`                  | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                         |
 | `/var/lib/holt/data-repo/`               | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                     |
 | `/var/lib/holt/dashboard-last-good.json` | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                          |
@@ -876,12 +878,15 @@ any number of words, so it would otherwise swallow the prompt; Holt also puts
 
 All routes are behind sign-in and the Origin check, and none is cached.
 
-| Route                         | Does                                                                   |
-| ----------------------------- | ---------------------------------------------------------------------- |
-| `POST /api/sessions`          | body `{"key", "provider"}`; `201` and the session. Refusals: see below |
-| `GET /api/sessions`           | `{sessions, providers, max_sessions}`                                  |
-| `GET /api/sessions/:id`       | `{session}`; `400` for a bad id, `404` for an unknown one              |
-| `POST /api/sessions/:id/stop` | `{session}`; stopping a session that has ended changes nothing         |
+| Route                             | Does                                                                                                     |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `POST /api/sessions`              | body `{"key", "provider"}`; `201` and the session. Refusals: see below                                   |
+| `GET /api/sessions`               | `{sessions, providers, max_sessions}`                                                                    |
+| `GET /api/sessions/:id`           | `{session}`; `400` for a bad id, `404` for an unknown one                                                |
+| `POST /api/sessions/:id/stop`     | `{session}`; stopping a session that has ended changes nothing                                           |
+| `POST /api/sessions/:id/cleanup`  | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up) |
+| `GET /api/history`                | past sessions, newest first                                                                              |
+| `GET /api/history/:id/transcript` | the redacted transcript as JSON `{transcript}` or `text/plain`                                           |
 
 `POST /api/sessions` and `…/stop` need a signed-in browser. A request that came
 in on the internal agent socket is refused with `403`, however it is signed, and
@@ -1004,6 +1009,9 @@ the web terminal in #16.
 | `status <name>`                 | one session; `state` is `running`, `dead` or `missing`                        |
 | `capture <name>`                | the pane's text with colors, up to 2000 lines back                            |
 | `attach <name>`                 | sets `no_new_privs`, then runs `tmux attach-session` in place of `agentctl`   |
+| `export-transcript <id8>`       | streams `<id8>.raw` to stdout; exit 3 when the file is absent                 |
+| `delete-transcript <id8>`       | unlinks `<id8>.raw` without following a symlink                               |
+| `switch-default <dir>`          | `git switch` to the clone's default branch, only when the tree is clean       |
 
 `<name>` is `holt-` and 8 lower-case hex digits. `<dir>` must be a folder
 inside `/srv/holt/oss-contrib`, reached without a symlink. The variables of
@@ -1026,6 +1034,54 @@ active and runs as `agent`.
 
 The sessions' audit rows (`target` is the session id) are in
 [What is recorded](#what-is-recorded).
+
+### Clean up
+
+`POST /api/sessions/:id/cleanup` needs a signed-in browser, the same Origin
+check as the other session posts, and refuses the agent socket. The Work page
+asks for confirmation before it sends it. It refuses, with a plain reason, when:
+
+- the session is still running (unless the body has `"stopFirst": true`);
+- another session of the same repository or item is active;
+- the clone has uncommitted files (the names are in the reason), is on a
+  detached HEAD, or has a local branch with commits that are not on a remote;
+- the scout data has not been synced yet, so pull requests cannot be checked;
+- the synced data has an open pull request for the item or its branch, or the
+  suggestion is `submitting`;
+- a GitHub action for the key is still pending.
+
+A safety refusal before cleanup starts leaves an exited session's pane and its
+scrollback as they are.
+
+`"force": true` also needs `"confirmKey"` equal to the session's key. That path
+writes `cleanup.forced` and goes on past a step that fails (the transcript,
+switching the clone, `unpair` and so on), naming each one in the history row and
+in the audit row's `warnings`. It does not switch a dirty tree or a detached
+HEAD, and it never deletes a branch or the clone. While another session holds
+the project, it leaves the clone, the briefing and the pairing alone.
+
+What a clean up does, in order: stop the session (when asked, or to end an
+exited pane), redact and gzip the transcript to
+`sessions.archive_dir/<year>/<id8>.log.gz` (mode `0600`), `git switch` the clone
+to its default branch only when the tree is clean, remove the exported
+briefing, revoke the session's hook token when one is registered, dispatch
+`unpair` when the item is still paired and has no open pull request, write
+`session_history` and delete the raw file. It never runs `git push`,
+`git branch -D`, `git clean`, or `rm -r` on the clone. No session of the
+repository starts while it runs.
+
+`agentctl switch-default` also refuses a clone or a default branch with
+submodules, and one where git holds `index.lock` or `HEAD.lock`.
+
+`GET /api/history` lists those rows newest first. `GET /api/history/:id/transcript`
+returns the redacted text. The History page shows it as escaped plain text.
+
+Raw transcripts live in `/srv/holt/transcripts` (mode `0700`, owner `agent`),
+not `/home/agent/transcripts`. `holt.service` sets `ProtectHome=yes`, so
+`agentctl export-transcript` and `delete-transcript`, which run in that unit,
+would not see a file under the agent's home. The tmux server appends the pane
+with `pipe-pane` into the same `/srv/holt` folder. `holt` cannot read the raw
+files; `agent` cannot read the archive.
 
 ## Agent events and notifications
 
@@ -1642,6 +1698,9 @@ for what Holt does by itself:
 | `session.stop`        | a session was stopped, or timed out waiting for a viewer or unattended | `key`, `session_id`, `reason`                                                                      |
 | `session.exit`        | the agent ended by itself, was lost, or could not be started           | `key`, `session_id`, `exit_code`, `reason`                                                         |
 | `session.own_changed` | the clone of an `own` session changed                                  | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |
+| `cleanup.done`        | a session was cleaned up                                               | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
+| `cleanup.forced`      | clean up was forced, after the exact key was typed                     | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
+| `cleanup.refused`     | clean up was refused or failed                                         | `key`, `session_id`, `reason`, `status`, `forced`                                                  |
 
 The `terminal.*` rows (see [Agent sessions](#agent-sessions)) record only who
 opened and closed a terminal stream — never any terminal input or output bytes:
@@ -1786,18 +1845,19 @@ The `[actions]` section (see [Scout actions](#scout-actions)):
 The `[sessions]` section and the `[providers.<name>]` tables (see
 [Agent sessions](#agent-sessions)):
 
-| Key                                       | Default               | Notes                                        |
-| ----------------------------------------- | --------------------- | -------------------------------------------- |
-| `sessions.max_sessions`                   | `3`                   | whole number from 1 to 32                    |
-| `sessions.pair_unattended_stop_minutes`   | `30`                  | whole minutes from 1 to 1440                 |
-| `sessions.pending_attach_timeout_seconds` | `60`                  | whole seconds from 5 to 3600                 |
-| `sessions.briefings_dir`                  | `/srv/holt/briefings` | absolute path                                |
-| `sessions.poll_interval_ms`               | `2000`                | whole milliseconds from 250 to 60000         |
-| `sessions.own_check_interval_ms`          | `300000`              | whole milliseconds from 1000 to 3600000      |
-| `providers.<name>.argv`                   | required              | the program and its arguments, at most 64    |
-| `providers.<name>.prompt`                 | `""`                  | the last argument; `{key}` is the item's key |
-| `providers.<name>.supports_read_only`     | `false`               | needed for `own`                             |
-| `providers.<name>.read_only_args`         | `[]`                  | added to `argv` for `own`                    |
+| Key                                       | Default                 | Notes                                        |
+| ----------------------------------------- | ----------------------- | -------------------------------------------- |
+| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                    |
+| `sessions.pair_unattended_stop_minutes`   | `30`                    | whole minutes from 1 to 1440                 |
+| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                 |
+| `sessions.briefings_dir`                  | `/srv/holt/briefings`   | absolute path                                |
+| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`            |
+| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000         |
+| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000      |
+| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64    |
+| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key |
+| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                             |
+| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                    |
 
 The `[terminal]` section:
 
@@ -1852,7 +1912,7 @@ The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
 `ProtectHome=yes`, `PrivateTmp=yes`, the default `KillMode`,
 `ProtectKernelTunables=yes`, `LockPersonality=yes` and
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, with
-`ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux`. `LoadCredential=` mounts the three token
+`ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts`. `LoadCredential=` mounts the three token
 files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `Environment=`.
 
@@ -1881,7 +1941,7 @@ sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
 unit's sandbox settings):
 
 ```bash
-sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
 ```
 
 It must print `agent`.
