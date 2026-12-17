@@ -8,21 +8,54 @@ Compatible with Python 3.9+ standard library only.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import errno
+import hashlib
 import json
+import math
 import os
+import pwd
 import re
+import secrets
 import stat
 import sys
+import time
 from typing import Any
 
 PARSER_VERSION = 1
 MAX_TOKEN_VALUE = 10**9
 MAX_READ_BYTES = 64 * 1024 * 1024
+MAX_TS_MS = 253402300799999  # 9999-12-31T23:59:59.999Z
+MAX_SESSION_META_READ_BYTES = 512 * 1024
+MAX_CURSOR_STATE_BYTES = 4 * 1024 * 1024
+
+META_FILE_PREFIX = ".meta-"
+CURSOR_FILE_PREFIX = ".cursor-"
+META_FILE_MAX_AGE_SECONDS = 7 * 86400
+TEMP_FILE_MAX_AGE_SECONDS = 300
 
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,100}$")
 ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._:/@-]+")
 SERVICE_TIERS = frozenset({"standard", "priority", "batch", "flex", "scale", "fast"})
+
+TRANSCRIPT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
+CLAUDE_TRANSCRIPT_PATH_RE = re.compile(
+    r"^/home/agent/\.claude/projects/([A-Za-z0-9_.-]+)/([0-9a-f-]{36}\.jsonl)$"
+)
+CLAUDE_JSONL_RE = re.compile(r"^[0-9a-f-]{36}\.jsonl$|^[A-Za-z0-9_.-]+\.jsonl$")
+CODEX_JSONL_RE = re.compile(r"^[A-Za-z0-9_.-]+\.jsonl$")
+UUID_DIR_RE = re.compile(r"^[0-9a-f-]{36}$")
+SAFE_SUBDIR_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def _reject_constant(arg: str) -> None:
+    raise ValueError(f"invalid JSON constant: {arg}")
+
+
+def _json_loads_strict(text: str) -> Any:
+    return json.loads(text, parse_constant=_reject_constant)
 
 
 def _valid_token(value: object) -> int | None:
@@ -45,12 +78,13 @@ def _parse_ts_ms(raw: object) -> int | None:
     if isinstance(raw, int):
         if raw < 0:
             return None
-        return raw * 1000 if raw < 10**11 else raw
+        ms = raw * 1000 if raw < 10**11 else raw
+        return ms if 0 <= ms <= MAX_TS_MS else None
     if isinstance(raw, float):
-        if raw < 0 or not (raw == raw):
+        if not math.isfinite(raw) or raw < 0:
             return None
-        val = int(raw * 1000) if raw < 10**11 else int(raw)
-        return val if val >= 0 else None
+        ms = int(raw * 1000) if raw < 10**11 else int(raw)
+        return ms if 0 <= ms <= MAX_TS_MS else None
     if not isinstance(raw, str) or not raw:
         return None
     text = raw.strip()
@@ -62,8 +96,14 @@ def _parse_ts_ms(raw: object) -> int | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=datetime.timezone.utc)
-    ms = int(dt.timestamp() * 1000)
-    return ms if ms >= 0 else None
+    try:
+        ts_sec = dt.timestamp()
+    except (OverflowError, OSError, ValueError):
+        return None
+    if not math.isfinite(ts_sec):
+        return None
+    ms = int(ts_sec * 1000)
+    return ms if 0 <= ms <= MAX_TS_MS else None
 
 
 def _sanitize_model(raw: object) -> str:
@@ -85,6 +125,16 @@ def _sanitize_tier(raw: object) -> str:
     if isinstance(raw, str) and raw in SERVICE_TIERS:
         return raw
     return "unknown"
+
+
+def _claude_rec_supersedes(rec: dict[str, Any], existing: dict[str, Any] | None) -> bool:
+    if existing is None:
+        return True
+    rec_total = int(rec["output_tokens"]) + int(rec["reasoning_tokens"])
+    old_total = int(existing["output_tokens"]) + int(existing["reasoning_tokens"])
+    if rec_total != old_total:
+        return rec_total > old_total
+    return int(rec["output_tokens"]) > int(existing["output_tokens"])
 
 
 def _build_record(
@@ -222,6 +272,8 @@ def _extract_claude_line(
         else _sanitize_id(fallback_session_id, 100)
     )
 
+    raw_tier = "fast" if usage.get("speed") == "fast" else usage.get("service_tier")
+
     return (
         _build_record(
             ts=ts,
@@ -229,7 +281,7 @@ def _extract_claude_line(
             model=_sanitize_model(msg.get("model")),
             native_session_id=native_session_id,
             dedupe_id=dedupe_id,
-            service_tier=_sanitize_tier(usage.get("service_tier")),
+            service_tier=_sanitize_tier(raw_tier),
             input_tokens=input_tokens,
             cache_read_tokens=cache_read_tokens,
             cache_write_5m_tokens=cache_write_5m,
@@ -266,11 +318,13 @@ def _normalize_codex_totals(tot: dict[str, Any], info: dict[str, Any]) -> tuple[
     uncached_in = raw_in - raw_cached if raw_cached <= raw_in else raw_in
 
     # Distinguish reasoning-included-in-output vs reasoning-separate conventions.
+    total_inc = info.get("total_usage_includes_reasoning")
+    last_inc = info.get("last_usage_includes_reasoning")
     if raw_reas > 0 and raw_total == raw_in + raw_out + raw_reas:
         vis_out = raw_out
     elif raw_reas > raw_out:
         vis_out = raw_out
-    elif info.get("total_usage_includes_reasoning") is False:
+    elif total_inc is False or (total_inc is None and last_inc is False):
         vis_out = raw_out
     else:
         vis_out = max(0, raw_out - raw_reas)
@@ -368,105 +422,104 @@ def extract_from_fd(
 
         try:
             text = line_bytes.decode("utf-8")
-            obj = json.loads(text)
-        except (UnicodeDecodeError, ValueError):
+            obj = _json_loads_strict(text)
+        except Exception:
             if has_usage or has_token_count:
                 skipped_unparsed += 1
             continue
 
-        if not isinstance(obj, dict):
+        try:
+            if not isinstance(obj, dict):
+                if has_usage or has_token_count:
+                    skipped_unknown_shape += 1
+                continue
+
+            top_type = obj.get("type")
+            payload = obj.get("payload")
+
+            if top_type == "session_meta" and isinstance(payload, dict):
+                raw_sid = payload.get("id")
+                if isinstance(raw_sid, str) and raw_sid:
+                    rollout_id = _sanitize_id(raw_sid, 100)
+                continue
+
+            if top_type == "turn_context" and isinstance(payload, dict):
+                raw_model = payload.get("model")
+                if isinstance(raw_model, str) and raw_model:
+                    model = _sanitize_model(raw_model)
+                continue
+
+            if top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count":
+                tc_info = payload.get("info")
+                if tc_info is None:
+                    continue
+                if not isinstance(tc_info, dict):
+                    skipped_unknown_shape += 1
+                    continue
+                tot = tc_info.get("total_token_usage")
+                if not isinstance(tot, dict):
+                    skipped_unknown_shape += 1
+                    continue
+                ts = _parse_ts_ms(obj.get("timestamp"))
+                if ts is None:
+                    skipped_unknown_shape += 1
+                    continue
+                norm = _normalize_codex_totals(tot, tc_info)
+                if norm is None:
+                    skipped_unknown_shape += 1
+                    continue
+                raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning = norm
+                if raw_total <= codex_prev[0]:
+                    continue
+                d_in = max(0, uncached_in - codex_prev[1])
+                d_cached = max(0, cache_read - codex_prev[2])
+                d_cw = max(0, cache_write_5m - codex_prev[3])
+                d_out = max(0, vis_out - codex_prev[4])
+                d_reas = max(0, reasoning - codex_prev[5])
+                codex_prev = (raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning)
+                if min_ts_ms is not None and ts < min_ts_ms:
+                    continue
+                codex_records.append(
+                    _build_record(
+                        ts=ts,
+                        provider="codex",
+                        model=model,
+                        native_session_id=rollout_id,
+                        dedupe_id=f"{rollout_id}:{raw_total}",
+                        service_tier=_sanitize_tier(payload.get("service_tier") or tc_info.get("service_tier")),
+                        input_tokens=d_in,
+                        cache_read_tokens=d_cached,
+                        cache_write_5m_tokens=d_cw,
+                        cache_write_1h_tokens=0,
+                        output_tokens=d_out,
+                        reasoning_tokens=d_reas,
+                        web_search_requests=0,
+                        cache_split_assumed=False,
+                    )
+                )
+                continue
+
+            msg = obj.get("message")
+            if isinstance(msg, dict) and "usage" in msg:
+                rec, status = _extract_claude_line(obj, fallback_session_id)
+                if status == "unknown_shape":
+                    skipped_unknown_shape += 1
+                    continue
+                if rec is None:
+                    continue
+                if min_ts_ms is not None and rec["ts"] < min_ts_ms:
+                    continue
+                existing = claude_by_id.get(rec["dedupe_id"])
+                if _claude_rec_supersedes(rec, existing):
+                    claude_by_id[rec["dedupe_id"]] = rec
+                continue
+
+            if "usage" in obj or top_type == "token_count":
+                skipped_unknown_shape += 1
+        except Exception:
             if has_usage or has_token_count:
                 skipped_unknown_shape += 1
             continue
-
-        top_type = obj.get("type")
-        payload = obj.get("payload")
-
-        if top_type == "session_meta" and isinstance(payload, dict):
-            raw_sid = payload.get("id")
-            if isinstance(raw_sid, str) and raw_sid:
-                rollout_id = _sanitize_id(raw_sid, 100)
-            continue
-
-        if top_type == "turn_context" and isinstance(payload, dict):
-            raw_model = payload.get("model")
-            if isinstance(raw_model, str) and raw_model:
-                model = _sanitize_model(raw_model)
-            continue
-
-        if top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count":
-            tc_info = payload.get("info")
-            if tc_info is None:
-                continue
-            if not isinstance(tc_info, dict):
-                skipped_unknown_shape += 1
-                continue
-            tot = tc_info.get("total_token_usage")
-            if not isinstance(tot, dict):
-                skipped_unknown_shape += 1
-                continue
-            ts = _parse_ts_ms(obj.get("timestamp"))
-            if ts is None:
-                skipped_unknown_shape += 1
-                continue
-            norm = _normalize_codex_totals(tot, tc_info)
-            if norm is None:
-                skipped_unknown_shape += 1
-                continue
-            raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning = norm
-            if raw_total <= codex_prev[0]:
-                continue
-            d_in = max(0, uncached_in - codex_prev[1])
-            d_cached = max(0, cache_read - codex_prev[2])
-            d_cw = max(0, cache_write_5m - codex_prev[3])
-            d_out = max(0, vis_out - codex_prev[4])
-            d_reas = max(0, reasoning - codex_prev[5])
-            codex_prev = (raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning)
-            if min_ts_ms is not None and ts < min_ts_ms:
-                continue
-            codex_records.append(
-                _build_record(
-                    ts=ts,
-                    provider="codex",
-                    model=model,
-                    native_session_id=rollout_id,
-                    dedupe_id=f"{rollout_id}:{raw_total}",
-                    service_tier=_sanitize_tier(payload.get("service_tier") or tc_info.get("service_tier")),
-                    input_tokens=d_in,
-                    cache_read_tokens=d_cached,
-                    cache_write_5m_tokens=d_cw,
-                    cache_write_1h_tokens=0,
-                    output_tokens=d_out,
-                    reasoning_tokens=d_reas,
-                    web_search_requests=0,
-                    cache_split_assumed=False,
-                )
-            )
-            continue
-
-        msg = obj.get("message")
-        if isinstance(msg, dict) and "usage" in msg:
-            rec, status = _extract_claude_line(obj, fallback_session_id)
-            if status == "unknown_shape":
-                skipped_unknown_shape += 1
-                continue
-            if rec is None:
-                continue
-            if min_ts_ms is not None and rec["ts"] < min_ts_ms:
-                continue
-            existing = claude_by_id.get(rec["dedupe_id"])
-            if existing is None or (
-                rec["output_tokens"] > existing["output_tokens"]
-                or (
-                    rec["output_tokens"] == existing["output_tokens"]
-                    and rec["reasoning_tokens"] > existing["reasoning_tokens"]
-                )
-            ):
-                claude_by_id[rec["dedupe_id"]] = rec
-            continue
-
-        if "usage" in obj or top_type == "token_count":
-            skipped_unknown_shape += 1
 
     records = [*claude_by_id.values(), *codex_records]
     records.sort(key=lambda r: (r["ts"], r["dedupe_id"]))
@@ -503,6 +556,554 @@ def extract_file(
         )
     finally:
         os.close(fd)
+
+
+def _open_dir_safe(name: str, dir_fd: int | None = None) -> int | None:
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=dir_fd)
+    except OSError:
+        return None
+
+
+@contextlib.contextmanager
+def _held_dir_safe(name: str, dir_fd: int | None = None):
+    fd = _open_dir_safe(name, dir_fd=dir_fd)
+    try:
+        yield fd
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _open_regular_owned(dir_fd: int, name: str) -> tuple[int, os.stat_result] | None:
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            os.close(fd)
+            return None
+        return fd, info
+    except OSError:
+        os.close(fd)
+        return None
+
+
+def _read_session_meta(tmux_dir: str, id8: str) -> dict[str, Any] | None:
+    try:
+        dir_fd = os.open(tmux_dir, DIRECTORY_FLAGS)
+    except OSError:
+        return None
+    try:
+        dir_info = os.fstat(dir_fd)
+        if dir_info.st_uid != os.geteuid() or (dir_info.st_mode & 0o077):
+            return None
+        try:
+            fd = os.open(
+                f"{META_FILE_PREFIX}{id8}.json",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=dir_fd,
+            )
+        except OSError:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            finfo = os.fstat(handle.fileno())
+            if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != os.geteuid():
+                return None
+            data = handle.read(8192)
+        parsed = _json_loads_strict(data.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    finally:
+        os.close(dir_fd)
+
+
+def _encode_claude_project_dir(directory: str) -> str:
+    return re.sub(r"[^A-Za-z0-9-]", "-", directory)
+
+
+def _find_claude_files(
+    id8: str, session_dir: str, started_at: float, projects_dir: str, hook_dir: str
+) -> list[tuple[str, int, os.stat_result]]:
+    """Return list of (rel_key, fd, stat) for Claude JSONL logs belonging to this session."""
+    results: list[tuple[str, int, os.stat_result]] = []
+    seen_inodes: set[tuple[int, int]] = set()
+    min_mtime = started_at - 5.0
+
+    # Check optional hook transcript hint if valid and inside projects_dir.
+    with _held_dir_safe(hook_dir) as hdir_fd:
+        if hdir_fd is not None:
+            opened = _open_regular_owned(hdir_fd, id8)
+            if opened is not None:
+                hfd, _ = opened
+                try:
+                    hint = os.read(hfd, 512).decode("utf-8", "replace").strip()
+                finally:
+                    os.close(hfd)
+                match = CLAUDE_TRANSCRIPT_PATH_RE.fullmatch(hint)
+                if match is not None:
+                    proj_seg, file_seg = match.group(1), match.group(2)
+                    if proj_seg not in (".", "..") and re.fullmatch(r"[A-Za-z0-9_.-]+", proj_seg):
+                        with _held_dir_safe(projects_dir) as p_fd:
+                            if p_fd is not None:
+                                with _held_dir_safe(proj_seg, p_fd) as sub_fd:
+                                    if sub_fd is not None:
+                                        got = _open_regular_owned(sub_fd, file_seg)
+                                        if got is not None:
+                                            fd, info = got
+                                            seen_inodes.add((info.st_dev, info.st_ino))
+                                            results.append((f"claude:{proj_seg}/{file_seg}", fd, info))
+
+    encoded = _encode_claude_project_dir(session_dir)
+    with _held_dir_safe(projects_dir) as p_fd:
+        if p_fd is None:
+            return results
+        with _held_dir_safe(encoded, p_fd) as proj_fd:
+            if proj_fd is None:
+                return results
+            try:
+                entries = list(os.scandir(proj_fd))
+            except OSError:
+                return results
+            for entry in entries:
+                if entry.name.endswith(".jsonl") and CLAUDE_JSONL_RE.fullmatch(entry.name):
+                    got = _open_regular_owned(proj_fd, entry.name)
+                    if got is None:
+                        continue
+                    fd, info = got
+                    if info.st_mtime < min_mtime or (info.st_dev, info.st_ino) in seen_inodes:
+                        os.close(fd)
+                        continue
+                    seen_inodes.add((info.st_dev, info.st_ino))
+                    results.append((f"claude:{encoded}/{entry.name}", fd, info))
+                elif UUID_DIR_RE.fullmatch(entry.name):
+                    try:
+                        st = os.stat(entry.name, dir_fd=proj_fd, follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if not stat.S_ISDIR(st.st_mode):
+                        continue
+                    with _held_dir_safe(entry.name, proj_fd) as sid_fd:
+                        if sid_fd is None:
+                            continue
+                        try:
+                            sa_st = os.stat("subagents", dir_fd=sid_fd, follow_symlinks=False)
+                        except OSError:
+                            continue
+                        if not stat.S_ISDIR(sa_st.st_mode):
+                            continue
+                        with _held_dir_safe("subagents", sid_fd) as sa_fd:
+                            if sa_fd is None:
+                                continue
+                            try:
+                                sa_entries = list(os.scandir(sa_fd))
+                            except OSError:
+                                continue
+                            for sub in sa_entries:
+                                if not (sub.name.endswith(".jsonl") and CLAUDE_JSONL_RE.fullmatch(sub.name)):
+                                    continue
+                                got = _open_regular_owned(sa_fd, sub.name)
+                                if got is None:
+                                    continue
+                                fd, info = got
+                                if info.st_mtime < min_mtime or (info.st_dev, info.st_ino) in seen_inodes:
+                                    os.close(fd)
+                                    continue
+                                seen_inodes.add((info.st_dev, info.st_ino))
+                                results.append(
+                                    (f"claude:{encoded}/{entry.name}/subagents/{sub.name}", fd, info)
+                                )
+    return results
+
+
+def _codex_matches_session(fd: int, session_dir: str, started_at: float) -> bool:
+    """True if Codex rollout file's session_meta matches cwd and start time."""
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks: list[bytes] = []
+    remaining = MAX_SESSION_META_READ_BYTES
+    while remaining > 0:
+        chunk = os.read(fd, min(65536, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    head = b"".join(chunks)
+    min_ms = int((started_at - 5.0) * 1000)
+    norm_dir = os.path.normpath(session_dir)
+    for raw_line in head.split(b"\n")[:20]:
+        if b"session_meta" not in raw_line:
+            continue
+        try:
+            obj = _json_loads_strict(raw_line.decode("utf-8"))
+        except Exception:
+            continue
+        if not isinstance(obj, dict) or obj.get("type") != "session_meta":
+            continue
+        payload = obj.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        cwd = payload.get("cwd")
+        if not isinstance(cwd, str) or os.path.normpath(cwd) != norm_dir:
+            return False
+        ts_ms = _parse_ts_ms(payload.get("timestamp") or obj.get("timestamp"))
+        if ts_ms is not None and ts_ms < min_ms:
+            return False
+        return True
+    return False
+
+
+def _codex_dir_is_before_cutoff(
+    rel_prefix: str, name: str, depth: int, cutoff_date: datetime.date | None
+) -> bool:
+    if cutoff_date is None:
+        return False
+    if depth == 0 and re.fullmatch(r"\d{4}", name):
+        return int(name) < cutoff_date.year
+    if depth == 1 and re.fullmatch(r"\d{4}", rel_prefix) and re.fullmatch(r"\d{2}", name):
+        month = int(name)
+        if not 1 <= month <= 12:
+            return True
+        return (int(rel_prefix), month) < (cutoff_date.year, cutoff_date.month)
+    if depth == 2 and re.fullmatch(r"\d{4}/\d{2}", rel_prefix) and re.fullmatch(r"\d{2}", name):
+        try:
+            day_date = datetime.date(int(rel_prefix[:4]), int(rel_prefix[5:7]), int(name))
+        except ValueError:
+            return True
+        return day_date < cutoff_date
+    return False
+
+
+def _find_codex_files(
+    session_dir: str, started_at: float, codex_dir: str
+) -> list[tuple[str, int, os.stat_result]]:
+    """Return list of (rel_key, fd, stat) for Codex rollout logs belonging to this session."""
+    results: list[tuple[str, int, os.stat_result]] = []
+    min_mtime = started_at - 5.0
+    cutoff_date = (
+        datetime.datetime.fromtimestamp(started_at, tz=datetime.timezone.utc).date()
+        - datetime.timedelta(days=1)
+        if started_at > 0
+        else None
+    )
+
+    def walk(dir_fd: int, rel_prefix: str, depth: int) -> None:
+        if depth > 4:
+            return
+        try:
+            entries = sorted(os.scandir(dir_fd), key=lambda e: e.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name in (".", "..") or "\0" in entry.name:
+                continue
+            rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
+            if entry.name.endswith(".jsonl") and CODEX_JSONL_RE.fullmatch(entry.name):
+                got = _open_regular_owned(dir_fd, entry.name)
+                if got is None:
+                    continue
+                fd, info = got
+                if info.st_mtime < min_mtime or not _codex_matches_session(fd, session_dir, started_at):
+                    os.close(fd)
+                    continue
+                results.append((f"codex:{rel}", fd, info))
+            else:
+                try:
+                    st = os.stat(entry.name, dir_fd=dir_fd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(st.st_mode) and SAFE_SUBDIR_RE.fullmatch(entry.name):
+                    if _codex_dir_is_before_cutoff(rel_prefix, entry.name, depth, cutoff_date):
+                        continue
+                    sub_fd = _open_dir_safe(entry.name, dir_fd)
+                    if sub_fd is not None:
+                        try:
+                            walk(sub_fd, rel, depth + 1)
+                        finally:
+                            os.close(sub_fd)
+
+    with _held_dir_safe(codex_dir) as root_fd:
+        if root_fd is not None:
+            walk(root_fd, "", 0)
+    return results
+
+
+def sweep_state_dir(
+    dir_fd: int,
+    now: float,
+    *,
+    file_prefix: str,
+    temp_prefix: str,
+    max_age_seconds: int = META_FILE_MAX_AGE_SECONDS,
+    skip_name: str | None = None,
+) -> None:
+    """Remove expired state or temp files from a private state directory."""
+    try:
+        names = os.listdir(dir_fd)
+    except OSError:
+        return
+    pattern = re.compile(re.escape(file_prefix) + r"[0-9a-f]{8}\.json")
+    for name in names:
+        if name == skip_name:
+            continue
+        if pattern.fullmatch(name):
+            limit = max_age_seconds
+        elif name.startswith(temp_prefix):
+            limit = TEMP_FILE_MAX_AGE_SECONDS
+        else:
+            continue
+        try:
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and now - st.st_mtime > limit:
+                os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            continue
+
+
+def _open_private_state_dir(path: str) -> int:
+    dir_fd = os.open(path, DIRECTORY_FLAGS)
+    try:
+        info = os.fstat(dir_fd)
+        if info.st_uid != os.geteuid() or (info.st_mode & 0o077):
+            raise PermissionError(f"unsafe usage state directory permissions: {path}")
+        return dir_fd
+    except BaseException:
+        os.close(dir_fd)
+        raise
+
+
+def _read_cursor_state(dir_fd: int, id8: str) -> dict[str, Any] | None:
+    state_name = f"{CURSOR_FILE_PREFIX}{id8}.json"
+    try:
+        fd = os.open(state_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            finfo = os.fstat(handle.fileno())
+            if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != os.geteuid():
+                return None
+            data = handle.read(MAX_CURSOR_STATE_BYTES)
+        parsed = _json_loads_strict(data.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
+def _write_cursor_state(dir_fd: int, id8: str, payload_obj: dict[str, Any]) -> None:
+    state_name = f"{CURSOR_FILE_PREFIX}{id8}.json"
+    tmp_name = f".tmp-cursor-{id8}-{secrets.token_hex(4)}"
+    payload = json.dumps(payload_obj, separators=(",", ":")).encode("utf-8")
+    fd = os.open(
+        tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd
+    )
+    try:
+        view = memoryview(payload)
+        while view:
+            view = view[os.write(fd, view) :]
+    except BaseException:
+        os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name, dir_fd=dir_fd)
+        raise
+    os.close(fd)
+    os.rename(tmp_name, state_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+
+def _nonneg_int(value: object, default: int = 0) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return default
+    return value
+
+
+def read_session_usage(
+    id8: str,
+    cursor: str,
+    *,
+    tmux_dir: str = "/srv/holt/tmux",
+    usage_state_dir: str = "/srv/holt/usage",
+    claude_dir: str | None = None,
+    hook_dir: str | None = None,
+    codex_dir: str | None = None,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Read newly appended Claude Code and Codex usage records for `holt-<id8>`."""
+    if not TRANSCRIPT_ID_RE.fullmatch(id8):
+        raise ValueError("bad session id")
+    if not isinstance(cursor, str):
+        raise ValueError("bad cursor")
+    if len(cursor.encode("utf-8", "surrogatepass")) > 256 or "\0" in cursor or "\n" in cursor or "\r" in cursor:
+        raise ValueError("bad cursor")
+
+    current_time = time.time() if now is None else now
+    state_dir_fd = _open_private_state_dir(usage_state_dir)
+    try:
+        sweep_state_dir(
+            state_dir_fd,
+            current_time,
+            file_prefix=CURSOR_FILE_PREFIX,
+            temp_prefix=".tmp-cursor-",
+            skip_name=f"{CURSOR_FILE_PREFIX}{id8}.json",
+        )
+
+        meta = _read_session_meta(tmux_dir, id8)
+        if meta is None or not isinstance(meta.get("dir"), str):
+            return {
+                "records": [],
+                "cursor": cursor,
+                "skipped_unparsed": 0,
+                "skipped_unknown_shape": 0,
+            }
+
+        session_dir = str(meta["dir"])
+        raw_started = meta.get("started_at")
+        started_at = float(raw_started) if isinstance(raw_started, (int, float)) else 0.0
+        min_ts_ms = int((started_at - 5.0) * 1000) if started_at > 0 else None
+
+        home_dir = pwd.getpwuid(os.geteuid()).pw_dir
+        resolved_claude = claude_dir or os.path.join(home_dir, ".claude", "projects")
+        resolved_hook = hook_dir or os.path.join(home_dir, ".claude", "holt-sessions")
+        resolved_codex = codex_dir or os.path.join(home_dir, ".codex", "sessions")
+
+        stored = _read_cursor_state(state_dir_fd, id8)
+        token_matches = bool(cursor) and isinstance(stored, dict) and stored.get("token") == cursor
+        raw_prev_files = (
+            stored.get("files")
+            if isinstance(stored, dict) and isinstance(stored.get("files"), dict)
+            else {}
+        )
+        prev_files: dict[str, dict[str, Any]] = {
+            k: v for k, v in raw_prev_files.items() if isinstance(k, str) and isinstance(v, dict)
+        }
+        prev_seq = _nonneg_int(stored.get("seq") if isinstance(stored, dict) else 0, 0)
+
+        claude_files = _find_claude_files(
+            id8, session_dir, started_at, resolved_claude, resolved_hook
+        )
+        codex_files = _find_codex_files(session_dir, started_at, resolved_codex)
+
+        all_records: list[dict[str, Any]] = []
+        delta_unparsed_total = 0
+        delta_unknown_total = 0
+        next_files: dict[str, dict[str, Any]] = dict(prev_files)
+
+        try:
+            for rel_key, fd, info in [*claude_files, *codex_files]:
+                is_codex = rel_key.startswith("codex:")
+                prev_entry = prev_files.get(rel_key)
+                prev_ino = prev_entry.get("ino") if isinstance(prev_entry, dict) else None
+                prev_off = prev_entry.get("offset") if isinstance(prev_entry, dict) else None
+                same_file_version = (
+                    isinstance(prev_entry, dict)
+                    and not isinstance(prev_ino, bool)
+                    and isinstance(prev_ino, int)
+                    and prev_ino == info.st_ino
+                    and not isinstance(prev_off, bool)
+                    and isinstance(prev_off, int)
+                    and 0 <= prev_off <= info.st_size
+                )
+                prev_skipped_unparsed = (
+                    _nonneg_int(prev_entry.get("skipped_unparsed"), 0)
+                    if same_file_version and prev_entry is not None
+                    else 0
+                )
+                prev_skipped_unknown = (
+                    _nonneg_int(prev_entry.get("skipped_unknown_shape"), 0)
+                    if same_file_version and prev_entry is not None
+                    else 0
+                )
+
+                if token_matches and same_file_version:
+                    assert prev_off is not None
+                    out = extract_from_fd(
+                        fd,
+                        offset=prev_off,
+                        state=prev_entry if is_codex else None,
+                        min_ts_ms=min_ts_ms,
+                        fallback_session_id=f"holt-{id8}",
+                    )
+                    file_delta_unparsed = _nonneg_int(out["skipped_unparsed"], 0)
+                    file_delta_unknown = _nonneg_int(out["skipped_unknown_shape"], 0)
+                    new_total_unparsed = prev_skipped_unparsed + file_delta_unparsed
+                    new_total_unknown = prev_skipped_unknown + file_delta_unknown
+                else:
+                    out = extract_from_fd(
+                        fd,
+                        offset=0,
+                        state=None,
+                        min_ts_ms=min_ts_ms,
+                        fallback_session_id=f"holt-{id8}",
+                    )
+                    total_unparsed = _nonneg_int(out["skipped_unparsed"], 0)
+                    total_unknown = _nonneg_int(out["skipped_unknown_shape"], 0)
+                    if same_file_version:
+                        file_delta_unparsed = max(0, total_unparsed - prev_skipped_unparsed)
+                        file_delta_unknown = max(0, total_unknown - prev_skipped_unknown)
+                        new_total_unparsed = max(prev_skipped_unparsed, total_unparsed)
+                        new_total_unknown = max(prev_skipped_unknown, total_unknown)
+                    else:
+                        file_delta_unparsed = total_unparsed
+                        file_delta_unknown = total_unknown
+                        new_total_unparsed = total_unparsed
+                        new_total_unknown = total_unknown
+
+                all_records.extend(out["records"])
+                delta_unparsed_total += file_delta_unparsed
+                delta_unknown_total += file_delta_unknown
+                next_files[rel_key] = {
+                    "ino": info.st_ino,
+                    "offset": int(out["offset"]),
+                    "rollout_id": out["state"]["rollout_id"],
+                    "model": out["state"]["model"],
+                    "codex_prev": out["state"]["codex_prev"],
+                    "skipped_unparsed": new_total_unparsed,
+                    "skipped_unknown_shape": new_total_unknown,
+                }
+        finally:
+            for _, fd, _ in [*claude_files, *codex_files]:
+                os.close(fd)
+
+        next_seq = prev_seq + 1
+        digest16 = hashlib.sha256(
+            f"{id8}:{next_seq}:{secrets.token_hex(16)}".encode("utf-8")
+        ).hexdigest()[:16]
+        new_token = f"u1:{id8}:{next_seq}:{digest16}"
+
+        _write_cursor_state(
+            state_dir_fd,
+            id8,
+            {
+                "version": 1,
+                "seq": next_seq,
+                "token": new_token,
+                "files": next_files,
+            },
+        )
+
+        # Deduplicate Claude records across files in the same poll if needed.
+        claude_dedup: dict[str, dict[str, Any]] = {}
+        codex_list: list[dict[str, Any]] = []
+        for rec in all_records:
+            if rec.get("provider") == "claude":
+                did = str(rec.get("dedupe_id"))
+                if _claude_rec_supersedes(rec, claude_dedup.get(did)):
+                    claude_dedup[did] = rec
+            else:
+                codex_list.append(rec)
+
+        final_records = [*claude_dedup.values(), *codex_list]
+        final_records.sort(key=lambda r: (int(r["ts"]), str(r["dedupe_id"])))
+
+        return {
+            "records": final_records,
+            "cursor": new_token,
+            "skipped_unparsed": delta_unparsed_total,
+            "skipped_unknown_shape": delta_unknown_total,
+        }
+    finally:
+        os.close(state_dir_fd)
 
 
 def main(argv: list[str]) -> int:

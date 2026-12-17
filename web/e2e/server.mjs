@@ -60,7 +60,14 @@ const jsonBodies = {
   "/api/history": { entries: [] },
   "/api/usage": {
     disclaimer: "API-equivalent estimate at public per-token prices. Not your bill.",
-    prices: { version: 1, hash: "000000000000", newest_checked: "2026-12-17", stale: false },
+    prices: {
+      version: 1,
+      hash: "000000000000",
+      newest_checked: "2026-12-17",
+      oldest_checked: "2026-12-17",
+      stale: false,
+    },
+    has_active_sessions: false,
     summary: {
       input_tokens: 0,
       cache_read_tokens: 0,

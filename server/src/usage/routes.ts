@@ -9,7 +9,7 @@ import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import type { Db } from "../db.js";
 import { isAgentSocketRequest } from "../sessions/channel.js";
-import type { PriceCatalog } from "./prices.js";
+import { isValidIsoDate, type PriceCatalog } from "./prices.js";
 import {
   buildUsageCsv,
   querySessionUsage,
@@ -40,7 +40,13 @@ const VALID_CSV_GROUPS: ReadonlySet<string> = new Set([
   "month",
 ]);
 
-function parseTimeBound(raw: unknown): number | undefined | null {
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const MS_PER_DAY = 86_400_000;
+
+function parseTimeBound(
+  raw: unknown,
+  opts: { endOfDay?: boolean } = {},
+): number | undefined | null {
   if (raw === undefined || raw === "") {
     return undefined;
   }
@@ -50,6 +56,13 @@ function parseTimeBound(raw: unknown): number | undefined | null {
   if (/^\d{1,16}$/.test(raw)) {
     const num = Number(raw);
     return Number.isSafeInteger(num) ? num : null;
+  }
+  if (DATE_ONLY_RE.test(raw)) {
+    if (!isValidIsoDate(raw)) {
+      return null;
+    }
+    const startMs = Date.parse(`${raw}T00:00:00.000Z`);
+    return opts.endOfDay ? startMs + MS_PER_DAY - 1 : startMs;
   }
   const parsed = Date.parse(raw);
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
@@ -94,7 +107,7 @@ export function registerUsageApi(api: FastifyInstance, options: UsageRouteOption
     async (request, reply) => {
       reply.header("cache-control", "no-store");
       const fromMs = parseTimeBound(request.query.from);
-      const toMs = parseTimeBound(request.query.to);
+      const toMs = parseTimeBound(request.query.to, { endOfDay: true });
       if (fromMs === null || toMs === null) {
         return reply.code(400).send({ error: "bad time filter" });
       }
@@ -143,7 +156,7 @@ export function registerUsageApi(api: FastifyInstance, options: UsageRouteOption
     async (request, reply) => {
       reply.header("cache-control", "no-store");
       const fromMs = parseTimeBound(request.query.from);
-      const toMs = parseTimeBound(request.query.to);
+      const toMs = parseTimeBound(request.query.to, { endOfDay: true });
       const group = parseCsvGroup(request.query.group);
       if (fromMs === null || toMs === null || group === null) {
         return reply.code(400).send({ error: "bad export parameters" });

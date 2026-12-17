@@ -388,9 +388,10 @@ describe("usage collector, SQLite upsert, routes, CSV export, and metrics", () =
     );
     expect(claudeOutput?.value).toBe(60);
     const unpriced = metricSamples("holt_usage_unpriced_messages_total").find(
-      (s) => s.labels["model"] === "unknown-model-xyz",
+      (s) => s.labels["model"] === "other",
     );
     expect(unpriced?.value).toBe(1);
+    expect(metrics2.registry.render()).not.toContain("unknown-model-xyz");
     const skippedUnparsed = metricSamples("holt_usage_skipped_lines_total").find(
       (s) => s.labels["provider"] === "claude" && s.labels["reason"] === "unparsed",
     );
@@ -582,5 +583,261 @@ describe("usage collector, SQLite upsert, routes, CSV export, and metrics", () =
       await app.close();
       db.close();
     });
+  });
+
+  it("flags stale when oldest checked date is >90 days even if another entry is fresh, and treats fast tier as unknown", () => {
+    const mixedToml =
+      SYNTHETIC_PRICES_TOML +
+      `\n[[model]]\nprovider = "codex"\nid = "old-model-1"\nservice_tier = "standard"\neffective_from = "2026-01-01"\ninput_per_mtok = 1.0\noutput_per_mtok = 2.0\nsource = "https://example.invalid"\nchecked = "2026-01-01"\n`;
+    const catalog = parsePriceCatalog(mixedToml);
+    expect(catalog.newestChecked).toBe("2026-12-17");
+    expect(catalog.oldestChecked).toBe("2026-01-01");
+
+    const fastRes = priceForRecord(catalog, {
+      ts: Date.parse("2026-12-17T00:00:00Z"),
+      provider: "claude",
+      model: "test-claude-1",
+      service_tier: "fast",
+      input_tokens: 1000,
+      cache_read_tokens: 0,
+      cache_write_5m_tokens: 0,
+      cache_write_1h_tokens: 0,
+      output_tokens: 500,
+      reasoning_tokens: 0,
+      web_search_requests: 0,
+    });
+    expect(fastRes).toEqual({ priceStatus: "unknown", costUsd: null });
+  });
+
+  it("deduplicates Claude thinking growth in SQLite, isolates per-session poll errors, and bounds /metrics model labels", async () => {
+    const { db, dir } = openTestDb();
+    dirs.push(dir);
+    const catalog = parsePriceCatalog(SYNTHETIC_PRICES_TOML);
+    const nowMs = Date.parse("2026-12-17T12:00:00Z");
+
+    insertSession(db, "holt-1111aaaa", {
+      key: "acme/one#1",
+      repo: "acme/one",
+      provider: "claude",
+      status: "pending_attach",
+    });
+    insertSession(db, "holt-2222bbbb", {
+      key: "acme/two#2",
+      repo: "acme/two",
+      provider: "claude",
+      status: "running",
+    });
+    insertSession(db, "holt-3333cccc", {
+      key: "acme/three#3",
+      repo: "acme/three",
+      provider: "codex",
+      status: "waiting",
+    });
+
+    let pollCount = 0;
+    const reader = {
+      readUsage: vi.fn(async (id8: string) => {
+        if (id8 === "1111aaaa") {
+          throw new Error("boom in session 1");
+        }
+        if (id8 === "2222bbbb") {
+          pollCount += 1;
+          if (pollCount === 1) {
+            return {
+              records: [
+                {
+                  ts: nowMs,
+                  provider: "claude",
+                  model: "test-claude-1-alias",
+                  native_session_id: "n1",
+                  dedupe_id: "msg-think",
+                  service_tier: "standard",
+                  input_tokens: 10,
+                  cache_read_tokens: 0,
+                  cache_write_5m_tokens: 0,
+                  cache_write_1h_tokens: 0,
+                  output_tokens: 0,
+                  reasoning_tokens: 10,
+                  web_search_requests: 0,
+                  cache_split_assumed: false,
+                  parser_version: 1,
+                },
+              ],
+              cursor: "u1:2222bbbb:1:abcd",
+              skipped_unparsed: 0,
+              skipped_unknown_shape: 0,
+            };
+          }
+          if (pollCount === 2) {
+            return {
+              records: [
+                {
+                  ts: nowMs + 1000,
+                  provider: "claude",
+                  model: "test-claude-1-alias",
+                  native_session_id: "n1",
+                  dedupe_id: "msg-think",
+                  service_tier: "standard",
+                  input_tokens: 10,
+                  cache_read_tokens: 0,
+                  cache_write_5m_tokens: 0,
+                  cache_write_1h_tokens: 0,
+                  output_tokens: 0,
+                  reasoning_tokens: 50,
+                  web_search_requests: 0,
+                  cache_split_assumed: false,
+                  parser_version: 1,
+                },
+              ],
+              cursor: "u1:2222bbbb:2:ef01",
+              skipped_unparsed: 0,
+              skipped_unknown_shape: 0,
+            };
+          }
+          return {
+            records: [],
+            cursor: "u1:2222bbbb:3:2345",
+            skipped_unparsed: 0,
+            skipped_unknown_shape: 0,
+          };
+        }
+        // Session 3 returns huge out-of-range timestamp on first poll, empty on second
+        if (pollCount === 1) {
+          return {
+            records: [
+              {
+                ts: 253_402_300_800_000,
+                provider: "codex",
+                model: "evil-arbitrary-model-name",
+                native_session_id: "r1",
+                dedupe_id: "r1:10",
+                service_tier: "standard",
+                input_tokens: 5,
+                cache_read_tokens: 0,
+                cache_write_5m_tokens: 0,
+                cache_write_1h_tokens: 0,
+                output_tokens: 5,
+                reasoning_tokens: 0,
+                web_search_requests: 0,
+                cache_split_assumed: false,
+                parser_version: 1,
+              },
+            ],
+            cursor: "bad",
+            skipped_unparsed: 0,
+            skipped_unknown_shape: 0,
+          };
+        }
+        return {
+          records: [
+            {
+              ts: nowMs,
+              provider: "codex",
+              model: "evil-arbitrary-model-name",
+              native_session_id: "r1",
+              dedupe_id: "r1:10",
+              service_tier: "standard",
+              input_tokens: 5,
+              cache_read_tokens: 0,
+              cache_write_5m_tokens: 0,
+              cache_write_1h_tokens: 0,
+              output_tokens: 5,
+              reasoning_tokens: 0,
+              web_search_requests: 0,
+              cache_split_assumed: false,
+              parser_version: 1,
+            },
+          ],
+          cursor: "u1:3333cccc:1:9999",
+          skipped_unparsed: 0,
+          skipped_unknown_shape: 0,
+        };
+      }),
+    };
+
+    const metrics = createHoltMetrics({ db, priceCatalog: catalog });
+    const collector = new UsageCollector({
+      db,
+      reader,
+      catalog,
+      onIngest: (s) => metrics.recordUsageIngest(s),
+      now: () => nowMs,
+    });
+    await collector.pollOnce();
+    await collector.pollOnce();
+    await collector.pollOnce();
+
+    // Even with session 1 failing, sessions 2 and 3 were polled!
+    const row = db
+      .prepare(
+        "SELECT output_tokens, reasoning_tokens FROM usage_events WHERE dedupe_id = 'msg-think'",
+      )
+      .get() as { output_tokens: number; reasoning_tokens: number };
+    expect(row).toEqual({ output_tokens: 0, reasoning_tokens: 50 });
+
+    // Alias normalized to canonical model ID and unknown model mapped to "other" in /metrics
+    const rendered = metrics.registry.render();
+    expect(rendered).toContain('model="test-claude-1"');
+    expect(rendered).not.toContain("test-claude-1-alias");
+    expect(rendered).toContain('model="other"');
+    expect(rendered).not.toContain("evil-arbitrary-model-name");
+    expect(rendered).toContain(`holt_usage_last_ingest_timestamp_seconds ${nowMs / 1000}`);
+
+    db.close();
+  });
+
+  it("treats date-only `to` as inclusive UTC end-of-day, returns has_active_sessions, and hardens CSV prefixes", async () => {
+    const { db, dir } = openTestDb();
+    dirs.push(dir);
+    const catalog = parsePriceCatalog(SYNTHETIC_PRICES_TOML);
+    const logger = createLogger("error");
+    const audit = createAudit({ db, logger });
+    const nowMs = Date.parse("2026-12-17T23:59:59Z");
+
+    insertSession(db, "holt-11111111", {
+      key: " =CMD()!A1",
+      repo: "acme/one",
+      status: "pending_attach",
+    });
+
+    const app = buildApp({
+      db,
+      logger,
+      signInGate: async () => undefined,
+      usage: { db, catalog, audit, now: () => nowMs },
+    });
+    await app.ready();
+
+    // Active session with 0 usage events still sets has_active_sessions = true
+    const emptyActiveRes = await app.inject({ method: "GET", url: "/api/usage" });
+    expect(emptyActiveRes.statusCode).toBe(200);
+    expect(emptyActiveRes.json().has_active_sessions).toBe(true);
+
+    // Event at 23:59:59.999Z on 2026-12-17 must be included when from=2026-12-17&to=2026-12-17
+    db.prepare(
+      "INSERT INTO usage_events (ts, provider, model, session_id, source, native_session_id, dedupe_id, service_tier, input_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, output_tokens, reasoning_tokens, web_search_requests) " +
+        "VALUES (?, 'claude', 'test-claude-1', 'holt-11111111', 'box', 'ns1', 'd_eod', 'standard', 1000, 0, 0, 0, 100, 0, 0)",
+    ).run(Date.parse("2026-12-17T23:59:59.999Z"));
+
+    const sameDayRes = await app.inject({
+      method: "GET",
+      url: "/api/usage?from=2026-12-17&to=2026-12-17",
+    });
+    expect(sameDayRes.statusCode).toBe(200);
+    expect(sameDayRes.json().summary.total_tokens).toBe(1100);
+
+    const sameDayCsv = await app.inject({
+      method: "GET",
+      url: "/api/usage.csv?from=2026-12-17&to=2026-12-17",
+    });
+    expect(sameDayCsv.statusCode).toBe(200);
+    expect(sameDayCsv.body).toContain("' =CMD()!A1");
+
+    expect(formatCsvCell("  +SUM(A1)")).toBe("'  +SUM(A1)");
+    expect(formatCsvCell("\n=CMD()")).toBe('"\n=CMD()"'.replace("\n=CMD()", "'\n=CMD()"));
+    expect(formatCsvCell("\t@evil")).toBe("'\t@evil");
+
+    await app.close();
+    db.close();
   });
 });

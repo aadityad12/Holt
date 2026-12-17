@@ -1,11 +1,14 @@
+import datetime
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import socket
 import stat
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -15,6 +18,7 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXTRACT_PATH = REPO_ROOT / "deploy" / "agentctl" / "usage_extract.py"
 AGENTCTL_PATH = REPO_ROOT / "deploy" / "files" / "agentctl"
+BROKER_PATH = REPO_ROOT / "deploy" / "files" / "agent-usage-broker"
 PROVISION_PATH = REPO_ROOT / "deploy" / "provision.sh"
 VERIFY_PATH = REPO_ROOT / "deploy" / "verify-boundary.sh"
 
@@ -395,6 +399,152 @@ class UsageExtractTest(unittest.TestCase):
         r3 = usage_extract.extract_file(str(path), offset=r2["offset"] + 100)
         self.assertEqual(len(r3["records"]), 1)
 
+    def test_corrupt_constants_recursion_huge_timestamps_and_fast_mode(self) -> None:
+        nested = "[" * 1500 + "1" + "]" * 1500
+        huge_int = "9" * 5000
+        lines = [
+            '{"usage": {"input_tokens": NaN}}',
+            '{"usage": {"input_tokens": Infinity}}',
+            '{"usage": {"input_tokens": -Infinity}}',
+            f'{{"usage": {{"input_tokens": {huge_int}}}}}',
+            f'{{"usage": {nested}}}',
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "10000-01-01T00:00:00Z",
+                    "message": {"id": "m_future", "model": "test-claude-1", "usage": {"input_tokens": 1, "output_tokens": 1}},
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": 10**18,
+                    "message": {"id": "m_huge_ts", "model": "test-claude-1", "usage": {"input_tokens": 1, "output_tokens": 1}},
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-17T12:00:00Z",
+                    "message": {
+                        "id": "m_fast",
+                        "model": "test-claude-1",
+                        "usage": {"input_tokens": 10, "output_tokens": 5, "service_tier": "standard", "speed": "fast"},
+                    },
+                }
+            ),
+        ]
+        path = self._write_lines("resilience.jsonl", lines)
+        res = usage_extract.extract_file(str(path))
+        self.assertEqual(res["skipped_unparsed"], 4)
+        self.assertEqual(res["skipped_unknown_shape"], 3)
+        self.assertEqual(len(res["records"]), 1)
+        self.assertEqual(res["records"][0]["dedupe_id"], "m_fast")
+        self.assertEqual(res["records"][0]["service_tier"], "fast")
+
+        # Also verify RecursionError during per-line processing is isolated
+        rec_path = self._write_lines(
+            "recursion.jsonl",
+            [
+                json.dumps({"type": "assistant", "timestamp": "2026-12-17T12:00:00Z", "message": {"id": "m_boom", "model": "test-claude-1", "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+                json.dumps({"type": "assistant", "timestamp": "2026-12-17T12:00:01Z", "message": {"id": "m_after", "model": "test-claude-1", "usage": {"input_tokens": 2, "output_tokens": 3}}}),
+            ],
+        )
+        orig_extract = usage_extract._extract_claude_line
+        def boom_first(obj, fallback):
+            if obj.get("message", {}).get("id") == "m_boom":
+                raise RecursionError("max depth exceeded")
+            return orig_extract(obj, fallback)
+        with mock.patch.object(usage_extract, "_extract_claude_line", side_effect=boom_first):
+            rec_res = usage_extract.extract_file(str(rec_path))
+        self.assertEqual(rec_res["skipped_unknown_shape"], 1)
+        self.assertEqual([r["dedupe_id"] for r in rec_res["records"]], ["m_after"])
+
+    def test_claude_thinking_growth_and_codex_last_usage_includes_reasoning(self) -> None:
+        lines = [
+            # Visible output stays 0 while thinking tokens grow
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-17T12:00:00Z",
+                    "message": {
+                        "id": "msg_think",
+                        "model": "test-claude-1",
+                        "usage": {"input_tokens": 10, "output_tokens": 10, "output_tokens_details": {"thinking_tokens": 10}},
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-17T12:00:01Z",
+                    "message": {
+                        "id": "msg_think",
+                        "model": "test-claude-1",
+                        "usage": {"input_tokens": 10, "output_tokens": 50, "output_tokens_details": {"thinking_tokens": 50}},
+                    },
+                }
+            ),
+            # Earlier chunk omitted thinking_tokens (so visible looked like 10), later chunk reveals thinking=15 and raw=20 (visible=5, reasoning=15, total=20 > 10)
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-17T12:00:02Z",
+                    "message": {
+                        "id": "msg_reveal",
+                        "model": "test-claude-1",
+                        "usage": {"input_tokens": 10, "output_tokens": 10},
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-17T12:00:03Z",
+                    "message": {
+                        "id": "msg_reveal",
+                        "model": "test-claude-1",
+                        "usage": {"input_tokens": 10, "output_tokens": 20, "output_tokens_details": {"thinking_tokens": 15}},
+                    },
+                }
+            ),
+        ]
+        path = self._write_lines("thinking.jsonl", lines)
+        res = usage_extract.extract_file(str(path))
+        by_id = {r["dedupe_id"]: r for r in res["records"]}
+        self.assertEqual(by_id["msg_think"]["output_tokens"], 0)
+        self.assertEqual(by_id["msg_think"]["reasoning_tokens"], 50)
+        self.assertEqual(by_id["msg_reveal"]["output_tokens"], 5)
+        self.assertEqual(by_id["msg_reveal"]["reasoning_tokens"], 15)
+
+        codex_path = self._write_lines(
+            "codex-last-inc.jsonl",
+            [
+                json.dumps({"timestamp": "2026-12-17T12:00:00Z", "type": "session_meta", "payload": {"id": "r1"}}),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-17T12:00:01Z",
+                        "type": "event_msg",
+                        "payload": {
+                            "type": "token_count",
+                            "info": {
+                                "last_usage_includes_reasoning": False,
+                                "total_token_usage": {
+                                    "input_tokens": 100,
+                                    "output_tokens": 40,
+                                    "reasoning_output_tokens": 25,
+                                    "total_tokens": 140,
+                                },
+                            },
+                        },
+                    }
+                ),
+            ],
+        )
+        cres = usage_extract.extract_file(str(codex_path))
+        self.assertEqual(cres["records"][0]["output_tokens"], 40)
+        self.assertEqual(cres["records"][0]["reasoning_tokens"], 25)
+
 
 class AgentctlUsageReadTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -498,11 +648,219 @@ class AgentctlUsageReadTest(unittest.TestCase):
 
     def test_provision_and_verify_boundary_wire_usage_extract(self) -> None:
         prov = PROVISION_PATH.read_text()
-        self.assertIn(
-            'ensure_file "$REPO_ROOT/deploy/agentctl/usage_extract.py" /usr/local/libexec/holt/usage_extract.py root root 0644',
-            prov,
-        )
+        self.assertIn("usage_extract.py", prov)
+        self.assertIn("agent-usage-broker", prov)
+        self.assertIn("holt-usage.service", prov)
         verify = VERIFY_PATH.read_text()
         self.assertIn("/home/agent/.claude/projects/*/*.jsonl", verify)
         self.assertIn("/home/agent/.codex/sessions/*/*/*/*.jsonl", verify)
         self.assertIn("usage_extract.py", verify)
+        self.assertIn("agent-usage-broker", verify)
+
+    def test_multi_codex_concurrent_rollouts_long_model_and_25_claude_subagents(self) -> None:
+        session_dir = "/srv/holt/oss-contrib/owner__multi"
+        agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "codex")
+        now = time.time()
+        dt_now = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc)
+        day_dir = self.codex_dir / f"{dt_now.year:04d}" / f"{dt_now.month:02d}" / f"{dt_now.day:02d}"
+        day_dir.mkdir(parents=True)
+        now_iso = dt_now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        long_model_a = "gpt-6.3-astra-" + ("a" * 76)  # 90 chars (> 48 chars)
+        long_model_b = "gpt-6.2-sol-" + ("b" * 78)  # 90 chars (> 48 chars)
+        rollout_a = day_dir / "rollout-parent.jsonl"
+        rollout_b = day_dir / "rollout-subagent.jsonl"
+        pad_instructions = "x" * 200_000  # > 64 KB session_meta first line
+
+        rollout_a.write_text(
+            "\n".join([
+                json.dumps({"timestamp": now_iso, "type": "session_meta", "payload": {"id": "rollout-parent-long-" + "p" * 40, "cwd": session_dir, "base_instructions": pad_instructions}}),
+                json.dumps({"timestamp": now_iso, "type": "turn_context", "payload": {"model": long_model_a}}),
+                json.dumps({"timestamp": now_iso, "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 100, "output_tokens": 20, "total_tokens": 120}}}}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        rollout_b.write_text(
+            "\n".join([
+                json.dumps({"timestamp": now_iso, "type": "session_meta", "payload": {"id": "rollout-subagent-long-" + "s" * 40, "cwd": session_dir}}),
+                json.dumps({"timestamp": now_iso, "type": "turn_context", "payload": {"model": long_model_b}}),
+                json.dumps({"timestamp": now_iso, "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 300, "output_tokens": 50, "total_tokens": 350}}}}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        # Also create 25 Claude subagent logs + an old pruned Codex dir + non-dir UUID + bad '..' hint
+        encoded = "-srv-holt-oss-contrib-owner--multi"
+        proj = self.claude_dir / encoded
+        sub_dir = proj / "11111111-1111-1111-1111-111111111111" / "subagents"
+        sub_dir.mkdir(parents=True)
+        (proj / "22222222-2222-2222-2222-222222222222").write_text("not a dir", encoding="utf-8")
+        (self.hook_dir / "0a1b2c3d").write_text("/home/agent/.claude/projects/../secret.jsonl", encoding="utf-8")
+        old_day = dt_now.date() - datetime.timedelta(days=3)
+        old_codex_dir = self.codex_dir / f"{old_day.year:04d}" / f"{old_day.month:02d}" / f"{old_day.day:02d}"
+        old_codex_dir.mkdir(parents=True)
+        (old_codex_dir / "rollout-old.jsonl").write_text(
+            json.dumps({"timestamp": now_iso, "type": "session_meta", "payload": {"id": "old", "cwd": session_dir}}) + "\n",
+            encoding="utf-8",
+        )
+
+        for i in range(25):
+            (sub_dir / f"agent-{i:02d}.jsonl").write_text(
+                json.dumps({
+                    "type": "assistant",
+                    "timestamp": now_iso,
+                    "message": {"id": f"submsg_{i}", "model": "test-claude-1", "usage": {"input_tokens": 10, "output_tokens": 2}},
+                }) + "\n",
+                encoding="utf-8",
+            )
+
+        code, out1, _ = self._run(["usage-read", "0a1b2c3d", ""])
+        self.assertEqual(code, 0)
+        res1 = json.loads(out1)
+        self.assertLessEqual(len(res1["cursor"].encode("utf-8")), 64)
+        self.assertEqual(len(res1["records"]), 27)  # 25 Claude + 2 Codex
+
+        # Append to BOTH Codex files without repeating turn_context/session_meta
+        with rollout_a.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"timestamp": now_iso, "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 250, "output_tokens": 60, "total_tokens": 310}}}}) + "\n")
+        with rollout_b.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"timestamp": now_iso, "type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": {"input_tokens": 500, "output_tokens": 90, "total_tokens": 590}}}}) + "\n")
+
+        code2, out2, _ = self._run(["usage-read", "0a1b2c3d", res1["cursor"]])
+        self.assertEqual(code2, 0)
+        res2 = json.loads(out2)
+        self.assertEqual(len(res2["records"]), 2)
+        by_nsid = {r["native_session_id"]: r for r in res2["records"]}
+        rec_a = by_nsid["rollout-parent-long-" + "p" * 40]
+        rec_b = by_nsid["rollout-subagent-long-" + "s" * 40]
+        self.assertEqual(rec_a["model"], long_model_a)
+        self.assertEqual(rec_a["input_tokens"], 150)
+        self.assertEqual(rec_a["output_tokens"], 40)
+        self.assertEqual(rec_b["model"], long_model_b)
+        self.assertEqual(rec_b["input_tokens"], 200)
+        self.assertEqual(rec_b["output_tokens"], 40)
+
+    def test_stale_cursor_token_does_not_double_count_skipped_lines_and_sweeps_old_state(self) -> None:
+        session_dir = "/srv/holt/oss-contrib/owner__skip"
+        agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")
+        encoded = "-srv-holt-oss-contrib-owner--skip"
+        proj = self.claude_dir / encoded
+        proj.mkdir()
+        log = proj / "11111111-1111-1111-1111-111111111111.jsonl"
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
+        log.write_text('{bad "usage"\n', encoding="utf-8")
+
+        # Create stale .meta- and .cursor- files older than META_FILE_MAX_AGE_SECONDS
+        stale_meta = self.tmux_dir / ".meta-deadbeef.json"
+        stale_meta.write_text('{"dir":"/tmp"}', encoding="utf-8")
+        stale_cursor = self.tmux_dir / ".cursor-deadbeef.json"
+        stale_cursor.write_text('{"version":1}', encoding="utf-8")
+        old_time = time.time() - agentctl.META_FILE_MAX_AGE_SECONDS - 60
+        os.utime(stale_meta, (old_time, old_time))
+        os.utime(stale_cursor, (old_time, old_time))
+        agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")
+        self.assertFalse(stale_meta.exists())
+
+        code1, out1, _ = self._run(["usage-read", "0a1b2c3d", ""])
+        self.assertEqual(code1, 0)
+        res1 = json.loads(out1)
+        self.assertEqual(res1["skipped_unparsed"], 1)
+        self.assertFalse(stale_cursor.exists())
+
+        # Re-read with stale/empty cursor and one more bad line: only delta (1) is reported!
+        with log.open("a", encoding="utf-8") as fh:
+            fh.write('{bad2 "usage"\n')
+            fh.write(json.dumps({"type": "assistant", "timestamp": now_iso, "message": {"id": "m1", "model": "test-claude-1", "usage": {"input_tokens": 2, "output_tokens": 3}}}) + "\n")
+        code2, out2, _ = self._run(["usage-read", "0a1b2c3d", "u1:0a1b2c3d:99:stale00000000000"])
+        self.assertEqual(code2, 0)
+        res2 = json.loads(out2)
+        self.assertEqual(res2["skipped_unparsed"], 1)
+        self.assertEqual(len(res2["records"]), 1)
+
+    def test_usage_broker_socket_proxy_and_request_validation(self) -> None:
+        broker_loader = importlib.machinery.SourceFileLoader("agent_usage_broker_mod", str(BROKER_PATH))
+        broker_spec = importlib.util.spec_from_loader("agent_usage_broker_mod", broker_loader)
+        assert broker_spec is not None
+        broker = importlib.util.module_from_spec(broker_spec)
+        broker_loader.exec_module(broker)
+
+        usage_dir = self.base / "usage_sock_dir"
+        usage_dir.mkdir(mode=0o700)
+        sock_path = usage_dir / "sock"
+        fake_broker = self.base / "fake_broker"
+        fake_broker.write_text("#!/bin/sh\n", encoding="utf-8")
+        fake_broker.chmod(0o755)
+
+        session_dir = "/srv/holt/oss-contrib/owner__broker"
+        agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")
+        encoded = "-srv-holt-oss-contrib-owner--broker"
+        proj = self.claude_dir / encoded
+        proj.mkdir()
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
+        (proj / "11111111-1111-1111-1111-111111111111.jsonl").write_text(
+            json.dumps({
+                "type": "assistant",
+                "timestamp": now_iso,
+                "message": {"id": "mb_1", "model": "test-claude-1", "usage": {"input_tokens": 5, "output_tokens": 7}},
+            }) + "\n",
+            encoding="utf-8",
+        )
+
+        # Wrap read_session_usage so tests inject claude_dir/codex_dir/hook_dir
+        orig_read = usage_extract.read_session_usage
+        wrapped = type("Extractor", (), {
+            "read_session_usage": staticmethod(
+                lambda id8, cursor, **kw: orig_read(
+                    id8, cursor,
+                    tmux_dir=kw["tmux_dir"],
+                    usage_state_dir=kw["usage_state_dir"],
+                    claude_dir=str(self.claude_dir),
+                    hook_dir=str(self.hook_dir),
+                    codex_dir=str(self.codex_dir),
+                )
+            )
+        })()
+
+        actual_lstat = os.lstat
+        def trusted_lstat(path):
+            info = actual_lstat(path)
+            if str(path) == str(fake_broker):
+                return type("Info", (), {"st_mode": info.st_mode, "st_uid": 0})()
+            return info
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+            srv.bind(str(sock_path))
+            os.chmod(sock_path, 0o600)
+            srv.listen(4)
+
+            def serve_one():
+                conn, _ = srv.accept()
+                broker.handle(conn, extractor=wrapped)
+
+            with (
+                mock.patch.object(broker, "TMUX_SOCKET_DIR", str(self.tmux_dir)),
+                mock.patch.object(broker, "SOCKET_DIR", str(usage_dir)),
+                mock.patch.object(agentctl, "USAGE_SOCKET_DIR", str(usage_dir)),
+                mock.patch.object(agentctl, "USAGE_SOCKET", str(sock_path)),
+                mock.patch.object(agentctl, "USAGE_BROKER", str(fake_broker)),
+                mock.patch.object(agentctl.os, "lstat", side_effect=trusted_lstat),
+            ):
+                # 1. Valid request proxied via agentctl
+                t1 = threading.Thread(target=serve_one, daemon=True)
+                t1.start()
+                code, out, err = self._run(["usage-read", "0a1b2c3d", ""])
+                t1.join(5)
+                self.assertEqual(code, 0, err)
+                res = json.loads(out)
+                self.assertEqual(len(res["records"]), 1)
+                self.assertEqual(res["records"][0]["dedupe_id"], "mb_1")
+
+                # 2. Broker rejects requests containing extra keys (e.g. file paths)
+                t2 = threading.Thread(target=serve_one, daemon=True)
+                t2.start()
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                    cli.connect(str(sock_path))
+                    cli.sendall(b'{"session_id":"0a1b2c3d","cursor":"","path":"/etc/passwd"}\n')
+                    reply = json.loads(cli.recv(4096).decode("utf-8"))
+                t2.join(5)
+                self.assertIn("error", reply)

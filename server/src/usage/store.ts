@@ -209,6 +209,7 @@ export function queryUsageSummary(
       session_id: string | null;
       key: string | null;
       repo: string | null;
+      source: string;
       provider: string;
       status: string | null;
       started_at: string | null;
@@ -237,6 +238,7 @@ export function queryUsageSummary(
         session_id: row.session_id,
         key: row.session_key,
         repo: row.session_repo,
+        source: row.source,
         provider: row.provider,
         status: row.session_status,
         started_at: row.session_started_at,
@@ -313,6 +315,7 @@ export function queryUsageSummary(
       session_id: entry.session_id,
       key: entry.key,
       repo: entry.repo,
+      source: entry.source,
       provider: entry.provider,
       status: entry.status,
       started_at: entry.started_at,
@@ -345,9 +348,17 @@ export function queryUsageSummary(
     .map((entry) => ({ key: entry.key, label: entry.label, ...finalizeTotals(entry.acc) }))
     .sort((a, b) => (b.cost_usd ?? 0) - (a.cost_usd ?? 0) || b.total_tokens - a.total_tokens);
 
+  const hasActiveSessions =
+    db
+      .prepare(
+        "SELECT 1 FROM agent_sessions WHERE status IN ('pending_attach', 'starting', 'running', 'waiting') LIMIT 1",
+      )
+      .get() !== undefined;
+
   return {
     disclaimer: USAGE_ESTIMATE_NOTICE,
     prices: priceMetadata(catalog, nowMs),
+    has_active_sessions: hasActiveSessions,
     summary: finalizeTotals(summary),
     skipped: querySkippedCounts(db),
     by_session: sessionRows,
@@ -414,7 +425,7 @@ export function queryUsageByKey(
   };
 }
 
-const CSV_FORMULA_PREFIX = /^[=+\-@\t\r]/;
+const CSV_FORMULA_PREFIX = /^(?:[\t\r\n]|[\s]*[=+\-@])/;
 
 /**
  * Neutralizes spreadsheet formula injection by prefixing cells beginning with

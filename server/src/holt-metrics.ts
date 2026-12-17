@@ -10,14 +10,9 @@ import type { StoredUsageEventRow } from "./usage/store.js";
 const VALID_ACTIONS: ReadonlySet<string> = new Set(ACT_CONTRACT.actions);
 const VALID_RESULTS: ReadonlySet<string> = new Set(AUDIT_RESULTS);
 const VALID_MODES: ReadonlySet<string> = new Set(SESSION_MODES);
-const SAFE_MODEL_RE = /^[A-Za-z0-9._:/@-]{1,100}$/;
 
 function safeUsageProvider(value: string): "claude" | "codex" | "unknown" {
   return value === "claude" || value === "codex" ? value : "unknown";
-}
-
-function safeModelLabel(value: string): string {
-  return SAFE_MODEL_RE.test(value) ? value : "unknown";
 }
 
 export interface HoltMetricsSources {
@@ -91,6 +86,15 @@ function hasTable(db: Db, name: string): boolean {
 export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
   const registry = new MetricsRegistry();
   const catalog = sources.priceCatalog ?? loadPriceCatalog();
+  const canonicalModels = new Map<string, string>();
+  for (const entry of catalog.models) {
+    canonicalModels.set(`${entry.provider}\0${entry.id}`, entry.id);
+    for (const alias of entry.aliases) {
+      canonicalModels.set(`${entry.provider}\0${alias}`, entry.id);
+    }
+  }
+  const safeModelLabel = (provider: string, model: string): string =>
+    canonicalModels.get(`${provider}\0${model}`) ?? "other";
 
   const startToFirstOutput = registry.histogram({
     name: "holt_session_start_to_first_output_seconds",
@@ -188,7 +192,7 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
     },
   ): void => {
     const safeProvider = safeUsageProvider(provider);
-    const safeModel = safeModelLabel(model);
+    const safeModel = safeModelLabel(safeProvider, model);
     const pairs: readonly [string, number][] = [
       ["input", counts.input_tokens],
       ["cache_read", counts.cache_read_tokens],
@@ -210,7 +214,7 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
       const rows = sources.db.prepare("SELECT * FROM usage_events").all() as StoredUsageEventRow[];
       for (const row of rows) {
         const safeProvider = safeUsageProvider(row.provider);
-        const safeModel = safeModelLabel(row.model);
+        const safeModel = safeModelLabel(safeProvider, row.model);
         recordTokenBuckets(safeProvider, safeModel, row);
         const priced = priceForRecord(catalog, row);
         if (priced.priceStatus === "known" && priced.costUsd !== null && priced.costUsd > 0) {
@@ -289,7 +293,7 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
       }
       for (const delta of summary.deltas) {
         const safeProvider = safeUsageProvider(delta.provider);
-        const safeModel = safeModelLabel(delta.model);
+        const safeModel = safeModelLabel(safeProvider, delta.model);
         recordTokenBuckets(safeProvider, safeModel, delta);
         if (delta.cost_usd !== null && delta.cost_usd > 0) {
           usageCostUsdTotal.inc({ provider: safeProvider, model: safeModel }, delta.cost_usd);

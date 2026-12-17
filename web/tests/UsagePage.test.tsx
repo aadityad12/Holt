@@ -17,8 +17,10 @@ function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {
       version: 1,
       hash: "abcdef012345",
       newest_checked: "2026-12-17",
+      oldest_checked: "2026-12-17",
       stale: false,
     },
+    has_active_sessions: false,
     summary: {
       input_tokens: 1500,
       cache_read_tokens: 500,
@@ -38,6 +40,7 @@ function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {
         session_id: "holt-0a1b2c3d",
         key: "acme/app#1",
         repo: "acme/app",
+        source: "box",
         provider: "claude",
         status: "exited",
         started_at: "2026-12-17T10:00:00.000Z",
@@ -58,6 +61,7 @@ function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {
         session_id: null,
         key: null,
         repo: null,
+        source: "laptop",
         provider: "codex",
         status: null,
         started_at: null,
@@ -241,5 +245,43 @@ describe("UsagePage", () => {
       await Promise.resolve();
     });
     expect(loadUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it("polls when has_active_sessions is true even with empty by_session, and skips partial date filter requests", async () => {
+    vi.useFakeTimers();
+    const emptyActive = sampleUsage({
+      has_active_sessions: true,
+      by_session: [
+        { ...sampleUsage().by_session[1]!, source: "laptop", provider: "codex" },
+        { ...sampleUsage().by_session[1]!, source: "desktop", provider: "codex" },
+      ],
+    });
+    const loadUsage = vi.fn(async () => emptyActive);
+    render(<App initialEntries={["/usage"]} loadStatus={okStatus} loadUsage={loadUsage} />);
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(loadUsage).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+      await Promise.resolve();
+    });
+    expect(loadUsage).toHaveBeenCalledTimes(2);
+
+    const fromInput = screen.getByLabelText(/From \(UTC date\/ISO\)/i);
+    await act(async () => {
+      fireEvent.change(fromInput, { target: { value: "2026-1" } });
+      await Promise.resolve();
+    });
+    // Partial date keystroke must NOT fire a request
+    expect(loadUsage).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      fireEvent.change(fromInput, { target: { value: "2026-12-17" } });
+      await Promise.resolve();
+    });
+    expect(loadUsage).toHaveBeenCalledTimes(3);
   });
 });

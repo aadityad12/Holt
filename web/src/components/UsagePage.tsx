@@ -10,6 +10,39 @@ import { Link } from "react-router-dom";
 import { fetchUsage, UnauthorizedError, usageCsvUrl, type UsageFilterParams } from "../api.js";
 
 const USAGE_POLL_MS = 5000;
+const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const ISO_DATETIME_RE =
+  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const EPOCH_DIGITS_RE = /^\d{10,16}$/;
+
+function isValidIsoCalendarDate(value: string): boolean {
+  const match = DATE_ONLY_RE.exec(value);
+  if (match === null) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
+}
+
+function parseFilterBound(raw: string, endOfDay: boolean): number | undefined | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (EPOCH_DIGITS_RE.test(trimmed)) {
+    const num = Number(trimmed);
+    return Number.isSafeInteger(num) ? num : null;
+  }
+  if (DATE_ONLY_RE.test(trimmed)) {
+    if (!isValidIsoCalendarDate(trimmed)) return null;
+    const start = Date.parse(`${trimmed}T00:00:00.000Z`);
+    return endOfDay ? start + 86_400_000 - 1 : start;
+  }
+  if (ISO_DATETIME_RE.test(trimmed)) {
+    const ms = Date.parse(trimmed);
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+  }
+  return null;
+}
 
 export type UsageTab = "sessions" | "models" | "time" | "projects";
 export type TimeGranularity = "day" | "week" | "month";
@@ -128,16 +161,35 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
   const [granularity, setGranularity] = useState<TimeGranularity>("day");
   const [fromInput, setFromInput] = useState("");
   const [toInput, setToInput] = useState("");
+  const [filterParams, setFilterParams] = useState<UsageFilterParams>({});
   const [sortKey, setSortKey] = useState<SessionSortKey>("cost");
   const [sortAsc, setSortAsc] = useState(false);
 
-  const filterParams = useMemo<UsageFilterParams>(
-    () => ({
-      ...(fromInput.trim() ? { from: fromInput.trim() } : {}),
-      ...(toInput.trim() ? { to: toInput.trim() } : {}),
-    }),
-    [fromInput, toInput],
-  );
+  const fromBound = useMemo(() => parseFilterBound(fromInput, false), [fromInput]);
+  const toBound = useMemo(() => parseFilterBound(toInput, true), [toInput]);
+  const filterRangeInvalid =
+    fromBound !== null &&
+    toBound !== null &&
+    fromBound !== undefined &&
+    toBound !== undefined &&
+    fromBound > toBound;
+
+  useEffect(() => {
+    if (fromBound === null || toBound === null || filterRangeInvalid) {
+      return;
+    }
+    const nextFrom = fromInput.trim() || undefined;
+    const nextTo = toInput.trim() || undefined;
+    setFilterParams((prev) => {
+      if (prev.from === nextFrom && prev.to === nextTo) {
+        return prev;
+      }
+      return {
+        ...(nextFrom !== undefined ? { from: nextFrom } : {}),
+        ...(nextTo !== undefined ? { to: nextTo } : {}),
+      };
+    });
+  }, [fromBound, toBound, filterRangeInvalid, fromInput, toInput]);
 
   const load = useCallback(
     (signal: AbortSignal) => {
@@ -172,8 +224,9 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
 
   const hasRunningSession = useMemo(() => {
     if (data === null) return false;
-    return data.by_session.some(
-      (s) => s.status !== null && isActiveSessionStatus(s.status as never),
+    return (
+      data.has_active_sessions ||
+      data.by_session.some((s) => s.status !== null && isActiveSessionStatus(s.status as never))
     );
   }, [data]);
 
@@ -235,8 +288,8 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
 
       {data !== null && data.prices.stale ? (
         <div className="usage-banner usage-banner-warn" role="alert">
-          Price table was last checked on {data.prices.newest_checked} (more than 90 days ago).
-          Estimates may be out of date.
+          Price table was last checked on {data.prices.oldest_checked ?? data.prices.newest_checked}{" "}
+          (more than 90 days ago). Estimates may be out of date.
         </div>
       ) : null}
 
@@ -274,6 +327,11 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
           </a>
         </div>
       </div>
+      {filterRangeInvalid ? (
+        <p className="error-text" role="alert">
+          From date must not be after To date.
+        </p>
+      ) : null}
 
       {data !== null ? (
         <p className="usage-meta">
@@ -408,7 +466,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
                       {sortedSessions.map((row) => {
                         const rowNote = unknownPriceNote(row);
                         return (
-                          <tr key={row.session_id ?? `other-${row.provider}`}>
+                          <tr key={row.session_id ?? `other-${row.source}-${row.provider}`}>
                             <td>
                               {row.session_id ? (
                                 <Link to={`/work/${encodeURIComponent(row.session_id)}`}>

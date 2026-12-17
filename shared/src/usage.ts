@@ -25,6 +25,7 @@ export const usagePriceMetadataSchema = z.object({
   version: z.number().int().positive(),
   hash: z.string(),
   newest_checked: z.string(),
+  oldest_checked: z.string().optional(),
   stale: z.boolean(),
 });
 
@@ -41,6 +42,7 @@ export const usageSessionRowSchema = usageTotalsSchema.extend({
   session_id: z.string().nullable(),
   key: z.string().nullable(),
   repo: z.string().nullable(),
+  source: z.string(),
   provider: z.string(),
   status: z.string().nullable(),
   started_at: z.string().nullable(),
@@ -84,6 +86,7 @@ export type UsageKeyRowDto = z.infer<typeof usageKeyRowSchema>;
 export const usageResponseSchema = z.object({
   disclaimer: z.string(),
   prices: usagePriceMetadataSchema,
+  has_active_sessions: z.boolean(),
   summary: usageTotalsSchema,
   skipped: usageSkippedSchema,
   by_session: z.array(usageSessionRowSchema),

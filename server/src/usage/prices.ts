@@ -65,6 +65,7 @@ export interface PriceCatalog {
   readonly version: number;
   readonly hash: string;
   readonly newestChecked: string;
+  readonly oldestChecked: string;
   readonly models: readonly ModelPriceEntry[];
 }
 
@@ -97,6 +98,7 @@ export function parsePriceCatalog(tomlText: string): PriceCatalog {
 
   const rangesByKey = new Map<string, { from: string; to: string; label: string }[]>();
   let newestChecked = "";
+  let oldestChecked = "";
 
   for (const entry of parsed.model) {
     if (entry.effective_to !== undefined && entry.effective_to < entry.effective_from) {
@@ -106,6 +108,9 @@ export function parsePriceCatalog(tomlText: string): PriceCatalog {
     }
     if (entry.checked > newestChecked) {
       newestChecked = entry.checked;
+    }
+    if (oldestChecked === "" || entry.checked < oldestChecked) {
+      oldestChecked = entry.checked;
     }
 
     const names = [entry.id, ...entry.aliases];
@@ -138,6 +143,7 @@ export function parsePriceCatalog(tomlText: string): PriceCatalog {
     version: parsed.version,
     hash,
     newestChecked,
+    oldestChecked,
     models: parsed.model,
   };
 }
@@ -148,7 +154,7 @@ export function loadPriceCatalog(filePath: string = DEFAULT_PRICES_PATH): PriceC
 }
 
 export function isPriceCatalogStale(catalog: PriceCatalog, nowMs: number = Date.now()): boolean {
-  const checkedMs = Date.parse(`${catalog.newestChecked}T00:00:00Z`);
+  const checkedMs = Date.parse(`${catalog.oldestChecked}T00:00:00Z`);
   if (!Number.isFinite(checkedMs)) {
     return true;
   }
@@ -162,12 +168,14 @@ export function priceMetadata(
   version: number;
   hash: string;
   newest_checked: string;
+  oldest_checked: string;
   stale: boolean;
 } {
   return {
     version: catalog.version,
     hash: catalog.hash,
     newest_checked: catalog.newestChecked,
+    oldest_checked: catalog.oldestChecked,
     stale: isPriceCatalogStale(catalog, nowMs),
   };
 }

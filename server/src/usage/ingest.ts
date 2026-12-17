@@ -14,13 +14,14 @@ export const USAGE_READ_TIMEOUT_MS = 15_000;
 export const USAGE_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 export const MAX_USAGE_CURSOR_BYTES = 256;
 export const MAX_TOKEN_VALUE = 1_000_000_000;
+export const MAX_USAGE_TS_MS = 253_402_300_799_999;
 
 const ID8_RE = /^[0-9a-f]{8}$/;
 const MODEL_RE = /^[A-Za-z0-9._:/@-]{1,100}$/;
 const MAX_ERROR_CHARS = 200;
 
 export const extractedUsageRecordSchema = z.strictObject({
-  ts: z.number().int().nonnegative(),
+  ts: z.number().int().min(0).max(MAX_USAGE_TS_MS),
   provider: z.enum(["claude", "codex"]),
   model: z.string().regex(MODEL_RE),
   native_session_id: z.string().min(1).max(100),
@@ -214,7 +215,7 @@ export class UsageCollector {
           "SELECT s.id, s.provider, s.status, s.ended_at " +
             "FROM agent_sessions s " +
             "LEFT JOIN usage_cursors c ON c.session_id = s.id " +
-            "WHERE s.status IN ('starting', 'running', 'waiting') " +
+            "WHERE s.status IN ('pending_attach', 'starting', 'running', 'waiting') " +
             "   OR (s.ended_at IS NOT NULL AND s.ended_at >= ?) " +
             "   OR (s.ended_at IS NOT NULL AND s.ended_at >= ? AND (c.updated_at IS NULL OR c.updated_at < s.ended_at)) " +
             "ORDER BY s.started_at, s.id",
@@ -222,7 +223,14 @@ export class UsageCollector {
         .all(postExitCutoff, finalCatchupCutoff) as SessionCandidateRow[];
 
       for (const session of candidates) {
-        await this.pollSession(session);
+        try {
+          await this.pollSession(session);
+        } catch (error) {
+          this.options.logger?.warn(
+            { session_id: session.id, reason: safeErrorSummary(error) },
+            "usage poll for session failed; continuing",
+          );
+        }
       }
     } finally {
       this.polling = false;
@@ -268,16 +276,14 @@ export class UsageCollector {
     const group = providerGroupOf(session.provider);
     const deltas = this.applyPollResult(session.id, group, output, nowIso);
 
-    if (deltas.length > 0 || output.skipped_unparsed > 0 || output.skipped_unknown_shape > 0) {
-      this.options.onIngest?.({
-        sessionId: session.id,
-        providerGroup: group,
-        skippedUnparsed: output.skipped_unparsed,
-        skippedUnknownShape: output.skipped_unknown_shape,
-        ingestedAtSeconds: nowMs / 1000,
-        deltas,
-      });
-    }
+    this.options.onIngest?.({
+      sessionId: session.id,
+      providerGroup: group,
+      skippedUnparsed: output.skipped_unparsed,
+      skippedUnknownShape: output.skipped_unknown_shape,
+      ingestedAtSeconds: nowMs / 1000,
+      deltas,
+    });
   }
 
   private applyPollResult(
@@ -313,7 +319,10 @@ export class UsageCollector {
         "web_search_requests = excluded.web_search_requests, " +
         "cache_split_assumed = excluded.cache_split_assumed, " +
         "parser_version = excluded.parser_version " +
-        "WHERE usage_events.provider = 'claude' AND excluded.output_tokens > usage_events.output_tokens",
+        "WHERE usage_events.provider = 'claude' " +
+        "  AND ((excluded.output_tokens + excluded.reasoning_tokens) > (usage_events.output_tokens + usage_events.reasoning_tokens) " +
+        "    OR ((excluded.output_tokens + excluded.reasoning_tokens) = (usage_events.output_tokens + usage_events.reasoning_tokens) " +
+        "      AND excluded.output_tokens > usage_events.output_tokens))",
     );
     const upsertCursor = db.prepare(
       "INSERT INTO usage_cursors (session_id, provider, cursor, skipped_unparsed, skipped_unknown_shape, updated_at) " +

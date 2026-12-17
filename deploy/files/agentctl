@@ -120,15 +120,16 @@ AGENTCTL_SELF = os.path.abspath(__file__)
 AGENT_EXEC = os.path.join(os.path.dirname(AGENTCTL_SELF), "agent-exec")
 USAGE_EXTRACT = os.path.join(os.path.dirname(AGENTCTL_SELF), "usage_extract.py")
 USAGE_EXTRACT_TRUSTED_UIDS = (0,)
+USAGE_BROKER = "/usr/local/libexec/holt/agent-usage-broker"
+USAGE_BROKER_TRUSTED_UIDS = (0,)
+USAGE_SOCKET_DIR = "/srv/holt/usage"
+USAGE_SOCKET = USAGE_SOCKET_DIR + "/sock"
+USAGE_STATE_DIR: str | None = None
 INSTALLED_LIBEXEC_DIR = "/usr/local/libexec/holt"
 MAX_USAGE_CURSOR_BYTES = 256
 META_FILE_PREFIX = ".meta-"
 META_FILE_MAX_AGE_SECONDS = 7 * 86400
-CLAUDE_TRANSCRIPT_PATH_RE = re.compile(
-    r"^/home/agent/\.claude/projects/[^/\0]+/[0-9a-f-]{36}\.jsonl$"
-)
-CLAUDE_JSONL_RE = re.compile(r"^[0-9a-f-]{36}\.jsonl$|^[A-Za-z0-9_.-]+\.jsonl$")
-CODEX_JSONL_RE = re.compile(r"^[A-Za-z0-9_.-]+\.jsonl$")
+META_TEMP_MAX_AGE_SECONDS = 300
 # The variables of a session are handed over in a file, read by agent-exec.
 ENV_FILE = re.compile(r"\.env-[A-Za-z0-9_]{6,32}")
 ENV_FILE_PREFIX = ".env-"
@@ -2222,6 +2223,30 @@ def _load_usage_extract():
     return module
 
 
+def sweep_meta_files(dir_fd: int, now: float, skip_name: str | None = None) -> None:
+    """Remove expired session metadata and orphaned temp files in TMUX_SOCKET_DIR."""
+    try:
+        names = os.listdir(dir_fd)
+    except OSError:
+        return
+    meta_pattern = re.compile(re.escape(META_FILE_PREFIX) + r"[0-9a-f]{8}\.json")
+    for name in names:
+        if name == skip_name:
+            continue
+        if meta_pattern.fullmatch(name):
+            limit = META_FILE_MAX_AGE_SECONDS
+        elif name.startswith(".tmp-meta-"):
+            limit = META_TEMP_MAX_AGE_SECONDS
+        else:
+            continue
+        try:
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and now - st.st_mtime > limit:
+                os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            continue
+
+
 def write_session_meta(name: str, directory: str, provider: str) -> None:
     """Persist session clone directory and start time in agent-private TMUX_SOCKET_DIR."""
     id8 = name.removeprefix("holt-")
@@ -2236,6 +2261,7 @@ def write_session_meta(name: str, directory: str, provider: str) -> None:
         if info.st_uid != os.geteuid() or (info.st_mode & 0o077):
             return
         meta_name = f"{META_FILE_PREFIX}{id8}.json"
+        sweep_meta_files(dir_fd, time.time(), skip_name=meta_name)
         tmp_name = f".tmp-meta-{id8}-{secrets.token_hex(4)}"
         payload = json.dumps(
             {"dir": directory, "started_at": time.time(), "provider": provider}
@@ -2260,282 +2286,47 @@ def write_session_meta(name: str, directory: str, provider: str) -> None:
         os.close(dir_fd)
 
 
-def read_session_meta(id8: str) -> dict[str, object] | None:
-    try:
-        dir_fd = os.open(TMUX_SOCKET_DIR, DIRECTORY_FLAGS)
-    except OSError:
-        return None
+def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
+    """Proxy `usage-read` to holt-usage.service over USAGE_SOCKET."""
+    info = os.lstat(USAGE_BROKER)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid not in USAGE_BROKER_TRUSTED_UIDS
+        or (info.st_mode & 0o022)
+    ):
+        raise Failure("untrusted usage broker")
+    dir_fd = os.open(USAGE_SOCKET_DIR, DIRECTORY_FLAGS)
     try:
         dir_info = os.fstat(dir_fd)
-        if dir_info.st_uid != os.geteuid() or (dir_info.st_mode & 0o077):
-            return None
-        try:
-            fd = os.open(
-                f"{META_FILE_PREFIX}{id8}.json",
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                dir_fd=dir_fd,
+        if dir_info.st_uid != os.geteuid() or stat.S_IMODE(dir_info.st_mode) != 0o700:
+            raise Failure("unsafe usage socket directory")
+        sock_name = os.path.basename(USAGE_SOCKET)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(12.0)
+            sock.connect(f"/proc/self/fd/{dir_fd}/{sock_name}")
+            sock.sendall(
+                (json.dumps({"session_id": id8, "cursor": cursor}) + "\n").encode("utf-8")
             )
-        except OSError:
-            return None
-        with os.fdopen(fd, "rb") as handle:
-            finfo = os.fstat(handle.fileno())
-            if not stat.S_ISREG(finfo.st_mode) or finfo.st_uid != os.geteuid():
-                return None
-            data = handle.read(8192)
-        parsed = json.loads(data.decode("utf-8"))
-        return parsed if isinstance(parsed, dict) else None
-    except (OSError, ValueError, UnicodeDecodeError):
-        return None
+            chunks: list[bytes] = []
+            total = 0
+            max_reply = 8 * 1024 * 1024
+            while total < max_reply:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if b"\n" in chunk:
+                    break
     finally:
         os.close(dir_fd)
-
-
-def _encode_claude_project_dir(directory: str) -> str:
-    return re.sub(r"[^A-Za-z0-9-]", "-", directory)
-
-
-def _file_key(rel_path: str) -> str:
-    return hashlib.sha256(rel_path.encode("utf-8")).hexdigest()[:6]
-
-
-def _parse_usage_cursor(cursor: str) -> tuple[dict[str, tuple[int, int]], dict[str, object] | None]:
-    if not cursor or not cursor.startswith("1|"):
-        return {}, None
-    parts = cursor.split("|", 2)
-    if len(parts) != 3:
-        return {}, None
-    _, files_raw, codex_raw = parts
-    files: dict[str, tuple[int, int]] = {}
-    if files_raw:
-        for entry in files_raw.split(","):
-            segs = entry.split(":")
-            if len(segs) != 3:
-                continue
-            fk, ino_s, off_s = segs
-            if re.fullmatch(r"[0-9a-f]{6}", fk) and ino_s.isdigit() and off_s.isdigit():
-                files[fk] = (int(ino_s), int(off_s))
-    codex_state: dict[str, object] | None = None
-    if codex_raw:
-        cparts = codex_raw.split(",", 7)
-        if len(cparts) == 8 and all(p.isdigit() for p in cparts[:6]):
-            codex_state = {
-                "codex_prev": [int(p) for p in cparts[:6]],
-                "rollout_id": cparts[6],
-                "model": cparts[7] or "unknown",
-            }
-    return files, codex_state
-
-
-def _format_usage_cursor(
-    files: list[tuple[str, int, int]],
-    codex_state: dict[str, object] | None,
-) -> str:
-    codex_str = ""
-    if codex_state is not None:
-        prev = codex_state.get("codex_prev")
-        if isinstance(prev, list) and len(prev) == 6:
-            rid = str(codex_state.get("rollout_id", "")).replace("|", "").replace(",", "")[:36]
-            model = str(codex_state.get("model", "unknown")).replace("|", "").replace(",", "")[:48]
-            codex_str = ",".join(str(int(x)) for x in prev) + f",{rid},{model}"
-    kept = list(files)
-    while True:
-        files_str = ",".join(f"{fk}:{ino}:{off}" for fk, ino, off in kept)
-        candidate = f"1|{files_str}|{codex_str}"
-        if len(candidate.encode("utf-8")) <= MAX_USAGE_CURSOR_BYTES:
-            return candidate
-        if kept:
-            kept.pop(0)
-        elif codex_str:
-            codex_str = ""
-        else:
-            return ""
-
-
-def _open_regular_owned(dir_fd: int, name: str) -> tuple[int, os.stat_result] | None:
-    try:
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
-            os.close(fd)
-            return None
-        return fd, info
-    except OSError:
-        os.close(fd)
-        return None
-
-
-def _parse_iso_ms(value: object) -> int | None:
-    if not isinstance(value, str) or not value:
-        return None
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        dt = datetime.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=datetime.timezone.utc)
-    return int(dt.timestamp() * 1000)
-
-
-def _find_claude_files(
-    id8: str, session_dir: str, started_at: float, projects_dir: str, hook_dir: str
-) -> list[tuple[str, int, os.stat_result]]:
-    """Return list of (rel_key, fd, stat) for Claude JSONL logs belonging to this session."""
-    results: list[tuple[str, int, os.stat_result]] = []
-    seen_inodes: set[tuple[int, int]] = set()
-    min_mtime = started_at - 5.0
-
-    # Check optional hook transcript hint if valid and inside projects_dir.
-    with held_directory(hook_dir, hook_dir) as hdir_fd:
-        if hdir_fd is not None:
-            opened = _open_regular_owned(hdir_fd, id8)
-            if opened is not None:
-                hfd, _ = opened
-                try:
-                    hint = os.read(hfd, 512).decode("utf-8", "replace").strip()
-                finally:
-                    os.close(hfd)
-                if CLAUDE_TRANSCRIPT_PATH_RE.fullmatch(hint):
-                    rel = os.path.relpath(hint, "/home/agent/.claude/projects")
-                    parts = rel.split("/")
-                    if len(parts) == 2:
-                        with held_directory(projects_dir, projects_dir) as p_fd:
-                            if p_fd is not None:
-                                with held_directory(parts[0], parts[0], p_fd) as sub_fd:
-                                    if sub_fd is not None:
-                                        got = _open_regular_owned(sub_fd, parts[1])
-                                        if got is not None:
-                                            fd, info = got
-                                            seen_inodes.add((info.st_dev, info.st_ino))
-                                            results.append((f"claude:{rel}", fd, info))
-
-    encoded = _encode_claude_project_dir(session_dir)
-    with held_directory(projects_dir, projects_dir) as p_fd:
-        if p_fd is None:
-            return results
-        with held_directory(encoded, encoded, p_fd) as proj_fd:
-            if proj_fd is None:
-                return results
-            try:
-                entries = list(os.scandir(proj_fd))
-            except OSError:
-                return results
-            for entry in entries:
-                if entry.name.endswith(".jsonl") and CLAUDE_JSONL_RE.fullmatch(entry.name):
-                    got = _open_regular_owned(proj_fd, entry.name)
-                    if got is None:
-                        continue
-                    fd, info = got
-                    if info.st_mtime < min_mtime or (info.st_dev, info.st_ino) in seen_inodes:
-                        os.close(fd)
-                        continue
-                    seen_inodes.add((info.st_dev, info.st_ino))
-                    results.append((f"claude:{encoded}/{entry.name}", fd, info))
-                elif re.fullmatch(r"[0-9a-f-]{36}", entry.name):
-                    with held_directory(entry.name, entry.name, proj_fd) as sid_fd:
-                        if sid_fd is None:
-                            continue
-                        with held_directory("subagents", "subagents", sid_fd) as sa_fd:
-                            if sa_fd is None:
-                                continue
-                            try:
-                                sa_entries = list(os.scandir(sa_fd))
-                            except OSError:
-                                continue
-                            for sub in sa_entries:
-                                if not (sub.name.endswith(".jsonl") and CLAUDE_JSONL_RE.fullmatch(sub.name)):
-                                    continue
-                                got = _open_regular_owned(sa_fd, sub.name)
-                                if got is None:
-                                    continue
-                                fd, info = got
-                                if info.st_mtime < min_mtime or (info.st_dev, info.st_ino) in seen_inodes:
-                                    os.close(fd)
-                                    continue
-                                seen_inodes.add((info.st_dev, info.st_ino))
-                                results.append(
-                                    (f"claude:{encoded}/{entry.name}/subagents/{sub.name}", fd, info)
-                                )
-    return results
-
-
-def _codex_matches_session(fd: int, session_dir: str, started_at: float) -> bool:
-    """True if Codex rollout file's session_meta matches cwd and start time."""
-    os.lseek(fd, 0, os.SEEK_SET)
-    head = os.read(fd, 65536)
-    min_ms = int((started_at - 5.0) * 1000)
-    norm_dir = os.path.normpath(session_dir)
-    for raw_line in head.split(b"\n")[:20]:
-        if b"session_meta" not in raw_line:
-            continue
-        try:
-            obj = json.loads(raw_line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            continue
-        if not isinstance(obj, dict) or obj.get("type") != "session_meta":
-            continue
-        payload = obj.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        cwd = payload.get("cwd")
-        if not isinstance(cwd, str) or os.path.normpath(cwd) != norm_dir:
-            return False
-        ts_ms = _parse_iso_ms(payload.get("timestamp") or obj.get("timestamp"))
-        if ts_ms is not None and ts_ms < min_ms:
-            return False
-        return True
-    return False
-
-
-def _find_codex_files(
-    session_dir: str, started_at: float, codex_dir: str
-) -> list[tuple[str, int, os.stat_result]]:
-    """Return list of (rel_key, fd, stat) for Codex rollout logs belonging to this session."""
-    results: list[tuple[str, int, os.stat_result]] = []
-    min_mtime = started_at - 5.0
-
-    def walk(dir_fd: int, rel_prefix: str, depth: int) -> None:
-        if depth > 4:
-            return
-        try:
-            entries = sorted(os.scandir(dir_fd), key=lambda e: e.name)
-        except OSError:
-            return
-        for entry in entries:
-            if entry.name in (".", "..") or "\0" in entry.name:
-                continue
-            rel = f"{rel_prefix}/{entry.name}" if rel_prefix else entry.name
-            if entry.name.endswith(".jsonl") and CODEX_JSONL_RE.fullmatch(entry.name):
-                got = _open_regular_owned(dir_fd, entry.name)
-                if got is None:
-                    continue
-                fd, info = got
-                if info.st_mtime < min_mtime or not _codex_matches_session(fd, session_dir, started_at):
-                    os.close(fd)
-                    continue
-                results.append((f"codex:{rel}", fd, info))
-            else:
-                try:
-                    st = os.stat(entry.name, dir_fd=dir_fd, follow_symlinks=False)
-                except OSError:
-                    continue
-                if stat.S_ISDIR(st.st_mode) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", entry.name):
-                    sub_fd = open_directory(rel, entry.name, dir_fd)
-                    if sub_fd is not None:
-                        try:
-                            walk(sub_fd, rel, depth + 1)
-                        finally:
-                            os.close(sub_fd)
-
-    with held_directory(codex_dir, codex_dir) as root_fd:
-        if root_fd is not None:
-            walk(root_fd, "", 0)
-    return results
+    raw = b"".join(chunks).split(b"\n", 1)[0]
+    if not raw:
+        raise Failure("usage broker returned empty response")
+    parsed = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed, dict) or "error" in parsed or "records" not in parsed:
+        raise Failure("usage broker returned invalid response")
+    return parsed
 
 
 def cmd_usage_read(args: list[str], runner, root: str) -> int:
@@ -2551,100 +2342,41 @@ def cmd_usage_read(args: list[str], runner, root: str) -> int:
     if "\0" in cursor or "\n" in cursor or "\r" in cursor:
         return fail("bad cursor")
 
-    extractor = _load_usage_extract()
-    meta = read_session_meta(id8)
-    if meta is None or not isinstance(meta.get("dir"), str):
-        print(
-            json.dumps(
-                {
-                    "records": [],
-                    "cursor": cursor,
-                    "skipped_unparsed": 0,
-                    "skipped_unknown_shape": 0,
-                }
-            )
-        )
+    socket_exists = True
+    try:
+        os.lstat(USAGE_SOCKET)
+    except FileNotFoundError:
+        socket_exists = False
+
+    if socket_exists:
+        try:
+            result = _proxy_usage_via_socket(id8, cursor)
+        except (OSError, ValueError, UnicodeDecodeError) as error:
+            raise Failure(f"usage broker error: {error}") from error
+        print(json.dumps(result))
         return 0
 
-    session_dir = str(meta["dir"])
-    raw_started = meta.get("started_at")
-    started_at = float(raw_started) if isinstance(raw_started, (int, float)) else 0.0
-    min_ts_ms = int((started_at - 5.0) * 1000) if started_at > 0 else None
-
+    extractor = _load_usage_extract()
     home_dir = pwd.getpwuid(os.geteuid()).pw_dir
     claude_dir = CLAUDE_PROJECTS_DIR or os.path.join(home_dir, ".claude", "projects")
     hook_dir = CLAUDE_HOOK_SESSIONS_DIR or os.path.join(home_dir, ".claude", "holt-sessions")
     codex_dir = CODEX_SESSIONS_DIR or os.path.join(home_dir, ".codex", "sessions")
-
-    cursor_files, cursor_codex = _parse_usage_cursor(cursor)
-
-    claude_files = _find_claude_files(id8, session_dir, started_at, claude_dir, hook_dir)
-    codex_files = _find_codex_files(session_dir, started_at, codex_dir)
-
-    all_records: list[dict[str, object]] = []
-    skipped_unparsed = 0
-    skipped_unknown_shape = 0
-    next_file_entries: list[tuple[str, int, int, float]] = []
-    next_codex_state = cursor_codex
-
-    try:
-        for rel_key, fd, info in [*claude_files, *codex_files]:
-            fk = _file_key(rel_key)
-            prev = cursor_files.get(fk)
-            is_codex = rel_key.startswith("codex:")
-            if prev is not None and prev[0] == info.st_ino and prev[1] <= info.st_size:
-                offset = prev[1]
-                state = cursor_codex if is_codex else None
-            else:
-                offset = 0
-                state = None
-            out = extractor.extract_from_fd(
-                fd,
-                offset=offset,
-                state=state,
-                min_ts_ms=min_ts_ms,
-                fallback_session_id=f"holt-{id8}",
-            )
-            all_records.extend(out["records"])
-            skipped_unparsed += int(out["skipped_unparsed"])
-            skipped_unknown_shape += int(out["skipped_unknown_shape"])
-            next_file_entries.append((fk, info.st_ino, int(out["offset"]), info.st_mtime))
-            if is_codex:
-                next_codex_state = out["state"]
-    finally:
-        for _, fd, _ in [*claude_files, *codex_files]:
-            os.close(fd)
-
-    # Sort file entries oldest->newest so cursor truncation drops oldest first.
-    next_file_entries.sort(key=lambda item: item[3])
-    packed_files = [(fk, ino, off) for fk, ino, off, _ in next_file_entries]
-    new_cursor = _format_usage_cursor(packed_files, next_codex_state)
-
-    # Deduplicate Claude records across files in the same poll if needed.
-    claude_dedup: dict[str, dict[str, object]] = {}
-    codex_list: list[dict[str, object]] = []
-    for rec in all_records:
-        if rec.get("provider") == "claude":
-            did = str(rec.get("dedupe_id"))
-            prev_rec = claude_dedup.get(did)
-            if prev_rec is None or int(rec["output_tokens"]) > int(prev_rec["output_tokens"]):
-                claude_dedup[did] = rec
-        else:
-            codex_list.append(rec)
-
-    final_records = [*claude_dedup.values(), *codex_list]
-    final_records.sort(key=lambda r: (int(r["ts"]), str(r["dedupe_id"])))
-
-    print(
-        json.dumps(
-            {
-                "records": final_records,
-                "cursor": new_cursor,
-                "skipped_unparsed": skipped_unparsed,
-                "skipped_unknown_shape": skipped_unknown_shape,
-            }
-        )
+    state_dir = USAGE_STATE_DIR or (
+        USAGE_SOCKET_DIR if os.path.isdir(USAGE_SOCKET_DIR) else TMUX_SOCKET_DIR
     )
+    try:
+        result = extractor.read_session_usage(
+            id8,
+            cursor,
+            tmux_dir=TMUX_SOCKET_DIR,
+            usage_state_dir=state_dir,
+            claude_dir=claude_dir,
+            hook_dir=hook_dir,
+            codex_dir=codex_dir,
+        )
+    except (OSError, ValueError) as error:
+        raise Failure(f"usage read failed: {error}") from error
+    print(json.dumps(result))
     return 0
 
 
