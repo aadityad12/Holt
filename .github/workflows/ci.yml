@@ -30,6 +30,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Check prices catalog
+        run: pnpm check:prices
+
       - name: Test
         run: pnpm -r test
 

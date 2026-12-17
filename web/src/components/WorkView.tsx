@@ -3,12 +3,18 @@
  * agent's terminal and the owner shell as tabs. It knows nothing about where
  * work items come from: the panel is handed in.
  */
-import { isActiveSessionStatus, type SessionDto, type SessionStatus } from "@holt/shared";
+import {
+  isActiveSessionStatus,
+  type SessionDto,
+  type SessionStatus,
+  type UsageSessionResponse,
+} from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   fetchSession,
+  fetchSessionUsage,
   postCleanup,
   postStopSession,
   UnauthorizedError,
@@ -18,6 +24,7 @@ import { ChatView } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
+import { formatCostUsd, formatTokens } from "./UsagePage.js";
 
 /** How often an active session's state is read again. */
 const SESSION_POLL_MS = 5000;
@@ -92,6 +99,7 @@ export function WorkView({
 }: WorkViewProps) {
   const navigate = useNavigate();
   const [session, setSession] = useState<SessionDto | null>(null);
+  const [usage, setUsage] = useState<UsageSessionResponse | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picked, setPicked] = useState<Tab | undefined>(undefined);
   /** The owner shell is asked for only once its tab was opened, and then stays. */
@@ -120,6 +128,15 @@ export function WorkView({
         if (signal.aborted) return;
         if (error instanceof UnauthorizedError) onUnauthorized();
         else setLoadError("Unable to load the session.");
+      },
+    );
+    void fetchSessionUsage(sessionId, { signal }).then(
+      (body) => {
+        if (!signal.aborted) setUsage(body);
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        if (error instanceof UnauthorizedError) onUnauthorized();
       },
     );
   }, [sessionId, onUnauthorized]);
@@ -239,6 +256,17 @@ export function WorkView({
                 </dd>
               </div>
             </dl>
+            {usage !== null ? (
+              <p className="work-usage-line" data-testid="work-usage-line">
+                Usage: {formatTokens(usage.summary.total_tokens)} tokens ·{" "}
+                {formatCostUsd(usage.summary.cost_usd)}
+                {usage.summary.unknown_count > 0
+                  ? ` (plus ${usage.summary.unknown_count} ${usage.summary.unknown_count === 1 ? "message" : "messages"} with unknown price)`
+                  : ""}
+                {" — "}
+                {usage.disclaimer}
+              </p>
+            ) : null}
             {byHand ? (
               <p className="work-notice">
                 You write every post and the PR text. The agent never runs on its own.

@@ -545,6 +545,7 @@ step_firewall() {
 step_bridge() {
   ensure_dir /usr/local/libexec/holt root root 755
   ensure_file "$FILES_DIR/agentctl" /usr/local/libexec/holt/agentctl root root 0755
+  ensure_file "$REPO_ROOT/deploy/agentctl/usage_extract.py" /usr/local/libexec/holt/usage_extract.py root root 0644
   # What tmux (as agent, in holt-tmux.service) runs for every session. It is
   # deliberately not part of agentctl and not in the sudoers rule below: holt may
   # run any subcommand of agentctl as agent inside holt.service's cgroup, and

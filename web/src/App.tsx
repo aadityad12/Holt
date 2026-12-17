@@ -7,6 +7,7 @@ import {
   type ScoutSummaryResponse,
   type SessionsResponse,
   type StatusResponse,
+  type UsageResponse,
 } from "@holt/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -33,11 +34,13 @@ import {
   postSession,
   ApiResponseError,
   UnauthorizedError,
+  type UsageFilterParams,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PicksList } from "./components/PicksList.js";
+import { UsagePage } from "./components/UsagePage.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkView } from "./components/WorkView.js";
 import { useTheme, type ThemePreference } from "./theme.js";
@@ -54,6 +57,7 @@ export interface AppProps {
   onRunAgain?: (signal: AbortSignal) => Promise<RunAgainResponse>;
   loadHistory?: (signal: AbortSignal) => Promise<{ entries: HistoryEntryDto[] }>;
   loadTranscript?: (id: number, signal: AbortSignal) => Promise<{ transcript: string }>;
+  loadUsage?: (params: UsageFilterParams, signal: AbortSignal) => Promise<UsageResponse>;
   pendingKeys?: ReadonlySet<string>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
@@ -447,6 +451,7 @@ function AppShell({
   onRunAgain,
   loadHistory,
   loadTranscript,
+  loadUsage,
   pendingKeys,
   updateAvailable = false,
   onApplyUpdate,
@@ -795,6 +800,9 @@ function AppShell({
           >
             History
           </NavLink>
+          <NavLink to="/usage" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
+            Usage
+          </NavLink>
           <a href="/audit" className="nav-item">
             Audit
           </a>
@@ -852,6 +860,15 @@ function AppShell({
                   handleUnauthorized={handleUnauthorized}
                   {...(loadHistory === undefined ? {} : { loadHistory })}
                   {...(loadTranscript === undefined ? {} : { loadTranscript })}
+                />
+              }
+            />
+            <Route
+              path="/usage"
+              element={
+                <UsagePage
+                  onUnauthorized={handleUnauthorized}
+                  {...(loadUsage === undefined ? {} : { loadUsage })}
                 />
               }
             />

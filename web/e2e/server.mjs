@@ -58,6 +58,32 @@ const jsonBodies = {
   "/api/pending": { pending: [] },
   "/api/sessions": { max_sessions: 2, providers: [], sessions: [] },
   "/api/history": { entries: [] },
+  "/api/usage": {
+    disclaimer: "API-equivalent estimate at public per-token prices. Not your bill.",
+    prices: { version: 1, hash: "000000000000", newest_checked: "2026-12-17", stale: false },
+    summary: {
+      input_tokens: 0,
+      cache_read_tokens: 0,
+      cache_write_5m_tokens: 0,
+      cache_write_1h_tokens: 0,
+      output_tokens: 0,
+      reasoning_tokens: 0,
+      web_search_requests: 0,
+      total_tokens: 0,
+      cost_usd: 0,
+      known_count: 0,
+      unknown_count: 0,
+    },
+    skipped: { unparsed: 0, unknown_shape: 0 },
+    by_session: [],
+    by_model: [],
+    by_provider: [],
+    by_day: [],
+    by_week: [],
+    by_month: [],
+    by_project: [],
+    by_key: [],
+  },
   "/healthz": { status: "ok" },
 };
 
@@ -139,6 +165,27 @@ await preview({
             res.statusCode = 200;
             res.setHeader("content-type", "text/plain; charset=utf-8");
             res.end(textBodies[pathname]);
+            return;
+          }
+          if (pathname.startsWith("/api/usage/session/")) {
+            answer(
+              res,
+              200,
+              "application/json",
+              JSON.stringify({
+                disclaimer: "API-equivalent estimate at public per-token prices. Not your bill.",
+                prices: {
+                  version: 1,
+                  hash: "000000000000",
+                  newest_checked: "2026-12-17",
+                  stale: false,
+                },
+                session_id: decodeURIComponent(pathname.slice("/api/usage/session/".length)),
+                summary: jsonBodies["/api/usage"].summary,
+                skipped: { unparsed: 0, unknown_shape: 0 },
+                by_model: [],
+              }),
+            );
             return;
           }
           if (pathname.startsWith("/api/")) {

@@ -61,5 +61,6 @@ export function buildPlainEntrypoint(): string {
   symlinkSync(join(serverDir, "node_modules"), join(root, "node_modules"));
   // src/migrate.ts finds migrations at ../migrations, as dist/ does.
   symlinkSync(join(serverDir, "migrations"), join(root, "migrations"));
+  symlinkSync(join(serverDir, "..", "prices"), join(root, "prices"));
   return join(root, "src", "index.js");
 }

@@ -35,6 +35,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/run/holt/web.sock.lock`                   | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                                        |
 | `/run/holt/agent.sock`                      | `holt:agent` | `0660` | the agent hook socket, see [Agent events](#agent-events-and-notifications)                      |
 | `/usr/local/libexec/holt/holt-hook`         | `root`       | `0755` | the Claude Code hook that posts to it, see [Agent events](#agent-events-and-notifications)      |
+| `/usr/local/libexec/holt/usage_extract.py`  | `root`       | `0644` | allowlist usage extractor loaded by `agentctl usage-read`, see [Usage](usage.md)                |
 | `/usr/local/libexec/holt/ownerctl`          | `root`       | `0755` | attaches to the owner shell and publishes, see [Owner shell](#owner-shell), [Publish](#publish) |
 
 With the [owner shell](#owner-shell) turned on, `provision.sh` also installs

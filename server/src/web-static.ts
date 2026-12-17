@@ -78,6 +78,7 @@ function isKnownSpaRoute(lowerPath: string): boolean {
   return (
     lowerPath === "/" ||
     lowerPath === "/picks" ||
+    lowerPath === "/usage" ||
     lowerPath === "/work" ||
     lowerPath.startsWith("/work/")
   );

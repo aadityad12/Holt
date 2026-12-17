@@ -17,6 +17,7 @@ AGENT_CLI_PREFIX=/opt/holt/agent-cli
 CLAUDE_CODE_MIN_VERSION=2.1.295
 AGENTCTL=/usr/local/libexec/holt/agentctl
 AGENT_EXEC=/usr/local/libexec/holt/agent-exec
+USAGE_EXTRACT=/usr/local/libexec/holt/usage_extract.py
 CHAT_RUNNER=/usr/local/libexec/holt/agent-chat-runner
 CHAT_BROKER=/usr/local/libexec/holt/agent-chat-broker
 TMUX_CONF=/etc/holt/tmux.conf
@@ -132,6 +133,14 @@ if [[ $(sudo stat -c '%F %a %U:%G' "$AGENT_EXEC" 2>/dev/null) == "regular file 7
 else
   fail "agent-exec is a regular file, 0755 root:root"
 fi
+if [[ $(sudo stat -c '%F %a %U:%G' "$USAGE_EXTRACT" 2>/dev/null) == "regular file 644 root:root" ]]; then
+  pass "usage_extract.py is a regular file, 0644 root:root"
+else
+  fail "usage_extract.py is a regular file, 0644 root:root"
+fi
+expect_fail "agent cannot write usage_extract.py" as_agent test -w "$USAGE_EXTRACT"
+expect_fail "holt cannot read Claude session logs directly" as_holt sh -c 'cat /home/agent/.claude/projects/*/*.jsonl </dev/null'
+expect_fail "holt cannot read Codex session logs directly" as_holt sh -c 'cat /home/agent/.codex/sessions/*/*/*/*.jsonl </dev/null'
 if sudo grep -q 'agent-exec\|_exec' "$SUDOERS" 2>/dev/null; then
   fail "agent-exec is not named in the sudoers drop-in"
 else

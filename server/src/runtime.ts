@@ -59,6 +59,8 @@ import {
   type SocketLock,
 } from "./sockets.js";
 import { getVersion } from "./version.js";
+import { createAgentctlUsageReader, UsageCollector, type UsageReader } from "./usage/ingest.js";
+import { loadPriceCatalog, type PriceCatalog } from "./usage/prices.js";
 import { existingWebDistDir } from "./web-static.js";
 import { ActiveWorkStore } from "./workspaces/active-work.js";
 import { createAgentctlRunner, type AgentctlRunner } from "./workspaces/agentctl.js";
@@ -152,6 +154,10 @@ export interface StartOptions {
   cloneInspector?: CloneInspector;
   /** Replaces `sudo -u <owner> ownerctl publish`. Tests inject one. */
   ownerctlRunner?: OwnerctlRunner;
+  /** Replaces `agentctl usage-read`. Tests inject one. */
+  usageReader?: UsageReader;
+  /** Replaces the pricing TOML catalog. Tests inject one. */
+  priceCatalog?: PriceCatalog;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
   briefingsSourceDir?: string;
   /** Replaces the requests to ntfy. Tests inject one. */
@@ -392,11 +398,13 @@ export async function startServer(
     const webDistDir = options.webDistDir ?? existingWebDistDir();
     const scoutSync =
       options.scoutSync ?? new ScoutSync({ config: config.scout, dataDir, env, logger });
+    const priceCatalog = options.priceCatalog ?? loadPriceCatalog();
     const metrics = createHoltMetrics({
       db,
       wsViewers: () => terminals.totalViewers() + chat.totalViewers(),
       sessionsRunning: () => sessions.activeCount(),
       lastSyncTimestampSeconds: () => isoTimestampToUnixSeconds(scoutSync.status().last_ok_at),
+      priceCatalog,
     });
     const runsPoller =
       options.runsPoller ??
@@ -585,10 +593,20 @@ export async function startServer(
       },
       logger,
     });
+    const usageCollector = new UsageCollector({
+      db,
+      reader: options.usageReader ?? createAgentctlUsageReader(),
+      catalog: priceCatalog,
+      onIngest: (summary) => {
+        metrics.recordUsageIngest(summary);
+      },
+      logger,
+    });
     // Local only until a runs poll happens, so it runs with or without the background work.
     pendingTracker.start();
     runAgainTracker.start();
     stopBackground = () => {
+      usageCollector.stop();
       sessions.stopBackground();
       pendingTracker.stop();
       runAgainTracker.stop();
@@ -624,6 +642,7 @@ export async function startServer(
       metrics: { registry: metrics.registry },
       ownerShell,
       publish,
+      usage: { db, catalog: priceCatalog, audit },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });
@@ -707,6 +726,7 @@ export async function startServer(
         logger.warn({ err: error }, "running sessions could not be listed");
       }
       sessions.startBackground();
+      usageCollector.start();
     }
 
     const runningApp = app;

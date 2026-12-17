@@ -68,3 +68,15 @@ it("keeps the chat core and shared events independent of the app", () => {
     expect(/scout|briefing|issue|pull request/i.test(file.text), file.name).toBe(false);
   }
 });
+
+it("keeps usage and metrics decoupled from OSS Scout specifics", () => {
+  const decoupled = files.filter(
+    (file) =>
+      file.name.startsWith(`usage${process.platform === "win32" ? "\\" : "/"}`) ||
+      file.name.startsWith(`metrics${process.platform === "win32" ? "\\" : "/"}`),
+  );
+  expect(decoupled.length).toBeGreaterThan(0);
+  for (const file of decoupled) {
+    expect(/oss-scout|scout/i.test(file.text), file.name).toBe(false);
+  }
+});
