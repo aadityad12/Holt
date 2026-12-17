@@ -24,8 +24,10 @@ import { loadProviders } from "../src/sessions/providers.js";
 import { TerminalHub } from "../src/terminal/hub.js";
 import { ActiveWorkStore } from "../src/workspaces/active-work.js";
 import { WorkspaceManager } from "../src/workspaces/manager.js";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SharedTerminal } from "../src/terminal/shared-terminal.js";
+import { FakeSink } from "./terminal-helpers.js";
 import { OWNER_LOGIN, startFakeLocalApi, whoisBody, type FakeLocalApi } from "./fake-localapi.js";
 import { createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
 import { fakeClones, FakeSessionRunner, PROVIDERS, writeBriefing } from "./session-helpers.js";
@@ -236,7 +238,7 @@ interface TestEnv {
   }>;
 }
 
-async function setupFullMetricsApp(): Promise<TestEnv> {
+async function setupFullMetricsApp(options: { webDistDir?: string } = {}): Promise<TestEnv> {
   const fake: FakeLocalApi = await startFakeLocalApi({
     nodes: {
       [`${PHONE}:0`]: whoisBody(OWNER_LOGIN),
@@ -283,7 +285,7 @@ async function setupFullMetricsApp(): Promise<TestEnv> {
     audit,
     allowed: new Set(["later", "skip", "pair", "unpair", "summary"]),
     dataRepo: "secret-org/secret-data-repo",
-    credential: new Secret("ghp_MetricsTestSecretToken0000000001"),
+    credential: new Secret(["ghp", "MetricsTestSecretToken0000000001"].join("_")),
     fetchFn: async () => new Response(null, { status: githubStatus }),
     onOutcome: (action, result) => {
       metrics.recordDispatch(action, result);
@@ -362,6 +364,7 @@ async function setupFullMetricsApp(): Promise<TestEnv> {
     db,
     logger,
     signIn: { publicOrigin: ORIGIN, identity, audit },
+    ...(options.webDistDir === undefined ? {} : { webDistDir: options.webDistDir }),
     actions: { dispatcher, store: pendingStore },
     sessions: { manager: sessions, cleanup: cleanupSvc, history },
     terminal: {
@@ -785,10 +788,216 @@ describe("GET /metrics auth, format, label hygiene, and metric updates", () => {
       sessionId,
       secretUserText,
       fakeToken,
-      "ghp_MetricsTestSecretToken0000000001",
+      ["ghp", "MetricsTestSecretToken0000000001"].join("_"),
       env.cookie,
     ]) {
       expect(final.text).not.toContain(forbidden);
     }
+  });
+
+  it("exempts /metrics from 303 -> /pair redirect, enforces no-store on //metrics, and 404s /metrics/extra when webDistDir is set", async () => {
+    const webDistDir = makeTempDir();
+    writeFileSync(join(webDistDir, "index.html"), "<!doctype html><html><body>SPA</body></html>");
+    const env = await setupFullMetricsApp({ webDistDir });
+
+    // (a) Unauthenticated browser navigation to /metrics (and case/encoded variants) returns 401, not 303
+    for (const url of ["/metrics", "/METRICS", "/%6detrics"]) {
+      const nav = await env.app.inject({
+        method: "GET",
+        url,
+        headers: {
+          "x-forwarded-for": PHONE,
+          accept: "text/html,application/xhtml+xml",
+          "sec-fetch-mode": "navigate",
+        },
+      });
+      expect(nav.statusCode, url).toBe(401);
+      expect(nav.headers["location"], url).toBeUndefined();
+      expect(nav.headers["cache-control"], url).toBe("no-store");
+    }
+
+    // (b) //metrics gets cache-control: no-store
+    const doubleSlashUnauth = await env.app.inject({
+      method: "GET",
+      url: "//metrics",
+      headers: {
+        "x-forwarded-for": PHONE,
+        accept: "text/html",
+        "sec-fetch-mode": "navigate",
+      },
+    });
+    expect(doubleSlashUnauth.statusCode).toBe(401);
+    expect(doubleSlashUnauth.headers["location"]).toBeUndefined();
+    expect(doubleSlashUnauth.headers["cache-control"]).toBe("no-store");
+
+    const doubleSlashAuthed = await env.app.inject({
+      method: "GET",
+      url: "//metrics",
+      headers: { cookie: env.cookie, "x-forwarded-for": PHONE },
+    });
+    expect(doubleSlashAuthed.headers["cache-control"]).toBe("no-store");
+
+    // (c) Signed-in GET /metrics/extra returns 404 JSON instead of SPA index.html
+    const extra = await env.app.inject({
+      method: "GET",
+      url: "/metrics/extra",
+      headers: { cookie: env.cookie, "x-forwarded-for": PHONE, accept: "text/html" },
+    });
+    expect(extra.statusCode).toBe(404);
+    expect(extra.json()).toEqual({ error: "not_found" });
+    expect(extra.headers["cache-control"]).toBe("no-store");
+  });
+});
+
+describe("pendingFirstOutput TTL, error cleanup, and SharedTerminal teardown guards", () => {
+  it("drops stale >120s pendingFirstOutput entries without observing and cleans up on thrown startWork errors", async () => {
+    const root = makeTempDir();
+    const db = openDatabase(root);
+    migrate(db);
+    cleanup.push(() => {
+      db.close();
+    });
+
+    const capture = createLogCapture();
+    const logger = createLogger("info", capture.stream);
+    const audit = createAudit({ db, logger });
+    const contribDir = join(root, "contrib");
+    const sourceDir = join(root, "briefings-src");
+    const briefingsDir = join(root, "briefings-dst");
+    const archiveDir = join(root, "archive");
+    mkdirSync(contribDir, { recursive: true });
+    mkdirSync(sourceDir, { recursive: true });
+    mkdirSync(briefingsDir, { recursive: true });
+    mkdirSync(archiveDir, { recursive: true });
+
+    let nowMs = 1_700_000_000_000;
+    let shouldThrowStartWork = false;
+    const clones = fakeClones();
+    const runner = new FakeSessionRunner();
+    const activeWork = new ActiveWorkStore(db, () => nowMs);
+    const items = new Map<string, Record<string, unknown>>();
+    const observed: { provider: string; mode: string; durationSeconds: number }[] = [];
+
+    const config = makeConfig(root, {
+      sessions: { briefings_dir: briefingsDir, archive_dir: archiveDir },
+      providers: PROVIDERS,
+    });
+
+    const pendingStore = new PendingStore(db, () => nowMs);
+    const dispatcher = new ActionDispatcher({
+      store: pendingStore,
+      audit,
+      allowed: new Set(["later", "skip", "pair", "unpair", "summary"]),
+      dataRepo: "secret-org/secret-data-repo",
+      credential: new Secret(["ghp", "MetricsTestSecretToken0000000001"].join("_")),
+      fetchFn: async () => new Response(null, { status: 204 }),
+      logger,
+    });
+    const workspaces = new WorkspaceManager({
+      db,
+      runner: clones.runner,
+      dispatcher,
+      audit,
+      sessions: activeWork,
+      contribDir,
+      now: () => nowMs,
+    });
+
+    const manager = new SessionManager({
+      db,
+      runner,
+      workspaces: {
+        startWork: async (req) => {
+          if (shouldThrowStartWork) {
+            throw new Error("boom in startWork");
+          }
+          return workspaces.startWork(req);
+        },
+      },
+      registry: activeWork,
+      agentctl: clones.runner,
+      items: { item: (slug) => items.get(slug) },
+      exporter: createBriefingExporter({ sourceRoot: sourceDir, destRoot: briefingsDir }),
+      audit,
+      config: config.sessions,
+      providers: loadProviders(config.providers),
+      contribDir,
+      now: () => nowMs,
+      onStartToFirstOutput: (obs) => observed.push(obs),
+      logger,
+    });
+
+    const addItem = (key: string, mode: "draft" | "pair" = "pair") => {
+      const slug = key.replace("/", "__").replace("#", "__");
+      items.set(slug, { key, slug, status: "ready", briefing: { mode } });
+      writeBriefing(sourceDir, slug, { summary: "s", mode });
+    };
+
+    // 1. Thrown startWork error must not leak pendingFirstOutput entry
+    addItem("org/fail#1", "pair");
+    shouldThrowStartWork = true;
+    await expect(
+      manager.start({ key: "org/fail#1", provider: "claude" }, { actor: "owner:phone" }),
+    ).rejects.toThrow("boom in startWork");
+    expect(manager.pendingFirstOutputCount).toBe(0);
+    shouldThrowStartWork = false;
+
+    // 2. Stale >120s entry is dropped by noteFirstOutput without observing
+    addItem("org/stale1#2", "pair");
+    const s1 = await manager.start(
+      { key: "org/stale1#2", provider: "claude" },
+      { actor: "owner:phone" },
+    );
+    expect(s1.ok).toBe(true);
+    if (!s1.ok) throw new Error("unreachable");
+    expect(manager.pendingFirstOutputCount).toBe(1);
+
+    nowMs += 121_000;
+    manager.noteFirstOutput(s1.session.id);
+    expect(observed).toHaveLength(0);
+    expect(manager.pendingFirstOutputCount).toBe(0);
+
+    // 3. Stale >120s entry is also cleaned up by tick()
+    addItem("org/stale2#3", "pair");
+    const s2 = await manager.start(
+      { key: "org/stale2#3", provider: "claude" },
+      { actor: "owner:phone" },
+    );
+    expect(s2.ok).toBe(true);
+    expect(manager.pendingFirstOutputCount).toBe(1);
+
+    nowMs += 121_000;
+    await manager.tick();
+    expect(manager.pendingFirstOutputCount).toBe(0);
+    expect(observed).toHaveLength(0);
+  });
+
+  it("ignores output and clears pendingInputAtNs once SharedTerminal has ended", async () => {
+    const ptyFactory = new FakePtyFactory();
+    let firstOutputs = 0;
+    let echoes = 0;
+    const terminal = new SharedTerminal({
+      name: "holt-teardown",
+      factory: ptyFactory,
+      ringBytes: 1024,
+      onLeave: () => undefined,
+      onEnd: () => undefined,
+      onFirstOutput: () => {
+        firstOutputs += 1;
+      },
+      onInputToEcho: () => {
+        echoes += 1;
+      },
+    });
+    await terminal.start();
+    const sink = new FakeSink();
+    terminal.join({ id: "v1", sink, replaying: false, replayBytes: 0 });
+    terminal.handle("v1", { type: "input", data: "a" });
+    terminal.dispose("shutdown");
+
+    // Late PTY data arriving after dispose() must be ignored.
+    ptyFactory.last.print("late bytes");
+    expect(firstOutputs).toBe(0);
+    expect(echoes).toBe(0);
   });
 });

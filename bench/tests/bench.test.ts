@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadBenchAuth, parseFlags } from "../src/client.js";
 import { runReconnect } from "../src/reconnect.js";
 import { runRoundtrip } from "../src/roundtrip.js";
@@ -23,6 +23,9 @@ interface MockServerOptions {
   startBanner?: Buffer;
   requireAuth?: boolean;
   rejectWithStatus?: number;
+  stopStatus?: number;
+  dropWsAfterHello?: boolean;
+  onPtyBinary?: (ws: WebSocket, buf: Buffer) => void;
 }
 
 interface MockServer {
@@ -74,6 +77,11 @@ async function startMockServer(options: MockServerOptions = {}): Promise<MockSer
     }
     const stopMatch = /^\/api\/sessions\/([^/]+)\/stop$/.exec(req.url ?? "");
     if (req.method === "POST" && stopMatch) {
+      if (options.stopStatus !== undefined) {
+        res.writeHead(options.stopStatus, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: "stop_failed" }));
+        return;
+      }
       const id = decodeURIComponent(stopMatch[1]!);
       activeSessions.delete(id);
       res.writeHead(200, { "content-type": "application/json" });
@@ -120,6 +128,13 @@ async function startMockServer(options: MockServerOptions = {}): Promise<MockSer
     );
     ws.send(RESET_SEQUENCE, { binary: true });
 
+    if (options.dropWsAfterHello) {
+      setImmediate(() => {
+        ws.close(1011, "unexpected_drop");
+      });
+      return;
+    }
+
     const frameSize = 64 * 1024;
     for (let offset = 0; offset < replay.length; offset += frameSize) {
       ws.send(replay.subarray(offset, offset + frameSize), { binary: true });
@@ -141,8 +156,12 @@ async function startMockServer(options: MockServerOptions = {}): Promise<MockSer
           ? Buffer.concat(data)
           : Buffer.from(data);
       if (isBinary) {
-        // Fake PTY in raw mode: echoes every byte immediately.
-        ws.send(buf, { binary: true });
+        if (options.onPtyBinary !== undefined) {
+          options.onPtyBinary(ws, buf);
+        } else {
+          // Fake PTY in raw mode: echoes every byte immediately.
+          ws.send(buf, { binary: true });
+        }
         return;
       }
       try {
@@ -227,8 +246,10 @@ describe("stats and CLI config helpers", () => {
     );
   });
 
-  it("rejects --cookie flag and never stores cookie as an enumerable property on BenchAuth", () => {
+  it("rejects --cookie flag, skips bare -- separator, and never stores cookie as an enumerable property on BenchAuth", () => {
     expect(() => parseFlags(["--cookie", "secret"], new Set(["session"]))).toThrow(/HOLT_COOKIE/);
+    expect(parseFlags(["--", "--runs", "5"], new Set(["runs"]))).toEqual({ runs: "5" });
+    expect(parseFlags(["--runs", "5"], new Set(["runs"]))).toEqual({ runs: "5" });
     const auth = loadBenchAuth({
       HOLT_URL: "https://holt.example.ts.net/",
       HOLT_COOKIE: TEST_COOKIE,
@@ -346,5 +367,137 @@ describe("bench end-to-end against mock server with fake PTY", () => {
     expect(errReconnect.code).toBe(1);
     expect(errReconnect.stdout).not.toContain(TEST_COOKIE_SECRET);
     expect(errReconnect.stderr).not.toContain(TEST_COOKIE_SECRET);
+  });
+
+  it("strips CSI/OSC escape sequences and matches roundtrip probes strictly in FIFO order", async () => {
+    let seen = 0;
+    const mock = await startMockServer({
+      onPtyBinary: (ws, buf) => {
+        seen += 1;
+        // Inject CSI & OSC sequences containing probe alphabet letters (A, B, C, m, 0, 1)
+        // plus an out-of-order stray probe byte ("B" when pending[0] is "A").
+        if (seen === 1) {
+          ws.send(Buffer.from("\u001b[31m\u001b]0;ABCm01\u0007"), { binary: true });
+          ws.send(Buffer.from("\u001b]2;BC\u001b\\"), { binary: true });
+          // Out-of-order "B" while pending[0] is "A" must be ignored, not matched out of order.
+          ws.send(Buffer.from("B"), { binary: true });
+          // Split CSI across two chunks around the real echo of "A".
+          ws.send(Buffer.from("\u001b[38;5;"), { binary: true });
+          ws.send(Buffer.concat([Buffer.from("15m"), buf]), { binary: true });
+          return;
+        }
+        ws.send(Buffer.concat([Buffer.from("\u001b[1;2H"), buf, Buffer.from("\u001b[0m")]), {
+          binary: true,
+        });
+      },
+    });
+    const auth = loadBenchAuth({ HOLT_URL: mock.url, HOLT_COOKIE: TEST_COOKIE });
+    const result = await runRoundtrip({
+      auth,
+      sessionId: "holt-deadbeef",
+      warmup: 0,
+      samples: 5,
+      intervalMs: 1,
+      timeoutMs: 2000,
+    });
+
+    expect(result.lost).toBe(0);
+    expect(result.stats.count).toBe(5);
+  });
+
+  it("sets non-zero exit code when roundtrip loses probes", async () => {
+    const mock = await startMockServer({
+      onPtyBinary: () => {
+        // Drop all echoed probes.
+      },
+    });
+    const out = await runCli(
+      "src/roundtrip.ts",
+      [
+        "--",
+        "--session",
+        "holt-12345678",
+        "--warmup",
+        "0",
+        "--samples",
+        "2",
+        "--interval-ms",
+        "0",
+        "--timeout-ms",
+        "100",
+      ],
+      { HOLT_URL: mock.url, HOLT_COOKIE: TEST_COOKIE },
+    );
+    expect(out.code).toBe(1);
+    const parsed = JSON.parse(out.stdout.split("\n\n|")[0]!) as { lost: number };
+    expect(parsed.lost).toBe(2);
+  });
+
+  it("fails fast on unexpected WebSocket close in roundtrip, start, and reconnect", async () => {
+    const mock = await startMockServer({
+      dropWsAfterHello: true,
+      ringBytes: Buffer.alloc(1024, "x"),
+    });
+    const auth = loadBenchAuth({ HOLT_URL: mock.url, HOLT_COOKIE: TEST_COOKIE });
+
+    const startedAt = Date.now();
+    await expect(
+      runRoundtrip({
+        auth,
+        sessionId: "holt-deadbeef",
+        warmup: 1,
+        samples: 3,
+        intervalMs: 500,
+        timeoutMs: 10_000,
+      }),
+    ).rejects.toThrow(/WebSocket closed unexpectedly/);
+
+    const startRes = await runStart({
+      auth,
+      key: "owner/repo#7",
+      runs: 1,
+      timeoutMs: 10_000,
+    });
+    expect(startRes.failures).toBe(1);
+
+    const reconnectRes = await runReconnect({
+      auth,
+      sessionId: "holt-deadbeef",
+      runs: 1,
+      timeoutMs: 10_000,
+    });
+    expect(reconnectRes.failures).toBe(1);
+
+    expect(Date.now() - startedAt).toBeLessThan(3000);
+  });
+
+  it("preserves primary error when stop fails in start and aborts remaining runs to avoid cascading 409s", async () => {
+    const mock = await startMockServer({ dropWsAfterHello: true, stopStatus: 500 });
+    const auth = loadBenchAuth({ HOLT_URL: mock.url, HOLT_COOKIE: TEST_COOKIE });
+    const chunks: string[] = [];
+    const writeSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => {
+      chunks.push(String(chunk));
+      return true;
+    });
+    try {
+      const result = await runStart({
+        auth,
+        key: "owner/repo#7",
+        provider: "claude",
+        runs: 4,
+        timeoutMs: 5000,
+      });
+      const stderr = chunks.join("");
+      expect(result.failures).toBe(1);
+      expect(result.stats.count).toBe(0);
+      // Loop aborted after run 1 failed to stop: never started runs 2..4.
+      expect(mock.sessionIds).toHaveLength(1);
+      // Primary WebSocket close error is preserved (not masked by stop's HTTP 500).
+      expect(stderr).toContain("WebSocket closed unexpectedly");
+      expect(stderr).toContain("failed to stop session");
+      expect(stderr).toContain("aborting remaining start runs");
+    } finally {
+      writeSpy.mockRestore();
+    }
   });
 });

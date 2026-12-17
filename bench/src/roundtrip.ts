@@ -25,6 +25,13 @@ const PROBE_ALPHABET = Buffer.from(
   "ascii",
 );
 
+// eslint-disable-next-line no-control-regex
+const OSC_SEQUENCE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+// eslint-disable-next-line no-control-regex
+const CSI_SEQUENCE_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
+// eslint-disable-next-line no-control-regex
+const TRAILING_ESCAPE_RE = /\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]*\x1b?)?$/;
+
 export interface RoundtripOptions {
   auth: BenchAuth;
   sessionId: string;
@@ -68,9 +75,33 @@ export async function runRoundtrip(options: RoundtripOptions): Promise<Roundtrip
   });
 
   let streamReady = false;
+  let closing = false;
+  let fatalError: Error | undefined;
+  let escapeCarry = "";
   const pending: PendingProbe[] = [];
   const samplesMs: number[] = [];
   let idleWaiter: (() => void) | undefined;
+  let idleReject: ((error: Error) => void) | undefined;
+  const abortController = new AbortController();
+
+  const fail = (error: Error): void => {
+    fatalError ??= error;
+    abortController.abort();
+    readyReject(error);
+    idleReject?.(error);
+  };
+
+  const stripEscapeSequences = (chunk: Buffer): Buffer => {
+    let text = escapeCarry + chunk.toString("utf8");
+    escapeCarry = "";
+    text = text.replace(OSC_SEQUENCE_RE, "").replace(CSI_SEQUENCE_RE, "");
+    const trailing = TRAILING_ESCAPE_RE.exec(text);
+    if (trailing !== null && trailing[0].length < 4096) {
+      escapeCarry = trailing[0];
+      text = text.slice(0, trailing.index);
+    }
+    return Buffer.from(text, "utf8");
+  };
 
   const conn = await connectTerminalWs(options.auth, options.sessionId, {
     timeoutMs,
@@ -82,7 +113,7 @@ export async function runRoundtrip(options: RoundtripOptions): Promise<Roundtrip
         streamReady = true;
         readyResolve();
       } else if (json["type"] === "error") {
-        readyReject(new Error(`terminal error: ${String(json["reason"] ?? "unknown")}`));
+        fail(new Error(`terminal error: ${String(json["reason"] ?? "unknown")}`));
       }
     },
     onBinary: (chunk) => {
@@ -90,26 +121,41 @@ export async function runRoundtrip(options: RoundtripOptions): Promise<Roundtrip
         return;
       }
       const receivedAtNs = process.hrtime.bigint();
-      for (const b of chunk) {
-        const idx = pending.findIndex((entry) => entry.byte === b);
-        if (idx === -1) {
+      const stripped = stripEscapeSequences(chunk);
+      for (const b of stripped) {
+        if (pending.length === 0) {
+          break;
+        }
+        const head = pending[0]!;
+        if (b !== head.byte) {
           continue;
         }
-        const entry = pending[idx]!;
-        pending.splice(idx, 1);
-        if (entry.measured) {
-          samplesMs.push(Number(receivedAtNs - entry.sentAtNs) / 1e6);
+        pending.shift();
+        if (head.measured) {
+          samplesMs.push(Number(receivedAtNs - head.sentAtNs) / 1e6);
         }
       }
       if (pending.length === 0) {
         idleWaiter?.();
       }
     },
+    onClose: (code, reason) => {
+      if (!closing) {
+        fail(
+          new Error(`WebSocket closed unexpectedly (code ${code}${reason ? `: ${reason}` : ""})`),
+        );
+      }
+    },
+    onError: (error) => {
+      if (!closing) {
+        fail(error);
+      }
+    },
   });
 
   try {
     const readyTimer = setTimeout(() => {
-      readyReject(new Error("timed out waiting for terminal ready handshake"));
+      fail(new Error("timed out waiting for terminal ready handshake"));
     }, timeoutMs);
     try {
       await ready;
@@ -119,6 +165,9 @@ export async function runRoundtrip(options: RoundtripOptions): Promise<Roundtrip
 
     const total = warmup + samples;
     for (let i = 0; i < total; i += 1) {
+      if (fatalError !== undefined) {
+        throw fatalError;
+      }
       const byte = PROBE_ALPHABET[i % PROBE_ALPHABET.length]!;
       pending.push({
         byte,
@@ -127,24 +176,38 @@ export async function runRoundtrip(options: RoundtripOptions): Promise<Roundtrip
       });
       conn.sendBinary(Buffer.from([byte]));
       if (intervalMs > 0 && i + 1 < total) {
-        await sleep(intervalMs);
+        await sleep(intervalMs, undefined, { signal: abortController.signal }).catch(
+          () => undefined,
+        );
       }
     }
 
+    if (fatalError !== undefined) {
+      throw fatalError;
+    }
     if (pending.length > 0) {
-      await new Promise<void>((resolve) => {
+      await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           idleWaiter = undefined;
+          idleReject = undefined;
           resolve();
         }, timeoutMs);
         idleWaiter = () => {
           clearTimeout(timer);
           idleWaiter = undefined;
+          idleReject = undefined;
           resolve();
+        };
+        idleReject = (error) => {
+          clearTimeout(timer);
+          idleWaiter = undefined;
+          idleReject = undefined;
+          reject(error);
         };
       });
     }
   } finally {
+    closing = true;
     await conn.close();
   }
 
@@ -186,6 +249,9 @@ async function main(): Promise<void> {
   process.stdout.write(
     `${JSON.stringify(result, null, 2)}\n\n${MARKDOWN_TABLE_HEADER}\n${result.markdownRow}\n`,
   );
+  if (result.lost > 0) {
+    process.exitCode = 1;
+  }
 }
 
 if (isMainModule(import.meta.url)) {

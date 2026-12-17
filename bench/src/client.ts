@@ -90,7 +90,8 @@ export async function httpJson<T>(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`${method} ${path} failed: ${scrubCookie(auth, message)}`, { cause: error });
+    // eslint-disable-next-line preserve-caught-error -- omit raw cause so cookie values cannot leak
+    throw new Error(`${method} ${path} failed: ${scrubCookie(auth, message)}`);
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
@@ -110,6 +111,8 @@ export interface ConnectWsOptions {
   timeoutMs?: number;
   onText?: (json: Record<string, unknown>, conn: TerminalWsConnection) => void;
   onBinary?: (data: Buffer, conn: TerminalWsConnection) => void;
+  onClose?: (code: number, reason: string, conn: TerminalWsConnection) => void;
+  onError?: (error: Error, conn: TerminalWsConnection) => void;
 }
 
 /** Converts RawData from `ws` to a single Buffer. */
@@ -204,11 +207,24 @@ export function connectTerminalWs(
       }
     });
 
-    ws.once("error", (error) => {
+    ws.on("error", (error) => {
+      clearTimeout(timer);
+      const scrubbed = new Error(`WebSocket error: ${scrubCookie(auth, error.message)}`);
+      if (!settled) {
+        settled = true;
+        rejectConn(scrubbed);
+      } else {
+        options.onError?.(scrubbed, conn);
+      }
+    });
+
+    ws.on("close", (code, reason) => {
       clearTimeout(timer);
       if (!settled) {
         settled = true;
-        rejectConn(new Error(`WebSocket error: ${scrubCookie(auth, error.message)}`));
+        rejectConn(new Error(`WebSocket closed before open (code ${code})`));
+      } else {
+        options.onClose?.(code, reason.toString("utf8"), conn);
       }
     });
 
@@ -232,6 +248,9 @@ export function parseFlags(
   const result: Record<string, string> = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i] ?? "";
+    if (arg === "--") {
+      continue;
+    }
     if (!arg.startsWith("--")) {
       throw new Error(`unexpected argument: ${arg}`);
     }

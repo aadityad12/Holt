@@ -64,6 +64,7 @@ async function measureOneReconnect(
     }
   };
 
+  let closing = false;
   const conn = await connectTerminalWs(auth, sessionId, {
     timeoutMs,
     onText: (json, activeConn) => {
@@ -109,6 +110,18 @@ async function measureOneReconnect(
       }
       maybeCompleteUnwrapped(nowNs);
     },
+    onClose: (code, reason) => {
+      if (!closing) {
+        doneReject(
+          new Error(`WebSocket closed unexpectedly (code ${code}${reason ? `: ${reason}` : ""})`),
+        );
+      }
+    },
+    onError: (error) => {
+      if (!closing) {
+        doneReject(error);
+      }
+    },
   });
 
   try {
@@ -121,6 +134,7 @@ async function measureOneReconnect(
       clearTimeout(timer);
     }
   } finally {
+    closing = true;
     await conn.close();
   }
 }

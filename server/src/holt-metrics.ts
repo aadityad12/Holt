@@ -74,7 +74,7 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
 
   const startToFirstOutput = registry.histogram({
     name: "holt_session_start_to_first_output_seconds",
-    help: "Time from POST /api/sessions accepted to the first byte of agent output on the PTY.",
+    help: "Time from POST /api/sessions accepted to the first PTY output byte / terminal draw upon tmux attach (workspace + tmux launch + attach, not waiting for a model response token).",
     labelNames: ["provider", "mode"],
     buckets: [0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60],
   });

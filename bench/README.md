@@ -24,7 +24,7 @@ sudo -u holt holt-admin revoke <id>
 
 ### 1. Terminal keystroke round-trip (`roundtrip`)
 
-Start or attach to an interactive session and run `stty raw -echo; cat` inside it so every byte written to the PTY echoes back untouched without line buffering or local echo.
+Start or attach to an interactive session and run `tmux set status off` (so tmux status-bar redraws do not interfere with probe matching) followed by `stty raw -echo; cat` inside the pane so every byte written to the PTY echoes back untouched without line buffering or local echo.
 
 ```bash
 HOLT_SESSION_ID=holt-1234abcd pnpm --filter bench roundtrip
@@ -40,7 +40,7 @@ Options:
 
 ### 2. Session start to first output (`start`)
 
-Starts N sessions sequentially for an item (`--key` / `HOLT_KEY`), opens `/ws/terminal/:id`, measures until the first non-reset PTY byte arrives, and stops each session cleanly.
+Starts N sessions sequentially for an item (`--key` / `HOLT_KEY`), opens `/ws/terminal/:id`, measures from `POST /api/sessions` until the first non-reset PTY output byte / terminal draw arrives upon `tmux attach` (covering workspace preparation + tmux launch + attach, not waiting for an AI model response token), and stops each session cleanly.
 
 ```bash
 HOLT_KEY="owner/repo#12" pnpm --filter bench start -- --runs 20 --provider claude
@@ -55,7 +55,7 @@ Options:
 
 ### 3. Terminal reconnect & ring replay (`reconnect`)
 
-Against an active session whose ring buffer has output (for example after `seq 1 50000`), connects, waits for `hello` + the last replay byte, and closes N times sequentially.
+Against an active session whose ring buffer has wrapped (for example after `seq 1 500000`, ~3.3 MB to fill the default `2 MiB` ring), connects, waits for `hello` + the last replay byte, and closes N times sequentially. Confirm `replayBytes` in the JSON output is ~`2,097,152` when testing a full ring.
 
 ```bash
 HOLT_SESSION_ID=holt-1234abcd pnpm --filter bench reconnect -- --runs 50

@@ -1826,16 +1826,16 @@ Access rules:
 - **Bounded enum labels only**: metric labels never contain issue keys, repository
   names, session IDs, user text, or secrets.
 
-| Metric                                       | Type        | Labels             | Meaning                                                                                                |
-| -------------------------------------------- | ----------- | ------------------ | ------------------------------------------------------------------------------------------------------ |
-| `holt_session_start_to_first_output_seconds` | `histogram` | `provider`, `mode` | Time from `POST /api/sessions` accepted to the first PTY output byte (observed once per session start) |
-| `holt_terminal_reconnect_replay_seconds`     | `histogram` | —                  | Time from WebSocket upgrade accepted to the last replay byte flushed to the viewer                     |
-| `holt_terminal_input_to_echo_seconds`        | `histogram` | —                  | Server-side time from writing an input chunk to the PTY to the next output chunk received from it      |
-| `holt_ws_viewers`                            | `gauge`     | —                  | Current number of open terminal WebSocket viewers across all sessions                                  |
-| `holt_sessions_running`                      | `gauge`     | —                  | Current number of active sessions (`pending_attach`, `starting`, `running`, `waiting`)                 |
-| `holt_dispatch_total`                        | `counter`   | `action`, `result` | Total action dispatches by contract action (or `unknown`) and result (`ok`, `refused`, `error`)        |
-| `holt_sync_last_ok_timestamp_seconds`        | `gauge`     | —                  | Unix timestamp in seconds of the last successful scout sync (`0` if never synced)                      |
-| `holt_audit_rows`                            | `gauge`     | —                  | Current row count in the `audit` SQLite table                                                          |
+| Metric                                       | Type        | Labels             | Meaning                                                                                                                                                                                                             |
+| -------------------------------------------- | ----------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `holt_session_start_to_first_output_seconds` | `histogram` | `provider`, `mode` | Time from `POST /api/sessions` accepted to the first PTY output byte / terminal draw upon `tmux attach` (workspace + tmux launch + attach, not waiting for a model response token; observed once per session start) |
+| `holt_terminal_reconnect_replay_seconds`     | `histogram` | —                  | Time from WebSocket upgrade accepted to the last replay byte flushed to the viewer                                                                                                                                  |
+| `holt_terminal_input_to_echo_seconds`        | `histogram` | —                  | Server-side time from writing an input chunk to the PTY to the next output chunk received from it                                                                                                                   |
+| `holt_ws_viewers`                            | `gauge`     | —                  | Current number of open terminal WebSocket viewers across all sessions                                                                                                                                               |
+| `holt_sessions_running`                      | `gauge`     | —                  | Current number of active sessions (`pending_attach`, `starting`, `running`, `waiting`)                                                                                                                              |
+| `holt_dispatch_total`                        | `counter`   | `action`, `result` | Total action dispatches by contract action (or `unknown`) and result (`ok`, `refused`, `error`)                                                                                                                     |
+| `holt_sync_last_ok_timestamp_seconds`        | `gauge`     | —                  | Unix timestamp in seconds of the last successful scout sync (`0` if never synced)                                                                                                                                   |
+| `holt_audit_rows`                            | `gauge`     | —                  | Current row count in the `audit` SQLite table                                                                                                                                                                       |
 
 Example scrape from an authorized tailnet device using an active owner cookie:
 

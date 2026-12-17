@@ -333,6 +333,9 @@ export class SharedTerminal {
   }
 
   private output(data: Uint8Array): void {
+    if (this.ended) {
+      return;
+    }
     if (data.length > 0) {
       const nowNs = process.hrtime.bigint();
       if (!this.sawFirstOutput) {
@@ -365,6 +368,7 @@ export class SharedTerminal {
       return;
     }
     this.ended = true;
+    this.pendingInputAtNs = undefined;
     if (this.nudgeTimer !== undefined) {
       clearTimeout(this.nudgeTimer);
       this.nudgeTimer = undefined;

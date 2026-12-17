@@ -17,6 +17,7 @@ import {
   createRequestRules,
   DENY_ALL_RULES,
   isApiRequest,
+  isMetricsRequest,
   RefusalAudit,
   routeAccess,
   type RequestRules,
@@ -169,19 +170,6 @@ export type HoltApp = FastifyInstance<Server, IncomingMessage, ServerResponse, L
 
 /** The audit function of an app without sign-in, where no pairing can succeed anyway. */
 const refuseAudit: AuditFn = () => ({ ok: false });
-
-function isMetricsRequest(request: FastifyRequest): boolean {
-  const path = sanitizeUrlPath(request.url).replace(/\/+/g, "/").toLowerCase();
-  if (path === "/metrics" || path.startsWith("/metrics/")) {
-    return true;
-  }
-  try {
-    const decoded = decodeURIComponent(path).replace(/\/+/g, "/").toLowerCase();
-    return decoded === "/metrics" || decoded.startsWith("/metrics/");
-  } catch {
-    return false;
-  }
-}
 
 export function buildApp(deps: AppDependencies): HoltApp {
   const startedAtMs = deps.startedAtMs ?? Date.now();

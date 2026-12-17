@@ -12,7 +12,7 @@ This document describes Holt's latency and reconnect benchmarks (`bench/`) and r
 
 2. **Session start to first output (`start`)**
    - Sequentially runs `20` session lifecycles (`POST /api/sessions`, WebSocket `/ws/terminal/<id>`, `POST /api/sessions/<id>/stop`).
-   - Measures client-side time from starting `POST /api/sessions` until the first non-reset PTY byte arrives over the WebSocket.
+   - Measures client-side time from starting `POST /api/sessions` until the first non-reset PTY output byte / terminal draw arrives over the WebSocket upon `tmux attach` (covering workspace preparation, tmux launch, and attach — not waiting for an AI model response token).
    - Stops each session before starting the next.
 
 3. **Terminal reconnect & ring replay (`reconnect`)**
@@ -39,13 +39,13 @@ tailscale status
 Run the three benchmarks:
 
 ```bash
-# 1. Keystroke round-trip (inside the target session first run: stty raw -echo; cat)
+# 1. Keystroke round-trip (inside the target session first run: tmux set status off; stty raw -echo; cat)
 HOLT_SESSION_ID="<holt-xxxxxxxx>" pnpm --filter bench roundtrip
 
 # 2. Session start to first output
 HOLT_KEY="<owner/repo#n>" pnpm --filter bench start -- --runs 20 --provider claude
 
-# 3. Reconnect & replay (against an active session with output in the ring buffer)
+# 3. Reconnect & replay (against an active session filled via `seq 1 500000` (~3.3 MB); confirm replayBytes is ~2,097,152)
 HOLT_SESSION_ID="<holt-xxxxxxxx>" pnpm --filter bench reconnect -- --runs 50
 ```
 
@@ -74,9 +74,11 @@ Every row in the results table below should record:
 ## Limits
 
 - **Single box, single owner network**: numbers reflect one mini PC and one Tailscale tailnet, not a multi-region fleet.
-- **Test program vs. real coding agent**: `roundtrip` uses `stty raw -echo; cat` to isolate transport + PTY + tmux overhead without LLM or TUI rendering delays; a real Claude Code or Codex turn adds model and UI latency on top.
+- **Test program vs. real coding agent**: `roundtrip` uses `stty raw -echo; cat` (with `tmux set status off`) to isolate transport + PTY + tmux overhead without LLM or TUI rendering delays; a real Claude Code or Codex turn adds model and UI latency on top.
 - **Tailscale path dominates round-trip**: whether Tailscale establishes a direct UDP path or routes through a DERP relay has a larger effect on `p50`/`p95`/`p99` than server-side PTY overhead.
-- **`start` includes provider startup**: `start` covers workspace preparation, tmux launch, PTY attach, and the configured provider command emitting its first byte.
+- **`start` and `holt_session_start_to_first_output_seconds` measure launch + attach, not first model token**: because `tmux attach` draws immediately on attach, both `start` and `holt_session_start_to_first_output_seconds` measure from `POST /api/sessions` accepted to the first PTY output byte / terminal draw (workspace setup, tmux launch, and attach), not waiting for an AI model response token.
+- **`holt_terminal_input_to_echo_seconds` during active streaming**: server-side `holt_terminal_input_to_echo_seconds` records the elapsed time from writing an input chunk to the PTY to the _next_ output chunk received from it, so when an agent is actively streaming output it measures input-to-next-output rather than strictly that keystroke's echo.
+- **Wrapped ring `nudge()` redraw bytes**: when reconnecting to a wrapped ring buffer, `SharedTerminal.join` triggers a `SIGWINCH` `nudge()` after queuing the replay frames, which can emit a few extra redraw bytes before the `ping`/`pong` fence completes.
 
 ## Results
 

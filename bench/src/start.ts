@@ -46,9 +46,14 @@ async function measureOneStart(
   key: string,
   provider: string,
   timeoutMs: number,
+  onStopError: (sessionId: string, error: unknown) => void,
 ): Promise<number> {
   const startedAtNs = process.hrtime.bigint();
   let sessionId: string | undefined;
+  let primaryError: unknown;
+  let hasPrimaryError = false;
+  let stopErrorToThrow: Error | undefined;
+  let elapsedMs = 0;
 
   try {
     const created = await httpJson<SessionResponseBody>(auth, "POST", "/api/sessions", {
@@ -59,6 +64,7 @@ async function measureOneStart(
 
     let sawHello = false;
     let resetOffset = 0;
+    let closing = false;
     let firstOutputResolve!: (ms: number) => void;
     let firstOutputReject!: (error: Error) => void;
     const firstOutput = new Promise<number>((resolve, reject) => {
@@ -93,6 +99,18 @@ async function measureOneStart(
           firstOutputResolve(Number(process.hrtime.bigint() - startedAtNs) / 1e6);
         }
       },
+      onClose: (code, reason) => {
+        if (!closing) {
+          firstOutputReject(
+            new Error(`WebSocket closed unexpectedly (code ${code}${reason ? `: ${reason}` : ""})`),
+          );
+        }
+      },
+      onError: (error) => {
+        if (!closing) {
+          firstOutputReject(error);
+        }
+      },
     });
 
     try {
@@ -100,18 +118,40 @@ async function measureOneStart(
         firstOutputReject(new Error(`timed out after ${timeoutMs}ms waiting for first PTY output`));
       }, timeoutMs);
       try {
-        return await firstOutput;
+        elapsedMs = await firstOutput;
       } finally {
         clearTimeout(timer);
       }
     } finally {
+      closing = true;
       await conn.close();
     }
+  } catch (error) {
+    primaryError = error;
+    hasPrimaryError = true;
   } finally {
     if (sessionId !== undefined) {
-      await httpJson(auth, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/stop`, {});
+      try {
+        await httpJson(auth, "POST", `/api/sessions/${encodeURIComponent(sessionId)}/stop`, {});
+      } catch (stopError) {
+        onStopError(sessionId, stopError);
+        if (!hasPrimaryError) {
+          stopErrorToThrow =
+            stopError instanceof Error
+              ? new Error(`failed to stop session ${sessionId}: ${stopError.message}`)
+              : new Error(`failed to stop session ${sessionId}: ${String(stopError)}`);
+        }
+      }
     }
   }
+
+  if (hasPrimaryError) {
+    throw primaryError;
+  }
+  if (stopErrorToThrow !== undefined) {
+    throw stopErrorToThrow;
+  }
+  return elapsedMs;
 }
 
 /**
@@ -125,13 +165,30 @@ export async function runStart(options: StartBenchOptions): Promise<StartBenchRe
   let failures = 0;
 
   for (let i = 0; i < runs; i += 1) {
+    let stopFailed = false;
     try {
-      const elapsedMs = await measureOneStart(options.auth, options.key, provider, timeoutMs);
+      const elapsedMs = await measureOneStart(
+        options.auth,
+        options.key,
+        provider,
+        timeoutMs,
+        (sessionId, stopError) => {
+          stopFailed = true;
+          const stopMessage = stopError instanceof Error ? stopError.message : String(stopError);
+          process.stderr.write(`failed to stop session ${sessionId}: ${stopMessage}\n`);
+        },
+      );
       samplesMs.push(elapsedMs);
     } catch (error) {
       failures += 1;
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`start run ${i + 1}/${runs} failed: ${message}\n`);
+      if (stopFailed) {
+        process.stderr.write(
+          `aborting remaining start runs after stop failure to avoid cascading 409s\n`,
+        );
+        break;
+      }
     }
   }
 
