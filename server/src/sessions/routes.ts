@@ -219,7 +219,7 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         if (!parsed.success) {
           return answer(
             reply,
-            deps.manager.refuse(400, "bad request: key and provider only", context),
+            deps.manager.refuse(400, "bad request: key, provider and kind only", context),
           );
         }
         return answer(reply, await deps.manager.start(parsed.data, context), true);

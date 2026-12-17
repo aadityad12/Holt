@@ -1,0 +1,129 @@
+/**
+ * What an event goes through before it is stored or sent to a viewer: values
+ * that look like a credential are removed, and long text is cut. Nothing reaches
+ * SQLite or a WebSocket without it (service.ts calls it once, for both).
+ */
+import {
+  CHAT_DIFF_MAX_BYTES,
+  CHAT_INPUT_SUMMARY_MAX_BYTES,
+  CHAT_OUTPUT_SUMMARY_MAX_BYTES,
+  CHAT_TEXT_MAX_BYTES,
+  chatEventSchema,
+  truncateUtf8,
+  type ChatEvent,
+} from "@holt/shared";
+import { redact, redactText, REDACTED } from "../redact.js";
+
+/** Cut text here after the cut: the longest an event's string may be, however long it came. */
+const PRE_CUT_BYTES = 256 * 1024;
+const MARK = "…[truncated]";
+const MAX_ERROR_BYTES = 4096;
+const MAX_SHORT_BYTES = 200;
+
+/**
+ * More values than `redactText` knows: a private key block, the API keys of the
+ * agent providers, AWS and Slack keys, and a bearer token in a header line.
+ */
+const EXTRA_SECRET_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
+  /\b(Authorization:\s*Bearer)\s+[A-Za-z0-9._~+/=-]{16,}/gi,
+];
+
+/** `text` without anything that looks like a credential. */
+export function scrub(text: string): string {
+  let result = redactText(text.length > PRE_CUT_BYTES ? text.slice(0, PRE_CUT_BYTES) : text);
+  for (const pattern of EXTRA_SECRET_PATTERNS) {
+    result = result.replace(pattern, (_whole, prefix: unknown) =>
+      typeof prefix === "string" ? `${prefix} ${REDACTED}` : REDACTED,
+    );
+  }
+  return result;
+}
+
+/** `text` cleaned of credentials, then cut to `maxBytes` of UTF-8, the cut marked. */
+export function clean(text: string, maxBytes: number): string {
+  const scrubbed = scrub(text);
+  const cut = truncateUtf8(scrubbed, maxBytes);
+  if (!cut.truncated) {
+    return scrubbed;
+  }
+  const room = Math.max(0, maxBytes - new TextEncoder().encode(MARK).length);
+  return truncateUtf8(scrubbed, room).text + MARK;
+}
+
+/**
+ * The event as it may be kept and shown: every string through `redact` and the
+ * credential patterns, the summaries cut to 2 KiB (input) and 4 KiB (output),
+ * other text to 64 KiB, a diff to 16 KiB.
+ */
+export function sanitizeEvent(event: ChatEvent): ChatEvent {
+  // `redact` also drops the value of any key named token, secret, password or code.
+  const safe = chatEventSchema.parse(redact(event));
+  switch (safe.type) {
+    case "user_message":
+    case "assistant_text":
+      return { ...safe, text: clean(safe.text, CHAT_TEXT_MAX_BYTES) };
+    case "assistant_thinking_summary":
+      return { ...safe, summary: clean(safe.summary, CHAT_TEXT_MAX_BYTES) };
+    case "tool_use": {
+      const { diff, ...rest } = safe;
+      return {
+        ...rest,
+        id: clean(safe.id, MAX_SHORT_BYTES),
+        name: clean(safe.name, MAX_SHORT_BYTES),
+        input_summary: clean(safe.input_summary, CHAT_INPUT_SUMMARY_MAX_BYTES),
+        ...(diff === undefined ? {} : { diff: clean(diff, CHAT_DIFF_MAX_BYTES) }),
+      };
+    }
+    case "tool_result":
+      return {
+        ...safe,
+        id: clean(safe.id, MAX_SHORT_BYTES),
+        output_summary: clean(safe.output_summary, CHAT_OUTPUT_SUMMARY_MAX_BYTES),
+      };
+    case "permission_request":
+      return {
+        ...safe,
+        id: clean(safe.id, MAX_SHORT_BYTES),
+        tool: clean(safe.tool, MAX_SHORT_BYTES),
+        input_summary: clean(safe.input_summary, CHAT_INPUT_SUMMARY_MAX_BYTES),
+      };
+    case "status":
+      return { ...safe, state: clean(safe.state, 40) };
+    case "error":
+      return { ...safe, message: clean(safe.message, MAX_ERROR_BYTES) };
+    case "result":
+      return safe;
+  }
+}
+
+export type RunnerLine =
+  | { kind: "event"; event: ChatEvent }
+  /** Not an event Holt knows. Only its type name (cut, plain) is kept for the log. */
+  | { kind: "unknown"; type: string };
+
+/** One line of the runner's output. A line that is not an event Holt knows is `unknown`. */
+export function parseRunnerLine(line: string): RunnerLine {
+  let value: unknown;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    return { kind: "unknown", type: "not-json" };
+  }
+  const name =
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { type?: unknown }).type === "string"
+      ? (value as { type: string }).type
+      : "none";
+  const shown = name.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 40);
+  // The runner never reports a user's message: Holt is the only source of those.
+  if (name === "user_message") {
+    return { kind: "unknown", type: shown };
+  }
+  const parsed = chatEventSchema.safeParse(value);
+  return parsed.success ? { kind: "event", event: parsed.data } : { kind: "unknown", type: shown };
+}

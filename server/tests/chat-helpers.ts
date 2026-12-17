@@ -1,0 +1,92 @@
+import type { ChatLauncher, ChatProcess, RunnerConfig } from "../src/chat/process.js";
+
+/** A runner with no process behind it: the test says what it prints. */
+export class FakeChatProcess implements ChatProcess {
+  /** Every line Holt wrote to it, parsed. */
+  readonly written: Record<string, unknown>[] = [];
+  stopped = false;
+  ready: Promise<void> = Promise.resolve();
+  stderr = "";
+  private readonly lineHandlers: ((line: string) => void)[] = [];
+  private readonly exitHandlers: ((info: {
+    code: number | null;
+    signal: string | null;
+  }) => void)[] = [];
+  private exitInfo: { code: number | null; signal: string | null } | undefined;
+
+  constructor(
+    readonly id: string,
+    readonly dir: string,
+    readonly config: RunnerConfig,
+  ) {}
+
+  write(message: object): void {
+    this.written.push(message as Record<string, unknown>);
+  }
+
+  onLine(handler: (line: string) => void): void {
+    this.lineHandlers.push(handler);
+  }
+
+  onExit(handler: (info: { code: number | null; signal: string | null }) => void): void {
+    this.exitHandlers.push(handler);
+    if (this.exitInfo !== undefined) handler(this.exitInfo);
+  }
+
+  stop(): Promise<void> {
+    this.stopped = true;
+    this.exit(0);
+    return Promise.resolve();
+  }
+
+  stderrTail(): string {
+    return this.stderr;
+  }
+
+  /** The runner prints an event, or any text. */
+  say(line: object | string): void {
+    const text = typeof line === "string" ? line : JSON.stringify(line);
+    for (const handler of this.lineHandlers) handler(text);
+  }
+
+  /** The runner ends. */
+  exit(code: number | null): void {
+    if (this.exitInfo !== undefined) return;
+    this.exitInfo = { code, signal: null };
+    for (const handler of this.exitHandlers) handler(this.exitInfo);
+  }
+
+  /** The messages Holt sent of one type. */
+  sent(type: string): Record<string, unknown>[] {
+    return this.written.filter((message) => message["type"] === type);
+  }
+}
+
+export class FakeChatLauncher implements ChatLauncher {
+  readonly processes: FakeChatProcess[] = [];
+  /** Makes the next runners fail to start, with this on their standard error. */
+  failStart: string | undefined;
+  /** Whether a new runner says it is idle at once, as the real one does. */
+  autoIdle = true;
+
+  launch(request: { id: string; dir: string; config: RunnerConfig }): FakeChatProcess {
+    const process = new FakeChatProcess(request.id, request.dir, request.config);
+    if (this.failStart !== undefined) {
+      process.stderr = this.failStart;
+      process.ready = Promise.reject(new Error("failed"));
+      process.ready.catch(() => undefined);
+    } else if (this.autoIdle) {
+      queueMicrotask(() => {
+        process.say({ type: "status", state: "idle" });
+      });
+    }
+    this.processes.push(process);
+    return process;
+  }
+
+  get last(): FakeChatProcess {
+    const process = this.processes.at(-1);
+    if (process === undefined) throw new Error("no runner was started");
+    return process;
+  }
+}

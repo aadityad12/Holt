@@ -1,0 +1,27 @@
+import type { SessionMode } from "@holt/shared";
+import type { TmuxSessionInfo } from "./runner.js";
+
+/** What the session manager gives the chat to start the runner of a session. */
+export interface ChatStartRequest {
+  id: string;
+  /** The clone the agent works in. */
+  dir: string;
+  mode: SessionMode;
+  /** The agent CLI (`claude`) and the arguments the provider adds to its own. */
+  command: string;
+  args: readonly string[];
+  /** OSS_* and HOLT_SESSION_* variables only: the runner refuses any other. */
+  env: Readonly<Record<string, string>>;
+}
+
+/**
+ * The part of the chat the session manager needs, as `SessionRunner` is the part
+ * of tmux: starting the runner of a chat session, stopping it, and asking if it lives.
+ */
+export interface ChatBackend {
+  start(request: ChatStartRequest): Promise<void>;
+  /** Ends the runner. Fine when it is gone. */
+  stop(id: string): Promise<void>;
+  /** `missing` when this process holds no runner of that session (after a restart). */
+  status(id: string): TmuxSessionInfo;
+}

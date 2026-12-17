@@ -6138,5 +6138,405 @@ systemctl() {
                 self.assertEqual(self.failed(**overrides), expected)
 
 
+CHAT_RUNNER_SOURCE = DEPLOY.parent / "agent-runner" / "runner.mjs"
+NODE_BIN = shutil.which("node")
+
+# A stand-in for the claude CLI: it records its arguments and the lines it is sent, and
+# prints scripted stream-json lines when it is sent a user message.
+FAKE_CLAUDE = r"""#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const log = path.join(__dirname, "claude.log");
+fs.appendFileSync(log, JSON.stringify({ argv: process.argv.slice(2) }) + "\n");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  fs.appendFileSync(log, JSON.stringify({ stdin: JSON.parse(line) }) + "\n");
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  const say = (o) => console.log(JSON.stringify(o));
+  if (msg.message.content === "ask") {
+    say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+    return;
+  }
+  say({ type: "system", subtype: "init" });
+  say({ type: "assistant", message: { content: [
+    { type: "thinking", thinking: "hmm" },
+    { type: "text", text: "hello" },
+    { type: "tool_use", id: "t1", name: "Write", input: { file_path: "a", content: "x\ny" } },
+  ] } });
+  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "done" }], is_error: false }] } });
+  say({ type: "rate_limit_event" });
+  say({ type: "result", subtype: "success", duration_ms: 7, num_turns: 1, total_cost_usd: 0.5 });
+});
+"""
+
+
+def run_chat_runner(
+    directory: Path,
+    config: dict,
+    lines: list[dict],
+    runner: Path = CHAT_RUNNER_SOURCE,
+    pause: float = 0.0,
+) -> tuple[int, list[dict], str, list[dict]]:
+    """Runs the runner on a config and some lines; returns its status, events, stderr and claude's log.
+
+    `pause` is how long to wait between lines, for a line that answers an earlier output.
+    """
+    assert NODE_BIN is not None
+    process = subprocess.Popen(
+        [NODE_BIN, "--experimental-detect-module", str(runner)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=directory,
+    )
+    assert process.stdin is not None
+    for index, line in enumerate([config, *lines]):
+        if index > 0 and pause:
+            time.sleep(pause)
+        try:
+            process.stdin.write(json.dumps(line) + "\n")
+            process.stdin.flush()
+        except BrokenPipeError:
+            break
+    if pause:
+        time.sleep(pause)
+    try:
+        process.stdin.close()
+    except BrokenPipeError:
+        pass
+    stdout, stderr = process.communicate(timeout=30)
+    events = [json.loads(line) for line in stdout.splitlines() if line]
+    log_path = directory / "claude.log"
+    log = [json.loads(line) for line in log_path.read_text().splitlines()] if log_path.exists() else []
+    return process.returncode, events, stderr, log
+
+
+@unittest.skipIf(NODE_BIN is None, "node is not installed")
+class ChatRunnerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(os.path.realpath(self.tmp.name))
+        self.claude = self.dir / "claude"
+        self.claude.write_text(FAKE_CLAUDE)
+        self.claude.chmod(0o755)
+
+    def config(self, mode: str = "draft", **extra) -> dict:
+        return {"mode": mode, "command": str(self.claude), "args": [], "env": {}, **extra}
+
+    def argv(self, log: list[dict]) -> list[str]:
+        return log[0]["argv"]
+
+    def test_runs_claude_in_its_streaming_json_mode_with_no_prompt_in_the_arguments(self) -> None:
+        status, events, _, log = run_chat_runner(
+            self.dir, self.config("draft"), [{"type": "user_message", "text": "SECRET-PROMPT-TEXT"}]
+        )
+        self.assertEqual(status, 0)
+        argv = self.argv(log)
+        for flag in ["--print", "--input-format=stream-json", "--output-format=stream-json", "--verbose"]:
+            self.assertIn(flag, argv)
+        self.assertNotIn("SECRET-PROMPT-TEXT", " ".join(argv))
+        self.assertIn(
+            {"stdin": {"type": "user", "message": {"role": "user", "content": "SECRET-PROMPT-TEXT"}}}, log
+        )
+
+    def test_turns_what_claude_prints_into_events_and_skips_what_it_does_not_know(self) -> None:
+        status, events, stderr, _ = run_chat_runner(
+            self.dir, self.config(), [{"type": "user_message", "text": "go"}]
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            events,
+            [
+                {"type": "status", "state": "idle"},
+                {"type": "status", "state": "working"},
+                {"type": "assistant_thinking_summary", "summary": "hmm"},
+                {"type": "assistant_text", "text": "hello"},
+                {
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "Write",
+                    "input_summary": '{"file_path":"a","content":"x\\ny"}',
+                    "diff": "--- /dev/null\n+++ a\n+x\n+y",
+                },
+                {"type": "tool_result", "id": "t1", "ok": True, "output_summary": "done"},
+                {"type": "status", "state": "idle"},
+                {"type": "result", "cost": 0.5, "duration": 7, "turns": 1},
+                {"type": "status", "state": "ended"},
+            ],
+        )
+        # The unknown type is named in the log, never its payload.
+        self.assertIn("skipped an event of type rate_limit_event", stderr)
+
+    def test_draft_accepts_edits_and_asks_nobody(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("draft"), [])
+        argv = self.argv(log)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
+        self.assertNotIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
+
+    def test_pair_is_manual_and_asks_the_host(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("pair"), [])
+        argv = self.argv(log)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "manual")
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "host")
+        self.assertEqual(argv[argv.index("--permission-prompt-tool") + 1], "stdio")
+        self.assertNotIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
+
+    def test_own_is_manual_and_has_no_edit_or_write_tools(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("own"), [])
+        argv = self.argv(log)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "manual")
+        self.assertIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
+
+    def test_refuses_every_way_to_skip_the_permission_prompts_in_every_mode(self) -> None:
+        bad_args = [
+            ["--dangerously-skip-permissions"],
+            ["--allow-dangerously-skip-permissions"],
+            ["--permission-mode", "bypassPermissions"],
+            ["--permission-mode=bypassPermissions"],
+            ["--permission-mode", "acceptEdits"],
+            ["--permission-mode", "auto"],
+            ["--permission-mode=dontAsk"],
+            ["--permission-prompts", "none"],
+            ["--allowedTools", "Bash"],
+            ["--allowed-tools=Bash"],
+            ["--disallowed-tools="],
+            ["--settings", "{}"],
+            ["-p"],
+            ["--print"],
+            ["--output-format", "text"],
+        ]
+        for mode in ["draft", "pair", "own"]:
+            for args in bad_args:
+                with self.subTest(mode=mode, args=args):
+                    status, events, _, log = run_chat_runner(
+                        self.dir, self.config(mode, args=args), []
+                    )
+                    self.assertEqual(status, 2)
+                    self.assertEqual(events[0]["type"], "error")
+                    self.assertEqual(events[-1], {"type": "status", "state": "error"})
+                    # claude was never started.
+                    self.assertEqual(log, [])
+
+    def test_refuses_an_unknown_mode_another_program_and_a_variable_it_does_not_know(self) -> None:
+        for config in [
+            self.config("yolo"),
+            self.config("pair", command="/bin/sh"),
+            self.config("pair", command="claude/../sh"),
+            self.config("pair", env={"PATH": "/tmp/evil"}),
+            self.config("pair", env={"HOLT_SESSION_TOKEN": 5}),
+        ]:
+            with self.subTest(config=config):
+                status, events, _, log = run_chat_runner(self.dir, config, [])
+                self.assertEqual(status, 2)
+                self.assertEqual(events[0]["type"], "error")
+                self.assertEqual(log, [])
+
+    def test_passes_the_provider_arguments_after_its_own(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("pair", args=["--model", "opus"]), [])
+        self.assertEqual(self.argv(log)[-2:], ["--model", "opus"])
+
+    def test_asks_for_permission_and_forwards_the_answer(self) -> None:
+        _, events, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair"),
+            [
+                {"type": "user_message", "text": "ask"},
+                {"type": "permission_response", "id": "req-1", "allow": True},
+                {"type": "permission_response", "id": "never-asked", "allow": True},
+            ],
+            pause=0.4,
+        )
+        self.assertIn(
+            {"type": "permission_request", "id": "req-1", "tool": "Bash", "input_summary": '{"command":"ls"}'},
+            events,
+        )
+        self.assertIn({"type": "status", "state": "waiting"}, events)
+        responses = [entry["stdin"] for entry in log if entry.get("stdin", {}).get("type") == "control_response"]
+        self.assertEqual(
+            responses,
+            [
+                {
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": "req-1",
+                        "response": {"behavior": "allow", "updatedInput": {"command": "ls"}},
+                    },
+                }
+            ],
+        )
+
+    def test_denies_with_a_message(self) -> None:
+        _, _, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair"),
+            [
+                {"type": "user_message", "text": "ask"},
+                {"type": "permission_response", "id": "req-1", "allow": False, "message": "no"},
+            ],
+            pause=0.4,
+        )
+        sent = [entry["stdin"] for entry in log if entry.get("stdin", {}).get("type") == "control_response"]
+        self.assertEqual(sent[0]["response"]["response"], {"behavior": "deny", "message": "no"})
+
+    def test_cancel_interrupts_the_turn(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config(), [{"type": "cancel"}])
+        sent = [entry["stdin"] for entry in log if entry.get("stdin", {}).get("type") == "control_request"]
+        self.assertEqual(sent[0]["request"], {"subtype": "interrupt"})
+
+    def test_runs_as_the_extensionless_file_provision_installs(self) -> None:
+        installed = self.dir / "agent-chat-runner"
+        shutil.copyfile(CHAT_RUNNER_SOURCE, installed)
+        status, events, _, _ = run_chat_runner(
+            self.dir, self.config(), [{"type": "user_message", "text": "go"}], runner=installed
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(events[0], {"type": "status", "state": "idle"})
+        self.assertEqual(events[-1], {"type": "status", "state": "ended"})
+
+    def test_reports_a_claude_that_cannot_be_started(self) -> None:
+        missing = self.dir / "nowhere" / "claude"
+        status, events, _, _ = run_chat_runner(self.dir, self.config(command=str(missing)), [])
+        self.assertEqual(status, 2)
+        self.assertIn("error", [event["type"] for event in events])
+        self.assertEqual(events[-1], {"type": "status", "state": "error"})
+
+    def test_is_small_dependency_free_and_never_uses_a_shell(self) -> None:
+        source = CHAT_RUNNER_SOURCE.read_text()
+        self.assertLess(len(source.splitlines()), 260)
+        imports = re.findall(r"^import .* from \"([^\"]+)\"", source, re.MULTILINE)
+        self.assertTrue(imports)
+        for name in imports:
+            self.assertTrue(name.startswith("node:"), name)
+        self.assertNotIn("shell: true", source)
+        self.assertNotIn("exec(", source)
+        self.assertNotIn("execSync", source)
+        self.assertNotIn("anthropic", source.lower().replace("anthropic-ai", ""))
+
+
+class AgentctlChatStartTest(AgentctlSessionTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.runner_file = os.path.realpath(self.tmp.name) + "/agent-chat-runner"
+        shutil.copyfile(CHAT_RUNNER_SOURCE, self.runner_file)
+        os.chmod(self.runner_file, 0o755)
+        for name, value in [
+            ("CHAT_RUNNER", self.runner_file),
+            ("CHAT_RUNNER_TRUSTED_UIDS", (os.geteuid(),)),
+        ]:
+            patcher = mock.patch.object(agentctl, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def chat_start(self, argv: list[str] | None = None):
+        calls: list[tuple] = []
+        with (
+            mock.patch.object(agentctl, "set_no_new_privs", lambda: calls.append(("no_new_privs",))),
+            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n: calls.append(("exec", d, n))),
+        ):
+            result = self.call(
+                ["chat-start", *(argv if argv is not None else [SESSION, self.root + "/o__r"])],
+                runner=None,
+            )
+        return result, calls
+
+    def test_starts_the_runner_in_the_clone_after_setting_no_new_privs(self) -> None:
+        (code, out, err), calls = self.chat_start()
+        # exec replaces the process, so a return here is the (fake) failure to exec.
+        self.assertEqual((code, out, err), (1, "", ""))
+        self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION)])
+
+    def test_the_real_exec_runs_node_on_the_root_owned_runner_with_a_fixed_environment(self) -> None:
+        with (
+            mock.patch.object(agentctl, "set_no_new_privs"),
+            mock.patch.object(os, "chdir") as chdir,
+            mock.patch.object(os, "execve") as execve,
+            mock.patch.dict(os.environ, {"HOLT_SECRET": "x", "ANTHROPIC_API_KEY": "y", "TERM": "dumb"}),
+        ):
+            self.call(["chat-start", SESSION, self.root + "/o__r"], runner=None)
+        chdir.assert_called_once_with(self.root + "/o__r")
+        program, argv, env = execve.call_args.args
+        self.assertEqual(program, "/usr/bin/node")
+        self.assertEqual(argv, ["/usr/bin/node", "--experimental-detect-module", self.runner_file])
+        self.assertEqual(sorted(env), ["HOLT_SESSION_ID", "HOME", "LANG", "LOGNAME", "PATH", "USER"])
+        self.assertEqual(env["HOLT_SESSION_ID"], SESSION)
+        self.assertNotIn("TERM", env)
+        self.assertNotIn("HOLT_SECRET", env)
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertTrue(env["PATH"].startswith("/opt/holt/agent-cli/bin:"))
+
+    def test_refuses_bad_names_directories_and_argument_counts(self) -> None:
+        os.symlink(self.root + "/o__r", self.root + "/linked")
+        os.mkdir(self.root + "/o__r/inner")
+        for argv in [
+            [],
+            [SESSION],
+            [SESSION, self.root + "/o__r", "extra"],
+            ["holt-ABCDEFGH", self.root + "/o__r"],
+            ["holt-123", self.root + "/o__r"],
+            ["../../x", self.root + "/o__r"],
+            [SESSION, "/etc"],
+            [SESSION, self.root],
+            [SESSION, self.root + "/linked"],
+            [SESSION, self.root + "/o__r/inner"],
+            [SESSION, self.root + "/o__r/../o__r"],
+            [SESSION, "o__r"],
+            [SESSION, self.root + "/missing"],
+        ]:
+            with self.subTest(argv=argv):
+                (code, _, _), calls = self.chat_start(argv)
+                self.assertIn(code, (1, 2))
+                self.assertEqual(calls, [])
+
+    def test_refuses_a_runner_that_is_not_root_owned_or_is_writable(self) -> None:
+        os.chmod(self.runner_file, 0o775)
+        (code, _, err), calls = self.chat_start()
+        self.assertEqual(code, 1)
+        self.assertIn("nobody else can write", err)
+        self.assertEqual(calls, [])
+        os.chmod(self.runner_file, 0o755)
+        with mock.patch.object(agentctl, "CHAT_RUNNER_TRUSTED_UIDS", (0,) if os.geteuid() != 0 else (1,)):
+            (code, _, _), calls = self.chat_start()
+        self.assertEqual(code, 1)
+        self.assertEqual(calls, [])
+
+    def test_reads_neither_standard_input_nor_the_environment_for_its_arguments(self) -> None:
+        source = AGENTCTL.read_text()
+        body = source[source.index("def cmd_chat_start") : source.index("def cmd_stop")]
+        self.assertNotIn("stdin", body)
+        self.assertNotIn("subprocess", body)
+        self.assertNotIn("os.environ", body)
+        self.assertIn("chat-start", AGENTCTL.read_text().split('"""')[1])
+        self.assertIn("agentctl chat-start", agentctl.USAGE)
+        self.assertIn('"chat-start": cmd_chat_start,', source)
+
+
+class ChatRunnerProvisionTest(unittest.TestCase):
+    def test_installs_the_runner_root_owned_beside_agentctl(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn(
+            'ensure_file "$REPO_ROOT/agent-runner/runner.mjs" '
+            "/usr/local/libexec/holt/agent-chat-runner root root 0755",
+            source,
+        )
+        self.assertTrue(CHAT_RUNNER_SOURCE.exists())
+
+    def test_the_sudoers_rule_does_not_name_the_runner(self) -> None:
+        self.assertNotIn("chat-runner", SUDOERS.read_text())
+        self.assertNotIn("chat-runner", "".join(
+            line for line in SUDOERS.read_text().splitlines() if not line.startswith("#")
+        ))
+
+    def test_the_boundary_check_looks_at_the_runner(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("CHAT_RUNNER=/usr/local/libexec/holt/agent-chat-runner", text)
+        self.assertIn("agent-chat-runner is a regular file, 0755 root:root", text)
+        self.assertIn('expect_fail "holt cannot run agent-chat-runner as agent"', text)
+
+
 if __name__ == "__main__":
     unittest.main()

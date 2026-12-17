@@ -2212,3 +2212,11 @@ The exposure of `holt.service` is 8.1 because this unit sets only the options li
 filter or namespace restriction, and `NoNewPrivileges` is left off on purpose
 (see the note above). Any of those added later must be tested with the `sudo`
 check above, because `sudo agentctl` has to keep working.
+
+## Chat sessions
+
+A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat view. The server invokes `agentctl chat-start`, which starts the root-installed `agent-runner` as the agent user in the session clone. The dependency-free runner drives the unmodified Claude Code CLI using streaming JSON and translates its output into structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). Phone permission responses are not yet implemented.
+
+The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay followed by live events and accepts messages and cancellation. Messages sent during a turn wait in a bounded queue. Reconnection replaces the view with stored history. The `chat_events` table retains up to 5,000 events per session; older events are removed as new ones arrive. Event contents may include prompts, agent output, and tool summaries, so protect the database and backups accordingly.
+
+Audit records include `chat.start`, `chat.message`, `chat.tool_use`, and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.

@@ -31,6 +31,10 @@ vi.mock("../src/terminal/TerminalView.js", async () => {
   };
 });
 
+vi.mock("../src/components/ChatView.js", () => ({
+  ChatView: () => <div data-testid="chat-view" />,
+}));
+
 const ID = "holt-0123abcd";
 const AGENT = `/ws/terminal/${ID}`;
 const SHELL = `/ws/owner-shell?sessionId=${ID}`;
@@ -562,4 +566,17 @@ describe("work view: the owner shell tab", () => {
     await openShell();
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Agent" })).toBeNull());
   });
+});
+
+it("switches between chat and terminal while retaining the chat", async () => {
+  serve({ session: session({ kind: "chat" }) });
+  open();
+  const chat = await screen.findByRole("tab", { name: "Chat" });
+  expect(chat.getAttribute("aria-selected")).toBe("true");
+  const chatPanel = screen.getByRole("tabpanel", { name: "Chat" });
+  fireEvent.click(screen.getByRole("tab", { name: "Terminal" }));
+  expect(chatPanel.hidden).toBe(true);
+  expect(screen.getByTestId("chat-view")).toBeTruthy();
+  fireEvent.click(chat);
+  expect(chatPanel.hidden).toBe(false);
 });

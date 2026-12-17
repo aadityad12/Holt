@@ -1,4 +1,5 @@
 packages:
+  - "agent-runner"
   - "shared"
   - "server"
   - "web"

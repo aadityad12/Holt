@@ -125,7 +125,8 @@ export class TerminalHub {
       return { ok: false, code: CLOSE_NOT_FOUND, reason: "no such session" };
     }
     const before = this.options.sessions.get(sessionId);
-    if (before === undefined) {
+    // A chat session has no tmux session to attach to: its socket is /ws/chat.
+    if (before === undefined || before.kind === "chat") {
       return { ok: false, code: CLOSE_NOT_FOUND, reason: "no such session" };
     }
     // A session that already runs, with no PTY in this process, was found

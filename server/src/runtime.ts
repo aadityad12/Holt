@@ -33,6 +33,8 @@ import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
 import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
+import { ChatService } from "./chat/service.js";
+import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { describeProvider, loadProviders } from "./sessions/providers.js";
@@ -136,6 +138,8 @@ export interface StartOptions {
   agentctl?: AgentctlRunner;
   /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
   sessionRunner?: SessionRunner;
+  /** Replaces the runner process of a chat session. Tests inject one. */
+  chatLauncher?: ChatLauncher;
   /** Replaces the PTY that attaches a terminal to a tmux session. Tests inject one. */
   ptyFactory?: PtyFactory;
   /** Replaces the PTY of the owner shell. Tests inject one. */
@@ -382,7 +386,7 @@ export async function startServer(
       options.scoutSync ?? new ScoutSync({ config: config.scout, dataDir, env, logger });
     const metrics = createHoltMetrics({
       db,
-      wsViewers: () => terminals.totalViewers(),
+      wsViewers: () => terminals.totalViewers() + chat.totalViewers(),
       sessionsRunning: () => sessions.activeCount(),
       lastSyncTimestampSeconds: () => isoTimestampToUnixSeconds(scoutSync.status().last_ok_at),
     });
@@ -444,9 +448,25 @@ export async function startServer(
       // A sync never swaps or resets the copy in the middle of a read.
       withCopy: (read) => (scoutSync.withCopy ? scoutSync.withCopy(read) : read()),
     });
-    const sessions = new SessionManager({
+    // The chat asks the session manager for viewers and the manager asks the chat
+    // for runners, so the manager is reached through a function.
+    const chat = new ChatService({
+      db,
+      launcher: options.chatLauncher ?? createChatLauncher(),
+      audit,
+      sessions: {
+        get: (id) => sessions.get(id),
+        attachViewer: (id, viewer) => sessions.attachViewer(id, viewer),
+        detachViewer: (id, viewer) => {
+          sessions.detachViewer(id, viewer);
+        },
+      },
+      logger,
+    });
+    const sessions: SessionManager = new SessionManager({
       db,
       runner: sessionRunner,
+      chat,
       workspaces,
       registry: activeWork,
       agentctl: clones,
@@ -571,6 +591,7 @@ export async function startServer(
       actions: { dispatcher, store: pendingStore },
       workspaces: { manager: workspaces },
       sessions: { manager: sessions, cleanup, history },
+      chat: { service: chat },
       terminal: {
         hub: terminals,
         onReconnectReplay: (durationSeconds) => {

@@ -1,0 +1,148 @@
+import { z } from "zod";
+
+// Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
+z.config({ jitless: true });
+
+/**
+ * The chat's event model and its WebSocket protocol (`GET /ws/chat/:sessionId`).
+ *
+ * Nothing here knows what the chat is about: a coding session of an app and a
+ * general-purpose chat share these events, the same store and the same view.
+ * The runner (agent-runner/runner.mjs) turns what the agent CLI prints into
+ * `ChatEvent`s, one JSON line each, and the server stores and broadcasts them.
+ */
+
+/** A tool's input is kept to this many UTF-8 bytes (2 KiB). */
+export const CHAT_INPUT_SUMMARY_MAX_BYTES = 2048;
+/** A tool's output is kept to this many UTF-8 bytes (4 KiB). */
+export const CHAT_OUTPUT_SUMMARY_MAX_BYTES = 4096;
+/** Text of a message, a thinking summary or a diff is kept to this many bytes (64 KiB). */
+export const CHAT_TEXT_MAX_BYTES = 64 * 1024;
+/** A diff is kept to this many UTF-8 bytes (16 KiB). */
+export const CHAT_DIFF_MAX_BYTES = 16 * 1024;
+/** Events kept per session; the oldest are deleted as new ones arrive. */
+export const CHAT_MAX_STORED_EVENTS = 5000;
+/** The longest message a viewer may send, in UTF-8 bytes. */
+export const CHAT_MAX_USER_MESSAGE_BYTES = 16 * 1024;
+/** The largest frame the server accepts from a viewer, in bytes. */
+export const CHAT_MAX_FRAME_BYTES = 32 * 1024;
+/** Messages that may wait while the agent works on a turn. */
+export const CHAT_MAX_QUEUED_MESSAGES = 10;
+
+/** What a viewer reads as the state of the chat. */
+export const CHAT_STATES = ["starting", "idle", "working", "waiting", "ended", "error"] as const;
+
+export const chatEventSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("user_message"), text: z.string() }),
+  z.strictObject({ type: z.literal("assistant_text"), text: z.string() }),
+  z.strictObject({ type: z.literal("assistant_thinking_summary"), summary: z.string() }),
+  z.strictObject({
+    type: z.literal("tool_use"),
+    id: z.string().max(200),
+    name: z.string().max(200),
+    input_summary: z.string(),
+    /** A unified diff, when the tool is an edit that carries one. */
+    diff: z.string().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("tool_result"),
+    id: z.string().max(200),
+    ok: z.boolean(),
+    output_summary: z.string(),
+  }),
+  /** Asked of the owner; answered by `permission_response` (phone approvals are #22). */
+  z.strictObject({
+    type: z.literal("permission_request"),
+    id: z.string().max(200),
+    tool: z.string().max(200),
+    input_summary: z.string(),
+  }),
+  z.strictObject({ type: z.literal("status"), state: z.string().max(40) }),
+  z.strictObject({
+    type: z.literal("result"),
+    cost: z.number().nonnegative().optional(),
+    /** How long the turn took, in milliseconds. */
+    duration: z.number().nonnegative(),
+    turns: z.number().int().nonnegative(),
+  }),
+  z.strictObject({ type: z.literal("error"), message: z.string() }),
+]);
+export type ChatEvent = z.infer<typeof chatEventSchema>;
+export type ChatEventType = ChatEvent["type"];
+
+export const CHAT_EVENT_TYPES: readonly ChatEventType[] = [
+  "user_message",
+  "assistant_text",
+  "assistant_thinking_summary",
+  "tool_use",
+  "tool_result",
+  "permission_request",
+  "status",
+  "result",
+  "error",
+];
+
+/** One stored event: `seq` counts from 1 within a session and never repeats. */
+export const storedChatEventSchema = z
+  .strictObject({
+    session_id: z.string(),
+    seq: z.number().int().positive(),
+    ts: z.string(),
+    type: z.enum(CHAT_EVENT_TYPES as [ChatEventType, ...ChatEventType[]]),
+    event: chatEventSchema,
+  })
+  .refine((stored) => stored.type === stored.event.type, { error: "type must match event.type" });
+export type StoredChatEvent = z.infer<typeof storedChatEventSchema>;
+
+/** Messages the server sends as text frames. */
+export const chatServerMessageSchema = z.discriminatedUnion("type", [
+  /** The first frame: every stored event in `seq` order, then the live state. */
+  z.strictObject({
+    type: z.literal("replay"),
+    session_id: z.string(),
+    events: z.array(storedChatEventSchema),
+    status: z.string(),
+    queued_count: z.number().int().nonnegative(),
+  }),
+  z.strictObject({ type: z.literal("event"), event: storedChatEventSchema }),
+  z.strictObject({
+    type: z.literal("status"),
+    state: z.string(),
+    queued_count: z.number().int().nonnegative(),
+  }),
+  z.strictObject({ type: z.literal("error"), reason: z.string().max(100) }),
+]);
+export type ChatServerMessage = z.infer<typeof chatServerMessageSchema>;
+
+/** Messages a viewer sends as text frames. */
+export const chatClientMessageSchema = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("user_message"), text: z.string().min(1) }),
+  z.strictObject({ type: z.literal("cancel") }),
+]);
+export type ChatClientMessage = z.infer<typeof chatClientMessageSchema>;
+
+/** The path of a chat session's socket. */
+export function chatPath(sessionId: string): string {
+  return `/ws/chat/${encodeURIComponent(sessionId)}`;
+}
+
+/** Cuts `text` to at most `maxBytes` of UTF-8 without splitting a character. */
+export function truncateUtf8(
+  text: string,
+  maxBytes: number,
+): { text: string; truncated: boolean; bytes: number } {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.length <= maxBytes) {
+    return { text, truncated: false, bytes: bytes.length };
+  }
+  let end = maxBytes;
+  // A continuation byte is 10xxxxxx: back up to the start of the character.
+  while (end > 0 && ((bytes[end] ?? 0) & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return {
+    text: new TextDecoder().decode(bytes.subarray(0, end)),
+    truncated: true,
+    bytes: bytes.length,
+  };
+}

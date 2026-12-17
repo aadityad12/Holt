@@ -162,3 +162,39 @@ export function buildArgv(provider: Provider, mode: SessionMode, key: string): s
   }
   return argv;
 }
+
+/**
+ * Flags the chat runner sets itself (agent-runner/runner.mjs refuses them too):
+ * the I/O format, the permission mode and prompts, and the tool lists.
+ */
+const CHAT_OWNED_FLAGS =
+  /^(?:-p|--print|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings)(?:=|$)/;
+
+export type ChatLaunch =
+  { ok: true; command: string; args: string[] } | { ok: false; problem: string };
+
+/**
+ * What a chat session runs of a provider: the `claude` CLI and the arguments the
+ * provider adds to it (`--model opus`). The permission flags are the runner's, by
+ * mode, so a provider that sets any of them cannot run a chat, in any mode. The
+ * provider's `prompt` and `read_only_args` belong to terminal sessions and are
+ * not used: a chat starts with the owner's first message.
+ */
+export function chatLaunch(provider: Provider): ChatLaunch {
+  const [command, ...args] = provider.argv;
+  if (command === undefined || !/^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/.test(command)) {
+    return {
+      ok: false,
+      problem: `provider ${provider.name} cannot run chat sessions: only the claude CLI can`,
+    };
+  }
+  const owned = args.filter((arg) => CHAT_OWNED_FLAGS.test(arg));
+  const denied = [...new Set([...owned, ...deniedFlags(args)])];
+  if (denied.length > 0) {
+    return {
+      ok: false,
+      problem: `provider ${provider.name} cannot run chat sessions: its arguments set what the chat sets itself (${denied.join(", ")})`,
+    };
+  }
+  return { ok: true, command, args };
+}

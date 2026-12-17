@@ -14,6 +14,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { TerminalView } from "../terminal/TerminalView.js";
+import { ChatView } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 
@@ -29,10 +30,16 @@ const STATUS_LABELS: Record<SessionStatus, string> = {
   ended: "Ended",
 };
 
-type Tab = "agent" | "shell";
-const TABS: readonly { id: Tab; label: string }[] = [
+type Tab = "chat" | "agent" | "shell";
+/** A terminal session: the agent's screen and the owner shell. */
+const TERMINAL_TABS: readonly { id: Tab; label: string }[] = [
   { id: "agent", label: "Agent" },
   { id: "shell", label: "Owner shell" },
+];
+/** A chat session has no screen of its own: the raw terminal is the owner shell, in the clone. */
+const CHAT_TABS: readonly { id: Tab; label: string }[] = [
+  { id: "chat", label: "Chat" },
+  { id: "shell", label: "Terminal" },
 ];
 
 export interface WorkViewProps {
@@ -42,6 +49,8 @@ export interface WorkViewProps {
   onDrop?: (key: string) => Promise<unknown>;
   /** The panel about the work item of the session. */
   renderPanel: (session: SessionDto) => ReactNode;
+  /** `/work/:id/chat`: what to show first, before the session says what it is. */
+  initialKind?: "chat";
 }
 
 export function formatRuntime(seconds: number): string {
@@ -73,11 +82,17 @@ function messageOf(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
-export function WorkView({ sessionId, onUnauthorized, onDrop, renderPanel }: WorkViewProps) {
+export function WorkView({
+  sessionId,
+  onUnauthorized,
+  onDrop,
+  renderPanel,
+  initialKind,
+}: WorkViewProps) {
   const navigate = useNavigate();
   const [session, setSession] = useState<SessionDto | null>(null);
   const [loadError, setLoadError] = useState("");
-  const [tab, setTab] = useState<Tab>("agent");
+  const [picked, setPicked] = useState<Tab | undefined>(undefined);
   /** The owner shell is asked for only once its tab was opened, and then stays. */
   const [shellOpened, setShellOpened] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -170,8 +185,16 @@ export function WorkView({ sessionId, onUnauthorized, onDrop, renderPanel }: Wor
     );
   };
 
+  // What the session is decides the tabs; until it is known, the address does.
+  const kind = session?.kind ?? initialKind ?? "terminal";
+  const chat = kind === "chat";
+  const tabs = chat ? CHAT_TABS : TERMINAL_TABS;
+  const tab: Tab =
+    picked !== undefined && tabs.some(({ id }) => id === picked) ? picked : tabs[0]!.id;
+  const notChat = initialKind === "chat" && session !== null && session.kind !== "chat";
+
   const openTab = (next: Tab): void => {
-    setTab(next);
+    setPicked(next);
     if (next === "shell") setShellOpened(true);
   };
 
@@ -301,8 +324,17 @@ export function WorkView({ sessionId, onUnauthorized, onDrop, renderPanel }: Wor
       <div className="work-columns">
         {session === null ? null : renderPanel(session)}
         <div className="card work-terminals">
-          <div className="work-tabs" role="tablist" aria-label="Terminals">
-            {TABS.map(({ id, label }) => (
+          {notChat ? (
+            <p className="work-notice" role="status">
+              This session is a terminal session, so it has no chat.
+            </p>
+          ) : null}
+          <div
+            className="work-tabs"
+            role="tablist"
+            aria-label={chat ? "Chat and terminal" : "Terminals"}
+          >
+            {tabs.map(({ id, label }) => (
               <button
                 key={id}
                 type="button"
@@ -317,16 +349,28 @@ export function WorkView({ sessionId, onUnauthorized, onDrop, renderPanel }: Wor
               </button>
             ))}
           </div>
-          {/* Both stay mounted: a hidden agent terminal still counts as someone watching. */}
-          <div
-            role="tabpanel"
-            id="work-panel-agent"
-            aria-labelledby="work-tab-agent"
-            hidden={tab !== "agent"}
-          >
-            {/* Attaching is what starts a session that waits to be opened. */}
-            <TerminalView sessionId={sessionId} onStatus={load} />
-          </div>
+          {/* Both stay mounted: a hidden agent terminal or chat still counts as someone watching. */}
+          {chat ? (
+            <div
+              role="tabpanel"
+              id="work-panel-chat"
+              aria-labelledby="work-tab-chat"
+              hidden={tab !== "chat"}
+            >
+              {/* Attaching is what starts a session that waits to be opened. */}
+              <ChatView sessionId={sessionId} onStatus={load} onUnauthorized={onUnauthorized} />
+            </div>
+          ) : (
+            <div
+              role="tabpanel"
+              id="work-panel-agent"
+              aria-labelledby="work-tab-agent"
+              hidden={tab !== "agent"}
+            >
+              {/* Attaching is what starts a session that waits to be opened. */}
+              <TerminalView sessionId={sessionId} onStatus={load} />
+            </div>
+          )}
           <div
             role="tabpanel"
             id="work-panel-shell"

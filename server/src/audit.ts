@@ -116,6 +116,12 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "cleanup.refused": ["key", "session_id", "reason", "status", "forced"],
   "terminal.open": ["session_id", "device_label"],
   "terminal.close": ["session_id", "device_label", "reason"],
+  "chat.start": ["session_id", "key", "mode", "provider"],
+  // Only how long the message was, never its text.
+  "chat.message": ["session_id", "length"],
+  // Only the tool's name and the SHA-256 of its input summary, never the input.
+  "chat.tool_use": ["session_id", "tool", "input_sha256"],
+  "chat.end": ["session_id", "status", "turns"],
   "owner_shell.open": ["device_label", "unix_user", "session_id", "repo"],
   "owner_shell.close": ["device_label", "unix_user", "reason"],
   "owner_shell.refused": ["device_label", "unix_user", "reason", "status", "repo"],

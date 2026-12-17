@@ -21,6 +21,7 @@ import {
   resolveProjectMode,
   slugOfKey,
   type SessionDto,
+  type SessionKind,
   type SessionMode,
   type SessionProviderDto,
   type SessionStatus,
@@ -36,7 +37,14 @@ import type { AgentctlRunner } from "../workspaces/agentctl.js";
 import type { StartWorkOutcome, StartWorkRequest } from "../workspaces/manager.js";
 import { DEFAULT_CONTRIB_DIR } from "../workspaces/repo.js";
 import { BriefingError, type BriefingBundle, type BriefingExporter } from "./briefing.js";
-import { buildArgv, describeProvider, modeProblem, type Providers } from "./providers.js";
+import type { ChatBackend } from "./chat-backend.js";
+import {
+  buildArgv,
+  chatLaunch,
+  describeProvider,
+  modeProblem,
+  type Providers,
+} from "./providers.js";
 import type { SessionRunner } from "./runner.js";
 
 export type SessionErrorStatus = 400 | 403 | 404 | 409 | 413 | 429 | 500 | 502 | 503;
@@ -56,6 +64,7 @@ interface SessionRow {
   slug: string;
   repo: string;
   mode: SessionMode;
+  kind: SessionKind;
   provider: string;
   tmux_name: string;
   status: SessionStatus;
@@ -87,6 +96,8 @@ interface OwnBaseline {
 export interface SessionManagerOptions {
   db: Db;
   runner: SessionRunner;
+  /** The runners of the chat sessions. Without it, a chat session is refused. */
+  chat?: ChatBackend;
   /** Prepares the clone and the `pair` dispatch (`WorkspaceManager.startWork`). */
   workspaces: { startWork(request: StartWorkRequest): Promise<StartWorkOutcome> };
   /** Where the work of a project is held. Released when the session ends. */
@@ -143,6 +154,10 @@ function plainReason(error: unknown): string {
   return redactText(message)
     .replace(/[^\x20-\x7e]/g, "?")
     .slice(0, MAX_REASON_CHARS);
+}
+
+function isSessionKind(value: unknown): value is SessionKind {
+  return value === "terminal" || value === "chat";
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -336,11 +351,12 @@ export class SessionManager {
    * and `own` wait for a viewer (`attachViewer`).
    */
   async start(
-    request: { key: unknown; provider: unknown },
+    request: { key: unknown; provider: unknown; kind?: unknown },
     context: SessionContext,
   ): Promise<SessionOutcome> {
     const { key, provider: providerName } = request;
-    if (!isSafeIssueKey(key) || typeof providerName !== "string") {
+    const kind = request.kind ?? "terminal";
+    if (!isSafeIssueKey(key) || typeof providerName !== "string" || !isSessionKind(kind)) {
       return this.refuse(400, "bad key or provider", context, {
         key: typeof key === "string" ? key : "",
       });
@@ -377,6 +393,15 @@ export class SessionManager {
     const problem = modeProblem(provider, mode);
     if (problem !== undefined) {
       return this.refuse(400, problem, context, { key, mode, provider: provider.name });
+    }
+    if (kind === "chat") {
+      const launch = chatLaunch(provider);
+      if (!launch.ok) {
+        return this.refuse(400, launch.problem, context, { key, mode, provider: provider.name });
+      }
+      if (this.options.chat === undefined) {
+        return this.refuse(503, "chat sessions are not available", context, { key, mode });
+      }
     }
     const repo = key.slice(0, key.indexOf("#"));
     const slot = repo.toLowerCase();
@@ -434,8 +459,8 @@ export class SessionManager {
         this.options.db
           .prepare(
             "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, " +
-              "briefing_dir, started_at, started_by, initial_workspace_status) " +
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              "briefing_dir, started_at, started_by, initial_workspace_status, kind) " +
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
           .run(
             id,
@@ -452,6 +477,7 @@ export class SessionManager {
             context.actor,
             // Taken as the agent starts (launchNow), from the clone itself.
             null,
+            kind,
           );
       } catch (error) {
         this.options.registry.release(key, id);
@@ -488,6 +514,9 @@ export class SessionManager {
         return this.refuse(409, "the session stopped while starting", context, detail);
       }
       this.record("session.start", context, "ok", id, { ...detail, session_id: id });
+      if (kind === "chat") {
+        this.record("chat.start", context, "ok", id, { ...detail, session_id: id });
+      }
       keepPending = true;
       return { ok: true, session: this.get(id)! };
     } finally {
@@ -545,7 +574,12 @@ export class SessionManager {
     if (problem !== undefined) {
       throw new Error(problem);
     }
-    const argv = buildArgv(provider, row.mode, row.key);
+    const chat = row.kind === "chat" ? this.chatBackend() : undefined;
+    const launch = chat === undefined ? undefined : chatLaunch(provider);
+    if (launch !== undefined && !launch.ok) {
+      throw new Error(launch.problem);
+    }
+    const argv = chat === undefined ? buildArgv(provider, row.mode, row.key) : [];
     if (row.mode === "own") {
       // What the clone looks like as the agent starts is what changes are measured
       // from: without it, nothing could be told, so the agent does not start.
@@ -567,26 +601,38 @@ export class SessionManager {
     // in the variable file of `agentctl start` (0600, read by agent-exec), never
     // as an argument, so `ps` and /proc/<pid>/cmdline do not show it.
     const token = this.tokens.issue(id);
+    // Nothing else: no Holt secret, and nothing of Holt's own environment.
+    const env = {
+      OSS_CONTRIB_DIR: this.contribDir,
+      OSS_BRIEFING_DIR: row.briefing_dir,
+      OSS_HOLT_MODE: "1",
+      HOLT_SESSION_ID: id,
+      HOLT_SESSION_TOKEN: token,
+    };
     try {
-      await this.options.runner.start({
-        id,
-        dir: row.dir,
-        provider: row.provider,
-        argv,
-        // Nothing else: no Holt secret, and nothing of Holt's own environment.
-        env: {
-          OSS_CONTRIB_DIR: this.contribDir,
-          OSS_BRIEFING_DIR: row.briefing_dir,
-          OSS_HOLT_MODE: "1",
-          HOLT_SESSION_ID: id,
-          HOLT_SESSION_TOKEN: token,
-        },
-      });
+      if (chat !== undefined && launch?.ok === true) {
+        await chat.start({
+          id,
+          dir: row.dir,
+          mode: row.mode,
+          command: launch.command,
+          args: launch.args,
+          env,
+        });
+      } else {
+        await this.options.runner.start({
+          id,
+          dir: row.dir,
+          provider: row.provider,
+          argv,
+          env,
+        });
+      }
     } catch (error) {
       this.tokens.revoke(id);
       // A call that timed out (or died) may have left tmux with the session
       // already made, and nothing of Holt's would know of it. Best effort.
-      await this.options.runner.stop(id).catch(() => undefined);
+      await this.stopAgent(row).catch(() => undefined);
       throw error;
     }
     const at = new Date(this.now()).toISOString();
@@ -598,7 +644,7 @@ export class SessionManager {
       .run(at, id);
     if (transitioned.changes !== 1) {
       this.tokens.revoke(id);
-      await this.options.runner.stop(id);
+      await this.stopAgent(row);
       throw new Error("the session stopped while starting");
     }
     this.ownChecked.set(id, this.now());
@@ -754,7 +800,7 @@ export class SessionManager {
       // Nothing was ever started: there is no tmux session to stop.
       if (row.status !== "pending_attach") {
         try {
-          await this.options.runner.stop(id);
+          await this.stopAgent(row);
         } catch (error) {
           const text = plainReason(error);
           this.record("session.stop", context, "error", id, {
@@ -897,7 +943,7 @@ export class SessionManager {
         continue;
       }
       try {
-        const info = await this.options.runner.status(row.id);
+        const info = await this.agentStatus(row);
         // A stop (or a launch) that began during the await owns the session now,
         // and what tmux said may be from before it.
         if (this.stopping.has(row.id) || this.launching.has(row.id)) continue;
@@ -1044,7 +1090,8 @@ export class SessionManager {
         this.keepReserved(row);
         continue;
       }
-      const info = live.get(row.id);
+      // A chat's runner is a child of the process that has gone: it is not in tmux.
+      const info = row.kind === "chat" ? this.options.chat?.status(row.id) : live.get(row.id);
       if (row.mode === "own" && (info === undefined || info.state !== "running"))
         await this.checkOwn(row);
       this.observe(row, info ?? { state: "missing", exit_code: null });
@@ -1096,7 +1143,8 @@ export class SessionManager {
   }
 
   private record(
-    action: "session.start" | "session.stop" | "session.exit" | "session.own_changed",
+    action:
+      "session.start" | "session.stop" | "session.exit" | "session.own_changed" | "chat.start",
     context: SessionContext,
     result: AuditResult,
     id: string,
@@ -1110,6 +1158,25 @@ export class SessionManager {
       result,
       detail,
     });
+  }
+
+  // --- the agent of a session, in tmux or as a chat runner -------------------
+
+  private chatBackend(): ChatBackend {
+    if (this.options.chat === undefined) {
+      throw new Error("chat sessions are not available");
+    }
+    return this.options.chat;
+  }
+
+  private stopAgent(row: Pick<SessionRow, "id" | "kind">): Promise<void> {
+    return row.kind === "chat" ? this.chatBackend().stop(row.id) : this.options.runner.stop(row.id);
+  }
+
+  private async agentStatus(row: Pick<SessionRow, "id" | "kind">) {
+    return row.kind === "chat"
+      ? this.chatBackend().status(row.id)
+      : await this.options.runner.status(row.id);
   }
 
   // --- rows ----------------------------------------------------------------
@@ -1168,6 +1235,7 @@ export class SessionManager {
       slug: row.slug,
       repo: row.repo,
       mode: row.mode,
+      kind: row.kind,
       provider: row.provider,
       tmux_name: row.tmux_name,
       status: row.status,

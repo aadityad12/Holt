@@ -1326,3 +1326,296 @@ a {
     height: calc(100dvh - 20rem);
   }
 }
+
+/* The chat of an agent session: a column that fills the height of the screen, a log
+   that scrolls inside it, and a composer that stays above the soft keyboard. Nothing
+   may widen the page: long words wrap, and a tool's text scrolls inside its own box. */
+.chat-view {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 20rem;
+  height: calc(100vh - 14rem);
+  height: calc(100dvh - 14rem);
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.chat-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  padding-bottom: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+
+.chat-conn[data-status="connected"] {
+  color: var(--green);
+}
+
+.chat-conn[data-status="reconnecting"],
+.chat-conn[data-status="connecting"] {
+  color: var(--amber);
+}
+
+.chat-conn[data-status="disconnected"],
+.chat-agent[data-state="error"] {
+  color: var(--red);
+}
+
+.chat-queued {
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.chat-cancel {
+  margin-left: auto;
+  min-height: 2.25rem;
+}
+
+.chat-log {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  overscroll-behavior: contain;
+}
+
+.chat-row {
+  display: flex;
+  min-width: 0;
+}
+
+.chat-row-user {
+  justify-content: flex-end;
+}
+
+.chat-bubble {
+  max-width: 92%;
+  min-width: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.9rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.chat-bubble-user {
+  background: var(--blue);
+  color: var(--on-blue);
+  border-bottom-right-radius: 0.25rem;
+}
+
+.chat-bubble-assistant {
+  background: var(--surface-alt);
+  border-bottom-left-radius: 0.25rem;
+}
+
+.chat-bubble .safe-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-bubble .safe-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-bubble-user a {
+  color: inherit;
+}
+
+.chat-bubble pre,
+.chat-pre,
+.chat-diff {
+  max-width: 100%;
+  margin: 0;
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 0.8rem;
+}
+
+.chat-thinking {
+  color: var(--muted);
+  font-size: 0.85rem;
+  max-width: 92%;
+  overflow-wrap: anywhere;
+}
+
+.chat-tool {
+  max-width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.chat-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.4rem 0.6rem;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-tool-name {
+  flex: none;
+  font-weight: 600;
+}
+
+.chat-tool-summary {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.chat-badge {
+  flex: none;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+}
+
+.chat-badge-running {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.chat-badge-ok {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.chat-badge-failed {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.chat-tool-body {
+  padding: 0 0.6rem 0.6rem;
+  min-width: 0;
+}
+
+.chat-tool-label {
+  margin: 0.5rem 0 0.2rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.chat-diff {
+  margin-top: 0.4rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+}
+
+.chat-diff-line {
+  display: block;
+  white-space: pre;
+}
+
+.chat-diff-add {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.chat-diff-del {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.chat-diff-hunk,
+.chat-diff-head {
+  color: var(--muted);
+}
+
+.chat-permission {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--amber);
+  border-radius: 0.6rem;
+  background: var(--amber-bg);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.chat-permission p {
+  margin: 0 0 0.4rem;
+}
+
+.chat-result,
+.chat-empty {
+  margin: 0;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.chat-error {
+  margin: 0.25rem 0;
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+/* Stays at the bottom of the chat, above the soft keyboard of a phone. */
+.chat-composer {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.5rem 0 env(safe-area-inset-bottom, 0);
+  background: var(--surface);
+}
+
+.chat-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-height: 8rem;
+  resize: none;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--bg);
+  color: var(--ink);
+  font: inherit;
+  /* 16px or more, so a phone browser does not zoom the page when the box is focused. */
+  font-size: 1rem;
+}
+
+.chat-send {
+  flex: none;
+  min-height: 2.75rem;
+  min-width: 4.5rem;
+}
+
+@media (max-width: 400px) {
+  .chat-bubble {
+    max-width: 96%;
+  }
+
+  .chat-tool-head {
+    flex-wrap: wrap;
+  }
+
+  .chat-tool-summary {
+    flex-basis: 100%;
+    order: 3;
+  }
+}

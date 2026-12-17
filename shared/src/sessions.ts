@@ -35,6 +35,15 @@ export const SESSION_MODES = ["draft", "pair", "own"] as const;
 export const sessionModeSchema = z.enum(SESSION_MODES);
 export type SessionMode = z.infer<typeof sessionModeSchema>;
 
+/**
+ * How a session is watched: `terminal` is the agent's own screen in tmux, `chat`
+ * is the structured chat (events over `/ws/chat/:sessionId`). Sessions made
+ * before chat existed are `terminal`.
+ */
+export const SESSION_KINDS = ["terminal", "chat"] as const;
+export const sessionKindSchema = z.enum(SESSION_KINDS);
+export type SessionKind = z.infer<typeof sessionKindSchema>;
+
 /** The banner an `own` session shows once its project's files changed. */
 export const OWN_CHANGED_BANNER = "files changed in an own project";
 
@@ -108,6 +117,7 @@ export function resolveProjectMode(raw: unknown): ProjectModeResult {
 export const startSessionRequestSchema = z.strictObject({
   key: z.string().refine(isSafeIssueKey, { error: "must be owner/repo#number" }),
   provider: z.string().refine(isProviderName, { error: "must be a provider name" }),
+  kind: sessionKindSchema.optional(),
 });
 
 export const sessionSchema = z.object({
@@ -116,6 +126,8 @@ export const sessionSchema = z.object({
   slug: z.string(),
   repo: z.string(),
   mode: sessionModeSchema,
+  /** Absent in an answer of an older server: a `terminal` session. */
+  kind: sessionKindSchema.optional(),
   provider: z.string(),
   tmux_name: z.string(),
   status: sessionStatusSchema,

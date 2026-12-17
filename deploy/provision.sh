@@ -535,6 +535,10 @@ step_bridge() {
   # run any subcommand of agentctl as agent inside holt.service's cgroup, and
   # must not be able to run an arbitrary program there.
   ensure_file "$FILES_DIR/agent-exec" /usr/local/libexec/holt/agent-exec root root 0755
+  # What `agentctl chat-start` runs as agent for a chat session (#21): the runner that
+  # drives the unmodified claude CLI. Root's file, so the agent cannot change it; like
+  # agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
+  ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
   # The Claude Code hook of the agent sessions (managed settings name it, below):
   # root's file, so the agent cannot change what it sends or where.
   ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755

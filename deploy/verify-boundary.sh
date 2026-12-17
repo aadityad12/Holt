@@ -17,6 +17,7 @@ AGENT_CLI_PREFIX=/opt/holt/agent-cli
 CLAUDE_CODE_MIN_VERSION=2.1.295
 AGENTCTL=/usr/local/libexec/holt/agentctl
 AGENT_EXEC=/usr/local/libexec/holt/agent-exec
+CHAT_RUNNER=/usr/local/libexec/holt/agent-chat-runner
 TMUX_CONF=/etc/holt/tmux.conf
 SUDOERS=/etc/sudoers.d/holt-agentctl
 FAILED=0
@@ -135,6 +136,17 @@ if sudo grep -q 'agent-exec\|_exec' "$SUDOERS" 2>/dev/null; then
 else
   pass "agent-exec is not named in the sudoers drop-in"
 fi
+if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_RUNNER" 2>/dev/null) == "regular file 755 root:root" ]]; then
+  pass "agent-chat-runner is a regular file, 0755 root:root"
+else
+  fail "agent-chat-runner is a regular file, 0755 root:root"
+fi
+if sudo grep -q 'chat-runner' "$SUDOERS" 2>/dev/null; then
+  fail "agent-chat-runner is not named in the sudoers drop-in"
+else
+  pass "agent-chat-runner is not named in the sudoers drop-in"
+fi
+expect_fail "holt cannot run agent-chat-runner as agent" as_holt sudo -n -u agent "$CHAT_RUNNER"
 expect_fail "holt cannot run agent-exec as agent" as_holt sudo -n -u agent "$AGENT_EXEC" /x -- id
 expect_fail "holt cannot run agentctl _exec as agent" as_holt sudo -n -u agent "$AGENTCTL" _exec /x -- id
 

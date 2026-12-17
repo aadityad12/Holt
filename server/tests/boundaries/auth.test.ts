@@ -48,6 +48,7 @@ const ROUTES = [
   "GET /metrics",
   "GET /pair",
   "GET /pair.js",
+  "GET /ws/chat/:sessionId",
   "GET /ws/owner-shell",
   "GET /ws/terminal/:sessionId",
   "POST /api/actions",
@@ -261,6 +262,7 @@ describe("WebSocket upgrades", () => {
     const token = cookie.slice(cookie.indexOf("=") + 1);
     const sockets = app.routes.filter((route) => route.method === "GET" && isSocket(route.url));
     expect(sockets.map((route) => route.url).sort()).toEqual([
+      "/ws/chat/:sessionId",
       "/ws/owner-shell",
       "/ws/terminal/:sessionId",
     ]);

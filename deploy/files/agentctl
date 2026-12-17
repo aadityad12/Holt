@@ -15,6 +15,10 @@ Subcommands:
                                     the workspace folder. The command and its
                                     environment are JSON on standard input:
                                     {"argv": [...], "env": {...}}
+    chat-start <name> <dir>         run the chat runner as agent in a clone of the
+                                    workspace folder, with Holt's pipes as its
+                                    standard input and output. The startup config
+                                    is JSON on that input; no prompt is an argument
     stop <name>                     end a session (fine when it is gone)
     list                            print the holt-* sessions as JSON
     status <name>                   print one session's state as JSON
@@ -58,7 +62,8 @@ import time
 USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
     "agentctl workspace-status <owner/repo> | "
-    "agentctl start <name> <dir> <provider> | agentctl stop <name> | agentctl list | "
+    "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir> | "
+    "agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir>"
@@ -104,6 +109,11 @@ TRANSCRIPT_ID = re.compile(r"[0-9a-f]{8}")
 MAX_RAW_BYTES = 32 * 1024 * 1024
 # export-transcript: the file is not there. Not a failure of the command.
 NOT_FOUND = 3
+# The chat runner (agent-runner/runner.mjs), installed root-owned beside agentctl, and the
+# Node that runs it. `--experimental-detect-module` lets the extensionless file be ES module code.
+CHAT_RUNNER = "/usr/local/libexec/holt/agent-chat-runner"
+CHAT_RUNNER_TRUSTED_UIDS = (0,)
+NODE = "/usr/bin/node"
 PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # A folder of the workspace is named by these characters only, so a name cannot
 # be read by tmux as a format (`#{...}`) or as anything but a name.
@@ -1731,6 +1741,52 @@ def cmd_start(args: list[str], runner, root: str) -> int:
     return 0
 
 
+def check_chat_runner() -> None:
+    """The runner must be a file of root's that nobody else can write."""
+    try:
+        info = os.stat(CHAT_RUNNER)
+    except OSError as error:
+        raise Failure(f"{CHAT_RUNNER} cannot be read (run deploy/provision.sh)") from error
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid not in CHAT_RUNNER_TRUSTED_UIDS
+        or info.st_mode & 0o022
+    ):
+        raise Failure(f"{CHAT_RUNNER} must be a file of root's that nobody else can write")
+
+
+def chat_env(name: str) -> dict[str, str]:
+    """The fixed environment of the chat runner: tmux_env() without a terminal."""
+    env = tmux_env()
+    del env["TERM"]
+    env["HOLT_SESSION_ID"] = name
+    return env
+
+
+def exec_chat_runner(directory: str, name: str) -> None:
+    """Replaces agentctl with the runner. Tests replace this function."""
+    os.chdir(directory)
+    os.execve(NODE, [NODE, "--experimental-detect-module", CHAT_RUNNER], chat_env(name))
+
+
+def cmd_chat_start(args: list[str], runner, root: str) -> int:
+    """Holt owns this process's standard input and output: the runner reads its
+    startup config and the owner's messages from the one, and writes events to the
+    other. Nothing the owner types is ever an argument or reaches a shell."""
+    if len(args) != 2:
+        return fail("chat-start takes <name> <dir>")
+    try:
+        name = session_name(args[0])
+        directory = session_directory(root, args[1])
+    except ArgumentError as error:
+        return fail(str(error))
+    check_chat_runner()
+    # As for attach: what the runner starts may not gain privilege with exec.
+    set_no_new_privs()
+    exec_chat_runner(directory, name)
+    return 1  # not reached
+
+
 def cmd_stop(args: list[str], runner, root: str) -> int:
     if len(args) != 1:
         return fail("stop takes exactly one name")
@@ -1844,6 +1900,7 @@ COMMANDS = {
     "clone": cmd_clone,
     "workspace-status": cmd_workspace_status,
     "start": cmd_start,
+    "chat-start": cmd_chat_start,
     "stop": cmd_stop,
     "list": cmd_list,
     "status": cmd_status,

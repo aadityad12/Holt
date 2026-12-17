@@ -506,6 +506,8 @@ export class SessionCleanup {
         outcomeNote: note,
       } satisfies HistoryInsert);
       committed = true;
+      // The chat events of the session (already cleaned of credentials) go with its clone.
+      this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
       if (!keepRaw) {
         await this.options.runner.deleteTranscript(row.id).catch(() => undefined);
       }
