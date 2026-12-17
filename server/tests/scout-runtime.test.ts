@@ -254,7 +254,10 @@ describe("who gets which credential", () => {
     // A `git` that records how it was run, and fails.
     const bin = makeTempDir();
     const record = join(bin, "record");
-    writeFileSync(join(bin, "git"), `#!/bin/sh\n{ echo "ARGV $*"; env; } >> '${record}'\nexit 1\n`);
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\n{ echo "ARGV $*"; env; echo "DONE"; } >> '${record}'\nexit 1\n`,
+    );
     chmodSync(join(bin, "git"), 0o755);
 
     const authorizations: (string | undefined)[] = [];
@@ -276,7 +279,7 @@ describe("who gets which credential", () => {
     try {
       await vi.waitFor(() => {
         expect(authorizations).toHaveLength(3);
-        expect(readFileSync(record, "utf8")).toContain("ARGV ");
+        expect(readFileSync(record, "utf8")).toContain("DONE\n");
       });
     } finally {
       await server.close();
