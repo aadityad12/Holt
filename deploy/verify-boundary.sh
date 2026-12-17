@@ -960,6 +960,67 @@ check_owner_shell() {
 # end check_owner_shell
 check_owner_shell
 
+# begin check_publish
+# Publish (#23): holt may run exactly `ownerctl publish` as the owner, whether or
+# not the owner shell is on. agent can neither use it nor read the owner's gh
+# login, which is kept outside /home (holt.service hides /home).
+check_publish() {
+  local ownerctl=/usr/local/libexec/holt/ownerctl
+  local rules_file=/etc/sudoers.d/holt-ownerctl-publish
+  local gh_dir=/srv/holt/owner-gh scout=/opt/oss-scout
+  local owner rules out
+  owner=$(sudo sed -n 's/^holt ALL=(\([a-z_][a-z0-9_-]*\)) NOPASSWD:.*/\1/p' "$rules_file" 2>/dev/null | head -n1)
+
+  if [[ $(sudo stat -c '%F %a %U:%G' "$scout" 2>/dev/null) == "directory 755 root:root" ]]; then
+    pass "$scout is 0755 root:root"
+  else
+    fail "$scout is 0755 root:root"
+  fi
+  expect_fail "holt cannot write to $scout" as_holt test -w "$scout"
+  expect_fail "agent cannot write to $scout" as_agent test -w "$scout"
+  expect_ok "the oss-scout update timer is enabled" systemctl is-enabled --quiet holt-oss-scout-update.timer
+  if ! sudo test -e "$rules_file"; then
+    printf 'SKIP  no owner user is configured: %s is not installed\n' "$rules_file"
+    return
+  fi
+  if [[ $(sudo stat -c '%a %U:%G' "$rules_file" 2>/dev/null) == "440 root:root" ]]; then
+    pass "publish sudoers drop-in is 0440 root:root"
+  else
+    fail "publish sudoers drop-in is 0440 root:root"
+  fi
+  expect_ok "publish sudoers drop-in passes visudo" sudo visudo -cqf "$rules_file"
+  rules=$(sudo grep -vE '^[[:space:]]*(#|$)' "$rules_file" 2>/dev/null)
+  if [[ -n $owner && $owner != root && $owner != holt && $owner != agent &&
+    $rules == "holt ALL=($owner) NOPASSWD: $ownerctl publish" ]]; then
+    pass "publish sudoers drop-in contains only the ownerctl publish rule"
+  else
+    fail "publish sudoers drop-in contains only the ownerctl publish rule"
+  fi
+  [[ -n $owner ]] || return
+  expect_ok "holt may run ownerctl publish as $owner" as_holt sudo -n -l -u "$owner" "$ownerctl" publish
+  expect_fail "holt may not add an argument to ownerctl publish" \
+    as_holt sudo -n -l -u "$owner" "$ownerctl" publish extra
+  expect_fail "agent cannot use ownerctl to publish" as_agent "$ownerctl" publish
+  # sudo itself must refuse: a failure further on would prove nothing.
+  if ! out=$(as_agent env LC_ALL=C sudo -n -u "$owner" "$ownerctl" publish 2>&1 </dev/null) &&
+    grep -qE '^(sudo(-rs)?: |Sorry, user )' <<<"$out"; then
+    pass "sudo refuses agent ownerctl publish as $owner"
+  else
+    fail "sudo refuses agent ownerctl publish as $owner"
+  fi
+  if [[ $(sudo stat -c '%F %a %U' "$gh_dir" 2>/dev/null) == "directory 700 $owner" ]]; then
+    pass "$gh_dir is 0700 and owned by $owner"
+  else
+    fail "$gh_dir is 0700 and owned by $owner"
+  fi
+  expect_fail "agent cannot list $gh_dir" as_agent ls "$gh_dir"
+  expect_fail "agent cannot read the owner's gh login" as_agent cat "$gh_dir/hosts.yml"
+  expect_fail "holt cannot list $gh_dir" as_holt ls "$gh_dir"
+  expect_fail "holt cannot read the owner's gh login" as_holt cat "$gh_dir/hosts.yml"
+}
+# end check_publish
+check_publish
+
 echo
 if ((FAILED)); then
   echo "Some checks FAILED."

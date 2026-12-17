@@ -52,6 +52,18 @@ const MAX_ACTION_CHARS = 64;
  */
 export const NEVER_STORED_KEYS: ReadonlySet<string> = new Set(["body", "title"]);
 
+const PUBLISH_DETAIL_KEYS = [
+  "key",
+  "session_id",
+  "branch",
+  "base",
+  "title_length",
+  "title_sha256",
+  "body_length",
+  "body_sha256",
+  "attested",
+] as const;
+
 /**
  * The `detail` keys each action may store. Every other key is dropped and its
  * name listed under `_dropped`. An action that is not listed here stores no
@@ -125,6 +137,10 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "owner_shell.open": ["device_label", "unix_user", "session_id", "repo"],
   "owner_shell.close": ["device_label", "unix_user", "reason"],
   "owner_shell.refused": ["device_label", "unix_user", "reason", "status", "repo"],
+  // What Publish records of a pull request: lengths and hashes, never the text.
+  "publish.start": PUBLISH_DETAIL_KEYS,
+  "publish.push": PUBLISH_DETAIL_KEYS,
+  "publish.pr": [...PUBLISH_DETAIL_KEYS, "pr_url"],
   "hook.event": ["event", "session_id"],
   "dispatch.nightly_start": ["dispatch_id"],
   "dispatch.nightly": ["dispatch_id", "run_id", "status", "reason"],

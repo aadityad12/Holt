@@ -17,6 +17,7 @@ import { TerminalView } from "../terminal/TerminalView.js";
 import { ChatView } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
+import { PublishSheet, type PublishState } from "./PublishSheet.js";
 
 /** How often an active session's state is read again. */
 const SESSION_POLL_MS = 5000;
@@ -101,6 +102,9 @@ export function WorkView({
   const [dropAsked, setDropAsked] = useState(false);
   const [cleanupShown, setCleanupShown] = useState(false);
   const [cleanupError, setCleanupError] = useState("");
+  const [publishShown, setPublishShown] = useState(false);
+  /** What the last look at the clone found, so the button can say so. */
+  const [publishState, setPublishState] = useState<PublishState>("unknown");
   /** Aborted once this view is left: a late answer changes nothing. */
   const view = useRef(new AbortController());
 
@@ -273,6 +277,20 @@ export function WorkView({
               )}
               <button
                 type="button"
+                className="btn-primary"
+                aria-expanded={publishShown}
+                data-publish-state={publishState}
+                onClick={() => setPublishShown((value) => !value)}
+              >
+                Publish…
+                {publishState === "ready"
+                  ? " (ready)"
+                  : publishState === "blocked"
+                    ? " (blocked)"
+                    : ""}
+              </button>
+              <button
+                type="button"
                 className="btn-secondary"
                 aria-expanded={cleanupShown}
                 onClick={() => setCleanupShown((value) => !value)}
@@ -305,6 +323,15 @@ export function WorkView({
           </>
         )}
       </div>
+      {session !== null && publishShown ? (
+        <PublishSheet
+          key={session.id}
+          sessionId={session.id}
+          onUnauthorized={onUnauthorized}
+          onState={setPublishState}
+          onClose={() => setPublishShown(false)}
+        />
+      ) : null}
       {session !== null && cleanupShown ? (
         <CleanupConfirm
           key={session.id}

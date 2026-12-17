@@ -5,6 +5,9 @@ import {
   ownerShellRefusalSchema,
   ownerShellResponseSchema,
   pendingResponseSchema,
+  publishPreviewSchema,
+  publishResponseSchema,
+  publishTextResponseSchema,
   runAgainResponseSchema,
   runsResponseSchema,
   scoutItemResponseSchema,
@@ -19,6 +22,9 @@ import {
   type OwnerShellRefusal,
   type OwnerShellResponse,
   type PendingResponse,
+  type PublishPreview,
+  type PublishResponse,
+  type PublishTextResponse,
   type RunAgainResponse,
   type RunsResponse,
   type ScoutItemResponse,
@@ -42,12 +48,15 @@ export class UnauthorizedError extends Error {
 export class ApiResponseError extends Error {
   readonly status: number;
   readonly detail: string | undefined;
+  /** What a refusal listed, such as the problems of a text check. */
+  readonly problems: readonly string[];
 
-  constructor(status: number, detail?: string) {
+  constructor(status: number, detail?: string, problems: readonly string[] = []) {
     super(`API request failed with status ${status}`);
     this.name = "ApiResponseError";
     this.status = status;
     this.detail = detail;
+    this.problems = problems;
   }
 }
 
@@ -100,19 +109,22 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions<T>)
 
   if (!response.ok) {
     let detail: string | undefined;
+    let problems: string[] = [];
     try {
       const errorBody: unknown = await response.json();
-      if (
-        typeof errorBody === "object" &&
-        errorBody !== null &&
-        typeof (errorBody as { error?: unknown }).error === "string"
-      ) {
-        detail = (errorBody as { error: string }).error;
+      if (typeof errorBody === "object" && errorBody !== null) {
+        const { error, reason, problems: listed } = errorBody as Record<string, unknown>;
+        // Publish says `reason`, and may list `problems`; every other route says `error`.
+        if (typeof error === "string") detail = error;
+        else if (typeof reason === "string") detail = reason;
+        if (Array.isArray(listed)) {
+          problems = listed.filter((line): line is string => typeof line === "string");
+        }
       }
     } catch {
       // Ignore non-JSON error responses.
     }
-    throw new ApiResponseError(response.status, detail);
+    throw new ApiResponseError(response.status, detail, problems);
   }
 
   const data: unknown = await response.json();
@@ -295,6 +307,40 @@ export async function postSession(
     method: "POST",
     json: body,
     schema: sessionResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchPublishPreview(
+  sessionId: string,
+  options: FetchStatusOptions = {},
+): Promise<PublishPreview> {
+  return apiRequest(`/api/publish/preview?session=${encodeURIComponent(sessionId)}`, {
+    schema: publishPreviewSchema,
+    ...options,
+  });
+}
+
+export async function checkPublishText(
+  body: { session_id: string; title: string; body: string },
+  options: FetchStatusOptions = {},
+): Promise<PublishTextResponse> {
+  return apiRequest("/api/publish/check-text", {
+    method: "POST",
+    json: body,
+    schema: publishTextResponseSchema,
+    ...options,
+  });
+}
+
+export async function postPublish(
+  body: { session_id: string; title: string; body: string; head: string; attested?: boolean },
+  options: FetchStatusOptions = {},
+): Promise<PublishResponse> {
+  return apiRequest("/api/publish", {
+    method: "POST",
+    json: body,
+    schema: publishResponseSchema,
     ...options,
   });
 }

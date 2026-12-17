@@ -118,6 +118,17 @@ shell and that `holt` can run nothing else as you. Opening the shell needs a sig
 12 hours old and refuses a clone with git traps: see
 [docs/operations.md](../docs/operations.md), "Owner shell".
 
+## Publish
+
+The Work page can push a branch to your fork and open the pull request. It needs
+your login user in `[publish]` or `[owner_shell]` (the owner shell itself can
+stay off), then `sudo HOLT_OWNER=<your login> deploy/provision.sh`, which
+installs `gh`, `/opt/oss-scout` (with a weekly update timer),
+`/srv/holt/owner-gh` and `/etc/sudoers.d/holt-ownerctl-publish` (`holt` may run
+`ownerctl publish` as you and nothing else). Log in once as you:
+`GH_CONFIG_DIR=/srv/holt/owner-gh gh auth login --insecure-storage`. See
+[docs/operations.md](../docs/operations.md), "Publish".
+
 ## Before you start
 
 1. Make sure you can reach the box over Tailscale (for example

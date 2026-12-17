@@ -48,6 +48,7 @@ import {
   registerOwnerShellRoute,
   type OwnerShellServices,
 } from "./owner-shell/routes.js";
+import { registerPublishApi, type PublishServices } from "./publish/routes.js";
 import { sanitizeUrlPath } from "./safe-url.js";
 import { registerScoutApi, type ScoutServices } from "./scout/routes.js";
 import {
@@ -121,6 +122,8 @@ export interface AppDependencies {
   metrics?: MetricsServices;
   /** The owner shell. Without it, no owner-shell route; when turned off, its routes answer 404. */
   ownerShell?: OwnerShellServices;
+  /** Publish. Without it, no /api/publish route. */
+  publish?: PublishServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -399,6 +402,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (ownerShellGate !== undefined) {
         registerOwnerShellApi(api, {
           gate: ownerShellGate,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.publish !== undefined) {
+        registerPublishApi(api, {
+          ...deps.publish,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

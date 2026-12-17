@@ -55,6 +55,15 @@ OWNER_SOCKET_DIR=/srv/holt/owner-tmux
 OWNER_SHELL_UNIT=/etc/systemd/system/holt-owner-shell.service
 OWNER_SHELL_SUDOERS=/etc/sudoers.d/holt-ownerctl
 
+# Publish (#23): its own sudo rule, installed whenever config.toml names an
+# owner user, and the owner's gh login for it. holt.service hides /home
+# (ProtectHome=yes) from what it starts, so the login is kept under /srv/holt.
+PUBLISH_SUDOERS=/etc/sudoers.d/holt-ownerctl-publish
+OWNER_GH_DIR=/srv/holt/owner-gh
+SCOUT_DIR=/opt/oss-scout
+SCOUT_REPO_URL=https://github.com/aadityad12/oss-scout
+SCOUT_UPDATE_UNIT_DIR=/etc/systemd/system
+
 NTFY_PORT=2586
 NTFY_SERVE_PORT=8443
 
@@ -330,7 +339,7 @@ ntfy_user_has_access() {
 # --- steps -----------------------------------------------------------------
 
 step_packages() {
-  apt_install ca-certificates curl gnupg git tmux build-essential python3 jq \
+  apt_install ca-certificates curl gnupg git gh tmux build-essential python3 jq \
     sqlite3 ufw unattended-upgrades acl
   local tmux_version
   tmux_version=$(tmux -V | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
@@ -542,7 +551,8 @@ step_bridge() {
   # The Claude Code hook of the agent sessions (managed settings name it, below):
   # root's file, so the agent cannot change what it sends or where.
   ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755
-  # What holt may run as the owner, once step_owner_shell installs its rule.
+  # What holt may run as the owner, once step_owner_shell (attach) and
+  # step_publish (publish) install their rules.
   ensure_file "$FILES_DIR/ownerctl" /usr/local/libexec/holt/ownerctl root root 0755
   visudo -cqf "$FILES_DIR/holt-agentctl.sudoers" >/dev/null ||
     die "the sudoers file did not pass visudo"
@@ -811,6 +821,92 @@ step_owner_shell() {
   visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
 }
 
+# Prints the owner user Publish runs as, when config.toml names one:
+# publish.unix_user, or else owner_shell.unix_user. Fails on a bad file.
+publish_owner_setting() {
+  [[ -f $HOLT_CONFIG ]] || return 0
+  /usr/bin/python3 -I - "$HOLT_CONFIG" <<'EOF'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as file:
+    config = tomllib.load(file)
+for name in ("publish", "owner_shell"):
+    table = config.get(name, {})
+    user = table.get("unix_user") if isinstance(table, dict) else None
+    if isinstance(user, str) and user:
+        print(user)
+        break
+EOF
+}
+
+# The read-only checkout of oss-scout that holds the text checker, and the weekly
+# timer that updates it. root's, with no token.
+ensure_scout_checkout() {
+  refuse_symlink "$SCOUT_DIR"
+  if [[ ! -e $SCOUT_DIR ]]; then
+    env GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      git -c core.hooksPath=/dev/null -c submodule.recurse=false \
+      clone --quiet --depth 1 --branch main "$SCOUT_REPO_URL" "$SCOUT_DIR"
+    changed
+  fi
+  [[ -d $SCOUT_DIR/.git && -f $SCOUT_DIR/scout/__main__.py ]] ||
+    die "$SCOUT_DIR is not an oss-scout checkout: move it away and run this again"
+  ensure_dir "$SCOUT_DIR" root root 755
+
+  local name reload=0
+  for name in holt-oss-scout-update.service holt-oss-scout-update.timer; do
+    refuse_symlink "$SCOUT_UPDATE_UNIT_DIR/$name"
+    cmp -s "$SYSTEMD_FILES_DIR/$name" "$SCOUT_UPDATE_UNIT_DIR/$name" || reload=1
+    ensure_file "$SYSTEMD_FILES_DIR/$name" "$SCOUT_UPDATE_UNIT_DIR/$name" root root 0644
+  done
+  ((reload == 0)) || systemctl daemon-reload
+  if ! systemctl is-enabled --quiet holt-oss-scout-update.timer; then
+    systemctl enable --now holt-oss-scout-update.timer >/dev/null 2>&1
+    changed
+  fi
+}
+
+# What Publish needs. It does not depend on the owner shell being turned on.
+step_publish() {
+  local user group
+  if ! user=$(publish_owner_setting 2>/dev/null); then
+    skipped "publish: $HOLT_CONFIG cannot be read as TOML, so nothing of it was changed"
+    return
+  fi
+  ensure_scout_checkout
+  if [[ -z $user ]]; then
+    if [[ -e $PUBLISH_SUDOERS || -L $PUBLISH_SUDOERS ]]; then
+      rm -f -- "$PUBLISH_SUDOERS"
+      changed
+    fi
+    return
+  fi
+  [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $user != root && $user != holt && $user != agent ]] ||
+    die "the publish owner user in $HOLT_CONFIG must be your own login user, not root, holt or agent"
+  id "$user" >/dev/null 2>&1 || die "the publish owner user '$user' does not exist"
+  [[ $(id -u "$user") != 0 ]] || die "the publish owner user '$user' is root under another name"
+  group=$(id -gn "$user")
+
+  # Publish pushes from the shared clones.
+  if ! id -nG "$user" | tr ' ' '\n' | grep -qx contrib; then
+    usermod -aG contrib "$user"
+    changed
+  fi
+  ensure_dir "$OWNER_GH_DIR" "$user" "$group" 700
+  if [[ ! -s $OWNER_GH_DIR/hosts.yml ]]; then
+    WARNINGS+=("Publish has no GitHub login yet: as $user run 'GH_CONFIG_DIR=$OWNER_GH_DIR gh auth login --insecure-storage'")
+  fi
+
+  # Last, so the rule never names a user who is not set up.
+  sed "s/@OWNER_USER@/$user/g" "$FILES_DIR/holt-ownerctl-publish.sudoers" \
+    >"$TMP_DIR/holt-ownerctl-publish.sudoers"
+  visudo -cqf "$TMP_DIR/holt-ownerctl-publish.sudoers" >/dev/null ||
+    die "the publish sudoers file did not pass visudo"
+  ensure_file "$TMP_DIR/holt-ownerctl-publish.sudoers" "$PUBLISH_SUDOERS" root root 0440
+  visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
+}
+
 step_ntfy() {
   local arch
   arch=$(dpkg --print-architecture)
@@ -971,6 +1067,7 @@ step claude-settings step_claude_settings
 step agent-clis step_agent_clis
 step tmux step_tmux
 step owner-shell step_owner_shell
+step publish step_publish
 step ntfy step_ntfy
 step ntfy-serve step_ntfy_serve
 

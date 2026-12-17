@@ -36,6 +36,7 @@ const ROUTES = [
   "GET /api/history/:id/transcript",
   "GET /api/owner-shell",
   "GET /api/pending",
+  "GET /api/publish/preview",
   "GET /api/runs",
   "GET /api/scout",
   "GET /api/scout/item/:slug",
@@ -53,6 +54,8 @@ const ROUTES = [
   "GET /ws/terminal/:sessionId",
   "POST /api/actions",
   "POST /api/pair",
+  "POST /api/publish",
+  "POST /api/publish/check-text",
   "POST /api/run-again",
   "POST /api/sessions",
   "POST /api/sessions/:id/cleanup",
@@ -149,6 +152,8 @@ describe("the Origin rule", () => {
       }
     }
     expect(uncovered).toEqual([]);
+    // The three Publish routes among them read no clone and ran no ownerctl.
+    expect(app.publishRuns).toEqual({ inspected: [], owner: [] });
     const reasons = new Set(
       app
         .audit()
@@ -187,6 +192,7 @@ describe("the Origin rule", () => {
       "/api/history",
       "/api/history/:id/transcript",
       "/api/pending",
+      "/api/publish/preview",
       "/api/runs",
       "/api/workspaces",
       "/api/owner-shell",
@@ -222,6 +228,7 @@ describe("the session cookie", () => {
     expect(uncovered).toEqual([]);
     expect(app.github).not.toHaveBeenCalled();
     expect(app.runner.starts).toEqual([]);
+    expect(app.publishRuns).toEqual({ inspected: [], owner: [] });
   });
 
   it("is needed for unknown paths and static files, and a browser is sent to pair", async () => {

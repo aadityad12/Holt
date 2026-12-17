@@ -7,6 +7,8 @@ import {
   DEFAULT_CONFIG_PATH,
   loadConfig,
   parseConfig,
+  publishMaxSessionAgeHours,
+  publishOwnerUser,
   resolveConfigPath,
 } from "../src/config.js";
 import { MAX_SOCKET_PATH_BYTES, maxSocketPathBytes } from "../src/socket-path.js";
@@ -80,6 +82,11 @@ describe("config parsing", () => {
         unix_user: "",
         max_session_age_hours: 12,
         socket_dir: "/srv/holt/owner-tmux",
+      },
+      publish: {
+        unix_user: "",
+        oss_scout_dir: "/opt/oss-scout",
+        ownerctl_path: "/usr/local/libexec/holt/ownerctl",
       },
       providers: {},
     });
@@ -594,5 +601,59 @@ describe("[owner_shell]", () => {
       max_session_age_hours: 12,
       socket_dir: "/srv/holt/owner-tmux",
     });
+  });
+});
+
+describe("[publish]", () => {
+  const withTable = (lines: string): string =>
+    `public_origin = "https://holt.example.ts.net"\n[publish]\n${lines}`;
+
+  it("is empty by default, so it follows [owner_shell]", () => {
+    const config = accepted('public_origin = "https://holt.example.ts.net"');
+    expect(config.publish).toEqual({
+      unix_user: "",
+      oss_scout_dir: "/opt/oss-scout",
+      ownerctl_path: "/usr/local/libexec/holt/ownerctl",
+    });
+    expect(publishOwnerUser(config)).toBe("");
+    expect(publishMaxSessionAgeHours(config)).toBe(12);
+  });
+
+  it("takes the owner shell's user and age when it has none of its own", () => {
+    const config = accepted(
+      'public_origin = "https://holt.example.ts.net"\n' +
+        '[owner_shell]\nunix_user = "aadi"\nmax_session_age_hours = 6',
+    );
+    expect(publishOwnerUser(config)).toBe("aadi");
+    expect(publishMaxSessionAgeHours(config)).toBe(6);
+  });
+
+  it("works with the owner shell off", () => {
+    const config = accepted(withTable('unix_user = "aadi"\nmax_session_age_hours = 2'));
+    expect(config.owner_shell.enabled).toBe(false);
+    expect(publishOwnerUser(config)).toBe("aadi");
+    expect(publishMaxSessionAgeHours(config)).toBe(2);
+  });
+
+  it.each(["root", "holt", "agent"])("never runs as %s", (user) => {
+    expect(problemsOf(withTable(`unix_user = "${user}"`))).toEqual([
+      "publish.unix_user: must be your own login user, not root, holt or agent",
+    ]);
+  });
+
+  it.each(["Aadi", "a b", "a;id", "../x", "ALL"])("refuses the user name %j", (user) => {
+    expect(problemsOf(withTable(`unix_user = "${user}"`))).toEqual([
+      'publish.unix_user: must be a Linux user name: lower case letters, digits, "_" and "-"',
+    ]);
+  });
+
+  it.each(["0", "169", "inf"])("refuses a max_session_age_hours of %s", (value) => {
+    expect(problemsOf(withTable(`max_session_age_hours = ${value}`))).toEqual([
+      "publish.max_session_age_hours: must be a number of hours from 1 to 168",
+    ]);
+  });
+
+  it.each(["relative", "scout"])("refuses the folder %s", (dir) => {
+    expect(problemsOf(withTable(`oss_scout_dir = "${dir}"`))).toHaveLength(1);
   });
 });

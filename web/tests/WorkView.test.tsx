@@ -110,6 +110,7 @@ interface Server {
   session: Session;
   item: () => Response;
   shell: () => Response;
+  publish: () => Response;
   post: (url: string) => Response;
   posts: { url: string; body: unknown }[];
   gets: string[];
@@ -124,6 +125,7 @@ function serve(over: Partial<Server> = {}): Server {
         sync: { last_ok_at: null, last_error: null, commit: null, schema: "ok" },
       }),
     shell: () => answer(200, SHELL_OK),
+    publish: () => answer(500, { error: "unexpected" }),
     post: () => answer(500, { error: "unexpected" }),
     posts: [],
     gets: [],
@@ -140,6 +142,7 @@ function serve(over: Partial<Server> = {}): Server {
     }
     if (url === "/api/scout/item/o__r__7") return Promise.resolve(server.item());
     if (url.startsWith("/api/owner-shell")) return Promise.resolve(server.shell());
+    if (url.startsWith("/api/publish/preview")) return Promise.resolve(server.publish());
     return new Promise<Response>(() => undefined);
   });
   return server;
@@ -453,6 +456,68 @@ describe("work view: the session", () => {
     expect(screen.getByRole("heading", { name: "Clean up" })).toBeTruthy();
     fireEvent.click(button("Clean up…"));
     expect(screen.queryByRole("heading", { name: "Clean up" })).toBeNull();
+  });
+});
+
+describe("work view: publish", () => {
+  const PREVIEW = {
+    session_id: ID,
+    key: "o/r#7",
+    repo: "o/r",
+    mode: "draft",
+    branch: "fix/list",
+    base_branch: "main",
+    head: "a".repeat(40),
+    clone_path: "/srv/holt/oss-contrib/o__r",
+    ready: true,
+    blockers: [],
+    commits: ["abc1234 Guard the empty list"],
+    authors: ["Aadi <aadi@example.com>"],
+    diff_stat: " list.ts | 2 +-",
+    diff: "+<script>alert(1)</script>",
+    diff_truncated: false,
+    title: "Guard the empty list",
+    body: "Fixes the crash.",
+    base: "main",
+    pr_facts: [],
+    requires_attestation: false,
+    disclosure: null,
+    disclosure_note: null,
+    commands: ["gh pr create --repo o/r"],
+  };
+
+  it("opens the sheet from a button that then says the clone is ready", async () => {
+    const server = serve({ publish: () => answer(200, PREVIEW) });
+    open();
+    await screen.findByText("Running");
+    expect(screen.queryByRole("heading", { name: "Publish" })).toBeNull();
+    expect(server.gets.filter((url) => url.startsWith("/api/publish"))).toEqual([]);
+    fireEvent.click(button("Publish…"));
+    expect(await screen.findByRole("heading", { name: "Publish" })).toBeTruthy();
+    await waitFor(() => expect(button("Publish… (ready)")).toBeTruthy());
+    expect(server.gets).toContain(`/api/publish/preview?session=${ID}`);
+    fireEvent.click(button("Close"));
+    expect(screen.queryByRole("heading", { name: "Publish" })).toBeNull();
+  });
+
+  it("says the clone is blocked when it is", async () => {
+    serve({
+      publish: () =>
+        answer(200, { ...PREVIEW, ready: false, blockers: ["The clone has uncommitted changes."] }),
+    });
+    open();
+    await screen.findByText("Running");
+    fireEvent.click(button("Publish…"));
+    await waitFor(() => expect(button("Publish… (blocked)")).toBeTruthy());
+    expect(screen.getByText("The clone has uncommitted changes.")).toBeTruthy();
+  });
+
+  it("ends the signed-in view on a 401", async () => {
+    serve({ publish: () => answer(401, { error: "unauthorized" }) });
+    open();
+    await screen.findByText("Running");
+    fireEvent.click(button("Publish…"));
+    await waitFor(() => expect(screen.queryByRole("tab", { name: "Agent" })).toBeNull());
   });
 });
 

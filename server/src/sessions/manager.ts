@@ -285,6 +285,35 @@ export class SessionManager {
     return row === undefined ? undefined : this.toDto(row);
   }
 
+  /**
+   * What Publish needs of a session: where its clone and its briefing are. These
+   * are Holt's own records, never anything a request says.
+   */
+  publishInfo(id: string):
+    | {
+        id: string;
+        key: string;
+        repo: string;
+        mode: SessionMode;
+        dir: string;
+        briefingDir: string;
+        status: SessionStatus;
+      }
+    | undefined {
+    const row = this.row(id);
+    return row === undefined
+      ? undefined
+      : {
+          id: row.id,
+          key: row.key,
+          repo: row.repo,
+          mode: row.mode,
+          dir: row.dir,
+          briefingDir: row.briefing_dir,
+          status: row.status,
+        };
+  }
+
   providers(): SessionProviderDto[] {
     return [...this.options.providers.values()].map(describeProvider);
   }

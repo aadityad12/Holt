@@ -942,7 +942,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-owner-shell)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-owner-shell|-oss-scout-update)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()
@@ -5481,7 +5481,7 @@ class OwnerctlTest(unittest.TestCase):
         self.assertEqual(module.SOCKET_DIR, "/srv/holt/owner-tmux")
         self.assertEqual(module.TMUX, "/usr/bin/tmux")
         self.assertEqual(module.TMUX_CONF, "/etc/holt/tmux.conf")
-        for forbidden in ["subprocess", "os.system", "shell=True"]:
+        for forbidden in ["os.system", "os.popen", "shell=True"]:
             self.assertNotIn(forbidden, source)
 
     def test_refuses_everything_but_attach_with_no_argument(self) -> None:
@@ -5501,7 +5501,7 @@ class OwnerctlTest(unittest.TestCase):
             with self.subTest(argv=argv):
                 code, error, calls = self.run_main(argv)
                 self.assertEqual(code, 2)
-                self.assertIn("the only command is: attach", error)
+                self.assertIn("the only commands are: attach, publish", error)
                 self.assertEqual(calls, [])
                 result = subprocess.run(
                     [sys.executable, "-I", str(OWNERCTL), *argv],
