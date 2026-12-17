@@ -6,6 +6,8 @@ export interface ApprovalDisplay {
   command?: string;
   file_path?: string;
   diff?: string;
+  /** Part of the request was cut: it cannot be approved. */
+  truncated?: boolean;
 }
 
 export interface ApprovalRecord {
@@ -53,6 +55,7 @@ function displayOf(text: string): ApprovalDisplay {
       const part = (value as Record<string, unknown>)[key];
       if (typeof part === "string") shown[key] = part;
     }
+    if ((value as Record<string, unknown>)["truncated"] === true) shown.truncated = true;
     return shown;
   } catch {
     return {};
@@ -203,6 +206,21 @@ export class ApprovalStore {
         .prepare(
           "UPDATE approvals SET status = 'expired', decided_at = ?, decision_message = ? " +
             "WHERE id = ? AND status = 'pending'",
+        )
+        .run(at, note, id).changes === 1
+    );
+  }
+
+  /**
+   * Withdraws an answer that never reached the agent: it was recorded, but nobody heard it,
+   * so it must not stand as an approval. False when the request was not answered.
+   */
+  voidAnswer(id: string, at: string, note: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "UPDATE approvals SET status = 'expired', decided_at = ?, decision_message = ? " +
+            "WHERE id = ? AND status IN ('approved', 'denied')",
         )
         .run(at, note, id).changes === 1
     );

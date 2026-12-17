@@ -17,6 +17,7 @@ import {
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import type { NotifyRequest } from "../notify/ntfy.js";
+import { scrubName } from "../chat/sanitize.js";
 import { redactText } from "../redact.js";
 import { ApprovalStore, toDto, type ApprovalDisplay, type ApprovalRecord } from "./store.js";
 
@@ -27,6 +28,14 @@ const DENIED_MESSAGE = "Denied by the owner";
 export const TERMINAL_WAIT_MS = 5 * 60 * 1000;
 /** Requests of one session that may wait at once; more are denied unasked. */
 export const MAX_PENDING_PER_SESSION = 20;
+/**
+ * Hooks of terminal sessions that wait for an answer at once. A waiting hook holds one
+ * connection of the agent socket (32 in all), so these stay well below it: the `Activity`,
+ * `Notification` and `Stop` hooks of every session must always find a free one. A request
+ * over either limit is not kept and the hook says nothing, so the terminal asks as it always did.
+ */
+export const MAX_TERMINAL_WAITERS_PER_SESSION = 2;
+export const MAX_TERMINAL_WAITERS = 12;
 const MAX_TOOL_CHARS = 100;
 
 export interface ApprovalAnswer {
@@ -43,7 +52,7 @@ export interface ApprovalContext {
 
 export type DecideOutcome =
   | { ok: true; approval: ApprovalDto }
-  | { ok: false; status: 404 | 409 | 410 | 503; error: string; approval?: ApprovalDto };
+  | { ok: false; status: 404 | 409 | 410 | 502 | 503; error: string; approval?: ApprovalDto };
 
 export type TerminalAnswer = { decision: "allow" | "deny" | "none"; message?: string };
 
@@ -55,6 +64,7 @@ export interface OpenRequest {
   tool: string;
   /** Already cleaned of credentials and cut. */
   summary: string;
+  /** What the card shows. `truncated`: some of it was cut, so the request cannot be approved. */
   display: ApprovalDisplay;
   guardWarning: boolean;
 }
@@ -88,6 +98,7 @@ export interface ApprovalServiceOptions {
 }
 
 interface Waiter {
+  sessionId: string;
   resolve: (answer: TerminalAnswer) => void;
 }
 
@@ -149,8 +160,15 @@ export class ApprovalService {
 
   /** Stores a request, arms its timer and tells the owner's phone. The same request twice is one. */
   open(request: OpenRequest): OpenOutcome {
+    // Holt is stopping: the database is about to close and nobody is left to answer.
+    if (this.closed) return { ok: false, reason: "failed" };
     const existing = this.store.byRequest(request.sessionId, request.requestId);
     if (existing !== undefined) return { ok: true, approval: existing, created: false };
+    if (request.source === "terminal" && !this.canWait(request.sessionId)) {
+      return { ok: false, reason: "too_many" };
+    }
+    // Requests that ran out of time do not count against the limit.
+    this.sweep();
     if (this.store.pending(request.sessionId).length >= MAX_PENDING_PER_SESSION) {
       return { ok: false, reason: "too_many" };
     }
@@ -160,7 +178,8 @@ export class ApprovalService {
         ? Math.min(this.options.timeoutMs, TERMINAL_WAIT_MS)
         : this.options.timeoutMs;
     const id = this.options.newId?.() ?? `apr_${randomBytes(12).toString("hex")}`;
-    const tool = plain(request.tool, MAX_TOOL_CHARS);
+    // The agent names its tool: nothing that looks like a credential is kept or sent on.
+    const tool = plain(scrubName(request.tool), MAX_TOOL_CHARS);
     try {
       this.store.insert({
         id,
@@ -309,7 +328,11 @@ export class ApprovalService {
     this.disarm(approval.id);
     const delivered = this.deliver(approval, { allow, message });
     const dispatchMs = Math.max(0, this.now() - receivedAt);
-    if (approval.source === "chat" && delivered) {
+    if (!delivered) {
+      // Nobody heard the answer. It must not stand as an approval the agent never got.
+      return this.undelivered(approval, body.decision, dispatchMs);
+    }
+    if (approval.source === "chat") {
       this.resuming.set(approval.session_id, {
         approvalId: approval.id,
         tool: approval.tool,
@@ -322,21 +345,49 @@ export class ApprovalService {
         actor: "system",
         action: "approval.resumed",
         target: approval.session_id,
-        result: delivered ? "ok" : "error",
+        result: "ok",
         detail: {
           approval_id: approval.id,
           session_id: approval.session_id,
           tool: approval.tool,
           decision: body.decision,
           dispatch_ms: dispatchMs,
-          resume_ms: delivered ? dispatchMs : null,
-          delivered,
+          resume_ms: dispatchMs,
+          delivered: true,
         },
       });
     }
     const decided = this.store.get(approval.id) ?? approval;
     this.options.changed(decided);
     return { ok: true, approval: toDto(decided) };
+  }
+
+  /** An answer was recorded and then could not be handed over: say so and withdraw it. */
+  private undelivered(
+    approval: ApprovalRecord,
+    decision: "approve" | "deny",
+    dispatchMs: number,
+  ): DecideOutcome {
+    const at = this.now();
+    this.store.voidAnswer(approval.id, this.iso(at), "The agent did not receive the answer");
+    this.options.audit({
+      actor: "system",
+      action: "approval.resumed",
+      target: approval.session_id,
+      result: "error",
+      detail: {
+        approval_id: approval.id,
+        session_id: approval.session_id,
+        tool: approval.tool,
+        decision,
+        dispatch_ms: dispatchMs,
+        resume_ms: null,
+        delivered: false,
+      },
+    });
+    const current = this.store.get(approval.id) ?? approval;
+    this.options.changed(current);
+    return { ok: false, status: 502, error: "not delivered", approval: toDto(current) };
   }
 
   private refuse(
@@ -494,6 +545,17 @@ export class ApprovalService {
     for (const approval of this.store.pending(sessionId)) this.expireOne(approval, note, false);
   }
 
+  /**
+   * The agent withdrew one request (it was cancelled): closed without an answer to the
+   * agent, which no longer asks. Nothing happens for a request that was answered already.
+   */
+  expireRequest(sessionId: string, requestId: string, note: string): void {
+    const approval = this.store.byRequest(sessionId, requestId);
+    if (approval !== undefined && approval.status === "pending") {
+      this.expireOne(approval, note, false);
+    }
+  }
+
   /** Holt started: no runner and no hook of an earlier run is left to hear an answer. */
   expireOrphans(note: string): void {
     for (const approval of this.store.pending()) this.expireOne(approval, note, false);
@@ -506,33 +568,58 @@ export class ApprovalService {
    * the request expired or the hook stopped waiting (`signal`), and never with an
    * answer the owner did not give.
    */
+  /** Whether one more hook of this session may wait: see MAX_TERMINAL_WAITERS. */
+  private canWait(sessionId: string): boolean {
+    if (this.waiters.size >= MAX_TERMINAL_WAITERS) return false;
+    let mine = 0;
+    for (const waiter of this.waiters.values()) if (waiter.sessionId === sessionId) mine += 1;
+    return mine < MAX_TERMINAL_WAITERS_PER_SESSION;
+  }
+
   waitForDecision(approval: ApprovalRecord, signal?: AbortSignal): Promise<TerminalAnswer> {
     return new Promise<TerminalAnswer>((resolve) => {
+      if (this.closed) {
+        resolve({ decision: "none" });
+        return;
+      }
       const current = this.store.get(approval.id);
       if (current === undefined || current.status !== "pending") {
         resolve({ decision: "none" });
         return;
       }
-      this.waiters.set(approval.id, { resolve });
-      signal?.addEventListener(
-        "abort",
-        () => {
-          // The hook went away: the terminal's prompt is what the owner has now.
-          const waiting = this.store.get(approval.id);
-          if (waiting !== undefined && waiting.status === "pending") {
-            this.expireOne(waiting, "The terminal stopped waiting", false);
-          }
-          this.waiters.delete(approval.id);
-          resolve({ decision: "none" });
-        },
-        { once: true },
-      );
+      const onAbort = (): void => {
+        // Holt is stopping: close() has answered every waiter, and the database may be shut.
+        if (this.closed) return;
+        // The hook went away: the terminal's prompt is what the owner has now.
+        const waiting = this.store.get(approval.id);
+        if (waiting !== undefined && waiting.status === "pending") {
+          this.expireOne(waiting, "The terminal stopped waiting", false);
+        }
+        this.waiters.delete(approval.id);
+        settle({ decision: "none" });
+      };
+      // Every way a wait ends comes through here, so the listener never outlives it.
+      const settle = (answer: TerminalAnswer): void => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(answer);
+      };
+      this.waiters.set(approval.id, { sessionId: approval.session_id, resolve: settle });
+      if (signal?.aborted === true) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
+  /**
+   * Holt is stopping. Every hook still waiting is answered `none` (the terminal's own prompt
+   * takes over) so no request is left open for the database to close under, and nothing
+   * new is kept or waited for.
+   */
   close(): void {
     this.closed = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    const waiting = [...this.waiters.values()];
+    this.waiters.clear();
+    for (const waiter of waiting) waiter.resolve({ decision: "none" });
   }
 }

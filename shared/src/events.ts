@@ -77,6 +77,16 @@ export const chatEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("error"), message: z.string() }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;
+
+/**
+ * The agent withdrew a request for permission (it was cancelled, or its turn ended). Not a
+ * chat event: Holt closes the request and neither stores nor shows this line.
+ */
+export const permissionCancelledSchema = z.strictObject({
+  type: z.literal("permission_cancelled"),
+  id: z.string().max(200),
+});
+export type PermissionCancelled = z.infer<typeof permissionCancelledSchema>;
 export type ChatEventType = ChatEvent["type"];
 
 export const CHAT_EVENT_TYPES: readonly ChatEventType[] = [

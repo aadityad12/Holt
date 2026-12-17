@@ -110,6 +110,11 @@ export interface SessionManagerOptions {
   audit: AuditFn;
   config: HoltConfig["sessions"];
   providers: Providers;
+  /**
+   * Where the requests for approval of a session are kept. When a session ends, what it was
+   * still asking can no longer be answered: they expire and every waiting hook is released.
+   */
+  approvals?: { expireSession(sessionId: string, note: string): void };
   /** Where the clones are; the agent finds it as `OSS_CONTRIB_DIR`. */
   contribDir?: string;
   now?: () => number;
@@ -1248,6 +1253,15 @@ export class SessionManager {
     this.options.registry.release(row.key, row.id);
     // The agent's hook token stops working with its session.
     this.tokens.revoke(id);
+    // What it was still asking can no longer be answered, and its waiting hook is let go.
+    try {
+      this.options.approvals?.expireSession(id, "The session ended");
+    } catch (error) {
+      this.options.logger?.warn(
+        { err: error, session_id: id },
+        "the requests for approval of an ended session could not be closed",
+      );
+    }
     this.viewers.delete(id);
     this.ownChecked.delete(id);
     this.warned.delete(id);

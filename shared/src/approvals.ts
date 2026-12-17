@@ -23,6 +23,9 @@ export const APPROVAL_COMMAND_MAX_BYTES = 8 * 1024;
 export const APPROVAL_PATH_MAX_BYTES = 1024;
 /** What the card tells the owner when the guard will refuse an action even if approved. */
 export const APPROVAL_GUARD_NOTE = "the guard will block this";
+/** What the card tells the owner when a request is cut. */
+export const APPROVAL_TRUNCATED_NOTE =
+  "This request was truncated and is not shown in full — inspect in the terminal or deny.";
 
 export const APPROVAL_STATUSES = ["pending", "approved", "denied", "expired"] as const;
 export const approvalStatusSchema = z.enum(APPROVAL_STATUSES);
@@ -48,6 +51,11 @@ export const approvalSchema = z.strictObject({
   diff: z.string().optional(),
   /** The input mentions an action the guard blocks (a GitHub write, `git push`). */
   guard_warning: z.boolean(),
+  /**
+   * Part of the request was cut and is not shown in full: the card says so and cannot be
+   * approved, because the owner would be approving text they cannot read.
+   */
+  truncated: z.boolean().optional(),
   status: approvalStatusSchema,
   /** The owner's note of a denial, or why a request expired. */
   decision_message: z.string().nullable(),

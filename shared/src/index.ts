@@ -162,6 +162,7 @@ export {
   APPROVAL_PATH_MAX_BYTES,
   APPROVAL_SOURCES,
   APPROVAL_STATUSES,
+  APPROVAL_TRUNCATED_NOTE,
   approvalResponseSchema,
   approvalSchema,
   approvalSourceSchema,
@@ -191,12 +192,14 @@ export {
   chatEventSchema,
   chatPath,
   chatServerMessageSchema,
+  permissionCancelledSchema,
   storedChatEventSchema,
   truncateUtf8,
   type ChatClientMessage,
   type ChatEvent,
   type ChatEventType,
   type ChatServerMessage,
+  type PermissionCancelled,
   type StoredChatEvent,
 } from "./events.js";
 

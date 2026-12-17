@@ -10,6 +10,8 @@
  * is its startup config, `{"mode","command","args","env"}`; no prompt is ever an argument.
  * Later lines are `user_message`, `permission_response` and `cancel`. Each stdout line is one
  * normalized event (shared/src/events.ts). An event type it does not know is logged and skipped.
+ * One more line is not an event of the chat: `permission_cancelled {id}`, printed when claude
+ * withdraws a request for permission (`control_cancel_request`), so Holt closes it too.
  */
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -173,6 +175,14 @@ export function mapLine(msg, pending) {
       ...displayOf(msg.request.tool_name, msg.request.input),
     };
     return [ask, { type: "status", state: "waiting" }];
+  }
+  // claude withdrew a request it had asked (the turn was interrupted, or the tool call is no
+  // longer wanted): no answer can reach it now, so Holt is told to close the request.
+  if (msg?.type === "control_cancel_request") {
+    if (typeof msg.request_id === "string" && pending.delete(msg.request_id)) {
+      return [{ type: "permission_cancelled", id: msg.request_id }];
+    }
+    return [];
   }
   if (msg?.type === "system") return [];
   return undefined; // not one we know

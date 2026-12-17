@@ -33,7 +33,7 @@ import type { ViewerSink } from "../terminal/shared-terminal.js";
 import { ViewerRegistry, type ViewerHost, type ViewerLease } from "../terminal/viewers.js";
 import { redactText } from "../redact.js";
 import type { ChatLauncher, ChatProcess } from "./process.js";
-import { parseRunnerLine, sanitizeEvent } from "./sanitize.js";
+import { parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
 import { ChatStore } from "./store.js";
 
 export const CHAT_MAX_VIEWERS = 5;
@@ -58,7 +58,10 @@ export interface ChatServiceOptions {
    * Where a runner's request for permission is kept and answered (the owner's phone).
    * Without it a request is shown and nobody can answer it: the runner waits.
    */
-  approvals?: Pick<ApprovalService, "open" | "list" | "noteAgentActivity" | "expireSession">;
+  approvals?: Pick<
+    ApprovalService,
+    "open" | "list" | "noteAgentActivity" | "expireSession" | "expireRequest"
+  >;
   maxViewers?: number;
   now?: () => number;
   /** Tests only: fewer stored events than the real limit. */
@@ -105,6 +108,15 @@ interface Live {
   queue: string[];
   sinks: Map<string, ViewerSink>;
 }
+
+/** What the agent does once it has been answered: the first of these shows it went on. */
+const RESUME_EVENTS: ReadonlySet<ChatEvent["type"]> = new Set([
+  "tool_use",
+  "tool_result",
+  "assistant_text",
+  "assistant_thinking_summary",
+  "result",
+]);
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 const plain = (text: string, max: number): string =>
@@ -236,6 +248,16 @@ export class ChatService implements ChatBackend {
         this.options.logger?.warn({ type: parsed.type }, "the chat runner sent an unknown event");
         return;
       }
+      if (parsed.kind === "cancelled") {
+        type = "permission_cancelled";
+        // The agent withdrew the request: it is over, and the agent is not told anything.
+        this.options.approvals?.expireRequest(
+          live.id,
+          parsed.id,
+          "The agent cancelled the request",
+        );
+        return;
+      }
       type = parsed.event.type;
       this.record(live, parsed.event);
     } catch (error) {
@@ -280,10 +302,8 @@ export class ChatService implements ChatBackend {
       // `result` that is dropped would leave the chat waiting for ever.
       this.fault(live, "record", event.type, error);
     }
-    if (event.type !== "status" && event.type !== "user_message") {
-      // Whatever the agent does after an answer shows it went on.
-      this.options.approvals?.noteAgentActivity(live.id);
-    }
+    // Only what the agent does after an answer shows it went on: not its next request.
+    if (RESUME_EVENTS.has(event.type)) this.options.approvals?.noteAgentActivity(live.id);
     switch (event.type) {
       case "tool_use":
         this.options.audit({
@@ -315,6 +335,8 @@ export class ChatService implements ChatBackend {
       case "result":
         live.turns += 1;
         live.working = false;
+        // The turn is over: a request still open belongs to it and can no longer be answered.
+        this.options.approvals?.expireSession(live.id, "The turn ended");
         this.drain(live);
         break;
       default:
@@ -340,14 +362,22 @@ export class ChatService implements ChatBackend {
       ...(event.diff === undefined ? {} : { diff: event.diff }),
     };
     // Read before anything is cut: the whole input, as the guard would read it.
-    const guardWarning = mentionsGuardedAction(`${raw.command ?? ""}\n${raw.input_summary}`);
+    const guardWarning = mentionsGuardedAction(raw.tool, raw.input_summary);
+    // Anything cut cannot be approved: the owner would approve what they cannot read. The
+    // summary counts only when nothing else is shown.
+    const shown = display.command ?? display.file_path ?? display.diff;
+    const truncated =
+      (display.command !== undefined && wasCut(display.command)) ||
+      (display.file_path !== undefined && wasCut(display.file_path)) ||
+      (display.diff !== undefined && wasCut(display.diff)) ||
+      (shown === undefined && wasCut(event.input_summary));
     const opened = approvals.open({
       sessionId: live.id,
       requestId: event.id,
       source: "chat",
       tool: event.tool,
       summary: event.input_summary,
-      display,
+      display: truncated ? { ...display, truncated: true } : display,
       guardWarning,
     });
     if (!opened.ok) {
@@ -372,19 +402,18 @@ export class ChatService implements ChatBackend {
   respondPermission(approval: ApprovalRecord, answer: ApprovalAnswer): boolean {
     const live = this.live.get(approval.session_id);
     if (live === undefined || live.dead || live.stopping) return false;
-    live.proc.write({
+    return live.proc.write({
       type: "permission_response",
       id: approval.request_id,
       allow: answer.allow,
       ...(answer.message === undefined ? {} : { message: answer.message }),
     });
-    return true;
   }
 
   /** Whether a runner of the session is alive to hear an answer. */
   canRespond(approval: ApprovalRecord): boolean {
     const live = this.live.get(approval.session_id);
-    return live !== undefined && !live.dead && !live.stopping;
+    return live !== undefined && !live.dead && !live.stopping && live.proc.writable();
   }
 
   /** A request was made, answered or expired: every viewer of its session sees it at once. */
@@ -574,6 +603,8 @@ export class ChatService implements ChatBackend {
   ): void {
     if (message.type === "cancel") {
       if (!live.dead) live.proc.write({ type: "cancel" });
+      // "Stop" ends what the turn asked: the agent drops its requests, so none can be answered now.
+      this.options.approvals?.expireSession(live.id, "The turn was stopped");
       return;
     }
     const bytes = Buffer.byteLength(message.text, "utf8");

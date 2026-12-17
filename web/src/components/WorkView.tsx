@@ -355,6 +355,7 @@ export function WorkView({
           {/* A terminal session has no chat to ask in: its requests for approval are here. */}
           {session === null || chat ? null : (
             <SessionApprovals
+              key={sessionId}
               sessionId={sessionId}
               active={isActiveSessionStatus(session.status)}
               onUnauthorized={onUnauthorized}

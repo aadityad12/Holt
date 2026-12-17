@@ -29,7 +29,11 @@ input. After reporting the event as above, the hook asks Holt to put the request
 owner's phone and waits for the answer, up to PERMISSION_WAIT_SECONDS (5 minutes):
 
     POST http://localhost/internal/permission-request
-    {"session_id": "...", "tool_name": "...", "tool_input": {...}}
+    {"session_id": "...", "tool_name": "...", "tool_input": {...}, "truncated"?: true}
+
+A request that is too big is cut to fit. A cut is never silent: the text ends in
+"…[truncated]" and the request says `"truncated": true`, so Holt shows the owner that it is
+not shown in full and the owner can deny it, never approve it.
 
 Holt answers {"decision": "allow" | "deny" | "none", "message"?}. Only an `allow` or
 a `deny` the owner gave is printed, as Claude Code's PermissionRequest decision:
@@ -71,6 +75,11 @@ MAX_MESSAGE_CHARS = 200
 MAX_REQUEST_BYTES = 120 * 1024
 MAX_DENY_MESSAGE_CHARS = 500
 MAX_TOOL_NAME_CHARS = 200
+# What ends a text that was cut (Holt reads the same words: server/src/chat/sanitize.ts).
+CUT_MARK = "\u2026[truncated]"
+MAX_LIST_ITEMS = 200
+MAX_OBJECT_KEYS = 64
+MAX_KEY_CHARS = 100
 SESSION_ID = re.compile(r"holt-[0-9a-f]{8}")
 SESSION_TOKEN = re.compile(r"hst_[0-9a-f]{64}")
 
@@ -140,26 +149,52 @@ def send(
         connection.close()
 
 
-def shrink(value: object, limit: int, depth: int = 0) -> object:
-    """`value` with every text cut to `limit` characters and every list or object kept short."""
+def shrink(value: object, limit: int, depth: int = 0, cut: list[bool] | None = None) -> object:
+    """`value` with every text cut to `limit` characters and every list or object kept short.
+
+    A cut is never silent: the text ends in CUT_MARK, a list or object that lost items gets
+    one more saying so, and `cut[0]` is set, so the request is sent as `truncated`."""
+    if cut is None:
+        cut = [False]
     if isinstance(value, str):
-        return value[:limit]
+        if len(value) <= limit:
+            return value
+        cut[0] = True
+        return value[:limit] + CUT_MARK
     if depth >= 6:
-        return None
+        cut[0] = True
+        return CUT_MARK
     if isinstance(value, list):
-        return [shrink(item, limit, depth + 1) for item in value[:200]]
+        items = [shrink(item, limit, depth + 1, cut) for item in value[:MAX_LIST_ITEMS]]
+        if len(value) > MAX_LIST_ITEMS:
+            cut[0] = True
+            items.append(CUT_MARK)
+        return items
     if isinstance(value, dict):
-        return {
-            str(key)[:100]: shrink(item, limit, depth + 1)
-            for key, item in list(value.items())[:64]
-        }
+        entries = list(value.items())
+        shown: dict[str, object] = {}
+        for key, item in entries[:MAX_OBJECT_KEYS]:
+            name = str(key)
+            if len(name) > MAX_KEY_CHARS:
+                cut[0] = True
+                name = name[:MAX_KEY_CHARS] + CUT_MARK
+            shown[name] = shrink(item, limit, depth + 1, cut)
+        if len(entries) > MAX_OBJECT_KEYS:
+            cut[0] = True
+            shown[CUT_MARK] = CUT_MARK
+        return shown
     if isinstance(value, (int, float, bool)) or value is None:
         return value
-    return None
+    # Something JSON cannot hold: not shown, so not whole.
+    cut[0] = True
+    return CUT_MARK
 
 
 def permission_body(session_id: str, stdin: bytes) -> bytes | None:
-    """The request for Holt: the tool and its input, cut to fit. None when stdin names no tool."""
+    """The request for Holt: the tool and its input, cut to fit. None when stdin names no tool.
+
+    Whatever was cut sets `"truncated": true`, so the owner is told the request is not shown
+    in full and cannot approve it."""
     try:
         event = json.loads(stdin.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -170,14 +205,15 @@ def permission_body(session_id: str, stdin: bytes) -> bytes | None:
     if not isinstance(tool, str) or not tool:
         return None
     for limit in (16384, 4096, 512, 0):
-        body = json.dumps(
-            {
-                "session_id": session_id,
-                "tool_name": tool[:MAX_TOOL_NAME_CHARS],
-                "tool_input": shrink(event.get("tool_input"), limit),
-            },
-            ensure_ascii=True,
-        ).encode("ascii")
+        cut = [len(tool) > MAX_TOOL_NAME_CHARS]
+        request: dict[str, object] = {
+            "session_id": session_id,
+            "tool_name": tool[:MAX_TOOL_NAME_CHARS],
+            "tool_input": shrink(event.get("tool_input"), limit, 0, cut),
+        }
+        if cut[0]:
+            request["truncated"] = True
+        body = json.dumps(request, ensure_ascii=True).encode("ascii")
         if len(body) <= MAX_REQUEST_BYTES:
             return body
     return None

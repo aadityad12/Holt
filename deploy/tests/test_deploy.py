@@ -722,7 +722,43 @@ class HoltHookPermissionTest(unittest.TestCase):
         sent = json.loads(body)
         self.assertEqual(sent["tool_name"], "Write")
         self.assertEqual(sent["tool_input"]["file_path"], "a.txt")
-        self.assertLessEqual(len(sent["tool_input"]["content"]), 16384)
+        self.assertLessEqual(len(sent["tool_input"]["content"]), 16384 + 20)
+        # Never silent: marked in the text and in the request.
+        self.assertTrue(sent["tool_input"]["content"].endswith("\u2026[truncated]"))
+        self.assertIs(sent["truncated"], True)
+
+    def test_a_request_that_fits_is_not_marked_truncated(self) -> None:
+        server = self.server_for({"decision": "none"})
+        self.run_permission(server)
+        self.assertNotIn("truncated", json.loads(server.requests[1][2]))
+        self.assertNotIn(b"truncated", server.requests[1][2])
+
+    def test_every_cut_is_marked_and_flagged(self) -> None:
+        hook = load_script_module("holt_hook_shrink", HOLT_HOOK)
+        mark = hook.CUT_MARK
+        for label, value in (
+            ("text", "x" * 20),
+            ("list", list(range(300))),
+            ("object", {f"k{i}": 1 for i in range(100)}),
+            ("key", {"k" * 300: 1}),
+            ("depth", {"a": {"b": {"c": {"d": {"e": {"f": {"g": 1}}}}}}}),
+        ):
+            with self.subTest(label):
+                cut = [False]
+                shown = hook.shrink(value, 10, 0, cut)
+                self.assertTrue(cut[0])
+                self.assertIn(mark, json.dumps(shown, ensure_ascii=False))
+        whole = [False]
+        self.assertEqual(hook.shrink({"a": ["bb", 1, None, True]}, 10, 0, whole), {"a": ["bb", 1, None, True]})
+        self.assertFalse(whole[0])
+
+    def test_a_tool_name_that_was_cut_is_flagged(self) -> None:
+        stdin = json.dumps({"tool_name": "T" * 300, "tool_input": {}}).encode()
+        server = self.server_for({"decision": "none"})
+        self.run_permission(server, stdin)
+        sent = json.loads(server.requests[1][2])
+        self.assertEqual(len(sent["tool_name"]), 200)
+        self.assertIs(sent["truncated"], True)
 
     def test_the_other_events_still_never_wait_or_print(self) -> None:
         server = self.server_for({"decision": "allow"})

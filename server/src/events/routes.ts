@@ -62,6 +62,8 @@ const permissionRequestSchema = z.strictObject({
   session_id: z.string().refine(isSessionId, { error: "not a session id" }),
   tool_name: z.string().min(1).max(200),
   tool_input: z.unknown().optional(),
+  /** The hook cut the input to send it: the owner is told, and cannot approve what is hidden. */
+  truncated: z.boolean().optional(),
 });
 
 const CLIENT_ERROR_BODY = '{"error":"bad_request"}';
@@ -256,8 +258,10 @@ export function buildAgentApp(deps: AgentAppDependencies): HoltApp {
         }
         // A chat session asks through its own chat. The hook runs for it too and says nothing.
         if (session.kind !== "terminal") return { decision: "none" };
-        const { tool_name: tool, tool_input: input } = parsed.data;
-        const view = viewOfToolInput(tool, input);
+        // The hook is gone already (it timed out, or Holt is stopping): nothing to ask about.
+        if (reply.raw.destroyed || request.raw.socket.destroyed) return { decision: "none" };
+        const { tool_name: tool, tool_input: input, truncated } = parsed.data;
+        const view = viewOfToolInput(tool, input, truncated === true);
         const opened = approvals.service.open({
           sessionId,
           requestId: `term-${randomBytes(9).toString("hex")}`,
@@ -265,7 +269,7 @@ export function buildAgentApp(deps: AgentAppDependencies): HoltApp {
           tool,
           summary: view.summary,
           display: view.display,
-          guardWarning: mentionsGuardedAction(view.raw),
+          guardWarning: mentionsGuardedAction(tool, input),
         });
         // Not kept: the terminal asks as it always did.
         if (!opened.ok) return { decision: "none" };

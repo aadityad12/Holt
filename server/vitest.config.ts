@@ -5,6 +5,6 @@ export default defineConfig({
   resolve: { conditions: [...sharedConfig.resolve.conditions] },
   test: {
     pool: sharedConfig.pool,
-    exclude: [...configDefaults.exclude, NEEDS_OSS_SCOUT],
+    exclude: [...configDefaults.exclude, ...NEEDS_OSS_SCOUT],
   },
 });

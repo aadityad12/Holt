@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { Secret, type FetchLike } from "../src/credentials.js";
 import {
+  APPROVAL_SESSION_BURST,
+  APPROVAL_SESSION_WINDOW_MS,
+  MAX_APPROVALS_PER_HOUR,
   MAX_PER_HOUR,
   NOTIFICATION_KINDS,
   NtfyNotifier,
@@ -224,5 +227,88 @@ describe("the approval notification", () => {
     await expect(notifier.notify(other)).resolves.toBe("sent");
     // The same request again is the same notification.
     await expect(notifier.notify(approval("chat"))).resolves.toBe("throttled");
+  });
+
+  const numbered = (session: string, index: number) => ({
+    kind: "approval" as const,
+    sessionId: session,
+    key: "o/r#7",
+    approval: {
+      id: `apr_${index.toString(16).padStart(24, "0")}`,
+      tool: "Bash",
+      source: "chat" as const,
+    },
+  });
+
+  it("holds no credential, however the tool is called", async () => {
+    const { notifier, calls } = setup();
+    const names = [
+      ["ghp", "a".repeat(36)].join("_"),
+      ["tk", "b".repeat(30)].join("_"),
+      ["sk", "c".repeat(30)].join("-"),
+      ["hst", "d".repeat(64)].join("_"),
+    ];
+    for (const [index, name] of names.entries()) {
+      const request = numbered(`holt-0000000${index}`, index);
+      await notifier.notify({
+        ...request,
+        approval: { ...request.approval, tool: `mcp__${name}` },
+      });
+    }
+    expect(calls).toHaveLength(names.length);
+    const sent = JSON.stringify(calls.map((call) => call.init.body));
+    for (const name of names) expect(sent).not.toContain(name.slice(4));
+  });
+
+  it("has a budget of its own: a session asking again and again cannot use up the others", async () => {
+    const { notifier, advance } = setup();
+    const outcomes: string[] = [];
+    // A busy session asks far more often than it may push.
+    for (let index = 0; index < 40; index += 1) {
+      outcomes.push(await notifier.notify(numbered("holt-0000000a", index)));
+    }
+    expect(outcomes.filter((outcome) => outcome === "sent")).toHaveLength(APPROVAL_SESSION_BURST);
+    expect(outcomes.filter((outcome) => outcome === "throttled")).toHaveLength(
+      40 - APPROVAL_SESSION_BURST,
+    );
+    // Another session still gets its own, and so do the routine ones.
+    await expect(notifier.notify(numbered("holt-0000000b", 100))).resolves.toBe("sent");
+    for (let index = 0; index < MAX_PER_HOUR; index += 1) {
+      await expect(
+        notifier.notify({
+          kind: "waiting",
+          sessionId: `holt-${index.toString(16).padStart(8, "0")}`,
+          key: "o/r#7",
+        }),
+      ).resolves.toBe("sent");
+    }
+    await expect(
+      notifier.notify({ kind: "waiting", sessionId: "holt-ffffffff", key: "o/r#7" }),
+    ).resolves.toBe("dropped");
+    // The window passes, and the busy session may push again.
+    advance(APPROVAL_SESSION_WINDOW_MS + 1);
+    await expect(notifier.notify(numbered("holt-0000000a", 200))).resolves.toBe("sent");
+  });
+
+  it("is limited in all, and never eats the budget of waiting and finished", async () => {
+    const { notifier, advance } = setup();
+    let sent = 0;
+    for (let index = 0; sent < MAX_APPROVALS_PER_HOUR; index += 1) {
+      const session = `holt-${(index % 50).toString(16).padStart(8, "0")}`;
+      if (index % 50 === 0 && index > 0) advance(APPROVAL_SESSION_WINDOW_MS + 1);
+      if ((await notifier.notify(numbered(session, index))) === "sent") sent += 1;
+    }
+    advance(APPROVAL_SESSION_WINDOW_MS + 1);
+    await expect(notifier.notify(numbered("holt-00000100", 9999))).resolves.toBe("dropped");
+    // Every routine notification of the hour is still there to be sent.
+    for (let index = 0; index < MAX_PER_HOUR; index += 1) {
+      await expect(
+        notifier.notify({
+          kind: "finished",
+          sessionId: `holt-${(0x1000 + index).toString(16).padStart(8, "0")}`,
+          key: "o/r#7",
+        }),
+      ).resolves.toBe("sent");
+    }
   });
 });

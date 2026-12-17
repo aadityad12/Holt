@@ -10,6 +10,7 @@
 import {
   APPROVAL_GUARD_NOTE,
   APPROVAL_MESSAGE_MAX_CHARS,
+  APPROVAL_TRUNCATED_NOTE,
   type ApprovalDto,
   type ApprovalStatus,
 } from "@holt/shared";
@@ -64,6 +65,8 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
   const [problem, setProblem] = useState("");
   const element = useRef<HTMLDivElement | null>(null);
   const pending = approval.status === "pending";
+  // Part of the request is hidden: it can be denied, never approved.
+  const truncated = approval.truncated === true;
 
   // A tap on the notification opens the chat at `#approval-<id>`: this is the card to show.
   useEffect(() => {
@@ -72,27 +75,34 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
     }
   }, [approval.id]);
 
+  const unauthorized = onUnauthorized === undefined ? {} : { onUnauthorized };
+
   const answer = async (decision: "approve" | "deny", message?: string): Promise<void> => {
     if (busy) return;
     setBusy(true);
     setProblem("");
     try {
-      const done = await postApproval(approval.id, {
-        decision,
-        sessionId: approval.session_id,
-        ...(message === undefined || message.trim() === "" ? {} : { message: message.trim() }),
-      });
+      const done = await postApproval(
+        approval.id,
+        {
+          decision,
+          sessionId: approval.session_id,
+          ...(message === undefined || message.trim() === "" ? {} : { message: message.trim() }),
+        },
+        unauthorized,
+      );
       onUpdate(done.approval);
       setNoting(false);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized?.();
-        return;
-      }
-      if (error instanceof ApiResponseError && (error.status === 409 || error.status === 410)) {
+      // The request layer has called `onUnauthorized` already (or sent the owner to sign in).
+      if (error instanceof UnauthorizedError) return;
+      if (
+        error instanceof ApiResponseError &&
+        (error.status === 409 || error.status === 410 || error.status === 502)
+      ) {
         // Answered elsewhere or out of time: show where the request really stands.
         try {
-          const listed = await fetchApprovals(approval.session_id);
+          const listed = await fetchApprovals(approval.session_id, unauthorized);
           const current = listed.approvals.find((other) => other.id === approval.id);
           if (current !== undefined) {
             onUpdate(current);
@@ -101,7 +111,8 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
         } catch {
           /* Fall back to what the refusal says. */
         }
-        if (error.status === 410) onUpdate({ ...approval, status: "expired" });
+        if (error.status === 410 || error.status === 502)
+          onUpdate({ ...approval, status: "expired" });
         else setProblem("Someone already answered this.");
         return;
       }
@@ -142,6 +153,11 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
           Note: {APPROVAL_GUARD_NOTE}, even if you approve it.
         </p>
       ) : null}
+      {truncated && pending ? (
+        <p className="approval-truncated" role="alert">
+          {APPROVAL_TRUNCATED_NOTE}
+        </p>
+      ) : null}
       <Request approval={approval} />
       {approval.status === "denied" && approval.decision_message !== null ? (
         <p className="approval-note">
@@ -156,7 +172,8 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
           <button
             type="button"
             className="btn-primary approval-approve"
-            disabled={busy}
+            disabled={busy || truncated}
+            title={truncated ? "Not shown in full: it cannot be approved" : undefined}
             onClick={() => void answer("approve")}
           >
             Approve once

@@ -499,6 +499,7 @@ export async function startServer(
       db,
       runner: sessionRunner,
       chat,
+      approvals,
       workspaces,
       registry: activeWork,
       agentctl: clones,

@@ -202,6 +202,62 @@ describe("ApprovalCard", () => {
     expect(again.mock.calls[0]?.[0]).toMatchObject({ status: "denied" });
   });
 
+  it("a request that was cut says so, and cannot be approved, only denied", async () => {
+    const calls = fakeFetch(
+      json(200, { approval: approval({ status: "denied", truncated: true }) }),
+    );
+    const onUpdate = vi.fn();
+    render(<ApprovalCard approval={approval({ truncated: true })} onUpdate={onUpdate} />);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "This request was truncated and is not shown in full — inspect in the terminal or deny.",
+    );
+    const approve = screen.getByText("Approve once") as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    fireEvent.click(approve);
+    expect(calls).toEqual([]);
+    expect((screen.getByText("Deny") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByText("Deny with message") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByText("Deny"));
+    await waitFor(() => expect(onUpdate).toHaveBeenCalled());
+    expect(calls[0]?.body).toEqual({ decision: "deny", sessionId: SESSION });
+  });
+
+  it("a whole request has no warning and an Approve once that works", () => {
+    render(<ApprovalCard approval={approval()} onUpdate={vi.fn()} />);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByText("Approve once") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("a 502 (the agent did not hear it) shows where the request really stands", async () => {
+    fakeFetch(
+      json(502, { error: "not delivered" }),
+      json(200, { approvals: [approval({ status: "expired" })] }),
+    );
+    const onUpdate = vi.fn();
+    render(<ApprovalCard approval={approval()} onUpdate={onUpdate} />);
+    fireEvent.click(screen.getByText("Approve once"));
+    await waitFor(() => expect(onUpdate).toHaveBeenCalled());
+    expect(onUpdate.mock.calls[0]?.[0]).toMatchObject({ status: "expired" });
+  });
+
+  it("hands a 401 to onUnauthorized once, from the answer and from the read after a 409", async () => {
+    fakeFetch(json(401, { error: "unauthorized" }));
+    const onUnauthorized = vi.fn();
+    const { unmount } = render(
+      <ApprovalCard approval={approval()} onUpdate={vi.fn()} onUnauthorized={onUnauthorized} />,
+    );
+    fireEvent.click(screen.getByText("Approve once"));
+    await waitFor(() => expect(onUnauthorized).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    unmount();
+
+    fakeFetch(json(409, { error: "already decided" }), json(401, { error: "unauthorized" }));
+    const again = vi.fn();
+    render(<ApprovalCard approval={approval()} onUpdate={vi.fn()} onUnauthorized={again} />);
+    fireEvent.click(screen.getByText("Approve once"));
+    await waitFor(() => expect(again).toHaveBeenCalledTimes(1));
+  });
+
   it("keeps the buttons and says so when the answer could not be sent", async () => {
     fakeFetch(json(500, { error: "x" }));
     render(<ApprovalCard approval={approval()} onUpdate={vi.fn()} />);
@@ -330,6 +386,34 @@ describe("SessionApprovals", () => {
     });
     await waitFor(() => expect(screen.getByText("Approved")).toBeTruthy());
     expect(screen.queryByText("Approve once")).toBeNull();
+  });
+
+  it("shows a request that was answered when a tap on its notification names it", async () => {
+    window.location.hash = `#approval-${ID}`;
+    fakeFetch(json(200, { approvals: [approval({ source: "terminal", status: "expired" })] }));
+    render(<SessionApprovals sessionId={SESSION} active={false} onUnauthorized={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("Expired")).toBeTruthy());
+    expect(screen.queryByText("Approve once")).toBeNull();
+  });
+
+  it("drops the cards of the last session when it is shown another", async () => {
+    const other = "holt-4567ef01";
+    const otherId = `apr_${"b".repeat(24)}`;
+    fakeFetch(
+      json(200, { approvals: [approval({ source: "terminal", command: "ls first" })] }),
+      json(200, {
+        approvals: [
+          approval({ id: otherId, session_id: other, source: "terminal", command: "ls second" }),
+        ],
+      }),
+    );
+    const { rerender } = render(
+      <SessionApprovals sessionId={SESSION} active={false} onUnauthorized={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByText("ls first")).toBeTruthy());
+    rerender(<SessionApprovals sessionId={other} active={false} onUnauthorized={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText("ls second")).toBeTruthy());
+    expect(screen.queryByText("ls first")).toBeNull();
   });
 
   it("shows nothing for requests that were answered before the page opened", async () => {

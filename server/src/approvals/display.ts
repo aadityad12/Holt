@@ -10,7 +10,7 @@ import {
   CHAT_DIFF_MAX_BYTES,
   CHAT_INPUT_SUMMARY_MAX_BYTES,
 } from "@holt/shared";
-import { clean } from "../chat/sanitize.js";
+import { clean, wasCut } from "../chat/sanitize.js";
 import type { ApprovalDisplay } from "./store.js";
 
 const CAP = 65536;
@@ -51,25 +51,39 @@ export interface TerminalRequestView {
   /** The input as short plain text: the cleaned JSON, cut. */
   summary: string;
   display: ApprovalDisplay;
-  /** The text the guard would read: the command and the input before it was cut. */
-  raw: string;
 }
 
-export function viewOfToolInput(tool: string, rawInput: unknown): TerminalRequestView {
+/**
+ * The owner's view of a terminal request. `hookCut`: the hook itself cut the input before it
+ * was sent. Whatever is cut anywhere (the hook, `cap`, `clean`) sets `display.truncated`, so
+ * the card cannot be approved: nobody approves text they cannot read.
+ */
+export function viewOfToolInput(
+  tool: string,
+  rawInput: unknown,
+  hookCut = false,
+): TerminalRequestView {
   const input = record(rawInput);
   const json = cap(JSON.stringify(rawInput ?? {}) ?? "");
   const display: ApprovalDisplay = {};
+  let truncated = hookCut;
   if (typeof input?.["command"] === "string") {
     display.command = clean(cap(input["command"]), APPROVAL_COMMAND_MAX_BYTES);
+    truncated ||= wasCut(display.command);
   }
   const file = pathOf(input);
-  if (file !== undefined) display.file_path = clean(cap(file), APPROVAL_PATH_MAX_BYTES);
+  if (file !== undefined) {
+    display.file_path = clean(cap(file), APPROVAL_PATH_MAX_BYTES);
+    truncated ||= wasCut(display.file_path);
+  }
   const diff = diffOf(tool, input);
-  if (diff !== undefined) display.diff = clean(diff, CHAT_DIFF_MAX_BYTES);
-  const command = typeof input?.["command"] === "string" ? input["command"] : "";
-  return {
-    summary: clean(json, CHAT_INPUT_SUMMARY_MAX_BYTES),
-    display,
-    raw: `${command}\n${json}`,
-  };
+  if (diff !== undefined) {
+    display.diff = clean(diff, CHAT_DIFF_MAX_BYTES);
+    truncated ||= wasCut(display.diff);
+  }
+  const summary = clean(json, CHAT_INPUT_SUMMARY_MAX_BYTES);
+  // The summary is what the owner reads only when nothing else is shown.
+  if (Object.keys(display).length === 0) truncated ||= wasCut(summary);
+  if (truncated) display.truncated = true;
+  return { summary, display };
 }

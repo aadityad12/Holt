@@ -1,5 +1,7 @@
 import { once } from "node:events";
 import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocket } from "ws";
 import { chatServerMessageSchema, type ApprovalDto } from "@holt/shared";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +10,7 @@ import { overSocket, startFullApp, type FullApp } from "./boundaries/full-app.js
 import { PROVIDER } from "./boundaries/providers.js";
 import type { FakeChatProcess } from "./chat-helpers.js";
 
+const REPO = fileURLToPath(new URL("../..", import.meta.url));
 const ORIGIN = "https://holt.example.ts.net";
 const PHONE = "100.64.0.2";
 const KEY = "o/r#1";
@@ -166,6 +169,21 @@ const auditRows = (app: FullApp, action: string) =>
     .audit()
     .filter((row) => row.action === action)
     .map((row) => ({ ...row, detail: JSON.parse(row.detail ?? "{}") as Record<string, unknown> }));
+
+/** The owner denies every request of a session. */
+async function denyAll(app: FullApp, cookie: string, sessionId: string): Promise<void> {
+  for (const row of rows(app, sessionId)) {
+    await app.inject(
+      {
+        method: "POST",
+        url: `/api/approvals/${String(row["id"])}`,
+        headers: { "content-type": "application/json" },
+        payload: JSON.stringify({ decision: "deny" }),
+      },
+      cookie,
+    );
+  }
+}
 
 const ntfyCalls = (app: FullApp) =>
   app.github.mock.calls.filter(([url]) => String(url).includes("ntfy.example"));
@@ -747,6 +765,148 @@ describe("a terminal session's permission hook", () => {
     expect(listed.json<{ approvals: ApprovalDto[] }>().approvals[0]?.status).toBe("denied");
   });
 
+  it("never lets a credential in the tool's name reach the database, the API or the phone", async () => {
+    const { app, cookie } = await terminalApp();
+    const { id, token } = await startTerminal(app, cookie);
+    const secrets = [
+      ["ghp", "a".repeat(36)].join("_"),
+      ["tk", "b".repeat(30)].join("_"),
+      ["sk", "c".repeat(30)].join("-"),
+      ["hst", "d".repeat(64)].join("_"),
+    ];
+    const pendingAnswers = secrets.slice(0, 2).map((secret) =>
+      request(app, token, {
+        session_id: id,
+        tool_name: `mcp__${secret}`,
+        tool_input: { command: "ls" },
+      }),
+    );
+    await eventually(() => rows(app, id).length === 2);
+    // Over the per-session limit of waiting hooks: refused unasked, yet nothing is stored.
+    for (const secret of secrets.slice(2)) {
+      const refused = await request(app, token, {
+        session_id: id,
+        tool_name: secret,
+        tool_input: {},
+      });
+      expect(JSON.parse(refused.body)).toEqual({ decision: "none" });
+    }
+    await eventually(() => ntfyCalls(app).length === 2);
+    const listed = await app.inject({ url: `/api/sessions/${id}/approvals` }, cookie);
+    const everything = JSON.stringify([
+      rows(app),
+      listed.body,
+      ntfyCalls(app),
+      app.audit(),
+      app.logs(),
+    ]);
+    for (const secret of secrets) expect(everything).not.toContain(secret.slice(4));
+    expect(listed.body).toContain("[redacted]");
+    await denyAll(app, cookie, id);
+    await Promise.all(pendingAnswers);
+  });
+
+  it("keeps the agent socket free: a few hooks wait, the rest are told `none`, and events still work", async () => {
+    const { app, cookie } = await terminalApp();
+    const { id, token } = await startTerminal(app, cookie);
+    const body = { session_id: id, tool_name: "Bash", tool_input: { command: "ls" } };
+    const waiting = [request(app, token, body), request(app, token, body)];
+    await eventually(() => rows(app, id).length === 2);
+    for (let index = 0; index < 5; index += 1) {
+      const over = await request(app, token, body);
+      expect(over.status).toBe(200);
+      expect(JSON.parse(over.body)).toEqual({ decision: "none" });
+    }
+    expect(rows(app, id)).toHaveLength(2);
+    for (const event of ["Activity", "Notification", "Stop"]) {
+      const answer = await overSocket(
+        app.agentSocket,
+        "POST",
+        "/internal/agent-event",
+        { "content-type": "application/json", authorization: `Bearer ${token}` },
+        JSON.stringify({ event, session_id: id }),
+      );
+      expect(answer.status, event).toBe(200);
+    }
+    await denyAll(app, cookie, id);
+    for (const answer of await Promise.all(waiting)) {
+      expect(JSON.parse(answer.body)).toMatchObject({ decision: "deny" });
+    }
+  });
+
+  it("shuts down cleanly with a hook still waiting: it is answered, and the database closes", async () => {
+    const { app, cookie } = await terminalApp();
+    const { id, token } = await startTerminal(app, cookie);
+    const waiting = request(app, token, {
+      session_id: id,
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+    });
+    await eventually(() => rows(app, id).length === 1);
+    const started = Date.now();
+    await app.server.close();
+    // Not the hook's five minutes, nor the server's own drain time.
+    expect(Date.now() - started).toBeLessThan(4000);
+    expect(JSON.parse((await waiting).body)).toEqual({ decision: "none" });
+    expect(app.server.db.open).toBe(false);
+  });
+
+  it("expires what a session is still asking, and lets its hook go, when the session ends", async () => {
+    const { app, cookie } = await terminalApp();
+    const { id, token } = await startTerminal(app, cookie);
+    const waiting = request(app, token, {
+      session_id: id,
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+    });
+    await eventually(() => rows(app, id).length === 1);
+    const approvalId = String(rows(app, id)[0]?.["id"]);
+    const stopped = await app.inject(
+      {
+        method: "POST",
+        url: `/api/sessions/${id}/stop`,
+        headers: { "content-type": "application/json" },
+        payload: "{}",
+      },
+      cookie,
+    );
+    expect(stopped.statusCode, stopped.body).toBeLessThan(300);
+    expect(JSON.parse((await waiting).body)).toEqual({ decision: "none" });
+    expect(rows(app, id)[0]).toMatchObject({
+      status: "expired",
+      decision_message: "The session ended",
+    });
+    const refused = await app.inject(
+      {
+        method: "POST",
+        url: `/api/approvals/${approvalId}`,
+        headers: { "content-type": "application/json" },
+        payload: JSON.stringify({ decision: "approve" }),
+      },
+      cookie,
+    );
+    expect(refused.statusCode).toBe(410);
+    expect(auditRows(app, "approval.decided")).toEqual([]);
+  });
+
+  it("marks a request the hook cut as truncated, in the record and for the owner", async () => {
+    const { app, cookie } = await terminalApp();
+    const { id, token } = await startTerminal(app, cookie);
+    const waiting = request(app, token, {
+      session_id: id,
+      tool_name: "Bash",
+      tool_input: { command: "echo a\u2026[truncated]" },
+      truncated: true,
+    });
+    await eventually(() => rows(app, id).length === 1);
+    const listed = await app.inject({ url: `/api/sessions/${id}/approvals` }, cookie);
+    expect(listed.json<{ approvals: ApprovalDto[] }>().approvals[0]).toMatchObject({
+      truncated: true,
+    });
+    await denyAll(app, cookie, id);
+    expect(JSON.parse((await waiting).body)).toMatchObject({ decision: "deny" });
+  });
+
   it("an approval is an allow, and a request nobody answers is handed back to the terminal", async () => {
     const { app, cookie } = await terminalApp(150);
     const { id, token } = await startTerminal(app, cookie);
@@ -838,6 +998,183 @@ describe("a chat session's own hook", () => {
     expect(answer.status).toBe(200);
     expect(JSON.parse(answer.body)).toEqual({ decision: "none" });
     expect(rows(chat.app)).toEqual([]);
+    client.ws.close();
+  });
+});
+
+describe("a request that outlives its turn", () => {
+  async function waitingChat() {
+    const chat = await startChats();
+    const client = await open(chat);
+    ask(chat.runner(), "req-1");
+    await client.until((c) => c.of("approval").length === 1);
+    const id = (client.of("approval")[0]?.["approval"] as ApprovalDto).id;
+    return { chat, client, id };
+  }
+
+  /** The request is over: expired, never answered, never reported as decided or resumed. */
+  async function expectGone(chat: Chat, client: Client, id: string, note: string) {
+    await eventually(() => rows(chat.app, chat.id)[0]?.["status"] === "expired");
+    expect(rows(chat.app, chat.id)[0]).toMatchObject({ status: "expired", decision_message: note });
+    await client.until((c) =>
+      c.of("approval").some((f) => (f["approval"] as ApprovalDto).status === "expired"),
+    );
+    // The agent was told nothing: it dropped the request itself.
+    expect(chat.runner().sent("permission_response")).toEqual([]);
+    const late = await decide(chat, id, { decision: "approve", sessionId: chat.id });
+    expect(late.statusCode).toBe(410);
+    expect(chat.runner().sent("permission_response")).toEqual([]);
+    expect(auditRows(chat.app, "approval.decided")).toEqual([]);
+    expect(auditRows(chat.app, "approval.resumed")).toEqual([]);
+    // The late answer is on record as refused, and nothing else.
+    expect(auditRows(chat.app, "approval.refused")).toHaveLength(1);
+  }
+
+  it("Stop ends it: it expires, and a later answer gets a 410", async () => {
+    const { chat, client, id } = await waitingChat();
+    client.ws.send(JSON.stringify({ type: "cancel" }));
+    await expectGone(chat, client, id, "The turn was stopped");
+    expect(chat.runner().sent("cancel")).toHaveLength(1);
+    client.ws.close();
+  });
+
+  it("the end of the turn ends it too", async () => {
+    const { chat, client, id } = await waitingChat();
+    chat.runner().say({ type: "status", state: "idle" });
+    chat.runner().say({ type: "result", duration: 5, turns: 1 });
+    await expectGone(chat, client, id, "The turn ended");
+    client.ws.close();
+  });
+
+  it("the agent withdrawing it ends exactly that request", async () => {
+    const { chat, client, id } = await waitingChat();
+    ask(chat.runner(), "req-2");
+    await client.until((c) => c.of("approval").length === 2);
+    chat.runner().say({ type: "permission_cancelled", id: "req-1" });
+    await eventually(() => rows(chat.app, chat.id)[0]?.["status"] === "expired");
+    expect(rows(chat.app, chat.id).map((row) => row["status"])).toEqual(["expired", "pending"]);
+    expect(rows(chat.app, chat.id)[0]?.["decision_message"]).toBe(
+      "The agent cancelled the request",
+    );
+    expect(chat.runner().sent("permission_response")).toEqual([]);
+    expect((await decide(chat, id, { decision: "approve" })).statusCode).toBe(410);
+    // The line is not an event of the chat: nothing of it is stored or shown.
+    expect(JSON.stringify(client.frames)).not.toContain("permission_cancelled");
+    expect(chat.app.server.db.prepare("SELECT type FROM chat_events").all()).not.toContainEqual({
+      type: "permission_cancelled",
+    });
+    // A request that was never asked is ignored.
+    chat.runner().say({ type: "permission_cancelled", id: "unknown" });
+    expect(rows(chat.app, chat.id)[1]?.["status"]).toBe("pending");
+    client.ws.close();
+  });
+
+  it("claude's own control_cancel_request, through the real runner's mapping, ends it", async () => {
+    const { mapLine } = (await import(
+      pathToFileURL(join(REPO, "agent-runner", "runner.mjs")).href
+    )) as {
+      mapLine: (message: unknown, pending: Map<string, unknown>) => object[] | undefined;
+    };
+    const { chat, client } = await waitingChat();
+    const pending = new Map<string, unknown>();
+    const asked = mapLine(
+      {
+        type: "control_request",
+        request_id: "req-9",
+        request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } },
+      },
+      pending,
+    );
+    expect(asked).toBeDefined();
+    expect(pending.has("req-9")).toBe(true);
+    for (const event of asked ?? []) chat.runner().say(event);
+    await client.until((c) => c.of("approval").length === 2);
+    const cancelled = mapLine({ type: "control_cancel_request", request_id: "req-9" }, pending);
+    // Gone from the runner's map, so a late answer would be dropped there too.
+    expect(pending.has("req-9")).toBe(false);
+    expect(cancelled).toEqual([{ type: "permission_cancelled", id: "req-9" }]);
+    for (const event of cancelled ?? []) chat.runner().say(event);
+    await eventually(() => rows(chat.app, chat.id)[1]?.["status"] === "expired");
+    expect(rows(chat.app, chat.id).map((row) => row["status"])).toEqual(["pending", "expired"]);
+    // One that was answered or never asked says nothing at all.
+    expect(mapLine({ type: "control_cancel_request", request_id: "req-9" }, pending)).toEqual([]);
+    expect(mapLine({ type: "control_cancel_request" }, pending)).toEqual([]);
+    client.ws.close();
+  });
+
+  it("the next request is not what shows the agent went on", async () => {
+    const chat = await startChats();
+    const client = await open(chat);
+    ask(chat.runner(), "req-1");
+    await client.until((c) => c.of("approval").length === 1);
+    const first = (client.of("approval")[0]?.["approval"] as ApprovalDto).id;
+    expect((await decide(chat, first, { decision: "approve" })).statusCode).toBe(200);
+    ask(chat.runner(), "req-2");
+    await client.until((c) => c.of("approval").length >= 2);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(auditRows(chat.app, "approval.resumed")).toEqual([]);
+    chat.runner().say({ type: "tool_result", id: "t1", ok: true, output_summary: "x" });
+    await eventually(() => auditRows(chat.app, "approval.resumed").length === 1);
+    expect(auditRows(chat.app, "approval.resumed")[0]?.detail).toMatchObject({
+      approval_id: first,
+      delivered: true,
+    });
+    client.ws.close();
+  });
+});
+
+describe("an answer the runner cannot hear", () => {
+  async function waitingChat() {
+    const chat = await startChats();
+    const client = await open(chat);
+    ask(chat.runner(), "req-1");
+    await client.until((c) => c.of("approval").length === 1);
+    return { chat, client, id: (client.of("approval")[0]?.["approval"] as ApprovalDto).id };
+  }
+
+  it("is refused with a 410 before it is recorded when the runner's input is closed", async () => {
+    const { chat, client, id } = await waitingChat();
+    chat.runner().unwritable = true;
+    const answer = await decide(chat, id, { decision: "approve", sessionId: chat.id });
+    expect(answer.statusCode, answer.body).toBe(410);
+    expect(rows(chat.app, chat.id)[0]?.["status"]).toBe("expired");
+    expect(auditRows(chat.app, "approval.decided")).toEqual([]);
+    expect(chat.runner().sent("permission_response")).toEqual([]);
+    client.ws.close();
+  });
+
+  it("is a 502, and no approval stands, when the write itself fails", async () => {
+    const { chat, client, id } = await waitingChat();
+    chat.runner().failWrites = true;
+    const answer = await decide(chat, id, { decision: "approve", sessionId: chat.id });
+    expect(answer.statusCode, answer.body).toBe(502);
+    expect(answer.json<{ approval: ApprovalDto }>().approval.status).toBe("expired");
+    expect(rows(chat.app, chat.id)[0]).toMatchObject({
+      status: "expired",
+      decision_message: "The agent did not receive the answer",
+    });
+    await client.until((c) =>
+      c.of("approval").some((f) => (f["approval"] as ApprovalDto).status === "expired"),
+    );
+    const resumed = auditRows(chat.app, "approval.resumed");
+    expect(resumed).toHaveLength(1);
+    expect(resumed[0]).toMatchObject({ result: "error", detail: { delivered: false } });
+    client.ws.close();
+  });
+});
+
+describe("a request that was cut", () => {
+  it("from the runner is marked truncated, for the owner and in the record", async () => {
+    const chat = await startChats();
+    const client = await open(chat);
+    const command = `echo ${"x".repeat(9000)}`;
+    ask(chat.runner(), "req-1", "Bash", { command }, JSON.stringify({ command }));
+    ask(chat.runner(), "req-2", "Bash", { command: "ls" }, JSON.stringify({ command: "ls" }));
+    await client.until((c) => c.of("approval").length === 2);
+    const [big, small] = client.of("approval").map((f) => f["approval"] as ApprovalDto);
+    expect(big?.truncated).toBe(true);
+    expect(big?.command?.endsWith("…[truncated]")).toBe(true);
+    expect(small).not.toHaveProperty("truncated");
     client.ws.close();
   });
 });

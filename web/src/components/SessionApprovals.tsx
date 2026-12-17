@@ -23,6 +23,11 @@ export function SessionApprovals({ sessionId, active, onUnauthorized }: SessionA
   // Every request seen, by id, in the order first seen.
   const [seen, setSeen] = useState<ApprovalDto[]>([]);
 
+  // Another session: nothing of the last one stays on screen.
+  useEffect(() => {
+    setSeen([]);
+  }, [sessionId]);
+
   const merge = useCallback((incoming: readonly ApprovalDto[]) => {
     setSeen((current) => {
       const next = [...current];
@@ -30,8 +35,14 @@ export function SessionApprovals({ sessionId, active, onUnauthorized }: SessionA
       for (const approval of incoming) {
         const index = next.findIndex((other) => other.id === approval.id);
         if (index === -1) {
-          // A request that was answered before this page was opened is history, not a card.
-          if (approval.status !== "pending") continue;
+          // A request that was answered before this page was opened is history, not a card,
+          // unless a tap on a late notification came for this one: it lands on its status.
+          if (
+            approval.status !== "pending" &&
+            window.location.hash !== `#approval-${approval.id}`
+          ) {
+            continue;
+          }
           next.push(approval);
           changed = true;
         } else if (JSON.stringify(next[index]) !== JSON.stringify(approval)) {

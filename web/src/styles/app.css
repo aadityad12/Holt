@@ -1846,7 +1846,7 @@ a {
 .approval-card[data-status="denied"],
 .approval-card[data-status="expired"] {
   border-color: var(--line);
-  background: var(--card-bg, transparent);
+  background: var(--surface, transparent);
 }
 
 .approval-card:target {
@@ -1872,7 +1872,8 @@ a {
   margin-left: 0.5rem;
 }
 
-.approval-guard {
+.approval-guard,
+.approval-truncated {
   margin: 0;
   padding: 0.35rem 0.5rem;
   border: 1px solid var(--red);

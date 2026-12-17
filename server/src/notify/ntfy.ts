@@ -9,6 +9,7 @@
  * Sending is best effort. A failure is logged (redacted) and returned, and
  * nothing that called `notify` waits for ntfy or fails because of it.
  */
+import { scrubName } from "../chat/sanitize.js";
 import { bearerAuthorization, ntfyUrl, type FetchLike, type Secret } from "../credentials.js";
 
 export const NOTIFICATION_KINDS = [
@@ -25,6 +26,16 @@ export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const SESSION_KIND_INTERVAL_MS = 60_000;
 /** Routine session notifications (`waiting`, `finished`) that may be sent in one hour. */
 export const MAX_PER_HOUR = 30;
+/**
+ * Notifications of requests for approval have a budget of their own, so a session that asks
+ * a lot (or an agent that hammers the permission route) can never use up the `waiting` and
+ * `finished` ones of the others, and they can never use up this one for long: a session may
+ * push `APPROVAL_SESSION_BURST` of them in `APPROVAL_SESSION_WINDOW_MS`, the box
+ * `MAX_APPROVALS_PER_HOUR`. A request over a limit is still on the owner's screen.
+ */
+export const MAX_APPROVALS_PER_HOUR = 60;
+export const APPROVAL_SESSION_BURST = 3;
+export const APPROVAL_SESSION_WINDOW_MS = 60_000;
 /** Critical alerts exempt from the hourly routine cap so routine pushes never starve them. */
 export const CRITICAL_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Set([
   "unattended_warning",
@@ -89,9 +100,14 @@ export function notificationText(kind: NotificationKind, key?: string, tool?: st
   return TEMPLATES[kind].text(key, tool);
 }
 
-/** A tool's name as plain short text: nothing but what a name is made of. */
+/**
+ * A tool's name as plain short text: nothing but what a name is made of, and nothing that
+ * looks like a credential (the agent chooses the name; the caller cleans it too).
+ */
 function plainTool(tool: string): string {
-  return tool.replace(/[^A-Za-z0-9_.:-]/g, "?").slice(0, 60);
+  return scrubName(tool)
+    .replace(/[^A-Za-z0-9_.:-]/g, "?")
+    .slice(0, 60);
 }
 
 export interface NotifyRequest {
@@ -151,6 +167,10 @@ export class NtfyNotifier {
   private readonly lastSent = new Map<string, number>();
   /** When the notifications of the last hour were sent. */
   private sentAt: number[] = [];
+  /** When the approval notifications of the last hour were sent. */
+  private approvalSentAt: number[] = [];
+  /** When each session's approval notifications of the last window were sent. */
+  private readonly approvalBySession = new Map<string, number[]>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly counts: NotifierStats = { sent: 0, failed: 0, throttled: 0, dropped: 0 };
 
@@ -207,6 +227,7 @@ export class NtfyNotifier {
       return "throttled";
     }
     const critical = CRITICAL_NOTIFICATION_KINDS.has(request.kind);
+    if (request.kind === "approval") return this.admitApproval(request, now, slot);
     this.sentAt = this.sentAt.filter((at) => now - at < HOUR_MS);
     if (!critical && this.sentAt.length >= MAX_PER_HOUR) {
       this.counts.dropped += 1;
@@ -225,6 +246,45 @@ export class NtfyNotifier {
     if (!critical) {
       this.sentAt.push(now);
     }
+    return undefined;
+  }
+
+  /** The limits of an approval notification: its own, apart from the routine ones. */
+  private admitApproval(
+    request: NotifyRequest,
+    now: number,
+    slot: string,
+  ): NotifyOutcome | undefined {
+    const session = request.sessionId ?? "";
+    const recent = (this.approvalBySession.get(session) ?? []).filter(
+      (at) => now - at < APPROVAL_SESSION_WINDOW_MS,
+    );
+    if (recent.length >= APPROVAL_SESSION_BURST) {
+      this.approvalBySession.set(session, recent);
+      this.counts.throttled += 1;
+      return "throttled";
+    }
+    this.approvalSentAt = this.approvalSentAt.filter((at) => now - at < HOUR_MS);
+    if (this.approvalSentAt.length >= MAX_APPROVALS_PER_HOUR) {
+      this.counts.dropped += 1;
+      this.options.logger.warn(
+        { kind: request.kind, dropped: this.counts.dropped, limit: MAX_APPROVALS_PER_HOUR },
+        "a notification was dropped: the hourly limit for approvals is reached",
+      );
+      return "dropped";
+    }
+    for (const [name, at] of this.lastSent) {
+      if (now - at >= SESSION_KIND_INTERVAL_MS) this.lastSent.delete(name);
+    }
+    for (const [id, times] of this.approvalBySession) {
+      if (times.every((at) => now - at >= APPROVAL_SESSION_WINDOW_MS)) {
+        this.approvalBySession.delete(id);
+      }
+    }
+    this.lastSent.set(slot, now);
+    this.approvalSentAt.push(now);
+    recent.push(now);
+    this.approvalBySession.set(session, recent);
     return undefined;
   }
 
