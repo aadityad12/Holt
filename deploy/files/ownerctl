@@ -833,7 +833,7 @@ def check_repository(
         run(
             "log",
             "--no-show-signature",
-            "--format=%an%x01%ae%x01%cn%x01%ce%x01%B%x00",
+            "--format=%an%n%ae%n%cn%n%ce%n%B%x00",
             f"refs/remotes/origin/{request['base']}..refs/heads/{branch}",
         ),
         "git log",
@@ -1009,8 +1009,8 @@ def cmd_publish(stream, root: str, runner) -> int:
     try:
         check_user()
         set_no_new_privs()
-        # holt.service's 0077 would keep group contrib out of what is written.
-        os.umask(0o002)
+        # Keep every temporary file and git directory private to the owner.
+        os.umask(0o077)
         request = read_request(stream)
         check_socket_dir(GH_CONFIG_DIR)
         answer = publish(request, root, runner)

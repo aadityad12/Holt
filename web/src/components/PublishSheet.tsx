@@ -261,8 +261,8 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
       <section aria-label="What will be sent">
         <h3>Branch</h3>
         <p>
-          <code>{found.branch ?? "(none)"}</code> into <code>{found.base ?? "(unknown)"}</code> of{" "}
-          <code>{found.repo}</code>
+          <code>{showHidden(found.branch ?? "(none)")}</code> into{" "}
+          <code>{showHidden(found.base ?? "(unknown)")}</code> of <code>{found.repo}</code>
         </p>
         <h3>Commits</h3>
         {found.commits.length === 0 ? (

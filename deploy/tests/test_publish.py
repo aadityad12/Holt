@@ -470,11 +470,11 @@ class OwnerctlPublishTest(unittest.TestCase):
                 self.assertEqual(answer["pushed"], False)
                 self.assertEqual(fake.calls, [])
 
-    def test_is_run_with_the_umask_for_the_shared_clones(self) -> None:
+    def test_is_run_with_a_private_umask(self) -> None:
         seen = []
         with mock.patch.object(self.ownerctl.os, "umask", lambda mask: seen.append(mask) or 0):
             self.publish()
-        self.assertEqual(seen, [0o002])
+        self.assertEqual(seen, [0o077])
 
     # --- the clone ------------------------------------------------------------
 
