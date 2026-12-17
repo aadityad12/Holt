@@ -75,6 +75,12 @@ describe("config parsing", () => {
         own_check_interval_ms: 300_000,
       },
       terminal: { ring_bytes: 2_097_152 },
+      owner_shell: {
+        enabled: false,
+        unix_user: "",
+        max_session_age_hours: 12,
+        socket_dir: "/srv/holt/owner-tmux",
+      },
       providers: {},
     });
   });
@@ -493,5 +499,100 @@ describe("[scout]", () => {
     const example = readFileSync(new URL("../config.example.toml", import.meta.url), "utf8");
     expect(example).toContain("[scout]");
     expect(parseConfig(example, {}).scout).toEqual(parseConfig(BASE_SCOUT, {}).scout);
+  });
+});
+
+describe("[owner_shell]", () => {
+  const withTable = (lines: string): string =>
+    `public_origin = "https://holt.example.ts.net"\n[owner_shell]\n${lines}`;
+
+  it("is off by default, with or without the section", () => {
+    const defaults = {
+      enabled: false,
+      unix_user: "",
+      max_session_age_hours: 12,
+      socket_dir: "/srv/holt/owner-tmux",
+    };
+    expect(accepted('public_origin = "https://holt.example.ts.net"').owner_shell).toEqual(defaults);
+    expect(accepted(withTable("")).owner_shell).toEqual(defaults);
+  });
+
+  it("takes an owner user and another age", () => {
+    const config = accepted(
+      withTable('enabled = true\nunix_user = "aadi_d-1"\nmax_session_age_hours = 1'),
+    );
+    expect(config.owner_shell).toMatchObject({
+      enabled: true,
+      unix_user: "aadi_d-1",
+      max_session_age_hours: 1,
+    });
+  });
+
+  it("needs a user when enabled", () => {
+    expect(problemsOf(withTable("enabled = true"))).toEqual([
+      "owner_shell.unix_user: is required when the owner shell is enabled",
+    ]);
+  });
+
+  it.each(["root", "holt", "agent"])("never runs as %s", (user) => {
+    for (const enabled of [true, false]) {
+      expect(problemsOf(withTable(`enabled = ${enabled}\nunix_user = "${user}"`))).toContain(
+        "owner_shell.unix_user: must be your own login user, not root, holt or agent",
+      );
+    }
+  });
+
+  it.each([
+    "Aadi",
+    "1user",
+    "-n",
+    "a b",
+    "a;id",
+    "ALL",
+    "a,b",
+    "#0",
+    "%sudo",
+    "a)",
+    "../x",
+    "a".repeat(33),
+  ])("refuses the user name %j", (user) => {
+    expect(problemsOf(withTable(`unix_user = "${user}"`))).toEqual([
+      'owner_shell.unix_user: must be a Linux user name: lower case letters, digits, "_" and "-"',
+    ]);
+  });
+
+  it.each(["0", "0.5", "169", "-1", "inf", "nan", '"12"'])(
+    "refuses a max_session_age_hours of %s",
+    (value) => {
+      expect(problemsOf(withTable(`max_session_age_hours = ${value}`))).toEqual([
+        "owner_shell.max_session_age_hours: must be a number of hours from 1 to 168",
+      ]);
+    },
+  );
+
+  it.each(["/home/aadi/owner-tmux", "relative", "/srv/holt/tmux", "/srv/holt/owner-tmux/.."])(
+    "refuses the socket folder %s, which ownerctl does not use",
+    (dir) => {
+      expect(problemsOf(withTable(`socket_dir = "${dir}"`))).toEqual([
+        "owner_shell.socket_dir: must be /srv/holt/owner-tmux, which ownerctl and its unit use",
+      ]);
+    },
+  );
+
+  it("refuses an unknown key and a wrong type", () => {
+    expect(problemsOf(withTable("command = 'sh'"))).toEqual(["owner_shell.command: unknown key"]);
+    expect(problemsOf(withTable('enabled = "yes"'))).toEqual([
+      "owner_shell.enabled: must be true or false",
+    ]);
+  });
+
+  it("is off in the example file", () => {
+    const text = readFileSync(new URL("../config.example.toml", import.meta.url), "utf8");
+    expect(parseConfig(text, {}).owner_shell).toEqual({
+      enabled: false,
+      unix_user: "",
+      max_session_age_hours: 12,
+      socket_dir: "/srv/holt/owner-tmux",
+    });
   });
 });

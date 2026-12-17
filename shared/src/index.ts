@@ -120,8 +120,19 @@ export {
   type TranscriptResponse,
 } from "./sessions.js";
 export {
+  OWNER_SHELL_REFUSAL_CODES,
+  ownerShellCloneSchema,
+  ownerShellRefusalSchema,
+  ownerShellResponseSchema,
+  type OwnerShellClone,
+  type OwnerShellRefusal,
+  type OwnerShellRefusalCode,
+  type OwnerShellResponse,
+} from "./owner-shell.js";
+export {
   clampTerminalSize,
   TERMINAL_CLOSE_IDLE,
+  TERMINAL_CLOSE_REFUSED,
   TERMINAL_CLOSE_SESSION_ENDED,
   TERMINAL_CLOSE_SHUTDOWN,
   TERMINAL_CLOSE_SIGNED_OUT,

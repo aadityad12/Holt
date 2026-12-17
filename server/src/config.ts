@@ -219,6 +219,52 @@ const sessionsSchema = z.strictObject({
   own_check_interval_ms: wholeNumber("of milliseconds", 1000, 3_600_000).default(300_000),
 });
 
+/** The owner shell's socket folder. ownerctl, its unit and provision.sh have it built in. */
+export const OWNER_SHELL_SOCKET_DIR = "/srv/holt/owner-tmux";
+
+/** A Linux login name that is safe in a sudoers rule, a unit file and an argument. */
+export const UNIX_USER_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
+
+/** The users the owner shell may never run as: root, the service and the agents. */
+export const REFUSED_OWNER_USERS: ReadonlySet<string> = new Set(["root", "holt", "agent"]);
+
+const SESSION_AGE_ERROR = "must be a number of hours from 1 to 168";
+
+const ownerShellSchema = z
+  .strictObject({
+    /** Off unless the owner turns it on on the box. */
+    enabled: z.boolean({ error: "must be true or false" }).default(false),
+    /** The owner's own login user. */
+    unix_user: str()
+      .refine((value) => value === "" || UNIX_USER_PATTERN.test(value), {
+        error: 'must be a Linux user name: lower case letters, digits, "_" and "-"',
+      })
+      .refine((value) => !REFUSED_OWNER_USERS.has(value), {
+        error: "must be your own login user, not root, holt or agent",
+      })
+      .default(""),
+    /** A sign-in older than this may not open the shell. */
+    max_session_age_hours: z
+      .number({ error: SESSION_AGE_ERROR })
+      .min(1, { error: SESSION_AGE_ERROR })
+      .max(168, { error: SESSION_AGE_ERROR })
+      .default(12),
+    /**
+     * Where the owner's tmux socket is. Only the installed path is accepted:
+     * another one would not be the one ownerctl attaches to. It is outside
+     * /home, which holt.service hides.
+     */
+    socket_dir: str()
+      .refine((value) => value === OWNER_SHELL_SOCKET_DIR, {
+        error: `must be ${OWNER_SHELL_SOCKET_DIR}, which ownerctl and its unit use`,
+      })
+      .default(OWNER_SHELL_SOCKET_DIR),
+  })
+  .refine((value) => !value.enabled || value.unix_user !== "", {
+    path: ["unix_user"],
+    error: "is required when the owner shell is enabled",
+  });
+
 const terminalSchema = z.strictObject({
   /** How much of each terminal's output is kept for a viewer that connects later. */
   ring_bytes: wholeNumber("of bytes", 65_536, 67_108_864).default(2 * 1024 * 1024),
@@ -314,6 +360,7 @@ export const configSchema = z
     actions: actionsSchema.prefault({}),
     sessions: sessionsSchema.prefault({}),
     terminal: terminalSchema.prefault({}),
+    owner_shell: ownerShellSchema.prefault({}),
     providers: providersSchema.default(() => ({})),
   })
   // Only identical strings are rejected here. Whether two different spellings

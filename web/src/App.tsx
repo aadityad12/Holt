@@ -5,7 +5,6 @@ import {
   type RunAgainResponse,
   type RunsResponse,
   type ScoutSummaryResponse,
-  type SessionDto,
   type SessionsResponse,
   type StatusResponse,
 } from "@holt/shared";
@@ -18,29 +17,26 @@ import {
   Route,
   Routes,
   useLocation,
-  useNavigate,
   useParams,
 } from "react-router-dom";
 import {
-  ApiResponseError,
   fetchHistory,
   fetchPending,
   fetchRuns,
   fetchScout,
-  fetchSession,
   fetchSessions,
   fetchStatus,
   fetchTranscript,
-  postCleanup,
+  postAction,
   postRunAgain,
   UnauthorizedError,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
-import { CleanupConfirm } from "./components/CleanupConfirm.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PicksList } from "./components/PicksList.js";
-import { TerminalView } from "./terminal/TerminalView.js";
+import { WorkBriefing } from "./components/WorkBriefing.js";
+import { WorkView } from "./components/WorkView.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -257,38 +253,7 @@ function PicksPage({
 
 function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
   const { id } = useParams<{ id?: string }>();
-  const navigate = useNavigate();
-  const [session, setSession] = useState<SessionDto | null>(null);
-  const [cleanupError, setCleanupError] = useState("");
-  const [busy, setBusy] = useState(false);
   const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
-  /** Aborted once this view of a session is left: a late answer changes nothing. */
-  const view = useRef(new AbortController());
-
-  useEffect(() => {
-    const controller = new AbortController();
-    view.current = controller;
-    setSession(null);
-    setCleanupError("");
-    setBusy(false);
-    if (sessionId === undefined) {
-      return () => controller.abort();
-    }
-    void fetchSession(sessionId, { signal: controller.signal }).then(
-      (body) => {
-        if (!controller.signal.aborted) {
-          setSession(body.session);
-        }
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted) {
-          if (error instanceof UnauthorizedError) handleUnauthorized();
-          setSession(null);
-        }
-      },
-    );
-    return () => controller.abort();
-  }, [sessionId, handleUnauthorized]);
   return (
     <section aria-labelledby="work-heading">
       <h1 id="work-heading" className="page-title">
@@ -300,10 +265,20 @@ function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
           : "Active and recent agent sessions will appear here."}
       </p>
       {sessionId !== undefined ? (
-        <div className="card">
-          <h2>Session {sessionId}</h2>
-          <TerminalView sessionId={sessionId} />
-        </div>
+        <WorkView
+          // A view of its own for each session: nothing carries over.
+          key={sessionId}
+          sessionId={sessionId}
+          onUnauthorized={handleUnauthorized}
+          onDrop={(key) => postAction({ key, action: "unpair" })}
+          renderPanel={(session) => (
+            <WorkBriefing
+              slug={session.slug}
+              mode={session.mode}
+              onUnauthorized={handleUnauthorized}
+            />
+          )}
+        />
       ) : (
         <div className="card">
           <h2>{id !== undefined ? `Session ${id}` : "No active session selected"}</h2>
@@ -313,42 +288,6 @@ function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
           </p>
         </div>
       )}
-      {session !== null ? (
-        <CleanupConfirm
-          key={session.id}
-          itemKey={session.key}
-          busy={busy}
-          error={cleanupError}
-          onCleanup={(body) => {
-            const { signal } = view.current;
-            setBusy(true);
-            setCleanupError("");
-            // Not aborted with the view: a clean up that was sent runs to its end.
-            void postCleanup(session.id, body).then(
-              () => {
-                if (signal.aborted) return;
-                setBusy(false);
-                navigate("/history");
-              },
-              (error: unknown) => {
-                if (error instanceof UnauthorizedError) {
-                  handleUnauthorized();
-                  return;
-                }
-                if (signal.aborted) return;
-                setBusy(false);
-                setCleanupError(
-                  error instanceof ApiResponseError && error.detail
-                    ? error.detail
-                    : error instanceof Error
-                      ? error.message
-                      : "clean up failed",
-                );
-              },
-            );
-          }}
-        />
-      ) : null}
     </section>
   );
 }

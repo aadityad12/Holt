@@ -1,0 +1,29 @@
+[Unit]
+Description=Holt owner shell (tmux server)
+Documentation=https://github.com/aadityad12/Holt
+After=network.target
+
+# The tmux server behind Holt's owner shell (#17), run as the owner's login user
+# and in a cgroup of its own, outside holt.service. Holt only attaches to it,
+# through `sudo -u <owner> ownerctl attach`, so the shell is an ordinary shell of
+# the owner's, not one inside Holt's sandbox, and restarting Holt leaves it
+# running. Restarting this unit ends it. deploy/provision.sh puts the owner's
+# login name in place of @OWNER_USER@.
+
+[Service]
+Type=forking
+User=@OWNER_USER@
+WorkingDirectory=~
+Environment=LANG=C.UTF-8
+# The settings file is root's. The two settings changed after it: leaving the
+# shell ends the server, and Restart= then makes a fresh one.
+ExecStart=/usr/bin/tmux -f /etc/holt/tmux.conf -S /srv/holt/owner-tmux/sock new-session -d -s owner-shell \; set-option -s exit-empty on \; set-option -g remain-on-exit off
+KillMode=control-group
+TimeoutStopSec=15
+Restart=always
+RestartSec=2
+# No sandbox and no NoNewPrivileges: this is the owner's own shell, with what a
+# login of theirs can do, sudo included.
+
+[Install]
+WantedBy=multi-user.target

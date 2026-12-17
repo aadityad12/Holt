@@ -365,6 +365,22 @@ export class WorkspaceManager {
     return { ok: true, released };
   }
 
+  /** The recorded clone of one project, or undefined when Holt has none. */
+  clone(repo: string): WorkspaceRecord | undefined {
+    return this.options.db
+      .prepare(
+        "SELECT repo, dir, created_at, last_used_at FROM workspaces WHERE repo = ? COLLATE NOCASE",
+      )
+      .get(repo) as WorkspaceRecord | undefined;
+  }
+
+  /** Every recorded clone, without reading any of them. */
+  clones(): WorkspaceRecord[] {
+    return this.options.db
+      .prepare("SELECT repo, dir, created_at, last_used_at FROM workspaces ORDER BY repo")
+      .all() as WorkspaceRecord[];
+  }
+
   /**
    * Every project Holt has a clone of, with its state now. Calls made while one
    * is running share its answer: each status walks a whole clone.

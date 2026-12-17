@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {
+  TERMINAL_CLOSE_REFUSED,
   TERMINAL_CLOSE_SESSION_ENDED,
   type TerminalClientMessage,
   type TerminalServerMessage,
@@ -231,6 +232,66 @@ describe("TerminalView", () => {
     expect(statusEl.getAttribute("data-status")).toBe("disconnected");
     expect(statusEl.textContent).toBe("Disconnected");
     expect(timerRig.delays()).toEqual([]);
+  });
+
+  it("takes a socket path, tells the status, and stops for good when a check refuses", () => {
+    const urls: string[] = [];
+    const sockets: FakeSocket[] = [];
+    const statuses: string[] = [];
+    const timerRig = createFakeTimers();
+
+    render(
+      <TerminalView
+        wsPath="/ws/owner-shell?sessionId=holt-0a1b2c3d"
+        createEngine={() => createFakeEngine().engine}
+        socketFactory={(url) => {
+          urls.push(url);
+          const s = new FakeSocket();
+          sockets.push(s);
+          return s;
+        }}
+        timers={timerRig.timers}
+        onStatus={(status) => statuses.push(status)}
+      />,
+    );
+    expect(urls).toEqual([`ws://${window.location.host}/ws/owner-shell?sessionId=holt-0a1b2c3d`]);
+
+    act(() => {
+      sockets[0]!.serverClose(TERMINAL_CLOSE_REFUSED, "clone_findings");
+    });
+    expect(statuses).toEqual(["disconnected"]);
+    expect(timerRig.delays()).toEqual([]);
+  });
+
+  it("does not size the terminal from a tab that is not shown", () => {
+    const sockets: FakeSocket[] = [];
+    const fakeEngine = createFakeEngine({ cols: 132, rows: 42 });
+
+    render(
+      <div hidden>
+        <TerminalView
+          sessionId="holt-0a1b2c3d"
+          createEngine={() => fakeEngine.engine}
+          socketFactory={() => {
+            const s = new FakeSocket();
+            sockets.push(s);
+            return s;
+          }}
+        />
+      </div>,
+    );
+    act(() => {
+      sockets[0]!.serverMessage({
+        type: "hello",
+        cols: 90,
+        rows: 30,
+        controller: true,
+        seq: 0,
+        wrapped: false,
+      });
+    });
+    expect(fakeEngine.resizes).toEqual([[90, 30]]);
+    expect(sockets[0]!.clientMessages).toEqual([]);
   });
 
   it("supports Fit to my screen, Redraw, and explicit-only Copy selection", async () => {
