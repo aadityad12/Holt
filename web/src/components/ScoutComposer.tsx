@@ -6,6 +6,7 @@ import {
   refreshNeedsLaptop,
   SUMMARY_MAX,
 } from "../action-text.js";
+import { ApiResponseError, UnauthorizedError } from "../api.js";
 import { modeFromItem, stringField } from "../pick-helpers.js";
 
 type SendBody = { key: string; action: string; title?: string; body?: string };
@@ -59,6 +60,9 @@ export function PatchView({ patch }: { patch: string }) {
   );
 }
 
+const TEXT_ASK = new Set(["submit", "post", "followup"]);
+const CHECK_DELAY_MS = 250;
+
 const CONFIRM: Record<string, (repo: string, login: string, target: string) => string> = {
   submit: (repo, login) => `Open a PR on ${repo} as ${login}?`,
   post: (_repo, login, target) => `Post this comment on ${target} as ${login}?`,
@@ -95,6 +99,12 @@ export function ScoutComposer({
   const followupKind =
     (followup !== undefined ? stringField(followup, "kind") : undefined) ??
     stringField(item, "followup_kind");
+  const followupDone = followup?.["done"] === true;
+  const aiPostsForbidden = briefing?.["ai_posts_forbidden"] === true;
+  const prepareRequested =
+    item["prepare_requested_at"] !== undefined &&
+    item["prepare_requested_at"] !== null &&
+    item["prepare_requested_at"] !== "";
   const reply =
     followup !== undefined && typeof followup["reply"] === "string" ? followup["reply"] : "";
   const followupPatch =
@@ -116,14 +126,24 @@ export function ScoutComposer({
     !laptop &&
     allowed("refresh", enabledActions);
   const showReady =
-    (status === "ready" || status === "approved" || readyPatch !== "" || post !== "") &&
+    (status === "ready" || status === "approved") &&
+    mode === "draft" &&
+    !aiPostsForbidden &&
     (allowed("submit", enabledActions) || allowed("post", enabledActions));
-  const showFollowup = followup !== undefined && allowed("followup", enabledActions);
+  const showFollowup =
+    followup !== undefined && !followupDone && allowed("followup", enabledActions);
   const showApprove = status === "ready" && allowed("approve", enabledActions);
   const showPrepare =
-    status === "suggested" && !pairing && mode === "draft" && allowed("prepare", enabledActions);
-  const showFailure = failure !== undefined && allowed("refresh", enabledActions);
+    status === "suggested" &&
+    !pairing &&
+    mode === "draft" &&
+    !prepareRequested &&
+    !aiPostsForbidden &&
+    allowed("prepare", enabledActions);
+  const showRequested = status === "suggested" && prepareRequested;
+  const showFailure = failure !== undefined;
   const showDiscuss = followupKind === "discuss" && onStartWork !== undefined;
+  const showLaptop = laptop && onStartWork !== undefined;
 
   const initialTitle = pr !== undefined ? (stringField(pr, "title") ?? "") : "";
   const initialBody = isPr ? (pr !== undefined ? (stringField(pr, "body") ?? "") : "") : post;
@@ -140,7 +160,7 @@ export function ScoutComposer({
     showFollowup && followupKind === "small" ? "followup" : isPr ? "submit" : "post";
   const checking =
     (showReady && allowed(isPr ? "submit" : "post", enabledActions)) ||
-    (followupKind === "small" && allowed("followup", enabledActions));
+    (showFollowup && followupKind === "small");
   const local = checking
     ? localActionProblems(textAction, textAction === "post" ? "" : title, body, disclosure)
     : [];
@@ -154,29 +174,32 @@ export function ScoutComposer({
     }
     const controller = new AbortController();
     let active = true;
-    onCheckText(
-      {
-        key: item.key,
-        action: textAction,
-        ...(textAction === "post" ? {} : { title }),
-        body,
-        disclosure,
-      },
-      controller.signal,
-    ).then(
-      (result) => {
-        if (active) {
-          setRemote(result.ok ? [] : result.problems);
-        }
-      },
-      () => {
-        if (active && !controller.signal.aborted) {
-          setRemote(["the text checker could not be run"]);
-        }
-      },
-    );
+    const timer = window.setTimeout(() => {
+      onCheckText(
+        {
+          key: item.key,
+          action: textAction,
+          ...(textAction === "post" ? {} : { title }),
+          body,
+          disclosure,
+        },
+        controller.signal,
+      ).then(
+        (result) => {
+          if (active) {
+            setRemote(result.ok ? [] : result.problems);
+          }
+        },
+        () => {
+          if (active && !controller.signal.aborted) {
+            setRemote(["the text checker could not be run"]);
+          }
+        },
+      );
+    }, CHECK_DELAY_MS);
     return () => {
       active = false;
+      window.clearTimeout(timer);
       controller.abort();
     };
   }, [body, checking, disclosure, item.key, local.length, onCheckText, textAction, title]);
@@ -186,9 +209,11 @@ export function ScoutComposer({
     !showFollowup &&
     !showApprove &&
     !showPrepare &&
+    !showRequested &&
     !showFailure &&
     !canRefresh &&
-    !showDiscuss
+    !showDiscuss &&
+    !showLaptop
   ) {
     return null;
   }
@@ -209,7 +234,7 @@ export function ScoutComposer({
       }
       setConfirm(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Request failed.");
+      setError(sendError(caught));
     } finally {
       guard.current = false;
       setBusy(false);
@@ -217,7 +242,7 @@ export function ScoutComposer({
   }
 
   function ask(action: string) {
-    if (locked || problems.length > 0) {
+    if (locked || (TEXT_ASK.has(action) && problems.length > 0)) {
       return;
     }
     if (CONFIRM[action] !== undefined) {
@@ -227,7 +252,10 @@ export function ScoutComposer({
     void send({ key: item.key, action });
   }
 
-  const target = stringField(item, "post_target") ?? repo;
+  const target =
+    stringField(item, "post_target") ??
+    (briefing !== undefined ? stringField(briefing, "post_target") : undefined) ??
+    repo;
   const confirmText =
     confirm !== null && CONFIRM[confirm] !== undefined
       ? CONFIRM[confirm](repo, login, target)
@@ -235,6 +263,11 @@ export function ScoutComposer({
 
   return (
     <div className="scout-composer">
+      {showRequested ? (
+        <p className="composer-summary">
+          Requested for tonight. The next nightly run will try to prepare it.
+        </p>
+      ) : null}
       {summary !== "" ? <p className="composer-summary">{summary}</p> : null}
       {risks !== undefined ? (
         <p className="composer-risks">
@@ -252,7 +285,7 @@ export function ScoutComposer({
           {stringField(failure, "refresh_by") !== undefined ? (
             <p>Refresh by {stringField(failure, "refresh_by")}, or it becomes a laptop briefing.</p>
           ) : null}
-          {typeof attempts === "number" ? <p>{attempts} failed refreshes</p> : null}
+          {typeof attempts === "number" ? <p>{failedRefreshLabel(attempts)}</p> : null}
           {laptop ? <p>This is a laptop briefing now. Take it to a work session.</p> : null}
           {refreshPending ? <p>Refreshing. The draft is being rebuilt.</p> : null}
         </div>
@@ -549,7 +582,7 @@ function PublicRow({
       }
       setEditing(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Request failed.");
+      setError(sendError(caught));
     } finally {
       guard.current = false;
       setBusy(false);
@@ -633,4 +666,18 @@ function PublicRow({
 
 function featuredLabel(full: boolean): string {
   return full ? "The featured list is full. Unfeature one first." : "";
+}
+
+function failedRefreshLabel(attempts: number): string {
+  return attempts === 1 ? "1 failed refresh" : `${attempts} failed refreshes`;
+}
+
+function sendError(caught: unknown): string | null {
+  if (caught instanceof UnauthorizedError) {
+    return null;
+  }
+  if (caught instanceof ApiResponseError) {
+    return caught.detail ?? caught.message;
+  }
+  return caught instanceof Error ? caught.message : "Request failed.";
 }

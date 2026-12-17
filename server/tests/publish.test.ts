@@ -160,7 +160,7 @@ function build(options: Options = {}) {
       if (body.includes("\u{1F916}")) problems.push("the text has a robot emoji");
       if (disclosure !== null && !body.includes(disclosure))
         problems.push("the disclosure is missing");
-      if (title.trim() === "") problems.push("the title is empty");
+      if (title === null || title.trim() === "") problems.push("the title is empty");
       return { ok: problems.length === 0, problems };
     },
     contribDir: CONTRIB,

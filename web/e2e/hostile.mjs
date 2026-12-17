@@ -112,6 +112,15 @@ export const hostileBodies = {
     sync,
   },
   [`/api/scout/item/${SLUG}`]: { item: item("work"), sync },
+  "/api/scout/item/owner__repo__8": {
+    item: {
+      ...item("waiting"),
+      key: "owner/repo#8",
+      slug: "owner__repo__8",
+      comments: [{ author: "stranger", body: hostile("comment") }],
+    },
+    sync,
+  },
   "/api/sessions": { max_sessions: 2, providers: [], sessions: [session] },
   [`/api/sessions/${HOSTILE_SESSION}`]: { session },
   "/api/history": {

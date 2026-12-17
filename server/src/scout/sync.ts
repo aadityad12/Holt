@@ -119,6 +119,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function disclosureText(value: unknown): string | null {
+  return typeof value === "string" && value !== "" ? value : null;
+}
+
 function pullRequestOf(entry: unknown, status?: string): ScoutPullRequest | undefined {
   if (!isRecord(entry) || typeof entry["repo"] !== "string") {
     return undefined;
@@ -457,17 +461,33 @@ export class ScoutSync {
     return this.snapshot?.items.get(slug);
   }
 
-  /** The disclosure sentence on the synced item's `pr`, or null when it has none. */
-  disclosureFor(key: string): string | null {
+  /**
+   * The disclosure sentence for this act key. The item's own `disclosure` wins,
+   * then `pr.disclosure`, then `briefings/<slug>/pr.json` on disk. The disk
+   * read goes through `itemExtras`, which holds `withCopy` for the copy.
+   */
+  async disclosureFor(key: string): Promise<string | null> {
     const want = canonicalItemKey(key);
     for (const item of this.snapshot?.items.values() ?? []) {
       if (canonicalItemKey(item.key) !== want) {
         continue;
       }
-      const pr = item["pr"];
-      if (isRecord(pr) && typeof pr["disclosure"] === "string" && pr["disclosure"] !== "") {
-        return pr["disclosure"];
+      const onItem = disclosureText(item["disclosure"]);
+      if (onItem !== null) {
+        return onItem;
       }
+      const pr = item["pr"];
+      if (isRecord(pr)) {
+        const onPr = disclosureText(pr["disclosure"]);
+        if (onPr !== null) {
+          return onPr;
+        }
+      }
+      if (!isValidScoutSlug(item.slug)) {
+        return null;
+      }
+      const extras = await this.itemExtras(item.slug);
+      return disclosureText(extras.pr?.["disclosure"]);
     }
     return null;
   }

@@ -31,6 +31,7 @@ import {
   postAction,
   postRunAgain,
   postSession,
+  ApiResponseError,
   UnauthorizedError,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
@@ -123,6 +124,8 @@ function DashboardPage({
   hash,
   pendingKeys,
   sessions,
+  onUnauthorized,
+  onDispatched,
 }: {
   status: StatusResponse | null;
   syncState: SyncState;
@@ -133,8 +136,11 @@ function DashboardPage({
   hash: string;
   pendingKeys?: ReadonlySet<string> | undefined;
   sessions: SessionsResponse | null;
+  onUnauthorized: () => void;
+  onDispatched: () => Promise<void>;
 }) {
   const navigate = useNavigate();
+  const [workError, setWorkError] = useState<string | null>(null);
   const workProvider = sessions?.providers.find((provider) => provider.problems.length === 0);
   return (
     <section aria-labelledby="dashboard-heading">
@@ -155,17 +161,43 @@ function DashboardPage({
           <ActivityFeed
             scout={scout}
             hash={hash}
+            onUnauthorized={onUnauthorized}
+            onSend={async (body, signal) => {
+              const outcome = await postAction(body, { signal, onUnauthorized });
+              if (outcome.ok) {
+                await onDispatched().catch(() => undefined);
+              }
+              return outcome;
+            }}
             {...(pendingKeys !== undefined ? { pendingKeys } : {})}
             {...(workProvider !== undefined
               ? {
                   onStartWork: (key: string) => {
-                    void postSession({ key, provider: workProvider.name }).then((outcome) => {
-                      navigate(`/work/${encodeURIComponent(outcome.session.id)}`);
-                    });
+                    setWorkError(null);
+                    void postSession({ key, provider: workProvider.name }, { onUnauthorized })
+                      .then((outcome) => {
+                        navigate(`/work/${encodeURIComponent(outcome.session.id)}`);
+                      })
+                      .catch((error: unknown) => {
+                        if (error instanceof UnauthorizedError) {
+                          onUnauthorized();
+                          return;
+                        }
+                        setWorkError(
+                          error instanceof ApiResponseError
+                            ? (error.detail ?? error.message)
+                            : "Could not start session.",
+                        );
+                      });
                   },
                 }
               : {})}
           />
+          {workError !== null ? (
+            <p className="error-text" role="alert">
+              {workError}
+            </p>
+          ) : null}
         </>
       ) : scoutError ? (
         <div className="card">
@@ -566,6 +598,15 @@ function AppShell({
     controller.abort();
   }, [refreshSessions, requestController]);
 
+  const refreshAfterDispatch = useCallback(async () => {
+    const controller = requestController();
+    try {
+      await Promise.all([refreshPending(controller.signal), refreshScout(controller.signal)]);
+    } finally {
+      controller.abort();
+    }
+  }, [refreshPending, refreshScout, requestController]);
+
   useEffect(() => {
     if (unauthorizedRef.current) {
       return undefined;
@@ -606,9 +647,7 @@ function AppShell({
     if (pathname === "/") {
       void refreshRuns(controller.signal);
     }
-    if (pathname === "/picks") {
-      void refreshSessions(controller.signal);
-    }
+    void refreshSessions(controller.signal);
     return () => {
       controller.abort();
     };
@@ -641,9 +680,7 @@ function AppShell({
           void refreshRuns(controller.signal);
         }
         void refreshPending(controller.signal);
-        if (pathname === "/picks") {
-          void refreshSessions(controller.signal);
-        }
+        void refreshSessions(controller.signal);
       },
       pathname === "/picks" || nightlyActive || pendingActive
         ? ACTIVE_POLL_INTERVAL_MS
@@ -770,6 +807,8 @@ function AppShell({
                   hash={hash}
                   pendingKeys={effectivePendingKeys}
                   sessions={sessions}
+                  onUnauthorized={handleUnauthorized}
+                  onDispatched={refreshAfterDispatch}
                 />
               }
             />

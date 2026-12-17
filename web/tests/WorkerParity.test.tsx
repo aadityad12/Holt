@@ -3,6 +3,7 @@ import type { InboxItem, PublicPr } from "@holt/shared";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TEXT_TOO_LONG } from "../src/action-text.js";
+import { ApiResponseError } from "../src/api.js";
 import { ActivityFeed } from "../src/components/ActivityFeed.js";
 import { PicksList } from "../src/components/PicksList.js";
 import { PublicContributions, ScoutComposer } from "../src/components/ScoutComposer.js";
@@ -111,6 +112,61 @@ describe("worker parity screens", () => {
     expect(screen.getByText(TEXT_TOO_LONG)).toBeTruthy();
   });
 
+  it("shows the API's detail when a send is refused", async () => {
+    renderComposer(prItem(), {
+      onSend: async () => {
+        throw new ApiResponseError(400, "the text contains an AI marker");
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Submit PR" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(await screen.findByText("the text contains an AI marker")).toBeTruthy();
+    expect(screen.queryByText("API request failed with status 400")).toBeNull();
+  });
+
+  it("approves while the description is missing its disclosure sentence", async () => {
+    const onSend = vi.fn(async () => ({ ok: true as const }));
+    renderComposer(prItem(), { onSend });
+    fireEvent.change(screen.getByRole("textbox", { name: "Description" }), {
+      target: { value: "The description without it." },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "approve", key: "o/r#1" }),
+        expect.anything(),
+      ),
+    );
+  });
+
+  it("hides submit for a pair project, a forbidden project, a finished follow-up, and a requested prepare", () => {
+    const { unmount } = renderComposer(prItem({ briefing: { mode: "pair" } }));
+    expect(screen.queryByRole("button", { name: "Submit PR" })).toBeNull();
+    unmount();
+    const forbidden = renderComposer(
+      prItem({ briefing: { mode: "draft", ai_posts_forbidden: true } }),
+    );
+    expect(screen.queryByRole("button", { name: "Submit PR" })).toBeNull();
+    forbidden.unmount();
+    const done = renderComposer({
+      key: "o/r#2",
+      slug: "o__r__2",
+      followup: { kind: "small", reply: "Sent.", done: true },
+    });
+    expect(screen.queryByRole("button", { name: "Post reply" })).toBeNull();
+    done.unmount();
+    renderComposer(
+      prItem({
+        status: "suggested",
+        patch: "",
+        pr: undefined,
+        prepare_requested_at: "2026-12-01T00:00:00Z",
+      }),
+    );
+    expect(screen.queryByRole("button", { name: "Prepare this" })).toBeNull();
+    expect(screen.getByText(/Requested for tonight/)).toBeTruthy();
+  });
+
   it("shows a pre-check problem from the scout", async () => {
     renderComposer(prItem(), {
       onCheckText: async () => ({ ok: false, problems: ["the text contains an AI marker"] }),
@@ -190,7 +246,7 @@ describe("worker parity screens", () => {
     );
     expect(screen.getByText("Couldn't send.")).toBeTruthy();
     expect(screen.getByText(/Refresh by 2999-01-01/)).toBeTruthy();
-    expect(screen.getByText("1 failed refreshes")).toBeTruthy();
+    expect(screen.getByText("1 failed refresh")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Refresh & send" })).toBeTruthy();
     unmount();
 
@@ -369,5 +425,66 @@ describe("picks and activity use the same actions", () => {
     expect(screen.getByRole("button", { name: "Refresh & send" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Take it to a work session" }));
     expect(onStartWork).toHaveBeenCalledWith("o/r#4");
+  });
+
+  it("loads the stripped follow-up before showing its diff", async () => {
+    const patch = "+the fix\n";
+    render(
+      <ActivityFeed
+        scout={scout([], {
+          enabled_actions: ["followup"],
+          inbox: [
+            {
+              id: "waiting",
+              label: "Waiting on you",
+              items: [
+                {
+                  key: "o/r#6",
+                  slug: "o__r__6",
+                  repo: "o/r",
+                  followup: { kind: "small", reply: "Thanks." },
+                },
+              ],
+            },
+          ],
+        })}
+        loadItem={async () => ({
+          item: {
+            key: "o/r#6",
+            slug: "o__r__6",
+            repo: "o/r",
+            followup: { kind: "small", reply: "Thanks.", patch },
+          },
+          sync: scout([]).sync,
+        })}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "Push fix & reply" })).toBeTruthy();
+    expect(document.querySelector("pre code")?.textContent).toBe(patch);
+  });
+
+  it("keeps feature controls when the inbox is empty", () => {
+    render(
+      <ActivityFeed
+        scout={scout([], {
+          inbox: [],
+          enabled_actions: ["feature", "summary"],
+          public_prs: [
+            {
+              key: "o/r#9",
+              repo: "o/r",
+              number: 9,
+              title: "The title",
+              summary: "Stops the crash",
+              status: "merged",
+              url: "https://github.com/o/r/pull/9",
+              featured: false,
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Feature this PR" })).toBeTruthy();
   });
 });

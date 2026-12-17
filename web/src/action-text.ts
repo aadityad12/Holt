@@ -12,13 +12,9 @@ export const BODY_B64_MAX = 60_000;
 
 const LINE_BREAK = /[\r\n\u2028\u2029]/;
 
+/** Byte length of standard base64, including padding, without building the string. */
 export function utf8Base64Length(text: string): number {
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).length;
+  return Math.ceil(new TextEncoder().encode(text).length / 3) * 4;
 }
 
 /** Problems the page can see without asking the scout. The first one is shown. */

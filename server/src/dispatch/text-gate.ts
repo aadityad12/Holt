@@ -7,7 +7,7 @@
  * is a symlink, refuses the text: nothing is sent.
  */
 import { lstat } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { PublishTextResponse } from "@holt/shared";
 import { checkPublishText } from "../publish/text-check.js";
 import { ACT_CONTRACT } from "./contract.js";
@@ -76,8 +76,8 @@ export function parseActionTextInput(body: unknown): ActionTextInput | undefined
 export interface TextCheckOptions {
   /** `publish.oss_scout_dir`. Empty means the checker is not configured. */
   directory: string;
-  /** The synced item's `pr.json` disclosure, when the request does not name one. */
-  disclosureOf?: (key: string) => string | null;
+  /** The synced item's disclosure, when the request does not name one. */
+  disclosureOf?: (key: string) => string | null | Promise<string | null>;
   check?: typeof checkPublishText;
   trust?: (directory: string) => Promise<ScoutTrust>;
 }
@@ -106,12 +106,44 @@ async function classify(path: string): Promise<ScoutTrust> {
   }
 }
 
-/** `directory` and `directory/scout` must both be root's. A missing directory is not configured. */
+async function classifyFile(path: string): Promise<ScoutTrust> {
+  try {
+    const info = await lstat(path);
+    const trusted =
+      info.isFile() && !info.isSymbolicLink() && info.uid === 0 && (info.mode & 0o022) === 0;
+    return trusted ? "ok" : "refused";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "refused";
+  }
+}
+
+/** Every directory from `directory`'s parent up to `/` is root's and not writable by others. */
+async function ancestorsAreTrusted(directory: string): Promise<boolean> {
+  let current = dirname(directory);
+  while (current !== directory) {
+    if ((await classify(current)) !== "ok") {
+      return false;
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return true;
+    }
+    current = parent;
+  }
+  return true;
+}
+
+/**
+ * `directory`, `directory/scout`, and `scout/__main__.py` must be root's, and so
+ * must every ancestor up to `/`. None of them may be a symlink or writable by
+ * the group or the world. A missing directory is not configured. A path that
+ * is not already canonical is refused, so `..` cannot point the check elsewhere.
+ */
 export async function scoutDirectoryTrust(directory: string): Promise<ScoutTrust> {
   if (directory === "") {
     return "missing";
   }
-  if (!isAbsolute(directory) || directory.includes("\0")) {
+  if (!isAbsolute(directory) || directory.includes("\0") || resolve(directory) !== directory) {
     return "refused";
   }
   const top = await classify(directory);
@@ -119,18 +151,39 @@ export async function scoutDirectoryTrust(directory: string): Promise<ScoutTrust
     return top;
   }
   const nested = await classify(join(directory, "scout"));
-  return nested === "missing" ? "refused" : nested;
+  if (nested !== "ok") {
+    return nested === "missing" ? "refused" : nested;
+  }
+  if ((await classifyFile(join(directory, "scout", "__main__.py"))) !== "ok") {
+    return "refused";
+  }
+  return (await ancestorsAreTrusted(directory)) ? "ok" : "refused";
 }
 
-function disclosureOf(input: ActionTextInput, options: TextCheckOptions): string | null {
+async function disclosureOf(
+  input: ActionTextInput,
+  options: TextCheckOptions,
+): Promise<string | null> {
   if (typeof input.disclosure === "string" && input.disclosure !== "") {
     return input.disclosure;
   }
   if (input.key === undefined || options.disclosureOf === undefined) {
     return null;
   }
-  const found = options.disclosureOf(input.key);
+  const found = await options.disclosureOf(input.key);
   return typeof found === "string" && found !== "" ? found : null;
+}
+
+/**
+ * Title passed to `check-text`. `post` and `summary` never have one. An empty
+ * title is omitted: `submit` then uses `pr.json`, and `followup` uses its
+ * default commit message. `--title=` would reject both.
+ */
+function titleForChecker(action: string, title: string): string | null {
+  if (action === "post" || action === "summary" || title === "") {
+    return null;
+  }
+  return title;
 }
 
 /**
@@ -191,7 +244,7 @@ export async function inspectActionText(
   const action = input.action;
   const title = input.title ?? "";
   const body = input.body ?? "";
-  const disclosure = action === "submit" ? disclosureOf(input, options) : null;
+  const disclosure = action === "submit" ? await disclosureOf(input, options) : null;
   const local = contractTextProblems(action, title, body, disclosure);
   if (local.length > 0) {
     return refused(local);
@@ -213,7 +266,7 @@ export async function inspectActionText(
   try {
     const checked = await (options.check ?? checkPublishText)(
       options.directory,
-      action === "summary" || action === "post" ? "" : title,
+      titleForChecker(action, title),
       body,
       action === "submit" ? disclosure : null,
     );

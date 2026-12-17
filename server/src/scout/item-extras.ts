@@ -19,7 +19,7 @@ export interface BriefingExtras {
   post?: string;
   followup?: Record<string, unknown>;
   summary?: string;
-  risks?: unknown;
+  risks?: string | string[];
 }
 
 export interface PublicBits {
@@ -29,6 +29,28 @@ export interface PublicBits {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Strings and finite numbers only, so a nested payload cannot be served. */
+function scalarList(value: unknown): (string | number)[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(
+    (entry): entry is string | number =>
+      typeof entry === "string" || (typeof entry === "number" && Number.isFinite(entry)),
+  );
+}
+
+/** A risk line, or a list of them. Anything nested is dropped. */
+function risksValue(value: unknown): string | string[] | undefined {
+  if (typeof value === "string") {
+    return value;
+  }
+  if (Array.isArray(value) && value.every((line) => typeof line === "string")) {
+    return value;
+  }
+  return undefined;
 }
 
 async function readText(path: string, name: string): Promise<string | undefined> {
@@ -99,7 +121,7 @@ async function readFollowup(folder: string): Promise<Record<string, unknown> | u
     );
   }
   if (Array.isArray(parsed["comments_addressed"])) {
-    followup["comments_addressed"] = parsed["comments_addressed"];
+    followup["comments_addressed"] = scalarList(parsed["comments_addressed"]);
   }
   const patchName = parsed["patch"];
   if (typeof patchName === "string" && PATCH_NAME.test(patchName)) {
@@ -114,6 +136,16 @@ async function readFollowup(folder: string): Promise<Record<string, unknown> | u
 /** Reads the item's folder. A missing folder, a link, or a bad file is skipped. */
 export async function readBriefingExtras(root: string, slug: string): Promise<BriefingExtras> {
   if (!isValidScoutSlug(slug) || slug.includes(sep)) {
+    return {};
+  }
+  // `briefings/` itself must be a real directory. lstat of a child would follow a link here.
+  let rootInfo;
+  try {
+    rootInfo = await lstat(root);
+  } catch {
+    return {};
+  }
+  if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) {
     return {};
   }
   const folder = join(root, slug);
@@ -157,8 +189,9 @@ export async function readBriefingExtras(root: string, slug: string): Promise<Br
         if (typeof briefing["summary"] === "string") {
           extras.summary = briefing["summary"];
         }
-        if (briefing["risks"] !== undefined) {
-          extras.risks = briefing["risks"];
+        const risks = risksValue(briefing["risks"]);
+        if (risks !== undefined) {
+          extras.risks = risks;
         }
       }
     } catch {

@@ -10,9 +10,11 @@ import {
   TEXT_LENGTH_PROBLEM,
 } from "../src/dispatch/text-gate.js";
 import { checkPublishText } from "../src/publish/text-check.js";
+import { ScoutSync } from "../src/scout/sync.js";
 import { TEXT_TOO_LONG } from "../src/dispatch/validate.js";
 import { ORIGIN, withActions } from "./dispatch-helpers.js";
-import { makeTempDir } from "./helpers.js";
+import { makeConfig, makeTempDir } from "./helpers.js";
+import { dashboard, makeRemote } from "./scout-helpers.js";
 
 const CHECKOUT = "/home/aadi/oss-scout";
 const scoutPresent = await access(`${CHECKOUT}/scout/act.py`).then(
@@ -146,6 +148,17 @@ describe("worker parity actions", () => {
     );
   });
 
+  it("refuses a checkout path that is not already canonical", async () => {
+    const result = await inspectActionText(
+      { directory: "/tmp/../tmp" },
+      { action: "post", body: "A note." },
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBe("the text checker could not be run");
+    }
+  });
+
   it("refuses text when the scout checkout is not root's", async () => {
     const dir = makeTempDir();
     await mkdir(join(dir, "scout"));
@@ -160,6 +173,47 @@ describe("worker parity actions", () => {
     }
   });
 
+  it.skipIf(!scoutPresent)(
+    "accepts valid submit, post, followup, and summary text, and rejects invalid text",
+    async () => {
+      const options = {
+        directory: CHECKOUT,
+        trust: async () => "ok" as const,
+        check: checkPublishText,
+      };
+      const valid = [
+        { action: "submit", title: "Fix the crash", body: "The description explains the change." },
+        { action: "submit", body: "The description explains the change." },
+        { action: "post", body: "I can reproduce this on the current release." },
+        { action: "followup", body: "Renamed the helper, thanks." },
+        { action: "followup", title: "Rename the helper", body: "Renamed the helper, thanks." },
+        { action: "summary", body: "Stops the crash" },
+      ];
+      for (const input of valid) {
+        expect(await inspectActionText(options, input), input.action).toEqual({
+          ok: true,
+          problems: [],
+        });
+      }
+      const badTitle = await inspectActionText(options, {
+        action: "submit",
+        title: "Fix\nthe crash",
+        body: "The description explains the change.",
+      });
+      expect(badTitle.ok).toBe(false);
+      expect(badTitle.problems.some((problem) => problem.includes("title"))).toBe(true);
+      for (const input of [
+        { action: "post", body: "Generated with a tool" },
+        { action: "followup", body: "🤖" },
+        { action: "summary", body: "Generated with a tool" },
+      ]) {
+        const result = await inspectActionText(options, input);
+        expect(result.ok, input.action).toBe(false);
+        expect(result.problems, input.action).toContain("the text contains an AI marker");
+      }
+    },
+  );
+
   it.skipIf(!scoutPresent)("reports the scout's marker message for Generated with", async () => {
     const result = await inspectActionText(
       {
@@ -171,6 +225,117 @@ describe("worker parity actions", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.problems).toContain("the text contains an AI marker");
+  });
+
+  it("answers 502 when the text checker cannot be run", async () => {
+    await withActions(
+      async (h) => {
+        const response = await h.post({
+          key: "o/r#7",
+          action: "submit",
+          title: "Fix",
+          body: "A fix.",
+        });
+        expect(response.statusCode).toBe(502);
+        expect(response.json()).toEqual({
+          ok: false,
+          error: "the text checker could not be run",
+        });
+        expect(h.github).not.toHaveBeenCalled();
+        expect(h.rows().some((row) => row.result === "error")).toBe(true);
+      },
+      { textCheck: { directory: "/tmp", trust: async () => "refused" } },
+    );
+  });
+
+  it("enforces disclosure from the item and from briefings/<slug>/pr.json", async () => {
+    const root = makeTempDir();
+    const remote = makeRemote();
+    const onDisk = "Assisted by a tool.";
+    const onItem = "Written with assistance.";
+    remote.commit({
+      "dashboard.json": JSON.stringify(
+        dashboard({
+          inbox: [
+            {
+              id: "ready",
+              label: "Ready",
+              items: [
+                {
+                  key: "o/r#11",
+                  slug: "o__r__11",
+                  status: "approved",
+                  kind: "pr",
+                  repo: "o/r",
+                },
+                {
+                  key: "o/r#12",
+                  slug: "o__r__12",
+                  status: "approved",
+                  kind: "pr",
+                  repo: "o/r",
+                  disclosure: onItem,
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+      "briefings/o__r__11/pr.json": JSON.stringify({
+        title: "Fix",
+        body: "Body",
+        disclosure: onDisk,
+        branch: "fix",
+        base: "main",
+      }),
+    });
+    const sync = new ScoutSync({
+      config: makeConfig(root).scout,
+      dataDir: join(root, "data"),
+      remoteUrl: remote.url,
+    });
+    try {
+      const status = await sync.syncNow();
+      expect(status.last_error).toBeNull();
+      expect(await sync.disclosureFor("o/r#11")).toBe(onDisk);
+      expect(await sync.disclosureFor("o/r#12")).toBe(onItem);
+      await withActions(
+        async (h) => {
+          const fromDisk = await h.post({
+            key: "o/r#11",
+            action: "submit",
+            title: "Fix",
+            body: "No sentence here.",
+          });
+          expect(fromDisk.statusCode).toBe(400);
+          expect(fromDisk.json()).toEqual({ ok: false, error: DISCLOSURE_PROBLEM });
+          const fromItem = await h.post({
+            key: "o/r#12",
+            action: "submit",
+            title: "Fix",
+            body: "No sentence here.",
+          });
+          expect(fromItem.statusCode).toBe(400);
+          expect(fromItem.json()).toEqual({ ok: false, error: DISCLOSURE_PROBLEM });
+          const kept = await h.post({
+            key: "o/r#11",
+            action: "submit",
+            title: "Fix",
+            body: `The description keeps it. ${onDisk}`,
+          });
+          expect(kept.statusCode).toBe(200);
+          expect(h.github).toHaveBeenCalledOnce();
+        },
+        {
+          textCheck: {
+            directory: "",
+            disclosureOf: (key) => sync.disclosureFor(key),
+          },
+        },
+      );
+    } finally {
+      await sync.stop();
+    }
   });
 
   it("does not send mail or start track.yml", () => {

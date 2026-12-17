@@ -143,8 +143,8 @@ describe("ActivityFeed", () => {
     // Failed item appears only once in Couldn't send even though it was in both in_flight and inbox.
     const failureCards = container.querySelectorAll(".feed-card--failure");
     expect(failureCards).toHaveLength(1);
-    expect(screen.getByText("Could not push branch")).toBeTruthy();
-    expect(screen.getByText("Remote ref diverged")).toBeTruthy();
+    expect(screen.getAllByText("Could not push branch").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Remote ref diverged").length).toBeGreaterThan(0);
     expect(screen.getByText("Refresh by 2026-12-10")).toBeTruthy();
     expect(screen.getByText("Refresh draft")).toBeTruthy();
 
@@ -382,7 +382,7 @@ describe("ActivityFeed", () => {
     const { container } = render(<ActivityFeed scout={scout} />);
 
     expect(container.querySelector("script")).toBeNull();
-    expect(screen.getByText("<script>alert(1)</script>")).toBeTruthy();
+    expect(screen.getAllByText("<script>alert(1)</script>").length).toBeGreaterThan(0);
 
     // Only the safe https:// link inside the SafeMarkdown comment should exist.
     const links = [...container.querySelectorAll("a")];
@@ -737,7 +737,7 @@ describe("ActivityFeed links and ids", () => {
         />,
       );
       expect(screen.getByText("Readable card")).toBeTruthy();
-      expect(screen.getByText("Broke")).toBeTruthy();
+      expect(screen.getAllByText("Broke").length).toBeGreaterThan(0);
       expect(container.querySelectorAll("article[id]")).toHaveLength(0);
       expect(container.querySelectorAll("[data-feed-card]")).toHaveLength(0);
       expect(hrefs(container)).toEqual([]);

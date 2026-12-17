@@ -1,7 +1,7 @@
 import type { ActionDispatchResponse, InboxItem, ScoutSummaryResponse } from "@holt/shared";
 import { isValidScoutSlug } from "@holt/shared";
 import { useEffect, useId, useRef, useState } from "react";
-import { checkActionText, postAction } from "../api.js";
+import { checkActionText, fetchScoutItem, postAction, UnauthorizedError } from "../api.js";
 import { buildSubmitItemUrl } from "../pick-helpers.js";
 import { classifyHref, SafeMarkdown } from "./SafeMarkdown.js";
 import { PublicContributions, ScoutComposer } from "./ScoutComposer.js";
@@ -16,6 +16,9 @@ export interface ActivityFeedProps {
     signal: AbortSignal,
   ) => Promise<ActionDispatchResponse>;
   onStartWork?: (key: string) => void;
+  onUnauthorized?: () => void;
+  /** Overrides `GET /api/scout/item/:slug` (tests). */
+  loadItem?: (slug: string, signal: AbortSignal) => ReturnType<typeof fetchScoutItem>;
 }
 
 type FeedRecord = Record<string, unknown>;
@@ -381,7 +384,94 @@ function formatRunCounts(run: FeedRecord): string[] {
   return counts;
 }
 
-export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: ActivityFeedProps) {
+function ItemComposer({
+  item,
+  login,
+  enabledActions,
+  pending,
+  onSend,
+  onStartWork,
+  loadItem,
+  onUnauthorized,
+}: {
+  item: InboxItem;
+  login?: string | undefined;
+  enabledActions?: readonly string[] | undefined;
+  pending: boolean;
+  onSend: ActivityFeedProps["onSend"];
+  onStartWork: ActivityFeedProps["onStartWork"];
+  loadItem: ActivityFeedProps["loadItem"];
+  onUnauthorized: ActivityFeedProps["onUnauthorized"];
+}) {
+  const slug = itemSlug(item);
+  const [full, setFull] = useState<InboxItem | null>(null);
+  useEffect(() => {
+    setFull(null);
+    if (!isValidScoutSlug(slug)) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const runner =
+      loadItem ??
+      ((name: string, signal: AbortSignal) =>
+        fetchScoutItem(name, {
+          signal,
+          ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+        }));
+    runner(slug, controller.signal).then(
+      (response) => {
+        if (!controller.signal.aborted) {
+          setFull(response.item);
+        }
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (error instanceof UnauthorizedError) {
+          onUnauthorized?.();
+        }
+      },
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [loadItem, onUnauthorized, slug]);
+  return (
+    <ScoutComposer
+      key={full === null ? `${slug}:summary` : `${slug}:full`}
+      item={full ?? item}
+      {...(login !== undefined ? { login } : {})}
+      enabledActions={enabledActions}
+      pending={pending}
+      onCheckText={(body, signal) =>
+        checkActionText(body, {
+          signal,
+          ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+        })
+      }
+      onSend={
+        onSend ??
+        ((body, signal) =>
+          postAction(body, {
+            signal,
+            ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+          }))
+      }
+      {...(onStartWork !== undefined ? { onStartWork } : {})}
+    />
+  );
+}
+
+export function ActivityFeed({
+  scout,
+  hash,
+  pendingKeys,
+  onSend,
+  onStartWork,
+  onUnauthorized,
+  loadItem,
+}: ActivityFeedProps) {
   // Generated, so a section heading can never share an id with an item slug.
   const headingId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -457,7 +547,8 @@ export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: 
     recentActions.length === 0 &&
     recentRuns.length === 0;
 
-  if (isAllEmpty) {
+  const hasPublic = scout.public_prs !== undefined && scout.public_prs.length > 0;
+  if (isAllEmpty && !hasPublic) {
     return (
       <div ref={containerRef} className="activity-feed">
         <SyncNotice sync={scout.sync} hasData={hasData} />
@@ -486,6 +577,13 @@ export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: 
   return (
     <div ref={containerRef} className="activity-feed">
       <SyncNotice sync={scout.sync} hasData={hasData} />
+      {isAllEmpty ? (
+        <div className="card feed-empty">
+          <p className="feed-empty-text">
+            {hasData ? "Nothing needs you" : "Scout data is not available yet."}
+          </p>
+        </div>
+      ) : null}
       {failures.length > 0 ? (
         <section
           className="feed-section feed-section--failure"
@@ -554,14 +652,15 @@ export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: 
                   {(() => {
                     const inboxItem = asInboxItem(item);
                     return inboxItem === undefined ? null : (
-                      <ScoutComposer
+                      <ItemComposer
                         item={inboxItem}
                         login={scout.login}
                         enabledActions={scout.enabled_actions}
                         pending={isPending(key)}
-                        onCheckText={(body, signal) => checkActionText(body, { signal })}
-                        onSend={onSend ?? ((body, signal) => postAction(body, { signal }))}
-                        {...(onStartWork !== undefined ? { onStartWork } : {})}
+                        onSend={onSend}
+                        onStartWork={onStartWork}
+                        loadItem={loadItem}
+                        onUnauthorized={onUnauthorized}
                       />
                     );
                   })()}
@@ -675,14 +774,15 @@ export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: 
                       </a>
                     </div>
                   ) : null}
-                  <ScoutComposer
+                  <ItemComposer
                     item={item}
                     login={scout.login}
                     enabledActions={scout.enabled_actions}
                     pending={isPending(key)}
-                    onCheckText={(body, signal) => checkActionText(body, { signal })}
-                    onSend={onSend ?? ((body, signal) => postAction(body, { signal }))}
-                    {...(onStartWork !== undefined ? { onStartWork } : {})}
+                    onSend={onSend}
+                    onStartWork={onStartWork}
+                    loadItem={loadItem}
+                    onUnauthorized={onUnauthorized}
                   />
                 </article>
               );
@@ -759,6 +859,16 @@ export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: 
                       </a>
                     </div>
                   ) : null}
+                  <ItemComposer
+                    item={item}
+                    login={scout.login}
+                    enabledActions={scout.enabled_actions}
+                    pending={isPending(key)}
+                    onSend={onSend}
+                    onStartWork={onStartWork}
+                    loadItem={loadItem}
+                    onUnauthorized={onUnauthorized}
+                  />
                 </article>
               );
             })}
@@ -915,14 +1025,21 @@ export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: 
           </div>
         </section>
       ) : null}
-      {scout.public_prs !== undefined && scout.public_prs.length > 0 ? (
+      {hasPublic && scout.public_prs !== undefined ? (
         <PublicContributions
           prs={scout.public_prs}
           featuredLimit={scout.limits?.featured ?? 3}
           summaryLimit={scout.limits?.summary ?? 200}
           enabledActions={scout.enabled_actions}
           {...(pendingKeys !== undefined ? { pendingKeys } : {})}
-          onSend={onSend ?? ((body, signal) => postAction(body, { signal }))}
+          onSend={
+            onSend ??
+            ((body, signal) =>
+              postAction(body, {
+                signal,
+                ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+              }))
+          }
         />
       ) : null}
     </div>

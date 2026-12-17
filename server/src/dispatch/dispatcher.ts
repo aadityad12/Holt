@@ -203,7 +203,16 @@ export class ActionDispatcher {
       });
       const problem = inspectionError(inspected);
       if (problem !== undefined) {
-        return this.fail(described, context, "refused", 400, problem);
+        // The checker did not run. That is a server failure, same as check-text.
+        const checkerDown =
+          !inspected.ok && inspected.error !== undefined && inspected.problems.length === 0;
+        return this.fail(
+          described,
+          context,
+          checkerDown ? "error" : "refused",
+          checkerDown ? 502 : 400,
+          problem,
+        );
       }
     }
     // A key that holds a credential is never stored, sent or repeated.
