@@ -1,0 +1,5 @@
+# Installed by deploy/provision.sh as /etc/sudoers.d/holt-ownerctl-publish when
+# config.toml names an owner user, whether or not the owner shell is on.
+# @OWNER_USER@ is replaced with that user. holt may run this one command as them,
+# with no other argument; the request is read from standard input.
+holt ALL=(@OWNER_USER@) NOPASSWD: /usr/local/libexec/holt/ownerctl publish

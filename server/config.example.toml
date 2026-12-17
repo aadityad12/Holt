@@ -66,6 +66,19 @@ unix_user = ""                      # your login user; not root, holt or agent
 max_session_age_hours = 12          # 1 to 168: an older sign-in must pair again
 socket_dir = "/srv/holt/owner-tmux" # fixed: ownerctl and its unit use this path
 
+# Publish: the button that pushes a reviewed fix branch to your fork and opens
+# the pull request, as you, through `ownerctl publish`. It needs a user to run
+# as, which is unix_user here or else [owner_shell]'s, and runs whether or not
+# the owner shell is turned on. The checker is a read-only checkout of oss-scout
+# that provision.sh keeps up to date. Run deploy/provision.sh again after
+# naming the user; it installs the sudo rule. The pull request is opened with
+# your gh login, kept in /srv/holt/owner-gh (see docs/operations.md, "Publish").
+[publish]
+unix_user = ""                      # empty: use [owner_shell] unix_user
+# max_session_age_hours = 12        # 1 to 168; default is [owner_shell]'s
+oss_scout_dir = "/opt/oss-scout"
+ownerctl_path = "/usr/local/libexec/holt/ownerctl"
+
 # One table per provider. `argv` is the program and its fixed arguments, run
 # with no shell. `prompt` is added as the last argument ({key} is the item's
 # key, such as owner/repo#12). A pair or own session is refused for a provider

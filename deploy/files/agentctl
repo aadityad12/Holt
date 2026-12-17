@@ -23,6 +23,9 @@ Subcommands:
                                     no_new_privs set first)
     export-transcript <id8>         stream <id8>.raw to stdout; exit 3 if absent
     delete-transcript <id8>         unlink <id8>.raw (fine when it is gone)
+    publish-preview <dir> [<base>]  print, as JSON, what Publish would send from
+                                    that clone: branch, commits and diff
+                                    against origin's base branch. Reads only
     switch-default <dir>            git switch to the clone's default branch
                                     when the work tree is clean, HEAD is on a
                                     branch, there are no submodules and git
@@ -61,7 +64,7 @@ USAGE = (
     "agentctl start <name> <dir> <provider> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
-    "agentctl switch-default <dir>"
+    "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>]"
 )
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
@@ -1644,6 +1647,119 @@ def switch_clone(directory: str, clone_fd: int, git_fd: int, home: str, runner) 
     return "switched"
 
 
+# --- publish preview ----------------------------------------------------------
+
+MAX_PREVIEW_DIFF_BYTES = 768 * 1024
+MAX_PREVIEW_STAT_BYTES = 64 * 1024
+MAX_PREVIEW_COMMITS = 200
+# Nothing of the diff may run a program, and no file is fetched to compare.
+DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
+
+
+def read_capped(path: str, limit: int) -> tuple[str, bool]:
+    """The first `limit` bytes of a file as text, and whether there was more."""
+    with open(path, "rb") as file:
+        data = file.read(limit + 1)
+    return data[:limit].decode("utf-8", "replace"), len(data) > limit
+
+
+def preview_clone(path: str, clone_fd: int, git_fd: int, base: str | None, home: str, runner):
+    git_dir = os.path.join(path, ".git")
+    with held_directory(os.path.join(git_dir, "info"), "info", git_fd) as info_fd:
+        if info_fd is not None and "grafts" in os.listdir(info_fd):
+            raise Failure(f"{git_dir}/info/grafts rewrites the history git shows")
+    settings = read_settings(git_fd, git_dir)
+    with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+        clone = Clone(path, clone_fd, shadow, pinned, home, runner)
+        submodules = Submodules(path, git_fd, home, runner)
+        branch = clone.branch()
+        dirty = clone.dirty() or submodules.dirty(clone, clone_fd)
+        default = clone.default_branch()
+        base = base or default
+        head = clone.head()
+        answer: dict[str, object] = {
+            "branch": branch,
+            "default_branch": default,
+            "base": base,
+            "head": head,
+            "dirty": dirty,
+            "dirty_paths": clone.dirty_paths()[:32] if dirty else [],
+            "base_found": False,
+            "unpushed": False,
+            "commits": [],
+            "authors": [],
+            "diff_stat": "",
+            "diff": "",
+            "diff_truncated": False,
+        }
+        if head is None or base is None:
+            return answer
+        ref = f"refs/remotes/origin/{base}"
+        found = clone.run("show-ref", "--verify", "--quiet", ref, accept=(0, 1))
+        if found.returncode != 0:
+            return answer
+        answer["base_found"] = True
+        unpushed = clone.run("rev-list", "--count", head, "--not", "--remotes", "--").stdout
+        answer["unpushed"] = int(unpushed.strip()) > 0
+        log = clone.run(
+            "log",
+            "--no-show-signature",
+            "--no-decorate",
+            f"--max-count={MAX_PREVIEW_COMMITS + 1}",
+            "--format=%h %s%x00%an <%ae>",
+            f"{ref}..{head}",
+            "--",
+        ).stdout
+        rows = [line.split("\0", 1) for line in log.split("\n") if "\0" in line]
+        if len(rows) > MAX_PREVIEW_COMMITS:
+            raise Failure(f"more than {MAX_PREVIEW_COMMITS} commits: too many to review here")
+        answer["commits"] = [row[0][:400] for row in rows]
+        answer["authors"] = sorted({row[1][:200] for row in rows})[:20]
+        if not rows:
+            return answer
+        with tempfile.TemporaryDirectory(prefix="agentctl-diff-") as out:
+            for key, extra, limit in (
+                ("diff_stat", ("--stat=100",), MAX_PREVIEW_STAT_BYTES),
+                ("diff", ("--patch",), MAX_PREVIEW_DIFF_BYTES),
+            ):
+                target = os.path.join(out, key)
+                clone.run("diff", *DIFF_OPTIONS, *extra, f"--output={target}", f"{ref}...{head}", "--")
+                text, cut = read_capped(target, limit)
+                answer[key] = text
+                if key == "diff":
+                    answer["diff_truncated"] = cut
+        return answer
+
+
+def cmd_publish_preview(args: list[str], runner, root: str) -> int:
+    if len(args) not in (1, 2):
+        return fail("publish-preview takes <dir> [<base>]")
+    base = args[1] if len(args) == 2 else None
+    if base is not None and (len(base) > 200 or not safe_switch_branch(base)):
+        return fail("bad base branch name")
+    try:
+        directory = session_directory(root, args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    with held_directory(directory, directory) as clone_fd:
+        if clone_fd is None:
+            raise Failure(f"{directory} does not exist")
+        missing = f"{directory} has no real .git directory"
+        try:
+            git_fd = open_directory(directory, ".git", clone_fd)
+        except Failure as error:
+            raise Failure(missing) from error
+        if git_fd is None:
+            raise Failure(missing)
+        try:
+            with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+                answer = preview_clone(directory, clone_fd, git_fd, base, home, runner)
+        finally:
+            os.close(git_fd)
+    print(json.dumps(answer))
+    return 0
+
+
 def cmd_start(args: list[str], runner, root: str) -> int:
     if len(args) != 3:
         return fail("start takes <name> <dir> <provider>")
@@ -1852,6 +1968,7 @@ COMMANDS = {
     "export-transcript": cmd_export_transcript,
     "delete-transcript": cmd_delete_transcript,
     "switch-default": cmd_switch_default,
+    "publish-preview": cmd_publish_preview,
 }
 
 

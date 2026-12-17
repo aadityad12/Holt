@@ -29,6 +29,9 @@ import { notifyReady, type ExecFn } from "./notify.js";
 import { NtfyNotifier } from "./notify/ntfy.js";
 import { OwnerShellChecks } from "./owner-shell/checks.js";
 import { OwnerShellHub } from "./owner-shell/hub.js";
+import { createCloneInspector, type CloneInspector } from "./publish/inspect.js";
+import { createOwnerctlRunner, type OwnerctlRunner } from "./publish/runner.js";
+import { PublishService } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
@@ -140,6 +143,10 @@ export interface StartOptions {
   ptyFactory?: PtyFactory;
   /** Replaces the PTY of the owner shell. Tests inject one. */
   ownerPtyFactory?: PtyFactory;
+  /** Replaces `agentctl publish-preview`. Tests inject one. */
+  cloneInspector?: CloneInspector;
+  /** Replaces `sudo -u <owner> ownerctl publish`. Tests inject one. */
+  ownerctlRunner?: OwnerctlRunner;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
   briefingsSourceDir?: string;
   /** Replaces the requests to ntfy. Tests inject one. */
@@ -523,6 +530,16 @@ export async function startServer(
       }),
       audit,
     };
+    const publish = {
+      service: new PublishService({
+        config,
+        sessions,
+        inspector: options.cloneInspector ?? createCloneInspector(),
+        runner: options.ownerctlRunner ?? createOwnerctlRunner(),
+        audit,
+        logger,
+      }),
+    };
     const nightlyStore = new NightlyDispatchStore(db);
     const runAgainTracker = new RunAgainTracker({
       store: nightlyStore,
@@ -579,6 +596,7 @@ export async function startServer(
       },
       metrics: { registry: metrics.registry },
       ownerShell,
+      publish,
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

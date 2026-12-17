@@ -6,32 +6,32 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 
 ## What gets installed
 
-| Path                                     | Owner        | Mode   | What it is                                                                                 |
-| ---------------------------------------- | ------------ | ------ | ------------------------------------------------------------------------------------------ |
-| `/etc/systemd/system/holt.service`       | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                               |
-| `/usr/local/bin/holt-admin`              | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                                    |
-| `/opt/holt/app/`                         | `root`       | `0755` | the built app. `holt` can read it but cannot change it                                     |
-| `/etc/holt/config.toml`                  | `root:holt`  | `0640` | the config file                                                                            |
-| `/etc/holt/credentials/`                 | `root:root`  | `0700` | directory for the three token files                                                        |
-| `/etc/holt/credentials/github-read`      | `root:root`  | `0600` | fine-grained token, Contents read on the data repo                                         |
-| `/etc/holt/credentials/github-dispatch`  | `root:root`  | `0600` | fine-grained token, Actions read and write on two repos                                    |
-| `/etc/holt/credentials/ntfy-token`       | `root:root`  | `0600` | write-only ntfy token for `holtpub`                                                        |
-| `/usr/local/bin/holtgit`                 | `root`       | `0755` | git with hooks off, see [Workspaces](#workspaces)                                          |
-| `/usr/local/libexec/holt/holt-askpass`   | `root:holt`  | `0750` | prints one credential for git; `agent` cannot read or run it                               |
-| `/srv/holt/`                             | `root`       | `0755` | only `root` can change it                                                                  |
-| `/srv/holt/oss-contrib/`                 | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                          |
-| `/srv/holt/briefings/`                   | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                |
-| `/srv/holt/tmux/`                        | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)               |
-| `/srv/holt/transcripts/`                 | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                  |
-| `/var/lib/holt/archive/`                 | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                     |
-| `/var/lib/holt/holt.db`                  | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                         |
-| `/var/lib/holt/data-repo/`               | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                     |
-| `/var/lib/holt/dashboard-last-good.json` | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                          |
-| `/run/holt/web.sock`                     | `holt`       | `0600` | the web socket, reached through `tailscale serve`                                          |
-| `/run/holt/web.sock.lock`                | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                                   |
-| `/run/holt/agent.sock`                   | `holt:agent` | `0660` | the agent hook socket, see [Agent events](#agent-events-and-notifications)                 |
-| `/usr/local/libexec/holt/holt-hook`      | `root`       | `0755` | the Claude Code hook that posts to it, see [Agent events](#agent-events-and-notifications) |
-| `/usr/local/libexec/holt/ownerctl`       | `root`       | `0755` | attaches to the owner shell, see [Owner shell](#owner-shell)                               |
+| Path                                     | Owner        | Mode   | What it is                                                                                      |
+| ---------------------------------------- | ------------ | ------ | ----------------------------------------------------------------------------------------------- |
+| `/etc/systemd/system/holt.service`       | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                                    |
+| `/usr/local/bin/holt-admin`              | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                                         |
+| `/opt/holt/app/`                         | `root`       | `0755` | the built app. `holt` can read it but cannot change it                                          |
+| `/etc/holt/config.toml`                  | `root:holt`  | `0640` | the config file                                                                                 |
+| `/etc/holt/credentials/`                 | `root:root`  | `0700` | directory for the three token files                                                             |
+| `/etc/holt/credentials/github-read`      | `root:root`  | `0600` | fine-grained token, Contents read on the data repo                                              |
+| `/etc/holt/credentials/github-dispatch`  | `root:root`  | `0600` | fine-grained token, Actions read and write on two repos                                         |
+| `/etc/holt/credentials/ntfy-token`       | `root:root`  | `0600` | write-only ntfy token for `holtpub`                                                             |
+| `/usr/local/bin/holtgit`                 | `root`       | `0755` | git with hooks off, see [Workspaces](#workspaces)                                               |
+| `/usr/local/libexec/holt/holt-askpass`   | `root:holt`  | `0750` | prints one credential for git; `agent` cannot read or run it                                    |
+| `/srv/holt/`                             | `root`       | `0755` | only `root` can change it                                                                       |
+| `/srv/holt/oss-contrib/`                 | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                               |
+| `/srv/holt/briefings/`                   | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                     |
+| `/srv/holt/tmux/`                        | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)                    |
+| `/srv/holt/transcripts/`                 | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                       |
+| `/var/lib/holt/archive/`                 | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                          |
+| `/var/lib/holt/holt.db`                  | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                              |
+| `/var/lib/holt/data-repo/`               | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                          |
+| `/var/lib/holt/dashboard-last-good.json` | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                               |
+| `/run/holt/web.sock`                     | `holt`       | `0600` | the web socket, reached through `tailscale serve`                                               |
+| `/run/holt/web.sock.lock`                | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                                        |
+| `/run/holt/agent.sock`                   | `holt:agent` | `0660` | the agent hook socket, see [Agent events](#agent-events-and-notifications)                      |
+| `/usr/local/libexec/holt/holt-hook`      | `root`       | `0755` | the Claude Code hook that posts to it, see [Agent events](#agent-events-and-notifications)      |
+| `/usr/local/libexec/holt/ownerctl`       | `root`       | `0755` | attaches to the owner shell and publishes, see [Owner shell](#owner-shell), [Publish](#publish) |
 
 With the [owner shell](#owner-shell) turned on, `provision.sh` also installs
 these:
@@ -41,6 +41,17 @@ these:
 | `/etc/sudoers.d/holt-ownerctl`                 | `root`    | `0440` | lets `holt` run `ownerctl attach` as you, and nothing else |
 | `/etc/systemd/system/holt-owner-shell.service` | `root`    | `0644` | your tmux server, run as you                               |
 | `/srv/holt/owner-tmux/`                        | your user | `0700` | the socket of that tmux server                             |
+
+With an owner user named in `[publish]` or `[owner_shell]`, `provision.sh` also
+installs what [Publish](#publish) needs. This does not depend on the owner shell
+being on:
+
+| Path                                              | Owner     | Mode   | What it is                                                         |
+| ------------------------------------------------- | --------- | ------ | ------------------------------------------------------------------ |
+| `/etc/sudoers.d/holt-ownerctl-publish`            | `root`    | `0440` | lets `holt` run `ownerctl publish` as you, and nothing else        |
+| `/srv/holt/owner-gh/`                             | your user | `0700` | your `gh` login for Publish (`GH_CONFIG_DIR`)                      |
+| `/opt/oss-scout/`                                 | `root`    | `0755` | read-only checkout of the scout, which holds the text checker      |
+| `/etc/systemd/system/holt-oss-scout-update.timer` | `root`    | `0644` | updates that checkout weekly, with `holt-oss-scout-update.service` |
 
 The server listens on Unix sockets only. In production it opens no TCP port.
 `tailscaled` runs as root, so it can still connect to a socket owned by `holt`
@@ -558,8 +569,8 @@ refusal with a status of `500` or above, look at GitHub before you try again.
 
 Each project is cloned once, to `/srv/holt/oss-contrib/<owner>__<repo>`, and
 reused for every item, as the `/contribute` skill does. `origin` is the upstream
-project. Holt creates no fork, no `fork` remote (that is planned in #23) and no
-git worktree. `provision.sh` sets `OSS_CONTRIB_DIR` to this folder in the shell
+project. Holt creates no fork and no git worktree. [Publish](#publish) adds a
+`fork` remote, and only when you publish. `provision.sh` sets `OSS_CONTRIB_DIR` to this folder in the shell
 files of `agent` and of your own login user.
 
 | Folder                  | Owner and mode          | ACL                                                                        |
@@ -777,15 +788,15 @@ the scan, so run it when no agent session is working in the clone.
 
 `holtgit` is `git` with `core.hooksPath=/dev/null`, an empty `core.fsmonitor`,
 `core.pager=cat` and `core.sshCommand=ssh`. Use it to push from these clones.
-Holt adds no `fork` remote (planned in #23) and the audit reports any remote but
-`origin`, so push to your fork by its address, without `-u`:
+The audit reports any remote but `origin` and the `fork` remote that
+[Publish](#publish) adds, so to push by hand, use your fork's address:
 
 ```sh
 holtgit -C /srv/holt/oss-contrib/<owner>__<repo> push https://github.com/<you>/<repo> <branch>
 ```
 
 Holt still counts the branch as unpushed after this, as no remote-tracking ref
-reaches it.
+reaches it. Publishing from the Work page records one.
 
 It does not turn off filters, aliases, credential helpers or redirected URLs,
 and **it leaves the `http.*` proxy, TLS and resolve settings as the clone has
@@ -1163,6 +1174,107 @@ slow viewer, pings). Holt keeps its recent output in memory only while somebody
 is watching, never writes it anywhere, and puts no terminal byte in a log or in
 the [audit log](#what-is-recorded): only `owner_shell.open`,
 `owner_shell.close` and `owner_shell.refused`.
+
+## Publish
+
+The Work page has a **Publish** button. It shows what a session's clone would
+send, takes the pull request's title and text, runs the scout's own text checks
+on them, and, after you have read the exact commands, pushes the branch to your
+fork and opens the pull request. Holt holds no GitHub write token: the push and
+the pull request are made by `ownerctl publish`, which runs as you, with your own
+`gh` login.
+
+### Turn it on
+
+Name your login user in either section (never `root`, `holt` or `agent`):
+
+```toml
+[publish]
+unix_user = "<your login>"          # empty: the user of [owner_shell]
+max_session_age_hours = 12          # empty: the age of [owner_shell]
+oss_scout_dir = "/opt/oss-scout"    # the text checker
+ownerctl_path = "/usr/local/libexec/holt/ownerctl"
+```
+
+Then:
+
+1. Run `sudo HOLT_OWNER=<your login> deploy/provision.sh`. It installs `gh`,
+   clones `oss-scout` to `/opt/oss-scout` (root's, read-only), enables a weekly
+   timer that updates it, creates `/srv/holt/owner-gh` (yours, `0700`) and
+   installs `/etc/sudoers.d/holt-ownerctl-publish`. None of this needs
+   `[owner_shell] enabled = true`, and turning the owner shell off never removes
+   the publish rule or the other way round.
+2. Log in to GitHub once, as you: `GH_CONFIG_DIR=/srv/holt/owner-gh gh auth
+login --insecure-storage`. The login is kept here and not under your home
+   because `holt.service` hides `/home` (`ProtectHome=yes`) from everything it
+   starts, `sudo` included. Nobody but you can read the folder.
+3. Restart Holt (`sudo systemctl restart holt`) and run
+   `deploy/verify-boundary.sh`.
+
+The weekly update runs the scout's newest `main` as you, the same code you
+already trust to choose the work. To pin it, remove the timer
+(`sudo systemctl disable --now holt-oss-scout-update.timer`).
+
+### What it does
+
+`GET /api/publish/preview?session=<id>`, `POST /api/publish/check-text` and
+`POST /api/publish` need a signed-in browser from your own device and the same
+Origin, and refuse the agent socket. Publishing also needs a sign-in younger
+than `max_session_age_hours` (`403` otherwise: pair the browser again, as for the
+[owner shell](#owner-shell)).
+
+The preview reads the clone with `agentctl publish-preview`, which runs as
+`agent` against a git directory of its own, so no setting of the clone runs a
+program. It is blocked, with the reasons listed, when:
+
+- the [trap audit](#the-git-trap-audit) finds anything in the clone,
+- HEAD is detached, or on the default branch,
+- the tree has uncommitted or untracked changes,
+- there is no `origin/<base>`, no commit beyond it, or nothing left to push,
+- the diff is empty, or no owner user is configured.
+
+The text depends on the session's mode. A `draft` session starts from the
+scout's `pr.json` (title, body, base and `disclosure`). For `pair` and `own`
+sessions the fields are empty: the briefing's `pr_facts` are shown beside them,
+and you must tick "I wrote this text myself", because the post is yours to
+write. A `disclosure` sentence from `pr.json` must stay in the text; the
+briefing's `ai_disclosure` is the project's policy and is only shown.
+
+The text is checked as you type and again when you publish, by
+`python3 -I /opt/oss-scout check-text`, so the markers it refuses (trailers
+that name a co-author, tool signatures, an emoji) are the scout's own list,
+which `ownerctl` reads from it with `check-text --list-markers`. Each commit
+message is checked against the same list.
+
+`ownerctl publish` takes the request as JSON on standard input and checks it a
+third time, as you, before anything is sent: the clone is inside
+`/srv/holt/oss-contrib` and not a symlink, the trap audit, the branch, a clean
+tree, the reviewed `head` (a branch that moved since the preview is refused),
+the commit messages, and the text. It then:
+
+1. asks GitHub who you are, and whether `origin/<base>` really is part of the
+   project (`agent` can move that ref, to hide commits from the checks),
+2. finds your fork, or makes one with `gh repo fork`, and waits for it,
+3. adds or corrects the `fork` remote in the clone (`origin` is never touched),
+4. pushes the reviewed commit with `holtgit push -u fork <branch>`, never with
+   `--force`. It does this through a private git directory it builds in a
+   temporary folder (fixed settings, the clone's objects, a copy of the index),
+   so git never reads the clone's own settings while it holds your credentials,
+5. opens the pull request with `gh pr create --repo <repo> --head <you>:<branch>
+--base <base> --title <title> --body-file <file>`,
+6. only then records `refs/remotes/fork/<branch>` and the upstream, so a failed
+   pull request can be tried again and the clone then counts as pushed.
+
+If you own the project itself, no fork is made and the branch goes to it.
+
+### What is recorded
+
+`publish.start` is written before anything is sent (without the row nothing is),
+then `publish.push` and `publish.pr`, `ok` or `error`. Their `detail` keys are
+`key`, `session_id`, `branch`, `base`, `title_length`, `title_sha256`,
+`body_length`, `body_sha256` and `attested`, and `pr_url` on `publish.pr`. The
+title and the text are never stored: only their lengths and SHA-256. See
+[What is recorded](#what-is-recorded).
 
 ## Agent events and notifications
 
@@ -1800,7 +1912,16 @@ closed your shell, never anything typed or printed in it:
 | `owner_shell.close`   | a viewer left or was dropped                                        | `device_label`, `unix_user`, `reason`                   |
 | `owner_shell.refused` | a check refused it, at most once a minute per device and reason     | `device_label`, `unix_user`, `reason`, `status`, `repo` |
 
-Later issues add their own actions (`publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
+The `publish.*` rows (see [Publish](#publish)) record that a pull request was
+published, with the lengths and hashes of its text and never the text itself:
+
+| Action          | When                                                     | `detail` keys                                                                                                   |
+| --------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `publish.start` | the checks passed, before `ownerctl publish` is run      | `key`, `session_id`, `branch`, `base`, `title_length`, `title_sha256`, `body_length`, `body_sha256`, `attested` |
+| `publish.push`  | `ownerctl` answered: `ok` if the branch is on your fork  | the same                                                                                                        |
+| `publish.pr`    | the pull request was opened (`ok`), or was not (`error`) | the same, and `pr_url`                                                                                          |
+
+`sudo_user` is `$SUDO_USER` and only informative, because the
 caller sets it. A failed write never stops the server or a command: the server
 logs `audit write failed`, and `holt-admin` prints a warning on `stderr` and
 keeps its exit status. Both report only a diagnostic code for the failure. The
@@ -1999,6 +2120,15 @@ The `[owner_shell]` section (see [Owner shell](#owner-shell)):
 | `owner_shell.unix_user`             | `""`                   | your login user; required when enabled; never `root`, `holt` or `agent` |
 | `owner_shell.max_session_age_hours` | `12`                   | how old a sign-in may be to open the shell, `1` to `168`                |
 | `owner_shell.socket_dir`            | `/srv/holt/owner-tmux` | no other value is accepted                                              |
+
+The `[publish]` section (see [Publish](#publish)):
+
+| Key                             | Default                             | Notes                                                                                     |
+| ------------------------------- | ----------------------------------- | ----------------------------------------------------------------------------------------- |
+| `publish.unix_user`             | `""`                                | your login user; empty means `owner_shell.unix_user`, and with neither Publish is blocked |
+| `publish.max_session_age_hours` | `owner_shell.max_session_age_hours` | how old a sign-in may be to publish, `1` to `168`                                         |
+| `publish.oss_scout_dir`         | `/opt/oss-scout`                    | the scout checkout, which only root can change                                            |
+| `publish.ownerctl_path`         | `/usr/local/libexec/holt/ownerctl`  | the bridge `sudo` lets `holt` run as you                                                  |
 
 `data_dir` also holds the `data-repo` copy. `holt-admin credentials check`
 always probes the repositories named under [Check the scopes](#check-the-scopes),

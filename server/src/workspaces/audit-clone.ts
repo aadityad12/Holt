@@ -226,8 +226,14 @@ function isAllowed({ section, subsection, name }: ConfigEntry): boolean {
 /** `transport::address`, which makes git run `git-remote-<transport>`. */
 const REMOTE_HELPER = /^[a-z0-9+.-]+::/i;
 
-/** The one remote a clone has. git pushes wherever another one says. */
+/** The remote a clone is made with. git pushes wherever another one says. */
 const REMOTE = "origin";
+/**
+ * The one other remote a clone may have: the owner's fork, which Publish adds.
+ * It must be a github.com repository with the project's name.
+ */
+const FORK_REMOTE = "fork";
+const FORK_REFSPEC = `+refs/heads/*:refs/remotes/${FORK_REMOTE}/*`;
 
 /** No user name, port, other host or other scheme fits. */
 const GITHUB_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+?)(?:\.git)?$/;
@@ -306,15 +312,28 @@ function knownTrap(entry: ConfigEntry): string | undefined {
 }
 
 /** Whether a project is the one a clone is for. Names are compared without case. */
-type Expected = (repo: string) => boolean;
+interface Expected {
+  /** True for the project itself, which `origin` must name. */
+  project: (repo: string) => boolean;
+  /** True for a repository that can be a fork of it: the same name. */
+  fork: (repo: string) => boolean;
+}
 
 function expectedProject(root: string, expectedRepo: string | undefined): Expected {
+  const nameOf = (repo: string): string => repo.slice(repo.indexOf("/") + 1).toLowerCase();
   if (expectedRepo !== undefined) {
-    return (repo) => repo.toLowerCase() === expectedRepo.toLowerCase();
+    return {
+      project: (repo) => repo.toLowerCase() === expectedRepo.toLowerCase(),
+      fork: (repo) => nameOf(repo) === nameOf(expectedRepo),
+    };
   }
   const folder = basename(root).toLowerCase();
   // A folder not named `<owner>__<repo>` says nothing about the project.
-  return (repo) => !folder.includes("__") || cloneFolderName(repo).toLowerCase() === folder;
+  const known = folder.includes("__");
+  return {
+    project: (repo) => !known || cloneFolderName(repo).toLowerCase() === folder,
+    fork: (repo) => !known || folder.endsWith(`__${nameOf(repo)}`),
+  };
 }
 
 /** What the config files of one repository share. */
@@ -344,7 +363,7 @@ function badAddress(value: string, expected: Expected | undefined): string | und
   if (owner === undefined || !isWorkspaceRepo(repo)) {
     return "is not a plain https://github.com/<owner>/<repo> address";
   }
-  return expected === undefined || expected(repo)
+  return expected === undefined || expected.project(repo)
     ? undefined
     : "names another project than the one this clone is for";
 }
@@ -353,10 +372,21 @@ function badAddress(value: string, expected: Expected | undefined): string | und
  * Why a setting is a finding, or undefined when it is one a clone may have. The
  * reason never holds the value.
  */
-function distrusted(entry: ConfigEntry, repository: Repository): string | undefined {
+function distrusted(
+  entry: ConfigEntry,
+  repository: Repository,
+  /** The fork has an address somewhere in this file, before or after the entry. */
+  forkInFile = false,
+): string | undefined {
   const { section, subsection, name } = entry;
   const value = entry.value ?? "";
-  const otherRemote = section === "remote" && subsection !== undefined && subsection !== REMOTE;
+  // A submodule has no fork of its own: there, only origin belongs.
+  const fork = repository.expected !== undefined;
+  const otherRemote =
+    section === "remote" &&
+    subsection !== undefined &&
+    subsection !== REMOTE &&
+    !(fork && subsection === FORK_REMOTE);
   // git sends a push to every address of a remote, wherever they are written.
   let second = false;
   if (section === "remote" && subsection !== undefined && name === "url") {
@@ -380,8 +410,32 @@ function distrusted(entry: ConfigEntry, repository: Repository): string | undefi
   if (otherRemote) {
     return "belongs to a remote other than origin, which could take a push";
   }
+  if (section === "remote" && subsection === FORK_REMOTE) {
+    if (name === "url") {
+      const [, owner, project] = GITHUB_URL.exec(value) ?? [];
+      return owner !== undefined && repository.expected!.fork(`${owner}/${project}`)
+        ? undefined
+        : "is not a github.com fork of the project";
+    }
+    if (name === "fetch") {
+      return value === FORK_REFSPEC
+        ? undefined
+        : "does not keep what is fetched under refs/remotes/fork/";
+    }
+    return undefined;
+  }
   if (section === "remote" && name === "url") {
     return badAddress(value, repository.expected);
+  }
+  // A branch may follow the fork, once the fork has its address.
+  if (
+    section === "branch" &&
+    name === "remote" &&
+    value === FORK_REMOTE &&
+    repository.expected !== undefined &&
+    (forkInFile || repository.addressed.has(FORK_REMOTE))
+  ) {
+    return undefined;
   }
   if (section === "remote" && name === "fetch") {
     return isOriginFetchRefspec(value)
@@ -454,8 +508,8 @@ function shownKey({ section, subsection, name }: ConfigEntry): string | undefine
   }
   if (subsection === undefined) return `${section}.${name}`;
   const middle =
-    section === "remote" && subsection === REMOTE
-      ? REMOTE
+    section === "remote" && (subsection === REMOTE || subsection === FORK_REMOTE)
+      ? subsection
       : ADDRESS_SECTIONS.has(section)
         ? "<redacted>"
         : "<name>";
@@ -893,6 +947,12 @@ class CloneScan {
       this.unreadable(path, error);
     }
     active.add(file.id);
+    // `git branch --set-upstream-to` edits a branch's section where it is, which
+    // can be above the fork's, so the order of sections is not the order of use.
+    const forkInFile = entries.some(
+      (entry) =>
+        entry.section === "remote" && entry.subsection === FORK_REMOTE && entry.name === "url",
+    );
     try {
       for (const entry of entries) {
         // An include is judged by where it points and by what it brings in.
@@ -915,7 +975,7 @@ class CloneScan {
             repository.incomplete = true;
           }
         }
-        let why = distrusted(entry, repository);
+        let why = distrusted(entry, repository, forkInFile);
         if (
           entry.section === "core" &&
           entry.subsection === undefined &&

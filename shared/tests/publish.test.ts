@@ -18,7 +18,13 @@ describe("publish contracts", () => {
     expect(
       publishTextRequestSchema.safeParse({ ...request, body: "x".repeat(60_001) }).success,
     ).toBe(false);
-    expect(publishRequestSchema.safeParse({ ...request, unexpected: true }).success).toBe(false);
+    const head = "a".repeat(40);
+    expect(publishRequestSchema.safeParse({ ...request, head }).success).toBe(true);
+    expect(publishRequestSchema.safeParse({ ...request, head: "main" }).success).toBe(false);
+    expect(publishRequestSchema.safeParse({ ...request }).success).toBe(false);
+    expect(publishRequestSchema.safeParse({ ...request, head, unexpected: true }).success).toBe(
+      false,
+    );
   });
 
   it("accepts only a secure GitHub URL in a successful response", () => {

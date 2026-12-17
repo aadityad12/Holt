@@ -11,10 +11,14 @@ export const publishPreviewSchema = z.strictObject({
   mode: sessionModeSchema,
   branch: z.string().nullable(),
   base_branch: z.string().nullable(),
+  /** The commit the preview is of. A publish names it, so only what was reviewed is sent. */
+  head: z.string().nullable(),
   clone_path: z.string(),
   ready: z.boolean(),
   blockers: z.array(z.string()),
   commits: z.array(z.string()),
+  /** Who wrote the commits, as `Name <email>`. */
+  authors: z.array(z.string()),
   diff_stat: z.string(),
   diff: z.string(),
   diff_truncated: z.boolean(),
@@ -23,7 +27,10 @@ export const publishPreviewSchema = z.strictObject({
   base: z.string().nullable(),
   pr_facts: z.array(z.string()),
   requires_attestation: z.boolean(),
+  /** The sentence the text must keep. Only a briefing's `pr.json` names one. */
   disclosure: z.string().nullable(),
+  /** What the project's policy asks for, as the scout wrote it. Not a sentence to match. */
+  disclosure_note: z.string().nullable(),
   commands: z.array(z.string()),
 });
 
@@ -45,6 +52,8 @@ export const publishTextResponseSchema = z.strictObject({
   problems: z.array(z.string()),
 });
 export const publishRequestSchema = publishTextRequestSchema.extend({
+  /** The commit of the preview that was reviewed. */
+  head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
   attested: z.boolean().optional(),
 });
 export const publishResponseSchema = z.strictObject({
