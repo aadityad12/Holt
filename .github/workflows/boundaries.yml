@@ -35,7 +35,7 @@ jobs:
       - name: Move oss-scout out of the tree
         run: mv .oss-scout "$RUNNER_TEMP/oss-scout"
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
       - uses: actions/setup-node@v4
         with:
