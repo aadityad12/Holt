@@ -4,7 +4,10 @@
  * web app"). The built app runs in Chromium under the Content-Security-Policy
  * Holt sends.
  */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { build } from "vite";
 
 const BASE = "http://127.0.0.1:4173";
 const SESSION = "holt-0123abcd";
@@ -171,6 +174,29 @@ test("a hostile transcript is text on the history page", async ({ page }) => {
   expectQuiet(seen);
 });
 
+test("the audit page runs under its own strict policy, and an unknown address is shown", async ({
+  page,
+}) => {
+  const seen = await watch(page);
+  const audit = await page.goto("/audit");
+  // The baseline policy and the page's own: a browser enforces both.
+  const policies = (await audit?.headersArray())?.filter(
+    (h) => h.name.toLowerCase() === "content-security-policy",
+  );
+  expect(policies?.length).toBe(2);
+  expect(policies?.map((h) => h.value).join("\n")).toContain("script-src 'self'");
+  expect(policies?.map((h) => h.value).join("\n")).toMatch(/style-src 'sha256-/);
+  await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
+  expect(await activeContent(page)).toEqual([]);
+  expectQuiet(seen);
+
+  // The app's fallback route, where the address is the stranger's to choose.
+  await page.goto("/does-not-exist?q=%3Cscript%3Ewindow.__xss%3D1%3C/script%3E");
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  expect(await activeContent(page)).toEqual([]);
+  expectQuiet(seen);
+});
+
 test("a signed-out browser gets the pairing page under the same policy", async ({ page }) => {
   const seen = await watch(page);
   await useFixture(page, "signed-out");
@@ -190,14 +216,38 @@ const bel = "\u0007";
 const st = `${esc}\\`;
 const clip = Buffer.from("stolen-by-osc52").toString("base64");
 
-/** Ways a program can ask a terminal to write the clipboard. */
+/**
+ * Ways a program can ask a terminal to write the clipboard. The tmux ones end
+ * with text after the first BEL: inside tmux's passthrough only ST ends the
+ * string, so Holt swallows that text. A terminal that parsed the sequence
+ * itself would end it at the BEL and print the text.
+ */
 const CLIPBOARD_SEQUENCES: [string, string][] = [
   ["BEL", `${esc}]52;c;${clip}${bel}`],
   ["ST", `${esc}]52;c;${clip}${st}`],
   ["tmux passthrough, BEL", `${esc}Ptmux;${esc}${esc}]52;c;${clip}${bel}${st}`],
   ["tmux passthrough, ST", `${esc}Ptmux;${esc}${esc}]52;c;${clip}${esc}${st}${st}`],
+  ["tmux passthrough, text after the BEL", `${esc}Ptmux;${esc}${esc}]52;c;${clip}${bel}LEAK${st}`],
   ["8-bit", `\u009d52;c;${clip}\u009c`],
 ];
+
+/** What the browser has been asked to put on the clipboard, by the page or a script of it. */
+const clipboardWrites = (page: Page): Promise<string[]> =>
+  page.evaluate(() => [
+    ...(window as unknown as { __clipboardWrites: string[] }).__clipboardWrites,
+  ]);
+
+test("the built app has no clipboard addon", () => {
+  const assets = join(import.meta.dirname, "..", "dist", "assets");
+  const scripts = readdirSync(assets).filter((name) => name.endsWith(".js"));
+  expect(scripts.length).toBeGreaterThan(0);
+  for (const name of scripts) {
+    const code = readFileSync(join(assets, name), "utf8");
+    expect(code, name).not.toMatch(/ClipboardAddon|addon-clipboard|Base64Provider/);
+  }
+  const manifest = readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8");
+  expect(manifest).not.toContain("addon-clipboard");
+});
 
 test("the terminal swallows OSC 52 and keeps showing text", async ({ page }) => {
   const seen = await watch(page);
@@ -223,6 +273,18 @@ test("the terminal swallows OSC 52 and keeps showing text", async ({ page }) => 
   const socket = await terminal();
   const screen = page.locator(".terminal-screen");
 
+  // A positive control: the spy sees the one way text reaches the clipboard,
+  // so an empty list below means something.
+  socket.send(Buffer.from("copy-this-line\r\n"));
+  await expect(screen).toContainText("copy-this-line");
+  // Three clicks on the first row select its line.
+  await screen.locator(".xterm-screen").click({ position: { x: 20, y: 6 }, clickCount: 3 });
+  await page.getByRole("button", { name: "Copy selection" }).click();
+  await expect.poll(() => clipboardWrites(page)).toEqual(["copy-this-line"]);
+  await page.evaluate(() => {
+    (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites.length = 0;
+  });
+
   for (const [index, [name, sequence]] of CLIPBOARD_SEQUENCES.entries()) {
     socket.send(Buffer.from(`before-${index} ${sequence} after-${index}\r\n`));
     await expect(screen, name).toContainText(`after-${index}`);
@@ -236,9 +298,109 @@ test("the terminal swallows OSC 52 and keeps showing text", async ({ page }) => 
 
   await expect(screen).not.toContainText(clip);
   await expect(screen).not.toContainText("52;c;");
-  const writes = await page.evaluate(
-    () => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites,
-  );
-  expect(writes).toEqual([]);
+  // Holt's sanitizer ended the tmux string at its ST, not at the first BEL.
+  await expect(screen).not.toContainText("LEAK");
+  expect(await clipboardWrites(page)).toEqual([]);
   expectQuiet(seen);
+});
+
+/**
+ * Holt's guards on their own, in Chromium. xterm without a clipboard addon
+ * ignores OSC 52 by itself, so the app alone cannot tell guards from no
+ * guards. Here a handler of our own sits under whatever the guards register
+ * (xterm asks the newest handler first and stops at the first that answers
+ * true), so it is reached only by a sequence the guards let through.
+ */
+test.describe("Holt's OSC 52 guards in the browser", () => {
+  let bundle = "";
+
+  test.beforeAll(async () => {
+    const built = await build({
+      configFile: false,
+      logLevel: "silent",
+      root: join(import.meta.dirname, ".."),
+      build: {
+        write: false,
+        minify: false,
+        lib: {
+          entry: join(import.meta.dirname, "guards-entry.ts"),
+          formats: ["iife"],
+          name: "HoltGuards",
+          fileName: "guards",
+        },
+      },
+    });
+    const outputs = (Array.isArray(built) ? built : [built]).flatMap((one) =>
+      "output" in one ? one.output : [],
+    );
+    const chunk = outputs.find((output) => output.type === "chunk");
+    if (chunk?.type !== "chunk") throw new Error("the guards bundle was not built");
+    bundle = chunk.code;
+  });
+
+  type Setup = "guards" | "sanitizer" | "both" | "neither";
+
+  /** What a spy under the guards is asked, for every clipboard sequence, with `setup` in place. */
+  async function reached(browser: import("@playwright/test").Browser, setup: Setup) {
+    const context = await browser.newContext({ bypassCSP: true });
+    try {
+      const page = await context.newPage();
+      await page.goto("about:blank");
+      await page.addScriptTag({ content: bundle });
+      return await page.evaluate(
+        async ({ setup: mode, sequences }) => {
+          const guards = (
+            window as unknown as {
+              HoltGuards: typeof import("./guards-entry.js");
+            }
+          ).HoltGuards;
+          const found: string[] = [];
+          for (const [name, sequence] of sequences) {
+            const term = new guards.Terminal({ cols: 80, rows: 24 });
+            term.open(document.body.appendChild(document.createElement("div")));
+            const spy = (): boolean => {
+              found.push(name);
+              return true;
+            };
+            term.parser.registerOscHandler(52, spy);
+            term.parser.registerDcsHandler({ final: "t" }, () => spy());
+            if (mode === "guards" || mode === "both") guards.installTerminalGuards(term);
+            const sanitizer = new guards.TerminalStreamSanitizer();
+            const bytes = new TextEncoder().encode(`x ${sequence} y`);
+            const data = mode === "sanitizer" || mode === "both" ? sanitizer.write(bytes) : bytes;
+            await new Promise<void>((resolve) => {
+              term.write(data, resolve);
+            });
+            term.dispose();
+          }
+          return found;
+        },
+        { setup, sequences: CLIPBOARD_SEQUENCES },
+      );
+    } finally {
+      await context.close();
+    }
+  }
+
+  test("a handler that asks for the clipboard is reached without them", async ({ browser }) => {
+    // The control: with no guard, the same sequences get through to it.
+    const found = await reached(browser, "neither");
+    expect(found.length).toBeGreaterThan(0);
+    expect(found).toContain("BEL");
+    expect(found).toContain("ST");
+  });
+
+  test("the handlers Holt registers keep OSC 52 and tmux passthrough from it", async ({
+    browser,
+  }) => {
+    expect(await reached(browser, "guards")).toEqual([]);
+  });
+
+  test("the stream sanitizer keeps every one of them from it", async ({ browser }) => {
+    expect(await reached(browser, "sanitizer")).toEqual([]);
+  });
+
+  test("both together, as the terminal runs them, keep every one from it", async ({ browser }) => {
+    expect(await reached(browser, "both")).toEqual([]);
+  });
 });

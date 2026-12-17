@@ -95,7 +95,7 @@ importers:
         specifier: ^8.18.2
         version: 8.18.2
       '@vitest/coverage-v8':
-        specifier: 5.1.1
+        specifier: ^5.1.1
         version: 5.1.1(vitest@5.1.1)
       tsx:
         specifier: ^4.23.15

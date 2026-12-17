@@ -91,14 +91,17 @@ async function call(
   app: FullApp,
   method: string,
   url: string,
-  headers: Record<string, string> = {},
+  headers: Record<string, string | undefined> = {},
   cookie?: string,
 ): Promise<number> {
   const response = await app.inject(
     {
       method: method as Method,
       url: concrete(url),
-      headers: { ...(isRead(method) ? {} : { "content-type": "application/json" }), ...headers },
+      headers: {
+        ...(isRead(method) ? {} : { "content-type": "application/json" }),
+        ...headers,
+      } as Record<string, string>,
       ...(isRead(method) ? {} : { payload: "{}" }),
     },
     cookie,
@@ -124,15 +127,35 @@ describe("the Origin rule", () => {
     const mutating = app.routes.filter((route) => !isRead(route.method));
     expect(mutating.length).toBeGreaterThan(0);
     const uncovered: string[] = [];
+    const foreign = [
+      EVIL,
+      `${ORIGIN}.evil.example`,
+      ORIGIN.replace("https://", "http://"),
+      "null",
+      "",
+    ];
     for (const { method, url } of mutating) {
-      for (const origin of [EVIL, `${ORIGIN}.evil.example`, "null", ""]) {
+      for (const origin of foreign) {
         const status = await call(app, method, url, { origin }, cookie);
         if (status !== 403) {
           uncovered.push(`${method} ${url} answered ${status} to Origin "${origin}"`);
         }
       }
+      // No Origin header at all, which is not the same as an empty one.
+      const status = await call(app, method, url, { origin: undefined }, cookie);
+      if (status !== 403) {
+        uncovered.push(`${method} ${url} answered ${status} to no Origin`);
+      }
     }
     expect(uncovered).toEqual([]);
+    const reasons = new Set(
+      app
+        .audit()
+        .filter((row) => row.action === "request.refused")
+        .map((row) => (JSON.parse(row.detail ?? "{}") as { reason: string }).reason),
+    );
+    expect(reasons).toContain("origin_missing");
+    expect(reasons).toContain("origin_mismatch");
   });
 
   it("covers methods no route has, the fallback included", async () => {
@@ -154,8 +177,30 @@ describe("the Origin rule", () => {
   it("keeps a private GET from a foreign page", async () => {
     const app = await startFullApp();
     const { cookie } = await app.pair();
-    for (const url of ["/api/scout", "/api/sessions", "/api/history", "/api/pending"]) {
-      expect(await call(app, "GET", url, { origin: EVIL }, cookie), url).toBe(403);
+    // Every GET that serves private data and asks `refuseForeignOrigin`.
+    const privateGets = [
+      "/api/scout",
+      "/api/scout/item/:slug",
+      "/api/sessions",
+      "/api/sessions/:id",
+      "/api/history",
+      "/api/history/:id/transcript",
+      "/api/pending",
+      "/api/runs",
+      "/api/workspaces",
+      "/api/owner-shell",
+      "/metrics",
+    ];
+    const registered = new Set(app.routes.map((route) => `${route.method} ${route.url}`));
+    for (const url of privateGets) {
+      expect(registered.has(`GET ${url}`), `${url} is not a route`).toBe(true);
+      for (const origin of [
+        EVIL,
+        `${ORIGIN}.evil.example`,
+        ORIGIN.replace("https://", "http://"),
+      ]) {
+        expect(await call(app, "GET", url, { origin }, cookie), `${url} from ${origin}`).toBe(403);
+      }
     }
   });
 });

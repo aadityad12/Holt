@@ -2,14 +2,21 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
-// The very headers Holt sends, so the built app is held to Holt's real policy.
-import { CONTENT_SECURITY_POLICY, FIXED_HEADERS } from "../../server/src/security-headers.ts";
 import { hostileBodies } from "./hostile.mjs";
 
 const webDir = fileURLToPath(new URL("..", import.meta.url));
 if (!existsSync(join(webDir, "dist", "index.html"))) {
   throw new Error('Missing web/dist/index.html. Run "pnpm --filter @holt/web build" before e2e.');
 }
+if (!existsSync(join(webDir, "..", "server", "dist", "security-headers.js"))) {
+  throw new Error('Missing server/dist. Run "pnpm --filter @holt/server build" before e2e.');
+}
+// The very headers Holt sends, so the built app is held to Holt's real policy.
+// They come from the built server, which plain Node can load on any version
+// Holt supports (the TypeScript source it cannot, before Node 22.18).
+const { CONTENT_SECURITY_POLICY, FIXED_HEADERS, enforcedPolicies } =
+  await import("../../server/dist/security-headers.js");
+const audit = await import("../../server/dist/audit-routes.js");
 
 const jsonBodies = {
   "/api/status": {
@@ -56,7 +63,6 @@ const jsonBodies = {
 
 const textBodies = {
   "/ws": "upgrade required",
-  "/audit": "<!doctype html><title>Audit</title>",
   "/pair": "<!doctype html><title>Pair</title>",
   "/pair.js": "// pair script",
 };
@@ -78,6 +84,15 @@ async function pairingPage(pathname) {
   return pathname === "/pair"
     ? ["text/html; charset=utf-8", pair.renderPairPage()]
     : ["text/javascript; charset=utf-8", pair.buildPairScript("/")];
+}
+
+/** Holt's own audit page with no rows, and the strict policy its route adds to the baseline. */
+function auditPage() {
+  return audit.renderAuditPage(
+    { limit: audit.DEFAULT_AUDIT_LIMIT, before: undefined, action: "", result: "" },
+    [],
+    false,
+  );
 }
 
 await preview({
@@ -103,6 +118,12 @@ await preview({
               pairingPage(pathname).then(([type, body]) => answer(res, 200, type, body), next);
               return;
             }
+          }
+          if (pathname === "/audit") {
+            // Both policies are sent, as by the server; a browser enforces each.
+            res.setHeader("content-security-policy", enforcedPolicies(audit.AUDIT_PAGE_CSP));
+            answer(res, 200, "text/html; charset=utf-8", auditPage());
+            return;
           }
           if (fixture === "hostile" && Object.hasOwn(hostileBodies, pathname)) {
             answer(res, 200, "application/json", JSON.stringify(hostileBodies[pathname]));

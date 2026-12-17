@@ -220,7 +220,10 @@ describe("no token leaves Holt", () => {
         "x-forwarded-for": PHONE,
       },
     );
-    seen.push({ what: "refused upgrade", text: upgrade.body });
+    seen.push({
+      what: "refused upgrade",
+      text: `${JSON.stringify(upgrade.headers)}\n${upgrade.body}`,
+    });
 
     // An unexpected failure inside a handler.
     const lookup = app.scoutSync.item;
@@ -303,5 +306,21 @@ describe("no token leaves Holt", () => {
       }
     }
     expect(leaks).toEqual([]);
+
+    // Whatever else looks like a token, planted or not, is also a leak.
+    const shapes = [
+      /gh[pousr]_[A-Za-z0-9]{20,}/,
+      /github_pat_[A-Za-z0-9_]{20,}/,
+      /\btk_[A-Za-z0-9]{20,}/,
+      /\bhst_[0-9a-f]{64}/,
+    ];
+    const shaped: string[] = [];
+    for (const { what, text } of seen) {
+      for (const shape of shapes) {
+        const found = shape.exec(text);
+        if (found !== null) shaped.push(`${what}: ${shape.source} (${found[0].slice(0, 8)}...)`);
+      }
+    }
+    expect(shaped).toEqual([]);
   });
 });

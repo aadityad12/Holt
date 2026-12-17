@@ -52,6 +52,38 @@ test("a Blocked cell without a test or script fails by name", () => {
   }
 });
 
+test("a script that only does something is not evidence of a block", () => {
+  for (const cell of [
+    "Blocked (`deploy/provision.sh`)",
+    "Blocked (`scripts/run-boundaries.mjs`)",
+    "Blocked (`server/src/auth/rules.ts`)",
+  ]) {
+    const result = check(table(cell));
+    assert.equal(result.status, 1, cell);
+    assert.match(result.stderr, /uncovered cell: "Push" \/ "Agent"/);
+  }
+  for (const cell of [
+    "Blocked (`deploy/verify-boundary.sh`)",
+    "Blocked (`scripts/check-contract.sh`)",
+    "Blocked (`deploy/tests/test_deploy.py`)",
+    "Blocked (`web/e2e/boundaries.spec.ts`)",
+  ]) {
+    assert.equal(check(table(cell)).status, 0, cell);
+  }
+});
+
+test("a path with a line or an anchor is still checked", () => {
+  for (const suffix of [":12", ":12-20", "#section"]) {
+    const result = check(`${doc}\nSee \`server/tests/boundaries/gone.test.ts${suffix}\`.\n`);
+    assert.equal(result.status, 1, suffix);
+    assert.match(result.stderr, /missing path: server\/tests\/boundaries\/gone\.test\.ts/);
+  }
+  const real = check(`${doc}\nSee \`server/tests/boundaries/auth.test.ts:12\`.\n`);
+  assert.equal(real.status, 0, real.stderr);
+  // As the only proof of a block, it counts too.
+  assert.equal(check(table("Blocked (`deploy/verify-boundary.sh:3`)")).status, 0);
+});
+
 test("a Blocked cell with a test passes, and a table with none fails", () => {
   assert.equal(check(table("Blocked (`deploy/verify-boundary.sh`)")).status, 0);
   const result = check(table("Allowed"));

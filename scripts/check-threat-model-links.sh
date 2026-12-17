@@ -15,14 +15,17 @@ doc=${1:-$root/docs/threat-model.md}
 
 # A quoted word is a repository path when it starts in one of these folders.
 # Paths on the box (/run/holt, ...) and in oss-scout (guard/, worker/) do not.
-repo_path='^(\.github|deploy|docs|scripts|server|shared|web)/[A-Za-z0-9_./-]+$'
+repo_path='^(\.github|bench|deploy|docs|scripts|server|shared|web)/[A-Za-z0-9_./-]+$'
 # What can show that something is blocked: a test, or a script that checks.
-evidence='^(server/tests/.+\.test\.ts|shared/tests/.+\.test\.ts|web/tests/.+\.test\.tsx?|web/e2e/.+\.spec\.ts|deploy/tests/test_[a-z_]+\.py|deploy/[^/]+\.sh|scripts/[^/]+\.(sh|mjs))$'
+# Provisioning and run scripts do things; they are not evidence of a block.
+evidence='^(deploy/verify-boundary\.sh|scripts/check-[A-Za-z0-9_-]+\.sh|deploy/tests/test_[a-z0-9_]+\.py|(server|shared|bench)/tests/.+\.test\.ts|web/tests/.+\.test\.tsx?|web/e2e/.+\.spec\.ts|scripts/tests/.+\.test\.mjs)$'
 
-# The backticks are the text looked for, not a command.
+# The backticks are the text looked for, not a command. A trailing ":42",
+# ":42-50" or "#anchor" points into a file, so it is cut off: the path is what
+# has to exist.
 # shellcheck disable=SC2016
 quoted() {
-  grep -oE '`[^`]+`' <<<"$1" | tr -d '`' || true
+  grep -oE '`[^`]+`' <<<"$1" | tr -d '`' | sed -E 's/(:[0-9]+(-[0-9]+)?|#[^ ]*)$//' || true
 }
 
 problems=0

@@ -58,7 +58,6 @@ describe("the history ring", () => {
         expect(ring.seq).toBe(all.length);
         expect(ring.wrapped).toBe(all.length > capacity);
       }
-      ring.wrapped = false;
     }
   });
 });

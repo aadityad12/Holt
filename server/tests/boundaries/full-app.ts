@@ -64,7 +64,11 @@ export interface FullApp {
   pairingCode: () => string;
   /** Pairs the owner's phone and returns its `Cookie` header value. */
   pair: () => Promise<{ cookie: string; response: LightMyRequestResponse }>;
-  /** A request from the owner's phone. Headers given here replace the usual ones. */
+  /**
+   * A request from the owner's phone. Headers given here replace the usual
+   * ones, and a header given as `undefined` is left off the request, so
+   * `{ origin: undefined }` sends no `Origin` at all.
+   */
   inject: (
     init: InjectOptions & { url: string },
     cookie?: string,
@@ -194,11 +198,16 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     "x-forwarded-for": PHONE,
     ...(cookie === undefined ? {} : { cookie }),
   });
-  const inject: FullApp["inject"] = (init, cookie) =>
-    server.app.inject({
-      ...init,
-      headers: { ...headers(cookie), ...(init.headers as Record<string, string> | undefined) },
-    });
+  const inject: FullApp["inject"] = (init, cookie) => {
+    const merged: Record<string, string | undefined> = {
+      ...headers(cookie),
+      ...(init.headers as Record<string, string | undefined> | undefined),
+    };
+    for (const [name, value] of Object.entries(merged)) {
+      if (value === undefined) delete merged[name];
+    }
+    return server.app.inject({ ...init, headers: merged as Record<string, string> });
+  };
   const pairingCode = () =>
     formatPairingCode(createPairingCode(server.db, audit, "admin:test", {}).code);
 
@@ -234,6 +243,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
 
 export interface SocketAnswer {
   status: number;
+  headers: Record<string, string | string[] | undefined>;
   body: string;
 }
 
@@ -254,12 +264,12 @@ export function overSocket(
       });
       res.on("error", reject);
       res.on("end", () => {
-        resolve({ status: res.statusCode ?? 0, body });
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
       });
     });
     req.on("upgrade", (res, socket) => {
       socket.destroy();
-      resolve({ status: res.statusCode ?? 101, body: "" });
+      resolve({ status: res.statusCode ?? 101, headers: res.headers, body: "" });
     });
     req.setTimeout(10_000, () => {
       req.destroy(new Error(`${method} ${path} did not answer`));

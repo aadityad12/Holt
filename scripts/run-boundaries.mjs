@@ -40,7 +40,7 @@ const readJson = (path) => {
 let report = 0;
 
 /** A Vitest run of the server, and how many tests it ran. */
-function vitest(config, files = []) {
+function vitest(config, files = [], more = []) {
   const json = join(reports, `vitest-${(report += 1)}.json`);
   const result = run(
     "pnpm",
@@ -53,6 +53,7 @@ function vitest(config, files = []) {
       "--reporter=default",
       "--reporter=json",
       `--outputFile.json=${json}`,
+      ...more,
       ...files,
     ],
     server,
@@ -65,9 +66,15 @@ const boundary = (file) => vitest("vitest.boundaries.config.ts", [`tests/boundar
 
 /** Lines covered in each gated folder, from the summary the coverage run writes. */
 function coverage() {
-  rmSync(join(server, "coverage"), { recursive: true, force: true });
-  const result = vitest("vitest.coverage.config.ts");
-  const summary = readJson(join(server, "coverage", "coverage-summary.json"));
+  // In the run's own folder, so runs side by side never share a report and
+  // the working tree is left as it was.
+  const directory = join(reports, "coverage");
+  const result = vitest(
+    "vitest.coverage.config.ts",
+    [],
+    [`--coverage.reportsDirectory=${directory}`],
+  );
+  const summary = readJson(join(directory, "coverage-summary.json"));
   if (summary === undefined) return { ...result, ok: false };
   const shown = ["src/auth", "src/dispatch", "src/sessions", "src/credentials.ts"].map((gated) => {
     let covered = 0;

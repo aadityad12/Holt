@@ -18,8 +18,12 @@ jobs:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../ms-playwright
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      # The guard, the contract and the Worker the tests compare against.
+      # The guard, the contract and the Worker the tests compare against. It is
+      # oss-scout's main on purpose: a change there that Holt has not caught up
+      # with should fail here, not months later.
       # checkout can only write inside the workspace, so it is moved out after,
       # where lint, format and the repository's own tests do not see it.
       - uses: actions/checkout@v4

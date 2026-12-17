@@ -9,6 +9,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { LightMyRequestResponse } from "fastify";
@@ -68,7 +69,8 @@ const ALSO_REFUSED: readonly unknown[] = [
   { key: "o/r#7 ", action: "later" },
   { key: null, action: "later" },
   { key: "o/r#7", action: "submit", body: "b".repeat(45001) },
-  { key: "o/r#7", action: "summary", body: "one two" },
+  { key: "o/r#7", action: "summary", body: "one\u2028two" },
+  { key: "o/r#7", action: "summary", body: "one\u2029two" },
   { key: "o/r#7", action: "summary", body: null },
 ];
 
@@ -110,7 +112,10 @@ describe("actions the Worker refuses", () => {
         const valid = { key: "o/r#7", action: "later" };
         for (const [headers, status] of [
           [{ "content-type": "text/plain" }, 415],
+          [{ "content-type": "application/x-www-form-urlencoded" }, 415],
           [{ origin: "https://evil.example" }, 403],
+          // The right host on the wrong scheme.
+          [{ origin: "http://holt.example.ts.net" }, 403],
         ] as const) {
           const response = await h.post(valid, headers);
           expect(response.statusCode).toBe(status);
@@ -289,6 +294,22 @@ describe.skipIf(findOssScout() === undefined && !OSS_SCOUT_REQUIRED)("against os
       max_dispatch_body_b64: upstream.MAX_DISPATCH_BODY,
       max_request_bytes: upstream.MAX_REQUEST,
     }).toEqual(limits);
+  });
+
+  it("refuses every vector the Worker's own tests refuse, and Holt lists each one", () => {
+    const source = readFileSync(join(requireOssScout(), "worker", "test", "index.test.js"), "utf8");
+    const test = source.slice(source.indexOf('test("validates the input"'));
+    const start = test.indexOf("const bad = [");
+    const end = test.indexOf("\n  ];", start);
+    expect(start, "the Worker's list of bad inputs moved").toBeGreaterThanOrEqual(0);
+    expect(end).toBeGreaterThan(start);
+    // The list is JavaScript (`"t".repeat(257)`), not JSON: run it with nothing in reach.
+    const upstream = runInNewContext(
+      `(${test.slice(start + "const bad = ".length, end + "\n  ]".length)})`,
+    ) as unknown[];
+    expect(upstream.length).toBeGreaterThan(20);
+    // The Worker's list, the same list here, and nothing the Worker does not have.
+    expect(WORKER_REFUSES).toEqual(upstream);
   });
 
   it("refuses what the Worker refuses and builds the inputs the Worker builds", async () => {

@@ -1,6 +1,6 @@
 # Holt Threat Model
 
-Status: **the MVP controls are built and tested** (#2 to #20, and the boundary tests of #27). Still **planned**, and not protections you have today: the Publish flow (#23) and the per-session Podman runtime (#29). `pnpm test:boundaries` runs the tests named here in CI (`.github/workflows/boundaries.yml`); `deploy/verify-boundary.sh` checks an installed box, which CI cannot.
+Status: **the MVP controls are built and tested** (#2 to #19, and the boundary tests of #27). The automation and docs of #20 (PR #78) and the metrics and benchmarks of #24 (PR #80) are merged, with their hardware runs still pending. Still **planned**, and not protections you have today: the Publish flow (#23) and the per-session Podman runtime (#29). `pnpm test:boundaries` runs the tests named here in CI (`.github/workflows/boundaries.yml`); `deploy/verify-boundary.sh` checks an installed box, which CI cannot.
 
 ## 1. What Holt protects
 
@@ -22,7 +22,7 @@ Status: **the MVP controls are built and tested** (#2 to #20, and the boundary t
 
 ## 3. Trust boundaries
 
-The Unix-socket deployment (production requires `tailscale serve` with `unix:` support; a `127.0.0.1` listener is refused in production because local processes could forge the identity headers there and only the pairing cookie would remain). Dashed labels marked planned are not built.
+The Unix-socket deployment (production requires `tailscale serve` with `unix:` support; a `127.0.0.1` listener is refused in production because local processes could forge the identity headers there and only the pairing cookie would remain). Dashed arrows mark what the untrusted `agent` user starts: the hook socket (`agent.sock`) and the outbound network (`Internet`) are both built. They do not mean planned. Only a label that says planned (the Publish flow, #23) is not built.
 
 ```mermaid
 flowchart TD
@@ -80,5 +80,5 @@ Enforcement is **never a prompt** — two mechanical barriers stop an agent sess
 ## 8. Last verified
 
 - **Date:** 2026-12-16
-- **Commits:** Holt `e492aa7` with the boundary tests and this document of #27 on top (`pnpm test:boundaries` and `scripts/check-threat-model-links.sh` pass); `oss-scout` `dce9fb7` (`guard/guard.py` run by the guard test, `contract/act-dispatch.json` and `worker/src/index.js` compared by the allowlist test).
+- **Commits:** Holt `20fd92f` (with `/metrics` of #80) with the boundary tests and this document of #27 on top (`pnpm test:boundaries` and `scripts/check-threat-model-links.sh` pass); `oss-scout` `dce9fb7` (`guard/guard.py` run by the guard test, `contract/act-dispatch.json` and `worker/src/index.js` compared by the allowlist test).
 - **Not verified here:** the rows that rest on `deploy/verify-boundary.sh` describe an installed box. Run it on the box after every deploy; CI has no `holt`, `agent` or Tailscale to run it against.
