@@ -13,6 +13,7 @@ import time
 
 ROOT = '/srv/holt/oss-contrib'
 SOCKET_DIR = '/srv/holt/chat'
+NODE = '/usr/bin/node'
 RUNNER = '/usr/local/libexec/holt/agent-chat-runner'
 
 def checked_directory(path):
@@ -45,7 +46,7 @@ def handle(conn):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError('untrusted runner')
         env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
-        proc = subprocess.Popen(['/usr/bin/node', '--experimental-detect-module', RUNNER], cwd=f'/proc/self/fd/{fd}', pass_fds=(fd,), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        proc = subprocess.Popen([NODE, '--experimental-detect-module', RUNNER], cwd=f'/proc/self/fd/{fd}', pass_fds=(fd,), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         sel = selectors.DefaultSelector()
         sel.register(conn, selectors.EVENT_READ, 'socket')
         sel.register(proc.stdout, selectors.EVENT_READ, 'stdout')

@@ -6532,10 +6532,6 @@ class ChatRunnerProvisionTest(unittest.TestCase):
         self.assertIn('expect_fail "holt cannot run agent-chat-runner as agent"', text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ChatHardeningTest(unittest.TestCase):
     def test_service_hardening(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
@@ -6594,35 +6590,43 @@ if (process.argv[2] === "child") {
                     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
                         server.bind(path)
                         server.listen(1)
-                        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                        client.settimeout(5)
-                        client.connect(path)
-                        conn, _ = server.accept()
-                        with mock.patch.object(broker, "RUNNER", str(runner)), mock.patch.object(broker, "checked_directory", side_effect=lambda _: os.open(directory, os.O_RDONLY)), mock.patch.object(broker.os, "lstat", side_effect=trusted):
-                            thread = threading.Thread(target=broker.handle, args=(conn,))
-                            thread.start()
-                            client.sendall(b'{"session_id":"holt-0123abcd","dir":"/ignored"}\n')
-                            data = b""
-                            while not data.endswith(b"\n"):
-                                data += client.recv(4096)
-                            pids = json.loads(data)
-                            if kill_runner:
-                                os.kill(os.getpgid(pids["child"]), signal.SIGKILL)
-                            else:
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                            client.settimeout(5)
+                            client.connect(path)
+                            conn, _ = server.accept()
+                            with (
+                                mock.patch.object(broker, "NODE", NODE_BIN),
+                                mock.patch.object(broker, "RUNNER", str(runner)),
+                                mock.patch.object(broker, "checked_directory", side_effect=lambda _: os.open(directory, os.O_RDONLY)),
+                                mock.patch.object(broker.os, "lstat", side_effect=trusted),
+                            ):
+                                thread = threading.Thread(target=broker.handle, args=(conn,), daemon=True)
+                                thread.start()
+                                client.sendall(b'{"session_id":"holt-0123abcd","dir":"/ignored"}\n')
+                                data = b""
+                                while not data.endswith(b"\n"):
+                                    chunk = client.recv(4096)
+                                    if not chunk:
+                                        self.fail(f"broker closed connection before sending PIDs (received {data!r})")
+                                    data += chunk
+                                pids = json.loads(data)
+                                if kill_runner:
+                                    os.kill(os.getpgid(pids["child"]), signal.SIGKILL)
+                                else:
+                                    client.close()
+                                thread.join(5)
+                                self.assertFalse(thread.is_alive())
                                 client.close()
-                            thread.join(5)
-                            self.assertFalse(thread.is_alive())
-                            client.close()
-                            for pid in pids.values():
-                                for _ in range(100):
-                                    try:
-                                        reaped, _ = os.waitpid(pid, os.WNOHANG)
-                                        if reaped == pid: break
-                                    except ChildProcessError:
-                                        break
-                                    time.sleep(0.02)
-                                with self.assertRaises(ProcessLookupError):
-                                    os.kill(pid, 0)
+                                for pid in pids.values():
+                                    for _ in range(100):
+                                        try:
+                                            reaped, _ = os.waitpid(pid, os.WNOHANG)
+                                            if reaped == pid: break
+                                        except ChildProcessError:
+                                            break
+                                        time.sleep(0.02)
+                                    with self.assertRaises(ProcessLookupError):
+                                        os.kill(pid, 0)
                     os.unlink(path)
 
 
@@ -6723,4 +6727,8 @@ ensure_file() {
     def test_the_unit_denies_the_agent_the_holt_state(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
         self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
+
+
+if __name__ == "__main__":
+    unittest.main()
 
