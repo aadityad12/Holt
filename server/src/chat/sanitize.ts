@@ -61,7 +61,14 @@ export function scrubName(text: string): string {
 
 /** `text` cleaned of credentials, then cut to `maxBytes` of UTF-8, the cut marked. */
 export function clean(text: string, maxBytes: number): string {
-  const scrubbed = scrub(text);
+  return cutMarked(scrub(text), maxBytes);
+}
+
+function cleanName(text: string, maxBytes: number): string {
+  return cutMarked(scrubName(text), maxBytes);
+}
+
+function cutMarked(scrubbed: string, maxBytes: number): string {
   const cut = truncateUtf8(scrubbed, maxBytes);
   if (!cut.truncated) {
     return scrubbed;
@@ -94,7 +101,7 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
       return {
         ...rest,
         id: clean(safe.id, MAX_SHORT_BYTES),
-        name: clean(safe.name, MAX_SHORT_BYTES),
+        name: cleanName(safe.name, MAX_SHORT_BYTES),
         input_summary: clean(safe.input_summary, CHAT_INPUT_SUMMARY_MAX_BYTES),
         ...(diff === undefined ? {} : { diff: clean(diff, CHAT_DIFF_MAX_BYTES) }),
       };
@@ -111,7 +118,7 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
       return {
         type: safe.type,
         id: clean(safe.id, MAX_SHORT_BYTES),
-        tool: clean(safe.tool, MAX_SHORT_BYTES),
+        tool: cleanName(safe.tool, MAX_SHORT_BYTES),
         input_summary: clean(safe.input_summary, CHAT_INPUT_SUMMARY_MAX_BYTES),
         ...(command === undefined ? {} : { command: clean(command, APPROVAL_COMMAND_MAX_BYTES) }),
         ...(path === undefined ? {} : { file_path: clean(path, APPROVAL_PATH_MAX_BYTES) }),

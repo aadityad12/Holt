@@ -108,7 +108,8 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
             onUpdate(current);
             return;
           }
-        } catch {
+        } catch (refreshError) {
+          if (refreshError instanceof UnauthorizedError) return;
           /* Fall back to what the refusal says. */
         }
         if (error.status === 410 || error.status === 502)

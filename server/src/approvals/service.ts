@@ -164,11 +164,11 @@ export class ApprovalService {
     if (this.closed) return { ok: false, reason: "failed" };
     const existing = this.store.byRequest(request.sessionId, request.requestId);
     if (existing !== undefined) return { ok: true, approval: existing, created: false };
+    // Requests that ran out of time do not count against the limits.
+    this.sweep();
     if (request.source === "terminal" && !this.canWait(request.sessionId)) {
       return { ok: false, reason: "too_many" };
     }
-    // Requests that ran out of time do not count against the limit.
-    this.sweep();
     if (this.store.pending(request.sessionId).length >= MAX_PENDING_PER_SESSION) {
       return { ok: false, reason: "too_many" };
     }
@@ -275,6 +275,15 @@ export class ApprovalService {
       return { ok: false, status: 410, error: "expired", approval: toDto(expired) };
     }
     const allow = body.decision === "approve";
+    if (allow && approval.display.truncated === true) {
+      this.refuse(approval.id, approval.session_id, "truncated", context);
+      return {
+        ok: false,
+        status: 409,
+        error: "truncated request cannot be approved",
+        approval: toDto(approval),
+      };
+    }
     const note = !allow && body.message !== undefined ? cleanNote(body.message) : "";
     const message = note === "" ? undefined : note;
     const decidedAt = receivedAt;
@@ -563,11 +572,6 @@ export class ApprovalService {
 
   // --- the hook of a terminal session ---------------------------------------
 
-  /**
-   * Waits for the owner's answer to a terminal request. Resolves with `none` when
-   * the request expired or the hook stopped waiting (`signal`), and never with an
-   * answer the owner did not give.
-   */
   /** Whether one more hook of this session may wait: see MAX_TERMINAL_WAITERS. */
   private canWait(sessionId: string): boolean {
     if (this.waiters.size >= MAX_TERMINAL_WAITERS) return false;
@@ -576,6 +580,11 @@ export class ApprovalService {
     return mine < MAX_TERMINAL_WAITERS_PER_SESSION;
   }
 
+  /**
+   * Waits for the owner's answer to a terminal request. Resolves with `none` when
+   * the request expired or the hook stopped waiting (`signal`), and never with an
+   * answer the owner did not give.
+   */
   waitForDecision(approval: ApprovalRecord, signal?: AbortSignal): Promise<TerminalAnswer> {
     return new Promise<TerminalAnswer>((resolve) => {
       if (this.closed) {

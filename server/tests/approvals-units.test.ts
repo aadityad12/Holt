@@ -568,4 +568,53 @@ describe("ApprovalService", () => {
     expect(answer?.message?.length).toBeLessThanOrEqual(500);
     s.approvals.close();
   });
+
+  it("refuses to approve a truncated request at the API boundary, while still allowing deny", () => {
+    const s = service();
+    const opened = s.approvals.open({
+      sessionId: "holt-aaaaaaaa",
+      requestId: "r-cut",
+      source: "chat",
+      tool: "Bash",
+      summary: "echo …[truncated]",
+      display: { command: "echo …[truncated]", truncated: true },
+      guardWarning: false,
+    });
+    if (!opened.ok) throw new Error("not opened");
+    const refused = s.approvals.decide(opened.approval.id, { decision: "approve" }, s.context);
+    expect(refused).toMatchObject({
+      ok: false,
+      status: 409,
+      error: "truncated request cannot be approved",
+    });
+    expect(s.answers).toEqual([]);
+    expect(s.approvals.get(opened.approval.id)?.status).toBe("pending");
+    expect(
+      s.audited.some((e) => e.action === "approval.refused" && e.detail?.reason === "truncated"),
+    ).toBe(true);
+    const denied = s.approvals.decide(opened.approval.id, { decision: "deny" }, s.context);
+    expect(denied.ok).toBe(true);
+    expect(s.answers).toEqual([{ id: "r-cut", allow: false, message: undefined }]);
+    s.approvals.close();
+  });
+
+  it("scrubs embedded provider keys from tool_use.name and permission_request.tool in chat events", () => {
+    const sk = ["sk", "x".repeat(28)].join("-");
+    const akia = ["AKIA", "0123456789ABCDEF"].join("");
+    const toolUse = sanitizeEvent({
+      type: "tool_use",
+      id: "t1",
+      name: `mcp__${sk}__${akia}`,
+      input_summary: "{}",
+    });
+    const perm = sanitizeEvent({
+      type: "permission_request",
+      id: "p1",
+      tool: `mcp__${sk}__${akia}`,
+      input_summary: "{}",
+    });
+    const serialized = JSON.stringify([toolUse, perm]);
+    expect(serialized).not.toContain(sk);
+    expect(serialized).not.toContain(akia);
+  });
 });
