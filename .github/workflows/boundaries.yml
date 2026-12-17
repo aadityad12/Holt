@@ -1,0 +1,57 @@
+name: Boundaries
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  boundaries:
+    name: Boundary tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../ms-playwright
+    steps:
+      - uses: actions/checkout@v4
+
+      # The guard, the contract and the Worker the tests compare against.
+      # checkout can only write inside the workspace, so it is moved out after,
+      # where lint, format and the repository's own tests do not see it.
+      - uses: actions/checkout@v4
+        with:
+          repository: aadityad12/oss-scout
+          path: .oss-scout
+          persist-credentials: false
+
+      - name: Move oss-scout out of the tree
+        run: mv .oss-scout "$RUNNER_TEMP/oss-scout"
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache the browser
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium
+        run: pnpm --filter @holt/web exec playwright install --with-deps chromium
+
+      - name: Shellcheck the link check
+        run: shellcheck scripts/check-threat-model-links.sh
+
+      - name: Boundary tests
+        run: OSS_SCOUT_DIR="$RUNNER_TEMP/oss-scout" pnpm test:boundaries

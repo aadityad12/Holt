@@ -2,6 +2,9 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
+// The very headers Holt sends, so the built app is held to Holt's real policy.
+import { CONTENT_SECURITY_POLICY, FIXED_HEADERS } from "../../server/src/security-headers.ts";
+import { hostileBodies } from "./hostile.mjs";
 
 const webDir = fileURLToPath(new URL("..", import.meta.url));
 if (!existsSync(join(webDir, "dist", "index.html"))) {
@@ -58,6 +61,25 @@ const textBodies = {
   "/pair.js": "// pair script",
 };
 
+/** Which answers a browser gets: its `holt_fixture` cookie says. */
+function fixtureOf(req) {
+  return /(?:^|;\s*)holt_fixture=([a-z-]+)/.exec(req.headers.cookie ?? "")?.[1];
+}
+
+function answer(res, status, type, body) {
+  res.statusCode = status;
+  res.setHeader("content-type", type);
+  res.end(body);
+}
+
+/** Holt's own pairing page, from the built server (`pnpm --filter @holt/server build`). */
+async function pairingPage(pathname) {
+  const pair = await import("../../server/dist/auth/pair-routes.js");
+  return pathname === "/pair"
+    ? ["text/html; charset=utf-8", pair.renderPairPage()]
+    : ["text/javascript; charset=utf-8", pair.buildPairScript("/")];
+}
+
 await preview({
   root: webDir,
   configFile: false,
@@ -67,8 +89,25 @@ await preview({
       name: "mock-api",
       configurePreviewServer(server) {
         server.middlewares.use((req, res, next) => {
+          res.setHeader("content-security-policy", CONTENT_SECURITY_POLICY);
+          for (const [name, value] of Object.entries(FIXED_HEADERS)) res.setHeader(name, value);
           if (req.url === undefined) return next();
           const pathname = new URL(req.url, "http://127.0.0.1").pathname;
+          const fixture = fixtureOf(req);
+          if (fixture === "signed-out") {
+            if (pathname.startsWith("/api/")) {
+              answer(res, 401, "application/json", JSON.stringify({ error: "unauthorized" }));
+              return;
+            }
+            if (pathname === "/pair" || pathname === "/pair.js") {
+              pairingPage(pathname).then(([type, body]) => answer(res, 200, type, body), next);
+              return;
+            }
+          }
+          if (fixture === "hostile" && Object.hasOwn(hostileBodies, pathname)) {
+            answer(res, 200, "application/json", JSON.stringify(hostileBodies[pathname]));
+            return;
+          }
           if (Object.hasOwn(jsonBodies, pathname)) {
             res.statusCode = 200;
             res.setHeader("content-type", "application/json");

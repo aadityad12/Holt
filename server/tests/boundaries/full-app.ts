@@ -1,0 +1,277 @@
+/**
+ * The whole server as `startServer` builds it, with every feature turned on and
+ * nothing real behind it: a fake tailscaled, a fake GitHub (the global
+ * `fetch`), a fake git, fake `agentctl` and tmux, and fake PTYs. Its two Unix
+ * sockets live in a temp directory.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { request } from "node:http";
+import { join } from "node:path";
+import type { InjectOptions, LightMyRequestResponse } from "fastify";
+import { afterEach, vi } from "vitest";
+import { createAudit, type AuditRow } from "../../src/audit.js";
+import { formatPairingCode } from "../../src/auth/codes.js";
+import { createPairingCode } from "../../src/auth/pairing.js";
+import { Secret, type Credentials, type FetchLike } from "../../src/credentials.js";
+import { ACT_CONTRACT } from "../../src/dispatch/contract.js";
+import { listRoutes } from "../../src/http.js";
+import { createTailnetIdentity } from "../../src/identity/tailscale.js";
+import { createLogger } from "../../src/logger.js";
+import { startServer, type RunningServer } from "../../src/runtime.js";
+import type { GitRunner } from "../../src/scout/git.js";
+import { RunsPoller } from "../../src/scout/runs.js";
+import { ScoutSync } from "../../src/scout/sync.js";
+import { OWNER_LOGIN, startFakeLocalApi, whoisBody, type FakeLocalApi } from "../fake-localapi.js";
+import { createLogCapture, makeConfig, makeTempDir } from "../helpers.js";
+import { fakeClones, FakeSessionRunner, writeBriefing } from "../session-helpers.js";
+import { FakePtyFactory } from "../terminal-helpers.js";
+import { BOUNDARY_PROVIDERS } from "./providers.js";
+
+export const ORIGIN = "https://holt.example.ts.net";
+/** Tailnet addresses the fake tailscaled knows about, and one it does not. */
+export const PHONE = "100.64.0.2";
+export const STRANGER = "100.64.0.3";
+export const TAGGED = "100.64.0.4";
+export const BOX_PEER = "100.64.0.1";
+export const SAME_NODE = "100.64.0.5";
+export const UNKNOWN_PEER = "100.64.0.9";
+
+export interface FullAppOptions {
+  /** Values that must never come back out, used as the three credentials. */
+  credentials?: { githubRead: string; githubDispatch: string; ntfyToken: string };
+  /** What GitHub and ntfy answer. The default answers every call with 204. */
+  fetch?: FetchLike;
+  git?: GitRunner;
+  /** Items the scout data holds, by slug. */
+  items?: Record<string, Record<string, unknown>>;
+}
+
+export interface FullApp {
+  server: RunningServer;
+  routes: readonly { method: string; url: string }[];
+  localApi: FakeLocalApi;
+  webSocket: string;
+  agentSocket: string;
+  runner: FakeSessionRunner;
+  clones: ReturnType<typeof fakeClones>;
+  terminalPty: FakePtyFactory;
+  ownerPty: FakePtyFactory;
+  scoutSync: ScoutSync;
+  /** Polls only when a test asks: the background work is not started. */
+  runsPoller: RunsPoller;
+  github: ReturnType<typeof vi.fn<FetchLike>>;
+  /** Makes a pairing code, as `holt-admin pair` does. */
+  pairingCode: () => string;
+  /** Pairs the owner's phone and returns its `Cookie` header value. */
+  pair: () => Promise<{ cookie: string; response: LightMyRequestResponse }>;
+  /** A request from the owner's phone. Headers given here replace the usual ones. */
+  inject: (
+    init: InjectOptions & { url: string },
+    cookie?: string,
+  ) => Promise<LightMyRequestResponse>;
+  logs: () => string;
+  audit: () => AuditRow[];
+}
+
+const running: (() => Promise<void>)[] = [];
+
+afterEach(async () => {
+  for (const stop of running.splice(0).reverse()) {
+    await stop();
+  }
+  vi.unstubAllGlobals();
+});
+
+function fakeWebDist(root: string): string {
+  const dist = join(root, "web");
+  mkdirSync(join(dist, "assets"), { recursive: true });
+  writeFileSync(join(dist, "index.html"), "<!doctype html><title>Holt</title>\n");
+  writeFileSync(join(dist, "assets", "app.js"), "export {};\n");
+  return dist;
+}
+
+export async function startFullApp(options: FullAppOptions = {}): Promise<FullApp> {
+  const root = makeTempDir();
+  const localApi = await startFakeLocalApi({
+    nodes: {
+      [`${PHONE}:0`]: whoisBody(OWNER_LOGIN),
+      [`${STRANGER}:0`]: whoisBody("someone-else@example.com", { stableId: "nOTHER" }),
+      [`${TAGGED}:0`]: whoisBody(undefined, { stableId: "nTAGGED", tags: ["tag:ci"] }),
+      [`${BOX_PEER}:0`]: whoisBody(OWNER_LOGIN, { stableId: "nBOX" }),
+      [`${SAME_NODE}:0`]: whoisBody(OWNER_LOGIN, { stableId: "nBOX" }),
+    },
+  });
+  const github = vi.fn<FetchLike>(
+    options.fetch ?? (async () => new Response(null, { status: 204 })),
+  );
+  vi.stubGlobal("fetch", github);
+
+  const dataDir = join(root, "data");
+  const briefingsSourceDir = join(root, "source");
+  const briefingsDir = join(root, "briefings");
+  const archiveDir = join(root, "archive");
+  const transcripts = join(root, "transcripts");
+  for (const dir of [dataDir, briefingsSourceDir, briefingsDir, archiveDir, transcripts]) {
+    mkdirSync(dir);
+  }
+  const config = makeConfig(dataDir, {
+    listen: { web_socket: join(root, "web.sock"), agent_socket: join(root, "agent.sock") },
+    owner: { tailscale_login: OWNER_LOGIN },
+    owner_shell: { enabled: true, unix_user: "boundary" },
+    sessions: { briefings_dir: briefingsDir, archive_dir: archiveDir },
+    providers: BOUNDARY_PROVIDERS,
+    actions: { enabled: ACT_CONTRACT.actions },
+    ntfy: { base_url: "https://ntfy.example", topic: "holt-test" },
+  });
+  const capture = createLogCapture();
+  const env = { NODE_ENV: "test", PATH: process.env["PATH"] };
+
+  const scoutSync = new ScoutSync({
+    config: config.scout,
+    dataDir,
+    env,
+    runGit:
+      options.git ??
+      (async () => {
+        throw new Error("there is no git in this test");
+      }),
+  });
+  const items = options.items ?? {};
+  scoutSync.item = (slug) => items[slug] as ReturnType<ScoutSync["item"]>;
+  // As after a sync that found no open pull request, so a session can be cleaned up.
+  scoutSync.pullRequests = () => [];
+  for (const slug of Object.keys(items)) {
+    writeBriefing(briefingsSourceDir, slug);
+  }
+
+  const runner = new FakeSessionRunner();
+  runner.transcriptDir = transcripts;
+  const clones = fakeClones();
+  const terminalPty = new FakePtyFactory();
+  const ownerPty = new FakePtyFactory();
+  const secrets = options.credentials ?? {
+    githubRead: "boundary-read-credential",
+    githubDispatch: "boundary-dispatch-credential",
+    ntfyToken: "boundary-ntfy-credential",
+  };
+  const credentials: Credentials = {
+    githubRead: new Secret(secrets.githubRead),
+    githubDispatch: new Secret(secrets.githubDispatch),
+    ntfyToken: new Secret(secrets.ntfyToken),
+  };
+
+  const runsPoller = new RunsPoller({
+    config: config.scout,
+    credential: credentials.githubDispatch,
+    logger: createLogger("info", capture.stream),
+  });
+
+  const server = await startServer(config, {
+    env,
+    logStream: capture.stream,
+    identity: createTailnetIdentity({
+      ownerLogin: OWNER_LOGIN,
+      socketPath: localApi.socketPath,
+    }),
+    webDistDir: fakeWebDist(root),
+    scoutSync,
+    runsPoller,
+    agentctl: clones.runner,
+    sessionRunner: runner,
+    ptyFactory: terminalPty,
+    ownerPtyFactory: ownerPty,
+    briefingsSourceDir,
+    credentials,
+  });
+  running.push(async () => {
+    await server.close();
+    await localApi.close();
+  });
+
+  const audit = createAudit({ db: server.db, logger: createLogger("error") });
+  const headers = (cookie?: string): Record<string, string> => ({
+    origin: ORIGIN,
+    "x-forwarded-for": PHONE,
+    ...(cookie === undefined ? {} : { cookie }),
+  });
+  const inject: FullApp["inject"] = (init, cookie) =>
+    server.app.inject({
+      ...init,
+      headers: { ...headers(cookie), ...(init.headers as Record<string, string> | undefined) },
+    });
+  const pairingCode = () =>
+    formatPairingCode(createPairingCode(server.db, audit, "admin:test", {}).code);
+
+  return {
+    server,
+    routes: listRoutes(server.app),
+    localApi,
+    webSocket: config.listen.web_socket,
+    agentSocket: config.listen.agent_socket,
+    runner,
+    clones,
+    terminalPty,
+    ownerPty,
+    scoutSync,
+    runsPoller,
+    github,
+    pairingCode,
+    inject,
+    pair: async () => {
+      const response = await inject({
+        method: "POST",
+        url: "/api/pair",
+        headers: { "content-type": "application/json" },
+        payload: JSON.stringify({ code: pairingCode(), device_label: "phone" }),
+      });
+      const cookie = String(response.headers["set-cookie"]).split(";")[0] ?? "";
+      return { cookie, response };
+    },
+    logs: capture.text,
+    audit: () => server.db.prepare("SELECT * FROM audit ORDER BY id").all() as AuditRow[],
+  };
+}
+
+export interface SocketAnswer {
+  status: number;
+  body: string;
+}
+
+/** One request on a Unix socket. An accepted upgrade answers 101 and is dropped. */
+export function overSocket(
+  socketPath: string,
+  method: string,
+  path: string,
+  headers: Record<string, string> = {},
+  payload?: string,
+): Promise<SocketAnswer> {
+  return new Promise((resolve, reject) => {
+    const req = request({ socketPath, method, path, headers, agent: false }, (res) => {
+      let body = "";
+      res.setEncoding("utf8");
+      res.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      res.on("error", reject);
+      res.on("end", () => {
+        resolve({ status: res.statusCode ?? 0, body });
+      });
+    });
+    req.on("upgrade", (res, socket) => {
+      socket.destroy();
+      resolve({ status: res.statusCode ?? 101, body: "" });
+    });
+    req.setTimeout(10_000, () => {
+      req.destroy(new Error(`${method} ${path} did not answer`));
+    });
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+export const UPGRADE_HEADERS = {
+  connection: "Upgrade",
+  upgrade: "websocket",
+  "sec-websocket-version": "13",
+  "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+};

@@ -1,11 +1,10 @@
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
+import { NEEDS_OSS_SCOUT, sharedConfig } from "./vitest.shared.js";
 
 export default defineConfig({
-  resolve: {
-    conditions: ["development"],
-  },
+  resolve: { conditions: [...sharedConfig.resolve.conditions] },
   test: {
-    // Tests change the process umask, which worker threads do not allow.
-    pool: "forks",
+    pool: sharedConfig.pool,
+    exclude: [...configDefaults.exclude, NEEDS_OSS_SCOUT],
   },
 });

@@ -13,7 +13,8 @@
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
-    "test": "pnpm -r test && node --test scripts/tests/check-attribution.test.mjs && python3 -m unittest discover -s deploy/tests"
+    "test": "pnpm -r test && node --test scripts/tests/check-attribution.test.mjs scripts/tests/check-threat-model-links.test.mjs && python3 -m unittest discover -s deploy/tests",
+    "test:boundaries": "node scripts/run-boundaries.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
