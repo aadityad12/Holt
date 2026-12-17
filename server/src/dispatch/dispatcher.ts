@@ -9,6 +9,7 @@ import { bearerAuthorization, type FetchLike, type Secret } from "../credentials
 import { redactText } from "../redact.js";
 import { ACT_CONTRACT } from "./contract.js";
 import type { PendingStore } from "./pending.js";
+import { inspectionError, inspectActionText, type TextCheckOptions } from "./text-gate.js";
 import { isJsonObject, validateAction, type ActInputs } from "./validate.js";
 
 export const DISPATCH_TIMEOUT_MS = 15_000;
@@ -125,6 +126,12 @@ export interface ActionDispatcherOptions extends Omit<SendOptions, "credential">
   audit: AuditFn;
   /** The effective allowlist (see `effectiveActions`). */
   allowed: ReadonlySet<string>;
+  /**
+   * Text check for `submit`, `post`, `followup` and `summary`, after the
+   * contract limits and before anything is sent. Absent in tests that only
+   * exercise the contract.
+   */
+  textCheck?: TextCheckOptions;
   credential: Secret | undefined;
   /** Called when GitHub accepted a dispatch, or may have. */
   onDispatched?: () => void;
@@ -186,6 +193,19 @@ export class ActionDispatcher {
       return this.fail(described, context, "refused", 400, checked.error);
     }
     const { inputs } = checked;
+    if (this.options.textCheck !== undefined) {
+      const body = Buffer.from(inputs.body_b64, "base64").toString("utf8");
+      const inspected = await inspectActionText(this.options.textCheck, {
+        action: inputs.action,
+        key: inputs.key,
+        title: inputs.title,
+        body,
+      });
+      const problem = inspectionError(inspected);
+      if (problem !== undefined) {
+        return this.fail(described, context, "refused", 400, problem);
+      }
+    }
     // A key that holds a credential is never stored, sent or repeated.
     if (redactText(inputs.key) !== inputs.key) {
       return this.fail(described, context, "refused", 400, "bad key");

@@ -17,6 +17,7 @@ import {
   Route,
   Routes,
   useLocation,
+  useNavigate,
   useParams,
 } from "react-router-dom";
 import {
@@ -29,6 +30,7 @@ import {
   fetchTranscript,
   postAction,
   postRunAgain,
+  postSession,
   UnauthorizedError,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
@@ -120,6 +122,7 @@ function DashboardPage({
   onRunAgain,
   hash,
   pendingKeys,
+  sessions,
 }: {
   status: StatusResponse | null;
   syncState: SyncState;
@@ -129,7 +132,10 @@ function DashboardPage({
   onRunAgain: () => Promise<void>;
   hash: string;
   pendingKeys?: ReadonlySet<string> | undefined;
+  sessions: SessionsResponse | null;
 }) {
+  const navigate = useNavigate();
+  const workProvider = sessions?.providers.find((provider) => provider.problems.length === 0);
   return (
     <section aria-labelledby="dashboard-heading">
       <h1 id="dashboard-heading" className="page-title">
@@ -150,6 +156,15 @@ function DashboardPage({
             scout={scout}
             hash={hash}
             {...(pendingKeys !== undefined ? { pendingKeys } : {})}
+            {...(workProvider !== undefined
+              ? {
+                  onStartWork: (key: string) => {
+                    void postSession({ key, provider: workProvider.name }).then((outcome) => {
+                      navigate(`/work/${encodeURIComponent(outcome.session.id)}`);
+                    });
+                  },
+                }
+              : {})}
           />
         </>
       ) : scoutError ? (
@@ -754,6 +769,7 @@ function AppShell({
                   onRunAgain={handleRunAgain}
                   hash={hash}
                   pendingKeys={effectivePendingKeys}
+                  sessions={sessions}
                 />
               }
             />

@@ -29,6 +29,9 @@ function refused(error: string): ValidationResult {
   return { ok: false, error };
 }
 
+/** The Worker's exact refusal when the base64 form of the text will not fit a workflow input. */
+export const TEXT_TOO_LONG = "text is too long to send; shorten it";
+
 /** True for what JSON calls an object. */
 export function isJsonObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -89,7 +92,7 @@ export function validateAction(
   }
   const bodyB64 = toBase64(bodyText);
   if (bodyB64.length > limits.max_dispatch_body_b64) {
-    return refused("text is too long to send; shorten it");
+    return refused(TEXT_TOO_LONG);
   }
   return accepted(titleText, bodyB64);
 }

@@ -1,13 +1,21 @@
-import { isValidScoutSlug, type InboxItem, type ScoutSummaryResponse } from "@holt/shared";
+import type { ActionDispatchResponse, InboxItem, ScoutSummaryResponse } from "@holt/shared";
+import { isValidScoutSlug } from "@holt/shared";
 import { useEffect, useId, useRef, useState } from "react";
+import { checkActionText, postAction } from "../api.js";
 import { buildSubmitItemUrl } from "../pick-helpers.js";
 import { classifyHref, SafeMarkdown } from "./SafeMarkdown.js";
+import { PublicContributions, ScoutComposer } from "./ScoutComposer.js";
 import { SyncNotice } from "./SyncNotice.js";
 
 export interface ActivityFeedProps {
   scout: ScoutSummaryResponse;
   hash?: string;
   pendingKeys?: ReadonlySet<string>;
+  onSend?: (
+    body: { key: string; action: string; title?: string; body?: string },
+    signal: AbortSignal,
+  ) => Promise<ActionDispatchResponse>;
+  onStartWork?: (key: string) => void;
 }
 
 type FeedRecord = Record<string, unknown>;
@@ -57,6 +65,15 @@ function safeHttpsUrl(raw: unknown): string | null {
   }
   const classified = classifyHref(raw);
   return classified.kind === "external" ? classified.href : null;
+}
+
+function asInboxItem(item: FeedRecord): InboxItem | undefined {
+  const key = stringField(item, "key");
+  const slug = stringField(item, "slug");
+  if (key === undefined || slug === undefined) {
+    return undefined;
+  }
+  return item as InboxItem;
 }
 
 function itemSlug(item: FeedRecord): string {
@@ -364,7 +381,7 @@ function formatRunCounts(run: FeedRecord): string[] {
   return counts;
 }
 
-export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
+export function ActivityFeed({ scout, hash, pendingKeys, onSend, onStartWork }: ActivityFeedProps) {
   // Generated, so a section heading can never share an id with an item slug.
   const headingId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -534,6 +551,20 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
                       </a>
                     </div>
                   ) : null}
+                  {(() => {
+                    const inboxItem = asInboxItem(item);
+                    return inboxItem === undefined ? null : (
+                      <ScoutComposer
+                        item={inboxItem}
+                        login={scout.login}
+                        enabledActions={scout.enabled_actions}
+                        pending={isPending(key)}
+                        onCheckText={(body, signal) => checkActionText(body, { signal })}
+                        onSend={onSend ?? ((body, signal) => postAction(body, { signal }))}
+                        {...(onStartWork !== undefined ? { onStartWork } : {})}
+                      />
+                    );
+                  })()}
                 </article>
               );
             })}
@@ -644,6 +675,15 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
                       </a>
                     </div>
                   ) : null}
+                  <ScoutComposer
+                    item={item}
+                    login={scout.login}
+                    enabledActions={scout.enabled_actions}
+                    pending={isPending(key)}
+                    onCheckText={(body, signal) => checkActionText(body, { signal })}
+                    onSend={onSend ?? ((body, signal) => postAction(body, { signal }))}
+                    {...(onStartWork !== undefined ? { onStartWork } : {})}
+                  />
                 </article>
               );
             })}
@@ -874,6 +914,16 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
             ) : null}
           </div>
         </section>
+      ) : null}
+      {scout.public_prs !== undefined && scout.public_prs.length > 0 ? (
+        <PublicContributions
+          prs={scout.public_prs}
+          featuredLimit={scout.limits?.featured ?? 3}
+          summaryLimit={scout.limits?.summary ?? 200}
+          enabledActions={scout.enabled_actions}
+          {...(pendingKeys !== undefined ? { pendingKeys } : {})}
+          onSend={onSend ?? ((body, signal) => postAction(body, { signal }))}
+        />
       ) : null}
     </div>
   );

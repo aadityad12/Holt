@@ -933,4 +933,42 @@ describe("ActivityFeed sync states", () => {
     expect(screen.queryByRole("link", { name: "Submit on Worker" })).toBeNull();
     expect(screen.getByText(/Sending failed with no quick fix/i)).toBeTruthy();
   });
+
+  it("offers Push fix & reply and Refresh & send when those actions are enabled", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          enabled_actions: ["followup", "refresh"],
+          inbox: [
+            {
+              id: "waiting",
+              label: "Waiting on you",
+              items: [
+                {
+                  key: "o/r#3",
+                  slug: "o__r__3",
+                  repo: "o/r",
+                  followup: { kind: "small", reply: "Renamed, thanks.", patch: "+ok" },
+                },
+              ],
+            },
+          ],
+          in_flight: [
+            {
+              key: "o/r#4",
+              slug: "o__r__4",
+              failure: {
+                plain: "Couldn't send.",
+                fix_action: "refresh",
+                refresh_by: "2999-01-01",
+              },
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Push fix & reply" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh & send" })).toBeTruthy();
+    expect(screen.getByText("+ok")).toBeTruthy();
+  });
 });

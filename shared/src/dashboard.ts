@@ -143,6 +143,18 @@ export const portfolioCountsSchema = z.object({
   total_projects: count,
 });
 
+/** One pull request on the public page, as Holt shows it for feature and summary. */
+export const publicPrSchema = z.object({
+  key: z.string(),
+  repo: z.string(),
+  number: count,
+  title: z.string(),
+  summary: z.string(),
+  status: z.string(),
+  url: z.string(),
+  featured: z.boolean(),
+});
+
 /**
  * `GET /api/scout`. Inbox items have no `patch`, `pr`, `post`, or
  * `followup.patch`, and `briefing` keeps only `mode`, `difficulty`, and
@@ -163,6 +175,8 @@ export const scoutSummaryResponseSchema = z.object({
   limits: limitsSchema.nullable(),
   run_again: runAgainSchema.optional(),
   portfolio: portfolioCountsSchema,
+  /** Pull requests from `portfolio.featured` and `portfolio.prs`, when the file has them. */
+  public_prs: z.array(publicPrSchema).optional(),
   log: logSchema,
   sync: scoutSyncStatusSchema,
 });
@@ -245,6 +259,7 @@ export const runsResponseSchema = z.object({
 export type ScoutSchemaState = z.infer<typeof scoutSchemaStateSchema>;
 export type ScoutSyncStatus = z.infer<typeof scoutSyncStatusSchema>;
 export type PortfolioCounts = z.infer<typeof portfolioCountsSchema>;
+export type PublicPr = z.infer<typeof publicPrSchema>;
 export type ScoutSummaryResponse = z.infer<typeof scoutSummaryResponseSchema>;
 export type ScoutItemResponse = z.infer<typeof scoutItemResponseSchema>;
 export type SyncResponse = z.infer<typeof syncResponseSchema>;

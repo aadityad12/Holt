@@ -1,0 +1,636 @@
+import type { InboxItem, PublicPr } from "@holt/shared";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  DISCLOSURE_BLOCK,
+  localActionProblems,
+  refreshNeedsLaptop,
+  SUMMARY_MAX,
+} from "../action-text.js";
+import { modeFromItem, stringField } from "../pick-helpers.js";
+
+type SendBody = { key: string; action: string; title?: string; body?: string };
+type CheckBody = SendBody & { disclosure?: string | null };
+type SendResult = { ok: boolean; error?: string };
+
+export interface ScoutComposerProps {
+  item: InboxItem;
+  login?: string;
+  enabledActions?: readonly string[] | undefined;
+  pending?: boolean;
+  onCheckText?: (
+    body: CheckBody,
+    signal: AbortSignal,
+  ) => Promise<{ ok: boolean; problems: string[] }>;
+  onSend?: (body: SendBody, signal: AbortSignal) => Promise<SendResult>;
+  onStartWork?: (key: string) => void;
+}
+
+function allowed(action: string, enabled: readonly string[] | undefined): boolean {
+  return enabled?.includes(action) === true;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function textList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((line): line is string => typeof line === "string" && line !== "");
+}
+
+function risksText(value: unknown): string | undefined {
+  if (typeof value === "string" && value !== "") {
+    return value;
+  }
+  const lines = textList(value);
+  return lines.length > 0 ? lines.join("\n") : undefined;
+}
+
+/** A diff, shown as text. Nothing in it is parsed as HTML. */
+export function PatchView({ patch }: { patch: string }) {
+  return (
+    <pre className="patch-view">
+      <code>{patch}</code>
+    </pre>
+  );
+}
+
+const CONFIRM: Record<string, (repo: string, login: string, target: string) => string> = {
+  submit: (repo, login) => `Open a PR on ${repo} as ${login}?`,
+  post: (_repo, login, target) => `Post this comment on ${target} as ${login}?`,
+  followup: (repo, login) => `Push the fix and post your reply on ${repo} as ${login}?`,
+  refresh: (repo, login) =>
+    `Rebuild this change on ${repo}'s latest code and open the PR as ${login} if it still works?`,
+};
+
+export function ScoutComposer({
+  item,
+  login = "you",
+  enabledActions,
+  pending = false,
+  onCheckText,
+  onSend,
+  onStartWork,
+}: ScoutComposerProps) {
+  const pr = record(item["pr"]);
+  const followup = record(item["followup"]);
+  const failure = record(item["failure"]);
+  const briefing = record(item["briefing"]);
+  const kind = stringField(item, "kind") ?? "pr";
+  const isPr = kind === "pr";
+  const status = stringField(item, "status") ?? "";
+  const repo = stringField(item, "repo") ?? item.key;
+  const disclosure =
+    (pr !== undefined ? stringField(pr, "disclosure") : undefined) ??
+    stringField(item, "disclosure") ??
+    null;
+  const readyPatch = typeof item["patch"] === "string" ? item["patch"] : "";
+  const post = typeof item["post"] === "string" ? item["post"] : "";
+  const summary = (briefing !== undefined ? stringField(briefing, "summary") : undefined) ?? "";
+  const risks = briefing !== undefined ? risksText(briefing["risks"]) : undefined;
+  const followupKind =
+    (followup !== undefined ? stringField(followup, "kind") : undefined) ??
+    stringField(item, "followup_kind");
+  const reply =
+    followup !== undefined && typeof followup["reply"] === "string" ? followup["reply"] : "";
+  const followupPatch =
+    followup !== undefined && typeof followup["patch"] === "string" ? followup["patch"] : "";
+  const talking = followup !== undefined ? textList(followup["talking_points"]) : [];
+  const mode = modeFromItem(item);
+  const pairing = item["pairing"] === true;
+  const refreshPending = item["refresh_pending"] === true;
+  const attempts = item["refresh_attempts"];
+  const laptop = refreshNeedsLaptop({
+    refresh_attempts: item["refresh_attempts"],
+    failure: item["failure"],
+  });
+  const canRefresh =
+    isPr &&
+    failure !== undefined &&
+    stringField(failure, "fix_action") === "refresh" &&
+    !refreshPending &&
+    !laptop &&
+    allowed("refresh", enabledActions);
+  const showReady =
+    (status === "ready" || status === "approved" || readyPatch !== "" || post !== "") &&
+    (allowed("submit", enabledActions) || allowed("post", enabledActions));
+  const showFollowup = followup !== undefined && allowed("followup", enabledActions);
+  const showApprove = status === "ready" && allowed("approve", enabledActions);
+  const showPrepare =
+    status === "suggested" && !pairing && mode === "draft" && allowed("prepare", enabledActions);
+  const showFailure = failure !== undefined && allowed("refresh", enabledActions);
+  const showDiscuss = followupKind === "discuss" && onStartWork !== undefined;
+
+  const initialTitle = pr !== undefined ? (stringField(pr, "title") ?? "") : "";
+  const initialBody = isPr ? (pr !== undefined ? (stringField(pr, "body") ?? "") : "") : post;
+  const [title, setTitle] = useState(initialTitle);
+  const [body, setBody] = useState(showFollowup && followupKind === "small" ? reply : initialBody);
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [remote, setRemote] = useState<string[]>([]);
+  const guard = useRef(false);
+  const titleId = useId();
+
+  const textAction =
+    showFollowup && followupKind === "small" ? "followup" : isPr ? "submit" : "post";
+  const checking =
+    (showReady && allowed(isPr ? "submit" : "post", enabledActions)) ||
+    (followupKind === "small" && allowed("followup", enabledActions));
+  const local = checking
+    ? localActionProblems(textAction, textAction === "post" ? "" : title, body, disclosure)
+    : [];
+  const problems = [...local, ...remote];
+  const locked = pending || busy;
+
+  useEffect(() => {
+    if (onCheckText === undefined || !checking || local.length > 0) {
+      setRemote([]);
+      return undefined;
+    }
+    const controller = new AbortController();
+    let active = true;
+    onCheckText(
+      {
+        key: item.key,
+        action: textAction,
+        ...(textAction === "post" ? {} : { title }),
+        body,
+        disclosure,
+      },
+      controller.signal,
+    ).then(
+      (result) => {
+        if (active) {
+          setRemote(result.ok ? [] : result.problems);
+        }
+      },
+      () => {
+        if (active && !controller.signal.aborted) {
+          setRemote(["the text checker could not be run"]);
+        }
+      },
+    );
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [body, checking, disclosure, item.key, local.length, onCheckText, textAction, title]);
+
+  if (
+    !showReady &&
+    !showFollowup &&
+    !showApprove &&
+    !showPrepare &&
+    !showFailure &&
+    !canRefresh &&
+    !showDiscuss
+  ) {
+    return null;
+  }
+
+  async function send(payload: SendBody) {
+    if (guard.current || pending || onSend === undefined) {
+      return;
+    }
+    guard.current = true;
+    setBusy(true);
+    setError(null);
+    const controller = new AbortController();
+    try {
+      const outcome = await onSend(payload, controller.signal);
+      if (!outcome.ok) {
+        setError(outcome.error ?? "Request failed.");
+        return;
+      }
+      setConfirm(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Request failed.");
+    } finally {
+      guard.current = false;
+      setBusy(false);
+    }
+  }
+
+  function ask(action: string) {
+    if (locked || problems.length > 0) {
+      return;
+    }
+    if (CONFIRM[action] !== undefined) {
+      setConfirm(action);
+      return;
+    }
+    void send({ key: item.key, action });
+  }
+
+  const target = stringField(item, "post_target") ?? repo;
+  const confirmText =
+    confirm !== null && CONFIRM[confirm] !== undefined
+      ? CONFIRM[confirm](repo, login, target)
+      : null;
+
+  return (
+    <div className="scout-composer">
+      {summary !== "" ? <p className="composer-summary">{summary}</p> : null}
+      {risks !== undefined ? (
+        <p className="composer-risks">
+          <strong>Main risk: </strong>
+          {risks}
+        </p>
+      ) : null}
+      {readyPatch !== "" && showReady ? <PatchView patch={readyPatch} /> : null}
+      {showFailure && failure !== undefined ? (
+        <div className="composer-failure" role="status">
+          {stringField(failure, "plain") !== undefined ? (
+            <p>{stringField(failure, "plain")}</p>
+          ) : null}
+          {stringField(failure, "why") !== undefined ? <p>{stringField(failure, "why")}</p> : null}
+          {stringField(failure, "refresh_by") !== undefined ? (
+            <p>Refresh by {stringField(failure, "refresh_by")}, or it becomes a laptop briefing.</p>
+          ) : null}
+          {typeof attempts === "number" ? <p>{attempts} failed refreshes</p> : null}
+          {laptop ? <p>This is a laptop briefing now. Take it to a work session.</p> : null}
+          {refreshPending ? <p>Refreshing. The draft is being rebuilt.</p> : null}
+        </div>
+      ) : null}
+      {showReady && isPr ? (
+        <div className="composer-fields">
+          <label className="composer-field" htmlFor={`${titleId}-title`}>
+            Title
+            <input
+              id={`${titleId}-title`}
+              name="title"
+              value={title}
+              maxLength={256}
+              onChange={(event) => {
+                setTitle(event.target.value);
+                setConfirm(null);
+              }}
+            />
+          </label>
+          {disclosure !== null ? (
+            <p className="disclosure-lock">
+              <strong>Keep this sentence in the description.</strong> The project asks for it:{" "}
+              <mark>{disclosure}</mark>
+            </p>
+          ) : null}
+          <label className="composer-field" htmlFor={`${titleId}-body`}>
+            Description
+            <textarea
+              id={`${titleId}-body`}
+              name="body"
+              value={body}
+              onChange={(event) => {
+                setBody(event.target.value);
+                setConfirm(null);
+              }}
+            />
+          </label>
+        </div>
+      ) : null}
+      {showReady && !isPr ? (
+        <label className="composer-field" htmlFor={`${titleId}-comment`}>
+          Comment
+          <textarea
+            id={`${titleId}-comment`}
+            name="body"
+            value={body}
+            onChange={(event) => {
+              setBody(event.target.value);
+              setConfirm(null);
+            }}
+          />
+        </label>
+      ) : null}
+      {showFollowup && followupKind === "small" ? (
+        <div className="composer-fields">
+          {followupPatch !== "" ? <PatchView patch={followupPatch} /> : null}
+          <label className="composer-field" htmlFor={`${titleId}-reply`}>
+            Reply
+            <textarea
+              id={`${titleId}-reply`}
+              name="body"
+              value={body}
+              onChange={(event) => {
+                setBody(event.target.value);
+                setConfirm(null);
+              }}
+            />
+          </label>
+        </div>
+      ) : null}
+      {followupKind === "discuss" && followup !== undefined ? (
+        <div className="composer-discuss">
+          {talking.length > 0 ? (
+            <ul>
+              {talking.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          ) : (
+            <p>Talking points are on the item.</p>
+          )}
+        </div>
+      ) : null}
+      {problems.length > 0 ? (
+        <p className="error-text" role="alert">
+          {problems[0] === DISCLOSURE_BLOCK ? DISCLOSURE_BLOCK : problems[0]}
+        </p>
+      ) : null}
+      {error !== null ? (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {confirmText !== null ? (
+        <div className="pick-skip-confirm" role="group" aria-label="Confirm action">
+          <p>{confirmText}</p>
+          <div className="pick-skip-buttons">
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={locked}
+              onClick={() => {
+                const action = confirm ?? "";
+                const payload: SendBody = { key: item.key, action };
+                if (action === "submit") {
+                  payload.title = title;
+                  payload.body = body;
+                } else if (action === "post" || action === "followup") {
+                  payload.body = body;
+                }
+                void send(payload);
+              }}
+            >
+              Confirm
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => setConfirm(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : null}
+      <div className="composer-actions">
+        {canRefresh ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={locked}
+            onClick={() => ask("refresh")}
+          >
+            Refresh &amp; send
+          </button>
+        ) : null}
+        {laptop && onStartWork !== undefined ? (
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={locked}
+            onClick={() => onStartWork(item.key)}
+          >
+            Take it to a work session
+          </button>
+        ) : null}
+        {showReady && isPr && allowed("submit", enabledActions) ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={locked || problems.length > 0}
+            onClick={() => ask("submit")}
+          >
+            Submit PR
+          </button>
+        ) : null}
+        {showReady && !isPr && allowed("post", enabledActions) ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={locked || problems.length > 0}
+            onClick={() => ask("post")}
+          >
+            Post comment
+          </button>
+        ) : null}
+        {showFollowup && followupKind === "small" ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={locked || problems.length > 0}
+            onClick={() => ask("followup")}
+          >
+            {followupPatch !== "" ? "Push fix & reply" : "Post reply"}
+          </button>
+        ) : null}
+        {showDiscuss ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={locked}
+            onClick={() => onStartWork(item.key)}
+          >
+            Take it to a work session
+          </button>
+        ) : null}
+        {showApprove ? (
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={locked}
+            onClick={() => ask("approve")}
+          >
+            Approve
+          </button>
+        ) : null}
+        {showPrepare ? (
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={locked}
+            onClick={() => ask("prepare")}
+          >
+            Prepare this
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+export interface PublicContributionsProps {
+  prs: readonly PublicPr[];
+  featuredLimit: number;
+  summaryLimit?: number;
+  enabledActions?: readonly string[] | undefined;
+  pendingKeys?: ReadonlySet<string>;
+  onSend?: (body: SendBody, signal: AbortSignal) => Promise<SendResult>;
+}
+
+export function PublicContributions({
+  prs,
+  featuredLimit,
+  summaryLimit = SUMMARY_MAX,
+  enabledActions,
+  pendingKeys,
+  onSend,
+}: PublicContributionsProps) {
+  const featuredCount = prs.filter((pr) => pr.featured).length;
+  const full = featuredCount >= featuredLimit;
+  if (prs.length === 0) {
+    return null;
+  }
+  return (
+    <section className="public-contributions" aria-labelledby="public-contributions-heading">
+      <h2 id="public-contributions-heading">Public page</h2>
+      <p className="page-lead">
+        Featured {featuredCount}/{featuredLimit}. The public page itself stays on the Worker and
+        updates nightly.
+      </p>
+      <ul className="public-pr-list">
+        {prs.map((pr) => (
+          <PublicRow
+            key={pr.key}
+            pr={pr}
+            full={full}
+            summaryLimit={summaryLimit}
+            enabledActions={enabledActions}
+            pending={pendingKeys?.has(pr.key) === true}
+            onSend={onSend}
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+function PublicRow({
+  pr,
+  full,
+  summaryLimit,
+  enabledActions,
+  pending,
+  onSend,
+}: {
+  pr: PublicPr;
+  full: boolean;
+  summaryLimit: number;
+  enabledActions: readonly string[] | undefined;
+  pending: boolean;
+  onSend: PublicContributionsProps["onSend"];
+}) {
+  const [editing, setEditing] = useState(false);
+  const [line, setLine] = useState(pr.summary);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const guard = useRef(false);
+  const merged = pr.status === "merged";
+  const collapsed = line.replace(/\s+/g, " ").trim();
+  const summaryProblems = localActionProblems("summary", "", collapsed, null);
+
+  async function send(action: string, body?: string) {
+    if (guard.current || pending || onSend === undefined) {
+      return;
+    }
+    guard.current = true;
+    setBusy(true);
+    setError(null);
+    const controller = new AbortController();
+    try {
+      const outcome = await onSend(
+        { key: pr.key, action, ...(body === undefined ? {} : { body }) },
+        controller.signal,
+      );
+      if (!outcome.ok) {
+        setError(outcome.error ?? "Request failed.");
+        return;
+      }
+      setEditing(false);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Request failed.");
+    } finally {
+      guard.current = false;
+      setBusy(false);
+    }
+  }
+
+  const locked = pending || busy;
+  return (
+    <li className="public-pr">
+      <div className="public-pr-head">
+        <span className="badge">{merged ? "Merged" : "In review"}</span>
+        <span className="feed-meta">{pr.key}</span>
+        {pr.featured ? <span className="badge">Featured</span> : null}
+      </div>
+      <p>{pr.summary !== "" ? pr.summary : pr.title}</p>
+      {pr.summary !== "" ? (
+        <p className="feed-meta">{pr.title}</p>
+      ) : (
+        <p className="feed-meta">No impact line yet.</p>
+      )}
+      <div className="composer-actions">
+        {merged && allowed(pr.featured ? "unfeature" : "feature", enabledActions) ? (
+          <button
+            type="button"
+            className="btn-secondary"
+            aria-pressed={pr.featured}
+            disabled={locked || (!pr.featured && full)}
+            title={!pr.featured && full ? `${featuredLabel(full)}` : undefined}
+            onClick={() => void send(pr.featured ? "unfeature" : "feature")}
+          >
+            {pr.featured ? "Remove from featured" : "Feature this PR"}
+          </button>
+        ) : null}
+        {allowed("summary", enabledActions) ? (
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={locked}
+            onClick={() => setEditing((open) => !open)}
+          >
+            Edit impact line
+          </button>
+        ) : null}
+      </div>
+      {editing ? (
+        <label className="composer-field">
+          Impact line, one line, max {summaryLimit}
+          <input
+            name="body"
+            type="text"
+            maxLength={summaryLimit}
+            value={line}
+            onChange={(event) => setLine(event.target.value.replace(/[\r\n]/g, ""))}
+          />
+          <span className="summary-count">
+            {collapsed.length}/{summaryLimit}
+          </span>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={locked || summaryProblems.length > 0}
+            onClick={() => void send("summary", collapsed)}
+          >
+            Save
+          </button>
+        </label>
+      ) : null}
+      {summaryProblems.length > 0 && editing ? (
+        <p className="error-text" role="alert">
+          {summaryProblems[0]}
+        </p>
+      ) : null}
+      {error !== null ? (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </li>
+  );
+}
+
+function featuredLabel(full: boolean): string {
+  return full ? "The featured list is full. Unfeature one first." : "";
+}

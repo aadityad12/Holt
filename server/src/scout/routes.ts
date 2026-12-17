@@ -2,6 +2,7 @@ import { isValidScoutSlug, type NightlyDispatchDto } from "@holt/shared";
 import type { FastifyInstance } from "fastify";
 import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
+import { mergeScoutItem } from "./item-extras.js";
 import type { RunsPoller } from "./runs.js";
 import type { ScoutSync } from "./sync.js";
 
@@ -19,7 +20,7 @@ export type ScoutSyncService = Pick<
   | "status"
 > &
   /** Absent in a test double, which never changes files under a reader. */
-  Partial<Pick<ScoutSync, "withCopy">>;
+  Partial<Pick<ScoutSync, "withCopy" | "itemExtras" | "publicFor" | "disclosureFor">>;
 export type RunsService = Pick<
   RunsPoller,
   "start" | "stop" | "getSnapshot" | "onUpdate" | "pollNow" | "expectRuns"
@@ -94,10 +95,17 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
       if (!isValidScoutSlug(slug)) {
         return reply.code(400).send({ error: "invalid slug" });
       }
-      const item = deps.sync.item(slug);
-      if (item === undefined) {
+      const found = deps.sync.item(slug);
+      if (found === undefined) {
         return reply.code(404).send({ error: "item not found" });
       }
+      const extras = (await deps.sync.itemExtras?.(slug)) ?? {};
+      const pub = deps.sync.publicFor?.(found.key);
+      const item = mergeScoutItem(
+        found,
+        extras,
+        pub === undefined ? undefined : { featured: pub.featured, summary: pub.summary },
+      );
       return { item, sync: deps.sync.status() };
     },
   );

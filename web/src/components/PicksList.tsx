@@ -8,6 +8,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
+  checkActionText,
   fetchScoutItem,
   postAction,
   postSession,
@@ -42,6 +43,7 @@ import {
   type PickGroupId,
 } from "../pick-helpers.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
+import { ScoutComposer } from "./ScoutComposer.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
 export interface PicksListProps {
@@ -110,6 +112,7 @@ interface ExpandedState {
   loading: boolean;
   error: string | null;
   sections: ReturnType<typeof briefingSections>;
+  item: InboxItem | null;
 }
 
 function PickCard({
@@ -214,7 +217,7 @@ function PickCard({
     }
     const controller = new AbortController();
     const runner = loadItem ?? ((slug, signal) => fetchScoutItem(slug, { signal }));
-    setExpandedState({ loading: true, error: null, sections: [] });
+    setExpandedState({ loading: true, error: null, sections: [], item: null });
     runner(item.slug, controller.signal).then(
       (response) => {
         if (controller.signal.aborted) {
@@ -225,6 +228,7 @@ function PickCard({
           loading: false,
           error: null,
           sections: briefingSections(briefing),
+          item: response.item,
         });
       },
       (error: unknown) => {
@@ -239,6 +243,7 @@ function PickCard({
           loading: false,
           error: "Could not load briefing.",
           sections: [],
+          item: null,
         });
       },
     );
@@ -421,6 +426,33 @@ function PickCard({
               </section>
             ))
           )}
+          {expandedState?.item !== null && expandedState?.item !== undefined ? (
+            <ScoutComposer
+              item={expandedState.item}
+              login={scout.login}
+              enabledActions={enabledActions}
+              pending={pendingState?.kind === "running" || busy}
+              onCheckText={(body, signal) =>
+                checkActionText(body, {
+                  signal,
+                  ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+                })
+              }
+              onSend={async (body, signal) => {
+                const outcome = await postAction(body, {
+                  signal,
+                  ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+                });
+                if (outcome.ok) {
+                  await onActionDone();
+                }
+                return outcome;
+              }}
+              onStartWork={() => {
+                void startWork();
+              }}
+            />
+          ) : null}
         </div>
       ) : null}
 

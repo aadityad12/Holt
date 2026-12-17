@@ -396,6 +396,99 @@ describe("POST /api/sync and GET /api/scout", () => {
     });
   });
 
+  it("returns briefing files, the failed send, and the public summary on the item", async () => {
+    await withScout(async (s) => {
+      const payload = dashboard({
+        inbox: [
+          {
+            id: "ready",
+            label: "Ready",
+            items: [
+              {
+                key: "o/r#11",
+                slug: "o__r__11",
+                status: "approved",
+                kind: "pr",
+                repo: "o/r",
+                failure: {
+                  plain: "Couldn't send.",
+                  fix_action: "refresh",
+                  refresh_by: "2026-12-20",
+                },
+                refresh_attempts: 1,
+              },
+            ],
+          },
+        ],
+        portfolio: {
+          merged_prs: 1,
+          open_prs: 0,
+          projects: [{ repo: "o/r", merged: 1 }],
+          featured: [
+            {
+              repo: "o/r",
+              number: 11,
+              title: "Fix",
+              summary: "Stops the crash",
+              url: "https://github.com/o/r/pull/11",
+              status: "merged",
+            },
+          ],
+          prs: [],
+        },
+      });
+      s.remote.commit({
+        "dashboard.json": JSON.stringify(payload),
+        "briefings/o__r__11/draft.patch": "+<script>alert(1)</script>\n",
+        "briefings/o__r__11/pr.json": JSON.stringify({
+          title: "Fix",
+          body: "Body",
+          disclosure: "Assisted by a tool.",
+          branch: "fix",
+          base: "main",
+        }),
+        "briefings/o__r__11/post.md": "a comment",
+        "briefings/o__r__11/briefing.json": JSON.stringify({
+          summary: "The crash",
+          risks: "Might miss a case",
+        }),
+        "briefings/o__r__11/followups/2026-12-01/followup.json": JSON.stringify({
+          kind: "small",
+          reply: "Done.",
+          talking_points: ["rename it"],
+          patch: "followup.patch",
+        }),
+        "briefings/o__r__11/followups/2026-12-01/followup.patch": "+fixed\n",
+      });
+      await s.post();
+      const response = await s.request({ url: "/api/scout/item/o__r__11" });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().item).toMatchObject({
+        patch: "+<script>alert(1)</script>\n",
+        pr: {
+          title: "Fix",
+          body: "Body",
+          disclosure: "Assisted by a tool.",
+          branch: "fix",
+          base: "main",
+        },
+        post: "a comment",
+        featured: true,
+        public_summary: "Stops the crash",
+        failure: { plain: "Couldn't send.", refresh_by: "2026-12-20" },
+        refresh_attempts: 1,
+        followup: { kind: "small", reply: "Done.", patch: "+fixed\n" },
+        briefing: { summary: "The crash", risks: "Might miss a case" },
+      });
+      const summary = scoutSummaryResponseSchema.parse(
+        (await s.request({ url: "/api/scout" })).json(),
+      );
+      expect(summary.public_prs).toEqual([
+        expect.objectContaining({ key: "o/r#11", featured: true, summary: "Stops the crash" }),
+      ]);
+    });
+  });
+
   it("includes snooze_days and enabled_actions from the act contract and config", async () => {
     const root = makeTempDir();
     const db = openDatabase(root);

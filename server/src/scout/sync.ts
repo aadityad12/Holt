@@ -1,15 +1,19 @@
 import { lstat, mkdir, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type {
-  InboxItem,
-  ScoutSchemaState,
-  ScoutSummaryResponse,
-  ScoutSyncStatus,
+import {
+  isValidScoutSlug,
+  type InboxItem,
+  type PublicPr,
+  type ScoutSchemaState,
+  type ScoutSummaryResponse,
+  type ScoutSyncStatus,
 } from "@holt/shared";
 import type { HoltConfig } from "../config.js";
+import { canonicalItemKey } from "../dispatch/contract.js";
 import { redactText } from "../redact.js";
 import { readDashboardFile } from "./dashboard-file.js";
 import { runGit, type GitRunner } from "./git.js";
+import { readBriefingExtras, type BriefingExtras } from "./item-extras.js";
 import { readLastGood, writeLastGood, type AcceptedFile, type LastGood } from "./last-good.js";
 import { scheduleTimer, type Schedule } from "./schedule.js";
 import {
@@ -17,6 +21,7 @@ import {
   canSerialize,
   emptySummary,
   itemsBySlug,
+  publicPrsOf,
   withSync,
   type SummaryBody,
 } from "./summary.js";
@@ -92,6 +97,8 @@ interface Snapshot {
   summary: SummaryBody;
   items: ReadonlyMap<string, InboxItem>;
   pullRequests: readonly ScoutPullRequest[];
+  /** Public-page rows by the act key and by its canonical spelling. */
+  publicByKey: ReadonlyMap<string, PublicPr>;
 }
 
 /** A commit whose `dashboard.json` cannot be used. A commit never changes. */
@@ -166,12 +173,22 @@ export function pullRequestsOf(data: {
   return prs.filter((pr) => pr !== undefined);
 }
 
+function publicIndex(portfolio: unknown): Map<string, PublicPr> {
+  const index = new Map<string, PublicPr>();
+  for (const pr of publicPrsOf(portfolio)) {
+    index.set(pr.key, pr);
+    index.set(canonicalItemKey(pr.key), pr);
+  }
+  return index;
+}
+
 function toSnapshot({ commit, data }: LastGood): Snapshot | undefined {
   const summary = buildSummary(data);
   const items = itemsBySlug(data);
   const pullRequests = pullRequestsOf(data);
+  const publicByKey = publicIndex(data.portfolio);
   return canSerialize([summary]) && canSerialize(items.values())
-    ? { commit, summary, items, pullRequests }
+    ? { commit, summary, items, pullRequests, publicByKey }
     : undefined;
 }
 
@@ -438,6 +455,43 @@ export class ScoutSync {
   /** The full item, from memory. The slug is only ever a map key. */
   item(slug: string): InboxItem | undefined {
     return this.snapshot?.items.get(slug);
+  }
+
+  /** The disclosure sentence on the synced item's `pr`, or null when it has none. */
+  disclosureFor(key: string): string | null {
+    const want = canonicalItemKey(key);
+    for (const item of this.snapshot?.items.values() ?? []) {
+      if (canonicalItemKey(item.key) !== want) {
+        continue;
+      }
+      const pr = item["pr"];
+      if (isRecord(pr) && typeof pr["disclosure"] === "string" && pr["disclosure"] !== "") {
+        return pr["disclosure"];
+      }
+    }
+    return null;
+  }
+
+  /** The public-page row for this act key, when the portfolio lists the pull request. */
+  publicFor(key: string): PublicPr | undefined {
+    return (
+      this.snapshot?.publicByKey.get(key) ?? this.snapshot?.publicByKey.get(canonicalItemKey(key))
+    );
+  }
+
+  /**
+   * `draft.patch`, `pr.json`, `post.md` and the latest follow-up in the synced
+   * briefing folder. Missing files are omitted. Never throws.
+   */
+  async itemExtras(slug: string): Promise<BriefingExtras> {
+    if (!isValidScoutSlug(slug)) {
+      return {};
+    }
+    try {
+      return await this.withCopy(() => readBriefingExtras(join(this.dir, "briefings"), slug));
+    } catch {
+      return {};
+    }
   }
 
   /** The synced pull requests; undefined until a dashboard has been read. */

@@ -39,8 +39,22 @@ sync_interval_seconds = 120         # 10 to 86400
 [actions]
 # The scout actions Holt may start through the data repository's act.yml. A name
 # the act.yml contract (server/src/contract/act-dispatch.json) does not list is
-# ignored. An empty list turns dispatching off.
-enabled = ["later", "skip", "pair", "unpair"]
+# ignored. An empty list turns dispatching off. The default is the whole contract.
+enabled = [
+  "submit",
+  "post",
+  "followup",
+  "approve",
+  "later",
+  "skip",
+  "prepare",
+  "pair",
+  "unpair",
+  "feature",
+  "unfeature",
+  "summary",
+  "refresh",
+]
 
 [sessions]
 # Agent sessions run in tmux as the agent user (docs/operations.md, "Agent sessions").

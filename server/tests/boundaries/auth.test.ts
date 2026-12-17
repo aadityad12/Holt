@@ -52,6 +52,7 @@ const ROUTES = [
   "GET /ws/owner-shell",
   "GET /ws/terminal/:sessionId",
   "POST /api/actions",
+  "POST /api/actions/check-text",
   "POST /api/pair",
   "POST /api/publish",
   "POST /api/publish/check-text",
