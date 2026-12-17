@@ -176,7 +176,6 @@ describe("holt-admin dispatch", () => {
 
   it.each([
     [["--key", "o/r", "--action", "later"], "bad key"],
-    [["--key", "o/r#7", "--action", "submit"], "bad action"],
     [["--key", "o/r#7", "--action", "merge", "--dry-run"], "bad action"],
   ])("exits 1 for %j without calling GitHub", async (args, error) => {
     const s = prepared();
@@ -185,6 +184,25 @@ describe("holt-admin dispatch", () => {
     expect(result.stderr).toBe(`holt-admin dispatch: ${error}\n`);
     expect(result.github).not.toHaveBeenCalled();
     expect(auditRows(s.root)).toMatchObject([{ result: "refused" }]);
+  });
+
+  it("accepts submit on the default allowlist and refuses an empty one", async () => {
+    const accepted = await run(prepared(), [
+      "--key",
+      "o/r#7",
+      "--action",
+      "submit",
+      "--body",
+      "A fix.",
+      "--dry-run",
+    ]);
+    expect(accepted.code).toBe(0);
+    expect(accepted.github).toHaveBeenCalledOnce();
+
+    const empty = await run(prepared(), ["--key", "o/r#7", "--action", "submit", "--dry-run"]);
+    expect(empty.code).toBe(1);
+    expect(empty.stderr).toContain("the text must be 1-");
+    expect(empty.github).not.toHaveBeenCalled();
   });
 
   it("follows [actions] enabled", async () => {

@@ -1,6 +1,7 @@
 import type {
   DashboardPayload,
   InboxItem,
+  PublicPr,
   ScoutSummaryResponse,
   ScoutSyncStatus,
 } from "@holt/shared";
@@ -73,8 +74,59 @@ function stripped(item: InboxItem): InboxItem {
   return copy;
 }
 
+function stringOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * The public page's pull requests. Featured rows come first in `portfolio.featured`;
+ * the rest are `portfolio.prs`. Rows without a repo and a number are ignored.
+ */
+export function publicPrsOf(portfolio: unknown): PublicPr[] {
+  if (!isPlainObject(portfolio)) {
+    return [];
+  }
+  const featured = Array.isArray(portfolio["featured"]) ? portfolio["featured"] : [];
+  const listed = Array.isArray(portfolio["prs"]) ? portfolio["prs"] : [];
+  const featuredUrls = new Set(
+    featured
+      .filter(isPlainObject)
+      .map((row) => stringOf(row["url"]))
+      .filter((url) => url !== ""),
+  );
+  const seen = new Set<string>();
+  const rows: PublicPr[] = [];
+  for (const entry of [...featured, ...listed]) {
+    if (!isPlainObject(entry) || typeof entry["repo"] !== "string") {
+      continue;
+    }
+    const number = entry["number"];
+    if (typeof number !== "number" || !Number.isInteger(number) || number < 0) {
+      continue;
+    }
+    const key = `${entry["repo"]}#${number}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    const url = stringOf(entry["url"]);
+    rows.push({
+      key,
+      repo: entry["repo"],
+      number,
+      title: stringOf(entry["title"]),
+      summary: stringOf(entry["summary"]),
+      status: stringOf(entry["status"]),
+      url,
+      featured: url !== "" && featuredUrls.has(url),
+    });
+  }
+  return rows;
+}
+
 export function buildSummary(data: DashboardPayload): SummaryBody {
   const { projects } = data.portfolio;
+  const publicPrs = publicPrsOf(data.portfolio);
   return {
     generated_at: data.generated_at,
     to_do: data.to_do,
@@ -90,6 +142,7 @@ export function buildSummary(data: DashboardPayload): SummaryBody {
       projects_with_merged_pr: projects.filter((project) => (project.merged ?? 0) > 0).length,
       total_projects: projects.length,
     },
+    ...(publicPrs.length > 0 ? { public_prs: publicPrs } : {}),
     log: data.log,
   };
 }

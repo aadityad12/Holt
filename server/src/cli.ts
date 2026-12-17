@@ -26,6 +26,7 @@ import { redactText } from "./redact.js";
 import { createPairingCode, hasSignInTables, PAIRING_CODE_TTL_MS } from "./auth/pairing.js";
 import { effectiveActions, runName } from "./dispatch/contract.js";
 import { ActionDispatcher } from "./dispatch/dispatcher.js";
+import type { TextCheckOptions } from "./dispatch/text-gate.js";
 import { hasPendingTable, PendingStore, recordRun } from "./dispatch/pending.js";
 import {
   listLiveSessions,
@@ -852,12 +853,14 @@ async function runDispatch(io: CliIo, args: DispatchArgs): Promise<number> {
     store.onTimedOut = (row) => {
       recordRun(audit, "action.run_finished", row);
     };
+    const textCheck: TextCheckOptions = { directory: config.publish.oss_scout_dir };
     const dispatcher = new ActionDispatcher({
       store,
       audit,
       allowed: effectiveActions(config.actions.enabled),
       dataRepo: config.scout.data_repo,
       credential: credentials.githubDispatch,
+      textCheck,
       ...(io.fetch !== undefined ? { fetchFn: io.fetch } : {}),
     });
     const { dryRun, ...input } = args;
