@@ -421,6 +421,106 @@ describe("auditClone: where git connects", () => {
     ]);
   });
 
+  describe("the owner's fork", () => {
+    const addFork = (clone: string, url = "https://github.com/me/r"): void => {
+      git(clone, "remote", "add", "fork", url);
+      git(clone, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/fork/*");
+    };
+
+    it("accepts a fork remote of the same project, and a branch that follows it", async () => {
+      const clone = projectClone();
+      addFork(clone);
+      git(clone, "config", "branch.main.remote", "fork");
+      git(clone, "config", "branch.main.merge", "refs/heads/main");
+      expect(await found(clone)).toEqual([]);
+    });
+
+    it.each([
+      [
+        "another project's address",
+        "https://github.com/me/other",
+        "is not a github.com fork of the project",
+      ],
+      ["a plain http address", "http://github.com/me/r", "is not a github.com fork of the project"],
+      ["a helper address", "ext::sh -c x", "runs a remote helper program"],
+      [
+        "a host that only starts like github.com",
+        "https://github.com.evil.example/me/r",
+        "is not a github.com fork of the project",
+      ],
+    ])("refuses a fork with %s", async (_name, url, detail) => {
+      const clone = projectClone();
+      addFork(clone, url);
+      expect((await found(clone)).map(([, text]) => text)).toContain(detail);
+    });
+
+    it.each([
+      ["a parent folder", "https://github.com/../r"],
+      ["a dot as the owner", "https://github.com/./r"],
+      ["an owner that starts with a dash", "https://github.com/-bad/r"],
+      ["a query in the name", "https://github.com/evil?x=/r"],
+      ["a space in the owner", "https://github.com/a b/r"],
+      ["a user name", "https://github.com/user@host/r"],
+      ["a project of dots", "https://github.com/me/.."],
+    ])("refuses a fork with %s", async (_name, url) => {
+      const clone = projectClone();
+      addFork(clone, url);
+      expect((await found(clone)).map(([, text]) => text)).toContain(
+        "is not a github.com fork of the project",
+      );
+    });
+
+    it.each(["promisor", "partialclonefilter"])(
+      "refuses remote.fork.%s, which only origin may have",
+      async (key) => {
+        const clone = projectClone();
+        addFork(clone);
+        git(clone, "config", `remote.fork.${key}`, key === "promisor" ? "true" : "blob:none");
+        expect((await found(clone)).length).toBeGreaterThan(0);
+      },
+    );
+
+    it("matches the fork's name against the folder after the first __ only", async () => {
+      const clone = makeClone(join(makeTempDir(), "o__r"));
+      addFork(clone, "https://github.com/me/x__r");
+      expect((await found(clone)).map(([, text]) => text)).toContain(
+        "is not a github.com fork of the project",
+      );
+    });
+
+    it("refuses a fork refspec that keeps anything else", async () => {
+      const clone = projectClone();
+      git(clone, "remote", "add", "fork", "https://github.com/me/r");
+      git(clone, "config", "remote.fork.fetch", "+refs/heads/*:refs/heads/*");
+      expect(await found(clone)).toEqual([
+        ["remote.fork.fetch", "does not keep what is fetched under refs/remotes/fork/"],
+      ]);
+    });
+
+    it.each(["pushurl", "receivepack", "uploadpack", "proxy", "vcs"])(
+      "still refuses remote.fork.%s",
+      async (key) => {
+        const clone = projectClone();
+        addFork(clone);
+        git(clone, "config", `remote.fork.${key}`, "x");
+        expect((await found(clone)).length).toBeGreaterThan(0);
+      },
+    );
+
+    it("refuses a branch that follows the fork before the fork has an address", async () => {
+      const clone = projectClone();
+      git(clone, "config", "branch.main.remote", "fork");
+      expect(await keys(clone)).toEqual(["branch.<name>.remote"]);
+    });
+
+    it("refuses any other extra remote while a fork is there", async () => {
+      const clone = projectClone();
+      addFork(clone);
+      git(clone, "remote", "add", "evil", "https://github.com/o/r");
+      expect((await found(clone)).length).toBeGreaterThan(0);
+    });
+  });
+
   it.each([
     "+refs/heads/evil:refs/heads/main",
     "+refs/heads/*:refs/heads/*",

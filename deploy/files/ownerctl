@@ -1,22 +1,42 @@
 #!/usr/bin/python3 -I
-"""The one bridge from the holt user to the owner's shell.
+"""The bridges from the holt user to the owner user.
 
-The holt user may run only `ownerctl attach` as the owner, through the sudo rule
-in /etc/sudoers.d/holt-ownerctl. It takes no other argument, reads nothing from
-the caller but the name of its terminal, and nothing is ever passed to a shell.
+The holt user may run two commands as the owner, each through a sudo rule of its
+own, and nothing is ever passed to a shell by this file:
 
-It attaches the terminal to the tmux session "owner-shell" of the server that
-holt-owner-shell.service runs as the owner, on a socket in a folder of the
-owner's own. It never starts a server: that would put the owner's shell inside
-whatever unit called it.
+    ownerctl attach     attach to the owner's shell (sudoers.d/holt-ownerctl)
+    ownerctl publish    push one reviewed commit to the owner's fork and open a
+                        pull request (sudoers.d/holt-ownerctl-publish)
+
+`attach` reads nothing from the caller but the name of its terminal. It attaches
+to the tmux session "owner-shell" of the server that holt-owner-shell.service
+runs as the owner, on a socket in a folder of the owner's own. It never starts a
+server: that would put the owner's shell inside whatever unit called it.
+
+`publish` reads one JSON request on standard input, checks every field, and runs
+a fixed sequence. The clone is writable by `agent`, so while this runs with the
+owner's GitHub login nothing is ever written in it, and git never reads its
+settings or its refs: git is given a private git directory that this file
+writes, which names the reviewed commit and the owner's fork, and borrows only
+the clone's objects. The clone's own `.git` is read as plain bytes, through
+folders held open with O_NOFOLLOW, and only to check it and to copy the index.
+What a successful publish leaves in the clone (the `fork` remote and the
+tracking branch) is written afterwards by `agentctl publish-record`, which runs
+as `agent`, so the owner never touches that config.
 """
 
+import contextlib
 import ctypes
+import errno
+import json
 import os
 import pwd
 import re
 import stat
+import subprocess
 import sys
+import tempfile
+import time
 
 TMUX = "/usr/bin/tmux"
 TMUX_CONF = "/etc/holt/tmux.conf"
@@ -113,9 +133,908 @@ def set_no_new_privs() -> None:
         raise Failure(f"could not set no_new_privs: {os.strerror(error)}")
 
 
-def main(argv: list[str]) -> int:
+# --- publish -----------------------------------------------------------------
+
+# Where the clones are. The request names one of them and never the folder they
+# are in; only a test that imports this file can change it.
+CLONE_ROOT = "/srv/holt/oss-contrib"
+# The read-only checkout that holds the text checker, root's.
+SCOUT_DIR = "/opt/oss-scout"
+# The users that may own SCOUT_DIR and its `scout` folder. Only a test that
+# imports this file can change it; the request cannot.
+SCOUT_TRUSTED_UIDS = (0,)
+# The owner's gh login for Publish. Not under their home, which holt.service
+# hides (ProtectHome=yes) from everything it starts, sudo included.
+GH_CONFIG_DIR = "/srv/holt/owner-gh"
+GH = "/usr/bin/gh"
+GIT = "/usr/bin/git"
+HOLTGIT = "/usr/local/bin/holtgit"
+PYTHON = "/usr/bin/python3"
+# `-I` ignores PYTHONPATH, so the checkout is put on the path by hand.
+RUN_CHECK = (
+    "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); sys.argv[0]='scout'; "
+    "runpy.run_module('scout',run_name='__main__',alter_sys=True)"
+)
+
+MAX_REQUEST_BYTES = 512 * 1024
+MAX_TITLE_CHARS = 256
+MAX_BODY_CHARS = 60_000
+MAX_DISCLOSURE_CHARS = 4000
+MAX_REF_CHARS = 200
+MAX_GIT_FILE_BYTES = 8 * 1024 * 1024
+MAX_INDEX_BYTES = 256 * 1024 * 1024
+MAX_GIT_ENTRIES = 1_000_000
+MAX_FINDINGS = 50
+COMMAND_TIMEOUT_SECONDS = 120
+PUSH_TIMEOUT_SECONDS = 300
+FORK_WAIT_SECONDS = 3
+FORK_WAIT_TRIES = 10
+
+NAME_PART = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
+KEY = re.compile(rf"({NAME_PART}/{NAME_PART})#[0-9]{{1,9}}")
+REPO = re.compile(rf"{NAME_PART}/{NAME_PART}")
+# A title is one plain line: no control or line-separator character.
+TITLE_CONTROL = re.compile("[\x00-\x1f\x7f\u0085\u2028\u2029]")
+# A folder is held open by these, so a symlink put in its place is not followed.
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+REF = re.compile(r"[A-Za-z0-9._/-]+")
+OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+GITHUB_URL = re.compile(
+    rf"https://github\.com/({NAME_PART})/([A-Za-z0-9][A-Za-z0-9_.-]{{0,99}}?)(?:\.git)?"
+)
+AI_TRAILER = re.compile(r"(?im)^\s*(?:co-authored-by|assisted-by|generated-by)\s*:")
+REQUEST_KEYS = frozenset(
+    ("key", "repo", "branch", "base", "head", "clone_path", "title", "body", "disclosure")
+)
+
+# The settings a fresh clone, `agentctl publish-record` (the fork remote and the
+# tracking of a branch) and `git config` write.
+PLAIN_SETTINGS = {
+    "core": {
+        "repositoryformatversion",
+        "filemode",
+        "bare",
+        "logallrefupdates",
+        "ignorecase",
+        "precomposeunicode",
+    },
+    "extensions": {"partialclone", "worktreeconfig", "objectformat", "refstorage"},
+}
+# Only origin may be a partial clone's source; the fork has an address and a refspec.
+REMOTE_SETTINGS = {
+    "origin": {"url", "fetch", "promisor", "partialclonefilter"},
+    "fork": {"url", "fetch"},
+}
+BRANCH_SETTINGS = {"remote", "merge"}
+
+
+class PublishFailure(Failure):
+    """Why nothing more is done. `pushed` says the commit is on the fork already."""
+
+    def __init__(self, reason: str, problems=(), findings=()) -> None:
+        super().__init__(reason)
+        self.problems = list(problems)
+        self.findings = list(findings)
+        self.pushed = False
+
+
+def run_command(
+    argv, *, env, cwd, input_text=None, timeout=COMMAND_TIMEOUT_SECONDS, pass_fds=()
+):
+    """Runs one argument list, never through a shell, with exactly `env`.
+
+    `pass_fds` are the open folders the command is given by /proc/self/fd/<n>."""
+    stdin = {"stdin": subprocess.DEVNULL} if input_text is None else {"input": input_text}
+    try:
+        return subprocess.run(
+            argv,
+            env=env,
+            cwd=cwd,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            check=False,
+            pass_fds=pass_fds,
+            **stdin,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise PublishFailure(f"{os.path.basename(argv[0])} did not finish in time") from error
+    except OSError as error:
+        raise PublishFailure(f"{argv[0]} could not be run ({error.strerror})") from error
+
+
+def last_line(text: str) -> str:
+    """The last line a command wrote, as plain printable text."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return "".join(c if c.isprintable() else "?" for c in (lines[-1] if lines else ""))[:300]
+
+
+def require(result, what: str) -> str:
+    if result.returncode != 0:
+        raise PublishFailure(f"{what} failed: {last_line(result.stderr)}")
+    return result.stdout
+
+
+def safe_ref(name: object) -> bool:
+    """A branch name, as the scout's `sane_ref` takes it and git accepts it."""
+    if not isinstance(name, str) or not 0 < len(name) <= MAX_REF_CHARS:
+        return False
+    if not REF.fullmatch(name) or name[0] in "-/." or name[-1] in "/.":
+        return False
+    if ".." in name or "//" in name or name == "HEAD":
+        return False
+    return not any(part.startswith(".") or part.endswith(".lock") for part in name.split("/"))
+
+
+def plain_repo(value: str) -> bool:
+    return bool(REPO.fullmatch(value))
+
+
+def read_request(stream) -> dict:
+    """The one request on standard input, with every field checked."""
+    data = stream.read(MAX_REQUEST_BYTES + 1)
+    if isinstance(data, str):
+        data = data.encode("utf-8", "surrogatepass")
+    if len(data) > MAX_REQUEST_BYTES:
+        raise PublishFailure("the request is too large")
+    try:
+        request = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        raise PublishFailure("the request is not JSON") from error
+    if not isinstance(request, dict) or not set(request) <= REQUEST_KEYS:
+        raise PublishFailure("the request is not an object of the known fields")
+    for name in REQUEST_KEYS - {"disclosure"}:
+        value = request.get(name)
+        if not isinstance(value, str):
+            raise PublishFailure(f"{name} is missing or is not text")
+    request.setdefault("disclosure", None)
+    for name, value in request.items():
+        if value is None:
+            continue
+        if not isinstance(value, str) or "\0" in value:
+            raise PublishFailure(f"{name} is not text")
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as error:
+            raise PublishFailure(f"{name} is not text") from error
+    key = KEY.fullmatch(request["key"])
+    if key is None:
+        raise PublishFailure("key must be owner/repo#number")
+    if not plain_repo(request["repo"]) or key.group(1) != request["repo"]:
+        raise PublishFailure("repo must be the repository of the key")
+    for name in ("branch", "base"):
+        if not safe_ref(request[name]):
+            raise PublishFailure(f"{name} is not a branch name that can be published")
+    if request["branch"] in (request["base"], "main", "master"):
+        raise PublishFailure("publish needs a fix branch, not the default branch")
+    if not OID.fullmatch(request["head"]):
+        raise PublishFailure("head must be a commit id")
+    title = request["title"]
+    if not title.strip() or len(title) > MAX_TITLE_CHARS or TITLE_CONTROL.search(title):
+        raise PublishFailure(f"the title must be one line of 1-{MAX_TITLE_CHARS} characters")
+    if not request["body"].strip() or len(request["body"]) > MAX_BODY_CHARS:
+        raise PublishFailure(f"the text must be 1-{MAX_BODY_CHARS} characters")
+    disclosure = request["disclosure"]
+    if disclosure is not None and not 0 < len(disclosure) <= MAX_DISCLOSURE_CHARS:
+        raise PublishFailure("the disclosure sentence is empty or too long")
+    return request
+
+
+def check_clone_path(path: str, repo: str, root: str) -> str:
+    """The clone of `repo` directly inside `root`, with no symlink in its place."""
+    name = os.path.basename(path)
+    if path != os.path.join(root, name) or name.lower() != repo.replace("/", "__").lower():
+        raise PublishFailure(f"clone_path must be the clone of {repo} inside {root}")
+    try:
+        info = os.lstat(path)
+    except OSError as error:
+        raise PublishFailure(f"{path} cannot be read") from error
+    if not stat.S_ISDIR(info.st_mode) or os.path.realpath(path) != os.path.join(
+        os.path.realpath(root), name
+    ):
+        raise PublishFailure(f"{path} is not a real directory inside {root}")
+    return path
+
+
+def check_scout_dir(path: str) -> None:
+    """The text checker runs as the owner, so what it is run from must be root's
+    and closed to everyone else: real folders, never a link, nobody's to write."""
+    for folder in (path, os.path.join(path, "scout")):
+        try:
+            descriptor = os.open(folder, DIRECTORY_FLAGS)
+        except OSError as error:
+            raise PublishFailure(f"{folder} is not a real folder that can be opened") from error
+        try:
+            info = os.fstat(descriptor)
+        finally:
+            os.close(descriptor)
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid not in SCOUT_TRUSTED_UIDS
+            or info.st_mode & 0o022
+        ):
+            raise PublishFailure(
+                f"{folder} must belong to root and be closed to writes by anyone else"
+            )
+
+
+def scout(runner, env, cwd, *args, input_text=None):
+    return runner(
+        [PYTHON, "-I", "-c", RUN_CHECK, SCOUT_DIR, "check-text", *args],
+        env=env,
+        cwd=cwd,
+        input_text=input_text,
+    )
+
+
+def check_text(runner, env, cwd, request: dict) -> None:
+    """The scout's own check of the title and the body. Anything unclear refuses."""
+    args = ["--json", f"--title={request['title']}"]
+    if request["disclosure"] is not None:
+        args.append(f"--disclosure={request['disclosure']}")
+    result = scout(runner, env, cwd, *args, input_text=request["body"])
+    try:
+        answer = json.loads(result.stdout)
+        ok, problems = answer["ok"], answer["problems"]
+        if not isinstance(problems, list) or not all(isinstance(p, str) for p in problems):
+            raise ValueError("problems")
+    except (ValueError, KeyError, TypeError) as error:
+        raise PublishFailure("the text checker could not be run") from error
+    if result.returncode == 0 and ok is True and not problems:
+        return
+    if result.returncode == 1 and problems:
+        raise PublishFailure("the text check refused the title or text", problems=problems)
+    raise PublishFailure("the text checker could not be run")
+
+
+def ai_markers(runner, env, cwd) -> list[str]:
+    """The marker list, which lives in oss-scout and nowhere else."""
+    result = scout(runner, env, cwd, "--list-markers")
+    try:
+        markers = json.loads(result.stdout)
+    except ValueError as error:
+        raise PublishFailure("the text checker could not be run") from error
+    if (
+        result.returncode != 0
+        or not isinstance(markers, list)
+        or not markers
+        or not all(isinstance(m, str) and m for m in markers)
+    ):
+        raise PublishFailure("the text checker could not be run")
+    return [marker.lower() for marker in markers]
+
+
+def open_dir_at(dir_fd: int, relative: str) -> int | None:
+    """A folder below the open folder `dir_fd`, opened one name at a time and never
+    through a symlink. None when a name is missing; a symlink or a file in the
+    way is refused."""
+    current = os.dup(dir_fd)
+    try:
+        for part in relative.split("/"):
+            try:
+                following = os.open(part, DIRECTORY_FLAGS, dir_fd=current)
+            except FileNotFoundError:
+                os.close(current)
+                return None
+            except OSError as error:
+                if error.errno in (errno.ENOTDIR, errno.ELOOP):
+                    raise PublishFailure(f".git/{relative} is a symlink or not a folder") from error
+                raise PublishFailure(f".git/{relative} cannot be opened safely") from error
+            os.close(current)
+            current = following
+        return current
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.close(current)
+        raise
+
+
+def read_file(
+    dir_fd: int, relative: str, limit: int = MAX_GIT_FILE_BYTES
+) -> tuple[bytes, os.stat_result] | None:
+    """A regular file below the open folder `dir_fd`, never through a symlink, with
+    the `fstat` of the very file that was read. None when there is none."""
+    folder, _, name = relative.rpartition("/")
+    parent = open_dir_at(dir_fd, folder) if folder else os.dup(dir_fd)
+    if parent is None:
+        return None
+    try:
+        try:
+            descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        except FileNotFoundError:
+            return None
+        except OSError as error:
+            raise PublishFailure(f".git/{relative} cannot be opened safely") from error
+    finally:
+        os.close(parent)
+    with os.fdopen(descriptor, "rb") as file:
+        info = os.fstat(file.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise PublishFailure(f".git/{relative} is not a regular file")
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise PublishFailure(f".git/{relative} is too large")
+    return data, info
+
+
+def read_data(dir_fd: int, relative: str, limit: int = MAX_GIT_FILE_BYTES) -> bytes | None:
+    found = read_file(dir_fd, relative, limit)
+    return None if found is None else found[0]
+
+
+def lexists_at(dir_fd: int, relative: str) -> bool:
+    """Whether a name is there below the open folder, a symlink included."""
+    folder, _, name = relative.rpartition("/")
+    parent = open_dir_at(dir_fd, folder) if folder else os.dup(dir_fd)
+    if parent is None:
+        return False
+    try:
+        os.stat(name, dir_fd=parent, follow_symlinks=False)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    finally:
+        os.close(parent)
+
+
+def parse_config(data: bytes) -> list[tuple[str, str | None]] | None:
+    """The settings of a config file, parsed by git from stdin, far from the clone."""
+    result = subprocess.run(
+        [GIT, "config", "--file=-", "--no-includes", "--null", "--list"],
+        input=data,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": "/nonexistent",
+            "LANG": "C.UTF-8",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
+        cwd="/",
+        capture_output=True,
+        timeout=COMMAND_TIMEOUT_SECONDS,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    entries = []
+    for record in result.stdout.decode("utf-8", "surrogateescape").split("\0")[:-1]:
+        key, newline, value = record.partition("\n")
+        entries.append((key, value if newline else None))
+    return entries
+
+
+def config_findings(entries, repo: str) -> list[str]:
+    """What in a clone's config is not what a clone or Publish writes."""
+    found: list[str] = []
+    name_of_repo = repo.split("/")[1].lower()
+    addresses: set[str] = set()
+    for key, value in entries:
+        parts = key.split(".")
+        section, name = parts[0], parts[-1]
+        middle = ".".join(parts[1:-1]) if len(parts) > 2 else None
+        text = value or ""
+        allowed = False
+        if middle is None:
+            allowed = name in PLAIN_SETTINGS.get(section, ())
+            if key == "extensions.partialclone":
+                allowed = text == "origin"
+        elif section == "branch" and name in BRANCH_SETTINGS:
+            allowed = (
+                text in ("origin", "fork")
+                if name == "remote"
+                else text.startswith("refs/heads/")
+            )
+        elif section == "remote" and name in REMOTE_SETTINGS.get(middle, ()):
+            allowed = True
+            if name == "url":
+                match = GITHUB_URL.fullmatch(text)
+                allowed = middle not in addresses and match is not None
+                addresses.add(middle)
+                if allowed and match is not None:
+                    owner, project = match.group(1), match.group(2)
+                    allowed = (
+                        f"{owner}/{project}".lower() == repo.lower()
+                        if middle == "origin"
+                        else project.lower() == name_of_repo
+                    )
+            elif name == "fetch":
+                allowed = ".." not in text and (
+                    re.fullmatch(
+                        rf"\+?refs/heads/([A-Za-z0-9._/-]+|\*):refs/remotes/{middle}/([A-Za-z0-9._/-]+|\*)",
+                        text,
+                    )
+                    is not None
+                )
+        if not allowed:
+            shown = section if middle is None else f"{section}.<name>"
+            found.append(f".git/config: {shown}.{name} is not allowed")
+    if "origin" not in addresses:
+        found.append(".git/config: remote.origin.url is missing")
+    return found
+
+
+def audit_clone(git_fd: int, repo: str):
+    """The findings of the clone's `.git`, held open as `git_fd`, and its settings.
+    Nothing in it is run."""
+    findings: list[str] = []
+    seen = 0
+    pending = [""]
+    while pending:
+        folder = pending.pop()
+        folder_fd = open_dir_at(git_fd, folder) if folder else os.dup(git_fd)
+        if folder_fd is None:
+            continue
+        try:
+            with os.scandir(folder_fd) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > MAX_GIT_ENTRIES:
+                        return [*findings, ".git: too many files to check"], []
+                    name = f"{folder}/{entry.name}" if folder else entry.name
+                    if entry.is_symlink():
+                        findings.append(f".git/{name}: is a symlink")
+                        continue
+                    if folder == "hooks" and not entry.name.endswith(".sample"):
+                        findings.append(f".git/{name}: is a hook")
+                    if entry.is_dir(follow_symlinks=False):
+                        pending.append(name)
+        finally:
+            os.close(folder_fd)
+
+    for name, why in (
+        ("commondir", "makes git read another folder"),
+        ("info/grafts", "rewrites the history git shows"),
+        ("objects/info/alternates", "reads objects from another repository"),
+        ("objects/info/http-alternates", "reads objects from another repository"),
+        ("rebase-merge", "an interrupted rebase"),
+        ("rebase-apply", "an interrupted rebase"),
+        ("sequencer", "an interrupted cherry-pick"),
+    ):
+        if lexists_at(git_fd, name):
+            findings.append(f".git/{name}: {why}")
+    for name, why in (
+        ("modules", "submodules are not published from here"),
+        ("worktrees", "linked worktrees are not published from here"),
+        ("remotes", "defines a remote outside the config"),
+        ("branches", "defines a remote outside the config"),
+    ):
+        try:
+            folder_fd = open_dir_at(git_fd, name)
+        except PublishFailure:
+            continue  # a symlink: a finding already
+        if folder_fd is None:
+            continue
+        try:
+            if os.listdir(folder_fd):
+                findings.append(f".git/{name}: {why}")
+        finally:
+            os.close(folder_fd)
+
+    settings: list[tuple[str, str | None]] = []
+    for name in ("config", "config.worktree"):
+        try:
+            data = read_data(git_fd, name)
+        except PublishFailure:
+            findings.append(f".git/{name}: cannot be opened safely")
+            continue
+        if data is None:
+            continue
+        entries = parse_config(data)
+        if entries is None:
+            findings.append(f".git/{name}: cannot be read as a git config")
+            continue
+        settings += entries
+    findings += config_findings(settings, repo)
+    return findings[:MAX_FINDINGS], settings
+
+
+def read_ref(git_fd: int, ref: str) -> str | None:
+    """The commit a full ref names, from its own file or from packed-refs."""
+    loose = read_data(git_fd, ref, 4096)
+    if loose is not None:
+        value = loose.decode("ascii", "replace").strip()
+        return value if OID.fullmatch(value) else None
+    packed = read_data(git_fd, "packed-refs")
+    for line in (packed or b"").decode("utf-8", "replace").split("\n"):
+        oid, _, name = line.partition(" ")
+        if name == ref and OID.fullmatch(oid):
+            return oid
+    return None
+
+
+def write_new(path: str, data: bytes) -> None:
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "xb") as file:
+        file.write(data)
+
+
+def make_private_git_dir(
+    target: str, git_fd: int, objects_fd: int, settings, request: dict, base_sha: str
+) -> None:
+    """A git directory of our own for the reviewed commit: only the objects, a copy
+    of the index and fixed settings. None of the clone's settings are carried over.
+
+    The objects are linked through the descriptor that holds the clone's folder
+    open, so replacing the folder afterwards changes nothing git reads. git has
+    to be given `objects_fd` to follow the link."""
+    last = dict(settings)
+    core = [
+        f"repositoryformatversion = {1 if last.get('core.repositoryformatversion') == '1' else 0}",
+        "bare = false",
+        "logallrefupdates = false",
+        "hooksPath = /dev/null",
+        "fsmonitor = false",
+        "commitGraph = false",
+    ]
+    for name in ("filemode", "symlinks", "ignorecase", "precomposeunicode"):
+        value = (last.get(f"core.{name}") or "").lower()
+        if value in ("true", "false"):
+            core.append(f"{name} = {value}")
+    extensions = []
+    if last.get("extensions.objectformat") in ("sha1", "sha256"):
+        extensions.append(f"objectformat = {last['extensions.objectformat']}")
+    lines = ["[core]", *(f"\t{line}" for line in core)]
+    if last.get("extensions.partialclone") == "origin":
+        extensions.append("partialclone = origin")
+        lines += ['[remote "origin"]', "\tpromisor = true"]
+    if extensions:
+        lines += ["[extensions]", *(f"\t{line}" for line in extensions)]
+    write_new(os.path.join(target, "config"), ("\n".join(lines) + "\n").encode("ascii"))
+    write_new(os.path.join(target, "HEAD"), f"ref: refs/heads/{request['branch']}\n".encode())
+    for ref, oid in (
+        (f"refs/heads/{request['branch']}", request["head"]),
+        (f"refs/remotes/origin/{request['base']}", base_sha),
+    ):
+        write_new(os.path.join(target, ref), f"{oid}\n".encode("ascii"))
+    os.symlink(f"/proc/self/fd/{objects_fd}", os.path.join(target, "objects"))
+    copies = ["index", "shallow", "info/exclude"]
+    copies += [name for name in os.listdir(git_fd) if name.startswith("sharedindex.")]
+    # One budget for everything copied, so many files cannot add up to too much.
+    left = MAX_INDEX_BYTES
+    for name in copies:
+        found = read_file(git_fd, name, left)
+        if found is None:
+            continue
+        data, info = found
+        left -= len(data)
+        copy = os.path.join(target, name)
+        write_new(copy, data)
+        # git compares the index's time with the files' to find changes. The time
+        # is of the file that was read, not of whatever the name leads to now.
+        os.utime(copy, ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def git_env(home: str, push: bool = False) -> dict[str, str]:
+    """The whole environment of a git command. Only a push may use the network."""
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": home,
+        "LANG": "C.UTF-8",
+        "GIT_CONFIG_GLOBAL": "/dev/null",
+        "GIT_CONFIG_SYSTEM": "/dev/null",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "https" if push else "",
+    }
+    if push:
+        env.update(gh_env(home))
+    return env
+
+
+def gh_env(home: str) -> dict[str, str]:
+    return {
+        "PATH": "/usr/bin:/bin",
+        "HOME": home,
+        "LANG": "C.UTF-8",
+        "GH_CONFIG_DIR": GH_CONFIG_DIR,
+        "GH_PROMPT_DISABLED": "1",
+        "GH_NO_UPDATE_NOTIFIER": "1",
+        "NO_COLOR": "1",
+    }
+
+
+@contextlib.contextmanager
+def held_clone(path: str, root: str):
+    """The clone, its `.git` and its `objects` folder, each held open.
+
+    The folders are opened without following a symlink and the clone is checked
+    to be where it should be once it is open, so what is read from here on is the
+    folder that was checked, whatever `path` leads to by then."""
+    held: list[int] = []
+    try:
+        try:
+            clone_fd = os.open(path, DIRECTORY_FLAGS)
+        except OSError as error:
+            raise PublishFailure(f"{path} cannot be opened safely") from error
+        held.append(clone_fd)
+        expected = os.path.join(os.path.realpath(root), os.path.basename(path))
+        if os.readlink(f"/proc/self/fd/{clone_fd}") != expected:
+            raise PublishFailure(f"{path} is not a real directory inside {root}")
+        git_fd = open_dir_at(clone_fd, ".git")
+        if git_fd is None:
+            raise PublishFailure("the workspace audit found: .git: there is no .git folder", findings=[".git: there is no .git folder"])
+        held.append(git_fd)
+        objects_fd = open_dir_at(git_fd, "objects")
+        if objects_fd is None:
+            raise PublishFailure("the clone has no objects folder")
+        held.append(objects_fd)
+        yield clone_fd, git_fd, objects_fd
+    finally:
+        for descriptor in held:
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+
+def check_repository(
+    held: tuple[int, int, int], request: dict, root_env: dict, home: str, runner
+) -> tuple[str, str]:
+    """The audit, the branch, the work tree and the commit messages. Returns the
+    private git directory and the commit of the base branch."""
+    clone_fd, git_fd, objects_fd = held
+    findings, settings = audit_clone(git_fd, request["repo"])
+    if findings:
+        raise PublishFailure(
+            "the workspace audit found: " + "; ".join(findings), findings=findings
+        )
+    head_file = (read_data(git_fd, "HEAD", 4096) or b"").decode("utf-8", "replace")
+    if not head_file.startswith("ref: refs/heads/"):
+        raise PublishFailure("the clone is on a detached HEAD; check out the fix branch")
+    branch = head_file.removeprefix("ref: refs/heads/").strip()
+    if branch != request["branch"]:
+        raise PublishFailure("the clone is on another branch than the one you reviewed")
+    # The clone's own idea of its default branch. `agent` can write it, so GitHub
+    # is asked again (see ensure_fork); this is only the first, cheap wall.
+    default = (read_data(git_fd, "refs/remotes/origin/HEAD", 4096) or b"").decode(
+        "utf-8", "replace"
+    )
+    if default.strip() == f"ref: refs/remotes/origin/{branch}":
+        raise PublishFailure("publish needs a fix branch, not the default branch")
+    if read_ref(git_fd, f"refs/heads/{branch}") != request["head"]:
+        raise PublishFailure("the branch moved since you reviewed it; open Publish again")
+    base_sha = read_ref(git_fd, f"refs/remotes/origin/{request['base']}")
+    if base_sha is None:
+        raise PublishFailure(f"origin has no branch {request['base']} in this clone")
+
+    private = os.path.join(home, "gitdir")
+    os.mkdir(private, 0o700)
+    make_private_git_dir(private, git_fd, objects_fd, settings, request, base_sha)
+    # The work tree is the folder held open, as the working folder of the command.
+    work_tree = f"/proc/self/fd/{clone_fd}"
+    git = [HOLTGIT, f"--git-dir={private}", "--work-tree=."]
+    held_fds = (clone_fd, objects_fd)
+
+    def run(*args: str):
+        return runner(
+            [*git, *args], env=root_env, cwd=work_tree, pass_fds=held_fds
+        )
+
+    staged = require(run("ls-files", "--stage", "-z"), "git ls-files")
+    if any(entry.startswith("160000 ") for entry in staged.split("\0")):
+        raise PublishFailure("the clone has submodules, so it is not published from here")
+    status = require(
+        run(
+            "status",
+            "--porcelain",
+            "--no-renames",
+            "--untracked-files=normal",
+            "--ignore-submodules=all",
+        ),
+        "git status",
+    )
+    if status.strip():
+        raise PublishFailure("the clone has uncommitted changes; commit or remove them first")
+    # Who wrote the commits is checked as well as what they say.
+    messages = require(
+        run(
+            "log",
+            "--no-show-signature",
+            "--format=%an%n%ae%n%cn%n%ce%n%B%x00",
+            f"refs/remotes/origin/{request['base']}..refs/heads/{branch}",
+        ),
+        "git log",
+    )
+    commits = [message for message in messages.split("\0") if message.strip()]
+    if not commits:
+        raise PublishFailure(f"there are no commits on {branch} beyond {request['base']}")
+    markers = ai_markers(runner, root_env, home)
+    for message in commits:
+        if AI_TRAILER.search(message) or any(marker in message.lower() for marker in markers):
+            raise PublishFailure(
+                "a commit holds an AI marker or trailer in its message or its author; rewrite it first"
+            )
+    return private, base_sha
+
+
+def ensure_fork(request: dict, base_sha: str, home: str, runner) -> str:
+    """The owner's login, once their copy of the project exists."""
+    env = gh_env(home)
+    repo = request["repo"]
+    owner, name = repo.split("/")
+    branch = request["branch"]
+
+    def gh(*args: str):
+        return runner([GH, *args], env=env, cwd=home)
+
+    login = require(gh("api", "user", "--jq", ".login"), "gh api user").strip()
+    if not LOGIN.fullmatch(login):
+        raise PublishFailure("GitHub did not name a usable login")
+    # `agent` can move origin/<base> to hide commits from the checks above, so
+    # GitHub is asked whether that commit really is part of the base branch.
+    compared = require(
+        gh("api", f"repos/{repo}/compare/{request['base']}...{base_sha}", "--jq", ".status"),
+        f"checking origin/{request['base']} against GitHub",
+    ).strip()
+    if compared not in ("identical", "behind"):
+        raise PublishFailure(f"the clone's origin/{request['base']} is not part of {repo} on GitHub")
+    # `agent` can also write the clone's origin/HEAD, so the default branch is
+    # what GitHub says it is.
+    default = require(
+        gh("api", f"repos/{repo}", "--jq", ".default_branch"),
+        f"asking GitHub for the default branch of {repo}",
+    ).strip()
+    if not safe_ref(default):
+        raise PublishFailure("GitHub did not name a usable default branch")
+    if branch.lower() == default.lower():
+        raise PublishFailure(
+            f"publish needs a fix branch, not {repo}'s default branch ({default})"
+        )
+    if login.lower() == owner.lower():
+        # Their own project: the branch goes straight to it, so it must be new,
+        # or be the very commit that is pushed already (a retry after a failed
+        # pull request). Nothing else of the project is added to.
+        existing = gh("api", f"repos/{repo}/git/ref/heads/{branch}", "--jq", ".object.sha")
+        if existing.returncode == 0:
+            if existing.stdout.strip() != request["head"]:
+                raise PublishFailure(
+                    f"{repo} has a branch {branch} that is not the commit you reviewed; "
+                    "publish from a branch of a new name"
+                )
+        elif "HTTP 404" not in existing.stderr:
+            raise PublishFailure(f"looking for {branch} on {repo} failed: {last_line(existing.stderr)}")
+        return login
+
+    def parents():
+        return gh("api", f"repos/{login}/{name}", "--jq", ".parent.full_name, .source.full_name")
+
+    found = parents()
+    if found.returncode != 0:
+        if "HTTP 404" not in found.stderr:
+            raise PublishFailure(f"looking for your fork failed: {last_line(found.stderr)}")
+        require(gh("repo", "fork", repo, "--clone=false", "--remote=false"), "gh repo fork")
+        # GitHub makes a fork in the background.
+        for _ in range(FORK_WAIT_TRIES):
+            found = parents()
+            if found.returncode == 0:
+                break
+            time.sleep(FORK_WAIT_SECONDS)
+        else:
+            raise PublishFailure("the fork is not ready yet; try again in a minute")
+    if repo.lower() not in found.stdout.lower().split():
+        raise PublishFailure(f"{login}/{name} exists and is not a fork of {repo}")
+    return login
+
+
+def publish(request: dict, root: str, runner) -> dict:
+    check_scout_dir(SCOUT_DIR)
+    path = check_clone_path(request["clone_path"], request["repo"], root)
+    repo, branch, base = request["repo"], request["branch"], request["base"]
+    with tempfile.TemporaryDirectory(prefix="ownerctl-publish-") as home:
+        local = git_env(home)
+        check_text(runner, local, home, request)
+        with held_clone(path, root) as held:
+            private, base_sha = check_repository(held, request, local, home, runner)
+            login = ensure_fork(request, base_sha, home, runner)
+            url = f"https://github.com/{login}/{repo.split('/')[1]}"
+            # The remote `fork` of the private directory only. The clone is not
+            # touched: `agentctl publish-record` does that, as agent, afterwards.
+            with open(os.path.join(private, "config"), "a", encoding="ascii") as file:
+                file.write(
+                    f'[remote "fork"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/fork/*\n'
+                )
+
+            # Only the reviewed commit is in the private directory, so only it is sent.
+            require(
+                runner(
+                    [
+                        HOLTGIT,
+                        f"--git-dir={private}",
+                        "-c",
+                        "credential.helper=",
+                        "-c",
+                        f"credential.https://github.com.helper=!{GH} auth git-credential",
+                        "push",
+                        "fork",
+                        branch,
+                    ],
+                    env=git_env(home, push=True),
+                    cwd=home,
+                    timeout=PUSH_TIMEOUT_SECONDS,
+                    pass_fds=(held[2],),
+                ),
+                "git push",
+            )
+            try:
+                pr_url = open_pull_request(request, login, home, runner)
+            except PublishFailure as error:
+                error.pushed = True
+                raise
+            except Exception as error:  # the commit is on the fork: say so
+                failure = PublishFailure(f"the pull request could not be opened: {error}")
+                failure.pushed = True
+                raise failure from error
+    return {"ok": True, "pr_url": pr_url, "branch": branch, "base": base, "login": login}
+
+
+def open_pull_request(request: dict, login: str, home: str, runner) -> str:
+    descriptor, body_file = tempfile.mkstemp(prefix="body-", dir=home)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as file:
+            file.write(request["body"])
+        created = require(
+            runner(
+                [
+                    GH,
+                    "pr",
+                    "create",
+                    "--repo",
+                    request["repo"],
+                    "--head",
+                    f"{login}:{request['branch']}",
+                    "--base",
+                    request["base"],
+                    f"--title={request['title']}",
+                    "--body-file",
+                    body_file,
+                ],
+                env=gh_env(home),
+                cwd=home,
+            ),
+            "gh pr create",
+        )
+    finally:
+        os.unlink(body_file)
+    expected = re.escape(f"https://github.com/{request['repo']}/pull/")
+    urls = re.findall(rf"{expected}[0-9]+", created, re.IGNORECASE)
+    if not urls:
+        raise PublishFailure("gh did not print the address of the pull request; look on GitHub")
+    return urls[-1]
+
+
+def cmd_publish(stream, root: str, runner) -> int:
+    try:
+        check_user()
+        set_no_new_privs()
+        # Keep every temporary file and git directory private to the owner.
+        os.umask(0o077)
+        request = read_request(stream)
+        check_socket_dir(GH_CONFIG_DIR)
+        answer = publish(request, root, runner)
+    except PublishFailure as error:
+        answer = {
+            "ok": False,
+            "reason": str(error),
+            "pushed": error.pushed,
+            "problems": error.problems,
+            "findings": error.findings,
+        }
+    except (Failure, OSError, subprocess.SubprocessError) as error:
+        answer = {"ok": False, "reason": str(error), "pushed": False, "problems": [], "findings": []}
+    print(json.dumps(answer))
+    return 0 if answer["ok"] else 1
+
+
+def main(argv: list[str], runner=run_command, root: str = CLONE_ROOT, stream=None) -> int:
+    """`runner`, `root` and `stream` are for tests that import this file. The
+    command line and the request cannot change the first two."""
+    if argv == ["publish"]:
+        return cmd_publish(stream or sys.stdin.buffer, root, runner)
     if argv != ["attach"]:
-        print("ownerctl: the only command is: attach", file=sys.stderr)
+        print("ownerctl: the only commands are: attach, publish", file=sys.stderr)
         return 2
     try:
         check_user()

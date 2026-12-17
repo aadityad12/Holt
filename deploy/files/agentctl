@@ -23,10 +23,19 @@ Subcommands:
                                     no_new_privs set first)
     export-transcript <id8>         stream <id8>.raw to stdout; exit 3 if absent
     delete-transcript <id8>         unlink <id8>.raw (fine when it is gone)
+    publish-preview <dir> [<base>]  print, as JSON, what Publish would send from
+                                    that clone: branch, commits and diff
+                                    against origin's base branch. Reads only
     switch-default <dir>            git switch to the clone's default branch
                                     when the work tree is clean, HEAD is on a
                                     branch, there are no submodules and git
                                     holds no lock
+    publish-record <dir> <owner/repo> <login> <branch> <head>
+                                    after `ownerctl publish`: add the remote
+                                    `fork` (https://github.com/<login>/<repo>),
+                                    the ref refs/remotes/fork/<branch> and the
+                                    tracking of <branch>. Runs as agent, so the
+                                    owner never writes in the clone
 
 Transcripts are /srv/holt/transcripts/<id8>.raw. The directory is agent's, mode
 0700. holt.service sets ProtectHome=yes, so a file under /home/agent would be
@@ -61,7 +70,8 @@ USAGE = (
     "agentctl start <name> <dir> <provider> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
-    "agentctl switch-default <dir>"
+    "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
+    "agentctl publish-record <dir> <owner/repo> <login> <branch> <head>"
 )
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
@@ -69,6 +79,8 @@ MAX_ARGS = 16
 WORKSPACE_ROOT = "/srv/holt/oss-contrib"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_NAME_CHARS = 100
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
+OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 # The agent sessions: one tmux server of their own, on a socket in a folder only
 # agent can enter, so the owner's own tmux sessions never mix with them.
@@ -1644,6 +1656,218 @@ def switch_clone(directory: str, clone_fd: int, git_fd: int, home: str, runner) 
     return "switched"
 
 
+# --- publish preview ----------------------------------------------------------
+
+MAX_PREVIEW_DIFF_BYTES = 768 * 1024
+MAX_PREVIEW_STAT_BYTES = 64 * 1024
+MAX_PREVIEW_COMMITS = 200
+# Nothing of the diff may run a program, and no file is fetched to compare.
+DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "--no-renames")
+
+
+def read_capped(path: str, limit: int) -> tuple[str, bool]:
+    """The first `limit` bytes of a file as text, and whether there was more."""
+    with open(path, "rb") as file:
+        data = file.read(limit + 1)
+    return data[:limit].decode("utf-8", "replace"), len(data) > limit
+
+
+def preview_clone(path: str, clone_fd: int, git_fd: int, base: str | None, home: str, runner):
+    git_dir = os.path.join(path, ".git")
+    with held_directory(os.path.join(git_dir, "info"), "info", git_fd) as info_fd:
+        if info_fd is not None and "grafts" in os.listdir(info_fd):
+            raise Failure(f"{git_dir}/info/grafts rewrites the history git shows")
+    settings = read_settings(git_fd, git_dir)
+    with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+        clone = Clone(path, clone_fd, shadow, pinned, home, runner)
+        submodules = Submodules(path, git_fd, home, runner)
+        branch = clone.branch()
+        dirty = clone.dirty() or submodules.dirty(clone, clone_fd)
+        default = clone.default_branch()
+        base = base or default
+        head = clone.head()
+        answer: dict[str, object] = {
+            "branch": branch,
+            "default_branch": default,
+            "base": base,
+            "head": head,
+            "dirty": dirty,
+            "dirty_paths": clone.dirty_paths()[:32] if dirty else [],
+            "base_found": False,
+            "unpushed": False,
+            "commits": [],
+            "authors": [],
+            "diff_stat": "",
+            "diff": "",
+            "diff_truncated": False,
+        }
+        if head is None or base is None:
+            return answer
+        ref = f"refs/remotes/origin/{base}"
+        found = clone.run("show-ref", "--verify", "--quiet", ref, accept=(0, 1))
+        if found.returncode != 0:
+            return answer
+        answer["base_found"] = True
+        unpushed = clone.run("rev-list", "--count", head, "--not", "--remotes", "--").stdout
+        answer["unpushed"] = int(unpushed.strip()) > 0
+        log = clone.run(
+            "log",
+            "--no-show-signature",
+            "--no-decorate",
+            f"--max-count={MAX_PREVIEW_COMMITS + 1}",
+            "--format=%h %s%x00%an <%ae>",
+            f"{ref}..{head}",
+            "--",
+        ).stdout
+        rows = [line.split("\0", 1) for line in log.split("\n") if "\0" in line]
+        if len(rows) > MAX_PREVIEW_COMMITS:
+            raise Failure(f"more than {MAX_PREVIEW_COMMITS} commits: too many to review here")
+        answer["commits"] = [row[0][:400] for row in rows]
+        answer["authors"] = sorted({row[1][:200] for row in rows})[:20]
+        if not rows:
+            return answer
+        with tempfile.TemporaryDirectory(prefix="agentctl-diff-") as out:
+            for key, extra, limit in (
+                ("diff_stat", ("--stat=100",), MAX_PREVIEW_STAT_BYTES),
+                ("diff", ("--patch",), MAX_PREVIEW_DIFF_BYTES),
+            ):
+                target = os.path.join(out, key)
+                clone.run("diff", *DIFF_OPTIONS, *extra, f"--output={target}", f"{ref}...{head}", "--")
+                text, cut = read_capped(target, limit)
+                answer[key] = text
+                if key == "diff":
+                    answer["diff_truncated"] = cut
+        return answer
+
+
+def cmd_publish_preview(args: list[str], runner, root: str) -> int:
+    if len(args) not in (1, 2):
+        return fail("publish-preview takes <dir> [<base>]")
+    base = args[1] if len(args) == 2 else None
+    if base is not None and (len(base) > 200 or not safe_switch_branch(base)):
+        return fail("bad base branch name")
+    try:
+        directory = session_directory(root, args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    with held_directory(directory, directory) as clone_fd:
+        if clone_fd is None:
+            raise Failure(f"{directory} does not exist")
+        missing = f"{directory} has no real .git directory"
+        try:
+            git_fd = open_directory(directory, ".git", clone_fd)
+        except Failure as error:
+            raise Failure(missing) from error
+        if git_fd is None:
+            raise Failure(missing)
+        try:
+            with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+                answer = preview_clone(directory, clone_fd, git_fd, base, home, runner)
+        finally:
+            os.close(git_fd)
+    print(json.dumps(answer))
+    return 0
+
+
+def cmd_publish_record(args: list[str], runner, root: str) -> int:
+    """What a clone keeps of a publish: the fork remote, its ref and the tracking.
+
+    `ownerctl publish` runs as the owner with their GitHub login and never writes
+    in the clone, which agent can change. This runs as agent, whose clone it is,
+    once the pull request is open. It sets nothing but those five things."""
+    if len(args) != 5:
+        return fail("publish-record takes <dir> <owner/repo> <login> <branch> <head>")
+    directory_arg, repo, login, branch, head = args
+    if (
+        not is_repo(repo)
+        or not LOGIN.fullmatch(login)
+        or len(branch) > 200
+        or not safe_switch_branch(branch)
+        or not OBJECT_ID.fullmatch(head)
+    ):
+        return fail("bad repository, login, branch or commit")
+    try:
+        directory = session_directory(root, directory_arg)
+    except ArgumentError as error:
+        return fail(str(error))
+    if os.path.basename(directory).lower() != repo.replace("/", "__").lower():
+        return fail("the directory is not the clone of that repository")
+    # Holt's service runs with umask 0077, which would keep group contrib out.
+    previous = os.umask(0o002)
+    try:
+        record_publish(directory, repo, login, branch, head, runner)
+    finally:
+        os.umask(previous)
+    print("recorded")
+    return 0
+
+
+def record_publish(directory: str, repo: str, login: str, branch: str, head: str, runner) -> None:
+    git_dir = os.path.join(directory, ".git")
+    with held_directory(directory, directory) as clone_fd:
+        if clone_fd is None:
+            raise Failure(f"{directory} does not exist")
+        try:
+            git_fd = open_directory(directory, ".git", clone_fd)
+        except Failure as error:
+            raise Failure(f"{directory} has no real .git directory") from error
+        if git_fd is None:
+            raise Failure(f"{directory} has no real .git directory")
+        try:
+            try:
+                info = os.stat("config", dir_fd=git_fd, follow_symlinks=False)
+            except FileNotFoundError as error:
+                raise Failure(f"{git_dir}/config does not exist") from error
+            if not stat.S_ISREG(info.st_mode):
+                raise Failure(f"{git_dir}/config is not a regular file")
+            url = f"https://github.com/{login}/{repo.split('/')[1]}"
+            with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+                settings = read_settings(git_fd, git_dir)
+
+                def set_config(key: str, value: str) -> None:
+                    # Only this file, with no include followed, through the folder
+                    # held open: the settings of the clone are not read by git.
+                    result = runner(
+                        [
+                            GIT,
+                            *SAFE_SETTINGS,
+                            "config",
+                            f"--file=/proc/self/fd/{git_fd}/config",
+                            "--no-includes",
+                            "--replace-all",
+                            key,
+                            value,
+                        ],
+                        timeout=GIT_TIMEOUT_SECONDS,
+                        home=home,
+                        offline=True,
+                        pass_fds=(git_fd,),
+                    )
+                    if result.returncode != 0:
+                        sys.stderr.write(result.stderr or "")
+                        raise Failure("git config failed")
+
+                with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+                    clone = Clone(directory, clone_fd, shadow, pinned, home, runner)
+                    found = clone.run(
+                        "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", accept=(0, 1)
+                    )
+                    if found.stdout.strip() != head:
+                        raise Failure("the branch is not at the commit that was published")
+                    set_config("remote.fork.url", url)
+                    set_config("remote.fork.fetch", "+refs/heads/*:refs/remotes/fork/*")
+                    clone.run(
+                        "update-ref",
+                        f"refs/remotes/fork/{branch}",
+                        head,
+                        config=("core.logAllRefUpdates=false",),
+                    )
+                    set_config(f"branch.{branch}.remote", "fork")
+                    set_config(f"branch.{branch}.merge", f"refs/heads/{branch}")
+        finally:
+            os.close(git_fd)
+
+
 def cmd_start(args: list[str], runner, root: str) -> int:
     if len(args) != 3:
         return fail("start takes <name> <dir> <provider>")
@@ -1852,6 +2076,8 @@ COMMANDS = {
     "export-transcript": cmd_export_transcript,
     "delete-transcript": cmd_delete_transcript,
     "switch-default": cmd_switch_default,
+    "publish-preview": cmd_publish_preview,
+    "publish-record": cmd_publish_record,
 }
 
 

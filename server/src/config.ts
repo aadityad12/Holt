@@ -230,19 +230,22 @@ export const REFUSED_OWNER_USERS: ReadonlySet<string> = new Set(["root", "holt",
 
 const SESSION_AGE_ERROR = "must be a number of hours from 1 to 168";
 
+/** The owner's own login user: a name safe in a sudoers rule, or empty for none. */
+const ownerUserSchema = (): z.ZodString =>
+  str()
+    .refine((value) => value === "" || UNIX_USER_PATTERN.test(value), {
+      error: 'must be a Linux user name: lower case letters, digits, "_" and "-"',
+    })
+    .refine((value) => !REFUSED_OWNER_USERS.has(value), {
+      error: "must be your own login user, not root, holt or agent",
+    });
+
 const ownerShellSchema = z
   .strictObject({
     /** Off unless the owner turns it on on the box. */
     enabled: z.boolean({ error: "must be true or false" }).default(false),
     /** The owner's own login user. */
-    unix_user: str()
-      .refine((value) => value === "" || UNIX_USER_PATTERN.test(value), {
-        error: 'must be a Linux user name: lower case letters, digits, "_" and "-"',
-      })
-      .refine((value) => !REFUSED_OWNER_USERS.has(value), {
-        error: "must be your own login user, not root, holt or agent",
-      })
-      .default(""),
+    unix_user: ownerUserSchema().default(""),
     /** A sign-in older than this may not open the shell. */
     max_session_age_hours: z
       .number({ error: SESSION_AGE_ERROR })
@@ -264,6 +267,41 @@ const ownerShellSchema = z
     path: ["unix_user"],
     error: "is required when the owner shell is enabled",
   });
+
+/** The read-only oss-scout checkout that holds the text checker. */
+export const DEFAULT_OSS_SCOUT_DIR = "/opt/oss-scout";
+/** The installed bridge that Publish runs as the owner. */
+export const DEFAULT_OWNERCTL_PATH = "/usr/local/libexec/holt/ownerctl";
+
+const publishSchema = z.strictObject({
+  /**
+   * The owner's login user, whom `ownerctl publish` runs as. Empty: the user of
+   * `[owner_shell]`, and with neither, Publish is not set up.
+   */
+  unix_user: ownerUserSchema().default(""),
+  /** A sign-in older than this may not publish. Empty: the age of `[owner_shell]`. */
+  max_session_age_hours: z
+    .number({ error: SESSION_AGE_ERROR })
+    .min(1, { error: SESSION_AGE_ERROR })
+    .max(168, { error: SESSION_AGE_ERROR })
+    .optional(),
+  /** Where the text checker is. A checkout only root can change. */
+  oss_scout_dir: absolutePath("oss_scout_dir").default(DEFAULT_OSS_SCOUT_DIR),
+  /** The bridge that sudo lets holt run as the owner. */
+  ownerctl_path: absolutePath("ownerctl_path").default(DEFAULT_OWNERCTL_PATH),
+});
+
+/** The owner user Publish runs as, or "" when none is configured. */
+export function publishOwnerUser(config: Pick<HoltConfig, "publish" | "owner_shell">): string {
+  return config.publish.unix_user !== "" ? config.publish.unix_user : config.owner_shell.unix_user;
+}
+
+/** How old a sign-in may be to publish, in hours. */
+export function publishMaxSessionAgeHours(
+  config: Pick<HoltConfig, "publish" | "owner_shell">,
+): number {
+  return config.publish.max_session_age_hours ?? config.owner_shell.max_session_age_hours;
+}
 
 const terminalSchema = z.strictObject({
   /** How much of each terminal's output is kept for a viewer that connects later. */
@@ -361,6 +399,7 @@ export const configSchema = z
     sessions: sessionsSchema.prefault({}),
     terminal: terminalSchema.prefault({}),
     owner_shell: ownerShellSchema.prefault({}),
+    publish: publishSchema.prefault({}),
     providers: providersSchema.default(() => ({})),
   })
   // Only identical strings are rejected here. Whether two different spellings
