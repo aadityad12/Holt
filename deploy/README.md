@@ -81,8 +81,9 @@ installs both on Ubuntu; on any other build host, install a C++ toolchain and
 Python 3 before running `pnpm install`.
 
 The agent tells Holt when it needs you through a second socket,
-`/run/holt/agent.sock` (`0660`, `holt:agent`), which serves one route
-(`POST /internal/agent-event`) and checks a per-session token. `/run/holt` is
+`/run/holt/agent.sock` (`0660`, `holt:agent`), which serves two routes
+(`POST /internal/agent-event` and `POST /internal/permission-request`) and checks a
+per-session token on each. `/run/holt` is
 `0711` (`holt:holt`), so `agent` can traverse it to reach `agent.sock` without
 being able to list the directory. `provision.sh`
 installs the hook it uses, `/usr/local/libexec/holt/holt-hook` (`root:root`,

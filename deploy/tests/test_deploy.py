@@ -328,7 +328,13 @@ class HoltServiceUnitTest(unittest.TestCase):
 class FakeAgentSocket:
     """A Unix socket that answers like Holt's agent socket, and records what it was sent."""
 
-    def __init__(self, answer: bytes = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}", hang: bool = False) -> None:
+    def __init__(
+        self,
+        answer: bytes = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n{\"ok\":true}",
+        hang: bool = False,
+        answers: dict[str, bytes] | None = None,
+    ) -> None:
+        self.answers = answers or {}
         self.directory = tempfile.mkdtemp(prefix="hk")
         self.path = os.path.join(self.directory, "a.sock")
         self.answer = answer
@@ -375,7 +381,8 @@ class FakeAgentSocket:
                     if self.hang:
                         self._stop.wait(10)
                     else:
-                        connection.sendall(self.answer)
+                        route = lines[0].split(" ")[1] if " " in lines[0] else ""
+                        connection.sendall(self.answers.get(route, self.answer))
                 except (OSError, ValueError):
                     pass
 
@@ -606,6 +613,176 @@ class HoltHookTest(unittest.TestCase):
             self.assertEqual(result.stdout + result.stderr, b"")
 
 
+def http_answer(status: str, body: dict | bytes) -> bytes:
+    payload = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return f"HTTP/1.1 {status}\r\nContent-Length: {len(payload)}\r\n\r\n".encode() + payload
+
+
+PERMISSION_STDIN = json.dumps(
+    {
+        "session_id": "claude-own-id",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": "Bash",
+        "tool_input": {"command": "ls -la", "description": "list"},
+        "permission_suggestions": [{"type": "addRules"}],
+    }
+).encode()
+
+
+class HoltHookPermissionTest(unittest.TestCase):
+    """`PermissionRequest` waits for the owner's answer and prints only an answer the owner gave."""
+
+    def server_for(self, answer: dict | bytes | None, status: str = "200 OK") -> FakeAgentSocket:
+        answers = {} if answer is None else {"/internal/permission-request": http_answer(status, answer)}
+        server = FakeAgentSocket(answers=answers)
+        self.addCleanup(server.close)
+        return server
+
+    def run_permission(self, server: FakeAgentSocket, stdin: bytes = PERMISSION_STDIN):
+        return run_hook_process(server.path, "PermissionRequest", stdin=stdin)
+
+    def test_asks_holt_with_the_tool_and_its_input_after_reporting_the_event(self) -> None:
+        server = self.server_for({"decision": "none"})
+        result = self.run_permission(server)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        (event_line, event_headers, event_body), (line, headers, body) = server.requests
+        self.assertEqual(event_line, "POST /internal/agent-event HTTP/1.1")
+        self.assertEqual(json.loads(event_body)["event"], "PermissionRequest")
+        self.assertEqual(line, "POST /internal/permission-request HTTP/1.1")
+        self.assertEqual(headers["authorization"], f"Bearer {SESSION_TOKEN}")
+        # Holt's own session id, never Claude Code's; the tool and its input.
+        self.assertEqual(
+            json.loads(body),
+            {"session_id": SESSION_ID, "tool_name": "Bash", "tool_input": {"command": "ls -la", "description": "list"}},
+        )
+        self.assertNotIn(SESSION_TOKEN.encode(), body)
+        self.assertTrue(body.isascii())
+
+    def test_prints_claude_codes_decision_for_an_allow(self) -> None:
+        result = self.run_permission(self.server_for({"decision": "allow"}))
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.stderr, b"")
+        self.assertEqual(
+            json.loads(result.stdout),
+            {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}},
+        )
+
+    def test_prints_a_deny_with_the_owners_message(self) -> None:
+        result = self.run_permission(self.server_for({"decision": "deny", "message": "use a different name"}))
+        self.assertEqual(
+            json.loads(result.stdout),
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PermissionRequest",
+                    "decision": {"behavior": "deny", "message": "use a different name"},
+                }
+            },
+        )
+        long = self.run_permission(self.server_for({"decision": "deny", "message": "x" * 2000}))
+        self.assertEqual(len(json.loads(long.stdout)["hookSpecificOutput"]["decision"]["message"]), 500)
+
+    def test_prints_nothing_for_anything_but_an_answer_of_the_owner(self) -> None:
+        cases: list[tuple[str, dict | bytes | None, str]] = [
+            ("none", {"decision": "none"}, "200 OK"),
+            ("unknown word", {"decision": "yes"}, "200 OK"),
+            ("approve is not allow", {"decision": "approve"}, "200 OK"),
+            ("a list", [1, 2], "200 OK"),
+            ("not json", b"allow", "200 OK"),
+            ("empty", b"", "200 OK"),
+            ("a refusal", {"decision": "allow"}, "403 Forbidden"),
+            ("a conflict", {"decision": "allow"}, "409 Conflict"),
+            ("an error", {"decision": "allow"}, "500 Internal Server Error"),
+        ]
+        for label, answer, status in cases:
+            with self.subTest(label):
+                result = self.run_permission(self.server_for(answer, status))  # type: ignore[arg-type]
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+
+    def test_prints_nothing_when_holt_is_not_there_or_the_input_names_no_tool(self) -> None:
+        missing = os.path.join(tempfile.mkdtemp(prefix="hk"), "missing.sock")
+        result = run_hook_process(missing, "PermissionRequest", stdin=PERMISSION_STDIN)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+        server = self.server_for({"decision": "allow"})
+        for stdin in (b"{}", b"not json", b"[1]", json.dumps({"tool_name": 5}).encode(), json.dumps({"tool_name": ""}).encode()):
+            with self.subTest(stdin=stdin):
+                server.requests.clear()
+                result = self.run_permission(server, stdin)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                # Only the event: no request for a tool nobody named.
+                self.assertEqual(len(server.requests), 1)
+
+    def test_cuts_a_big_input_to_fit_what_holt_reads(self) -> None:
+        stdin = json.dumps(
+            {"tool_name": "Write", "tool_input": {"file_path": "a.txt", "content": "é" * 400_000, "more": ["y" * 5000] * 500}}
+        ).encode()
+        server = self.server_for({"decision": "none"})
+        self.assertEqual(self.run_permission(server, stdin).returncode, 0)
+        body = server.requests[1][2]
+        self.assertLessEqual(len(body), 120 * 1024)
+        sent = json.loads(body)
+        self.assertEqual(sent["tool_name"], "Write")
+        self.assertEqual(sent["tool_input"]["file_path"], "a.txt")
+        self.assertLessEqual(len(sent["tool_input"]["content"]), 16384)
+
+    def test_the_other_events_still_never_wait_or_print(self) -> None:
+        server = self.server_for({"decision": "allow"})
+        for event in ("Notification", "Stop", "Activity"):
+            with self.subTest(event):
+                server.requests.clear()
+                result = run_hook_process(server.path, event, stdin=PERMISSION_STDIN)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                self.assertEqual(len(server.requests), 1)
+
+    def test_waits_for_a_slow_owner_longer_than_an_ordinary_event(self) -> None:
+        # Holt holds the request until the owner answers: here for 4 seconds, past the 3 seconds
+        # every other event is cut off at, and the answer is still passed on.
+        directory = tempfile.mkdtemp(prefix="hk")
+        self.addCleanup(shutil.rmtree, directory, True)
+        path = os.path.join(directory, "slow.sock")
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(path)
+        listener.listen(4)
+        self.addCleanup(listener.close)
+
+        def serve() -> None:
+            for _ in range(2):
+                connection, _ = listener.accept()
+                with connection:
+                    data = b""
+                    while b"\r\n\r\n" not in data:
+                        data += connection.recv(65536)
+                    head, _, rest = data.partition(b"\r\n\r\n")
+                    length = int(
+                        [l for l in head.decode("latin-1").split("\r\n") if l.lower().startswith("content-length")][0].split(":")[1]
+                    )
+                    while len(rest) < length:
+                        rest += connection.recv(65536)
+                    if b"permission-request" in head:
+                        time.sleep(4)
+                        connection.sendall(http_answer("200 OK", {"decision": "allow"}))
+                    else:
+                        connection.sendall(http_answer("200 OK", {"ok": True}))
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        started = time.monotonic()
+        result = run_hook_process(path, "PermissionRequest", stdin=PERMISSION_STDIN)
+        self.assertGreater(time.monotonic() - started, 3.5)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(
+            json.loads(result.stdout)["hookSpecificOutput"]["decision"], {"behavior": "allow"}
+        )
+        thread.join(timeout=5)
+
+    def test_the_wait_is_five_minutes_and_ends_before_the_settings_timeout(self) -> None:
+        text = HOLT_HOOK.read_text()
+        self.assertIn("PERMISSION_WAIT_SECONDS = 300", text)
+        self.assertIn("PERMISSION_SOCKET_SECONDS = PERMISSION_WAIT_SECONDS + 10", text)
+        self.assertIn("PERMISSION_ALARM_SECONDS = PERMISSION_WAIT_SECONDS + 15", text)
+        # provision.sh: the hook's timeout is longer than its alarm (315 s).
+        self.assertIn('holt("PermissionRequest"; ""; 330)', PROVISION.read_text())
+
+
 def holt_hook_settings_filter() -> str:
     """The jq program provision.sh runs to make the managed settings."""
     source = PROVISION.read_text()
@@ -665,8 +842,11 @@ class HoltHookSettingsTest(unittest.TestCase):
         for settings_event, argument in expected.items():
             with self.subTest(settings_event):
                 commands = [h for group in hooks[settings_event] for h in group["hooks"]]
+                # Only a permission request waits (5 minutes, and a margin); the rest are cut at 5 seconds.
+                timeout = 330 if settings_event == "PermissionRequest" else 5
                 self.assertEqual(
-                    commands, [{"type": "command", "command": f"{hook} {argument}", "timeout": 5}]
+                    commands,
+                    [{"type": "command", "command": f"{hook} {argument}", "timeout": timeout}],
                 )
 
     def test_keeps_the_guard_hook_and_the_bypass_setting(self) -> None:
@@ -696,7 +876,7 @@ class HoltHookSettingsTest(unittest.TestCase):
             for group in hooks[event]:
                 for hook in group["hooks"]:
                     self.assertNotIn("onFailure", hook)
-                    self.assertLessEqual(hook["timeout"], 5)
+                    self.assertLessEqual(hook["timeout"], 330 if event == "PermissionRequest" else 5)
 
     def test_adds_to_hooks_the_pinned_settings_already_have(self) -> None:
         fixture = json.loads(json.dumps(GUARD_SETTINGS_FIXTURE))
@@ -6272,11 +6452,12 @@ class ChatRunnerTest(unittest.TestCase):
         # The unknown type is named in the log, never its payload.
         self.assertIn("skipped an event of type rate_limit_event", stderr)
 
-    def test_draft_accepts_edits_and_asks_nobody(self) -> None:
+    def test_draft_accepts_edits_and_asks_the_host_for_the_rest(self) -> None:
         _, _, _, log = run_chat_runner(self.dir, self.config("draft"), [])
         argv = self.argv(log)
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
-        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "host")
+        self.assertEqual(argv[argv.index("--permission-prompt-tool") + 1], "stdio")
         self.assertNotIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
 
     def test_pair_is_manual_and_asks_the_host(self) -> None:
@@ -6357,7 +6538,13 @@ class ChatRunnerTest(unittest.TestCase):
             pause=0.4,
         )
         self.assertIn(
-            {"type": "permission_request", "id": "req-1", "tool": "Bash", "input_summary": '{"command":"ls"}'},
+            {
+                "type": "permission_request",
+                "id": "req-1",
+                "tool": "Bash",
+                "input_summary": '{"command":"ls"}',
+                "command": "ls",
+            },
             events,
         )
         self.assertIn({"type": "status", "state": "waiting"}, events)
@@ -6375,6 +6562,36 @@ class ChatRunnerTest(unittest.TestCase):
                 }
             ],
         )
+
+    def test_a_permission_request_carries_what_the_owner_decides_on(self) -> None:
+        script = (
+            "import { mapLine } from %s;\n"
+            "const ask = (tool, input) => mapLine({ type: 'control_request', request_id: 'r', "
+            "request: { subtype: 'can_use_tool', tool_name: tool, input } }, new Map())[0];\n"
+            "console.log(JSON.stringify([\n"
+            "  ask('Bash', { command: 'echo <b>x</b>' }),\n"
+            "  ask('Write', { file_path: 'a.txt', content: 'hi\\n</pre>' }),\n"
+            "  ask('Edit', { file_path: 'a.txt', old_string: 'x', new_string: 'y' }),\n"
+            "  ask('Read', { file_path: '/etc/hosts' }),\n"
+            "  ask('WebFetch', { url: 'https://example.com' }),\n"
+            "]));\n"
+        ) % json.dumps(CHAT_RUNNER_SOURCE.as_uri())
+        result = subprocess.run(
+            [str(NODE_BIN), "--input-type=module", "-e", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=20,
+        )
+        bash, write, edit, read, other = json.loads(result.stdout)
+        self.assertEqual(bash["command"], "echo <b>x</b>")
+        self.assertEqual(write["file_path"], "a.txt")
+        self.assertEqual(write["diff"], "--- /dev/null\n+++ a.txt\n+hi\n+</pre>")
+        self.assertEqual(edit["diff"], "--- a.txt\n+++ a.txt\n@@\n-x\n+y")
+        self.assertEqual({k: read[k] for k in ("tool", "file_path")}, {"tool": "Read", "file_path": "/etc/hosts"})
+        self.assertNotIn("diff", read)
+        self.assertNotIn("command", read)
+        self.assertEqual(sorted(other), ["id", "input_summary", "tool", "type"])
 
     def test_denies_with_a_message(self) -> None:
         _, _, _, log = run_chat_runner(
@@ -6413,7 +6630,7 @@ class ChatRunnerTest(unittest.TestCase):
 
     def test_is_small_dependency_free_and_never_uses_a_shell(self) -> None:
         source = CHAT_RUNNER_SOURCE.read_text()
-        self.assertLess(len(source.splitlines()), 320)
+        self.assertLess(len(source.splitlines()), 360)
         imports = re.findall(r"^import .* from \"([^\"]+)\"", source, re.MULTILINE)
         self.assertTrue(imports)
         for name in imports:

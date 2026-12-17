@@ -307,10 +307,8 @@ describe("POST /internal/agent-event", () => {
       // sends "Session waiting for you" (throttled within 60s), while the tmux
       // poll finds an exit.
       expect(e.statusOf(session.id)).toBe("waiting");
-      expect(e.sent.map((request) => request.body)).toEqual([
-        "Session waiting for you (o/r#7)",
-        "Session waiting for you (o/r#7)",
-      ]);
+      // The permission request does not notify from here: the approval does (approvals.test.ts).
+      expect(e.sent.map((request) => request.body)).toEqual(["Session waiting for you (o/r#7)"]);
       e.s.runner.exit(session.id, 0);
       await e.s.manager.tick();
       expect(e.statusOf(session.id)).toBe("exited");
@@ -374,7 +372,7 @@ describe("POST /internal/agent-event", () => {
       e.advance(2_000);
       await e.event(session.id, "Notification");
       expect(e.sent).toHaveLength(2);
-      expect(e.notifier.stats()).toMatchObject({ sent: 2, throttled: 3 });
+      expect(e.notifier.stats()).toMatchObject({ sent: 2, throttled: 2 });
     });
   });
 
@@ -668,7 +666,6 @@ describe("what a phone is told", () => {
       }
       // What is there: the fixed texts, and the key of the item.
       expect(e.sent.map((request) => request.body)).toEqual([
-        "Session waiting for you (o/r#7)",
         "Session waiting for you (o/r#7)",
         "Session waiting for you (o/r#7)",
       ]);

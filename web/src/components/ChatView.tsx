@@ -12,6 +12,7 @@ import {
   CHAT_MAX_STORED_EVENTS,
   chatPath,
   TERMINAL_CLOSE_SIGNED_OUT,
+  type ApprovalDto,
   type ChatEvent,
   type ChatServerMessage,
   type StoredChatEvent,
@@ -19,6 +20,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
+import { ApprovalCard } from "./ApprovalCard.js";
+import { DiffView } from "./DiffView.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 
 export interface ChatViewProps {
@@ -94,32 +97,6 @@ function oneLine(text: string): string {
   return line.length > 90 ? `${line.slice(0, 90)}…` : line;
 }
 
-/** A unified diff as lines of text, coloured by their first character. Nothing is parsed as HTML. */
-export function DiffView({ diff }: { diff: string }) {
-  return (
-    <pre className="chat-diff" aria-label="Diff">
-      {diff.split("\n").map((line, index) => {
-        const kind = /^(\+\+\+|---)/.test(line)
-          ? "head"
-          : line.startsWith("+")
-            ? "add"
-            : line.startsWith("-")
-              ? "del"
-              : line.startsWith("@@")
-                ? "hunk"
-                : "ctx";
-        return (
-          // The diff does not change once shown, so the position is the identity.
-          <code key={index} className={`chat-diff-line chat-diff-${kind}`}>
-            {line}
-            {"\n"}
-          </code>
-        );
-      })}
-    </pre>
-  );
-}
-
 function ToolCard({ item }: { item: Extract<Item, { kind: "tool" }> }) {
   const [open, setOpen] = useState(false);
   const { use, result } = item;
@@ -164,7 +141,14 @@ function ToolCard({ item }: { item: Extract<Item, { kind: "tool" }> }) {
   );
 }
 
-function EventRow({ event }: { event: ChatEvent }) {
+interface Approvals {
+  /** The requests of the session by Holt's id for them. */
+  byId: ReadonlyMap<string, ApprovalDto>;
+  onUpdate: (approval: ApprovalDto) => void;
+  onUnauthorized: (() => void) | undefined;
+}
+
+function EventRow({ event, approvals }: { event: ChatEvent; approvals: Approvals }) {
   switch (event.type) {
     case "user_message":
       return (
@@ -189,17 +173,32 @@ function EventRow({ event }: { event: ChatEvent }) {
           <SafeMarkdown showHtml>{event.summary}</SafeMarkdown>
         </details>
       );
-    case "permission_request":
+    case "permission_request": {
+      const approval =
+        event.approval_id === undefined ? undefined : approvals.byId.get(event.approval_id);
+      if (approval !== undefined) {
+        return (
+          <ApprovalCard
+            approval={approval}
+            onUpdate={approvals.onUpdate}
+            {...(approvals.onUnauthorized === undefined
+              ? {}
+              : { onUnauthorized: approvals.onUnauthorized })}
+          />
+        );
+      }
+      // Holt has no record of it, so there is nothing to answer here.
       return (
         <div className="chat-permission" role="status">
           <p>
-            <strong>Waiting for approval</strong> — {event.tool}. Phone approvals land in #22.
+            <strong>Waiting for approval</strong> — {event.tool}
           </p>
           <pre className="chat-pre">
             <code>{event.input_summary}</code>
           </pre>
         </div>
       );
+    }
     case "result":
       return (
         <p className="chat-result">
@@ -228,6 +227,7 @@ export function ChatView({
   timers,
 }: ChatViewProps) {
   const [events, setEvents] = useState<StoredChatEvent[]>([]);
+  const [approvals, setApprovals] = useState<ReadonlyMap<string, ApprovalDto>>(new Map());
   const [agent, setAgent] = useState("starting");
   const [queued, setQueued] = useState(0);
   const [shown, setShown] = useState<Shown>("connecting");
@@ -249,6 +249,7 @@ export function ChatView({
         // Everything, again: what is shown is replaced, so nothing is shown twice.
         lastSeq.current = message.events.reduce((max, stored) => Math.max(max, stored.seq), 0);
         setEvents(message.events);
+        setApprovals(new Map((message.approvals ?? []).map((approval) => [approval.id, approval])));
         setAgent(message.status);
         setQueued(message.queued_count);
         setProblem("");
@@ -260,6 +261,12 @@ export function ChatView({
           setEvents((current) => [...current, next].slice(-CHAT_MAX_STORED_EVENTS));
         }
         break;
+      case "approval": {
+        // The newest word on a request wins, whoever gave it.
+        const { approval } = message;
+        setApprovals((current) => new Map(current).set(approval.id, approval));
+        break;
+      }
       case "status":
         setAgent(message.state);
         setQueued(message.queued_count);
@@ -280,6 +287,7 @@ export function ChatView({
   useEffect(() => {
     setOver(false);
     setEvents([]);
+    setApprovals(new Map());
     lastSeq.current = 0;
     setAgent("starting");
     setQueued(0);
@@ -319,6 +327,15 @@ export function ChatView({
   }, [events]);
 
   const items = useMemo(() => toItems(events), [events]);
+  const approvalProps = useMemo<Approvals>(
+    () => ({
+      byId: approvals,
+      onUpdate: (approval) =>
+        setApprovals((current) => new Map(current).set(approval.id, approval)),
+      onUnauthorized: callbacks.current.onUnauthorized,
+    }),
+    [approvals],
+  );
   const connected = shown === "connected";
   const ended = over || agent === "ended" || agent === "error";
   const working = agent === "working" || agent === "waiting";
@@ -388,7 +405,7 @@ export function ChatView({
             item.kind === "tool" ? (
               <ToolCard key={`tool-${item.seq}`} item={item} />
             ) : (
-              <EventRow key={item.stored.seq} event={item.stored.event} />
+              <EventRow key={item.stored.seq} event={item.stored.event} approvals={approvalProps} />
             ),
           )
         )}

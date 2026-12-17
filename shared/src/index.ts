@@ -155,6 +155,28 @@ export {
   type TerminalServerMessage,
 } from "./terminal.js";
 export {
+  APPROVAL_COMMAND_MAX_BYTES,
+  APPROVAL_GUARD_NOTE,
+  APPROVAL_ID_RE,
+  APPROVAL_MESSAGE_MAX_CHARS,
+  APPROVAL_PATH_MAX_BYTES,
+  APPROVAL_SOURCES,
+  APPROVAL_STATUSES,
+  approvalResponseSchema,
+  approvalSchema,
+  approvalSourceSchema,
+  approvalStatusSchema,
+  approvalsResponseSchema,
+  decideApprovalRequestSchema,
+  isApprovalId,
+  type ApprovalDto,
+  type ApprovalResponse,
+  type ApprovalSource,
+  type ApprovalStatus,
+  type ApprovalsResponse,
+  type DecideApprovalRequest,
+} from "./approvals.js";
+export {
   CHAT_DIFF_MAX_BYTES,
   CHAT_EVENT_TYPES,
   CHAT_INPUT_SUMMARY_MAX_BYTES,

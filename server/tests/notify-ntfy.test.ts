@@ -66,7 +66,7 @@ describe("what a notification says", () => {
       const headers = call.init.headers as Record<string, string>;
       expect(headers["Authorization"]).toBe(`Bearer ${TOKEN}`);
       expect(headers["Click"]).toBe(`${ORIGIN}/work/holt-0000000${index}`);
-      expect(headers["Title"]).toMatch(/^Holt/);
+      expect(headers["Title"]).toMatch(/^(Holt|Approval needed)/);
       expect(["default", "high", "urgent"]).toContain(headers["Priority"]);
       expect(headers["Tags"]).toMatch(/^[a-z_]+$/);
     }
@@ -177,5 +177,52 @@ describe("when ntfy does not answer", () => {
     notifier.notifyInBackground({ kind: "finished", sessionId: "holt-00000001" });
     await notifier.idle();
     expect(notifier.stats().failed).toBe(1);
+  });
+});
+
+describe("the approval notification", () => {
+  const approval = (source: "chat" | "terminal", tool = "Bash") => ({
+    kind: "approval" as const,
+    sessionId: "holt-0000000a",
+    key: "o/r#7",
+    approval: { id: `apr_${(source === "chat" ? "1" : "3").repeat(24)}`, tool, source },
+  });
+
+  it("says Approval needed with the tool and the project, and opens the card", async () => {
+    const { notifier, calls } = setup();
+    await expect(notifier.notify(approval("chat"))).resolves.toBe("sent");
+    await expect(notifier.notify(approval("terminal"))).resolves.toBe("sent");
+    const [chat, terminal] = calls.map((call) => ({
+      headers: call.init.headers as Record<string, string>,
+      body: call.init.body,
+    }));
+    expect(chat?.headers["Title"]).toBe("Approval needed");
+    expect(chat?.headers["Click"]).toBe(
+      `${ORIGIN}/work/holt-0000000a/chat#approval-apr_${"1".repeat(24)}`,
+    );
+    expect(terminal?.headers["Click"]).toBe(
+      `${ORIGIN}/work/holt-0000000a#approval-apr_${"3".repeat(24)}`,
+    );
+    expect(chat?.body).toBe("Bash in o/r#7");
+  });
+
+  it("holds only a tool's name, however odd the tool is called", async () => {
+    const { notifier, calls } = setup();
+    await notifier.notify(approval("chat", "rm -rf /; echo <script>\nsecret"));
+    const body = String(calls[0]?.init.body);
+    expect(body).toMatch(/^[A-Za-z0-9_.:?-]+ in o\/r#7$/);
+    expect(notificationText("approval", "o/r#7")).toBe("A tool in o/r#7");
+  });
+
+  it("does not hold back a second request of the same session within the minute", async () => {
+    const { notifier } = setup();
+    await expect(notifier.notify(approval("chat"))).resolves.toBe("sent");
+    const other = {
+      ...approval("chat"),
+      approval: { ...approval("chat").approval, id: `apr_${"2".repeat(24)}` },
+    };
+    await expect(notifier.notify(other)).resolves.toBe("sent");
+    // The same request again is the same notification.
+    await expect(notifier.notify(approval("chat"))).resolves.toBe("throttled");
   });
 });

@@ -13,6 +13,7 @@ import { bearerAuthorization, ntfyUrl, type FetchLike, type Secret } from "../cr
 
 export const NOTIFICATION_KINDS = [
   "waiting",
+  "approval",
   "finished",
   "send_failed",
   "unattended_warning",
@@ -37,7 +38,7 @@ interface Template {
   title: string;
   priority: "default" | "high" | "urgent";
   tags: string;
-  text: (key: string | undefined) => string;
+  text: (key: string | undefined, tool: string | undefined) => string;
 }
 
 /** Every header value is plain ASCII (HTTP headers are not UTF-8). */
@@ -48,6 +49,14 @@ const TEMPLATES: Readonly<Record<NotificationKind, Template>> = {
     tags: "hourglass_flowing_sand",
     text: (key) =>
       key === undefined ? "Session waiting for you" : `Session waiting for you (${key})`,
+  },
+  // The tool's name and the project, and nothing of what the agent asked for.
+  approval: {
+    title: "Approval needed",
+    priority: "high",
+    tags: "raised_hand",
+    text: (key, tool) =>
+      `${tool === undefined || tool === "" ? "A tool" : tool}${key === undefined ? "" : ` in ${key}`}`,
   },
   finished: {
     title: "Holt: finished",
@@ -76,8 +85,13 @@ const TEMPLATES: Readonly<Record<NotificationKind, Template>> = {
 };
 
 /** The text a notification of `kind` carries. Exported for the tests of what may be sent. */
-export function notificationText(kind: NotificationKind, key?: string): string {
-  return TEMPLATES[kind].text(key);
+export function notificationText(kind: NotificationKind, key?: string, tool?: string): string {
+  return TEMPLATES[kind].text(key, tool);
+}
+
+/** A tool's name as plain short text: nothing but what a name is made of. */
+function plainTool(tool: string): string {
+  return tool.replace(/[^A-Za-z0-9_.:-]/g, "?").slice(0, 60);
 }
 
 export interface NotifyRequest {
@@ -86,6 +100,11 @@ export interface NotifyRequest {
   sessionId?: string;
   /** `owner/repo#number` of the session, named in the "waiting" text. Nothing else about the item is sent. */
   key?: string;
+  /**
+   * The request of an `approval` notification. Only the tool's name is ever sent. A tap opens
+   * the request where it is answered: the chat, or the session's page for a terminal.
+   */
+  approval?: { id: string; tool: string; source: "chat" | "terminal" };
 }
 
 export type NotifyOutcome =
@@ -180,7 +199,8 @@ export class NtfyNotifier {
   /** The limits. True when the notification may be sent now, and then counts as sent. */
   private admit(request: NotifyRequest): NotifyOutcome | undefined {
     const now = this.now();
-    const slot = `${request.kind}:${request.sessionId ?? ""}`;
+    // Each request is its own: two requests in a minute are two notifications.
+    const slot = `${request.kind}:${request.sessionId ?? ""}:${request.approval?.id ?? ""}`;
     const last = this.lastSent.get(slot);
     if (last !== undefined && now - last < SESSION_KIND_INTERVAL_MS) {
       this.counts.throttled += 1;
@@ -218,10 +238,14 @@ export class NtfyNotifier {
       return refused;
     }
     const template = TEMPLATES[request.kind];
-    const click =
+    const work =
       request.sessionId === undefined
         ? `${this.options.publicOrigin}/`
         : `${this.options.publicOrigin}/work/${encodeURIComponent(request.sessionId)}`;
+    const click =
+      request.approval === undefined || request.sessionId === undefined
+        ? work
+        : `${work}${request.approval.source === "chat" ? "/chat" : ""}#approval-${encodeURIComponent(request.approval.id)}`;
     try {
       const response = await this.fetchFn(
         ntfyUrl(this.options.baseUrl, `/${encodeURIComponent(topic)}`),
@@ -236,7 +260,10 @@ export class NtfyNotifier {
             Tags: template.tags,
             Click: click,
           },
-          body: template.text(request.key),
+          body: template.text(
+            request.key,
+            request.approval === undefined ? undefined : plainTool(request.approval.tool),
+          ),
           cache: "no-store",
           redirect: "error",
           signal: AbortSignal.timeout(this.options.timeoutMs ?? REQUEST_TIMEOUT_MS),

@@ -4,6 +4,8 @@
  * SQLite or a WebSocket without it (service.ts calls it once, for both).
  */
 import {
+  APPROVAL_COMMAND_MAX_BYTES,
+  APPROVAL_PATH_MAX_BYTES,
   CHAT_DIFF_MAX_BYTES,
   CHAT_INPUT_SUMMARY_MAX_BYTES,
   CHAT_OUTPUT_SUMMARY_MAX_BYTES,
@@ -84,13 +86,19 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
         id: clean(safe.id, MAX_SHORT_BYTES),
         output_summary: clean(safe.output_summary, CHAT_OUTPUT_SUMMARY_MAX_BYTES),
       };
-    case "permission_request":
+    case "permission_request": {
+      // Holt names the request itself (service.ts); one the runner names is dropped.
+      const { command, file_path: path, diff } = safe;
       return {
-        ...safe,
+        type: safe.type,
         id: clean(safe.id, MAX_SHORT_BYTES),
         tool: clean(safe.tool, MAX_SHORT_BYTES),
         input_summary: clean(safe.input_summary, CHAT_INPUT_SUMMARY_MAX_BYTES),
+        ...(command === undefined ? {} : { command: clean(command, APPROVAL_COMMAND_MAX_BYTES) }),
+        ...(path === undefined ? {} : { file_path: clean(path, APPROVAL_PATH_MAX_BYTES) }),
+        ...(diff === undefined ? {} : { diff: clean(diff, CHAT_DIFF_MAX_BYTES) }),
       };
+    }
     case "status":
       return { ...safe, state: clean(safe.state, 40) };
     case "error":

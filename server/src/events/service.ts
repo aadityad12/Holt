@@ -5,7 +5,8 @@
  *
  * The state follows these rules and no others:
  *
- *   Notification, PermissionRequest   the agent needs the owner: `waiting`
+ *   Notification, PermissionRequest   the agent needs the owner: `waiting` (only `Notification`
+ *                                     sends a phone notification from here)
  *   Stop                              the agent finished its turn and sits at its
  *                                     prompt: `waiting`. Claude Code runs `Stop`
  *                                     after every turn, not when the process ends, so
@@ -50,7 +51,9 @@ const EFFECTS: Readonly<
   Record<AgentEventName, { status: "waiting" | "running"; notify?: NotificationKind }>
 > = {
   Notification: { status: "waiting", notify: "waiting" },
-  PermissionRequest: { status: "waiting", notify: "waiting" },
+  // The permission request is told separately (`POST /internal/permission-request`),
+  // and that is what notifies: "Approval needed", with the tool and the project.
+  PermissionRequest: { status: "waiting" },
   // Claude Code runs Stop after every turn while the process sits at its prompt.
   // A genuine exit is detected by SessionManager.observe and sends "finished".
   Stop: { status: "waiting", notify: "waiting" },

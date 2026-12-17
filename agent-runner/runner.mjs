@@ -52,7 +52,12 @@ export function refusal(config) {
   return undefined;
 }
 
-/** The claude arguments of a mode. `pair` and `own` ask the host; `own` also loses its write tools. */
+/**
+ * The claude arguments of a mode. Every mode asks the host (Holt, and through it the owner's
+ * phone) for what its permission mode does not already allow, and nothing is ever answered
+ * on the owner's behalf. `draft` accepts file edits and asks for the rest; `pair` and `own`
+ * ask for everything; `own` also loses its write tools.
+ */
 export function buildArgs(config) {
   const args = [
     "--print",
@@ -60,12 +65,8 @@ export function buildArgs(config) {
     "--output-format=stream-json",
     "--verbose",
   ];
-  if (config.mode === "draft") {
-    args.push("--permission-mode", "acceptEdits", "--permission-prompts", "none");
-  } else {
-    args.push("--permission-mode", "manual", "--permission-prompts", "host");
-    args.push("--permission-prompt-tool", "stdio");
-  }
+  args.push("--permission-mode", config.mode === "draft" ? "acceptEdits" : "manual");
+  args.push("--permission-prompts", "host", "--permission-prompt-tool", "stdio");
   if (config.mode === "own") args.push("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit");
   return [...args, ...(config.args ?? [])];
 }
@@ -94,6 +95,28 @@ function diffOf(name, input) {
     ...lines(e?.new_string, "+"),
   ]);
   return cap([`--- ${input.file_path}`, `+++ ${input.file_path}`, ...body].join("\n"));
+}
+
+/** The path an edit, write or read is about, or undefined. */
+function pathOf(input) {
+  if (!input || typeof input !== "object") return undefined;
+  for (const key of ["file_path", "path", "notebook_path"]) {
+    if (typeof input[key] === "string" && input[key] !== "") return input[key];
+  }
+  return undefined;
+}
+
+/** What the owner is shown of a request: the command, the path and the diff, when there are any. */
+function displayOf(name, input) {
+  const shown = {};
+  if (input && typeof input === "object" && typeof input.command === "string") {
+    shown.command = cap(input.command);
+  }
+  const file = pathOf(input);
+  if (file !== undefined) shown.file_path = cap(file);
+  const diff = diffOf(name, input);
+  if (diff !== undefined) shown.diff = diff;
+  return shown;
 }
 
 /** Events for one JSON line of claude's output. `pending` holds permission requests by id. */
@@ -147,6 +170,7 @@ export function mapLine(msg, pending) {
       id: msg.request_id,
       tool: msg.request.tool_name,
       input_summary: cap(plain(msg.request.input)),
+      ...displayOf(msg.request.tool_name, msg.request.input),
     };
     return [ask, { type: "status", state: "waiting" }];
   }

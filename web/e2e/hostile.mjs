@@ -123,6 +123,7 @@ export const hostileBodies = {
   },
   "/api/sessions": { max_sessions: 2, providers: [], sessions: [session] },
   [`/api/sessions/${HOSTILE_SESSION}`]: { session },
+  [`/api/sessions/${HOSTILE_SESSION}/approvals`]: { approvals: [] },
   "/api/history": {
     entries: [
       {

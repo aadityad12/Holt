@@ -229,6 +229,7 @@ describe("[sessions] and [providers.*] in the config", () => {
       max_sessions: 3,
       pair_unattended_stop_minutes: 30,
       pending_attach_timeout_seconds: 60,
+      approval_timeout_minutes: 30,
       briefings_dir: "/srv/holt/briefings",
       archive_dir: "/var/lib/holt/archive",
       poll_interval_ms: 2000,
