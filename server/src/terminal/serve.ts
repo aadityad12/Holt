@@ -60,7 +60,17 @@ function sinkOf(socket: WebSocket): ViewerSink {
     },
     sendBinary(data, flushed) {
       if (socket.readyState === socket.OPEN) {
-        socket.send(data, { binary: true }, flushed === undefined ? undefined : () => flushed());
+        socket.send(
+          data,
+          { binary: true },
+          flushed === undefined
+            ? undefined
+            : (err) => {
+                if (err == null) {
+                  flushed();
+                }
+              },
+        );
       }
     },
     bufferedAmount: () => socket.bufferedAmount,

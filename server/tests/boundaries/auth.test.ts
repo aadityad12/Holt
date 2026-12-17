@@ -45,6 +45,7 @@ const ROUTES = [
   "GET /api/workspaces",
   "GET /audit",
   "GET /healthz",
+  "GET /metrics",
   "GET /pair",
   "GET /pair.js",
   "GET /ws/owner-shell",

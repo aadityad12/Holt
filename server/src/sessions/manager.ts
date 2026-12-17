@@ -113,6 +113,12 @@ export interface SessionManagerOptions {
   onUnattendedWarning?: (session: SessionDto) => void;
   /** Called when a session genuinely exits (`status === "exited"`) with no viewer attached. */
   onFinished?: (session: SessionDto) => void;
+  /** Called once per session start when the first byte of PTY output arrives. */
+  onStartToFirstOutput?: (observation: {
+    provider: string;
+    mode: SessionMode;
+    durationSeconds: number;
+  }) => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
 
@@ -123,6 +129,8 @@ const MAX_LISTED_SESSIONS = 200;
 const MAX_REASON_CHARS = 300;
 /** How long before an unattended session is stopped its owner is warned. */
 export const UNATTENDED_WARNING_MS = 5 * 60_000;
+/** Pending first-output timers older than this are dropped without recording into +Inf. */
+export const PENDING_FIRST_OUTPUT_TTL_MS = 120_000;
 
 function shortText(text: string): string {
   return redactText(text)
@@ -230,6 +238,11 @@ export class SessionManager {
   private readonly ownChecked = new Map<string, number>();
   /** Unattended sessions whose warning was sent, until a viewer comes back or they end. */
   private readonly warned = new Set<string>();
+  /** Accepted starts waiting for the first byte of PTY output. */
+  private readonly pendingFirstOutput = new Map<
+    string,
+    { startedAtNs: bigint; startedAtMs: number; provider: string; mode: SessionMode }
+  >();
   /** The hook tokens of the sessions. */
   private readonly tokens: SessionTokens;
   private ticking = false;
@@ -276,6 +289,44 @@ export class SessionManager {
   /** Number of viewers currently attached to `id`. */
   viewerCount(id: string): number {
     return this.viewers.get(id)?.size ?? 0;
+  }
+
+  /** Number of session starts currently awaiting their first PTY output byte. */
+  get pendingFirstOutputCount(): number {
+    return this.pendingFirstOutput.size;
+  }
+
+  private pruneStalePendingFirstOutput(nowMs = this.now()): void {
+    const cutoff = nowMs - PENDING_FIRST_OUTPUT_TTL_MS;
+    for (const [id, entry] of this.pendingFirstOutput) {
+      if (entry.startedAtMs < cutoff) {
+        this.pendingFirstOutput.delete(id);
+      }
+    }
+  }
+
+  /**
+   * Records the first PTY output byte for `id`, once per session start.
+   * Safe to call repeatedly or for sessions without a pending start timer.
+   * Entries older than `PENDING_FIRST_OUTPUT_TTL_MS` are dropped without observing.
+   */
+  noteFirstOutput(id: string): void {
+    const nowMs = this.now();
+    const pending = this.pendingFirstOutput.get(id);
+    this.pruneStalePendingFirstOutput(nowMs);
+    if (pending === undefined || nowMs - pending.startedAtMs > PENDING_FIRST_OUTPUT_TTL_MS) {
+      return;
+    }
+    this.pendingFirstOutput.delete(id);
+    const durationSeconds = Math.max(
+      0,
+      Number(process.hrtime.bigint() - pending.startedAtNs) / 1e9,
+    );
+    this.options.onStartToFirstOutput?.({
+      provider: pending.provider,
+      mode: pending.mode,
+      durationSeconds,
+    });
   }
 
   // --- start ---------------------------------------------------------------
@@ -349,6 +400,8 @@ export class SessionManager {
       );
     }
 
+    const startedAtNs = process.hrtime.bigint();
+    const startedAtMs = this.now();
     const id = this.newId();
     this.starting.add(slot);
     let briefingDir: string;
@@ -412,22 +465,36 @@ export class SessionManager {
       this.starting.delete(slot);
     }
 
-    if (mode === "draft") {
-      try {
-        await this.launch(id);
-      } catch (error) {
-        const reason = `the agent could not be started: ${plainReason(error)}`;
-        this.finish(id, "ended", "start_failed", null);
-        // As the other ways a start ends without a session: nothing of it stays.
-        await this.discardBriefing(slug);
-        return this.refuse(502, reason, context, detail);
+    this.pendingFirstOutput.set(id, {
+      startedAtNs,
+      startedAtMs,
+      provider: provider.name,
+      mode,
+    });
+    let keepPending = false;
+    try {
+      if (mode === "draft") {
+        try {
+          await this.launch(id);
+        } catch (error) {
+          const reason = `the agent could not be started: ${plainReason(error)}`;
+          this.finish(id, "ended", "start_failed", null);
+          // As the other ways a start ends without a session: nothing of it stays.
+          await this.discardBriefing(slug);
+          return this.refuse(502, reason, context, detail);
+        }
+      }
+      if (this.stopping.has(id) || this.row(id)?.status === "ended") {
+        return this.refuse(409, "the session stopped while starting", context, detail);
+      }
+      this.record("session.start", context, "ok", id, { ...detail, session_id: id });
+      keepPending = true;
+      return { ok: true, session: this.get(id)! };
+    } finally {
+      if (!keepPending) {
+        this.pendingFirstOutput.delete(id);
       }
     }
-    if (this.stopping.has(id) || this.row(id)?.status === "ended") {
-      return this.refuse(409, "the session stopped while starting", context, detail);
-    }
-    this.record("session.start", context, "ok", id, { ...detail, session_id: id });
-    return { ok: true, session: this.get(id)! };
   }
 
   /** Removes the exported briefing of a start that did not go on. Best effort. */
@@ -749,6 +816,7 @@ export class SessionManager {
     }
     this.ticking = true;
     try {
+      this.pruneStalePendingFirstOutput();
       this.expirePending();
       await this.expireUnattended();
       await this.pollStatuses();
@@ -1087,6 +1155,8 @@ export class SessionManager {
     this.viewers.delete(id);
     this.ownChecked.delete(id);
     this.warned.delete(id);
+    this.pendingFirstOutput.delete(id);
+    this.pruneStalePendingFirstOutput();
     return row;
   }
 

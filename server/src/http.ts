@@ -17,6 +17,7 @@ import {
   createRequestRules,
   DENY_ALL_RULES,
   isApiRequest,
+  isMetricsRequest,
   RefusalAudit,
   routeAccess,
   type RequestRules,
@@ -32,7 +33,13 @@ import {
   type RunAgainServices,
 } from "./dispatch/routes.js";
 import type { IdentityCheck } from "./identity/identity.js";
+import {
+  countActiveSessionRows,
+  createHoltMetrics,
+  isoTimestampToUnixSeconds,
+} from "./holt-metrics.js";
 import { knownErrorCode } from "./logger.js";
+import { registerMetricsRoute, type MetricsServices } from "./metrics/routes.js";
 import {
   createOwnerShellGate,
   registerOwnerShellApi,
@@ -106,6 +113,8 @@ export interface AppDependencies {
   runAgain?: RunAgainServices;
   /** The terminals of the agent sessions. Without them, no /ws/terminal route. */
   terminal?: TerminalServices;
+  /** Prometheus metrics registry and route options. */
+  metrics?: MetricsServices;
   /** The owner shell. Without it, no owner-shell route; when turned off, its routes answer 404. */
   ownerShell?: OwnerShellServices;
 }
@@ -184,6 +193,17 @@ export function buildApp(deps: AppDependencies): HoltApp {
   const webStatic =
     deps.webDistDir !== undefined ? createWebStaticHandler(deps.webDistDir) : undefined;
   const hasWebApp = webStatic !== undefined;
+  const defaultMetrics =
+    deps.metrics === undefined
+      ? createHoltMetrics({
+          db: deps.db,
+          wsViewers: () => deps.terminal?.hub.totalViewers() ?? 0,
+          sessionsRunning: () => countActiveSessionRows(deps.db),
+          lastSyncTimestampSeconds: () =>
+            isoTimestampToUnixSeconds(deps.scout?.sync.status().last_ok_at),
+        })
+      : undefined;
+  const metricsServices: MetricsServices = deps.metrics ?? { registry: defaultMetrics!.registry };
 
   const rules: RequestRules =
     signIn === undefined
@@ -261,13 +281,14 @@ export function buildApp(deps: AppDependencies): HoltApp {
   // route cannot drop them. The baseline CSP is always sent; a route's own CSP
   // is sent next to it, never in its place.
   app.addHook("onRequest", async (request, reply) => {
-    applySecurityHeaders(reply, isApiRequest(request));
+    const noStore = isApiRequest(request) || isMetricsRequest(request);
+    applySecurityHeaders(reply, noStore);
     // Route-scoped onSend hooks run after the one below, and a raw reply skips
     // it, so the headers are also enforced where they are written.
-    enforceSecurityHeadersAtWrite(reply.raw, isApiRequest(request));
+    enforceSecurityHeadersAtWrite(reply.raw, noStore);
   });
   app.addHook("onSend", async (request, reply, payload) => {
-    applySecurityHeaders(reply, isApiRequest(request));
+    applySecurityHeaders(reply, isApiRequest(request) || isMetricsRequest(request));
     return payload;
   });
 
@@ -410,7 +431,17 @@ export function buildApp(deps: AppDependencies): HoltApp {
         });
         sockets.addHook("onRequest", signInGate);
         if (terminal !== undefined) {
-          registerTerminalRoute(sockets, { ...terminal, connections });
+          registerTerminalRoute(sockets, {
+            ...terminal,
+            ...(terminal.onReconnectReplay === undefined && defaultMetrics !== undefined
+              ? {
+                  onReconnectReplay: (seconds) => {
+                    defaultMetrics.recordReconnectReplay(seconds);
+                  },
+                }
+              : {}),
+            connections,
+          });
         }
         if (ownerShell !== undefined && ownerShellGate !== undefined) {
           registerOwnerShellRoute(sockets, {
@@ -431,6 +462,10 @@ export function buildApp(deps: AppDependencies): HoltApp {
     pages.addHook("onRequest", signInGate);
     registerAuditPage(pages, deps.db);
     registerPairPage(pages, { redirectTo: hasWebApp ? "/" : "/audit" });
+    registerMetricsRoute(pages, {
+      ...metricsServices,
+      ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+    });
     if (webStatic !== undefined) {
       pages.get("/", async (request, reply) => {
         return webStatic.serveIndex(request, reply) ?? reply.code(404).send({ error: "not_found" });

@@ -12,7 +12,16 @@ const PRECACHE_ASSETS = [
 ];
 const PRECACHE_SET = new Set(PRECACHE_ASSETS);
 
-const EXCLUDED_PREFIXES = ["/api", "/ws", "/audit", "/pair", "/pair.js", "/healthz", "/sw.js"];
+const EXCLUDED_PREFIXES = [
+  "/api",
+  "/ws",
+  "/audit",
+  "/pair",
+  "/pair.js",
+  "/healthz",
+  "/metrics",
+  "/sw.js",
+];
 
 function safeDecode(pathname) {
   try {

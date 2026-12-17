@@ -68,6 +68,8 @@ function matchesReservedPrefix(lowerPath: string): boolean {
     lowerPath.startsWith("/pair.js/") ||
     lowerPath === "/healthz" ||
     lowerPath.startsWith("/healthz/") ||
+    lowerPath === "/metrics" ||
+    lowerPath.startsWith("/metrics/") ||
     lowerPath.startsWith("/sw.js/")
   );
 }
