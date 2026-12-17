@@ -31,6 +31,10 @@ vi.mock("../src/terminal/TerminalView.js", async () => {
   };
 });
 
+vi.mock("../src/components/ChatView.js", () => ({
+  ChatView: () => <div data-testid="chat-view" />,
+}));
+
 const ID = "holt-0123abcd";
 const AGENT = `/ws/terminal/${ID}`;
 const SHELL = `/ws/owner-shell?sessionId=${ID}`;
@@ -627,4 +631,34 @@ describe("work view: the owner shell tab", () => {
     await openShell();
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Agent" })).toBeNull());
   });
+});
+
+it("switches between chat and terminal while retaining the chat", async () => {
+  serve({ session: session({ kind: "chat" }) });
+  open();
+  const chat = await screen.findByRole("tab", { name: "Chat" });
+  expect(chat.getAttribute("aria-selected")).toBe("true");
+  const chatPanel = screen.getByRole("tabpanel", { name: "Chat" });
+  fireEvent.click(screen.getByRole("tab", { name: "Terminal" }));
+  expect(chatPanel.hidden).toBe(true);
+  expect(screen.getByTestId("chat-view")).toBeTruthy();
+  fireEvent.click(chat);
+  expect(chatPanel.hidden).toBe(false);
+});
+
+it("waits for the session kind before mounting a socket view", async () => {
+  let resolveSession!: (response: Response) => void;
+  vi.stubGlobal("fetch", (url: string) => {
+    if (url === `/api/sessions/${ID}`)
+      return new Promise<Response>((resolve) => {
+        resolveSession = resolve;
+      });
+    return new Promise<Response>(() => undefined);
+  });
+  open();
+  expect(screen.queryByTestId("terminal")).toBeNull();
+  expect(screen.queryByTestId("chat-view")).toBeNull();
+  await act(async () => resolveSession(answer(200, { session: session({ kind: "chat" }) })));
+  expect(await screen.findByTestId("chat-view")).toBeTruthy();
+  expect(terminals.has(AGENT)).toBe(false);
 });

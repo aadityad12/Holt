@@ -306,6 +306,25 @@ export function pickProvider(
   return providers.find((provider) => providerSupportsMode(provider, mode));
 }
 
+/** The first provider that may run a chat session of this mode (`claude` only). */
+export function pickChatProvider(
+  mode: SessionMode,
+  providers: readonly SessionProviderDto[],
+): SessionProviderDto | undefined {
+  return providers.find(
+    (provider) => provider.chat === true && providerSupportsMode(provider, mode),
+  );
+}
+
+/** Where a session opens: the chat view for a chat session, else the terminal view. */
+export function sessionWorkPath(session: {
+  id: string;
+  kind?: "terminal" | "chat" | undefined;
+}): string {
+  const base = `/work/${encodeURIComponent(session.id)}`;
+  return session.kind === "chat" ? `${base}/chat` : base;
+}
+
 export function unavailableProviderNote(
   mode: SessionMode,
   sessions: SessionsResponse | null,

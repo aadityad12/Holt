@@ -297,6 +297,8 @@ export async function fetchSessions(options: FetchStatusOptions = {}): Promise<S
 export interface PostSessionBody {
   key: string;
   provider: string;
+  /** `chat` for a chat session; a terminal session when left out. */
+  kind?: "terminal" | "chat";
 }
 
 export async function postSession(

@@ -76,6 +76,11 @@ STATUS=unchanged
 NEED_APT_UPDATE=0
 APT_UPDATED_ONCE=0
 WARNINGS=()
+# Set by step_bridge when agent-chat-broker changed: a running holt-chat.service
+# keeps the old one until it restarts, and a restart ends the chat sessions.
+CHAT_BROKER_CHANGED=0
+CHAT_BROKER_INSTALLED=/usr/local/libexec/holt/agent-chat-broker
+CHAT_UNIT=/etc/systemd/system/holt-chat.service
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -468,6 +473,7 @@ step_folders() {
   # The tmux socket of the agent sessions. Only agent can enter, and agentctl
   # checks this again before every start.
   ensure_dir /srv/holt/tmux agent agent 700
+  ensure_dir /srv/holt/chat agent agent 700
   # Raw terminal transcripts. agent owns them (0700) so holt cannot read the
   # text; Holt receives a copy only through `agentctl export-transcript`.
   # Not under /home/agent: holt.service has ProtectHome=yes, and that command
@@ -544,6 +550,12 @@ step_bridge() {
   # run any subcommand of agentctl as agent inside holt.service's cgroup, and
   # must not be able to run an arbitrary program there.
   ensure_file "$FILES_DIR/agent-exec" /usr/local/libexec/holt/agent-exec root root 0755
+  # What `agentctl chat-start` runs as agent for a chat session (#21): the runner that
+  # drives the unmodified claude CLI. Root's file, so the agent cannot change it; like
+  # agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
+  ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
+  cmp -s "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" || CHAT_BROKER_CHANGED=1
+  ensure_file "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" root root 0755
   # The Claude Code hook of the agent sessions (managed settings name it, below):
   # root's file, so the agent cannot change what it sends or where.
   ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755
@@ -591,12 +603,32 @@ step_workspaces() {
 # (docs/operations.md).
 step_holt_service() {
   local unit=/etc/systemd/system/holt.service reload=0
+  local chat_changed=$CHAT_BROKER_CHANGED chat_active=0
   ensure_dir /opt/holt root root 755
   ensure_dir /opt/holt/app root root 755
   refuse_symlink "$unit"
   cmp -s "$SYSTEMD_FILES_DIR/holt.service" "$unit" || reload=1
   ensure_file "$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644
+  refuse_symlink "$CHAT_UNIT"
+  cmp -s "$SYSTEMD_FILES_DIR/holt-chat.service" "$CHAT_UNIT" || {
+    reload=1
+    chat_changed=1
+  }
+  ! systemctl is-active --quiet holt-chat || chat_active=1
+  ensure_file "$SYSTEMD_FILES_DIR/holt-chat.service" "$CHAT_UNIT" root root 0644
   ((reload == 0)) || systemctl daemon-reload
+  # Never restarted from here: that would end every chat session.
+  if ((chat_active && chat_changed)); then
+    WARNINGS+=("holt-chat.service or agent-chat-broker changed: 'sudo systemctl restart holt-chat' applies it and ends the running chat sessions")
+  fi
+  if ! systemctl is-enabled --quiet holt-chat; then
+    systemctl enable holt-chat >/dev/null 2>&1
+    changed
+  fi
+  if ! systemctl is-active --quiet holt-chat; then
+    systemctl start holt-chat
+    changed
+  fi
   ensure_file "$FILES_DIR/holt-admin" /usr/local/bin/holt-admin root root 0755
   # holt can run it; agent is not in group holt, so agent cannot read or run it.
   ensure_dir /usr/local/libexec/holt root root 755

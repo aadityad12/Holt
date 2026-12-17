@@ -1,0 +1,48 @@
+[Unit]
+Description=Holt chat session broker
+Documentation=https://github.com/aadityad12/Holt
+After=network.target
+
+# Chat sessions run in this separate service and access the agent home.
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+SupplementaryGroups=contrib
+ExecStart=/usr/local/libexec/holt/agent-chat-broker
+# A stop ends every session; give the agents a moment to finish writing.
+KillMode=control-group
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+UMask=0077
+Environment=HOME=/home/agent
+Environment=USER=agent
+Environment=LOGNAME=agent
+Environment=LANG=C.UTF-8
+Environment=PATH=/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin
+
+# agent needs no more privilege than it has: nothing here uses sudo or a setuid
+# program, so none may be gained.
+NoNewPrivileges=yes
+ProtectSystem=strict
+# Only the agent's own home is seen of /home, and it is the one place besides the
+# clones and the socket folder that sessions write. The agent's login for Claude
+# Code and Codex is in it.
+ProtectHome=tmpfs
+BindPaths=/home/agent
+ReadWritePaths=/home/agent /srv/holt/oss-contrib /srv/holt/chat
+# Holt's own state is 0700 holt:holt already; make it invisible here as well.
+InaccessiblePaths=/var/lib/holt
+# A /tmp of its own: not Holt's, and not the owner's.
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

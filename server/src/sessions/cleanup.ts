@@ -74,6 +74,7 @@ interface SessionRow {
   repo: string;
   mode: HistoryEntryDto["mode"];
   provider: string;
+  kind: string;
   status: SessionStatus;
   dir: string;
   started_at: string;
@@ -392,7 +393,7 @@ export class SessionCleanup {
     options: PerformOptions,
   ): Promise<CleanupOutcome> {
     const { force, shared, warnings } = options;
-    if (options.stopTmux) {
+    if (options.stopTmux && row.kind !== "chat") {
       try {
         await this.options.runner.stop(row.id);
       } catch (error) {
@@ -403,7 +404,7 @@ export class SessionCleanup {
 
     let raw: string | null = null;
     try {
-      raw = await this.options.runner.exportTranscript(row.id);
+      if (row.kind !== "chat") raw = await this.options.runner.exportTranscript(row.id);
     } catch (error) {
       if (!force) return this.refuse(row, context, 502, messageOf(error));
       warnings.push(warning("transcript not archived", error));
@@ -506,7 +507,9 @@ export class SessionCleanup {
         outcomeNote: note,
       } satisfies HistoryInsert);
       committed = true;
-      if (!keepRaw) {
+      // The chat events of the session (already cleaned of credentials) go with its clone.
+      this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
+      if (!keepRaw && row.kind !== "chat") {
         await this.options.runner.deleteTranscript(row.id).catch(() => undefined);
       }
       this.options.audit({
@@ -583,7 +586,7 @@ export class SessionCleanup {
   private row(id: string): SessionRow | undefined {
     return this.options.db
       .prepare(
-        "SELECT id, key, slug, repo, mode, provider, status, dir, started_at, ended_at, exit_code, " +
+        "SELECT id, key, slug, repo, mode, provider, kind, status, dir, started_at, ended_at, exit_code, " +
           "initial_workspace_status FROM agent_sessions WHERE id = ?",
       )
       .get(id) as SessionRow | undefined;

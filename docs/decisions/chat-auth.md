@@ -1,0 +1,19 @@
+# Chat authentication: Path A
+
+Decision recorded 2026-12-16. Source read on that date: [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance.md).
+
+Under _Can customers offer Claude Code in their products?_:
+
+> **The Claude Code binary must not be modified.** Claude Code must be installed and run as published by Anthropic, and customers may not remove, disable, or restrict any authentication method built into it (including methods that permit signing in with a Claude account or the user's own API key).
+
+Under _Authentication and credential use_:
+
+> **OAuth authentication** is intended exclusively for purchasers of Claude Free, Pro, Max, Ultra, Team, and Enterprise subscription plans and is designed to support ordinary use of Claude Code and other native Anthropic applications.
+>
+> **Developers** building products or services that interact with Claude's capabilities, including those using the Agent SDK, should use API key authentication through Claude Console or a supported cloud provider. Anthropic does not permit third-party developers to offer Claude.ai login into their own applications, or to route requests through Free, Pro, Max, or Ultra plan credentials on behalf of their users. Moreover, developers may not collect, store, or intermediate Claude.ai credentials or session tokens — sign-in to a Claude account must complete through Anthropic's own flow.
+>
+> Nor does it prevent an end user from signing in to the unmodified Claude Code binary with their own Claude subscription, including where a platform hosts Claude Code as described under _Can customers offer Claude Code in their products?_ above.
+
+Path A runs the unmodified Claude Code binary for the owner, using the owner's own subscription or API key. Holt never collects, stores, or intermediates Claude.ai credentials or session tokens. Claude Code's managed settings and Holt's guard hook apply automatically.
+
+On `claude 2.1.346 (Claude Code)`, the verified flags are `--print`, `--input-format=stream-json`, `--output-format=stream-json`, `--verbose`, `--permission-mode` (`manual`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`), `--permission-prompts` (`host` or `none`), and `--disallowed-tools`. `--permission-prompts host` is used together with `--permission-prompt-tool stdio`, a hidden flag in `claude 2.1.346` that `claude --permission-prompts --help` refers to.

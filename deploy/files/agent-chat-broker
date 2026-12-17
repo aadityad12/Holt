@@ -1,0 +1,103 @@
+#!/usr/bin/python3 -I
+"""Private per-connection chat process broker, run only by holt-chat.service."""
+import json
+import os
+import re
+import selectors
+import signal
+import socket
+import stat
+import subprocess
+import threading
+import time
+
+ROOT = '/srv/holt/oss-contrib'
+SOCKET_DIR = '/srv/holt/chat'
+NODE = '/usr/bin/node'
+RUNNER = '/usr/local/libexec/holt/agent-chat-runner'
+
+def checked_directory(path):
+    if not isinstance(path, str) or not path.startswith(ROOT + '/'):
+        raise ValueError('bad directory')
+    name = path[len(ROOT) + 1:]
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,255}', name) or name in ('.', '..') or name.lower() == '.git':
+        raise ValueError('bad directory')
+    root = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+    finally:
+        os.close(root)
+
+def handle(conn):
+    proc = None
+    fd = None
+    sel = None
+    try:
+        header = b''
+        while not header.endswith(b'\n') and len(header) < 4096:
+            part = conn.recv(1)
+            if not part: return
+            header += part
+        msg = json.loads(header)
+        if not isinstance(msg, dict) or not re.fullmatch(r'holt-[0-9a-f]{8}', str(msg.get('session_id', ''))):
+            raise ValueError('bad session')
+        fd = checked_directory(msg.get('dir'))
+        info = os.lstat(RUNNER)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('untrusted runner')
+        env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
+        proc = subprocess.Popen([NODE, '--experimental-detect-module', RUNNER], cwd=f'/proc/self/fd/{fd}', pass_fds=(fd,), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        sel = selectors.DefaultSelector()
+        sel.register(conn, selectors.EVENT_READ, 'socket')
+        sel.register(proc.stdout, selectors.EVENT_READ, 'stdout')
+        while True:
+            events = sel.select(timeout=0.2)
+            if not events and proc.poll() is not None:
+                return
+            for key, _ in events:
+                data = os.read(key.fileobj.fileno(), 65536)
+                if not data:
+                    return
+                if key.data == 'socket':
+                    proc.stdin.write(data)
+                    proc.stdin.flush()
+                else:
+                    conn.sendall(data)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        pass
+    finally:
+        if sel is not None: sel.close()
+        conn.close()
+        if fd is not None: os.close(fd)
+        if proc is not None:
+            for stream in (proc.stdin, proc.stdout):
+                try: stream.close()
+                except OSError: pass
+            # The runner is the leader of a dedicated group shared by its CLI.
+            # Signal the group even if the runner has already exited.
+            try: os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+            else:
+                time.sleep(0.5)
+                try: os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+            proc.wait()
+
+def main():
+    fd = os.open(SOCKET_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise RuntimeError('unsafe socket directory')
+    os.close(fd)
+    path = SOCKET_DIR + '/sock'
+    try: os.unlink(path)
+    except FileNotFoundError: pass
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(path)
+        os.chmod(path, 0o600)
+        server.listen(32)
+        while True:
+            conn, _ = server.accept()
+            threading.Thread(target=handle, args=(conn,), daemon=True).start()
+
+if __name__ == '__main__': main()

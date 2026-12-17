@@ -4,6 +4,7 @@ Run with: python3 -m unittest discover -s deploy/tests
 """
 
 import contextlib
+import ctypes
 import getpass
 import importlib.machinery
 import importlib.util
@@ -11,6 +12,7 @@ import io
 import json
 import os
 import re
+import signal
 import shutil
 import socket
 import stat
@@ -942,7 +944,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-owner-shell|-oss-scout-update)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-owner-shell|-oss-scout-update)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()
@@ -6138,5 +6140,595 @@ systemctl() {
                 self.assertEqual(self.failed(**overrides), expected)
 
 
+CHAT_RUNNER_SOURCE = DEPLOY.parent / "agent-runner" / "runner.mjs"
+NODE_BIN = shutil.which("node")
+
+# A stand-in for the claude CLI: it records its arguments and the lines it is sent, and
+# prints scripted stream-json lines when it is sent a user message.
+FAKE_CLAUDE = r"""#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const log = path.join(__dirname, "claude.log");
+fs.appendFileSync(log, JSON.stringify({ argv: process.argv.slice(2) }) + "\n");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+rl.on("line", (line) => {
+  fs.appendFileSync(log, JSON.stringify({ stdin: JSON.parse(line) }) + "\n");
+  const msg = JSON.parse(line);
+  if (msg.type !== "user") return;
+  const say = (o) => console.log(JSON.stringify(o));
+  if (msg.message.content === "ask") {
+    say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+    return;
+  }
+  say({ type: "system", subtype: "init" });
+  say({ type: "assistant", message: { content: [
+    { type: "thinking", thinking: "hmm" },
+    { type: "text", text: "hello" },
+    { type: "tool_use", id: "t1", name: "Write", input: { file_path: "a", content: "x\ny" } },
+  ] } });
+  say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "done" }], is_error: false }] } });
+  say({ type: "rate_limit_event" });
+  say({ type: "result", subtype: "success", duration_ms: 7, num_turns: 1, total_cost_usd: 0.5 });
+});
+"""
+
+
+def run_chat_runner(
+    directory: Path,
+    config: dict,
+    lines: list[dict],
+    runner: Path = CHAT_RUNNER_SOURCE,
+    pause: float = 0.0,
+) -> tuple[int, list[dict], str, list[dict]]:
+    """Runs the runner on a config and some lines; returns its status, events, stderr and claude's log.
+
+    `pause` is how long to wait between lines, for a line that answers an earlier output.
+    """
+    assert NODE_BIN is not None
+    process = subprocess.Popen(
+        [NODE_BIN, "--experimental-detect-module", str(runner)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        cwd=directory,
+    )
+    assert process.stdin is not None
+    for index, line in enumerate([config, *lines]):
+        if index > 0 and pause:
+            time.sleep(pause)
+        try:
+            process.stdin.write(json.dumps(line) + "\n")
+            process.stdin.flush()
+        except BrokenPipeError:
+            break
+    if pause:
+        time.sleep(pause)
+    try:
+        process.stdin.close()
+    except BrokenPipeError:
+        pass
+    stdout, stderr = process.communicate(timeout=30)
+    events = [json.loads(line) for line in stdout.splitlines() if line]
+    log_path = directory / "claude.log"
+    log = [json.loads(line) for line in log_path.read_text().splitlines()] if log_path.exists() else []
+    return process.returncode, events, stderr, log
+
+
+@unittest.skipIf(NODE_BIN is None, "node is not installed")
+class ChatRunnerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(os.path.realpath(self.tmp.name))
+        self.claude = self.dir / "claude"
+        self.claude.write_text(FAKE_CLAUDE)
+        self.claude.chmod(0o755)
+
+    def config(self, mode: str = "draft", **extra) -> dict:
+        return {"mode": mode, "command": str(self.claude), "args": [], "env": {}, **extra}
+
+    def argv(self, log: list[dict]) -> list[str]:
+        return log[0]["argv"]
+
+    def test_runs_claude_in_its_streaming_json_mode_with_no_prompt_in_the_arguments(self) -> None:
+        status, events, _, log = run_chat_runner(
+            self.dir, self.config("draft"), [{"type": "user_message", "text": "SECRET-PROMPT-TEXT"}]
+        )
+        self.assertEqual(status, 0)
+        argv = self.argv(log)
+        for flag in ["--print", "--input-format=stream-json", "--output-format=stream-json", "--verbose"]:
+            self.assertIn(flag, argv)
+        self.assertNotIn("SECRET-PROMPT-TEXT", " ".join(argv))
+        self.assertIn(
+            {"stdin": {"type": "user", "message": {"role": "user", "content": "SECRET-PROMPT-TEXT"}}}, log
+        )
+
+    def test_turns_what_claude_prints_into_events_and_skips_what_it_does_not_know(self) -> None:
+        status, events, stderr, _ = run_chat_runner(
+            self.dir, self.config(), [{"type": "user_message", "text": "go"}]
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            events,
+            [
+                {"type": "status", "state": "idle"},
+                {"type": "status", "state": "working"},
+                {"type": "assistant_thinking_summary", "summary": "hmm"},
+                {"type": "assistant_text", "text": "hello"},
+                {
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "Write",
+                    "input_summary": '{"file_path":"a","content":"x\\ny"}',
+                    "diff": "--- /dev/null\n+++ a\n+x\n+y",
+                },
+                {"type": "tool_result", "id": "t1", "ok": True, "output_summary": "done"},
+                {"type": "status", "state": "idle"},
+                {"type": "result", "cost": 0.5, "duration": 7, "turns": 1},
+                {"type": "status", "state": "ended"},
+            ],
+        )
+        # The unknown type is named in the log, never its payload.
+        self.assertIn("skipped an event of type rate_limit_event", stderr)
+
+    def test_draft_accepts_edits_and_asks_nobody(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("draft"), [])
+        argv = self.argv(log)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "none")
+        self.assertNotIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
+
+    def test_pair_is_manual_and_asks_the_host(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("pair"), [])
+        argv = self.argv(log)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "manual")
+        self.assertEqual(argv[argv.index("--permission-prompts") + 1], "host")
+        self.assertEqual(argv[argv.index("--permission-prompt-tool") + 1], "stdio")
+        self.assertNotIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
+
+    def test_own_is_manual_and_has_no_edit_or_write_tools(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("own"), [])
+        argv = self.argv(log)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "manual")
+        self.assertIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
+
+    def test_refuses_every_way_to_skip_the_permission_prompts_in_every_mode(self) -> None:
+        bad_args = [
+            ["--dangerously-skip-permissions"],
+            ["--allow-dangerously-skip-permissions"],
+            ["--permission-mode", "bypassPermissions"],
+            ["--permission-mode=bypassPermissions"],
+            ["--permission-mode", "acceptEdits"],
+            ["--permission-mode", "auto"],
+            ["--permission-mode=dontAsk"],
+            ["--permission-prompts", "none"],
+            ["--allowedTools", "Bash"],
+            ["--allowed-tools=Bash"],
+            ["--disallowed-tools="],
+            ["--settings", "{}"],
+            ["--bare"],
+            ["--setting-sources=user"],
+            ["-xp"],
+            ["-p"],
+            ["--print"],
+            ["--output-format", "text"],
+        ]
+        for mode in ["draft", "pair", "own"]:
+            for args in bad_args:
+                with self.subTest(mode=mode, args=args):
+                    status, events, _, log = run_chat_runner(
+                        self.dir, self.config(mode, args=args), []
+                    )
+                    self.assertEqual(status, 2)
+                    self.assertEqual(events[0]["type"], "error")
+                    self.assertEqual(events[-1], {"type": "status", "state": "error"})
+                    # claude was never started.
+                    self.assertEqual(log, [])
+
+    def test_refuses_an_unknown_mode_another_program_and_a_variable_it_does_not_know(self) -> None:
+        for config in [
+            self.config("yolo"),
+            self.config("pair", command="/bin/sh"),
+            self.config("pair", command="claude/../sh"),
+            self.config("pair", command="/usr/bin/../../tmp/claude"),
+            self.config("pair", env={"PATH": "/tmp/evil"}),
+            self.config("pair", env={"HOLT_SESSION_TOKEN": 5}),
+        ]:
+            with self.subTest(config=config):
+                status, events, _, log = run_chat_runner(self.dir, config, [])
+                self.assertEqual(status, 2)
+                self.assertEqual(events[0]["type"], "error")
+                self.assertEqual(log, [])
+
+    def test_passes_the_provider_arguments_after_its_own(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config("pair", args=["--model", "opus"]), [])
+        self.assertEqual(self.argv(log)[-2:], ["--model", "opus"])
+
+    def test_asks_for_permission_and_forwards_the_answer(self) -> None:
+        _, events, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair"),
+            [
+                {"type": "user_message", "text": "ask"},
+                {"type": "permission_response", "id": "req-1", "allow": True},
+                {"type": "permission_response", "id": "never-asked", "allow": True},
+            ],
+            pause=0.4,
+        )
+        self.assertIn(
+            {"type": "permission_request", "id": "req-1", "tool": "Bash", "input_summary": '{"command":"ls"}'},
+            events,
+        )
+        self.assertIn({"type": "status", "state": "waiting"}, events)
+        responses = [entry["stdin"] for entry in log if entry.get("stdin", {}).get("type") == "control_response"]
+        self.assertEqual(
+            responses,
+            [
+                {
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "success",
+                        "request_id": "req-1",
+                        "response": {"behavior": "allow", "updatedInput": {"command": "ls"}},
+                    },
+                }
+            ],
+        )
+
+    def test_denies_with_a_message(self) -> None:
+        _, _, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair"),
+            [
+                {"type": "user_message", "text": "ask"},
+                {"type": "permission_response", "id": "req-1", "allow": False, "message": "no"},
+            ],
+            pause=0.4,
+        )
+        sent = [entry["stdin"] for entry in log if entry.get("stdin", {}).get("type") == "control_response"]
+        self.assertEqual(sent[0]["response"]["response"], {"behavior": "deny", "message": "no"})
+
+    def test_cancel_interrupts_the_turn(self) -> None:
+        _, _, _, log = run_chat_runner(self.dir, self.config(), [{"type": "cancel"}])
+        sent = [entry["stdin"] for entry in log if entry.get("stdin", {}).get("type") == "control_request"]
+        self.assertEqual(sent[0]["request"], {"subtype": "interrupt"})
+
+    def test_runs_as_the_extensionless_file_provision_installs(self) -> None:
+        installed = self.dir / "agent-chat-runner"
+        shutil.copyfile(CHAT_RUNNER_SOURCE, installed)
+        status, events, _, _ = run_chat_runner(
+            self.dir, self.config(), [{"type": "user_message", "text": "go"}], runner=installed
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(events[0], {"type": "status", "state": "idle"})
+        self.assertEqual(events[-1], {"type": "status", "state": "ended"})
+
+    def test_reports_a_claude_that_cannot_be_started(self) -> None:
+        missing = self.dir / "nowhere" / "claude"
+        status, events, _, _ = run_chat_runner(self.dir, self.config(command=str(missing)), [])
+        self.assertEqual(status, 2)
+        self.assertIn("error", [event["type"] for event in events])
+        self.assertEqual(events[-1], {"type": "status", "state": "error"})
+
+    def test_is_small_dependency_free_and_never_uses_a_shell(self) -> None:
+        source = CHAT_RUNNER_SOURCE.read_text()
+        self.assertLess(len(source.splitlines()), 320)
+        imports = re.findall(r"^import .* from \"([^\"]+)\"", source, re.MULTILINE)
+        self.assertTrue(imports)
+        for name in imports:
+            self.assertTrue(name.startswith("node:"), name)
+        self.assertNotIn("shell: true", source)
+        self.assertNotIn("exec(", source)
+        self.assertNotIn("execSync", source)
+        self.assertNotIn("anthropic", source.lower().replace("anthropic-ai", ""))
+
+
+class AgentctlChatStartTest(AgentctlSessionTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.runner_file = os.path.realpath(self.tmp.name) + "/agent-chat-runner"
+        shutil.copyfile(CHAT_RUNNER_SOURCE, self.runner_file)
+        os.chmod(self.runner_file, 0o755)
+        for name, value in [
+            ("CHAT_RUNNER", self.runner_file),
+            ("CHAT_RUNNER_TRUSTED_UIDS", (os.geteuid(),)),
+        ]:
+            patcher = mock.patch.object(agentctl, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def chat_start(self, argv: list[str] | None = None):
+        calls: list[tuple] = []
+        with (
+            mock.patch.object(agentctl, "set_no_new_privs", lambda: calls.append(("no_new_privs",))),
+            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n: calls.append(("exec", d, n))),
+        ):
+            result = self.call(
+                ["chat-start", *(argv if argv is not None else [SESSION, self.root + "/o__r"])],
+                runner=None,
+            )
+        return result, calls
+
+    def test_starts_the_runner_in_the_clone_after_setting_no_new_privs(self) -> None:
+        (code, out, err), calls = self.chat_start()
+        # exec replaces the process, so a return here is the (fake) failure to exec.
+        self.assertEqual((code, out, err), (0, "", ""))
+        self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION)])
+
+    def test_chat_environment_is_fixed(self) -> None:
+        with mock.patch.dict(os.environ, {"HOLT_SECRET": "x", "ANTHROPIC_API_KEY": "y"}):
+            env = agentctl.chat_env(SESSION)
+        self.assertEqual(sorted(env), ["HOLT_SESSION_ID", "HOME", "LANG", "LOGNAME", "PATH", "USER"])
+        self.assertEqual(env["HOLT_SESSION_ID"], SESSION)
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+
+    def test_refuses_bad_names_directories_and_argument_counts(self) -> None:
+        os.symlink(self.root + "/o__r", self.root + "/linked")
+        os.mkdir(self.root + "/o__r/inner")
+        for argv in [
+            [],
+            [SESSION],
+            [SESSION, self.root + "/o__r", "extra"],
+            ["holt-ABCDEFGH", self.root + "/o__r"],
+            ["holt-123", self.root + "/o__r"],
+            ["../../x", self.root + "/o__r"],
+            [SESSION, "/etc"],
+            [SESSION, self.root],
+            [SESSION, self.root + "/linked"],
+            [SESSION, self.root + "/o__r/inner"],
+            [SESSION, self.root + "/o__r/../o__r"],
+            [SESSION, "o__r"],
+            [SESSION, self.root + "/missing"],
+        ]:
+            with self.subTest(argv=argv):
+                (code, _, _), calls = self.chat_start(argv)
+                self.assertIn(code, (1, 2))
+                self.assertEqual(calls, [])
+
+    def test_refuses_a_runner_that_is_not_root_owned_or_is_writable(self) -> None:
+        os.chmod(self.runner_file, 0o775)
+        (code, _, err), calls = self.chat_start()
+        self.assertEqual(code, 1)
+        self.assertIn("nobody else can write", err)
+        self.assertEqual(calls, [])
+        os.chmod(self.runner_file, 0o755)
+        with mock.patch.object(agentctl, "CHAT_RUNNER_TRUSTED_UIDS", (0,) if os.geteuid() != 0 else (1,)):
+            (code, _, _), calls = self.chat_start()
+        self.assertEqual(code, 1)
+        self.assertEqual(calls, [])
+
+    def test_reads_neither_standard_input_nor_the_environment_for_its_arguments(self) -> None:
+        source = AGENTCTL.read_text()
+        body = source[source.index("def cmd_chat_start") : source.index("def cmd_stop")]
+        self.assertNotIn("stdin", body)
+        self.assertNotIn("subprocess", body)
+        self.assertNotIn("os.environ", body)
+        self.assertIn("chat-start", AGENTCTL.read_text().split('"""')[1])
+        self.assertIn("agentctl chat-start", agentctl.USAGE)
+        self.assertIn('"chat-start": cmd_chat_start,', source)
+
+
+class ChatRunnerProvisionTest(unittest.TestCase):
+    def test_installs_the_runner_root_owned_beside_agentctl(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn(
+            'ensure_file "$REPO_ROOT/agent-runner/runner.mjs" '
+            "/usr/local/libexec/holt/agent-chat-runner root root 0755",
+            source,
+        )
+        self.assertTrue(CHAT_RUNNER_SOURCE.exists())
+
+    def test_the_sudoers_rule_does_not_name_the_runner(self) -> None:
+        self.assertNotIn("chat-runner", SUDOERS.read_text())
+        self.assertNotIn("chat-runner", "".join(
+            line for line in SUDOERS.read_text().splitlines() if not line.startswith("#")
+        ))
+
+    def test_the_boundary_check_looks_at_the_runner(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("CHAT_RUNNER=/usr/local/libexec/holt/agent-chat-runner", text)
+        self.assertIn("agent-chat-runner is a regular file, 0755 root:root", text)
+        self.assertIn('expect_fail "holt cannot run agent-chat-runner as agent"', text)
+
+
+class ChatHardeningTest(unittest.TestCase):
+    def test_service_hardening(self) -> None:
+        settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
+        for key, value in {"User": "agent", "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "tmpfs", "BindPaths": "/home/agent", "ProtectSystem": "strict"}.items():
+            self.assertEqual(settings[key], [value])
+        self.assertIn("/srv/holt/chat", settings["ReadWritePaths"][0].split())
+
+    def test_chat_start_refuses_runner_symlink(self) -> None:
+        agentctl = load_script_module("agentctl_chat_test", AGENTCTL)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "runner"
+            target.write_text("runner")
+            link = Path(directory) / "link"
+            link.symlink_to(target)
+            with mock.patch.object(agentctl, "CHAT_RUNNER", str(link)):
+                with self.assertRaises(agentctl.Failure):
+                    agentctl.check_chat_runner()
+
+@unittest.skipIf(NODE_BIN is None, "node is not installed")
+class ChatBrokerTeardownTest(unittest.TestCase):
+    def test_socket_close_and_runner_exit_kill_the_group(self) -> None:
+        # Adopt the runner's orphaned descendants so this test can reap them
+        # even when container PID 1 does not reap children.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1, 0, 0, 0) != 0:
+            self.skipTest("Linux child subreaper unavailable")
+        self.addCleanup(lambda: libc.prctl(36, 0, 0, 0, 0))
+        broker = load_script_module("agent_chat_broker_test", FILES / "agent-chat-broker")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = root / "runner.mjs"
+            runner.write_text('''
+import { spawn } from "node:child_process";
+if (process.argv[2] === "child") {
+  process.on("SIGTERM", () => {});
+  const grandchild = spawn(process.execPath, [process.argv[1], "grandchild"], {stdio: "inherit"});
+  console.log(JSON.stringify({child: process.pid, grandchild: grandchild.pid}));
+  setInterval(() => {}, 1000);
+} else if (process.argv[2] === "grandchild") {
+  process.on("SIGTERM", () => {});
+  setInterval(() => {}, 1000);
+} else {
+  if (process.env.HOLT_CHAT_BROKER !== "1") process.exit(3);
+  spawn(process.execPath, [process.argv[1], "child"], {stdio: "inherit"});
+  setInterval(() => {}, 1000);
+}
+''')
+            runner.chmod(0o755)
+            actual_lstat = os.lstat
+            def trusted(path):
+                info = actual_lstat(path)
+                return type("Info", (), {"st_mode": info.st_mode, "st_uid": 0})()
+            for kill_runner in (False, True):
+                with self.subTest(kill_runner=kill_runner):
+                    path = str(root / "sock")
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                        server.bind(path)
+                        server.listen(1)
+                        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                            client.settimeout(5)
+                            client.connect(path)
+                            conn, _ = server.accept()
+                            with (
+                                mock.patch.object(broker, "NODE", NODE_BIN),
+                                mock.patch.object(broker, "RUNNER", str(runner)),
+                                mock.patch.object(broker, "checked_directory", side_effect=lambda _: os.open(directory, os.O_RDONLY)),
+                                mock.patch.object(broker.os, "lstat", side_effect=trusted),
+                            ):
+                                thread = threading.Thread(target=broker.handle, args=(conn,), daemon=True)
+                                thread.start()
+                                client.sendall(b'{"session_id":"holt-0123abcd","dir":"/ignored"}\n')
+                                data = b""
+                                while not data.endswith(b"\n"):
+                                    chunk = client.recv(4096)
+                                    if not chunk:
+                                        self.fail(f"broker closed connection before sending PIDs (received {data!r})")
+                                    data += chunk
+                                pids = json.loads(data)
+                                if kill_runner:
+                                    os.kill(os.getpgid(pids["child"]), signal.SIGKILL)
+                                else:
+                                    client.close()
+                                thread.join(5)
+                                self.assertFalse(thread.is_alive())
+                                client.close()
+                                for pid in pids.values():
+                                    for _ in range(100):
+                                        try:
+                                            reaped, _ = os.waitpid(pid, os.WNOHANG)
+                                            if reaped == pid: break
+                                        except ChildProcessError:
+                                            break
+                                        time.sleep(0.02)
+                                    with self.assertRaises(ProcessLookupError):
+                                        os.kill(pid, 0)
+                    os.unlink(path)
+
+
+class ChatServiceChangeTest(unittest.TestCase):
+    """provision.sh never restarts holt-chat (that ends the chats): it says so instead."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(os.path.realpath(temporary.name))
+        self.unit = self.tmp / "holt-chat.service"
+        self.broker = self.tmp / "agent-chat-broker"
+        self.state = self.tmp / "state"
+
+    def run_script(self, body: str, functions: tuple[str, ...], **env: str) -> list[str]:
+        stubs = r"""
+set -euo pipefail
+WARNINGS=()
+CHAT_BROKER_CHANGED=${CHAT_BROKER_CHANGED:-0}
+changed() { :; }
+refuse_symlink() { :; }
+ensure_dir() { :; }
+ensure_file() { cmp -s "$1" "$2" || cp "$1" "$2"; }
+visudo() { return 0; }
+systemctl() {
+  case $1 in
+    is-active) [[ ${STUB_ACTIVE:-0} == 1 ]] ;;
+    is-enabled) return 0 ;;
+    *) echo "systemctl $*" ;;
+  esac
+}
+"""
+        variables = (
+            f"SYSTEMD_FILES_DIR={DEPLOY / 'systemd'}\nFILES_DIR={FILES}\n"
+            f"SCRIPT_DIR={DEPLOY}\nREPO_ROOT={DEPLOY.parent}\n"
+            f"CHAT_UNIT={self.unit}\nCHAT_BROKER_INSTALLED={self.broker}\n"
+            "HOLT_HOOK=/dev/null\nHOLT_UNUSED=1\n"
+        )
+        script = stubs + variables + bash_functions(PROVISION, *functions) + body
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, **env},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return [line.replace(str(self.tmp), "TMP") for line in result.stdout.splitlines()]
+
+    def service(self, **env: str) -> list[str]:
+        # The other files this step installs are not under test: they go to /dev/null.
+        body = r"""
+ensure_file() {
+  case $2 in
+    "$CHAT_UNIT") cmp -s "$1" "$2" || cp "$1" "$2" ;;
+  esac
+}
+step_holt_service
+for warning in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "warning: $warning"; done
+"""
+        return self.run_script(body, ("step_holt_service",), **env)
+
+    def test_a_changed_unit_of_a_running_service_is_warned_about_and_not_restarted(self) -> None:
+        self.unit.write_text("[Unit]\nDescription=old\n")
+        output = self.service(STUB_ACTIVE="1")
+        self.assertTrue(any(line.startswith("warning: holt-chat.service") for line in output), output)
+        self.assertIn("restart holt-chat", "\n".join(output))
+        self.assertNotIn("systemctl restart holt-chat", output)
+        self.assertNotIn("systemctl try-restart holt-chat", output)
+        self.assertIn("systemctl daemon-reload", output)
+
+    def test_a_changed_broker_of_a_running_service_is_warned_about(self) -> None:
+        shutil.copy(DEPLOY / "systemd" / "holt-chat.service", self.unit)
+        output = self.service(STUB_ACTIVE="1", CHAT_BROKER_CHANGED="1")
+        self.assertTrue(any(line.startswith("warning: holt-chat.service") for line in output), output)
+
+    def test_nothing_is_said_when_nothing_changed_or_the_service_is_not_running(self) -> None:
+        shutil.copy(DEPLOY / "systemd" / "holt-chat.service", self.unit)
+        self.assertEqual([line for line in self.service(STUB_ACTIVE="1") if line.startswith("warning")], [])
+        self.unit.write_text("old")
+        for env in ({"STUB_ACTIVE": "0"}, {"STUB_ACTIVE": "0", "CHAT_BROKER_CHANGED": "1"}):
+            output = self.service(**env)
+            self.assertEqual([line for line in output if line.startswith("warning")], [], env)
+
+    def test_the_bridge_notes_a_changed_broker_and_not_an_unchanged_one(self) -> None:
+        # Everything but the broker goes through a stub that touches nothing.
+        stub_all = r"""
+ensure_file() {
+  if [[ $2 == "$CHAT_BROKER_INSTALLED" ]]; then cmp -s "$1" "$2" || cp "$1" "$2"; fi
+}
+"""
+        script_body = stub_all + 'step_bridge\necho "changed=$CHAT_BROKER_CHANGED"\n'
+        self.broker.write_text("old")
+        self.assertIn("changed=1", self.run_script(script_body, ("step_bridge",)))
+        self.assertEqual(self.broker.read_bytes(), (FILES / "agent-chat-broker").read_bytes())
+        self.assertIn("changed=0", self.run_script(script_body, ("step_bridge",)))
+
+    def test_the_unit_denies_the_agent_the_holt_state(self) -> None:
+        settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
+        self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
+
+
 if __name__ == "__main__":
     unittest.main()
+

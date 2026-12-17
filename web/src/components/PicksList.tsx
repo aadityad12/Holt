@@ -32,9 +32,11 @@ import {
   modeFromItem,
   modeSessionNote,
   pendingStateForKey,
+  pickChatProvider,
   pickProvider,
   safeGithubRunUrl,
   scalarField,
+  sessionWorkPath,
   snoozedUntilLabel,
   stringField,
   unavailableProviderNote,
@@ -63,6 +65,7 @@ export interface PicksListProps {
     key: string,
     provider: string,
     signal: AbortSignal,
+    kind?: "terminal" | "chat",
   ) => ReturnType<typeof postSession>;
 }
 
@@ -195,6 +198,10 @@ function PickCard({
     sessions === null ? undefined : activeSessionForKey(item.key, item.slug, sessions.sessions);
   const provider =
     sessions === null || mode === undefined ? undefined : pickProvider(mode, sessions.providers);
+  const chatProvider =
+    sessions === null || mode === undefined
+      ? undefined
+      : pickChatProvider(mode, sessions.providers);
 
   const buttonsLocked = pendingState?.kind === "running" || busy || activeSession !== undefined;
   const showLater = actionAllowed("later", enabledActions) && canLaterOrSkip(status);
@@ -296,42 +303,56 @@ function PickCard({
     [item.key, onActionDone, onLater, onSkip, onUnauthorized],
   );
 
-  const startWork = useCallback(async () => {
-    if (provider === undefined || mode === undefined) {
-      return;
-    }
-    const controller = new AbortController();
-    activeControllersRef.current.add(controller);
-    setBusy(true);
-    setActionError(null);
-    try {
-      const runner =
-        onStartWork ?? ((key, prov, signal) => postSession({ key, provider: prov }, { signal }));
-      const outcome = await runner(item.key, provider.name, controller.signal);
-      if (controller.signal.aborted || !mountedRef.current) {
+  const startWork = useCallback(
+    async (kind: "terminal" | "chat") => {
+      const chosen = kind === "chat" ? chatProvider : provider;
+      if (chosen === undefined || mode === undefined) {
         return;
       }
-      navigate(`/work/${encodeURIComponent(outcome.session.id)}`);
-    } catch (error: unknown) {
-      if (controller.signal.aborted || !mountedRef.current) {
-        return;
+      const controller = new AbortController();
+      activeControllersRef.current.add(controller);
+      setBusy(true);
+      setActionError(null);
+      try {
+        const runner =
+          onStartWork ??
+          ((key, prov, signal, startKind) =>
+            postSession(
+              startKind === "chat"
+                ? { key, provider: prov, kind: "chat" }
+                : { key, provider: prov },
+              { signal },
+            ));
+        const outcome =
+          kind === "chat"
+            ? await runner(item.key, chosen.name, controller.signal, "chat")
+            : await runner(item.key, chosen.name, controller.signal);
+        if (controller.signal.aborted || !mountedRef.current) {
+          return;
+        }
+        navigate(sessionWorkPath({ id: outcome.session.id, kind }));
+      } catch (error: unknown) {
+        if (controller.signal.aborted || !mountedRef.current) {
+          return;
+        }
+        if (error instanceof UnauthorizedError) {
+          onUnauthorized?.();
+          return;
+        }
+        if (error instanceof ApiResponseError) {
+          setActionError(error.detail ?? error.message);
+          return;
+        }
+        setActionError("Could not start session.");
+      } finally {
+        activeControllersRef.current.delete(controller);
+        if (!controller.signal.aborted && mountedRef.current) {
+          setBusy(false);
+        }
       }
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized?.();
-        return;
-      }
-      if (error instanceof ApiResponseError) {
-        setActionError(error.detail ?? error.message);
-        return;
-      }
-      setActionError("Could not start session.");
-    } finally {
-      activeControllersRef.current.delete(controller);
-      if (!controller.signal.aborted && mountedRef.current) {
-        setBusy(false);
-      }
-    }
-  }, [item.key, mode, navigate, onStartWork, onUnauthorized, provider]);
+    },
+    [chatProvider, item.key, mode, navigate, onStartWork, onUnauthorized, provider],
+  );
 
   const cancelSkipConfirm = useCallback(() => {
     setSkipConfirm(false);
@@ -449,7 +470,7 @@ function PickCard({
                 return outcome;
               }}
               onStartWork={() => {
-                void startWork();
+                void startWork("terminal");
               }}
             />
           ) : null}
@@ -464,7 +485,7 @@ function PickCard({
 
       <div className="feed-actions pick-actions">
         {activeSession !== undefined ? (
-          <Link to={`/work/${encodeURIComponent(activeSession.id)}`} className="btn-link feed-link">
+          <Link to={sessionWorkPath(activeSession)} className="btn-link feed-link">
             Open work view
           </Link>
         ) : null}
@@ -539,9 +560,19 @@ function PickCard({
             type="button"
             className="btn-primary"
             disabled={buttonsLocked || provider === undefined}
-            onClick={() => void startWork()}
+            onClick={() => void startWork("terminal")}
           >
             {workButtonLabel(mode)}
+          </button>
+        ) : null}
+        {showWork && mode !== undefined && chatProvider !== undefined ? (
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={buttonsLocked}
+            onClick={() => void startWork("chat")}
+          >
+            Start chat
           </button>
         ) : null}
       </div>

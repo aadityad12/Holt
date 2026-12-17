@@ -8,9 +8,11 @@ import Fastify, {
   type FastifyReply,
   type FastifyRequest,
 } from "fastify";
+import { CHAT_MAX_FRAME_BYTES } from "@holt/shared";
 import type { Logger } from "pino";
 import type { AuditFn } from "./audit.js";
 import { registerAuditApi, registerAuditPage } from "./audit-routes.js";
+import { registerChatRoute, type ChatServices } from "./chat/routes.js";
 import { registerPairApi, registerPairPage } from "./auth/pair-routes.js";
 import { PairingLimiter } from "./auth/pairing.js";
 import {
@@ -114,6 +116,8 @@ export interface AppDependencies {
   runAgain?: RunAgainServices;
   /** The terminals of the agent sessions. Without them, no /ws/terminal route. */
   terminal?: TerminalServices;
+  /** The chat of the agent sessions. Without it, no /ws/chat route. */
+  chat?: ChatServices;
   /** Prometheus metrics registry and route options. */
   metrics?: MetricsServices;
   /** The owner shell. Without it, no owner-shell route; when turned off, its routes answer 404. */
@@ -200,7 +204,8 @@ export function buildApp(deps: AppDependencies): HoltApp {
     deps.metrics === undefined
       ? createHoltMetrics({
           db: deps.db,
-          wsViewers: () => deps.terminal?.hub.totalViewers() ?? 0,
+          wsViewers: () =>
+            (deps.terminal?.hub.totalViewers() ?? 0) + (deps.chat?.service.totalViewers() ?? 0),
           sessionsRunning: () => countActiveSessionRows(deps.db),
           lastSyncTimestampSeconds: () =>
             isoTimestampToUnixSeconds(deps.scout?.sync.status().last_ok_at),
@@ -410,11 +415,13 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
     { prefix: "/api" },
   );
-  if (deps.terminal !== undefined || ownerShell !== undefined) {
+  if (deps.terminal !== undefined || ownerShell !== undefined || deps.chat !== undefined) {
     const terminal = deps.terminal;
+    const chat = deps.chat;
     const closeTerminals = (): void => {
       terminal?.hub.closeAll();
       ownerShell?.hub.closeAll();
+      chat?.service.closeAll();
     };
     // Registered before the routes that use it. The request rules run on the
     // upgrade request as on any other, before the socket is accepted.
@@ -431,7 +438,14 @@ export function buildApp(deps: AppDependencies): HoltApp {
     void app.register(
       async (sockets) => {
         await sockets.register(websocket, {
-          options: { maxPayload: TERMINAL_MAX_PAYLOAD, perMessageDeflate: false },
+          // Each route enforces its own, smaller limit on what it reads; this is the largest.
+          options: {
+            maxPayload: Math.max(
+              TERMINAL_MAX_PAYLOAD,
+              chat === undefined ? 0 : CHAT_MAX_FRAME_BYTES,
+            ),
+            perMessageDeflate: false,
+          },
           preClose: function (done) {
             closeTerminals();
             for (const client of this.websocketServer.clients) client.close();
@@ -451,6 +465,9 @@ export function buildApp(deps: AppDependencies): HoltApp {
               : {}),
             connections,
           });
+        }
+        if (chat !== undefined) {
+          registerChatRoute(sockets, { ...chat, connections });
         }
         if (ownerShell !== undefined && ownerShellGate !== undefined) {
           registerOwnerShellRoute(sockets, {

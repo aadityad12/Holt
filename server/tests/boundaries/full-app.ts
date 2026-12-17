@@ -9,6 +9,7 @@ import { request } from "node:http";
 import { join } from "node:path";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 import { afterEach, vi } from "vitest";
+import type { HoltConfig } from "../../src/config.js";
 import { createAudit, type AuditRow } from "../../src/audit.js";
 import { formatPairingCode } from "../../src/auth/codes.js";
 import { createPairingCode } from "../../src/auth/pairing.js";
@@ -25,6 +26,7 @@ import { OWNER_LOGIN, startFakeLocalApi, whoisBody, type FakeLocalApi } from "..
 import { createLogCapture, makeConfig, makeTempDir } from "../helpers.js";
 import { fakeClones, FakeSessionRunner, writeBriefing } from "../session-helpers.js";
 import { FakePtyFactory } from "../terminal-helpers.js";
+import { FakeChatLauncher } from "../chat-helpers.js";
 import { BOUNDARY_PROVIDERS } from "./providers.js";
 
 export const ORIGIN = "https://holt.example.ts.net";
@@ -44,6 +46,12 @@ export interface FullAppOptions {
   git?: GitRunner;
   /** Items the scout data holds, by slug. */
   items?: Record<string, Record<string, unknown>>;
+  /** The mode in the briefing of an item, by slug. Without one, the project is `draft`. */
+  modes?: Record<string, string>;
+  /** Providers added to the boundary tests' own. */
+  providers?: HoltConfig["providers"];
+  /** Settings of the sessions (poll and check intervals, timeouts). */
+  sessions?: Partial<HoltConfig["sessions"]>;
 }
 
 export interface FullApp {
@@ -53,6 +61,8 @@ export interface FullApp {
   webSocket: string;
   agentSocket: string;
   runner: FakeSessionRunner;
+  /** The runners of the chat sessions. */
+  chat: FakeChatLauncher;
   clones: ReturnType<typeof fakeClones>;
   terminalPty: FakePtyFactory;
   ownerPty: FakePtyFactory;
@@ -128,8 +138,8 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     listen: { web_socket: join(root, "web.sock"), agent_socket: join(root, "agent.sock") },
     owner: { tailscale_login: OWNER_LOGIN },
     owner_shell: { enabled: true, unix_user: "boundary" },
-    sessions: { briefings_dir: briefingsDir, archive_dir: archiveDir },
-    providers: BOUNDARY_PROVIDERS,
+    sessions: { briefings_dir: briefingsDir, archive_dir: archiveDir, ...options.sessions },
+    providers: { ...BOUNDARY_PROVIDERS, ...options.providers },
     actions: { enabled: ACT_CONTRACT.actions },
     ntfy: { base_url: "https://ntfy.example", topic: "holt-test" },
   });
@@ -151,11 +161,17 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
   // As after a sync that found no open pull request, so a session can be cleaned up.
   scoutSync.pullRequests = () => [];
   for (const slug of Object.keys(items)) {
-    writeBriefing(briefingsSourceDir, slug);
+    const mode = options.modes?.[slug];
+    writeBriefing(
+      briefingsSourceDir,
+      slug,
+      mode === undefined ? undefined : { summary: "s", mode },
+    );
   }
 
   const publishRuns = { inspected: [] as string[], owner: [] as string[] };
   const runner = new FakeSessionRunner();
+  const chat = new FakeChatLauncher();
   runner.transcriptDir = transcripts;
   const clones = fakeClones();
   const terminalPty = new FakePtyFactory();
@@ -189,6 +205,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     runsPoller,
     agentctl: clones.runner,
     sessionRunner: runner,
+    chatLauncher: chat,
     ptyFactory: terminalPty,
     ownerPtyFactory: ownerPty,
     briefingsSourceDir,
@@ -239,6 +256,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     webSocket: config.listen.web_socket,
     agentSocket: config.listen.agent_socket,
     runner,
+    chat,
     clones,
     terminalPty,
     ownerPty,

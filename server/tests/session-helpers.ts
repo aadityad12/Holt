@@ -203,6 +203,7 @@ export interface SessionSetup {
 
 export interface SessionSetupOptions {
   sessions?: Partial<HoltConfig["sessions"]>;
+  chat?: SessionManagerOptions["chat"];
   providers?: HoltConfig["providers"];
   isAgentRequest?: SessionServices["isAgentRequest"];
   clones?: Partial<WorkspaceStatus>;
@@ -373,6 +374,7 @@ export async function withSessions(
             onUnattended: (session) => {
               unattended.push(session);
             },
+            ...(options.chat === undefined ? {} : { chat: options.chat }),
             ...overrides,
           });
         manager = build();

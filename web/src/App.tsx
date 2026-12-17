@@ -298,7 +298,14 @@ function PicksPage({
   );
 }
 
-function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
+function WorkPage({
+  handleUnauthorized,
+  chat = false,
+}: {
+  handleUnauthorized: () => void;
+  /** `/work/:id/chat`: the chat is the first thing shown. */
+  chat?: boolean;
+}) {
   const { id } = useParams<{ id?: string }>();
   const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
   return (
@@ -317,6 +324,7 @@ function WorkPage({ handleUnauthorized }: { handleUnauthorized: () => void }) {
           key={sessionId}
           sessionId={sessionId}
           onUnauthorized={handleUnauthorized}
+          {...(chat ? { initialKind: "chat" as const } : {})}
           onDrop={(key) => postAction({ key, action: "unpair" })}
           renderPanel={(session) => (
             <WorkBriefing
@@ -832,6 +840,10 @@ function AppShell({
             <Route
               path="/work/:id"
               element={<WorkPage handleUnauthorized={handleUnauthorized} />}
+            />
+            <Route
+              path="/work/:id/chat"
+              element={<WorkPage handleUnauthorized={handleUnauthorized} chat />}
             />
             <Route
               path="/history"
