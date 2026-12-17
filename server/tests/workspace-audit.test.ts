@@ -454,6 +454,40 @@ describe("auditClone: where git connects", () => {
       expect((await found(clone)).map(([, text]) => text)).toContain(detail);
     });
 
+    it.each([
+      ["a parent folder", "https://github.com/../r"],
+      ["a dot as the owner", "https://github.com/./r"],
+      ["an owner that starts with a dash", "https://github.com/-bad/r"],
+      ["a query in the name", "https://github.com/evil?x=/r"],
+      ["a space in the owner", "https://github.com/a b/r"],
+      ["a user name", "https://github.com/user@host/r"],
+      ["a project of dots", "https://github.com/me/.."],
+    ])("refuses a fork with %s", async (_name, url) => {
+      const clone = projectClone();
+      addFork(clone, url);
+      expect((await found(clone)).map(([, text]) => text)).toContain(
+        "is not a github.com fork of the project",
+      );
+    });
+
+    it.each(["promisor", "partialclonefilter"])(
+      "refuses remote.fork.%s, which only origin may have",
+      async (key) => {
+        const clone = projectClone();
+        addFork(clone);
+        git(clone, "config", `remote.fork.${key}`, key === "promisor" ? "true" : "blob:none");
+        expect((await found(clone)).length).toBeGreaterThan(0);
+      },
+    );
+
+    it("matches the fork's name against the folder after the first __ only", async () => {
+      const clone = makeClone(join(makeTempDir(), "o__r"));
+      addFork(clone, "https://github.com/me/x__r");
+      expect((await found(clone)).map(([, text]) => text)).toContain(
+        "is not a github.com fork of the project",
+      );
+    });
+
     it("refuses a fork refspec that keeps anything else", async () => {
       const clone = projectClone();
       git(clone, "remote", "add", "fork", "https://github.com/me/r");

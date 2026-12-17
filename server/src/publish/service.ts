@@ -91,6 +91,8 @@ const ownerctlAnswerSchema = z.union([
     pr_url: z.string(),
     branch: z.string(),
     base: z.string(),
+    /** The owner's GitHub login, for the fork the clone is told about. */
+    login: z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/),
   }),
   z.strictObject({
     ok: z.literal(false),
@@ -100,6 +102,10 @@ const ownerctlAnswerSchema = z.union([
     findings: z.array(z.string()),
   }),
 ]);
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
 
 function plain(text: string, max = MAX_REASON_CHARS): string {
   return redactText(text)
@@ -261,9 +267,10 @@ export class PublishService {
         "gh api user --jq .login",
         `gh api repos/${info.repo}/compare/${base}...<origin/${base}>   (the base is really ${info.repo}'s)`,
         `gh api repos/${login}/${name} --jq .parent.full_name   (then gh repo fork ${info.repo} --clone=false --remote=false, only if you have no fork)`,
-        `holtgit -C ${where} remote add fork https://github.com/${login}/${name}   (or set-url)`,
-        `holtgit … push -u fork ${branch}   (the commit you reviewed; never --force)`,
+        `gh api repos/${info.repo} --jq .default_branch   (the branch is not the project's default branch)`,
+        `holtgit … push fork ${branch}   (the commit you reviewed, from a private git directory; never --force)`,
         `gh pr create --repo ${info.repo} --head ${login}:${branch} --base ${base} --title=<title> --body-file <file>`,
+        `agentctl publish-record ${where} ${info.repo} ${login} ${branch} <head>   (as agent: the remote fork and the tracking, in the clone)`,
       ],
     };
   }
@@ -482,9 +489,18 @@ export class PublishService {
         ...(problems.length === 0 ? {} : { problems: problems.slice(0, MAX_LISTED) }),
       };
     }
-    const result = publishResponseSchema.safeParse({ ...answer.data, key: info.key });
-    const expected = `https://github.com/${info.repo}/pull/`.toLowerCase();
-    if (!result.success || !result.data.pr_url.toLowerCase().startsWith(expected)) {
+    const { login, ...printedResult } = answer.data;
+    const result = publishResponseSchema.safeParse({ ...printedResult, key: info.key });
+    // Exactly one pull request of this project: no other path, query or fragment.
+    const expected = new RegExp(
+      `^https://github\\.com/${escapeRegExp(info.repo)}/pull/[0-9]+$`,
+      "i",
+    );
+    if (
+      !result.success ||
+      !expected.test(printedResult.pr_url) ||
+      !expected.test(result.data.pr_url)
+    ) {
       row("publish.push", "ok");
       row("publish.pr", "error");
       return {
@@ -496,6 +512,18 @@ export class PublishService {
     }
     row("publish.push", "ok");
     row("publish.pr", "ok", { pr_url: result.data.pr_url });
+    // So cleanup and the preview know the commits are on the fork. The pull
+    // request is open: if this fails, only the bookkeeping is missing.
+    try {
+      await this.options.inspector.record(info.dir, {
+        repo: info.repo,
+        login,
+        branch: clone.branch,
+        head: clone.head,
+      });
+    } catch (error) {
+      this.options.logger?.warn({ err: error }, "the clone could not be told about the publish");
+    }
     return { ok: true, result: result.data };
   }
 }

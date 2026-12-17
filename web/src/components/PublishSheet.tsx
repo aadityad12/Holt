@@ -97,6 +97,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [attested, setAttested] = useState(false);
+  const [diffRead, setDiffRead] = useState(false);
   const [check, setCheck] = useState<Check>({ kind: "idle" });
   const [sent, setSent] = useState<Sent>({ kind: "none" });
   const view = useRef(new AbortController());
@@ -190,10 +191,14 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
   if (title.trim() === "") reasons.push("the title is empty");
   if (body.trim() === "") reasons.push("the text is empty");
   if (disclosureMissing !== null) reasons.push("the text must keep the disclosure sentence");
+  if (found.diff_truncated && !diffRead)
+    reasons.push("tick that you have reviewed the full change");
   if (found.requires_attestation && !attested) reasons.push('tick "I wrote this text myself"');
   if (!checked) reasons.push("the text check has not passed");
   const canReview = reasons.length === 0 && found.head !== null;
-  const locked = sent.kind === "sending" || sent.kind === "done";
+  // What is shown to be sent is what is sent: from Review on, the text and the ticks
+  // stay as they are, and "Back" is the way to change them.
+  const locked = sent.kind !== "none";
 
   const send = (): void => {
     if (found.head === null) return;
@@ -274,10 +279,21 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
         <Lines text={found.diff_stat} label="Diff stat" />
         <Lines text={found.diff} label="Full diff" />
         {found.diff_truncated ? (
-          <p className="work-notice" role="note">
-            The diff is longer than can be shown here and was cut. Read the rest in the owner shell
-            before you publish.
-          </p>
+          <div className="work-notice" role="note">
+            <p>
+              The diff is longer than can be shown here and was cut. Read the rest in the owner
+              shell before you publish.
+            </p>
+            <label className="publish-attest">
+              <input
+                type="checkbox"
+                checked={diffRead}
+                disabled={locked}
+                onChange={(event) => setDiffRead(event.target.checked)}
+              />{" "}
+              I understand the diff preview is truncated and have reviewed the full change
+            </label>
+          </div>
         ) : null}
       </section>
 
@@ -286,7 +302,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
           <h3>Facts for your pull request</h3>
           <ul>
             {found.pr_facts.map((fact, index) => (
-              <li key={index}>{fact}</li>
+              <li key={index}>{showHidden(fact)}</li>
             ))}
           </ul>
         </section>
@@ -401,7 +417,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
             <button
               type="button"
               className="btn-primary"
-              disabled={sent.kind === "sending"}
+              disabled={sent.kind === "sending" || !canReview}
               onClick={send}
             >
               {sent.kind === "failed" ? "Try again" : "Publish now"}

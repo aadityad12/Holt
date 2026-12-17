@@ -842,7 +842,8 @@ ensure_scout_checkout() {
   refuse_symlink "$SCOUT_DIR"
   if [[ ! -e $SCOUT_DIR ]]; then
     env GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
-      git clone --quiet --depth 1 --branch main "$SCOUT_REPO_URL" "$SCOUT_DIR"
+      git -c core.hooksPath=/dev/null -c submodule.recurse=false \
+      clone --quiet --depth 1 --branch main "$SCOUT_REPO_URL" "$SCOUT_DIR"
     changed
   fi
   [[ -d $SCOUT_DIR/.git && -f $SCOUT_DIR/scout/__main__.py ]] ||

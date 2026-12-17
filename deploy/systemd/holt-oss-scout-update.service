@@ -10,11 +10,17 @@ After=network-online.target
 [Service]
 Type=oneshot
 UMask=0022
-Environment=HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
-ExecStart=/usr/bin/git -c core.hooksPath=/dev/null -C /opt/oss-scout fetch --depth 1 origin main
-ExecStart=/usr/bin/git -c core.hooksPath=/dev/null -C /opt/oss-scout reset --hard FETCH_HEAD
+Environment=HOME=/nonexistent GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+ExecStart=/usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C /opt/oss-scout fetch --depth 1 origin main
+ExecStart=/usr/bin/git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C /opt/oss-scout reset --hard FETCH_HEAD
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/opt/oss-scout

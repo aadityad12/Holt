@@ -332,7 +332,9 @@ function expectedProject(root: string, expectedRepo: string | undefined): Expect
   const known = folder.includes("__");
   return {
     project: (repo) => !known || cloneFolderName(repo).toLowerCase() === folder,
-    fork: (repo) => !known || folder.endsWith(`__${nameOf(repo)}`),
+    // The part after the owner and "__" is the project's name, so an owner or
+    // project that holds "__" itself cannot make another name pass.
+    fork: (repo) => !known || folder.slice(folder.indexOf("__") + 2) === nameOf(repo),
   };
 }
 
@@ -413,7 +415,10 @@ function distrusted(
   if (section === "remote" && subsection === FORK_REMOTE) {
     if (name === "url") {
       const [, owner, project] = GITHUB_URL.exec(value) ?? [];
-      return owner !== undefined && repository.expected!.fork(`${owner}/${project}`)
+      // A plain owner and name, as origin's: no "..", no leading "-", no query.
+      return owner !== undefined &&
+        isWorkspaceRepo(`${owner}/${project}`) &&
+        repository.expected!.fork(`${owner}/${project}`)
         ? undefined
         : "is not a github.com fork of the project";
     }
@@ -422,7 +427,8 @@ function distrusted(
         ? undefined
         : "does not keep what is fetched under refs/remotes/fork/";
     }
-    return undefined;
+    // The fork is never a partial clone's source: only origin may be.
+    return "is not something the fork remote needs";
   }
   if (section === "remote" && name === "url") {
     return badAddress(value, repository.expected);

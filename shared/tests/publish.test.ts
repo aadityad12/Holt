@@ -15,6 +15,9 @@ describe("publish contracts", () => {
     expect(publishTextRequestSchema.safeParse({ ...request, title: "one\ntwo" }).success).toBe(
       false,
     );
+    for (const bad of ["a\tb", "a\x7fb", "a\u0085b", "a\u2028b", "a\u2029b", "a\0b", "a\rb"]) {
+      expect(publishTextRequestSchema.safeParse({ ...request, title: bad }).success).toBe(false);
+    }
     expect(
       publishTextRequestSchema.safeParse({ ...request, body: "x".repeat(60_001) }).success,
     ).toBe(false);

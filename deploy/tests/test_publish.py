@@ -46,16 +46,29 @@ class FakeSystem:
     of its arguments.
     """
 
-    def __init__(self, module, *, login="me", compare="behind", parents=None, pr_fails=False):
+    def __init__(
+        self,
+        module,
+        *,
+        login="me",
+        compare="behind",
+        parents=None,
+        pr_fails=False,
+        default_branch="main",
+        upstream_branches=None,
+    ):
         self.module = module
         self.login = login
         self.compare = compare
         self.parents = parents
         self.pr_fails = pr_fails
+        self.default_branch = default_branch
+        # Branches the project already has on GitHub, as {name: sha}.
+        self.upstream_branches = upstream_branches or {}
         self.calls: list[dict] = []
         self.forked = False
 
-    def __call__(self, argv, *, env, cwd, input_text=None, timeout=120):
+    def __call__(self, argv, *, env, cwd, input_text=None, timeout=120, pass_fds=()):
         self.calls.append({"argv": list(argv), "env": dict(env), "cwd": cwd, "input": input_text})
         module = self.module
         if argv[0] == module.PYTHON:
@@ -73,6 +86,7 @@ class FakeSystem:
                 capture_output=True,
                 encoding="utf-8",
                 check=False,
+                pass_fds=pass_fds,
             )
         raise AssertionError(f"unexpected command {argv}")
 
@@ -95,6 +109,13 @@ class FakeSystem:
             return subprocess.CompletedProcess(argv, 0, f"{self.login}\n", "")
         if args[0] == "api" and "/compare/" in args[1]:
             return subprocess.CompletedProcess(argv, 0, f"{self.compare}\n", "")
+        if args[0] == "api" and "/git/ref/heads/" in args[1]:
+            name = args[1].split("/git/ref/heads/", 1)[1]
+            if name in self.upstream_branches:
+                return subprocess.CompletedProcess(argv, 0, f"{self.upstream_branches[name]}\n", "")
+            return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
+        if args[0] == "api" and args[1].startswith("repos/") and ".default_branch" in args:
+            return subprocess.CompletedProcess(argv, 0, f"{self.default_branch}\n", "")
         if args[0] == "api" and args[1].startswith("repos/"):
             if self.parents is not None:
                 text = self.parents if not callable(self.parents) else self.parents(self)
@@ -135,14 +156,16 @@ class OwnerctlPublishTest(unittest.TestCase):
             patcher = mock.patch.object(self.ownerctl, name, lambda *a: None)
             patcher.start()
             self.addCleanup(patcher.stop)
-        patcher = mock.patch.object(self.ownerctl, "check_socket_dir", lambda *a: None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for name in ("check_socket_dir", "check_scout_dir"):
+            patcher = mock.patch.object(self.ownerctl, name, lambda *a: None)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         patcher = mock.patch.object(self.ownerctl.os, "umask", lambda *a: 0)
         patcher.start()
         self.addCleanup(patcher.stop)
         self.ownerctl.FORK_WAIT_SECONDS = 0
         self.head = git(self.dir, "rev-parse", "HEAD").strip()
+        self.config_before = Path(self.dir, ".git", "config").read_text()
 
     def request(self, **over) -> dict:
         request = {
@@ -188,6 +211,7 @@ class OwnerctlPublishTest(unittest.TestCase):
                 "pr_url": "https://github.com/octo/widgets/pull/42",
                 "branch": "fix/widget",
                 "base": "main",
+                "login": "me",
             },
         )
         pushes = fake.of("push")
@@ -195,8 +219,8 @@ class OwnerctlPublishTest(unittest.TestCase):
         argv = pushes[0]["argv"]
         private = argv[1].removeprefix("--git-dir=")
         self.assertEqual(argv[0], "/usr/local/bin/holtgit")
-        self.assertEqual(argv[2], f"--work-tree={self.dir}")
-        self.assertEqual(argv[-4:], ["push", "-u", "fork", "fix/widget"])
+        self.assertFalse(any(a.startswith("--work-tree") for a in argv), "a push needs no work tree")
+        self.assertEqual(argv[-3:], ["push", "fork", "fix/widget"])
         self.assertIn("credential.helper=", argv)
         self.assertIn("credential.https://github.com.helper=!/usr/bin/gh auth git-credential", argv)
         self.assertFalse(any(a in ("--force", "-f", "--force-with-lease", "--mirror", "--all") for a in argv))
@@ -207,7 +231,9 @@ class OwnerctlPublishTest(unittest.TestCase):
         self.assertEqual(env["GH_CONFIG_DIR"], "/srv/holt/owner-gh")
         self.assertEqual(env["GIT_CONFIG_GLOBAL"], "/dev/null")
         self.assertEqual(env["GIT_ALLOW_PROTOCOL"], "https")
-        self.assertNotIn(os.path.expanduser("~"), env["HOME"])
+        # A folder of its own, whatever TMPDIR is (it can be under the real home).
+        self.assertNotEqual(os.path.realpath(env["HOME"]), os.path.realpath(os.path.expanduser("~")))
+        self.assertTrue(os.path.basename(env["HOME"]).startswith("ownerctl-publish-"))
         # gh pr create, with the head on the owner's fork.
         create = fake.of("create")[0]["argv"]
         self.assertEqual(
@@ -226,11 +252,10 @@ class OwnerctlPublishTest(unittest.TestCase):
                 "--body-file",
             ],
         )
-        # What stays in the clone: the fork remote and the tracking, nothing else.
-        self.assertEqual(git(self.dir, "remote", "get-url", "fork").strip(), "https://github.com/me/widgets")
-        self.assertEqual(git(self.dir, "remote", "get-url", "origin").strip(), "https://github.com/octo/widgets")
-        self.assertEqual(git(self.dir, "rev-parse", "refs/remotes/fork/fix/widget").strip(), self.head)
-        self.assertEqual(git(self.dir, "config", "branch.fix/widget.remote").strip(), "fork")
+        # ownerctl writes nothing in the clone: `agentctl publish-record` does.
+        self.assertEqual(git(self.dir, "remote").split(), ["origin"])
+        self.assertEqual(git(self.dir, "for-each-ref", "refs/remotes/fork").strip(), "")
+        self.assertEqual(self.config_before, Path(self.dir, ".git", "config").read_text())
 
     def test_checks_run_before_anything_is_sent(self) -> None:
         _, _, fake = self.publish()
@@ -265,7 +290,7 @@ class OwnerctlPublishTest(unittest.TestCase):
         code, answer, fake = self.publish(fake)
         self.assertEqual(code, 0, answer)
         self.assertEqual([c for c in fake.calls if c["argv"][1:3] == ["repo", "fork"]], [])
-        self.assertEqual(git(self.dir, "remote", "get-url", "fork").strip(), "https://github.com/octo/widgets")
+        self.assertEqual(answer["login"], "octo")
         self.assertIn("octo:fix/widget", fake.of("create")[0]["argv"])
 
     def test_makes_a_fork_when_there_is_none_and_waits_for_it(self) -> None:
@@ -303,6 +328,74 @@ class OwnerctlPublishTest(unittest.TestCase):
         code, answer, _ = self.publish()
         self.assertEqual(code, 0, answer)
 
+    def test_the_clone_is_never_touched_and_git_never_runs_in_it(self) -> None:
+        _, _, fake = self.publish()
+        for call in fake.calls:
+            argv = call["argv"]
+            self.assertNotIn("-C", argv)
+            for forbidden in ("remote", "update-ref", "config", "branch", "set-url"):
+                self.assertNotIn(forbidden, argv)
+            if argv[0] == self.ownerctl.HOLTGIT:
+                self.assertTrue(argv[1].startswith("--git-dir="))
+                self.assertNotEqual(argv[1], f"--git-dir={self.dir}/.git")
+        self.assertEqual(git(self.dir, "status", "--porcelain").strip(), "")
+        self.assertEqual(self.config_before, Path(self.dir, ".git", "config").read_text())
+
+    # --- the default branch, from GitHub ---------------------------------------
+
+    def test_refuses_the_default_branch_github_names_even_when_origin_head_is_forged(self) -> None:
+        git(self.dir, "switch", "-q", "-c", "develop")
+        git(self.dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        fake = FakeSystem(self.ownerctl, default_branch="develop")
+        code, answer, fake = self.publish(fake, branch="develop")
+        self.assertEqual(code, 1, answer)
+        self.assertIn("default branch (develop)", answer["reason"])
+        self.assertEqual(fake.of("push"), [])
+        self.assertEqual(fake.of("create"), [])
+        self.assertEqual([c for c in fake.calls if c["argv"][1:3] == ["repo", "fork"]], [])
+
+    def test_refuses_the_default_branch_in_any_case(self) -> None:
+        git(self.dir, "switch", "-q", "-c", "Develop")
+        code, answer, fake = self.publish(
+            FakeSystem(self.ownerctl, default_branch="develop"), branch="Develop"
+        )
+        self.assertEqual(code, 1, answer)
+        self.assertEqual(fake.of("push"), [])
+
+    def test_a_default_branch_that_cannot_be_read_refuses(self) -> None:
+        for named in ("", "../x", "a b"):
+            with self.subTest(named):
+                code, answer, fake = self.publish(FakeSystem(self.ownerctl, default_branch=named))
+                self.assertEqual(code, 1, answer)
+                self.assertEqual(fake.of("push"), [])
+
+    def test_refuses_an_unrelated_branch_that_the_owners_own_project_has(self) -> None:
+        fake = FakeSystem(self.ownerctl, login="octo", upstream_branches={"fix/widget": "a" * 40})
+        code, answer, fake = self.publish(fake)
+        self.assertEqual(code, 1, answer)
+        self.assertIn("not the commit you reviewed", answer["reason"])
+        self.assertEqual(fake.of("push"), [])
+
+    def test_the_owners_own_project_accepts_a_new_branch_and_the_same_commit_again(self) -> None:
+        for upstream in ({}, {"fix/widget": self.head}):
+            with self.subTest(upstream):
+                fake = FakeSystem(self.ownerctl, login="octo", upstream_branches=upstream)
+                code, answer, fake = self.publish(fake)
+                self.assertEqual(code, 0, answer)
+                self.assertEqual(len(fake.of("push")), 1)
+
+    def test_a_fork_is_not_asked_about_existing_branches(self) -> None:
+        fake = FakeSystem(self.ownerctl, upstream_branches={"fix/widget": "a" * 40})
+        code, answer, _ = self.publish(fake)
+        self.assertEqual(code, 0, answer)
+
+    def test_any_failure_after_the_push_still_says_the_branch_is_pushed(self) -> None:
+        with mock.patch.object(self.ownerctl, "open_pull_request", side_effect=ValueError("boom")):
+            code, answer, fake = self.publish()
+        self.assertEqual(code, 1)
+        self.assertTrue(answer["pushed"], answer)
+        self.assertEqual(len(fake.of("push")), 1)
+
     # --- the request ----------------------------------------------------------
 
     def test_refuses_bad_requests_and_runs_nothing(self) -> None:
@@ -317,6 +410,11 @@ class OwnerctlPublishTest(unittest.TestCase):
             "a short head": {"head": "abc"},
             "a head in upper case": {"head": "A" * 40},
             "a newline in the title": {"title": "a\nb"},
+            "a tab in the title": {"title": "a\tb"},
+            "a delete character in the title": {"title": "a\x7fb"},
+            "a next-line character in the title": {"title": "a\u0085b"},
+            "a line separator in the title": {"title": "a\u2028b"},
+            "a paragraph separator in the title": {"title": "a\u2029b"},
             "an empty title": {"title": " "},
             "a title over 256 characters": {"title": "x" * 257},
             "a body over 60,000 characters": {"body": "x" * 60_001},
@@ -410,6 +508,67 @@ class OwnerctlPublishTest(unittest.TestCase):
                 for leftover in ("objects/info/alternates", "info/grafts"):
                     Path(self.dir, ".git", leftover).unlink(missing_ok=True)
 
+    def test_refuses_malformed_or_extra_settings_of_the_fork_remote(self) -> None:
+        good = "+refs/heads/*:refs/remotes/fork/*"
+        cases = {
+            "a parent folder": ("https://github.com/../widgets", good, None),
+            "a dot owner": ("https://github.com/./widgets", good, None),
+            "a dash owner": ("https://github.com/-bad/widgets", good, None),
+            "a query": ("https://github.com/evil?x=/widgets", good, None),
+            "a space": ("https://github.com/a b/widgets", good, None),
+            "a user name": ("https://github.com/user@host/widgets", good, None),
+            "another project": ("https://github.com/me/other", good, None),
+            "a dot project": ("https://github.com/me/..", good, None),
+            "a refspec that climbs out": ("https://github.com/me/widgets", "+refs/heads/*:refs/remotes/fork/../../heads/*", None),
+            "a promisor": ("https://github.com/me/widgets", good, ("promisor", "true")),
+            "a partial clone filter": ("https://github.com/me/widgets", good, ("partialclonefilter", "blob:none")),
+        }
+        for label, (url, fetch, extra) in cases.items():
+            with self.subTest(label):
+                snapshot = Path(self.dir, ".git", "config").read_text()
+                git(self.dir, "remote", "add", "fork", "https://github.com/me/widgets")
+                git(self.dir, "config", "remote.fork.url", url)
+                git(self.dir, "config", "remote.fork.fetch", fetch)
+                if extra:
+                    git(self.dir, "config", f"remote.fork.{extra[0]}", extra[1])
+                code, answer, fake = self.publish()
+                self.assertEqual(code, 1, answer)
+                self.assertTrue(answer["findings"], answer)
+                self.assertEqual(fake.of("push"), [])
+                Path(self.dir, ".git", "config").write_text(snapshot)
+
+    def test_accepts_the_fork_remote_of_an_earlier_publish(self) -> None:
+        git(self.dir, "remote", "add", "fork", "https://github.com/me/widgets")
+        git(self.dir, "config", "remote.fork.fetch", "+refs/heads/*:refs/remotes/fork/*")
+        code, answer, _ = self.publish()
+        self.assertEqual(code, 0, answer)
+
+    def test_refuses_a_symlink_in_place_of_a_folder_of_the_clone(self) -> None:
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.mkdir(elsewhere)
+        os.rename(os.path.join(self.dir, ".git", "refs"), os.path.join(elsewhere, "refs"))
+        os.symlink(os.path.join(elsewhere, "refs"), os.path.join(self.dir, ".git", "refs"))
+        code, answer, fake = self.publish()
+        self.assertEqual(code, 1, answer)
+        self.assertEqual(fake.of("push"), [])
+
+    def test_refuses_a_git_folder_that_is_a_symlink(self) -> None:
+        real = os.path.join(self.tmp, "real-git")
+        os.rename(os.path.join(self.dir, ".git"), real)
+        os.symlink(real, os.path.join(self.dir, ".git"))
+        code, answer, fake = self.publish()
+        self.assertEqual(code, 1, answer)
+        self.assertEqual(fake.of("push"), [])
+
+    def test_all_the_copied_files_share_one_size_budget(self) -> None:
+        index = os.path.getsize(os.path.join(self.dir, ".git", "index"))
+        self.assertGreater(index, 8)
+        with mock.patch.object(self.ownerctl, "MAX_INDEX_BYTES", index - 1):
+            self.assert_refused("too large")
+        Path(self.dir, ".git", "sharedindex.x").write_bytes(b"x" * 100)
+        with mock.patch.object(self.ownerctl, "MAX_INDEX_BYTES", index + 50):
+            self.assert_refused("too large")
+
     def test_refuses_a_dirty_tree_even_with_an_untracked_file(self) -> None:
         Path(self.dir, "notes.txt").write_text("x")
         self.assert_refused("uncommitted changes")
@@ -450,6 +609,40 @@ class OwnerctlPublishTest(unittest.TestCase):
                 Path(self.dir, "m.txt").write_text(message)
                 git(self.dir, "add", "m.txt")
                 git(self.dir, "commit", "-q", "-m", message)
+                head = git(self.dir, "rev-parse", "HEAD").strip()
+                code, answer, fake = self.publish(head=head)
+                self.assertEqual(code, 1, answer)
+                self.assertIn("AI marker or trailer", answer["reason"])
+                self.assertEqual(fake.of("push"), [])
+                git(self.dir, "reset", "-q", "--hard", "HEAD~1")
+
+    def test_refuses_an_ai_marker_in_an_author_or_committer(self) -> None:
+        cases = {
+            "author name": {"GIT_AUTHOR_NAME": "Robot \U0001f916"},
+            "author email": {"GIT_AUTHOR_EMAIL": "generated with@example.invalid"},
+            "committer name": {"GIT_COMMITTER_NAME": "Robot \U0001f916"},
+            "committer email": {"GIT_COMMITTER_EMAIL": "generated with@example.invalid"},
+        }
+        for label, variables in cases.items():
+            with self.subTest(label):
+                Path(self.dir, "a.txt").write_text(label)
+                git(self.dir, "add", "a.txt")
+                env = {
+                    **os.environ,
+                    "GIT_CONFIG_GLOBAL": "/dev/null",
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_AUTHOR_NAME": "t",
+                    "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                    "GIT_COMMITTER_NAME": "t",
+                    "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                    **variables,
+                }
+                subprocess.run(
+                    ["git", "-C", self.dir, "commit", "-q", "-m", "A plain message"],
+                    check=True,
+                    env=env,
+                    capture_output=True,
+                )
                 head = git(self.dir, "rev-parse", "HEAD").strip()
                 code, answer, fake = self.publish(head=head)
                 self.assertEqual(code, 1, answer)
@@ -499,6 +692,77 @@ class OwnerctlPublishTest(unittest.TestCase):
                 self.assertNotIn(forbidden, source)
         self.assertIn("GIT_CONFIG_GLOBAL", source)
         self.assertIn("hooksPath = /dev/null", source)
+
+
+class ScoutDirectoryTest(unittest.TestCase):
+    """ownerctl runs the checker as the owner, so it must be root's, or refuses."""
+
+    def setUp(self) -> None:
+        self.ownerctl = load_script_module("ownerctl_scout", OWNERCTL)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = os.path.realpath(temporary.name)
+        self.scout = os.path.join(self.tmp, "oss-scout")
+        os.makedirs(os.path.join(self.scout, "scout"))
+        for folder in (self.scout, os.path.join(self.scout, "scout")):
+            os.chmod(folder, 0o755)
+
+    def trusting(self, uid: int):
+        return mock.patch.object(self.ownerctl, "SCOUT_TRUSTED_UIDS", (uid,))
+
+    def test_accepts_closed_folders_of_a_trusted_owner(self) -> None:
+        with self.trusting(os.getuid()):
+            self.ownerctl.check_scout_dir(self.scout)
+
+    def test_the_only_trusted_owner_is_root(self) -> None:
+        self.assertEqual(self.ownerctl.SCOUT_TRUSTED_UIDS, (0,))
+        self.assertEqual(self.ownerctl.SCOUT_DIR, "/opt/oss-scout")
+
+    def test_refuses_folders_of_anyone_else(self) -> None:
+        with self.trusting(os.getuid() + 1):
+            with self.assertRaisesRegex(self.ownerctl.PublishFailure, "belong to root"):
+                self.ownerctl.check_scout_dir(self.scout)
+
+    def test_refuses_a_folder_others_can_write(self) -> None:
+        for mode in (0o775, 0o757, 0o777):
+            for which in (self.scout, os.path.join(self.scout, "scout")):
+                with self.subTest(mode=oct(mode), which=which):
+                    os.chmod(which, mode)
+                    with self.trusting(os.getuid()):
+                        with self.assertRaises(self.ownerctl.PublishFailure):
+                            self.ownerctl.check_scout_dir(self.scout)
+                    os.chmod(which, 0o755)
+
+    def test_refuses_a_symlink_in_place_of_either_folder(self) -> None:
+        real = os.path.join(self.tmp, "real")
+        os.rename(os.path.join(self.scout, "scout"), real)
+        os.symlink(real, os.path.join(self.scout, "scout"))
+        with self.trusting(os.getuid()):
+            with self.assertRaises(self.ownerctl.PublishFailure):
+                self.ownerctl.check_scout_dir(self.scout)
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.scout, link)
+        with self.trusting(os.getuid()):
+            with self.assertRaises(self.ownerctl.PublishFailure):
+                self.ownerctl.check_scout_dir(link)
+
+    def test_refuses_a_missing_scout_folder(self) -> None:
+        os.rmdir(os.path.join(self.scout, "scout"))
+        with self.trusting(os.getuid()):
+            with self.assertRaises(self.ownerctl.PublishFailure):
+                self.ownerctl.check_scout_dir(self.scout)
+
+    def test_the_request_cannot_name_the_checkout_or_its_owners(self) -> None:
+        self.assertNotIn("scout_dir", self.ownerctl.REQUEST_KEYS)
+        self.assertNotIn("uid", " ".join(self.ownerctl.REQUEST_KEYS))
+
+    def test_publish_checks_the_checkout_before_running_it(self) -> None:
+        calls = []
+        runner = lambda *a, **k: calls.append(a)  # noqa: E731
+        with mock.patch.object(self.ownerctl, "check_scout_dir", side_effect=self.ownerctl.PublishFailure("no")):
+            with self.assertRaises(self.ownerctl.PublishFailure):
+                self.ownerctl.publish({"clone_path": "x", "repo": "a/b"}, self.tmp, runner)
+        self.assertEqual(calls, [])
 
 
 class AgentctlPublishPreviewTest(unittest.TestCase):
@@ -610,6 +874,116 @@ class AgentctlPublishPreviewTest(unittest.TestCase):
         code, out, err = call_agentctl(["publish-preview", self.dir], agentctl.run_command, self.root)
         self.assertNotEqual(code, 0)
         self.assertIn("grafts", err)
+
+
+class AgentctlPublishRecordTest(unittest.TestCase):
+    """What a clone keeps of a publish, written by agent after ownerctl is done."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = os.path.realpath(temporary.name)
+        self.root = os.path.join(self.tmp, "oss-contrib")
+        os.mkdir(self.root)
+        self.dir = os.path.join(self.root, "octo__widgets")
+        upstream = os.path.join(self.tmp, "upstream")
+        os.mkdir(upstream)
+        git(upstream, "init", "-q", "-b", "main")
+        commit(upstream, "README")
+        git(self.tmp, "clone", "-q", upstream, self.dir)
+        git(self.dir, "remote", "set-url", "origin", "https://github.com/octo/widgets")
+        git(self.dir, "switch", "-q", "-c", "fix/v1.2")
+        commit(self.dir, "a.js")
+        self.head = git(self.dir, "rev-parse", "HEAD").strip()
+
+    def record(self, **over) -> tuple[int, str, str]:
+        values = {
+            "dir": self.dir,
+            "repo": "octo/widgets",
+            "login": "me",
+            "branch": "fix/v1.2",
+            "head": self.head,
+            **over,
+        }
+        argv = ["publish-record", *(values[k] for k in ("dir", "repo", "login", "branch", "head"))]
+        return call_agentctl(argv, agentctl.run_command, self.root)
+
+    def test_records_the_fork_its_ref_and_the_tracking(self) -> None:
+        code, out, err = self.record()
+        self.assertEqual((code, out.strip()), (0, "recorded"), err)
+        self.assertEqual(git(self.dir, "remote", "get-url", "fork").strip(), "https://github.com/me/widgets")
+        self.assertEqual(git(self.dir, "remote", "get-url", "origin").strip(), "https://github.com/octo/widgets")
+        self.assertEqual(git(self.dir, "rev-parse", "refs/remotes/fork/fix/v1.2").strip(), self.head)
+        self.assertEqual(git(self.dir, "config", "branch.fix/v1.2.remote").strip(), "fork")
+        self.assertEqual(git(self.dir, "config", "branch.fix/v1.2.merge").strip(), "refs/heads/fix/v1.2")
+        self.assertEqual(
+            git(self.dir, "config", "remote.fork.fetch").strip(), "+refs/heads/*:refs/remotes/fork/*"
+        )
+
+    def test_is_repeatable_and_changes_the_address_of_an_older_fork(self) -> None:
+        git(self.dir, "remote", "add", "fork", "https://github.com/old/widgets")
+        self.assertEqual(self.record()[0], 0)
+        self.assertEqual(self.record()[0], 0)
+        self.assertEqual(git(self.dir, "config", "--get-all", "remote.fork.url").split(), ["https://github.com/me/widgets"])
+
+    def test_what_it_writes_passes_the_workspace_audit_shape(self) -> None:
+        self.record()
+        ownerctl = load_script_module("ownerctl_record", OWNERCTL)
+        fd = os.open(os.path.join(self.dir, ".git"), os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            findings, _ = ownerctl.audit_clone(fd, "octo/widgets")
+        finally:
+            os.close(fd)
+        self.assertEqual(findings, [])
+
+    def test_refuses_a_branch_that_is_not_at_the_published_commit(self) -> None:
+        commit(self.dir, "later.js")
+        code, _, err = self.record()
+        self.assertEqual(code, 1)
+        self.assertIn("not at the commit", err)
+        self.assertEqual(git(self.dir, "remote").split(), ["origin"])
+        self.assertEqual(git(self.dir, "for-each-ref", "refs/remotes/fork").strip(), "")
+
+    def test_refuses_bad_arguments(self) -> None:
+        cases = {
+            "a login with a slash": {"login": "a/b"},
+            "a login that starts with a dash": {"login": "-me"},
+            "a branch that climbs out": {"branch": "../x"},
+            "a branch with a space": {"branch": "a b"},
+            "a short head": {"head": "abc"},
+            "a repository that is not the clone": {"repo": "octo/other"},
+            "a directory outside the root": {"dir": os.path.join(self.tmp, "elsewhere")},
+        }
+        for label, over in cases.items():
+            with self.subTest(label):
+                code, out, _ = self.record(**over)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(out, "")
+        self.assertEqual(git(self.dir, "remote").split(), ["origin"])
+        self.assertNotEqual(call_agentctl(["publish-record", self.dir], agentctl.run_command, self.root)[0], 0)
+
+    def test_refuses_a_config_that_is_a_symlink(self) -> None:
+        config = Path(self.dir, ".git", "config")
+        real = Path(self.tmp, "real-config")
+        real.write_text(config.read_text())
+        config.unlink()
+        config.symlink_to(real)
+        self.assertNotEqual(self.record()[0], 0)
+        self.assertNotIn("fork", real.read_text())
+
+    def test_never_runs_a_program_a_clone_names(self) -> None:
+        marker = Path(self.tmp, "ran")
+        program = f"touch {marker}"
+        git(self.dir, "config", "core.fsmonitor", program)
+        git(self.dir, "config", "core.hooksPath", "/nonexistent")
+        git(self.dir, "config", "core.pager", program)
+        hook = Path(self.dir, ".git", "hooks", "reference-transaction")
+        hook.write_text(f"#!/bin/sh\n{program}\n")
+        hook.chmod(0o755)
+        try:
+            self.record()
+        finally:
+            self.assertFalse(marker.exists(), "a program named by the clone was run")
 
 
 class PublishSudoersTest(unittest.TestCase):
@@ -792,7 +1166,9 @@ git() {
     def test_installs_the_scout_checkout_timer_and_enables_it(self) -> None:
         self.config.write_text('[publish]\nunix_user = "aadi"\n')
         lines = self.run_step(STUB_ENABLED="0")
-        self.assertTrue(any(line.startswith("git clone --quiet --depth 1 --branch main") for line in lines), lines)
+        self.assertTrue(any(line.startswith(
+                "git -c core.hooksPath=/dev/null -c submodule.recurse=false clone --quiet --depth 1 --branch main"
+            ) for line in lines), lines)
         self.assertTrue((self.scout / "scout" / "__main__.py").exists())
         self.assertIn("systemctl enable --now holt-oss-scout-update.timer", lines)
         self.assertTrue((self.units / "holt-oss-scout-update.service").exists())
@@ -819,8 +1195,21 @@ class OssScoutUpdateUnitTest(unittest.TestCase):
         self.assertIn("fetch --depth 1 origin main", self.service)
         self.assertIn("reset --hard FETCH_HEAD", self.service)
         self.assertNotIn("User=", self.service.replace("User=root", ""))
-        for line in ("ProtectSystem=strict", "ProtectHome=yes", "NoNewPrivileges=yes", "PrivateTmp=yes"):
+        for line in (
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "NoNewPrivileges=yes",
+            "PrivateTmp=yes",
+            "CapabilityBoundingSet=\n",
+            "PrivateDevices=yes",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectControlGroups=yes",
+            "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX",
+            "GIT_ALLOW_PROTOCOL=https",
+        ):
             self.assertIn(line, self.service)
+        self.assertEqual(self.service.count("-c core.fsmonitor=false"), 2)
         self.assertRegex(self.service, r"ReadWritePaths=/opt/oss-scout\b")
 
     def test_timer_runs_weekly_and_catches_up(self) -> None:

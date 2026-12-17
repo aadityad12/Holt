@@ -1207,7 +1207,11 @@ Then:
 2. Log in to GitHub once, as you: `GH_CONFIG_DIR=/srv/holt/owner-gh gh auth
 login --insecure-storage`. The login is kept here and not under your home
    because `holt.service` hides `/home` (`ProtectHome=yes`) from everything it
-   starts, `sudo` included. Nobody but you can read the folder.
+   starts, `sudo` included. Nobody but you can read the folder. Inside
+   `holt.service`'s `ProtectSystem=strict` mount namespace the folder is
+   read-only (it is not in `ReadWritePaths`), so if a `gh` upgrade has to rewrite
+   `hosts.yml` or `config.yml`, run `gh` once as yourself outside the service
+   (`GH_CONFIG_DIR=/srv/holt/owner-gh gh auth status`) and it is rewritten there.
 3. Restart Holt (`sudo systemctl restart holt`) and run
    `deploy/verify-boundary.sh`.
 
@@ -1247,23 +1251,36 @@ which `ownerctl` reads from it with `check-text --list-markers`. Each commit
 message is checked against the same list.
 
 `ownerctl publish` takes the request as JSON on standard input and checks it a
-third time, as you, before anything is sent: the clone is inside
-`/srv/holt/oss-contrib` and not a symlink, the trap audit, the branch, a clean
-tree, the reviewed `head` (a branch that moved since the preview is refused),
-the commit messages, and the text. It then:
+third time, as you, before anything is sent: the text checker's folders are
+root's and closed to writes (`/opt/oss-scout` and `scout/` inside it, not
+symlinks), the clone is inside `/srv/holt/oss-contrib` and not a symlink, the
+trap audit, the branch, a clean tree, the reviewed `head` (a branch that moved
+since the preview is refused), the commit messages and who wrote them, and the
+text. The clone's `.git` is only read, as bytes, through folders `ownerctl`
+holds open without following a symlink; nothing is written in the clone while it
+holds your credentials. It then:
 
 1. asks GitHub who you are, and whether `origin/<base>` really is part of the
    project (`agent` can move that ref, to hide commits from the checks),
-2. finds your fork, or makes one with `gh repo fork`, and waits for it,
-3. adds or corrects the `fork` remote in the clone (`origin` is never touched),
-4. pushes the reviewed commit with `holtgit push -u fork <branch>`, never with
+2. asks GitHub for the project's real default branch and refuses to publish a
+   branch of that name (`agent` can write the clone's `origin/HEAD`, so it is not
+   believed). When you own the project itself, it also refuses a branch that
+   exists there already unless it is exactly the commit you reviewed (a retry),
+3. finds your fork, or makes one with `gh repo fork`, and waits for it,
+4. pushes the reviewed commit with `holtgit push fork <branch>`, never with
    `--force`. It does this through a private git directory it builds in a
-   temporary folder (fixed settings, the clone's objects, a copy of the index),
-   so git never reads the clone's own settings while it holds your credentials,
+   temporary folder (fixed settings, the `fork` remote, the clone's objects
+   linked through a held-open folder, a copy of the index), so git never reads
+   the clone's own settings or refs while it holds your credentials,
 5. opens the pull request with `gh pr create --repo <repo> --head <you>:<branch>
---base <base> --title <title> --body-file <file>`,
-6. only then records `refs/remotes/fork/<branch>` and the upstream, so a failed
-   pull request can be tried again and the clone then counts as pushed.
+--base <base> --title <title> --body-file <file>`.
+
+Only when the pull request is open does Holt run `agentctl publish-record`, as
+`agent` and not as you, to add the `fork` remote (`origin` is never touched),
+`refs/remotes/fork/<branch>` and the upstream to the clone, so a failed pull
+request can be tried again and the clone then counts as pushed. If that last
+step fails the pull request is still open; Holt logs a warning and the clone
+simply still counts the commits as unpushed.
 
 If you own the project itself, no fork is made and the branch goes to it.
 

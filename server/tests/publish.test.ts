@@ -20,7 +20,11 @@ import { createTailnetIdentity } from "../src/identity/tailscale.js";
 import { createLogger } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
 import { readPublishBriefing } from "../src/publish/briefing.js";
-import { createCloneInspector, type ClonePreview } from "../src/publish/inspect.js";
+import {
+  createCloneInspector,
+  type ClonePreview,
+  type PublishRecord,
+} from "../src/publish/inspect.js";
 import { createOwnerctlRunner, type OwnerctlCall } from "../src/publish/runner.js";
 import { PublishService, type PublishSessionInfo } from "../src/publish/service.js";
 import type { CloneAudit } from "../src/workspaces/audit-clone.js";
@@ -71,6 +75,7 @@ interface Options {
   answer?: string | (() => string);
   now?: () => number;
   auditFails?: boolean;
+  recordFails?: boolean;
 }
 
 /** A service over fakes: nothing here runs git, sudo or gh. */
@@ -82,6 +87,8 @@ function build(options: Options = {}) {
   const real = createAudit({ db, logger });
   const calls: OwnerctlCall[] = [];
   const inspected: { dir: string; base: string | null }[] = [];
+  const recorded: { dir: string; record: PublishRecord }[] = [];
+  const warnings: string[] = [];
   const mode = options.mode ?? "draft";
   const info: PublishSessionInfo = {
     id: SESSION,
@@ -112,6 +119,10 @@ function build(options: Options = {}) {
         inspected.push({ dir, base });
         return cloneState(options.clone);
       },
+      record: async (dir, record) => {
+        recorded.push({ dir, record });
+        if (options.recordFails === true) throw new Error("agentctl publish-record failed");
+      },
     },
     runner: async (call) => {
       calls.push(call);
@@ -119,7 +130,13 @@ function build(options: Options = {}) {
         typeof options.answer === "function"
           ? options.answer()
           : (options.answer ??
-            JSON.stringify({ ok: true, pr_url: PR_URL, branch: "fix/widget", base: "main" }));
+            JSON.stringify({
+              ok: true,
+              pr_url: PR_URL,
+              branch: "fix/widget",
+              base: "main",
+              login: "aadi-gh",
+            }));
       return answer;
     },
     audit: (entry) => (options.auditFails === true ? { ok: false } : real(entry)),
@@ -147,6 +164,7 @@ function build(options: Options = {}) {
       return { ok: problems.length === 0, problems };
     },
     contribDir: CONTRIB,
+    logger: { warn: (_fields, message) => warnings.push(message) },
     ...(options.now === undefined ? {} : { now: options.now }),
   });
   cleanup.push(() => {
@@ -154,7 +172,7 @@ function build(options: Options = {}) {
   });
   const rows = (action: string) =>
     db.prepare("SELECT * FROM audit WHERE action = ? ORDER BY id").all(action) as AuditRow[];
-  return { service, db, calls, inspected, rows };
+  return { service, db, calls, inspected, recorded, warnings, rows };
 }
 
 const context = (signedInAt = new Date().toISOString()) => ({
@@ -187,7 +205,7 @@ describe("the preview", () => {
     expect(found.branch).toBe("fix/widget");
     expect(found.authors).toEqual(["Aadi <aadi@example.com>"]);
     expect(found.diff).toContain("+<script>alert(1)</script>");
-    expect(found.commands.some((line) => line.includes("push -u fork"))).toBe(true);
+    expect(found.commands.some((line) => line.includes("push fork"))).toBe(true);
     expect(
       found.commands.some((line) => /push (?:-u fork )?\S+ *--force|push --force/.test(line)),
     ).toBe(false);
@@ -381,7 +399,13 @@ describe("publishing", () => {
         .options,
       runner: async () => {
         await gate;
-        return JSON.stringify({ ok: true, pr_url: PR_URL, branch: "fix/widget", base: "main" });
+        return JSON.stringify({
+          ok: true,
+          pr_url: PR_URL,
+          branch: "fix/widget",
+          base: "main",
+          login: "aadi-gh",
+        });
       },
     });
     const first = slow.publish(request(), context());
@@ -429,7 +453,11 @@ describe("publishing", () => {
     ["not json", "oops"],
     [
       "a field too many",
-      JSON.stringify({ ok: true, pr_url: PR_URL, branch: "b", base: "m", x: 1 }),
+      JSON.stringify({ ok: true, pr_url: PR_URL, branch: "b", base: "m", login: "me", x: 1 }),
+    ],
+    [
+      "a login that is not one",
+      JSON.stringify({ ok: true, pr_url: PR_URL, branch: "b", base: "m", login: "../x" }),
     ],
   ])("does not trust an answer that is %s", async (_name, answer) => {
     const t = build({ answer });
@@ -440,10 +468,70 @@ describe("publishing", () => {
     "https://github.com/other/repo/pull/7",
     "https://evil.example/octo/widgets/pull/7",
     "http://github.com/octo/widgets/pull/7",
+    "https://github.com/octo/widgets/pull/7/../../../other/repo/pull/1",
+    "https://github.com/octo/widgets/pull/7/files",
+    "https://github.com/octo/widgets/pull/7?x=1",
+    "https://github.com/octo/widgets/pull/7#top",
+    "https://github.com/octo/widgets/pull/",
+    "https://github.com/octo/widgets/pull/7x",
+    "https://github.com/octo/widgets/issues/7",
+    "https://github.com/octo/widgetsx/pull/7",
+    "https://github.com/octo/widgets/pull/7\n",
+    "https://user@github.com/octo/widgets/pull/7",
   ])("does not trust the address %s", async (url) => {
-    const t = build({ answer: JSON.stringify({ ok: true, pr_url: url, branch: "b", base: "m" }) });
+    const t = build({
+      answer: JSON.stringify({ ok: true, pr_url: url, branch: "b", base: "m", login: "me" }),
+    });
     expect(await t.service.publish(request(), context())).toMatchObject({ ok: false, status: 502 });
     expect(t.rows("publish.pr")[0]?.result).toBe("error");
+    expect(t.recorded).toEqual([]);
+  });
+
+  it("trusts the address of a pull request of the project, in any case", async () => {
+    const t = build({
+      answer: JSON.stringify({
+        ok: true,
+        pr_url: "https://github.com/Octo/Widgets/pull/12",
+        branch: "b",
+        base: "m",
+        login: "me",
+      }),
+    });
+    expect(await t.service.publish(request(), context())).toMatchObject({ ok: true });
+  });
+
+  it("tells the clone about the fork once the pull request is open, through agent", async () => {
+    const t = build();
+    const outcome = await t.service.publish(request(), context());
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.result).not.toHaveProperty("login");
+    expect(t.recorded).toEqual([
+      {
+        dir: `${CONTRIB}/octo__widgets`,
+        record: { repo: "octo/widgets", login: "aadi-gh", branch: "fix/widget", head: HEAD },
+      },
+    ]);
+  });
+
+  it("does not tell the clone when nothing was published", async () => {
+    const t = build({
+      answer: JSON.stringify({
+        ok: false,
+        reason: "pr create failed",
+        pushed: true,
+        problems: [],
+        findings: [],
+      }),
+    });
+    await t.service.publish(request(), context());
+    expect(t.recorded).toEqual([]);
+  });
+
+  it("is still a success when only the clone's bookkeeping fails", async () => {
+    const t = build({ recordFails: true });
+    expect(await t.service.publish(request(), context())).toMatchObject({ ok: true });
+    expect(t.warnings).toContain("the clone could not be told about the publish");
+    expect(t.rows("publish.pr")[0]?.result).toBe("ok");
   });
 });
 
@@ -507,6 +595,48 @@ describe("the inspector", () => {
     ]);
     expect(seen[0]?.slice(5)).toEqual(["publish-preview", `${CONTRIB}/octo__widgets`, "main"]);
     expect(seen[1]?.slice(5)).toEqual(["publish-preview", `${CONTRIB}/octo__widgets`]);
+  });
+
+  it("runs agentctl publish-record as agent, with the five values after it", async () => {
+    const seen: string[][] = [];
+    const inspector = createCloneInspector({
+      execFile: async (file, args) => {
+        seen.push([file, ...args]);
+        return { stdout: "recorded\n" };
+      },
+    });
+    await inspector.record(`${CONTRIB}/octo__widgets`, {
+      repo: "octo/widgets",
+      login: "me",
+      branch: "fix/widget",
+      head: HEAD,
+    });
+    expect(seen[0]?.slice(0, 5)).toEqual([
+      "/usr/bin/sudo",
+      "-n",
+      "-u",
+      "agent",
+      expect.stringContaining("agentctl"),
+    ]);
+    expect(seen[0]?.slice(5)).toEqual([
+      "publish-record",
+      `${CONTRIB}/octo__widgets`,
+      "octo/widgets",
+      "me",
+      "fix/widget",
+      HEAD,
+    ]);
+  });
+
+  it("reports a failed publish-record, and refuses a directory it cannot name", async () => {
+    const inspector = createCloneInspector({
+      execFile: async () => {
+        throw Object.assign(new Error("x"), { stderr: "agentctl: the branch moved\n" });
+      },
+    });
+    const record = { repo: "o/r", login: "me", branch: "b", head: HEAD };
+    await expect(inspector.record(`${CONTRIB}/a`, record)).rejects.toThrow(/the branch moved/);
+    await expect(inspector.record("relative", record)).rejects.toThrow(/bad directory/);
   });
 
   it("refuses output that is not a preview", async () => {

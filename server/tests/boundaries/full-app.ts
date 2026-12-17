@@ -57,6 +57,12 @@ export interface FullApp {
   terminalPty: FakePtyFactory;
   ownerPty: FakePtyFactory;
   scoutSync: ScoutSync;
+  /**
+   * What Publish would have run: the preview and record calls of the fake clone
+   * inspector, and the requests to the fake `ownerctl`. A refused request leaves
+   * both empty. Nothing real is ever run: no sudo, no agentctl, no gh.
+   */
+  publishRuns: { inspected: string[]; owner: string[] };
   /** Polls only when a test asks: the background work is not started. */
   runsPoller: RunsPoller;
   github: ReturnType<typeof vi.fn<FetchLike>>;
@@ -148,6 +154,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     writeBriefing(briefingsSourceDir, slug);
   }
 
+  const publishRuns = { inspected: [] as string[], owner: [] as string[] };
   const runner = new FakeSessionRunner();
   runner.transcriptDir = transcripts;
   const clones = fakeClones();
@@ -186,6 +193,20 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     ownerPtyFactory: ownerPty,
     briefingsSourceDir,
     credentials,
+    cloneInspector: {
+      preview: async (dir) => {
+        publishRuns.inspected.push(`preview ${dir}`);
+        throw new Error("there is no agentctl in this test");
+      },
+      record: async (dir) => {
+        publishRuns.inspected.push(`record ${dir}`);
+        throw new Error("there is no agentctl in this test");
+      },
+    },
+    ownerctlRunner: async (call) => {
+      publishRuns.owner.push(call.user);
+      throw new Error("there is no ownerctl in this test");
+    },
   });
   running.push(async () => {
     await server.close();
@@ -223,6 +244,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     ownerPty,
     scoutSync,
     runsPoller,
+    publishRuns,
     github,
     pairingCode,
     inject,

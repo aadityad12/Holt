@@ -39,9 +39,24 @@ export class InspectError extends Error {
   override readonly name = "InspectError";
 }
 
+/** What a clone keeps of a publish that went through. */
+export interface PublishRecord {
+  repo: string;
+  /** The owner's GitHub login, whose fork the branch is on. */
+  login: string;
+  branch: string;
+  head: string;
+}
+
 export interface CloneInspector {
   /** `base` is the branch to compare with; null means the clone's default branch. */
   preview(dir: string, base: string | null): Promise<ClonePreview>;
+  /**
+   * Adds the remote `fork`, its ref and the tracking of the branch to the clone,
+   * through `agentctl publish-record`, which runs as `agent`. The owner who
+   * published never writes in the clone.
+   */
+  record(dir: string, record: PublishRecord): Promise<void>;
 }
 
 const runFile: ExecFileFn = async (file, args, options) => {
@@ -60,9 +75,27 @@ function reason(error: unknown): string {
     .slice(0, MAX_ERROR_CHARS);
 }
 
+export const RECORD_TIMEOUT_MS = 60_000;
+
 export function createCloneInspector(options: { execFile?: ExecFileFn } = {}): CloneInspector {
   const exec = options.execFile ?? runFile;
   return {
+    async record(dir, { repo, login, branch, head }) {
+      if (!dir.startsWith("/") || /[\0\n]/.test(dir)) {
+        throw new InspectError("bad directory");
+      }
+      try {
+        await exec(
+          SUDO_PATH,
+          ["-n", "-u", "agent", AGENTCTL_PATH, "publish-record", dir, repo, login, branch, head],
+          { timeout: RECORD_TIMEOUT_MS, maxBuffer: 64 * 1024, env: { PATH: "/usr/bin:/bin" } },
+        );
+      } catch (error) {
+        throw new InspectError(`agentctl publish-record failed: ${reason(error)}`, {
+          cause: error,
+        });
+      }
+    },
     async preview(dir, base) {
       if (!dir.startsWith("/") || /[\0\n]/.test(dir)) {
         throw new InspectError("bad directory");

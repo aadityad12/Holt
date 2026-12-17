@@ -148,6 +148,38 @@ describe("publish sheet: what will be sent", () => {
     expect(screen.getByText(/was cut/)).toBeTruthy();
   });
 
+  it("needs a tick that the cut diff was reviewed before it can go on", async () => {
+    const server = serve({ preview: () => answer(200, preview({ diff_truncated: true })) });
+    await open();
+    expect(button("Review and publish").disabled).toBe(true);
+    expect(screen.getByTestId("publish-reasons").textContent).toContain("reviewed the full change");
+    fireEvent.click(
+      screen.getByLabelText(
+        "I understand the diff preview is truncated and have reviewed the full change",
+      ),
+    );
+    expect(button("Review and publish").disabled).toBe(false);
+    fireEvent.click(button("Review and publish"));
+    fireEvent.click(button("Publish now"));
+    await screen.findByText("The pull request is open.");
+    expect(server.publishes).toHaveLength(1);
+  });
+
+  it("asks for no tick when the diff was not cut", async () => {
+    serve();
+    await open();
+    expect(screen.queryByLabelText(/the diff preview is truncated/)).toBeNull();
+    expect(button("Review and publish").disabled).toBe(false);
+  });
+
+  it("writes out hidden characters in the facts too", async () => {
+    serve({
+      preview: () => answer(200, preview({ pr_facts: ["Read this\u202Efirst"] })),
+    });
+    await open();
+    expect(screen.getByText("Read this<U+202E>first")).toBeTruthy();
+  });
+
   it("lists what blocks publishing, reports it and cannot go on", async () => {
     serve({
       preview: () =>
@@ -270,6 +302,38 @@ describe("publish sheet: publishing", () => {
     expect(link.getAttribute("href")).toBe("https://github.com/o/r/pull/9");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(link.getAttribute("target")).toBe("_blank");
+  });
+
+  it("locks the text, the ticks and the sentence button once the commands are shown", async () => {
+    const server = serve({ preview: () => answer(200, preview({ diff_truncated: true })) });
+    await open();
+    fireEvent.click(screen.getByLabelText(/the diff preview is truncated/));
+    fireEvent.change(screen.getByLabelText("Text"), { target: { value: "Fixes the crash." } });
+    await settle();
+    fireEvent.click(button("Add the sentence"));
+    await settle();
+    fireEvent.click(button("Review and publish"));
+    expect((screen.getByLabelText("Title") as HTMLInputElement).disabled).toBe(true);
+    expect((screen.getByLabelText("Text") as HTMLTextAreaElement).disabled).toBe(true);
+    expect(
+      (screen.getByLabelText(/the diff preview is truncated/) as HTMLInputElement).disabled,
+    ).toBe(true);
+    fireEvent.click(button("Publish now"));
+    await screen.findByText("The pull request is open.");
+    expect(server.publishes[0]?.["title"]).toBe("Guard the empty list");
+    expect(server.publishes[0]?.["body"]).toBe(`Fixes the crash.\n\n${DISCLOSURE}`);
+  });
+
+  it("unlocks the text again on Back, and checks it again", async () => {
+    const server = serve();
+    await open();
+    fireEvent.click(button("Review and publish"));
+    expect((screen.getByLabelText("Text") as HTMLTextAreaElement).disabled).toBe(true);
+    fireEvent.click(button("Back"));
+    expect((screen.getByLabelText("Text") as HTMLTextAreaElement).disabled).toBe(false);
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "Edited" } });
+    await settle();
+    expect(server.checks.at(-1)?.["title"]).toBe("Edited");
   });
 
   it("goes back from the confirmation without sending", async () => {

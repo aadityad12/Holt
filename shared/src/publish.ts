@@ -34,10 +34,13 @@ export const publishPreviewSchema = z.strictObject({
   commands: z.array(z.string()),
 });
 
+/** Line and control characters: a title is one plain line. */
+// eslint-disable-next-line no-control-regex
+const TITLE_CONTROL = /[\x00-\x1f\x7f\u0085\u2028\u2029]/;
 const title = z
   .string()
   .max(256)
-  .refine((value) => !/[\r\n\0]/.test(value));
+  .refine((value) => !TITLE_CONTROL.test(value));
 const body = z
   .string()
   .max(60_000)
