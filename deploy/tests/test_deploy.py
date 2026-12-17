@@ -6624,3 +6624,103 @@ if (process.argv[2] === "child") {
                                 with self.assertRaises(ProcessLookupError):
                                     os.kill(pid, 0)
                     os.unlink(path)
+
+
+class ChatServiceChangeTest(unittest.TestCase):
+    """provision.sh never restarts holt-chat (that ends the chats): it says so instead."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(os.path.realpath(temporary.name))
+        self.unit = self.tmp / "holt-chat.service"
+        self.broker = self.tmp / "agent-chat-broker"
+        self.state = self.tmp / "state"
+
+    def run_script(self, body: str, functions: tuple[str, ...], **env: str) -> list[str]:
+        stubs = r"""
+set -euo pipefail
+WARNINGS=()
+CHAT_BROKER_CHANGED=${CHAT_BROKER_CHANGED:-0}
+changed() { :; }
+refuse_symlink() { :; }
+ensure_dir() { :; }
+ensure_file() { cmp -s "$1" "$2" || cp "$1" "$2"; }
+visudo() { return 0; }
+systemctl() {
+  case $1 in
+    is-active) [[ ${STUB_ACTIVE:-0} == 1 ]] ;;
+    is-enabled) return 0 ;;
+    *) echo "systemctl $*" ;;
+  esac
+}
+"""
+        variables = (
+            f"SYSTEMD_FILES_DIR={DEPLOY / 'systemd'}\nFILES_DIR={FILES}\n"
+            f"SCRIPT_DIR={DEPLOY}\nREPO_ROOT={DEPLOY.parent}\n"
+            f"CHAT_UNIT={self.unit}\nCHAT_BROKER_INSTALLED={self.broker}\n"
+            "HOLT_HOOK=/dev/null\nHOLT_UNUSED=1\n"
+        )
+        script = stubs + variables + bash_functions(PROVISION, *functions) + body
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, **env},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        return [line.replace(str(self.tmp), "TMP") for line in result.stdout.splitlines()]
+
+    def service(self, **env: str) -> list[str]:
+        # The other files this step installs are not under test: they go to /dev/null.
+        body = r"""
+ensure_file() {
+  case $2 in
+    "$CHAT_UNIT") cmp -s "$1" "$2" || cp "$1" "$2" ;;
+  esac
+}
+step_holt_service
+for warning in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "warning: $warning"; done
+"""
+        return self.run_script(body, ("step_holt_service",), **env)
+
+    def test_a_changed_unit_of_a_running_service_is_warned_about_and_not_restarted(self) -> None:
+        self.unit.write_text("[Unit]\nDescription=old\n")
+        output = self.service(STUB_ACTIVE="1")
+        self.assertTrue(any(line.startswith("warning: holt-chat.service") for line in output), output)
+        self.assertIn("restart holt-chat", "\n".join(output))
+        self.assertNotIn("systemctl restart holt-chat", output)
+        self.assertNotIn("systemctl try-restart holt-chat", output)
+        self.assertIn("systemctl daemon-reload", output)
+
+    def test_a_changed_broker_of_a_running_service_is_warned_about(self) -> None:
+        shutil.copy(DEPLOY / "systemd" / "holt-chat.service", self.unit)
+        output = self.service(STUB_ACTIVE="1", CHAT_BROKER_CHANGED="1")
+        self.assertTrue(any(line.startswith("warning: holt-chat.service") for line in output), output)
+
+    def test_nothing_is_said_when_nothing_changed_or_the_service_is_not_running(self) -> None:
+        shutil.copy(DEPLOY / "systemd" / "holt-chat.service", self.unit)
+        self.assertEqual([line for line in self.service(STUB_ACTIVE="1") if line.startswith("warning")], [])
+        self.unit.write_text("old")
+        for env in ({"STUB_ACTIVE": "0"}, {"STUB_ACTIVE": "0", "CHAT_BROKER_CHANGED": "1"}):
+            output = self.service(**env)
+            self.assertEqual([line for line in output if line.startswith("warning")], [], env)
+
+    def test_the_bridge_notes_a_changed_broker_and_not_an_unchanged_one(self) -> None:
+        # Everything but the broker goes through a stub that touches nothing.
+        stub_all = r"""
+ensure_file() {
+  if [[ $2 == "$CHAT_BROKER_INSTALLED" ]]; then cmp -s "$1" "$2" || cp "$1" "$2"; fi
+}
+"""
+        script_body = stub_all + 'step_bridge\necho "changed=$CHAT_BROKER_CHANGED"\n'
+        self.broker.write_text("old")
+        self.assertIn("changed=1", self.run_script(script_body, ("step_bridge",)))
+        self.assertEqual(self.broker.read_bytes(), (FILES / "agent-chat-broker").read_bytes())
+        self.assertIn("changed=0", self.run_script(script_body, ("step_bridge",)))
+
+    def test_the_unit_denies_the_agent_the_holt_state(self) -> None:
+        settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
+        self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
+

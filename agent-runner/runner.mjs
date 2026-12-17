@@ -1,7 +1,9 @@
 #!/usr/bin/node
 /**
  * The chat runner. Installed root-owned as /usr/local/libexec/holt/agent-chat-runner and
- * started as `agent` by `agentctl chat-start`, with Holt on its stdin and stdout.
+ * started as `agent` by agent-chat-broker (holt-chat.service), which holds Holt's pipes: Holt's
+ * `agentctl chat-start` relays them to the broker over a private socket. The runner has Holt's
+ * lines on its stdin and writes its events to its stdout.
  *
  * It drives the unmodified `claude` CLI in its streaming JSON mode (docs/decisions/chat-auth.md)
  * and holds no SDK, no credential and no dependency: Node's built-ins only. The first stdin line
@@ -18,6 +20,8 @@ const ENV_KEY = /^(?:OSS_[A-Z0-9_]+|HOLT_SESSION_ID|HOLT_SESSION_TOKEN)$/;
 const COMMAND = /^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/;
 const CAP = 65536;
 const GRACE_MS = 500;
+// The last of claude's standard error that is kept, to say why it failed.
+const STDERR_KEEP = 1024;
 // Flags that decide permissions or the I/O format: only this file may set them.
 const OWNED =
   /^(?:-p|--print|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings|--bare|--setting-sources)(?:=|$)/;
@@ -36,9 +40,7 @@ export function refusal(config) {
   if (!Array.isArray(args) || args.length > 64 || args.some((a) => typeof a !== "string")) {
     return "args must be a list of text";
   }
-  const bad = args.find(
-    (a) => OWNED.test(a) || /^-[^-]*p/.test(a) || a === "bypassPermissions" || a === "auto",
-  );
+  const bad = args.find((a) => OWNED.test(a) || /^-[^-]*p/.test(a) || a === "bypassPermissions");
   if (bad !== undefined) return `the flag ${bad.slice(0, 40)} is not allowed in a chat`;
   for (const [key, value] of Object.entries(config.env ?? {})) {
     if (!ENV_KEY.test(key) || typeof value !== "string" || value.length > 4096) {
@@ -180,6 +182,13 @@ export function toClaude(msg, pending, count) {
   return undefined;
 }
 
+/** One short line of plain text from the stderr tail; a cut start loses its partial first word. */
+export const compactTail = (text, cut = false) =>
+  (cut ? text.replace(/^\S+/, "") : text)
+    .replace(/\s+/g, " ")
+    .replace(/[^\x20-\x7e]/g, "?")
+    .trim();
+
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 const die = (message) => {
   emit({ type: "error", message });
@@ -228,7 +237,15 @@ function main() {
           `the claude CLI could not be started: ${/** @type {NodeJS.ErrnoException} */ (error).code ?? "error"}`,
         ),
       );
-      child.stderr.resume();
+      // Only a tail is kept, for a failed exit; Holt redacts it before it is stored or sent.
+      let stderrTail = "";
+      let stderrCut = false;
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (chunk) => {
+        const all = stderrTail + chunk;
+        stderrCut ||= all.length > STDERR_KEEP;
+        stderrTail = all.slice(-STDERR_KEEP);
+      });
       child.once("spawn", () => {
         spawned = true;
         emit({ type: "status", state: "idle" });
@@ -248,10 +265,14 @@ function main() {
         else events.forEach(emit);
       });
       child.on("close", (code) => {
+        const detail = compactTail(stderrTail, stderrCut);
         emit(
           code === 0 || code === null
             ? { type: "status", state: "ended" }
-            : { type: "error", message: `the claude CLI exited with status ${code}` },
+            : {
+                type: "error",
+                message: `the claude CLI exited with status ${code}${detail === "" ? "" : `: ${detail}`}`,
+              },
         );
         if (code !== 0 && code !== null) emit({ type: "status", state: "error" });
         input.close();
@@ -268,7 +289,8 @@ function main() {
       else workingBeforeSpawn = true;
     }
   });
-  // Standalone runs own a CLI process group; brokered runs share the broker group.
+  // Standalone, the CLI leads a group of its own (`detached`). Brokered, the broker made this
+  // runner the leader of a group the CLI shares and ends it all; the runner signals the CLI only.
   let stopping = false;
   const shutdown = () => {
     if (stopping) return;

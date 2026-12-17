@@ -459,7 +459,7 @@ export async function startServer(
     // for runners, so the manager is reached through a function.
     const chat = new ChatService({
       db,
-      launcher: options.chatLauncher ?? createChatLauncher(),
+      launcher: options.chatLauncher ?? createChatLauncher({ logger }),
       audit,
       sessions: {
         get: (id) => sessions.get(id),

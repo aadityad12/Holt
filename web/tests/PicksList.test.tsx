@@ -52,6 +52,41 @@ function item(overrides: Partial<InboxItem> & { key: string; slug: string }): In
   };
 }
 
+const chatSessionsFixture = (): SessionsResponse => {
+  const base = sessionsFixture();
+  return {
+    ...base,
+    providers: base.providers.map((provider) => ({ ...provider, chat: true })),
+  };
+};
+
+function sessionJson(id: string, kind: "terminal" | "chat") {
+  return JSON.stringify({
+    session: {
+      id,
+      key: "o/r#1",
+      slug: "o__r__1",
+      repo: "o/r",
+      mode: "draft",
+      kind,
+      provider: "claude",
+      tmux_name: id,
+      status: "running",
+      started_at: "2026-12-03T00:00:00Z",
+      agent_started_at: null,
+      ended_at: null,
+      exit_code: null,
+      end_reason: null,
+      started_by: "owner",
+      unattended_since: null,
+      own_changed: false,
+      own_changed_at: null,
+      own_banner: null,
+      viewers: 0,
+    },
+  });
+}
+
 const sessionsFixture = (): SessionsResponse => ({
   max_sessions: 2,
   providers: [
@@ -85,6 +120,7 @@ function renderPicks(
           }
         />
         <Route path="/work/:id" element={<div data-testid="work-route">Work view</div>} />
+        <Route path="/work/:id/chat" element={<div data-testid="chat-route">Chat view</div>} />
       </Routes>
     </MemoryRouter>,
   );
@@ -514,6 +550,154 @@ describe("PicksList", () => {
       resolveStart({ session: { id: "holt-99999999" } });
     });
     expect(screen.queryByTestId("work-route")).toBeNull();
+  });
+
+  it("POSTs { key, provider, kind: 'chat' } on Start chat and opens /work/<id>/chat", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(sessionJson("holt-1234abcd", "chat"), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
+      sessions: chatSessionsFixture(),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start chat" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-route")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("work-route")).toBeNull();
+    const [url, init] = fetchSpy.mock.calls[0]!;
+    expect(url).toBe("/api/sessions");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({
+      key: "o/r#1",
+      provider: "claude",
+      kind: "chat",
+    });
+  });
+
+  it("keeps Work on it as a terminal session next to Start chat", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(sessionJson("holt-1234abcd", "terminal"), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
+      sessions: chatSessionsFixture(),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Work on it" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("work-route")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("chat-route")).toBeNull();
+    const [, init] = fetchSpy.mock.calls[0]!;
+    expect(JSON.parse(String(init?.body))).toEqual({ key: "o/r#1", provider: "claude" });
+  });
+
+  it("hides Start chat unless a provider can run chat, and for modes that are refused", () => {
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
+    });
+    expect(screen.queryByRole("button", { name: "Start chat" })).toBeNull();
+    cleanup();
+
+    const base = chatSessionsFixture();
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "own", status: "ready" })],
+      sessions: {
+        ...base,
+        providers: base.providers.map((provider) => ({ ...provider, modes: ["draft"] })),
+      },
+    });
+    expect(screen.queryByRole("button", { name: "Start chat" })).toBeNull();
+    cleanup();
+
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "pair", status: "ready" })],
+      sessions: chatSessionsFixture(),
+    });
+    expect(screen.getByRole("button", { name: "Start chat" })).toBeTruthy();
+  });
+
+  it("disables Start chat while a pending action runs and while a start is in flight, and hides it once active", async () => {
+    let resolveStart!: (value: never) => void;
+    const onStartWork = vi.fn(
+      () =>
+        new Promise<never>((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
+      sessions: chatSessionsFixture(),
+      onStartWork,
+    });
+    const chatBtn = screen.getByRole("button", { name: "Start chat" }) as HTMLButtonElement;
+    fireEvent.click(chatBtn);
+    expect(onStartWork).toHaveBeenCalledWith("o/r#1", "claude", expect.any(AbortSignal), "chat");
+    expect(chatBtn.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Work on it" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    await act(async () => {
+      resolveStart(undefined as never);
+    });
+    cleanup();
+
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
+      sessions: chatSessionsFixture(),
+      pending: [
+        {
+          id: 1,
+          key: "o/r#1",
+          action: "later",
+          dispatched_at: "2026-12-03T00:00:00Z",
+          run_id: null,
+          run_url: null,
+          status: "running",
+          finished_at: null,
+          error: null,
+        },
+      ],
+    });
+    expect((screen.getByRole("button", { name: "Start chat" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("links an active chat session to /work/<id>/chat and a terminal session to /work/<id>", () => {
+    const base = chatSessionsFixture();
+    const active = (kind: "terminal" | "chat") => ({
+      ...base,
+      sessions: [
+        {
+          ...(JSON.parse(sessionJson("holt-0123abcd", kind))
+            .session as SessionsResponse["sessions"][number]),
+          key: "o/r#1",
+        },
+      ],
+    });
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
+      sessions: active("chat"),
+    });
+    expect(screen.getByRole("link", { name: "Open work view" }).getAttribute("href")).toBe(
+      "/work/holt-0123abcd/chat",
+    );
+    expect(screen.queryByRole("button", { name: "Start chat" })).toBeNull();
+    cleanup();
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
+      sessions: active("terminal"),
+    });
+    expect(screen.getByRole("link", { name: "Open work view" }).getAttribute("href")).toBe(
+      "/work/holt-0123abcd",
+    );
   });
 
   it.each(["dispatched", "running"] as const)(

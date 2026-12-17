@@ -16,4 +16,4 @@ Under _Authentication and credential use_:
 
 Path A runs the unmodified Claude Code binary for the owner, using the owner's own subscription or API key. Holt never collects, stores, or intermediates Claude.ai credentials or session tokens. Claude Code's managed settings and Holt's guard hook apply automatically.
 
-On `claude 2.1.346 (Claude Code)`, the verified flags are `--print`, `--input-format=stream-json`, `--output-format=stream-json`, `--verbose`, `--permission-mode` (`manual`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`), `--permission-prompts` (`host` or `none`), and `--disallowed-tools`.
+On `claude 2.1.346 (Claude Code)`, the verified flags are `--print`, `--input-format=stream-json`, `--output-format=stream-json`, `--verbose`, `--permission-mode` (`manual`, `acceptEdits`, `plan`, `dontAsk`, `auto`, `bypassPermissions`), `--permission-prompts` (`host` or `none`), and `--disallowed-tools`. `--permission-prompts host` is used together with `--permission-prompt-tool stdio`, a hidden flag in `claude 2.1.346` that `claude --permission-prompts --help` refers to.

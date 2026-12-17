@@ -1,8 +1,11 @@
 /**
  * The runner of a chat session as Holt holds it: a child process (`sudo -n -u
  * agent agentctl chat-start`) whose standard input and output are Holt's own
- * pipes. Holt writes JSON lines to it and reads JSON lines from it, and that is
- * all: no agent SDK is imported here or anywhere in Holt.
+ * pipes. That process is only a relay: `agentctl` forwards the pipes over a
+ * private socket to holt-chat.service (agent-chat-broker), which starts the
+ * runner, in a session and process group of its own, and ends the whole group
+ * when the socket closes. Holt writes JSON lines to the relay and reads JSON
+ * lines from it, and that is all: no agent SDK is imported here or anywhere in Holt.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import { redactText } from "../redact.js";
@@ -29,7 +32,10 @@ export interface ChatProcess {
   write(message: object): void;
   onLine(handler: (line: string) => void): void;
   onExit(handler: (info: { code: number | null; signal: string | null }) => void): void;
-  /** Closes the input, then ends the process if it stays. Resolves once it has exited. */
+  /**
+   * Closes the input, which ends the relay and, through the broker, the runner's
+   * whole process group; the relay is signalled if it stays. Resolves once it has exited.
+   */
   stop(): Promise<void>;
   /** The last of what the runner wrote to standard error, safe to log. */
   stderrTail(): string;
@@ -83,7 +89,36 @@ export type SpawnFn = (file: string, args: readonly string[]) => ChildProcess;
 const spawnRunner: SpawnFn = (file, args) =>
   spawn(file, [...args], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: "/usr/bin:/bin" } });
 
-export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLauncher {
+/** Runs a handler so that its failure reaches neither the pipe's callback nor the other handlers. */
+function guarded<T extends unknown[]>(
+  handler: (...args: T) => void,
+  logger: { warn: (fields: object, message: string) => void } | undefined,
+  where: string,
+): (...args: T) => void {
+  return (...args) => {
+    try {
+      handler(...args);
+    } catch (error) {
+      try {
+        // Where and the error's code only: never the line.
+        const code = (error as { code?: unknown } | null)?.code;
+        logger?.warn(
+          { where, ...(typeof code === "string" ? { code: code.slice(0, 40) } : {}) },
+          "a chat runner handler failed",
+        );
+      } catch {
+        /* A logger that throws must not undo this. */
+      }
+    }
+  };
+}
+
+export function createChatLauncher(
+  options: {
+    spawn?: SpawnFn;
+    logger?: { warn: (fields: object, message: string) => void };
+  } = {},
+): ChatLauncher {
   const start = options.spawn ?? spawnRunner;
   return {
     launch({ id, dir, config }) {
@@ -122,7 +157,7 @@ export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLaunc
         } catch {
           /* Ignore non-JSON output. */
         }
-        for (const handler of lineHandlers) handler(line);
+        for (const handler of lineHandlers) guarded(handler, options.logger, "line")(line);
       });
       child.stdout?.on("data", (chunk: Buffer) => {
         splitter.push(chunk);
@@ -140,14 +175,14 @@ export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLaunc
           clearTimeout(timer);
           exitInfo = { code, signal };
           rejectReady(new Error(`the chat runner exited before it was ready (${String(code)})`));
-          for (const handler of exitHandlers) handler(exitInfo);
+          for (const handler of exitHandlers) guarded(handler, options.logger, "exit")(exitInfo);
           resolve();
         });
         child.once("error", () => {
           if (child.pid === undefined) {
             exited = true;
             exitInfo = { code: null, signal: null };
-            for (const handler of exitHandlers) handler(exitInfo);
+            for (const handler of exitHandlers) guarded(handler, options.logger, "exit")(exitInfo);
             resolve();
           }
         });
@@ -168,7 +203,7 @@ export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLaunc
         },
         onExit(handler) {
           exitHandlers.push(handler);
-          if (exitInfo !== undefined) handler(exitInfo);
+          if (exitInfo !== undefined) guarded(handler, options.logger, "exit")(exitInfo);
         },
         async stop() {
           if (exited) return;

@@ -15,10 +15,11 @@ Subcommands:
                                     the workspace folder. The command and its
                                     environment are JSON on standard input:
                                     {"argv": [...], "env": {...}}
-    chat-start <name> <dir>         run the chat runner as agent in a clone of the
-                                    workspace folder, with Holt's pipes as its
-                                    standard input and output. The startup config
-                                    is JSON on that input; no prompt is an argument
+    chat-start <name> <dir>         relay Holt's pipes to the chat broker
+                                    (holt-chat.service), which runs the chat runner
+                                    as agent in a clone of the workspace folder.
+                                    The startup config is JSON on that input; no
+                                    prompt is an argument
     stop <name>                     end a session (fine when it is gone)
     list                            print the holt-* sessions as JSON
     status <name>                   print one session's state as JSON
@@ -1984,7 +1985,11 @@ def check_chat_runner() -> None:
 
 
 def chat_env(name: str) -> dict[str, str]:
-    """The fixed environment of the chat runner: tmux_env() without a terminal."""
+    """The environment a chat runner is given: tmux_env() without a terminal.
+
+    The broker (agent-chat-broker) builds the environment of the runners it starts
+    from its own fixed list; this is the one that is checked in the tests.
+    """
     env = tmux_env()
     del env["TERM"]
     env["HOLT_SESSION_ID"] = name
@@ -1992,7 +1997,9 @@ def chat_env(name: str) -> dict[str, str]:
 
 
 def exec_chat_runner(directory: str, name: str) -> None:
-    """Relay the owner's pipes to the isolated chat service."""
+    """Relay Holt's pipes to the chat broker, which starts the runner and ends its whole
+    process group when this connection closes. Nothing is run here.
+    """
     info = os.lstat(CHAT_BROKER)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
         raise Failure("untrusted chat broker")

@@ -96,11 +96,13 @@ export type StoredChatEvent = z.infer<typeof storedChatEventSchema>;
 
 /** Messages the server sends as text frames. */
 export const chatServerMessageSchema = z.discriminatedUnion("type", [
-  /** The first frame: every stored event in `seq` order, then the live state. */
+  /** The first frame: the newest stored events that fit, in `seq` order, then the live state. */
   z.strictObject({
     type: z.literal("replay"),
     session_id: z.string(),
     events: z.array(storedChatEventSchema),
+    /** True when older stored events were left out to keep the frame small. */
+    truncated: z.boolean().optional(),
     status: z.string(),
     queued_count: z.number().int().nonnegative(),
   }),

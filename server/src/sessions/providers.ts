@@ -140,7 +140,13 @@ export function describeProvider(provider: Provider): SessionProviderDto {
   const modes = (["draft", "pair", "own"] as const).filter(
     (mode) => modeProblem(provider, mode) === undefined,
   );
-  return { name: provider.name, supports_read_only: provider.supportsReadOnly, problems, modes };
+  return {
+    name: provider.name,
+    supports_read_only: provider.supportsReadOnly,
+    problems,
+    modes,
+    chat: chatLaunch(provider).ok,
+  };
 }
 
 /**

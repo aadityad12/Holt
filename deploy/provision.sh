@@ -76,6 +76,11 @@ STATUS=unchanged
 NEED_APT_UPDATE=0
 APT_UPDATED_ONCE=0
 WARNINGS=()
+# Set by step_bridge when agent-chat-broker changed: a running holt-chat.service
+# keeps the old one until it restarts, and a restart ends the chat sessions.
+CHAT_BROKER_CHANGED=0
+CHAT_BROKER_INSTALLED=/usr/local/libexec/holt/agent-chat-broker
+CHAT_UNIT=/etc/systemd/system/holt-chat.service
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -549,7 +554,8 @@ step_bridge() {
   # drives the unmodified claude CLI. Root's file, so the agent cannot change it; like
   # agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
-  ensure_file "$FILES_DIR/agent-chat-broker" /usr/local/libexec/holt/agent-chat-broker root root 0755
+  cmp -s "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" || CHAT_BROKER_CHANGED=1
+  ensure_file "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" root root 0755
   # The Claude Code hook of the agent sessions (managed settings name it, below):
   # root's file, so the agent cannot change what it sends or where.
   ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755
@@ -597,14 +603,24 @@ step_workspaces() {
 # (docs/operations.md).
 step_holt_service() {
   local unit=/etc/systemd/system/holt.service reload=0
+  local chat_changed=$CHAT_BROKER_CHANGED chat_active=0
   ensure_dir /opt/holt root root 755
   ensure_dir /opt/holt/app root root 755
   refuse_symlink "$unit"
   cmp -s "$SYSTEMD_FILES_DIR/holt.service" "$unit" || reload=1
   ensure_file "$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644
-  cmp -s "$SYSTEMD_FILES_DIR/holt-chat.service" /etc/systemd/system/holt-chat.service || reload=1
-  ensure_file "$SYSTEMD_FILES_DIR/holt-chat.service" /etc/systemd/system/holt-chat.service root root 0644
+  refuse_symlink "$CHAT_UNIT"
+  cmp -s "$SYSTEMD_FILES_DIR/holt-chat.service" "$CHAT_UNIT" || {
+    reload=1
+    chat_changed=1
+  }
+  ! systemctl is-active --quiet holt-chat || chat_active=1
+  ensure_file "$SYSTEMD_FILES_DIR/holt-chat.service" "$CHAT_UNIT" root root 0644
   ((reload == 0)) || systemctl daemon-reload
+  # Never restarted from here: that would end every chat session.
+  if ((chat_active && chat_changed)); then
+    WARNINGS+=("holt-chat.service or agent-chat-broker changed: 'sudo systemctl restart holt-chat' applies it and ends the running chat sessions")
+  fi
   if ! systemctl is-enabled --quiet holt-chat; then
     systemctl enable holt-chat >/dev/null 2>&1
     changed

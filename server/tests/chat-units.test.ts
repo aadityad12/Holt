@@ -3,18 +3,19 @@ import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { CHAT_MAX_STORED_EVENTS, type ChatEvent } from "@holt/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../src/logger.js";
 import { createAudit } from "../src/audit.js";
 import { createChatLauncher, LineSplitter } from "../src/chat/process.js";
 import { clean, parseRunnerLine, sanitizeEvent, scrub } from "../src/chat/sanitize.js";
-import { ChatService } from "../src/chat/service.js";
+import { CHAT_REPLAY_MAX_BYTES, ChatService } from "../src/chat/service.js";
 import { ChatStore } from "../src/chat/store.js";
 import { openDatabase } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
 import { setExactSecrets } from "../src/redact.js";
+import { FakeChatLauncher } from "./chat-helpers.js";
 import { FakeSink } from "./terminal-helpers.js";
 import { makeTempDir } from "./helpers.js";
 
@@ -376,6 +377,291 @@ else {
     runner.kill("SIGKILL");
   }
 }, 10_000);
+
+describe("the service under failure", () => {
+  const ID = "holt-0b0b0b0b";
+
+  function setup(options: { logger?: { warn: (fields: object, message: string) => void } } = {}) {
+    const db = openDatabase(makeTempDir());
+    migrate(db);
+    db.prepare(
+      `INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, started_by, kind) VALUES ('${ID}', 'o/r#1', 's', 'o/r', 'pair', 'p', '${ID}', 'running', '/d', '/b', 't', 'o', 'chat')`,
+    ).run();
+    const launcher = new FakeChatLauncher();
+    const host = { attached: 0, detached: 0 };
+    const service = new ChatService({
+      db,
+      launcher,
+      audit: createAudit({ db, logger: createLogger("error") }),
+      sessions: {
+        get: (id) => ({ id, kind: "chat", status: "running" }) as never,
+        attachViewer: () => {
+          host.attached += 1;
+          return Promise.resolve({ ok: true as const, session: { id: ID } as never });
+        },
+        detachViewer: () => {
+          host.detached += 1;
+        },
+      },
+      ...options,
+    });
+    const start = async (): Promise<void> => {
+      await service.start({
+        id: ID,
+        dir: "/d",
+        mode: "pair",
+        command: "claude",
+        args: [],
+        env: {},
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    return { db, launcher, host, service, start, store: new ChatStore(db) };
+  }
+
+  const open = (service: ChatService, sink: FakeSink) =>
+    service.open({ sessionId: ID, sink, deviceLabel: "p", peer: "x" });
+
+  it("replays only the newest events that fit the byte budget, in ascending order", async () => {
+    const { service, start, store, launcher } = setup();
+    await start();
+    // About 4 MiB of history, far over the 2 MiB budget.
+    for (let n = 0; n < 200; n += 1) {
+      store.append(ID, {
+        type: "assistant_text",
+        text: `${String(n).padStart(4, "0")}${"x".repeat(20_000)}`,
+      });
+    }
+    const total = service.events(ID).length;
+    const sink = new FakeSink();
+    const opened = await open(service, sink);
+    expect(opened.ok).toBe(true);
+    const frame = sink.frames[0];
+    if (frame?.kind !== "text") throw new Error("no replay frame");
+    const replay = frame.json as { events: { seq: number }[]; truncated?: boolean };
+    expect(JSON.stringify(frame.json).length).toBeLessThanOrEqual(CHAT_REPLAY_MAX_BYTES);
+    expect(replay.truncated).toBe(true);
+    expect(replay.events.length).toBeGreaterThan(10);
+    expect(replay.events.length).toBeLessThan(total);
+    const seqs = replay.events.map((e) => e.seq);
+    expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+    // The newest suffix, with no gap.
+    expect(seqs.at(-1)).toBe(total);
+    expect(seqs.at(-1)! - seqs[0]! + 1).toBe(seqs.length);
+    // A live event after the replay is sent once, with the next number.
+    launcher.last.say({ type: "assistant_text", text: "live" });
+    const live = sink.frames.at(-1);
+    expect(live?.kind === "text" && (live.json as { event: { seq: number } }).event.seq).toBe(
+      total + 1,
+    );
+  });
+
+  it("always replays the newest event, and says nothing of a cut when nothing was cut", async () => {
+    const { service, start, store } = setup();
+    await start();
+    const small = new FakeSink();
+    await open(service, small);
+    const first = small.frames[0];
+    expect(first?.kind === "text" && "truncated" in first.json).toBe(false);
+
+    store.append(ID, {
+      type: "tool_use",
+      id: "big",
+      name: "Edit",
+      input_summary: "",
+      diff: "y".repeat(3 * 1024 * 1024),
+    });
+    const big = new FakeSink();
+    await open(service, big);
+    const frame = big.frames[0];
+    if (frame?.kind !== "text") throw new Error("no replay frame");
+    const replay = frame.json as { events: { event: { type: string } }[]; truncated?: boolean };
+    expect(replay.events.map((e) => e.event.type)).toEqual(["tool_use"]);
+    expect(replay.truncated).toBe(true);
+  });
+
+  it("leaks neither the sink nor the viewer when the replay cannot be sent", async () => {
+    const { service, start, host, launcher } = setup();
+    await start();
+    const broken = new FakeSink();
+    broken.sendText = () => {
+      throw new Error("socket is gone");
+    };
+    const outcome = await open(service, broken);
+    expect(outcome).toMatchObject({ ok: false, reason: "replay failed" });
+    expect(host.detached).toBe(host.attached);
+    expect(service.totalViewers()).toBe(0);
+    // The next viewer joins and gets every live event once, none twice.
+    const sink = new FakeSink();
+    const joined = await open(service, sink);
+    expect(joined.ok).toBe(true);
+    launcher.last.say({ type: "assistant_text", text: "after" });
+    expect(sink.script).toEqual(["replay", "event"]);
+    expect(service.totalViewers()).toBe(1);
+  });
+
+  it("does not crash, and keeps the chat going, when the store cannot append", async () => {
+    const warnings: { fields: Record<string, unknown>; message: string }[] = [];
+    const { service, start, launcher } = setup({
+      logger: {
+        warn: (fields, message) => {
+          warnings.push({ fields: fields as Record<string, unknown>, message });
+        },
+      },
+    });
+    await start();
+    const sink = new FakeSink();
+    await open(service, sink);
+    const secret = "payload-that-must-not-be-logged";
+    const append = vi.spyOn(ChatStore.prototype, "append").mockImplementation(() => {
+      throw Object.assign(new Error(`database is locked ${ghp}`), { code: "SQLITE_BUSY" });
+    });
+    try {
+      expect(() => {
+        launcher.last.say({ type: "assistant_text", text: secret });
+        launcher.last.say({ type: "result", duration_ms: 1, num_turns: 1 });
+        launcher.last.exit(1);
+      }).not.toThrow();
+    } finally {
+      append.mockRestore();
+    }
+    expect(warnings.length).toBeGreaterThan(0);
+    const logged = JSON.stringify(warnings);
+    expect(logged).toContain("SQLITE_BUSY");
+    expect(logged).not.toContain(secret);
+    expect(logged).not.toContain("ghp_");
+    // The event was lost, but the chat is not stuck: a result still ended the turn.
+    expect(service.status(ID).state).toBe("dead");
+  });
+
+  it("does not throw out of the viewer's message handler when the store fails", async () => {
+    const { service, start } = setup();
+    await start();
+    const sink = new FakeSink();
+    const opened = await open(service, sink);
+    if (!opened.ok) throw new Error("not opened");
+    const append = vi.spyOn(ChatStore.prototype, "append").mockImplementation(() => {
+      throw new Error("disk is full");
+    });
+    try {
+      expect(() => {
+        opened.viewer.message({ type: "user_message", text: "hello" });
+      }).not.toThrow();
+    } finally {
+      append.mockRestore();
+    }
+  });
+
+  it("guards the launcher's handlers too, so a throwing one reaches nobody", async () => {
+    const launcher = createChatLauncher({
+      spawn: () =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            `console.log(JSON.stringify({type:"status",state:"idle"})); process.stdin.resume()`,
+          ],
+          { stdio: ["pipe", "pipe", "pipe"] },
+        ),
+    });
+    const child = launcher.launch({
+      id: ID,
+      dir: "/d",
+      config: { mode: "draft", command: "claude", args: [], env: {} },
+    });
+    const seen: string[] = [];
+    child.onLine(() => {
+      throw new Error("boom");
+    });
+    child.onLine((line) => {
+      seen.push(line);
+    });
+    await child.ready;
+    expect(seen).toHaveLength(1);
+    await child.stop();
+  });
+});
+
+describe("what claude says on standard error when it fails", () => {
+  const ID = "holt-0c0c0c0c";
+
+  function failingClaude(): string {
+    const dir = makeTempDir();
+    const path = join(dir, "claude");
+    writeFileSync(
+      path,
+      `#!/usr/bin/env node
+process.stdin.once("data", () => {
+  console.error("Error: not logged in, run /login first");
+  console.error("token " + ${JSON.stringify(ghp)} + " was rejected");
+  process.exit(3);
+});
+`,
+    );
+    chmodSync(path, 0o755);
+    return path;
+  }
+
+  it("forwards a short tail with the exit status and still redacts a secret in it", async () => {
+    const db = openDatabase(makeTempDir());
+    migrate(db);
+    db.prepare(
+      `INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, started_by, kind) VALUES ('${ID}', 'o/r#1', 's', 'o/r', 'pair', 'p', '${ID}', 'running', '/d', '/b', 't', 'o', 'chat')`,
+    ).run();
+    const service = new ChatService({
+      db,
+      launcher: createChatLauncher({
+        spawn: () =>
+          spawn(process.execPath, [RUNNER], {
+            stdio: ["pipe", "pipe", "pipe"],
+            cwd: makeTempDir(),
+          }),
+      }),
+      audit: createAudit({ db, logger: createLogger("error") }),
+      sessions: {
+        get: (id) => ({ id, kind: "chat", status: "running" }) as never,
+        attachViewer: () => Promise.resolve({ ok: true, session: { id: ID } as never }),
+        detachViewer: () => undefined,
+      },
+    });
+    await service.start({
+      id: ID,
+      dir: "/d",
+      mode: "pair",
+      command: failingClaude(),
+      args: [],
+      env: {},
+    });
+    const sink = new FakeSink();
+    const opened = await service.open({ sessionId: ID, sink, deviceLabel: "p", peer: "x" });
+    if (!opened.ok) throw new Error("not opened");
+    opened.viewer.message({ type: "user_message", text: "hi" });
+    for (let n = 0; n < 400 && !service.events(ID).some((e) => e.event.type === "error"); n += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const error = service.events(ID).find((e) => e.event.type === "error")?.event;
+    if (error?.type !== "error") throw new Error("no error event");
+    expect(error.message).toContain("exited with status 3");
+    expect(error.message).toContain("not logged in");
+    expect(error.message).not.toContain("\n");
+    expect(error.message).not.toContain("ghp_");
+    // Neither SQLite nor the socket ever held the token.
+    const rows = JSON.stringify(db.prepare("SELECT payload FROM chat_events").all());
+    expect(rows).not.toContain("ghp_");
+    expect(JSON.stringify(sink.frames)).not.toContain("ghp_");
+    expect(JSON.stringify(sink.frames)).toContain("not logged in");
+    await service.stop(ID);
+  }, 15_000);
+
+  it("keeps at most a short tail and drops the cut word, so no part of a token is left", async () => {
+    const { compactTail } = (await import(pathToFileURL(RUNNER).href)) as {
+      compactTail: (text: string, cut?: boolean) => string;
+    };
+    expect(compactTail("a\n  b\t\tc \u0007é")).toBe("a b c ??");
+    expect(compactTail("artial_token_tail next line", true)).toBe("next line");
+    expect(compactTail("whole words", false)).toBe("whole words");
+  });
+});
 
 describe("the boundary between the core and the apps", () => {
   const SRC = fileURLToPath(new URL("../src", import.meta.url));

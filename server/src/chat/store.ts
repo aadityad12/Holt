@@ -14,6 +14,9 @@ interface Row {
   payload: string;
 }
 
+/** What the frame of a stored event adds to its payload: the session, seq, ts and type. */
+const FRAME_OVERHEAD_BYTES = 160;
+
 /**
  * The events of the chat sessions (table `chat_events`), at most
  * `CHAT_MAX_STORED_EVENTS` per session: the oldest go as new ones arrive. What
@@ -80,6 +83,42 @@ export class ChatStore {
       }
     }
     return events;
+  }
+
+  /**
+   * The newest events whose frames fit in `maxBytes`, oldest first, and whether
+   * older ones were left out. The newest event is always in, however big it is.
+   */
+  listTail(sessionId: string, maxBytes: number): { events: StoredChatEvent[]; truncated: boolean } {
+    const rows = this.db
+      .prepare("SELECT * FROM chat_events WHERE session_id = ? ORDER BY seq DESC")
+      .iterate(sessionId) as IterableIterator<Row>;
+    const events: StoredChatEvent[] = [];
+    let used = 0;
+    let truncated = false;
+    for (const row of rows) {
+      const size = Buffer.byteLength(row.payload) + FRAME_OVERHEAD_BYTES;
+      if (events.length > 0 && used + size > maxBytes) {
+        truncated = true;
+        break;
+      }
+      try {
+        const parsed = chatEventSchema.safeParse(JSON.parse(row.payload));
+        if (parsed.success) {
+          used += size;
+          events.push({
+            session_id: row.session_id,
+            seq: row.seq,
+            ts: row.ts,
+            type: row.type,
+            event: parsed.data,
+          });
+        }
+      } catch {
+        // A row that cannot be read is left out; the numbers of the others stay.
+      }
+    }
+    return { events: events.reverse(), truncated };
   }
 
   count(sessionId: string): number {

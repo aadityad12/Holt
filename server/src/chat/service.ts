@@ -28,6 +28,7 @@ import type { ChatBackend, ChatStartRequest } from "../sessions/chat-backend.js"
 import type { TmuxSessionInfo } from "../sessions/runner.js";
 import type { ViewerSink } from "../terminal/shared-terminal.js";
 import { ViewerRegistry, type ViewerHost, type ViewerLease } from "../terminal/viewers.js";
+import { redactText } from "../redact.js";
 import type { ChatLauncher, ChatProcess } from "./process.js";
 import { parseRunnerLine, sanitizeEvent } from "./sanitize.js";
 import { ChatStore } from "./store.js";
@@ -37,6 +38,8 @@ export const CHAT_MAX_VIEWERS = 5;
 const SLOW_VIEWER_BYTES = 4 * 1024 * 1024;
 /** How long a runner that exited by itself stays known, so the session's check sees it. */
 const DEAD_KEEP_MS = 60_000;
+/** The most a replay frame holds of stored events: the newest ones that fit. */
+export const CHAT_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 const CLOSE_NOT_FOUND = 4404;
 const CLOSE_TOO_MANY = 4429;
 const CLOSE_UNAVAILABLE = 1011;
@@ -157,7 +160,12 @@ export class ChatService implements ChatBackend {
       this.ingest(live, line);
     });
     proc.onExit((info) => {
-      this.exited(live, info.code);
+      // Called from the child's `close` event: a throw here would be uncaught.
+      try {
+        this.exited(live, info.code);
+      } catch (error) {
+        this.fault(live, "exit", "exit", error);
+      }
     });
     try {
       await proc.ready;
@@ -207,21 +215,58 @@ export class ChatService implements ChatBackend {
 
   // --- what the runner sends ------------------------------------------------
 
+  /**
+   * Runs from the runner's stdout callback, so nothing may throw out of it: a
+   * busy or full database must cost one event, never Holt.
+   */
   private ingest(live: Live, line: string): void {
-    const parsed = parseRunnerLine(line);
-    if (parsed.kind === "unknown") {
-      // The type name only: never what the line held.
-      this.options.logger?.warn({ type: parsed.type }, "the chat runner sent an unknown event");
-      return;
+    let type = "unparsed";
+    try {
+      const parsed = parseRunnerLine(line);
+      if (parsed.kind === "unknown") {
+        // The type name only: never what the line held.
+        this.options.logger?.warn({ type: parsed.type }, "the chat runner sent an unknown event");
+        return;
+      }
+      type = parsed.event.type;
+      this.record(live, parsed.event);
+    } catch (error) {
+      this.fault(live, "ingest", type, error);
     }
-    this.record(live, parsed.event);
+  }
+
+  /** Logs a failure with what is safe to keep: the session, where, the event type and the error. */
+  private fault(live: Live, where: string, type: string, error: unknown): void {
+    const code = (error as { code?: unknown } | null)?.code;
+    const message = error instanceof Error ? error.message : "";
+    try {
+      this.options.logger?.warn(
+        {
+          session_id: live.id,
+          where,
+          type: plain(type, 40),
+          ...(typeof code === "string" ? { code: plain(code, 40) } : {}),
+          // The error's own text, never the event: cleaned and short.
+          error: redactText(plain(message, 200)),
+        },
+        "the chat could not handle an event",
+      );
+    } catch {
+      /* A logger that throws must not undo this. */
+    }
   }
 
   /** Cleans an event, stores it, sends it to the viewers and acts on what it means. */
   private record(live: Live, raw: ChatEvent): void {
     const event = sanitizeEvent(raw);
-    const stored = this.store.append(live.id, event);
-    this.broadcast(live, { type: "event", event: stored });
+    try {
+      const stored = this.store.append(live.id, event);
+      this.broadcast(live, { type: "event", event: stored });
+    } catch (error) {
+      // The event is lost to the history, but what it means still counts: a
+      // `result` that is dropped would leave the chat waiting for ever.
+      this.fault(live, "record", event.type, error);
+    }
     switch (event.type) {
       case "tool_use":
         this.options.audit({
@@ -332,7 +377,17 @@ export class ChatService implements ChatBackend {
         sink.close(TERMINAL_CLOSE_TOO_SLOW, "too slow");
         continue;
       }
-      sink.sendText(text);
+      try {
+        sink.sendText(text);
+      } catch {
+        // One broken viewer is lost; the others still get the event.
+        live.sinks.delete(id);
+        try {
+          sink.close(CLOSE_UNAVAILABLE, "send failed");
+        } catch {
+          /* Already gone. */
+        }
+      }
     }
   }
 
@@ -341,10 +396,12 @@ export class ChatService implements ChatBackend {
   }
 
   private replay(sink: ViewerSink, sessionId: string, status: string, queued: number): void {
+    const { events, truncated } = this.store.listTail(sessionId, CHAT_REPLAY_MAX_BYTES);
     const message: ChatServerMessage = {
       type: "replay",
       session_id: sessionId,
-      events: this.store.list(sessionId),
+      events,
+      ...(truncated ? { truncated } : {}),
       status,
       queued_count: queued,
     };
@@ -385,19 +442,76 @@ export class ChatService implements ChatBackend {
     }
     // Joined and given the history in one step: no event can fall between them.
     live.sinks.set(lease.id, sink);
-    this.replay(sink, sessionId, live.state, live.queue.length);
+    try {
+      this.replay(sink, sessionId, live.state, live.queue.length);
+    } catch (error) {
+      // No viewer is left behind that nobody will ever release.
+      live.sinks.delete(lease.id);
+      lease.release();
+      this.fault(live, "replay", "replay", error);
+      return { ok: false, code: CLOSE_UNAVAILABLE, reason: "replay failed" };
+    }
     return { ok: true, viewer: this.viewerOf(live, lease, request) };
   }
 
   /** The stored events of a session that is over, then the end of the socket. */
   private history(sink: ViewerSink, sessionId: string): ChatOpenOutcome {
-    this.replay(sink, sessionId, "ended", 0);
+    try {
+      this.replay(sink, sessionId, "ended", 0);
+    } catch (error) {
+      this.options.logger?.warn(
+        { session_id: sessionId, error: redactText(plain(String(error), 200)) },
+        "the chat history could not be sent",
+      );
+      return { ok: false, code: CLOSE_UNAVAILABLE, reason: "replay failed" };
+    }
     return {
       ok: false,
       code: TERMINAL_CLOSE_SESSION_ENDED,
       reason: "session ended",
       replayed: true,
     };
+  }
+
+  private handleMessage(
+    live: Live,
+    message: ChatClientMessage,
+    request: ChatOpenRequest,
+    error: (reason: string) => void,
+  ): void {
+    if (message.type === "cancel") {
+      if (!live.dead) live.proc.write({ type: "cancel" });
+      return;
+    }
+    const bytes = Buffer.byteLength(message.text, "utf8");
+    if (bytes > CHAT_MAX_USER_MESSAGE_BYTES) {
+      error("message_too_big");
+      return;
+    }
+    if (live.dead || live.stopping) {
+      error("session_ended");
+      return;
+    }
+    const waiting = live.working || !live.ready || live.queue.length > 0;
+    if (waiting && live.queue.length >= CHAT_MAX_QUEUED_MESSAGES) {
+      error("queue_full");
+      return;
+    }
+    this.options.audit({
+      actor: `owner:${request.deviceLabel}`,
+      peer: request.peer,
+      action: "chat.message",
+      target: live.id,
+      result: "ok",
+      // How long it is, never what it says.
+      detail: { session_id: live.id, length: bytes },
+    });
+    if (waiting) {
+      live.queue.push(message.text);
+      this.broadcastStatus(live);
+    } else {
+      this.dispatch(live, message.text);
+    }
   }
 
   private viewerOf(live: Live, lease: ViewerLease, request: ChatOpenRequest): ChatViewer {
@@ -416,38 +530,16 @@ export class ChatService implements ChatBackend {
         leave();
       },
       message: (message) => {
-        if (message.type === "cancel") {
-          if (!live.dead) live.proc.write({ type: "cancel" });
-          return;
-        }
-        const bytes = Buffer.byteLength(message.text, "utf8");
-        if (bytes > CHAT_MAX_USER_MESSAGE_BYTES) {
-          error("message_too_big");
-          return;
-        }
-        if (live.dead || live.stopping) {
-          error("session_ended");
-          return;
-        }
-        const waiting = live.working || !live.ready || live.queue.length > 0;
-        if (waiting && live.queue.length >= CHAT_MAX_QUEUED_MESSAGES) {
-          error("queue_full");
-          return;
-        }
-        this.options.audit({
-          actor: `owner:${request.deviceLabel}`,
-          peer: request.peer,
-          action: "chat.message",
-          target: live.id,
-          result: "ok",
-          // How long it is, never what it says.
-          detail: { session_id: live.id, length: bytes },
-        });
-        if (waiting) {
-          live.queue.push(message.text);
-          this.broadcastStatus(live);
-        } else {
-          this.dispatch(live, message.text);
+        // Called from the socket's `message` event: nothing may throw out of it.
+        try {
+          this.handleMessage(live, message, request, error);
+        } catch (failure) {
+          this.fault(live, "message", message.type, failure);
+          try {
+            error("internal");
+          } catch {
+            /* The viewer is gone. */
+          }
         }
       },
     };

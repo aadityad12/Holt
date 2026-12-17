@@ -155,6 +155,8 @@ export const sessionProviderSchema = z.object({
   problems: z.array(z.string()),
   /** Session modes this provider may run. */
   modes: z.array(sessionModeSchema).optional(),
+  /** Whether this provider may run `chat` sessions. Absent in an answer of an older server. */
+  chat: z.boolean().optional(),
 });
 
 /** `GET /api/sessions`. */

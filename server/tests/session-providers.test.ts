@@ -140,7 +140,9 @@ read_only_args = ["--full-auto"]
       supports_read_only: true,
       problems: [],
       modes: ["draft", "pair", "own"],
+      chat: true,
     });
+    expect(describeProvider(providers.get("codex")!).chat).toBe(false);
     expect(describeProvider(providers.get("codex")!).problems).toHaveLength(1);
     expect(describeProvider(providers.get("codex")!).modes).toEqual(["draft", "pair"]);
     expect(describeProvider(providers.get("bad")!).problems).toHaveLength(2);
