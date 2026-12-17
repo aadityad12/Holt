@@ -61,6 +61,8 @@ import os
 import pwd
 import re
 import secrets
+import selectors
+import socket
 import signal
 import stat
 import subprocess
@@ -125,6 +127,8 @@ NOT_FOUND = 3
 # Node that runs it. `--experimental-detect-module` lets the extensionless file be ES module code.
 CHAT_RUNNER = "/usr/local/libexec/holt/agent-chat-runner"
 CHAT_RUNNER_TRUSTED_UIDS = (0,)
+CHAT_BROKER = "/usr/local/libexec/holt/agent-chat-broker"
+CHAT_SOCKET_DIR = "/srv/holt/chat"
 NODE = "/usr/bin/node"
 PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # A folder of the workspace is named by these characters only, so a name cannot
@@ -1968,7 +1972,7 @@ def cmd_start(args: list[str], runner, root: str) -> int:
 def check_chat_runner() -> None:
     """The runner must be a file of root's that nobody else can write."""
     try:
-        info = os.stat(CHAT_RUNNER)
+        info = os.lstat(CHAT_RUNNER)
     except OSError as error:
         raise Failure(f"{CHAT_RUNNER} cannot be read (run deploy/provision.sh)") from error
     if (
@@ -1988,15 +1992,39 @@ def chat_env(name: str) -> dict[str, str]:
 
 
 def exec_chat_runner(directory: str, name: str) -> None:
-    """Replaces agentctl with the runner. Tests replace this function."""
-    os.chdir(directory)
-    os.execve(NODE, [NODE, "--experimental-detect-module", CHAT_RUNNER], chat_env(name))
+    """Relay the owner's pipes to the isolated chat service."""
+    info = os.lstat(CHAT_BROKER)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise Failure("untrusted chat broker")
+    fd = os.open(CHAT_SOCKET_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise Failure("unsafe chat socket directory")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.connect(f"/proc/self/fd/{fd}/sock")
+            sock.sendall((json.dumps({"session_id": name, "dir": directory}) + "\n").encode())
+            sel = selectors.DefaultSelector()
+            sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
+            sel.register(sock, selectors.EVENT_READ, "socket")
+            while True:
+                for key, _ in sel.select():
+                    data = os.read(key.fileobj.fileno(), 65536)
+                    if not data:
+                        if key.data == "stdin":
+                            sock.shutdown(socket.SHUT_WR)
+                            sel.unregister(key.fileobj)
+                            continue
+                        return
+                    if key.data == "stdin": sock.sendall(data)
+                    else:
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
+    finally:
+        os.close(fd)
 
 
 def cmd_chat_start(args: list[str], runner, root: str) -> int:
-    """Holt owns this process's standard input and output: the runner reads its
-    startup config and the owner's messages from the one, and writes events to the
-    other. Nothing the owner types is ever an argument or reaches a shell."""
     if len(args) != 2:
         return fail("chat-start takes <name> <dir>")
     try:
@@ -2005,10 +2033,21 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
     except ArgumentError as error:
         return fail(str(error))
     check_chat_runner()
-    # As for attach: what the runner starts may not gain privilege with exec.
-    set_no_new_privs()
-    exec_chat_runner(directory, name)
-    return 1  # not reached
+    cwd_fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        dir_fd = os.open(os.path.basename(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+        try:
+            os.fchdir(dir_fd)
+            set_no_new_privs()
+            exec_chat_runner(directory, name)
+        finally:
+            os.close(dir_fd)
+    finally:
+        os.fchdir(cwd_fd)
+        os.close(cwd_fd)
+        os.close(root_fd)
+    return 0
 
 
 def cmd_stop(args: list[str], runner, root: str) -> int:

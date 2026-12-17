@@ -9,6 +9,7 @@
  */
 import {
   CHAT_MAX_USER_MESSAGE_BYTES,
+  CHAT_MAX_STORED_EVENTS,
   chatPath,
   TERMINAL_CLOSE_SIGNED_OUT,
   type ChatEvent,
@@ -256,7 +257,7 @@ export function ChatView({
         if (message.event.seq > lastSeq.current) {
           lastSeq.current = message.event.seq;
           const next = message.event;
-          setEvents((current) => [...current, next]);
+          setEvents((current) => [...current, next].slice(-CHAT_MAX_STORED_EVENTS));
         }
         break;
       case "status":
@@ -277,6 +278,12 @@ export function ChatView({
   }, []);
 
   useEffect(() => {
+    setOver(false);
+    setEvents([]);
+    lastSeq.current = 0;
+    setAgent("starting");
+    setQueued(0);
+    setProblem("");
     const path = wsPath ?? chatPath(sessionId);
     const url = socketUrl(path, window.location);
     const next = new ChatConnection({

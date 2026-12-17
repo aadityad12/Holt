@@ -57,3 +57,14 @@ describe("server/src", () => {
     }
   });
 });
+
+it("keeps the chat core and shared events independent of the app", () => {
+  const chat = files.filter((file) =>
+    file.name.startsWith(`chat${process.platform === "win32" ? "\\" : "/"}`),
+  );
+  expect(chat.length).toBeGreaterThan(0);
+  const events = readFileSync(join(SRC, "../../shared/src/events.ts"), "utf8");
+  for (const file of [...chat, { name: "shared/src/events.ts", text: events }]) {
+    expect(/scout|briefing|issue|pull request/i.test(file.text), file.name).toBe(false);
+  }
+});

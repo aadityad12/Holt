@@ -1,4 +1,7 @@
 /** The chat sessions under the session manager: the mode rules of #14 apply to a chat as they do to a terminal. */
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createChatLauncher } from "../src/chat/process.js";
 import { describe, expect, it } from "vitest";
 import { createAudit } from "../src/audit.js";
 import { createLogger } from "../src/logger.js";
@@ -216,4 +219,37 @@ describe("a chat session under the mode rules", () => {
       expect(count()).toBe(0);
     });
   });
+});
+
+it("returns 502 when the chat CLI cannot start", async () => {
+  const runner = fileURLToPath(new URL("../../agent-runner/runner.mjs", import.meta.url));
+  const launcher = createChatLauncher({
+    spawn: () => spawn(process.execPath, [runner], { stdio: ["pipe", "pipe", "pipe"] }),
+  });
+  await withSessions(
+    async (s) => {
+      s.addItem(KEY, { mode: "draft" });
+      const response = await s.post({ key: KEY, provider: "claude", kind: "chat" });
+      expect(response.statusCode).toBe(502);
+      expect(s.sessionRows()).toMatchObject([{ status: "ended", end_reason: "start_failed" }]);
+    },
+    {
+      chat: {
+        async start(request) {
+          const child = launcher.launch({
+            id: request.id,
+            dir: request.dir,
+            config: { mode: request.mode, command: "/nonexistent/claude", args: [], env: {} },
+          });
+          try {
+            await child.ready;
+          } finally {
+            await child.stop();
+          }
+        },
+        async stop() {},
+        status: (name) => ({ name, state: "missing", exit_code: null }),
+      },
+    },
+  );
 });

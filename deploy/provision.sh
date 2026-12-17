@@ -468,6 +468,7 @@ step_folders() {
   # The tmux socket of the agent sessions. Only agent can enter, and agentctl
   # checks this again before every start.
   ensure_dir /srv/holt/tmux agent agent 700
+  ensure_dir /srv/holt/chat agent agent 700
   # Raw terminal transcripts. agent owns them (0700) so holt cannot read the
   # text; Holt receives a copy only through `agentctl export-transcript`.
   # Not under /home/agent: holt.service has ProtectHome=yes, and that command
@@ -548,6 +549,7 @@ step_bridge() {
   # drives the unmodified claude CLI. Root's file, so the agent cannot change it; like
   # agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
+  ensure_file "$FILES_DIR/agent-chat-broker" /usr/local/libexec/holt/agent-chat-broker root root 0755
   # The Claude Code hook of the agent sessions (managed settings name it, below):
   # root's file, so the agent cannot change what it sends or where.
   ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755
@@ -600,7 +602,17 @@ step_holt_service() {
   refuse_symlink "$unit"
   cmp -s "$SYSTEMD_FILES_DIR/holt.service" "$unit" || reload=1
   ensure_file "$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644
+  cmp -s "$SYSTEMD_FILES_DIR/holt-chat.service" /etc/systemd/system/holt-chat.service || reload=1
+  ensure_file "$SYSTEMD_FILES_DIR/holt-chat.service" /etc/systemd/system/holt-chat.service root root 0644
   ((reload == 0)) || systemctl daemon-reload
+  if ! systemctl is-enabled --quiet holt-chat; then
+    systemctl enable holt-chat >/dev/null 2>&1
+    changed
+  fi
+  if ! systemctl is-active --quiet holt-chat; then
+    systemctl start holt-chat
+    changed
+  fi
   ensure_file "$FILES_DIR/holt-admin" /usr/local/bin/holt-admin root root 0755
   # holt can run it; agent is not in group holt, so agent cannot read or run it.
   ensure_dir /usr/local/libexec/holt root root 755

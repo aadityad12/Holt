@@ -204,7 +204,8 @@ export function buildApp(deps: AppDependencies): HoltApp {
     deps.metrics === undefined
       ? createHoltMetrics({
           db: deps.db,
-          wsViewers: () => deps.terminal?.hub.totalViewers() ?? 0,
+          wsViewers: () =>
+            (deps.terminal?.hub.totalViewers() ?? 0) + (deps.chat?.service.totalViewers() ?? 0),
           sessionsRunning: () => countActiveSessionRows(deps.db),
           lastSyncTimestampSeconds: () =>
             isoTimestampToUnixSeconds(deps.scout?.sync.status().last_ok_at),

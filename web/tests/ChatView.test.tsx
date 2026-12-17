@@ -129,6 +129,40 @@ describe("ChatView", () => {
     });
     expect(screen.getAllByText("Once")).toHaveLength(1);
   });
+  it("clears session state and sequence when the socket target changes", () => {
+    const sockets: Socket[] = [];
+    const factory = () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket;
+    };
+    const view = render(<ChatView sessionId={id} socketFactory={factory} />);
+    act(() => {
+      sockets[0]!.message({
+        type: "replay",
+        session_id: id,
+        events: [stored({ type: "assistant_text", text: "old message" }, 42)],
+        status: "working",
+        queued_count: 2,
+      });
+      sockets[0]!.message({ type: "error", reason: "queue_full" });
+      sockets[0]!.onclose?.({ code: 1000, reason: "" });
+    });
+    view.rerender(
+      <ChatView sessionId="holt-11111111" wsPath="/ws/chat/new" socketFactory={factory} />,
+    );
+    expect(screen.queryByText("old message")).toBeNull();
+    expect(screen.queryByTestId("queued")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByLabelText("Message") as HTMLTextAreaElement).disabled).toBe(false);
+    act(() =>
+      sockets[1]!.message({
+        type: "event",
+        event: stored({ type: "assistant_text", text: "new message" }, 1),
+      }),
+    );
+    expect(screen.getByText("new message")).toBeTruthy();
+  });
   it("keeps the composer after the scrollable log with phone-width CSS", () => {
     const { container } = setup();
     const view = container.querySelector(".chat-view")!;

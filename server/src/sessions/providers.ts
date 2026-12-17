@@ -168,7 +168,7 @@ export function buildArgv(provider: Provider, mode: SessionMode, key: string): s
  * the I/O format, the permission mode and prompts, and the tool lists.
  */
 const CHAT_OWNED_FLAGS =
-  /^(?:-p|--print|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings)(?:=|$)/;
+  /^(?:-p|--print|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings|--bare|--setting-sources)(?:=|$)/;
 
 export type ChatLaunch =
   { ok: true; command: string; args: string[] } | { ok: false; problem: string };
@@ -182,7 +182,11 @@ export type ChatLaunch =
  */
 export function chatLaunch(provider: Provider): ChatLaunch {
   const [command, ...args] = provider.argv;
-  if (command === undefined || !/^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/.test(command)) {
+  if (
+    command === undefined ||
+    command.split("/").includes("..") ||
+    !/^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/.test(command)
+  ) {
     return {
       ok: false,
       problem: `provider ${provider.name} cannot run chat sessions: only the claude CLI can`,

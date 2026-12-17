@@ -93,7 +93,7 @@ export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLaunc
       let stderr = "";
       let exited = false;
       let exitInfo: { code: number | null; signal: string | null } | undefined;
-      let lines = 0;
+      let isReady = false;
       let resolveReady!: () => void;
       let rejectReady!: (error: Error) => void;
       const ready = new Promise<void>((resolve, reject) => {
@@ -108,9 +108,17 @@ export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLaunc
       timer.unref();
 
       const splitter = new LineSplitter((line) => {
-        lines += 1;
-        if (lines === 1) {
-          resolveReady();
+        try {
+          const event = JSON.parse(line) as { type?: string; state?: string; message?: string };
+          if (!isReady && event.type === "error")
+            rejectReady(new Error(event.message ?? "chat runner failed"));
+          if (!isReady && event.type === "status" && event.state === "idle") {
+            isReady = true;
+            clearTimeout(timer);
+            resolveReady();
+          }
+        } catch {
+          /* Ignore non-JSON output. */
         }
         for (const handler of lineHandlers) handler(line);
       });
@@ -163,11 +171,25 @@ export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLaunc
         async stop() {
           if (exited) return;
           child.stdin?.end();
-          const term = setTimeout(() => child.kill("SIGTERM"), STOP_TERM_MS);
-          const kill = setTimeout(() => child.kill("SIGKILL"), STOP_KILL_MS);
+          const signal = (name: NodeJS.Signals) => {
+            try {
+              child.kill(name);
+            } catch {
+              /* Cross-UID children may refuse signals. */
+            }
+          };
+          const term = setTimeout(() => signal("SIGTERM"), STOP_TERM_MS);
+          const kill = setTimeout(() => signal("SIGKILL"), STOP_KILL_MS);
           term.unref();
           kill.unref();
-          await gone;
+          let deadline: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([
+            gone,
+            new Promise<void>((resolve) => {
+              deadline = setTimeout(resolve, STOP_KILL_MS + 1000);
+            }),
+          ]);
+          clearTimeout(deadline);
           clearTimeout(term);
           clearTimeout(kill);
         },

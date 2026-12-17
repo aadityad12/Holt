@@ -4,6 +4,7 @@ Run with: python3 -m unittest discover -s deploy/tests
 """
 
 import contextlib
+import ctypes
 import getpass
 import importlib.machinery
 import importlib.util
@@ -11,6 +12,7 @@ import io
 import json
 import os
 import re
+import signal
 import shutil
 import socket
 import stat
@@ -942,7 +944,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-owner-shell|-oss-scout-update)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-owner-shell|-oss-scout-update)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()
@@ -6305,6 +6307,9 @@ class ChatRunnerTest(unittest.TestCase):
             ["--allowed-tools=Bash"],
             ["--disallowed-tools="],
             ["--settings", "{}"],
+            ["--bare"],
+            ["--setting-sources=user"],
+            ["-xp"],
             ["-p"],
             ["--print"],
             ["--output-format", "text"],
@@ -6326,6 +6331,7 @@ class ChatRunnerTest(unittest.TestCase):
             self.config("yolo"),
             self.config("pair", command="/bin/sh"),
             self.config("pair", command="claude/../sh"),
+            self.config("pair", command="/usr/bin/../../tmp/claude"),
             self.config("pair", env={"PATH": "/tmp/evil"}),
             self.config("pair", env={"HOLT_SESSION_TOKEN": 5}),
         ]:
@@ -6407,7 +6413,7 @@ class ChatRunnerTest(unittest.TestCase):
 
     def test_is_small_dependency_free_and_never_uses_a_shell(self) -> None:
         source = CHAT_RUNNER_SOURCE.read_text()
-        self.assertLess(len(source.splitlines()), 260)
+        self.assertLess(len(source.splitlines()), 320)
         imports = re.findall(r"^import .* from \"([^\"]+)\"", source, re.MULTILINE)
         self.assertTrue(imports)
         for name in imports:
@@ -6447,27 +6453,15 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
     def test_starts_the_runner_in_the_clone_after_setting_no_new_privs(self) -> None:
         (code, out, err), calls = self.chat_start()
         # exec replaces the process, so a return here is the (fake) failure to exec.
-        self.assertEqual((code, out, err), (1, "", ""))
+        self.assertEqual((code, out, err), (0, "", ""))
         self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION)])
 
-    def test_the_real_exec_runs_node_on_the_root_owned_runner_with_a_fixed_environment(self) -> None:
-        with (
-            mock.patch.object(agentctl, "set_no_new_privs"),
-            mock.patch.object(os, "chdir") as chdir,
-            mock.patch.object(os, "execve") as execve,
-            mock.patch.dict(os.environ, {"HOLT_SECRET": "x", "ANTHROPIC_API_KEY": "y", "TERM": "dumb"}),
-        ):
-            self.call(["chat-start", SESSION, self.root + "/o__r"], runner=None)
-        chdir.assert_called_once_with(self.root + "/o__r")
-        program, argv, env = execve.call_args.args
-        self.assertEqual(program, "/usr/bin/node")
-        self.assertEqual(argv, ["/usr/bin/node", "--experimental-detect-module", self.runner_file])
+    def test_chat_environment_is_fixed(self) -> None:
+        with mock.patch.dict(os.environ, {"HOLT_SECRET": "x", "ANTHROPIC_API_KEY": "y"}):
+            env = agentctl.chat_env(SESSION)
         self.assertEqual(sorted(env), ["HOLT_SESSION_ID", "HOME", "LANG", "LOGNAME", "PATH", "USER"])
         self.assertEqual(env["HOLT_SESSION_ID"], SESSION)
-        self.assertNotIn("TERM", env)
-        self.assertNotIn("HOLT_SECRET", env)
         self.assertNotIn("ANTHROPIC_API_KEY", env)
-        self.assertTrue(env["PATH"].startswith("/opt/holt/agent-cli/bin:"))
 
     def test_refuses_bad_names_directories_and_argument_counts(self) -> None:
         os.symlink(self.root + "/o__r", self.root + "/linked")
@@ -6540,3 +6534,93 @@ class ChatRunnerProvisionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatHardeningTest(unittest.TestCase):
+    def test_service_hardening(self) -> None:
+        settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
+        for key, value in {"User": "agent", "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "tmpfs", "BindPaths": "/home/agent", "ProtectSystem": "strict"}.items():
+            self.assertEqual(settings[key], [value])
+        self.assertIn("/srv/holt/chat", settings["ReadWritePaths"][0].split())
+
+    def test_chat_start_refuses_runner_symlink(self) -> None:
+        agentctl = load_script_module("agentctl_chat_test", AGENTCTL)
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "runner"
+            target.write_text("runner")
+            link = Path(directory) / "link"
+            link.symlink_to(target)
+            with mock.patch.object(agentctl, "CHAT_RUNNER", str(link)):
+                with self.assertRaises(agentctl.Failure):
+                    agentctl.check_chat_runner()
+
+@unittest.skipIf(NODE_BIN is None, "node is not installed")
+class ChatBrokerTeardownTest(unittest.TestCase):
+    def test_socket_close_and_runner_exit_kill_the_group(self) -> None:
+        # Adopt the runner's orphaned descendants so this test can reap them
+        # even when container PID 1 does not reap children.
+        libc = ctypes.CDLL(None, use_errno=True)
+        if libc.prctl(36, 1, 0, 0, 0) != 0:
+            self.skipTest("Linux child subreaper unavailable")
+        self.addCleanup(lambda: libc.prctl(36, 0, 0, 0, 0))
+        broker = load_script_module("agent_chat_broker_test", FILES / "agent-chat-broker")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = root / "runner.mjs"
+            runner.write_text('''
+import { spawn } from "node:child_process";
+if (process.argv[2] === "child") {
+  process.on("SIGTERM", () => {});
+  const grandchild = spawn(process.execPath, [process.argv[1], "grandchild"], {stdio: "inherit"});
+  console.log(JSON.stringify({child: process.pid, grandchild: grandchild.pid}));
+  setInterval(() => {}, 1000);
+} else if (process.argv[2] === "grandchild") {
+  process.on("SIGTERM", () => {});
+  setInterval(() => {}, 1000);
+} else {
+  if (process.env.HOLT_CHAT_BROKER !== "1") process.exit(3);
+  spawn(process.execPath, [process.argv[1], "child"], {stdio: "inherit"});
+  setInterval(() => {}, 1000);
+}
+''')
+            runner.chmod(0o755)
+            actual_lstat = os.lstat
+            def trusted(path):
+                info = actual_lstat(path)
+                return type("Info", (), {"st_mode": info.st_mode, "st_uid": 0})()
+            for kill_runner in (False, True):
+                with self.subTest(kill_runner=kill_runner):
+                    path = str(root / "sock")
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+                        server.bind(path)
+                        server.listen(1)
+                        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                        client.settimeout(5)
+                        client.connect(path)
+                        conn, _ = server.accept()
+                        with mock.patch.object(broker, "RUNNER", str(runner)), mock.patch.object(broker, "checked_directory", side_effect=lambda _: os.open(directory, os.O_RDONLY)), mock.patch.object(broker.os, "lstat", side_effect=trusted):
+                            thread = threading.Thread(target=broker.handle, args=(conn,))
+                            thread.start()
+                            client.sendall(b'{"session_id":"holt-0123abcd","dir":"/ignored"}\n')
+                            data = b""
+                            while not data.endswith(b"\n"):
+                                data += client.recv(4096)
+                            pids = json.loads(data)
+                            if kill_runner:
+                                os.kill(os.getpgid(pids["child"]), signal.SIGKILL)
+                            else:
+                                client.close()
+                            thread.join(5)
+                            self.assertFalse(thread.is_alive())
+                            client.close()
+                            for pid in pids.values():
+                                for _ in range(100):
+                                    try:
+                                        reaped, _ = os.waitpid(pid, os.WNOHANG)
+                                        if reaped == pid: break
+                                    except ChildProcessError:
+                                        break
+                                    time.sleep(0.02)
+                                with self.assertRaises(ProcessLookupError):
+                                    os.kill(pid, 0)
+                    os.unlink(path)

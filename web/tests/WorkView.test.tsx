@@ -645,3 +645,20 @@ it("switches between chat and terminal while retaining the chat", async () => {
   fireEvent.click(chat);
   expect(chatPanel.hidden).toBe(false);
 });
+
+it("waits for the session kind before mounting a socket view", async () => {
+  let resolveSession!: (response: Response) => void;
+  vi.stubGlobal("fetch", (url: string) => {
+    if (url === `/api/sessions/${ID}`)
+      return new Promise<Response>((resolve) => {
+        resolveSession = resolve;
+      });
+    return new Promise<Response>(() => undefined);
+  });
+  open();
+  expect(screen.queryByTestId("terminal")).toBeNull();
+  expect(screen.queryByTestId("chat-view")).toBeNull();
+  await act(async () => resolveSession(answer(200, { session: session({ kind: "chat" }) })));
+  expect(await screen.findByTestId("chat-view")).toBeTruthy();
+  expect(terminals.has(AGENT)).toBe(false);
+});

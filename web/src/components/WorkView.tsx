@@ -377,7 +377,7 @@ export function WorkView({
             ))}
           </div>
           {/* Both stay mounted: a hidden agent terminal or chat still counts as someone watching. */}
-          {chat ? (
+          {session === null ? null : chat ? (
             <div
               role="tabpanel"
               id="work-panel-chat"

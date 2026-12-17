@@ -1,9 +1,11 @@
-import { spawn } from "node:child_process";
-import { chmodSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CHAT_MAX_STORED_EVENTS, type ChatEvent } from "@holt/shared";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../src/logger.js";
 import { createAudit } from "../src/audit.js";
 import { createChatLauncher, LineSplitter } from "../src/chat/process.js";
@@ -58,6 +60,18 @@ describe("sanitize", () => {
     const cut = clean(`${"x".repeat(2030)}${ghp}`, 2048);
     expect(cut).not.toContain("ghp_");
     expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(2048);
+  });
+
+  it("redacts a complete token crossing the diff truncation boundary", () => {
+    const secret = ["ghp", "a".repeat(36)].join("_");
+    const event = sanitizeEvent({
+      type: "tool_use",
+      id: "1",
+      name: "Edit",
+      input_summary: "",
+      diff: "x".repeat(16370) + secret,
+    });
+    expect(JSON.stringify(event)).not.toContain("ghp_");
   });
 
   it("cuts to the byte limit on a character boundary, and says it did", () => {
@@ -155,6 +169,33 @@ describe("the line splitter", () => {
     splitter.push(Buffer.from("héllo\n"));
     expect(lines).toEqual(["abc", "def", "ok", "héllo"]);
   });
+});
+
+it("bounds stop when a cross-UID child refuses both signals and never exits", async () => {
+  vi.useFakeTimers();
+  try {
+    const fake = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn((signal: NodeJS.Signals) => {
+        void signal;
+        throw Object.assign(new Error("denied"), { code: "EPERM" });
+      }),
+    });
+    const launcher = createChatLauncher({ spawn: () => fake as unknown as ChildProcess });
+    const child = launcher.launch({
+      id: "holt-00000001",
+      dir: "/d",
+      config: { mode: "draft", command: "claude", args: [], env: {} },
+    });
+    const stopping = child.stop();
+    await vi.advanceTimersByTimeAsync(9000);
+    await expect(stopping).resolves.toBeUndefined();
+    expect(fake.kill.mock.calls.map((call) => call[0])).toEqual(["SIGTERM", "SIGKILL"]);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 describe("the real runner behind the real launcher", () => {
@@ -266,7 +307,75 @@ rl.on("line", (line) => {
     await expect(process.ready).rejects.toThrow();
     await process.stop();
   });
+  it("rejects an error event before idle even when the runner stays alive", async () => {
+    const launcher = createChatLauncher({
+      spawn: () =>
+        spawn(
+          process.execPath,
+          [
+            "-e",
+            `process.stdin.resume(); console.log(JSON.stringify({type: "error", message: "refused"})); setInterval(() => {}, 1000)`,
+          ],
+          { stdio: ["pipe", "pipe", "pipe"] },
+        ),
+    });
+    const child = launcher.launch({
+      id: "holt-00000001",
+      dir: "/d",
+      config: { mode: "draft", command: "claude", args: [], env: {} },
+    });
+    await expect(child.ready).rejects.toThrow("refused");
+    await child.stop();
+  }, 12_000);
 });
+
+it("kills a SIGTERM-ignoring standalone CLI process group on stdin close", async () => {
+  const dir = makeTempDir();
+  const cli = join(dir, "claude");
+  const pidFile = join(dir, "pid");
+  writeFileSync(
+    cli,
+    `#!/usr/bin/env node
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+process.on("SIGTERM", () => {});
+if (process.argv.includes("grandchild")) { setInterval(() => {}, 1000); }
+else {
+  const child = spawn(process.execPath, [__filename, "grandchild"], { stdio: "ignore" });
+  fs.writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+  setInterval(() => {}, 1000);
+}
+`,
+  );
+  chmodSync(cli, 0o755);
+  const env = { ...process.env };
+  delete env.HOLT_CHAT_BROKER;
+  delete env.HOLT_SESSION_ID;
+  const runner = spawn(process.execPath, [RUNNER], { stdio: ["pipe", "pipe", "pipe"], env });
+  runner.stdin.write(`${JSON.stringify({ mode: "draft", command: cli, args: [], env: {} })}\n`);
+  try {
+    for (let i = 0; i < 200 && !existsSync(pidFile); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(existsSync(pidFile)).toBe(true);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    runner.stdin.end();
+    await new Promise<void>((resolve) => runner.once("close", () => resolve()));
+    let alive = true;
+    for (let i = 0; i < 100 && alive; i++) {
+      try {
+        process.kill(pid, 0);
+        // A container's PID 1 may leave an already-dead process as a zombie.
+        alive = readFileSync(`/proc/${pid}/stat`, "utf8").split(" ")[2] !== "Z";
+      } catch {
+        alive = false;
+      }
+      if (alive) await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(alive).toBe(false);
+  } finally {
+    runner.kill("SIGKILL");
+  }
+}, 10_000);
 
 describe("the boundary between the core and the apps", () => {
   const SRC = fileURLToPath(new URL("../src", import.meta.url));

@@ -16,29 +16,37 @@ import { pathToFileURL } from "node:url";
 const MODES = ["draft", "pair", "own"];
 const ENV_KEY = /^(?:OSS_[A-Z0-9_]+|HOLT_SESSION_ID|HOLT_SESSION_TOKEN)$/;
 const COMMAND = /^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/;
-const CAP = 16384;
-const GRACE_MS = 5000;
+const CAP = 65536;
+const GRACE_MS = 500;
 // Flags that decide permissions or the I/O format: only this file may set them.
 const OWNED =
-  /^(?:-p|--print|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings)(?:=|$)/;
+  /^(?:-p|--print|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings|--bare|--setting-sources)(?:=|$)/;
 
 /** Why the config is refused, or undefined. */
 export function refusal(config) {
   if (typeof config !== "object" || config === null) return "the config is not an object";
   if (!MODES.includes(config.mode)) return "unknown mode";
-  if (typeof config.command !== "string" || !COMMAND.test(config.command))
+  if (
+    typeof config.command !== "string" ||
+    !COMMAND.test(config.command) ||
+    config.command.split("/").includes("..")
+  )
     return "not the claude CLI";
   const args = config.args ?? [];
   if (!Array.isArray(args) || args.length > 64 || args.some((a) => typeof a !== "string")) {
     return "args must be a list of text";
   }
-  const bad = args.find((a) => OWNED.test(a) || a === "bypassPermissions" || a === "auto");
+  const bad = args.find(
+    (a) => OWNED.test(a) || /^-[^-]*p/.test(a) || a === "bypassPermissions" || a === "auto",
+  );
   if (bad !== undefined) return `the flag ${bad.slice(0, 40)} is not allowed in a chat`;
   for (const [key, value] of Object.entries(config.env ?? {})) {
     if (!ENV_KEY.test(key) || typeof value !== "string" || value.length > 4096) {
       return `the variable ${key.slice(0, 40)} is not allowed`;
     }
   }
+  if (process.env.HOLT_SESSION_ID && config.env?.HOLT_SESSION_ID !== process.env.HOLT_SESSION_ID)
+    return "session id mismatch";
   return undefined;
 }
 
@@ -70,6 +78,7 @@ const lines = (text, mark) => (text ?? "").split("\n").map((l) => mark + l);
 
 /** A unified-diff-shaped text for the tools that edit; undefined for the others. */
 function diffOf(name, input) {
+  if (!input || typeof input !== "object") return undefined;
   if (name === "Write" && typeof input?.content === "string") {
     return cap(
       [`--- /dev/null`, `+++ ${input.file_path}`, ...lines(input.content, "+")].join("\n"),
@@ -117,6 +126,7 @@ export function mapLine(msg, pending) {
       }));
   }
   if (msg?.type === "result") {
+    pending.clear();
     const failed =
       msg.is_error === true
         ? [{ type: "error", message: cap(plain(msg.result ?? msg.subtype)) }]
@@ -148,6 +158,7 @@ export function toClaude(msg, pending, count) {
     return { type: "user", message: { role: "user", content: msg.text } };
   }
   if (msg?.type === "cancel") {
+    pending.clear();
     return {
       type: "control_request",
       request_id: `holt-cancel-${count}`,
@@ -179,7 +190,10 @@ const die = (message) => {
 function main() {
   const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
   let child;
+  const brokered = process.env.HOLT_CHAT_BROKER === "1";
   let sent = 0;
+  let spawned = false;
+  let workingBeforeSpawn = false;
   const pending = new Map();
   input.on("line", (line) => {
     let msg;
@@ -188,20 +202,38 @@ function main() {
     } catch {
       return;
     }
+    if (msg?.type === "shutdown") {
+      shutdown();
+      return;
+    }
     if (child === undefined) {
       const why = refusal(msg);
       if (why !== undefined) die(why);
-      const env = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: "C.UTF-8", ...msg.env };
+      const env = {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        USER: process.env.USER,
+        LOGNAME: process.env.LOGNAME,
+        LANG: "C.UTF-8",
+        ...msg.env,
+      };
       child = spawn(msg.command, buildArgs(msg), {
         cwd: process.cwd(),
         env,
-        stdio: ["pipe", "pipe", "inherit"],
+        detached: !brokered,
+        stdio: ["pipe", "pipe", "pipe"],
       });
       child.on("error", (error) =>
         die(
           `the claude CLI could not be started: ${/** @type {NodeJS.ErrnoException} */ (error).code ?? "error"}`,
         ),
       );
+      child.stderr.resume();
+      child.once("spawn", () => {
+        spawned = true;
+        emit({ type: "status", state: "idle" });
+        if (workingBeforeSpawn) emit({ type: "status", state: "working" });
+      });
       child.stdin.on("error", () => undefined);
       createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (text) => {
         let out;
@@ -222,24 +254,41 @@ function main() {
             : { type: "error", message: `the claude CLI exited with status ${code}` },
         );
         if (code !== 0 && code !== null) emit({ type: "status", state: "error" });
-        process.exit(code ?? 0);
+        shutdown();
       });
-      emit({ type: "status", state: "idle" });
       return;
     }
     sent += 1;
     const out = toClaude(msg, pending, sent);
     if (out === undefined) return;
     child.stdin.write(`${JSON.stringify(out)}\n`);
-    if (out.type !== "control_request") emit({ type: "status", state: "working" });
+    if (out.type !== "control_request") {
+      if (spawned) emit({ type: "status", state: "working" });
+      else workingBeforeSpawn = true;
+    }
   });
-  // Holt closed the pipe: the session is over.
-  input.on("close", () => {
-    child?.stdin.end();
-    setTimeout(() => child?.kill("SIGTERM"), GRACE_MS).unref();
+  // Standalone runs own a CLI process group; brokered runs share the broker group.
+  let stopping = false;
+  const shutdown = () => {
+    if (stopping) return;
+    stopping = true;
     if (child === undefined) process.exit(0);
-  });
-  process.on("SIGTERM", () => child?.kill("SIGTERM") ?? process.exit(0));
+    child.stdin.end();
+    const signal = (name) => {
+      try {
+        if (brokered) child.kill(name);
+        else if (child.pid) process.kill(-child.pid, name);
+      } catch {
+        /* Process group is already gone. */
+      }
+    };
+    setTimeout(() => signal("SIGTERM"), GRACE_MS);
+    setTimeout(() => signal("SIGKILL"), GRACE_MS + 2000);
+    setTimeout(() => process.exit(0), GRACE_MS + 3000);
+  };
+  input.on("close", shutdown);
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href)
