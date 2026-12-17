@@ -2004,22 +2004,22 @@ def exec_chat_runner(directory: str, name: str) -> None:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.connect(f"/proc/self/fd/{fd}/sock")
             sock.sendall((json.dumps({"session_id": name, "dir": directory}) + "\n").encode())
-            sel = selectors.DefaultSelector()
-            sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
-            sel.register(sock, selectors.EVENT_READ, "socket")
-            while True:
-                for key, _ in sel.select():
-                    data = os.read(key.fileobj.fileno(), 65536)
-                    if not data:
-                        if key.data == "stdin":
-                            sock.shutdown(socket.SHUT_WR)
-                            sel.unregister(key.fileobj)
-                            continue
-                        return
-                    if key.data == "stdin": sock.sendall(data)
-                    else:
-                        sys.stdout.buffer.write(data)
-                        sys.stdout.buffer.flush()
+            with selectors.DefaultSelector() as sel:
+                sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
+                sel.register(sock, selectors.EVENT_READ, "socket")
+                while True:
+                    for key, _ in sel.select():
+                        data = os.read(key.fileobj.fileno(), 65536)
+                        if not data:
+                            if key.data == "stdin":
+                                sock.shutdown(socket.SHUT_WR)
+                                sel.unregister(key.fileobj)
+                                continue
+                            return
+                        if key.data == "stdin": sock.sendall(data)
+                        else:
+                            sys.stdout.buffer.write(data)
+                            sys.stdout.buffer.flush()
     finally:
         os.close(fd)
 
@@ -2033,20 +2033,14 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
     except ArgumentError as error:
         return fail(str(error))
     check_chat_runner()
-    cwd_fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
     root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         dir_fd = os.open(os.path.basename(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-        try:
-            os.fchdir(dir_fd)
-            set_no_new_privs()
-            exec_chat_runner(directory, name)
-        finally:
-            os.close(dir_fd)
+        os.close(dir_fd)
     finally:
-        os.fchdir(cwd_fd)
-        os.close(cwd_fd)
         os.close(root_fd)
+    set_no_new_privs()
+    exec_chat_runner(directory, name)
     return 0
 
 

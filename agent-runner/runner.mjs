@@ -254,7 +254,8 @@ function main() {
             : { type: "error", message: `the claude CLI exited with status ${code}` },
         );
         if (code !== 0 && code !== null) emit({ type: "status", state: "error" });
-        shutdown();
+        input.close();
+        process.exit(0);
       });
       return;
     }

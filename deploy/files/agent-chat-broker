@@ -30,6 +30,7 @@ def checked_directory(path):
 def handle(conn):
     proc = None
     fd = None
+    sel = None
     try:
         header = b''
         while not header.endswith(b'\n') and len(header) < 4096:
@@ -37,7 +38,7 @@ def handle(conn):
             if not part: return
             header += part
         msg = json.loads(header)
-        if not re.fullmatch(r'holt-[0-9a-f]{8}', msg.get('session_id', '')):
+        if not isinstance(msg, dict) or not re.fullmatch(r'holt-[0-9a-f]{8}', str(msg.get('session_id', ''))):
             raise ValueError('bad session')
         fd = checked_directory(msg.get('dir'))
         info = os.lstat(RUNNER)
@@ -64,11 +65,13 @@ def handle(conn):
     except (OSError, ValueError, TypeError, json.JSONDecodeError):
         pass
     finally:
+        if sel is not None: sel.close()
         conn.close()
         if fd is not None: os.close(fd)
         if proc is not None:
-            try: proc.stdin.close()
-            except OSError: pass
+            for stream in (proc.stdin, proc.stdout):
+                try: stream.close()
+                except OSError: pass
             # The runner is the leader of a dedicated group shared by its CLI.
             # Signal the group even if the runner has already exited.
             try: os.killpg(proc.pid, signal.SIGTERM)

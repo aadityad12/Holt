@@ -110,8 +110,10 @@ export function createChatLauncher(options: { spawn?: SpawnFn } = {}): ChatLaunc
       const splitter = new LineSplitter((line) => {
         try {
           const event = JSON.parse(line) as { type?: string; state?: string; message?: string };
-          if (!isReady && event.type === "error")
+          if (!isReady && event.type === "error") {
+            clearTimeout(timer);
             rejectReady(new Error(event.message ?? "chat runner failed"));
+          }
           if (!isReady && event.type === "status" && event.state === "idle") {
             isReady = true;
             clearTimeout(timer);

@@ -32,7 +32,7 @@ ProtectSystem=strict
 # Code and Codex is in it.
 ProtectHome=tmpfs
 BindPaths=/home/agent
-ReadWritePaths=/home/agent /srv/holt/oss-contrib /srv/holt/chat /srv/holt/briefings
+ReadWritePaths=/home/agent /srv/holt/oss-contrib /srv/holt/chat
 # A /tmp of its own: not Holt's, and not the owner's.
 PrivateTmp=yes
 ProtectKernelTunables=yes

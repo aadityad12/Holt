@@ -153,7 +153,7 @@ else
   fail "chat socket directory is private"
 fi
 expect_fail "holt cannot list the chat socket directory" as_holt ls /srv/holt/chat
-if sudo systemctl is-active --quiet holt-chat && [[ $(sudo systemctl show -p ControlGroup --value holt-chat) != "$(sudo systemctl show -p ControlGroup --value holt)" ]]; then
+if sudo systemctl is-active --quiet holt-chat && [[ $(sudo systemctl show -p User --value holt-chat) == "agent" ]] && [[ $(sudo systemctl show -p ControlGroup --value holt-chat) != "$(sudo systemctl show -p ControlGroup --value holt)" ]]; then
   pass "chat broker is active in its own cgroup"
 else
   fail "chat broker is active in its own cgroup"
