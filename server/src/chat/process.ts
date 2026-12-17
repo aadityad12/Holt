@@ -28,8 +28,10 @@ export interface RunnerConfig {
 export interface ChatProcess {
   /** The runner printed its first line: it is up, or this rejects with why it was not. */
   readonly ready: Promise<void>;
-  /** One JSON line to the runner's input. */
-  write(message: object): void;
+  /** One JSON line to the runner's input. False when it was not written: the runner cannot hear it. */
+  write(message: object): boolean;
+  /** Whether the runner's input can take a line now. */
+  writable(): boolean;
   onLine(handler: (line: string) => void): void;
   onExit(handler: (info: { code: number | null; signal: string | null }) => void): void;
   /**
@@ -193,9 +195,18 @@ export function createChatLauncher(
 
       return {
         ready,
+        writable() {
+          const stdin = child.stdin;
+          return !exited && stdin?.writable === true && !stdin.destroyed;
+        },
         write(message) {
-          if (!exited && child.stdin?.writable === true) {
-            child.stdin.write(`${JSON.stringify(message)}\n`);
+          const stdin = child.stdin;
+          if (exited || stdin?.writable !== true || stdin.destroyed) return false;
+          try {
+            stdin.write(`${JSON.stringify(message)}\n`);
+            return true;
+          } catch {
+            return false;
           }
         },
         onLine(handler) {

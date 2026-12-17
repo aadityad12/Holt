@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { approvalSchema } from "./approvals.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 z.config({ jitless: true });
@@ -50,12 +51,20 @@ export const chatEventSchema = z.discriminatedUnion("type", [
     ok: z.boolean(),
     output_summary: z.string(),
   }),
-  /** Asked of the owner; answered by `permission_response` (phone approvals are #22). */
+  /**
+   * Asked of the owner. The runner's `id` is the one `permission_response` answers;
+   * Holt adds `approval_id` (its own record of the request) before it stores the event.
+   * `command`, `file_path` and `diff` show the request the way the owner decides on it.
+   */
   z.strictObject({
     type: z.literal("permission_request"),
     id: z.string().max(200),
     tool: z.string().max(200),
     input_summary: z.string(),
+    command: z.string().optional(),
+    file_path: z.string().optional(),
+    diff: z.string().optional(),
+    approval_id: z.string().max(200).optional(),
   }),
   z.strictObject({ type: z.literal("status"), state: z.string().max(40) }),
   z.strictObject({
@@ -68,6 +77,16 @@ export const chatEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("error"), message: z.string() }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;
+
+/**
+ * The agent withdrew a request for permission (it was cancelled, or its turn ended). Not a
+ * chat event: Holt closes the request and neither stores nor shows this line.
+ */
+export const permissionCancelledSchema = z.strictObject({
+  type: z.literal("permission_cancelled"),
+  id: z.string().max(200),
+});
+export type PermissionCancelled = z.infer<typeof permissionCancelledSchema>;
 export type ChatEventType = ChatEvent["type"];
 
 export const CHAT_EVENT_TYPES: readonly ChatEventType[] = [
@@ -105,8 +124,12 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     truncated: z.boolean().optional(),
     status: z.string(),
     queued_count: z.number().int().nonnegative(),
+    /** The requests of the session and where each stands, so a card never shows a stale button. */
+    approvals: z.array(approvalSchema).optional(),
   }),
   z.strictObject({ type: z.literal("event"), event: storedChatEventSchema }),
+  /** A request was made, answered or expired. */
+  z.strictObject({ type: z.literal("approval"), approval: approvalSchema }),
   z.strictObject({
     type: z.literal("status"),
     state: z.string(),

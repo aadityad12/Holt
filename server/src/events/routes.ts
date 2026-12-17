@@ -8,9 +8,14 @@
  * which names one session. There is no tailnet identity and no cookie on this
  * socket, and the token is not accepted anywhere else.
  */
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { isSessionId } from "@holt/shared";
 import Fastify, { LogController, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Logger } from "pino";
+import { z } from "zod";
+import { mentionsGuardedAction } from "../approvals/guard-note.js";
+import { viewOfToolInput } from "../approvals/display.js";
+import type { ApprovalService } from "../approvals/service.js";
 import { rejectClientError, type HoltApp } from "../http.js";
 import { knownErrorCode } from "../logger.js";
 import { sanitizeUrlPath } from "../safe-url.js";
@@ -25,6 +30,11 @@ import {
 import { bearerToken, type SessionTokens } from "./tokens.js";
 
 export const AGENT_EVENT_PATH = "/internal/agent-event";
+export const PERMISSION_REQUEST_PATH = "/internal/permission-request";
+/** The largest permission request the agent socket reads: a file the agent wants to write. */
+export const PERMISSION_BODY_LIMIT = 128 * 1024;
+/** The socket of a waiting hook stays open this much longer than the wait itself. */
+const PERMISSION_SOCKET_SLACK_MS = 20_000;
 export const AGENT_SOCKET_TIMEOUT_MS = 5_000;
 export const AGENT_SOCKET_MAX_CONNECTIONS = 32;
 export const AGENT_RATE_LIMIT_PER_SECOND = 10;
@@ -34,8 +44,27 @@ export interface AgentAppDependencies {
   logger: Logger;
   tokens: Pick<SessionTokens, "check">;
   events: Pick<AgentEventService, "apply">;
+  /**
+   * The permission requests of terminal sessions (`holt-hook PermissionRequest`). Without
+   * them the route answers 404 and the hook says nothing, so the terminal asks as it always did.
+   */
+  approvals?: {
+    service: Pick<ApprovalService, "open" | "waitForDecision">;
+    /** The kind and status of a session, or undefined when there is none. */
+    sessionOf: (id: string) => { kind: string; active: boolean } | undefined;
+    /** How long a hook waits for the owner, in milliseconds. */
+    waitMs: number;
+  };
   now?: () => number;
 }
+
+const permissionRequestSchema = z.strictObject({
+  session_id: z.string().refine(isSessionId, { error: "not a session id" }),
+  tool_name: z.string().min(1).max(200),
+  tool_input: z.unknown().optional(),
+  /** The hook cut the input to send it: the owner is told, and cannot approve what is hidden. */
+  truncated: z.boolean().optional(),
+});
 
 const CLIENT_ERROR_BODY = '{"error":"bad_request"}';
 
@@ -199,6 +228,63 @@ export function buildAgentApp(deps: AgentAppDependencies): HoltApp {
       return { ok: true };
     },
   );
+
+  const approvals = deps.approvals;
+  if (approvals !== undefined) {
+    app.post(
+      PERMISSION_REQUEST_PATH,
+      { onRequest: authorize, bodyLimit: PERMISSION_BODY_LIMIT },
+      async (request, reply) => {
+        const type = request.headers["content-type"] ?? "";
+        if (!/^application\/json\s*(;|$)/i.test(type)) {
+          return reply.code(415).send({ error: "unsupported_media_type" });
+        }
+        const sessionId = tokenSessions.get(request);
+        const parsed = permissionRequestSchema.safeParse(request.body);
+        if (!parsed.success || sessionId === undefined) {
+          return reply.code(400).send({ error: "bad_request" });
+        }
+        // A token speaks for its own session only.
+        if (parsed.data.session_id !== sessionId) {
+          request.log.info(
+            { session: sessionId },
+            "permission request refused: another session's token",
+          );
+          return reply.code(403).send({ error: "forbidden" });
+        }
+        const session = approvals.sessionOf(sessionId);
+        if (session === undefined || !session.active) {
+          return reply.code(409).send({ error: "session_not_active" });
+        }
+        // A chat session asks through its own chat. The hook runs for it too and says nothing.
+        if (session.kind !== "terminal") return { decision: "none" };
+        // The hook is gone already (it timed out, or Holt is stopping): nothing to ask about.
+        if (reply.raw.destroyed || request.raw.socket.destroyed) return { decision: "none" };
+        const { tool_name: tool, tool_input: input, truncated } = parsed.data;
+        const view = viewOfToolInput(tool, input, truncated === true);
+        const opened = approvals.service.open({
+          sessionId,
+          requestId: `term-${randomBytes(9).toString("hex")}`,
+          source: "terminal",
+          tool,
+          summary: view.summary,
+          display: view.display,
+          guardWarning: mentionsGuardedAction(tool, input),
+        });
+        // Not kept: the terminal asks as it always did.
+        if (!opened.ok) return { decision: "none" };
+        // The hook waits, so this socket does too, for longer than the wait.
+        request.raw.socket.setTimeout(approvals.waitMs + PERMISSION_SOCKET_SLACK_MS);
+        const gone = new AbortController();
+        // The response closes when the hook's connection does, or when it has been answered.
+        reply.raw.once("close", () => {
+          gone.abort();
+        });
+        const answer = await approvals.service.waitForDecision(opened.approval, gone.signal);
+        return answer;
+      },
+    );
+  }
 
   return app;
 }

@@ -22,6 +22,9 @@ import {
   type SessionDto,
   type StoredChatEvent,
 } from "@holt/shared";
+import type { ApprovalAnswer, ApprovalService } from "../approvals/service.js";
+import { mentionsGuardedAction } from "../approvals/guard-note.js";
+import { toDto, type ApprovalRecord } from "../approvals/store.js";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import type { ChatBackend, ChatStartRequest } from "../sessions/chat-backend.js";
@@ -30,7 +33,7 @@ import type { ViewerSink } from "../terminal/shared-terminal.js";
 import { ViewerRegistry, type ViewerHost, type ViewerLease } from "../terminal/viewers.js";
 import { redactText } from "../redact.js";
 import type { ChatLauncher, ChatProcess } from "./process.js";
-import { parseRunnerLine, sanitizeEvent } from "./sanitize.js";
+import { parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
 import { ChatStore } from "./store.js";
 
 export const CHAT_MAX_VIEWERS = 5;
@@ -51,6 +54,14 @@ export interface ChatServiceOptions {
   audit: AuditFn;
   /** The session manager's `get`, `attachViewer` and `detachViewer`. */
   sessions: ViewerHost & { get(id: string): SessionDto | undefined };
+  /**
+   * Where a runner's request for permission is kept and answered (the owner's phone).
+   * Without it a request is shown and nobody can answer it: the runner waits.
+   */
+  approvals?: Pick<
+    ApprovalService,
+    "open" | "list" | "noteAgentActivity" | "expireSession" | "expireRequest"
+  >;
   maxViewers?: number;
   now?: () => number;
   /** Tests only: fewer stored events than the real limit. */
@@ -97,6 +108,15 @@ interface Live {
   queue: string[];
   sinks: Map<string, ViewerSink>;
 }
+
+/** What the agent does once it has been answered: the first of these shows it went on. */
+const RESUME_EVENTS: ReadonlySet<ChatEvent["type"]> = new Set([
+  "tool_use",
+  "tool_result",
+  "assistant_text",
+  "assistant_thinking_summary",
+  "result",
+]);
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 const plain = (text: string, max: number): string =>
@@ -228,6 +248,16 @@ export class ChatService implements ChatBackend {
         this.options.logger?.warn({ type: parsed.type }, "the chat runner sent an unknown event");
         return;
       }
+      if (parsed.kind === "cancelled") {
+        type = "permission_cancelled";
+        // The agent withdrew the request: it is over, and the agent is not told anything.
+        this.options.approvals?.expireRequest(
+          live.id,
+          parsed.id,
+          "The agent cancelled the request",
+        );
+        return;
+      }
       type = parsed.event.type;
       this.record(live, parsed.event);
     } catch (error) {
@@ -258,7 +288,12 @@ export class ChatService implements ChatBackend {
 
   /** Cleans an event, stores it, sends it to the viewers and acts on what it means. */
   private record(live: Live, raw: ChatEvent): void {
-    const event = sanitizeEvent(raw);
+    let event = sanitizeEvent(raw);
+    if (event.type === "permission_request" && this.options.approvals !== undefined) {
+      const named = this.request(live, raw, event);
+      if (named === undefined) return;
+      event = named;
+    }
     try {
       const stored = this.store.append(live.id, event);
       this.broadcast(live, { type: "event", event: stored });
@@ -267,6 +302,8 @@ export class ChatService implements ChatBackend {
       // `result` that is dropped would leave the chat waiting for ever.
       this.fault(live, "record", event.type, error);
     }
+    // Only what the agent does after an answer shows it went on: not its next request.
+    if (RESUME_EVENTS.has(event.type)) this.options.approvals?.noteAgentActivity(live.id);
     switch (event.type) {
       case "tool_use":
         this.options.audit({
@@ -298,11 +335,91 @@ export class ChatService implements ChatBackend {
       case "result":
         live.turns += 1;
         live.working = false;
+        // The turn is over: a request still open belongs to it and can no longer be answered.
+        this.options.approvals?.expireSession(live.id, "The turn ended");
         this.drain(live);
         break;
       default:
         break;
     }
+  }
+
+  /**
+   * Keeps a runner's request for permission as an approval and gives the event Holt's own
+   * name for it. Undefined when there is nothing new to show: the same request again, or one
+   * refused here. A request that cannot be kept is denied: the agent is never left to guess.
+   */
+  private request(
+    live: Live,
+    raw: ChatEvent,
+    event: Extract<ChatEvent, { type: "permission_request" }>,
+  ): ChatEvent | undefined {
+    const approvals = this.options.approvals;
+    if (approvals === undefined || raw.type !== "permission_request") return undefined;
+    const display = {
+      ...(event.command === undefined ? {} : { command: event.command }),
+      ...(event.file_path === undefined ? {} : { file_path: event.file_path }),
+      ...(event.diff === undefined ? {} : { diff: event.diff }),
+    };
+    // Read before anything is cut: the whole input, as the guard would read it.
+    const guardWarning = mentionsGuardedAction(raw.tool, raw.input_summary);
+    // Anything cut cannot be approved: the owner would approve what they cannot read. The
+    // summary counts only when nothing else is shown.
+    const shown = display.command ?? display.file_path ?? display.diff;
+    const truncated =
+      (display.command !== undefined && wasCut(display.command)) ||
+      (display.file_path !== undefined && wasCut(display.file_path)) ||
+      (display.diff !== undefined && wasCut(display.diff)) ||
+      (shown === undefined && wasCut(event.input_summary));
+    const opened = approvals.open({
+      sessionId: live.id,
+      requestId: event.id,
+      source: "chat",
+      tool: event.tool,
+      summary: event.input_summary,
+      display: truncated ? { ...display, truncated: true } : display,
+      guardWarning,
+    });
+    if (!opened.ok) {
+      if (!live.dead) {
+        live.proc.write({
+          type: "permission_response",
+          id: raw.id,
+          allow: false,
+          message:
+            opened.reason === "too_many"
+              ? "Too many requests are waiting for approval"
+              : "Holt could not record the request",
+        });
+      }
+      return undefined;
+    }
+    if (!opened.created) return undefined;
+    return { ...event, approval_id: opened.approval.id };
+  }
+
+  /** Writes the owner's answer to the runner of a session. False when there is none alive. */
+  respondPermission(approval: ApprovalRecord, answer: ApprovalAnswer): boolean {
+    const live = this.live.get(approval.session_id);
+    if (live === undefined || live.dead || live.stopping) return false;
+    return live.proc.write({
+      type: "permission_response",
+      id: approval.request_id,
+      allow: answer.allow,
+      ...(answer.message === undefined ? {} : { message: answer.message }),
+    });
+  }
+
+  /** Whether a runner of the session is alive to hear an answer. */
+  canRespond(approval: ApprovalRecord): boolean {
+    const live = this.live.get(approval.session_id);
+    return live !== undefined && !live.dead && !live.stopping && live.proc.writable();
+  }
+
+  /** A request was made, answered or expired: every viewer of its session sees it at once. */
+  broadcastApproval(approval: ApprovalRecord): void {
+    const live = this.live.get(approval.session_id);
+    if (live !== undefined) this.broadcast(live, { type: "approval", approval: toDto(approval) });
   }
 
   /** Sends the next waiting message when the agent is free. */
@@ -328,6 +445,8 @@ export class ChatService implements ChatBackend {
     live.dead = true;
     live.exitCode = code;
     live.queue.length = 0;
+    // What the agent asked can no longer be answered.
+    this.options.approvals?.expireSession(live.id, "The agent ended");
     if (!live.started) {
       return;
     }
@@ -404,6 +523,9 @@ export class ChatService implements ChatBackend {
       ...(truncated ? { truncated } : {}),
       status,
       queued_count: queued,
+      ...(this.options.approvals === undefined
+        ? {}
+        : { approvals: this.options.approvals.list(sessionId) }),
     };
     sink.sendText(JSON.stringify(message));
   }
@@ -481,6 +603,8 @@ export class ChatService implements ChatBackend {
   ): void {
     if (message.type === "cancel") {
       if (!live.dead) live.proc.write({ type: "cancel" });
+      // "Stop" ends what the turn asked: the agent drops its requests, so none can be answered now.
+      this.options.approvals?.expireSession(live.id, "The turn was stopped");
       return;
     }
     const bytes = Buffer.byteLength(message.text, "utf8");

@@ -9,10 +9,12 @@
  * Sending is best effort. A failure is logged (redacted) and returned, and
  * nothing that called `notify` waits for ntfy or fails because of it.
  */
+import { scrubName } from "../chat/sanitize.js";
 import { bearerAuthorization, ntfyUrl, type FetchLike, type Secret } from "../credentials.js";
 
 export const NOTIFICATION_KINDS = [
   "waiting",
+  "approval",
   "finished",
   "send_failed",
   "unattended_warning",
@@ -24,6 +26,16 @@ export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const SESSION_KIND_INTERVAL_MS = 60_000;
 /** Routine session notifications (`waiting`, `finished`) that may be sent in one hour. */
 export const MAX_PER_HOUR = 30;
+/**
+ * Notifications of requests for approval have a budget of their own, so a session that asks
+ * a lot (or an agent that hammers the permission route) can never use up the `waiting` and
+ * `finished` ones of the others, and they can never use up this one for long: a session may
+ * push `APPROVAL_SESSION_BURST` of them in `APPROVAL_SESSION_WINDOW_MS`, the box
+ * `MAX_APPROVALS_PER_HOUR`. A request over a limit is still on the owner's screen.
+ */
+export const MAX_APPROVALS_PER_HOUR = 60;
+export const APPROVAL_SESSION_BURST = 3;
+export const APPROVAL_SESSION_WINDOW_MS = 60_000;
 /** Critical alerts exempt from the hourly routine cap so routine pushes never starve them. */
 export const CRITICAL_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Set([
   "unattended_warning",
@@ -37,7 +49,7 @@ interface Template {
   title: string;
   priority: "default" | "high" | "urgent";
   tags: string;
-  text: (key: string | undefined) => string;
+  text: (key: string | undefined, tool: string | undefined) => string;
 }
 
 /** Every header value is plain ASCII (HTTP headers are not UTF-8). */
@@ -48,6 +60,14 @@ const TEMPLATES: Readonly<Record<NotificationKind, Template>> = {
     tags: "hourglass_flowing_sand",
     text: (key) =>
       key === undefined ? "Session waiting for you" : `Session waiting for you (${key})`,
+  },
+  // The tool's name and the project, and nothing of what the agent asked for.
+  approval: {
+    title: "Approval needed",
+    priority: "high",
+    tags: "raised_hand",
+    text: (key, tool) =>
+      `${tool === undefined || tool === "" ? "A tool" : tool}${key === undefined ? "" : ` in ${key}`}`,
   },
   finished: {
     title: "Holt: finished",
@@ -76,8 +96,18 @@ const TEMPLATES: Readonly<Record<NotificationKind, Template>> = {
 };
 
 /** The text a notification of `kind` carries. Exported for the tests of what may be sent. */
-export function notificationText(kind: NotificationKind, key?: string): string {
-  return TEMPLATES[kind].text(key);
+export function notificationText(kind: NotificationKind, key?: string, tool?: string): string {
+  return TEMPLATES[kind].text(key, tool);
+}
+
+/**
+ * A tool's name as plain short text: nothing but what a name is made of, and nothing that
+ * looks like a credential (the agent chooses the name; the caller cleans it too).
+ */
+function plainTool(tool: string): string {
+  return scrubName(tool)
+    .replace(/[^A-Za-z0-9_.:-]/g, "?")
+    .slice(0, 60);
 }
 
 export interface NotifyRequest {
@@ -86,6 +116,11 @@ export interface NotifyRequest {
   sessionId?: string;
   /** `owner/repo#number` of the session, named in the "waiting" text. Nothing else about the item is sent. */
   key?: string;
+  /**
+   * The request of an `approval` notification. Only the tool's name is ever sent. A tap opens
+   * the request where it is answered: the chat, or the session's page for a terminal.
+   */
+  approval?: { id: string; tool: string; source: "chat" | "terminal" };
 }
 
 export type NotifyOutcome =
@@ -132,6 +167,10 @@ export class NtfyNotifier {
   private readonly lastSent = new Map<string, number>();
   /** When the notifications of the last hour were sent. */
   private sentAt: number[] = [];
+  /** When the approval notifications of the last hour were sent. */
+  private approvalSentAt: number[] = [];
+  /** When each session's approval notifications of the last window were sent. */
+  private readonly approvalBySession = new Map<string, number[]>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly counts: NotifierStats = { sent: 0, failed: 0, throttled: 0, dropped: 0 };
 
@@ -180,13 +219,15 @@ export class NtfyNotifier {
   /** The limits. True when the notification may be sent now, and then counts as sent. */
   private admit(request: NotifyRequest): NotifyOutcome | undefined {
     const now = this.now();
-    const slot = `${request.kind}:${request.sessionId ?? ""}`;
+    // Each request is its own: two requests in a minute are two notifications.
+    const slot = `${request.kind}:${request.sessionId ?? ""}:${request.approval?.id ?? ""}`;
     const last = this.lastSent.get(slot);
     if (last !== undefined && now - last < SESSION_KIND_INTERVAL_MS) {
       this.counts.throttled += 1;
       return "throttled";
     }
     const critical = CRITICAL_NOTIFICATION_KINDS.has(request.kind);
+    if (request.kind === "approval") return this.admitApproval(request, now, slot);
     this.sentAt = this.sentAt.filter((at) => now - at < HOUR_MS);
     if (!critical && this.sentAt.length >= MAX_PER_HOUR) {
       this.counts.dropped += 1;
@@ -208,6 +249,45 @@ export class NtfyNotifier {
     return undefined;
   }
 
+  /** The limits of an approval notification: its own, apart from the routine ones. */
+  private admitApproval(
+    request: NotifyRequest,
+    now: number,
+    slot: string,
+  ): NotifyOutcome | undefined {
+    const session = request.sessionId ?? "";
+    const recent = (this.approvalBySession.get(session) ?? []).filter(
+      (at) => now - at < APPROVAL_SESSION_WINDOW_MS,
+    );
+    if (recent.length >= APPROVAL_SESSION_BURST) {
+      this.approvalBySession.set(session, recent);
+      this.counts.throttled += 1;
+      return "throttled";
+    }
+    this.approvalSentAt = this.approvalSentAt.filter((at) => now - at < HOUR_MS);
+    if (this.approvalSentAt.length >= MAX_APPROVALS_PER_HOUR) {
+      this.counts.dropped += 1;
+      this.options.logger.warn(
+        { kind: request.kind, dropped: this.counts.dropped, limit: MAX_APPROVALS_PER_HOUR },
+        "a notification was dropped: the hourly limit for approvals is reached",
+      );
+      return "dropped";
+    }
+    for (const [name, at] of this.lastSent) {
+      if (now - at >= SESSION_KIND_INTERVAL_MS) this.lastSent.delete(name);
+    }
+    for (const [id, times] of this.approvalBySession) {
+      if (times.every((at) => now - at >= APPROVAL_SESSION_WINDOW_MS)) {
+        this.approvalBySession.delete(id);
+      }
+    }
+    this.lastSent.set(slot, now);
+    this.approvalSentAt.push(now);
+    recent.push(now);
+    this.approvalBySession.set(session, recent);
+    return undefined;
+  }
+
   private async send(request: NotifyRequest): Promise<NotifyOutcome> {
     const { token, topic } = this.options;
     if (topic === "" || token === undefined) {
@@ -218,10 +298,14 @@ export class NtfyNotifier {
       return refused;
     }
     const template = TEMPLATES[request.kind];
-    const click =
+    const work =
       request.sessionId === undefined
         ? `${this.options.publicOrigin}/`
         : `${this.options.publicOrigin}/work/${encodeURIComponent(request.sessionId)}`;
+    const click =
+      request.approval === undefined || request.sessionId === undefined
+        ? work
+        : `${work}${request.approval.source === "chat" ? "/chat" : ""}#approval-${encodeURIComponent(request.approval.id)}`;
     try {
       const response = await this.fetchFn(
         ntfyUrl(this.options.baseUrl, `/${encodeURIComponent(topic)}`),
@@ -236,7 +320,10 @@ export class NtfyNotifier {
             Tags: template.tags,
             Click: click,
           },
-          body: template.text(request.key),
+          body: template.text(
+            request.key,
+            request.approval === undefined ? undefined : plainTool(request.approval.tool),
+          ),
           cache: "no-store",
           redirect: "error",
           signal: AbortSignal.timeout(this.options.timeoutMs ?? REQUEST_TIMEOUT_MS),

@@ -42,6 +42,7 @@ const ROUTES = [
   "GET /api/scout/item/:slug",
   "GET /api/sessions",
   "GET /api/sessions/:id",
+  "GET /api/sessions/:id/approvals",
   "GET /api/status",
   "GET /api/workspaces",
   "GET /audit",
@@ -54,6 +55,7 @@ const ROUTES = [
   "GET /ws/terminal/:sessionId",
   "POST /api/actions",
   "POST /api/actions/check-text",
+  "POST /api/approvals/:id",
   "POST /api/pair",
   "POST /api/publish",
   "POST /api/publish/check-text",
@@ -190,6 +192,7 @@ describe("the Origin rule", () => {
       "/api/scout/item/:slug",
       "/api/sessions",
       "/api/sessions/:id",
+      "/api/sessions/:id/approvals",
       "/api/history",
       "/api/history/:id/transcript",
       "/api/pending",
@@ -420,11 +423,11 @@ describe("the agent socket", () => {
       method === "POST" ? JSON.stringify({ event: "Activity", session_id: sessionId }) : undefined,
     );
 
-  it("serves the agent event and nothing else", async () => {
+  it("serves the agent event and the permission request, and nothing else", async () => {
     const app = await startFullApp();
     const { cookie } = await app.pair();
     expect(app.server.agentApp.printRoutes({ commonPrefix: false })).toBe(
-      "└── /internal/agent-event (POST)\n",
+      "├── /internal/agent-event (POST)\n└── /internal/permission-request (POST)\n",
     );
     const leaked: string[] = [];
     for (const { method, url } of app.routes) {

@@ -28,6 +28,7 @@ import {
 import { SessionConnections } from "./auth/sessions.js";
 import { UNCHECKED_CREDENTIALS, type CredentialSummary } from "./credentials.js";
 import type { Db } from "./db.js";
+import { registerApprovalApi, type ApprovalServices } from "./approvals/routes.js";
 import {
   registerActionApi,
   registerRunAgainApi,
@@ -114,6 +115,8 @@ export interface AppDependencies {
   sessions?: SessionServices;
   /** The `nightly.yml` run-again dispatcher and its store. Without it, no /api/run-again route. */
   runAgain?: RunAgainServices;
+  /** Answers to an agent's requests for approval. Without it, no /api/approvals route. */
+  approvals?: ApprovalServices;
   /** The terminals of the agent sessions. Without them, no /ws/terminal route. */
   terminal?: TerminalServices;
   /** The chat of the agent sessions. Without it, no /ws/chat route. */
@@ -394,6 +397,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.sessions !== undefined) {
         registerSessionApi(api, {
           ...deps.sessions,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.approvals !== undefined) {
+        registerApprovalApi(api, {
+          ...deps.approvals,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

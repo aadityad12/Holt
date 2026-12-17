@@ -20,8 +20,19 @@ export class FakeChatProcess implements ChatProcess {
     readonly config: RunnerConfig,
   ) {}
 
-  write(message: object): void {
+  /** Tests only: the runner's input is broken (a closed pipe). */
+  unwritable = false;
+  /** Tests only: the input looks writable, and the write itself fails (the pipe broke just then). */
+  failWrites = false;
+
+  writable(): boolean {
+    return !this.unwritable && this.exitInfo === undefined;
+  }
+
+  write(message: object): boolean {
+    if (!this.writable() || this.failWrites) return false;
     this.written.push(message as Record<string, unknown>);
+    return true;
   }
 
   onLine(handler: (line: string) => void): void {

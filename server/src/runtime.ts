@@ -1,5 +1,5 @@
 import { createServer, type Server } from "node:http";
-import { TERMINAL_MAX_VIEWERS } from "@holt/shared";
+import { isActiveSessionStatus, TERMINAL_MAX_VIEWERS } from "@holt/shared";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
@@ -37,6 +37,7 @@ import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
 import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
+import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
 import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
@@ -144,6 +145,8 @@ export interface StartOptions {
   sessionRunner?: SessionRunner;
   /** Replaces the runner process of a chat session. Tests inject one. */
   chatLauncher?: ChatLauncher;
+  /** Replaces the wait for an answer to a request for approval, in milliseconds. Tests only. */
+  approvalTimeoutMs?: number;
   /** Replaces the PTY that attaches a terminal to a tmux session. Tests inject one. */
   ptyFactory?: PtyFactory;
   /** Replaces the PTY of the owner shell. Tests inject one. */
@@ -463,10 +466,26 @@ export async function startServer(
     });
     // The chat asks the session manager for viewers and the manager asks the chat
     // for runners, so the manager is reached through a function.
+    const approvals: ApprovalService = new ApprovalService({
+      db,
+      audit,
+      timeoutMs: options.approvalTimeoutMs ?? config.sessions.approval_timeout_minutes * 60_000,
+      notify: (request) => {
+        notifier.notifyInBackground(request);
+      },
+      keyOf: (id) => sessions.get(id)?.key,
+      respond: (approval, answer) => chat.respondPermission(approval, answer),
+      canRespond: (approval) => chat.canRespond(approval),
+      changed: (approval) => {
+        chat.broadcastApproval(approval);
+      },
+      logger,
+    });
     const chat = new ChatService({
       db,
       launcher: options.chatLauncher ?? createChatLauncher({ logger }),
       audit,
+      approvals,
       sessions: {
         get: (id) => sessions.get(id),
         attachViewer: (id, viewer) => sessions.attachViewer(id, viewer),
@@ -480,6 +499,7 @@ export async function startServer(
       db,
       runner: sessionRunner,
       chat,
+      approvals,
       workspaces,
       registry: activeWork,
       agentctl: clones,
@@ -585,11 +605,19 @@ export async function startServer(
       },
       logger,
     });
+    // What was asked before this start cannot be answered: the runners and the hooks that
+    // asked ended with the last run. Nothing is approved; the requests are closed.
+    try {
+      approvals.expireOrphans("Holt restarted");
+    } catch (error) {
+      logger.warn({ err: error }, "requests for approval of an earlier run could not be closed");
+    }
     // Local only until a runs poll happens, so it runs with or without the background work.
     pendingTracker.start();
     runAgainTracker.start();
     stopBackground = () => {
       sessions.stopBackground();
+      approvals.close();
       pendingTracker.stop();
       runAgainTracker.stop();
       return Promise.all([scoutSync.stop(), runsPoller.stop(), agentApp?.close()]);
@@ -615,6 +643,7 @@ export async function startServer(
       workspaces: { manager: workspaces },
       sessions: { manager: sessions, cleanup, history },
       chat: { service: chat },
+      approvals: { service: approvals, sessionExists: (id) => sessions.get(id) !== undefined },
       terminal: {
         hub: terminals,
         onReconnectReplay: (durationSeconds) => {
@@ -638,6 +667,16 @@ export async function startServer(
           notifier.notifyInBackground(request);
         },
       }),
+      approvals: {
+        service: approvals,
+        sessionOf: (id) => {
+          const session = sessions.get(id);
+          return session === undefined
+            ? undefined
+            : { kind: session.kind ?? "terminal", active: isActiveSessionStatus(session.status) };
+        },
+        waitMs: TERMINAL_WAIT_MS,
+      },
     });
     extraServers.push(agentApp.server);
     await app.ready();

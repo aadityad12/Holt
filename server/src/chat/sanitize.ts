@@ -4,11 +4,14 @@
  * SQLite or a WebSocket without it (service.ts calls it once, for both).
  */
 import {
+  APPROVAL_COMMAND_MAX_BYTES,
+  APPROVAL_PATH_MAX_BYTES,
   CHAT_DIFF_MAX_BYTES,
   CHAT_INPUT_SUMMARY_MAX_BYTES,
   CHAT_OUTPUT_SUMMARY_MAX_BYTES,
   CHAT_TEXT_MAX_BYTES,
   chatEventSchema,
+  permissionCancelledSchema,
   truncateUtf8,
   type ChatEvent,
 } from "@holt/shared";
@@ -16,7 +19,9 @@ import { redact, redactText, REDACTED } from "../redact.js";
 
 /** Cut text here after the cut: the longest an event's string may be, however long it came. */
 const PRE_CUT_BYTES = 256 * 1024;
-const MARK = "…[truncated]";
+/** What ends a text that was cut (also written by `deploy/files/holt-hook`). */
+export const CUT_MARK = "…[truncated]";
+const MARK = CUT_MARK;
 const MAX_ERROR_BYTES = 4096;
 const MAX_SHORT_BYTES = 200;
 
@@ -43,15 +48,38 @@ export function scrub(text: string): string {
   return result;
 }
 
+/**
+ * `scrub` for a name the agent chooses (a tool's): the keys of the providers are found even
+ * inside a longer name (`mcp__sk-...`), where `\b` would see no boundary.
+ */
+export function scrubName(text: string): string {
+  return scrub(text)
+    .replace(/sk-[A-Za-z0-9_-]{20,}/g, REDACTED)
+    .replace(/AKIA[0-9A-Z]{16}/g, REDACTED)
+    .replace(/xox[abprs]-[A-Za-z0-9-]{10,}/g, REDACTED);
+}
+
 /** `text` cleaned of credentials, then cut to `maxBytes` of UTF-8, the cut marked. */
 export function clean(text: string, maxBytes: number): string {
-  const scrubbed = scrub(text);
+  return cutMarked(scrub(text), maxBytes);
+}
+
+function cleanName(text: string, maxBytes: number): string {
+  return cutMarked(scrubName(text), maxBytes);
+}
+
+function cutMarked(scrubbed: string, maxBytes: number): string {
   const cut = truncateUtf8(scrubbed, maxBytes);
   if (!cut.truncated) {
     return scrubbed;
   }
   const room = Math.max(0, maxBytes - new TextEncoder().encode(MARK).length);
   return truncateUtf8(scrubbed, room).text + MARK;
+}
+
+/** True when `text` was cut by `clean`: it ends in the mark. */
+export function wasCut(text: string): boolean {
+  return text.endsWith(CUT_MARK);
 }
 
 /**
@@ -73,7 +101,7 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
       return {
         ...rest,
         id: clean(safe.id, MAX_SHORT_BYTES),
-        name: clean(safe.name, MAX_SHORT_BYTES),
+        name: cleanName(safe.name, MAX_SHORT_BYTES),
         input_summary: clean(safe.input_summary, CHAT_INPUT_SUMMARY_MAX_BYTES),
         ...(diff === undefined ? {} : { diff: clean(diff, CHAT_DIFF_MAX_BYTES) }),
       };
@@ -84,13 +112,19 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
         id: clean(safe.id, MAX_SHORT_BYTES),
         output_summary: clean(safe.output_summary, CHAT_OUTPUT_SUMMARY_MAX_BYTES),
       };
-    case "permission_request":
+    case "permission_request": {
+      // Holt names the request itself (service.ts); one the runner names is dropped.
+      const { command, file_path: path, diff } = safe;
       return {
-        ...safe,
+        type: safe.type,
         id: clean(safe.id, MAX_SHORT_BYTES),
-        tool: clean(safe.tool, MAX_SHORT_BYTES),
+        tool: cleanName(safe.tool, MAX_SHORT_BYTES),
         input_summary: clean(safe.input_summary, CHAT_INPUT_SUMMARY_MAX_BYTES),
+        ...(command === undefined ? {} : { command: clean(command, APPROVAL_COMMAND_MAX_BYTES) }),
+        ...(path === undefined ? {} : { file_path: clean(path, APPROVAL_PATH_MAX_BYTES) }),
+        ...(diff === undefined ? {} : { diff: clean(diff, CHAT_DIFF_MAX_BYTES) }),
       };
+    }
     case "status":
       return { ...safe, state: clean(safe.state, 40) };
     case "error":
@@ -102,6 +136,8 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
 
 export type RunnerLine =
   | { kind: "event"; event: ChatEvent }
+  /** The runner withdrew a request for permission (`id` is the runner's request id). */
+  | { kind: "cancelled"; id: string }
   /** Not an event Holt knows. Only its type name (cut, plain) is kept for the log. */
   | { kind: "unknown"; type: string };
 
@@ -123,6 +159,12 @@ export function parseRunnerLine(line: string): RunnerLine {
   // The runner never reports a user's message: Holt is the only source of those.
   if (name === "user_message") {
     return { kind: "unknown", type: shown };
+  }
+  if (name === "permission_cancelled") {
+    const cancelled = permissionCancelledSchema.safeParse(value);
+    return cancelled.success
+      ? { kind: "cancelled", id: clean(cancelled.data.id, MAX_SHORT_BYTES) }
+      : { kind: "unknown", type: shown };
   }
   const parsed = chatEventSchema.safeParse(value);
   return parsed.success ? { kind: "event", event: parsed.data } : { kind: "unknown", type: shown };

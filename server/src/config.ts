@@ -216,6 +216,8 @@ const sessionsSchema = z.strictObject({
   pair_unattended_stop_minutes: wholeNumber("of minutes", 1, 1440).default(30),
   /** How long a `pair` or `own` session waits for its first viewer. */
   pending_attach_timeout_seconds: wholeNumber("of seconds", 5, 3600).default(60),
+  /** How long an agent's request for approval waits for the owner before it is denied. */
+  approval_timeout_minutes: wholeNumber("of minutes", 1, 1440).default(30),
   /** Where the briefings of started sessions are exported. Holt writes, agent reads. */
   briefings_dir: absolutePath("briefings_dir").default("/srv/holt/briefings"),
   /** Redacted transcripts, gzip, mode 0600. Holt writes; agent cannot read this tree. */
