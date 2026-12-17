@@ -1,0 +1,406 @@
+/**
+ * Boundary: what a stranger writes, or an agent prints, stays inert in the
+ * owner's browser (docs/threat-model.md §2, "Malicious issue rendered in the
+ * web app"). The built app runs in Chromium under the Content-Security-Policy
+ * Holt sends.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { build } from "vite";
+
+const BASE = "http://127.0.0.1:4173";
+const SESSION = "holt-0123abcd";
+
+interface Watch {
+  violations: string[];
+  errors: string[];
+  foreignRequests: string[];
+}
+
+/** Records CSP violations, console errors and requests that leave the origin. */
+async function watch(page: Page): Promise<Watch> {
+  const seen: Watch = { violations: [], errors: [], foreignRequests: [] };
+  await page.exposeFunction("reportViolation", (violation: string) => {
+    seen.violations.push(violation);
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("securitypolicyviolation", (event) => {
+      void (
+        window as unknown as { reportViolation: (text: string) => Promise<void> }
+      ).reportViolation(`${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+  page.on("console", (message) => {
+    if (message.type() === "error") seen.errors.push(message.text());
+  });
+  page.on("pageerror", (error) => {
+    seen.errors.push(error.message);
+  });
+  page.on("dialog", (dialog) => {
+    seen.errors.push(`dialog: ${dialog.message()}`);
+    void dialog.dismiss();
+  });
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.protocol !== "data:" && url.origin !== BASE) seen.foreignRequests.push(request.url());
+  });
+  return seen;
+}
+
+async function useFixture(page: Page, fixture: "hostile" | "signed-out"): Promise<void> {
+  await page.context().addCookies([{ name: "holt_fixture", value: fixture, url: BASE }]);
+}
+
+/** A terminal server that only sends what the test gives it. */
+async function mockTerminal(page: Page): Promise<() => Promise<WebSocketRoute>> {
+  let connected: (socket: WebSocketRoute) => void;
+  const socket = new Promise<WebSocketRoute>((resolve) => {
+    connected = resolve;
+  });
+  await page.routeWebSocket(/\/ws\/terminal\//, (ws) => {
+    ws.onMessage(() => undefined);
+    ws.send(
+      JSON.stringify({
+        type: "hello",
+        cols: 80,
+        rows: 24,
+        controller: true,
+        seq: 0,
+        wrapped: false,
+      }),
+    );
+    connected(ws);
+  });
+  return () => socket;
+}
+
+/** Everything in the page that could run script or send the owner somewhere unsafe. */
+function activeContent(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const found: string[] = [];
+    for (const element of document.querySelectorAll("*")) {
+      const tag = element.tagName.toLowerCase();
+      for (const { name, value } of element.attributes) {
+        if (name.toLowerCase().startsWith("on")) found.push(`${tag} has ${name}`);
+        if (
+          ["href", "src", "action", "formaction", "xlink:href"].includes(name.toLowerCase()) &&
+          /^\s*(javascript|data|vbscript):/i.test(value) &&
+          !(tag === "link" && value.startsWith("data:image/"))
+        ) {
+          found.push(`${tag} ${name}=${value}`);
+        }
+      }
+    }
+    // Nothing from the fixtures may become an element of these kinds.
+    for (const element of document.querySelectorAll(
+      "#root script, #root iframe, #root object, #root embed, .safe-markdown img, " +
+        ".safe-markdown svg, .safe-markdown form, .safe-markdown style",
+    )) {
+      found.push(`element ${element.tagName.toLowerCase()}`);
+    }
+    if ("__xss" in window) found.push("a payload ran");
+    return found;
+  });
+}
+
+async function expectInert(page: Page, markers: string[]): Promise<void> {
+  for (const marker of markers) {
+    await expect(page.getByText(`MARK-${marker}`).first(), marker).toBeAttached();
+  }
+  expect(await activeContent(page)).toEqual([]);
+}
+
+function expectQuiet(seen: Watch): void {
+  expect(seen.violations).toEqual([]);
+  expect(seen.errors).toEqual([]);
+  expect(seen.foreignRequests).toEqual([]);
+}
+
+test("the policy is Holt's, and a violation would be seen", async ({ page }) => {
+  const seen = await watch(page);
+  const response = await page.goto("/");
+  expect(response?.headers()["content-security-policy"]).toContain("script-src 'self'");
+  await page.evaluate(() => {
+    const script = document.createElement("script");
+    script.textContent = "window.__ran = true";
+    document.body.append(script);
+  });
+  await expect.poll(() => seen.violations.join()).toContain("script-src");
+  expect(await page.evaluate(() => "__ran" in window)).toBe(false);
+});
+
+test("hostile Markdown stays inert on the dashboard", async ({ page }) => {
+  const seen = await watch(page);
+  await useFixture(page, "hostile");
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
+  await expectInert(page, ["comment"]);
+  expectQuiet(seen);
+});
+
+test("hostile briefings stay inert on the picks page", async ({ page }) => {
+  const seen = await watch(page);
+  await useFixture(page, "hostile");
+  await page.goto("/picks");
+  const toggles = page.getByRole("button", { name: "Show briefing" });
+  await expect(toggles.first()).toBeVisible();
+  while ((await toggles.count()) > 0) await toggles.first().click();
+  // The list's own title, then the briefing it fetched.
+  await expectInert(page, ["ready-title", "work-summary", "work-why", "work-risk"]);
+  expectQuiet(seen);
+});
+
+test("hostile briefings stay inert beside a terminal", async ({ page }) => {
+  const seen = await watch(page);
+  await useFixture(page, "hostile");
+  await mockTerminal(page);
+  await page.goto("/work");
+  await expect(page.getByRole("heading", { name: "Work", exact: true })).toBeVisible();
+  expect(await activeContent(page)).toEqual([]);
+  await page.goto(`/work/${SESSION}`);
+  await expect(page.locator(".terminal-status[data-status='connected']")).toBeVisible();
+  await expectInert(page, ["work-summary", "work-why", "work-walkthrough", "work-step"]);
+  expectQuiet(seen);
+});
+
+test("a hostile transcript is text on the history page", async ({ page }) => {
+  const seen = await watch(page);
+  await useFixture(page, "hostile");
+  await page.goto("/history");
+  await page.getByRole("button", { name: "View transcript" }).click();
+  await expect(page.locator("pre.transcript")).toContainText("<script>window.__xss = 'script'");
+  await expectInert(page, ["outcome", "transcript"]);
+  expectQuiet(seen);
+});
+
+test("the audit page runs under its own strict policy, and an unknown address is shown", async ({
+  page,
+}) => {
+  const seen = await watch(page);
+  const audit = await page.goto("/audit");
+  // The baseline policy and the page's own: a browser enforces both.
+  const policies = (await audit?.headersArray())?.filter(
+    (h) => h.name.toLowerCase() === "content-security-policy",
+  );
+  expect(policies?.length).toBe(2);
+  expect(policies?.map((h) => h.value).join("\n")).toContain("script-src 'self'");
+  expect(policies?.map((h) => h.value).join("\n")).toMatch(/style-src 'sha256-/);
+  await expect(page.getByRole("heading", { name: "Audit log" })).toBeVisible();
+  expect(await activeContent(page)).toEqual([]);
+  expectQuiet(seen);
+
+  // The app's fallback route, where the address is the stranger's to choose.
+  await page.goto("/does-not-exist?q=%3Cscript%3Ewindow.__xss%3D1%3C/script%3E");
+  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  expect(await activeContent(page)).toEqual([]);
+  expectQuiet(seen);
+});
+
+test("a signed-out browser gets the pairing page under the same policy", async ({ page }) => {
+  const seen = await watch(page);
+  await useFixture(page, "signed-out");
+  await page.goto("/");
+  await page.waitForURL("**/pair");
+  await expect(page.getByRole("heading", { name: "Pair this device" })).toBeVisible();
+  // Its script ran: the button it enables is enabled.
+  await expect(page.getByRole("button", { name: "Pair" })).toBeEnabled();
+  expect(await activeContent(page)).toEqual([]);
+  expect(seen.violations).toEqual([]);
+  // The 401 answers that sent the browser here are the only complaints.
+  expect(seen.errors.filter((text) => !text.includes("401"))).toEqual([]);
+});
+
+const esc = "\u001b";
+const bel = "\u0007";
+const st = `${esc}\\`;
+const clip = Buffer.from("stolen-by-osc52").toString("base64");
+
+/**
+ * Ways a program can ask a terminal to write the clipboard. The tmux ones end
+ * with text after the first BEL: inside tmux's passthrough only ST ends the
+ * string, so Holt swallows that text. A terminal that parsed the sequence
+ * itself would end it at the BEL and print the text.
+ */
+const CLIPBOARD_SEQUENCES: [string, string][] = [
+  ["BEL", `${esc}]52;c;${clip}${bel}`],
+  ["ST", `${esc}]52;c;${clip}${st}`],
+  ["tmux passthrough, BEL", `${esc}Ptmux;${esc}${esc}]52;c;${clip}${bel}${st}`],
+  ["tmux passthrough, ST", `${esc}Ptmux;${esc}${esc}]52;c;${clip}${esc}${st}${st}`],
+  ["tmux passthrough, text after the BEL", `${esc}Ptmux;${esc}${esc}]52;c;${clip}${bel}LEAK${st}`],
+  ["8-bit", `\u009d52;c;${clip}\u009c`],
+];
+
+/** What the browser has been asked to put on the clipboard, by the page or a script of it. */
+const clipboardWrites = (page: Page): Promise<string[]> =>
+  page.evaluate(() => [
+    ...(window as unknown as { __clipboardWrites: string[] }).__clipboardWrites,
+  ]);
+
+test("the built app has no clipboard addon", () => {
+  const assets = join(import.meta.dirname, "..", "dist", "assets");
+  const scripts = readdirSync(assets).filter((name) => name.endsWith(".js"));
+  expect(scripts.length).toBeGreaterThan(0);
+  for (const name of scripts) {
+    const code = readFileSync(join(assets, name), "utf8");
+    expect(code, name).not.toMatch(/ClipboardAddon|addon-clipboard|Base64Provider/);
+  }
+  const manifest = readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8");
+  expect(manifest).not.toContain("addon-clipboard");
+});
+
+test("the terminal swallows OSC 52 and keeps showing text", async ({ page }) => {
+  const seen = await watch(page);
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    const record = async (value: unknown) => {
+      writes.push(String(value));
+    };
+    Object.defineProperty(window, "__clipboardWrites", { value: writes });
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: record, write: record, readText: async () => "" },
+    });
+    const exec = document.execCommand.bind(document);
+    document.execCommand = (command: string, ...rest) => {
+      if (command === "copy") writes.push("execCommand copy");
+      return exec(command, ...rest);
+    };
+  });
+  await useFixture(page, "hostile");
+  const terminal = await mockTerminal(page);
+  await page.goto(`/work/${SESSION}`);
+  await expect(page.locator(".terminal-status[data-status='connected']")).toBeVisible();
+  const socket = await terminal();
+  const screen = page.locator(".terminal-screen");
+
+  // A positive control: the spy sees the one way text reaches the clipboard,
+  // so an empty list below means something.
+  socket.send(Buffer.from("copy-this-line\r\n"));
+  await expect(screen).toContainText("copy-this-line");
+  // Three clicks on the first row select its line.
+  await screen.locator(".xterm-screen").click({ position: { x: 20, y: 6 }, clickCount: 3 });
+  await page.getByRole("button", { name: "Copy selection" }).click();
+  await expect.poll(() => clipboardWrites(page)).toEqual(["copy-this-line"]);
+  await page.evaluate(() => {
+    (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites.length = 0;
+  });
+
+  for (const [index, [name, sequence]] of CLIPBOARD_SEQUENCES.entries()) {
+    socket.send(Buffer.from(`before-${index} ${sequence} after-${index}\r\n`));
+    await expect(screen, name).toContainText(`after-${index}`);
+    await expect(screen, name).toContainText(`before-${index}`);
+  }
+  // Cut in the middle, as two frames from the server.
+  const split = CLIPBOARD_SEQUENCES[0]![1];
+  socket.send(Buffer.from(`split ${split.slice(0, 3)}`));
+  socket.send(Buffer.from(`${split.slice(3)} joined\r\n`));
+  await expect(screen).toContainText("joined");
+
+  await expect(screen).not.toContainText(clip);
+  await expect(screen).not.toContainText("52;c;");
+  // Holt's sanitizer ended the tmux string at its ST, not at the first BEL.
+  await expect(screen).not.toContainText("LEAK");
+  expect(await clipboardWrites(page)).toEqual([]);
+  expectQuiet(seen);
+});
+
+/**
+ * Holt's guards on their own, in Chromium. xterm without a clipboard addon
+ * ignores OSC 52 by itself, so the app alone cannot tell guards from no
+ * guards. Here a handler of our own sits under whatever the guards register
+ * (xterm asks the newest handler first and stops at the first that answers
+ * true), so it is reached only by a sequence the guards let through.
+ */
+test.describe("Holt's OSC 52 guards in the browser", () => {
+  let bundle = "";
+
+  test.beforeAll(async () => {
+    const built = await build({
+      configFile: false,
+      logLevel: "silent",
+      root: join(import.meta.dirname, ".."),
+      build: {
+        write: false,
+        minify: false,
+        lib: {
+          entry: join(import.meta.dirname, "guards-entry.ts"),
+          formats: ["iife"],
+          name: "HoltGuards",
+          fileName: "guards",
+        },
+      },
+    });
+    const outputs = (Array.isArray(built) ? built : [built]).flatMap((one) =>
+      "output" in one ? one.output : [],
+    );
+    const chunk = outputs.find((output) => output.type === "chunk");
+    if (chunk?.type !== "chunk") throw new Error("the guards bundle was not built");
+    bundle = chunk.code;
+  });
+
+  type Setup = "guards" | "sanitizer" | "both" | "neither";
+
+  /** What a spy under the guards is asked, for every clipboard sequence, with `setup` in place. */
+  async function reached(browser: import("@playwright/test").Browser, setup: Setup) {
+    const context = await browser.newContext({ bypassCSP: true });
+    try {
+      const page = await context.newPage();
+      await page.goto("about:blank");
+      await page.addScriptTag({ content: bundle });
+      return await page.evaluate(
+        async ({ setup: mode, sequences }) => {
+          const guards = (
+            window as unknown as {
+              HoltGuards: typeof import("./guards-entry.js");
+            }
+          ).HoltGuards;
+          const found: string[] = [];
+          for (const [name, sequence] of sequences) {
+            const term = new guards.Terminal({ cols: 80, rows: 24 });
+            term.open(document.body.appendChild(document.createElement("div")));
+            const spy = (): boolean => {
+              found.push(name);
+              return true;
+            };
+            term.parser.registerOscHandler(52, spy);
+            term.parser.registerDcsHandler({ final: "t" }, () => spy());
+            if (mode === "guards" || mode === "both") guards.installTerminalGuards(term);
+            const sanitizer = new guards.TerminalStreamSanitizer();
+            const bytes = new TextEncoder().encode(`x ${sequence} y`);
+            const data = mode === "sanitizer" || mode === "both" ? sanitizer.write(bytes) : bytes;
+            await new Promise<void>((resolve) => {
+              term.write(data, resolve);
+            });
+            term.dispose();
+          }
+          return found;
+        },
+        { setup, sequences: CLIPBOARD_SEQUENCES },
+      );
+    } finally {
+      await context.close();
+    }
+  }
+
+  test("a handler that asks for the clipboard is reached without them", async ({ browser }) => {
+    // The control: with no guard, the same sequences get through to it.
+    const found = await reached(browser, "neither");
+    expect(found.length).toBeGreaterThan(0);
+    expect(found).toContain("BEL");
+    expect(found).toContain("ST");
+  });
+
+  test("the handlers Holt registers keep OSC 52 and tmux passthrough from it", async ({
+    browser,
+  }) => {
+    expect(await reached(browser, "guards")).toEqual([]);
+  });
+
+  test("the stream sanitizer keeps every one of them from it", async ({ browser }) => {
+    expect(await reached(browser, "sanitizer")).toEqual([]);
+  });
+
+  test("both together, as the terminal runs them, keep every one from it", async ({ browser }) => {
+    expect(await reached(browser, "both")).toEqual([]);
+  });
+});

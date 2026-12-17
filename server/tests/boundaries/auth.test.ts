@@ -1,0 +1,483 @@
+/**
+ * Boundary: only the owner's browser on the owner's tailnet uses Holt
+ * (docs/threat-model.md §3 and §4, every "web" cell).
+ *
+ * The route checks do not keep a list of what to test: they ask the running
+ * app for every route it registered. A new route is covered at once, and one
+ * that skips the Origin or cookie rule fails here by name. The list below is
+ * only there so that a route cannot appear or disappear unnoticed.
+ */
+import { statSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { SESSION_COOKIE } from "../../src/auth/sessions.js";
+import {
+  BOX_PEER,
+  ORIGIN,
+  overSocket,
+  PHONE,
+  SAME_NODE,
+  startFullApp,
+  STRANGER,
+  TAGGED,
+  UNKNOWN_PEER,
+  UPGRADE_HEADERS,
+  type FullApp,
+} from "./full-app.js";
+import { PROVIDER } from "./providers.js";
+import { OWNER_LOGIN, whoisBody } from "../fake-localapi.js";
+
+const EVIL = "https://evil.example";
+
+/** Every route of the server with all features on. HEAD twins of GET routes are not listed. */
+const ROUTES = [
+  "GET /",
+  "GET /api/audit",
+  "GET /api/history",
+  "GET /api/history/:id/transcript",
+  "GET /api/owner-shell",
+  "GET /api/pending",
+  "GET /api/runs",
+  "GET /api/scout",
+  "GET /api/scout/item/:slug",
+  "GET /api/sessions",
+  "GET /api/sessions/:id",
+  "GET /api/status",
+  "GET /api/workspaces",
+  "GET /audit",
+  "GET /healthz",
+  "GET /metrics",
+  "GET /pair",
+  "GET /pair.js",
+  "GET /ws/owner-shell",
+  "GET /ws/terminal/:sessionId",
+  "POST /api/actions",
+  "POST /api/pair",
+  "POST /api/run-again",
+  "POST /api/sessions",
+  "POST /api/sessions/:id/cleanup",
+  "POST /api/sessions/:id/stop",
+  "POST /api/sync",
+];
+
+/**
+ * The routes that answer without a session cookie: liveness, and the three
+ * that make the cookie. All but /healthz still need the identity and, for a
+ * POST, the Origin.
+ */
+const NO_COOKIE_NEEDED = new Set(["/healthz", "/pair", "/pair.js", "/api/pair"]);
+
+const PARAMS: Record<string, string> = {
+  ":sessionId": "holt-0a1b2c3d",
+  ":id": "holt-0a1b2c3d",
+  ":slug": "o__r__7",
+};
+
+function concrete(url: string): string {
+  return url.replace(/:\w+/g, (name) => {
+    const value = PARAMS[name];
+    if (value === undefined) {
+      throw new Error(`no test value for the route parameter ${name} in ${url}`);
+    }
+    return value;
+  });
+}
+
+const isRead = (method: string): boolean => method === "GET" || method === "HEAD";
+const isSocket = (url: string): boolean => url.startsWith("/ws/");
+
+type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+
+async function call(
+  app: FullApp,
+  method: string,
+  url: string,
+  headers: Record<string, string | undefined> = {},
+  cookie?: string,
+): Promise<number> {
+  const response = await app.inject(
+    {
+      method: method as Method,
+      url: concrete(url),
+      headers: {
+        ...(isRead(method) ? {} : { "content-type": "application/json" }),
+        ...headers,
+      } as Record<string, string>,
+      ...(isRead(method) ? {} : { payload: "{}" }),
+    },
+    cookie,
+  );
+  return response.statusCode;
+}
+
+describe("the route table", () => {
+  it("is what these tests expect, with mutating, protected and WebSocket routes", async () => {
+    const app = await startFullApp();
+    const found = app.routes
+      .filter((route) => route.method !== "HEAD")
+      .map((route) => `${route.method} ${route.url}`);
+    expect(found.length).toBeGreaterThan(0);
+    expect([...found].sort()).toEqual([...ROUTES].sort());
+  });
+});
+
+describe("the Origin rule", () => {
+  it("refuses every mutating route a foreign or missing Origin, even with a session", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    const mutating = app.routes.filter((route) => !isRead(route.method));
+    expect(mutating.length).toBeGreaterThan(0);
+    const uncovered: string[] = [];
+    const foreign = [
+      EVIL,
+      `${ORIGIN}.evil.example`,
+      ORIGIN.replace("https://", "http://"),
+      "null",
+      "",
+    ];
+    for (const { method, url } of mutating) {
+      for (const origin of foreign) {
+        const status = await call(app, method, url, { origin }, cookie);
+        if (status !== 403) {
+          uncovered.push(`${method} ${url} answered ${status} to Origin "${origin}"`);
+        }
+      }
+      // No Origin header at all, which is not the same as an empty one.
+      const status = await call(app, method, url, { origin: undefined }, cookie);
+      if (status !== 403) {
+        uncovered.push(`${method} ${url} answered ${status} to no Origin`);
+      }
+    }
+    expect(uncovered).toEqual([]);
+    const reasons = new Set(
+      app
+        .audit()
+        .filter((row) => row.action === "request.refused")
+        .map((row) => (JSON.parse(row.detail ?? "{}") as { reason: string }).reason),
+    );
+    expect(reasons).toContain("origin_missing");
+    expect(reasons).toContain("origin_mismatch");
+  });
+
+  it("covers methods no route has, the fallback included", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    const urls = [...new Set(app.routes.map((route) => route.url)), "/api/nothing", "/nothing"];
+    const uncovered: string[] = [];
+    for (const url of urls) {
+      for (const method of ["PUT", "PATCH", "DELETE", "POST"]) {
+        const status = await call(app, method, url, { origin: EVIL }, cookie);
+        if (status !== 403) {
+          uncovered.push(`${method} ${url} answered ${status}`);
+        }
+      }
+    }
+    expect(uncovered).toEqual([]);
+  });
+
+  it("keeps a private GET from a foreign page", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    // Every GET that serves private data and asks `refuseForeignOrigin`.
+    const privateGets = [
+      "/api/scout",
+      "/api/scout/item/:slug",
+      "/api/sessions",
+      "/api/sessions/:id",
+      "/api/history",
+      "/api/history/:id/transcript",
+      "/api/pending",
+      "/api/runs",
+      "/api/workspaces",
+      "/api/owner-shell",
+      "/metrics",
+    ];
+    const registered = new Set(app.routes.map((route) => `${route.method} ${route.url}`));
+    for (const url of privateGets) {
+      expect(registered.has(`GET ${url}`), `${url} is not a route`).toBe(true);
+      for (const origin of [
+        EVIL,
+        `${ORIGIN}.evil.example`,
+        ORIGIN.replace("https://", "http://"),
+      ]) {
+        expect(await call(app, "GET", url, { origin }, cookie), `${url} from ${origin}`).toBe(403);
+      }
+    }
+  });
+});
+
+describe("the session cookie", () => {
+  it("is needed by every route that is not public, WebSockets included", async () => {
+    const app = await startFullApp();
+    const uncovered: string[] = [];
+    for (const { method, url } of app.routes) {
+      if (NO_COOKIE_NEEDED.has(url)) {
+        continue;
+      }
+      const status = await call(app, method, url);
+      if (status !== 401) {
+        uncovered.push(`${method} ${url} answered ${status}`);
+      }
+    }
+    expect(uncovered).toEqual([]);
+    expect(app.github).not.toHaveBeenCalled();
+    expect(app.runner.starts).toEqual([]);
+  });
+
+  it("is needed for unknown paths and static files, and a browser is sent to pair", async () => {
+    const app = await startFullApp();
+    for (const url of ["/api/auth/status", "/assets/app.js", "/nothing"]) {
+      expect(await call(app, "GET", url), url).toBe(401);
+    }
+    const navigation = await app.inject({ url: "/", headers: { accept: "text/html" } });
+    expect(navigation.statusCode).toBe(303);
+    expect(navigation.headers["location"]).toBe("/pair");
+    const health = await app.server.app.inject({ url: "/healthz" });
+    expect(health.statusCode).toBe(200);
+    expect(health.json()).toEqual({ ok: true });
+  });
+
+  it("must be one Holt made, sent once", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    expect(await call(app, "GET", "/api/status", {}, cookie)).toBe(200);
+    const forged = `${SESSION_COOKIE}=${"A".repeat(cookie.length - SESSION_COOKIE.length - 1)}`;
+    for (const bad of [forged, `${cookie}; ${cookie}`, `${SESSION_COOKIE}=`]) {
+      expect(await call(app, "GET", "/api/status", {}, bad), bad).toBe(401);
+    }
+  });
+});
+
+describe("WebSocket upgrades", () => {
+  const upgrade = (app: FullApp, url: string, headers: Record<string, string>) =>
+    overSocket(app.webSocket, "GET", url, {
+      ...UPGRADE_HEADERS,
+      "x-forwarded-for": PHONE,
+      ...headers,
+    });
+
+  it("need the cookie and the Origin, and take no token from the address", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    const token = cookie.slice(cookie.indexOf("=") + 1);
+    const sockets = app.routes.filter((route) => route.method === "GET" && isSocket(route.url));
+    expect(sockets.map((route) => route.url).sort()).toEqual([
+      "/ws/owner-shell",
+      "/ws/terminal/:sessionId",
+    ]);
+    for (const { url } of sockets) {
+      const path = concrete(url);
+      const cases: [string, string, Record<string, string>, number][] = [
+        ["no cookie", path, { origin: ORIGIN }, 401],
+        ["?token= alone", `${path}?token=${token}`, { origin: ORIGIN }, 401],
+        ["?session= alone", `${path}?session=${token}`, { origin: ORIGIN }, 401],
+        ["a foreign Origin", path, { origin: EVIL, cookie }, 403],
+        ["no Origin", path, { cookie }, 403],
+        ["the owner", path, { origin: ORIGIN, cookie }, 101],
+      ];
+      for (const [name, address, headers, status] of cases) {
+        expect((await upgrade(app, address, headers)).status, `${url}: ${name}`).toBe(status);
+      }
+    }
+  });
+});
+
+describe("tailnet identity", () => {
+  /** Peers that are not the owner on another device, with the reason Holt records. */
+  const REFUSED: [string, string, string][] = [
+    ["another login", STRANGER, "wrong_login"],
+    ["a tagged node", TAGGED, "no_user"],
+    ["the box's own address", BOX_PEER, "own_node"],
+    ["the box's own node", SAME_NODE, "own_node"],
+    ["a peer tailscaled does not know", UNKNOWN_PEER, "unknown_peer"],
+  ];
+
+  it("refuses everyone else on every route but /healthz, cookie or not", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    const accepted: string[] = [];
+    for (const [name, peer] of REFUSED) {
+      for (const { method, url } of app.routes) {
+        if (url === "/healthz") {
+          continue;
+        }
+        const status = await call(app, method, url, { "x-forwarded-for": peer }, cookie);
+        if (status !== 403) {
+          accepted.push(`${method} ${url} answered ${status} to ${name}`);
+        }
+      }
+    }
+    expect(accepted).toEqual([]);
+    const reasons = app
+      .audit()
+      .filter((row) => row.action === "request.refused")
+      .map((row) => (JSON.parse(row.detail ?? "{}") as { reason: string }).reason);
+    expect(new Set(reasons)).toEqual(new Set(REFUSED.map(([, , reason]) => reason)));
+  });
+
+  it("refuses a missing, forged or incomplete identity", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    const nodes = app.localApi.options.nodes!;
+    nodes["100.64.0.6:0"] = whoisBody(OWNER_LOGIN, { node: { StableID: null } });
+    nodes["100.64.0.7:0"] = whoisBody(OWNER_LOGIN, {
+      stableId: "nROUTER",
+      primaryRoutes: ["192.168.1.0/24"],
+    });
+    for (const peer of ["", "100.64.0.6", "100.64.0.7", `${PHONE}, ${STRANGER}`, "192.168.1.20"]) {
+      const status = await call(app, "GET", "/api/status", { "x-forwarded-for": peer }, cookie);
+      expect(status, peer).toBe(403);
+    }
+    const direct = await app.server.app.inject({ url: "/api/status", headers: { cookie } });
+    expect(direct.statusCode).toBe(403);
+    expect(await call(app, "GET", "/api/status", {}, cookie)).toBe(200);
+  });
+
+  it("lets nobody in when tailscaled cannot be asked", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    await app.localApi.close();
+    const status = await call(app, "GET", "/api/status", { "x-forwarded-for": STRANGER }, cookie);
+    expect(status).toBe(403);
+    expect(
+      app
+        .audit()
+        .map((row) => row.detail)
+        .join(),
+    ).toContain("lookup_failed");
+  });
+});
+
+describe("pairing", () => {
+  const redeem = (app: FullApp, code: string, headers: Record<string, string> = {}) =>
+    app.inject({
+      method: "POST",
+      url: "/api/pair",
+      headers: { "content-type": "application/json", ...headers },
+      payload: JSON.stringify({ code, device_label: "phone" }),
+    });
+
+  it("takes a code once, then locks out after repeated wrong codes", async () => {
+    const app = await startFullApp();
+    const code = app.pairingCode();
+    // Neither a stranger nor a foreign page can use the code up.
+    expect((await redeem(app, code, { "x-forwarded-for": STRANGER })).statusCode).toBe(403);
+    expect((await redeem(app, code, { origin: EVIL })).statusCode).toBe(403);
+
+    const first = await redeem(app, code);
+    expect(first.statusCode).toBe(200);
+    expect(first.headers["set-cookie"]).toMatch(
+      /^__Host-holt_session=[^;]+;.*HttpOnly; Secure; SameSite=Strict$/,
+    );
+    const cookie = String(first.headers["set-cookie"]).split(";")[0] ?? "";
+
+    const again = await redeem(app, code);
+    expect(again.statusCode).toBe(401);
+    expect(again.json()).toEqual({ error: "pairing_failed" });
+    expect(again.headers["set-cookie"]).toBeUndefined();
+
+    // The reuse was the first failure; the fifth locks pairing.
+    for (let failure = 2; failure <= 5; failure += 1) {
+      expect((await redeem(app, "AAAA-AAAA-AAAA")).statusCode, `failure ${failure}`).toBe(401);
+    }
+    for (const attempt of ["AAAA-AAAA-AAAA", app.pairingCode()]) {
+      const locked = await redeem(app, attempt);
+      expect(locked.statusCode).toBe(429);
+      expect(locked.headers["retry-after"]).toBeDefined();
+    }
+    // The lockout is on pairing only.
+    expect(await call(app, "GET", "/api/status", {}, cookie)).toBe(200);
+  });
+});
+
+describe("the agent socket", () => {
+  const EVENT_PATH = "/internal/agent-event";
+
+  const event = (
+    app: FullApp,
+    sessionId: string,
+    token: string | undefined,
+    path = EVENT_PATH,
+    method = "POST",
+  ) =>
+    overSocket(
+      app.agentSocket,
+      method,
+      path,
+      {
+        ...(method === "POST" ? { "content-type": "application/json" } : {}),
+        ...(token === undefined ? {} : { authorization: `Bearer ${token}` }),
+      },
+      method === "POST" ? JSON.stringify({ event: "Activity", session_id: sessionId }) : undefined,
+    );
+
+  it("serves the agent event and nothing else", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pair();
+    expect(app.server.agentApp.printRoutes({ commonPrefix: false })).toBe(
+      "└── /internal/agent-event (POST)\n",
+    );
+    const leaked: string[] = [];
+    for (const { method, url } of app.routes) {
+      const answer = await overSocket(app.agentSocket, method, concrete(url), {
+        cookie,
+        origin: ORIGIN,
+        "x-forwarded-for": PHONE,
+        ...(isSocket(url) ? UPGRADE_HEADERS : {}),
+      });
+      if (answer.status !== 404) {
+        leaked.push(`${method} ${url} answered ${answer.status}`);
+      }
+    }
+    expect(leaked).toEqual([]);
+    for (const method of ["GET", "PUT", "DELETE"]) {
+      expect((await event(app, "holt-0a1b2c3d", undefined, EVENT_PATH, method)).status).toBe(404);
+    }
+    // The web socket does not take agent events either.
+    const onWeb = await overSocket(app.webSocket, "POST", EVENT_PATH, {
+      origin: ORIGIN,
+      "x-forwarded-for": PHONE,
+      "content-type": "application/json",
+    });
+    expect([401, 404]).toContain(onWeb.status);
+    expect(statSync(app.webSocket).mode & 0o777).toBe(0o600);
+    expect(statSync(app.agentSocket).mode & 0o777).toBe(0o660);
+  });
+
+  it("takes only the token of the session the event is for", async () => {
+    const app = await startFullApp({
+      items: {
+        o__r__1: { key: "o/r#1", slug: "o__r__1", status: "ready" },
+        o__s__2: { key: "o/s#2", slug: "o__s__2", status: "ready" },
+      },
+    });
+    const { cookie } = await app.pair();
+    const ids: string[] = [];
+    for (const key of ["o/r#1", "o/s#2"]) {
+      const started = await app.inject(
+        {
+          method: "POST",
+          url: "/api/sessions",
+          headers: { "content-type": "application/json" },
+          payload: JSON.stringify({ key, provider: PROVIDER }),
+        },
+        cookie,
+      );
+      expect(started.statusCode, started.body).toBe(201);
+      ids.push(started.json<{ session: { id: string } }>().session.id);
+    }
+    const [mine, other] = ids as [string, string];
+    const token = app.runner.starts[0]!.env["HOLT_SESSION_TOKEN"]!;
+
+    expect((await event(app, mine, undefined)).status).toBe(401);
+    expect((await event(app, mine, ["hst", "0".repeat(64)].join("_"))).status).toBe(401);
+    expect((await event(app, mine, cookie.slice(cookie.indexOf("=") + 1))).status).toBe(401);
+    expect((await event(app, other, token)).status).toBe(403);
+    expect((await event(app, mine, token)).status).toBe(200);
+    // The token is worth nothing on the web socket.
+    const onWeb = await overSocket(app.webSocket, "GET", "/api/status", {
+      "x-forwarded-for": PHONE,
+      authorization: `Bearer ${token}`,
+    });
+    expect(onWeb.status).toBe(401);
+  });
+});

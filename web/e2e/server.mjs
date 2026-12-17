@@ -2,11 +2,21 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
+import { hostileBodies } from "./hostile.mjs";
 
 const webDir = fileURLToPath(new URL("..", import.meta.url));
 if (!existsSync(join(webDir, "dist", "index.html"))) {
   throw new Error('Missing web/dist/index.html. Run "pnpm --filter @holt/web build" before e2e.');
 }
+if (!existsSync(join(webDir, "..", "server", "dist", "security-headers.js"))) {
+  throw new Error('Missing server/dist. Run "pnpm --filter @holt/server build" before e2e.');
+}
+// The very headers Holt sends, so the built app is held to Holt's real policy.
+// They come from the built server, which plain Node can load on any version
+// Holt supports (the TypeScript source it cannot, before Node 22.18).
+const { CONTENT_SECURITY_POLICY, FIXED_HEADERS, enforcedPolicies } =
+  await import("../../server/dist/security-headers.js");
+const audit = await import("../../server/dist/audit-routes.js");
 
 const jsonBodies = {
   "/api/status": {
@@ -53,10 +63,37 @@ const jsonBodies = {
 
 const textBodies = {
   "/ws": "upgrade required",
-  "/audit": "<!doctype html><title>Audit</title>",
   "/pair": "<!doctype html><title>Pair</title>",
   "/pair.js": "// pair script",
 };
+
+/** Which answers a browser gets: its `holt_fixture` cookie says. */
+function fixtureOf(req) {
+  return /(?:^|;\s*)holt_fixture=([a-z-]+)/.exec(req.headers.cookie ?? "")?.[1];
+}
+
+function answer(res, status, type, body) {
+  res.statusCode = status;
+  res.setHeader("content-type", type);
+  res.end(body);
+}
+
+/** Holt's own pairing page, from the built server (`pnpm --filter @holt/server build`). */
+async function pairingPage(pathname) {
+  const pair = await import("../../server/dist/auth/pair-routes.js");
+  return pathname === "/pair"
+    ? ["text/html; charset=utf-8", pair.renderPairPage()]
+    : ["text/javascript; charset=utf-8", pair.buildPairScript("/")];
+}
+
+/** Holt's own audit page with no rows, and the strict policy its route adds to the baseline. */
+function auditPage() {
+  return audit.renderAuditPage(
+    { limit: audit.DEFAULT_AUDIT_LIMIT, before: undefined, action: "", result: "" },
+    [],
+    false,
+  );
+}
 
 await preview({
   root: webDir,
@@ -67,8 +104,31 @@ await preview({
       name: "mock-api",
       configurePreviewServer(server) {
         server.middlewares.use((req, res, next) => {
+          res.setHeader("content-security-policy", CONTENT_SECURITY_POLICY);
+          for (const [name, value] of Object.entries(FIXED_HEADERS)) res.setHeader(name, value);
           if (req.url === undefined) return next();
           const pathname = new URL(req.url, "http://127.0.0.1").pathname;
+          const fixture = fixtureOf(req);
+          if (fixture === "signed-out") {
+            if (pathname.startsWith("/api/")) {
+              answer(res, 401, "application/json", JSON.stringify({ error: "unauthorized" }));
+              return;
+            }
+            if (pathname === "/pair" || pathname === "/pair.js") {
+              pairingPage(pathname).then(([type, body]) => answer(res, 200, type, body), next);
+              return;
+            }
+          }
+          if (pathname === "/audit") {
+            // Both policies are sent, as by the server; a browser enforces each.
+            res.setHeader("content-security-policy", enforcedPolicies(audit.AUDIT_PAGE_CSP));
+            answer(res, 200, "text/html; charset=utf-8", auditPage());
+            return;
+          }
+          if (fixture === "hostile" && Object.hasOwn(hostileBodies, pathname)) {
+            answer(res, 200, "application/json", JSON.stringify(hostileBodies[pathname]));
+            return;
+          }
           if (Object.hasOwn(jsonBodies, pathname)) {
             res.statusCode = 200;
             res.setHeader("content-type", "application/json");

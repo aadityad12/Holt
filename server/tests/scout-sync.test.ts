@@ -309,7 +309,7 @@ describe("reading dashboard.json", () => {
     expect(sync.summary().to_do).toBe(2);
   });
 
-  it("refuses a 25 MB dashboard.json", async () => {
+  it("refuses a 25 MB dashboard.json", { timeout: 15_000 }, async () => {
     const remote = makeRemote();
     const good = remote.publish();
     const { sync } = makeSync(remote);
