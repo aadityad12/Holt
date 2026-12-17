@@ -1,0 +1,344 @@
+/**
+ * One agent session: its state and controls, a panel about the work, and the
+ * agent's terminal and the owner shell as tabs. It knows nothing about where
+ * work items come from: the panel is handed in.
+ */
+import { isActiveSessionStatus, type SessionDto, type SessionStatus } from "@holt/shared";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
+import {
+  ApiResponseError,
+  fetchSession,
+  postCleanup,
+  postStopSession,
+  UnauthorizedError,
+} from "../api.js";
+import { TerminalView } from "../terminal/TerminalView.js";
+import { CleanupConfirm } from "./CleanupConfirm.js";
+import { OwnerShellTab } from "./OwnerShellTab.js";
+
+/** How often an active session's state is read again. */
+const SESSION_POLL_MS = 5000;
+
+const STATUS_LABELS: Record<SessionStatus, string> = {
+  pending_attach: "Waiting to be opened",
+  starting: "Starting",
+  running: "Running",
+  waiting: "Waiting for you",
+  exited: "Exited",
+  ended: "Ended",
+};
+
+type Tab = "agent" | "shell";
+const TABS: readonly { id: Tab; label: string }[] = [
+  { id: "agent", label: "Agent" },
+  { id: "shell", label: "Owner shell" },
+];
+
+export interface WorkViewProps {
+  sessionId: string;
+  onUnauthorized: () => void;
+  /** Dispatches the app-specific drop action (e.g. Scout `unpair`). */
+  onDrop?: (key: string) => Promise<unknown>;
+  /** The panel about the work item of the session. */
+  renderPanel: (session: SessionDto) => ReactNode;
+}
+
+export function formatRuntime(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  if (hours > 0) return `${hours}h ${pad(minutes)}m`;
+  return minutes > 0 ? `${minutes}m ${pad(whole % 60)}s` : `${whole}s`;
+}
+
+/** How long the agent has run, or ran. */
+function Runtime({ session }: { session: SessionDto }) {
+  const [now, setNow] = useState(Date.now);
+  const live = session.agent_started_at !== null && session.ended_at === null;
+  useEffect(() => {
+    if (!live) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live]);
+  if (session.agent_started_at === null) return <>not started</>;
+  const end = session.ended_at === null ? now : Date.parse(session.ended_at);
+  return <>{formatRuntime((end - Date.parse(session.agent_started_at)) / 1000)}</>;
+}
+
+function messageOf(error: unknown, fallback: string): string {
+  if (error instanceof ApiResponseError && error.detail) return error.detail;
+  return error instanceof Error ? error.message : fallback;
+}
+
+export function WorkView({ sessionId, onUnauthorized, onDrop, renderPanel }: WorkViewProps) {
+  const navigate = useNavigate();
+  const [session, setSession] = useState<SessionDto | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [tab, setTab] = useState<Tab>("agent");
+  /** The owner shell is asked for only once its tab was opened, and then stays. */
+  const [shellOpened, setShellOpened] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [note, setNote] = useState("");
+  const [dropAsked, setDropAsked] = useState(false);
+  const [cleanupShown, setCleanupShown] = useState(false);
+  const [cleanupError, setCleanupError] = useState("");
+  /** Aborted once this view is left: a late answer changes nothing. */
+  const view = useRef(new AbortController());
+
+  const load = useCallback(() => {
+    const { signal } = view.current;
+    void fetchSession(sessionId, { signal }).then(
+      (body) => {
+        if (signal.aborted) return;
+        setSession(body.session);
+        setLoadError("");
+      },
+      (error: unknown) => {
+        if (signal.aborted) return;
+        if (error instanceof UnauthorizedError) onUnauthorized();
+        else setLoadError("Unable to load the session.");
+      },
+    );
+  }, [sessionId, onUnauthorized]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    view.current = controller;
+    load();
+    return () => controller.abort();
+  }, [load]);
+
+  const active = session !== null && isActiveSessionStatus(session.status);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(load, SESSION_POLL_MS);
+    return () => clearInterval(timer);
+  }, [active, load]);
+
+  /** Runs one button's request; a failure is shown where `show` says. */
+  const run = <T,>(
+    request: Promise<T>,
+    done: (value: T) => void,
+    show: (message: string) => void,
+    fallback: string,
+  ): void => {
+    const { signal } = view.current;
+    setBusy(true);
+    setActionError("");
+    setCleanupError("");
+    setNote("");
+    // Not aborted with the view: what was sent runs to its end.
+    void request.then(
+      (value) => {
+        if (signal.aborted) return;
+        setBusy(false);
+        done(value);
+      },
+      (error: unknown) => {
+        if (error instanceof UnauthorizedError) {
+          onUnauthorized();
+          return;
+        }
+        if (signal.aborted) return;
+        setBusy(false);
+        show(messageOf(error, fallback));
+      },
+    );
+  };
+
+  const stop = (): void => {
+    run(
+      postStopSession(sessionId),
+      (body) => setSession(body.session),
+      setActionError,
+      "the session could not be stopped",
+    );
+  };
+
+  const drop = (key: string): void => {
+    if (onDrop === undefined) return;
+    setDropAsked(false);
+    run(
+      onDrop(key),
+      () => setNote("Unpair sent. The session keeps running until you stop it."),
+      setActionError,
+      "the item could not be dropped",
+    );
+  };
+
+  const openTab = (next: Tab): void => {
+    setTab(next);
+    if (next === "shell") setShellOpened(true);
+  };
+
+  const byHand = session !== null && session.mode !== "draft";
+
+  return (
+    <div className="work-view">
+      <div className="card work-header">
+        <h2>Session {sessionId}</h2>
+        {session === null ? (
+          loadError === "" ? (
+            <p className="page-lead">Loading the session…</p>
+          ) : (
+            <p className="error-text" role="status">
+              {loadError}
+            </p>
+          )
+        ) : (
+          <>
+            <p className="work-key">{session.key}</p>
+            <dl className="status-grid">
+              <div className="status-item">
+                <dt>State</dt>
+                <dd data-status={session.status}>{STATUS_LABELS[session.status]}</dd>
+              </div>
+              <div className="status-item">
+                <dt>Mode</dt>
+                <dd>{session.mode}</dd>
+              </div>
+              <div className="status-item">
+                <dt>Provider</dt>
+                <dd>{session.provider}</dd>
+              </div>
+              <div className="status-item">
+                <dt>Runtime</dt>
+                <dd data-testid="runtime">
+                  <Runtime session={session} />
+                </dd>
+              </div>
+            </dl>
+            {byHand ? (
+              <p className="work-notice">
+                You write every post and the PR text. The agent never runs on its own.
+              </p>
+            ) : null}
+            {active && session.unattended_since !== null ? (
+              <p className="work-notice" role="status">
+                Nobody has watched this session since{" "}
+                {new Date(session.unattended_since).toLocaleTimeString()}. A {session.mode} session
+                left unwatched is stopped.
+              </p>
+            ) : null}
+            {session.own_banner === null ? null : (
+              <p className="work-notice" role="alert">
+                {session.own_banner}
+              </p>
+            )}
+            <div className="work-actions">
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy || !active}
+                onClick={stop}
+              >
+                Stop session
+              </button>
+              {onDrop === undefined ? null : (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={busy || dropAsked}
+                  onClick={() => setDropAsked(true)}
+                >
+                  Drop it
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-secondary"
+                aria-expanded={cleanupShown}
+                onClick={() => setCleanupShown((value) => !value)}
+              >
+                Clean up…
+              </button>
+            </div>
+            {dropAsked ? (
+              <div className="work-actions" role="group" aria-label="Confirm drop">
+                <p>Give up {session.key}? This sends unpair to the scout.</p>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={busy}
+                  onClick={() => drop(session.key)}
+                >
+                  Confirm drop
+                </button>
+                <button type="button" className="btn-secondary" onClick={() => setDropAsked(false)}>
+                  Keep it
+                </button>
+              </div>
+            ) : null}
+            {note === "" ? null : <p role="status">{note}</p>}
+            {actionError === "" ? null : (
+              <p className="error-text" role="alert">
+                {actionError}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+      {session !== null && cleanupShown ? (
+        <CleanupConfirm
+          key={session.id}
+          itemKey={session.key}
+          busy={busy}
+          error={cleanupError}
+          onCleanup={(body) => {
+            run(
+              postCleanup(session.id, body),
+              () => navigate("/history"),
+              setCleanupError,
+              "clean up failed",
+            );
+          }}
+        />
+      ) : null}
+      <div className="work-columns">
+        {session === null ? null : renderPanel(session)}
+        <div className="card work-terminals">
+          <div className="work-tabs" role="tablist" aria-label="Terminals">
+            {TABS.map(({ id, label }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                id={`work-tab-${id}`}
+                aria-selected={tab === id}
+                aria-controls={`work-panel-${id}`}
+                className="work-tab"
+                onClick={() => openTab(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {/* Both stay mounted: a hidden agent terminal still counts as someone watching. */}
+          <div
+            role="tabpanel"
+            id="work-panel-agent"
+            aria-labelledby="work-tab-agent"
+            hidden={tab !== "agent"}
+          >
+            {/* Attaching is what starts a session that waits to be opened. */}
+            <TerminalView sessionId={sessionId} onStatus={load} />
+          </div>
+          <div
+            role="tabpanel"
+            id="work-panel-shell"
+            aria-labelledby="work-tab-shell"
+            hidden={tab !== "shell"}
+          >
+            {shellOpened ? (
+              <OwnerShellTab sessionId={sessionId} onUnauthorized={onUnauthorized} />
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

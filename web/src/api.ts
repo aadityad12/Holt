@@ -2,6 +2,8 @@ import {
   actionDispatchResponseSchema,
   cleanupResponseSchema,
   historyResponseSchema,
+  ownerShellRefusalSchema,
+  ownerShellResponseSchema,
   pendingResponseSchema,
   runAgainResponseSchema,
   runsResponseSchema,
@@ -14,6 +16,8 @@ import {
   type ActionDispatchResponse,
   type CleanupResponse,
   type HistoryResponse,
+  type OwnerShellRefusal,
+  type OwnerShellResponse,
   type PendingResponse,
   type RunAgainResponse,
   type RunsResponse,
@@ -189,6 +193,50 @@ export async function postCleanup(
   });
 }
 
+export async function postStopSession(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<SessionResponse> {
+  return apiRequest(`/api/sessions/${id}/stop`, {
+    method: "POST",
+    json: {},
+    schema: sessionResponseSchema,
+    ...options,
+  });
+}
+
+export type OwnerShellPreflight =
+  | { ok: true; shell: OwnerShellResponse }
+  | { ok: false; status: number; refusal: OwnerShellRefusal | undefined };
+
+/**
+ * Asks whether the owner shell may be opened for a session. A refusal is an
+ * answer, not an error: it says why, which `apiRequest` would throw away.
+ */
+export async function fetchOwnerShell(
+  sessionId: string,
+  options: FetchStatusOptions = {},
+): Promise<OwnerShellPreflight> {
+  const response = await (options.fetchFn ?? fetch)(
+    `/api/owner-shell?sessionId=${encodeURIComponent(sessionId)}`,
+    {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      ...(options.signal === undefined ? {} : { signal: options.signal }),
+    },
+  );
+  if (response.status === 401) {
+    (options.onUnauthorized ?? redirectToPair)();
+    throw new UnauthorizedError();
+  }
+  if (response.ok) {
+    return { ok: true, shell: ownerShellResponseSchema.parse(await response.json()) };
+  }
+  const body: unknown = await response.json().catch(() => undefined);
+  const refusal = ownerShellRefusalSchema.safeParse(body);
+  return { ok: false, status: response.status, refusal: refusal.data };
+}
+
 export async function postRunAgain(options: FetchStatusOptions = {}): Promise<RunAgainResponse> {
   return apiRequest("/api/run-again", {
     method: "POST",
@@ -210,7 +258,7 @@ export async function fetchScoutItem(
 
 export interface PostActionBody {
   key: string;
-  action: "later" | "skip";
+  action: "later" | "skip" | "unpair";
 }
 
 export async function postAction(

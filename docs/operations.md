@@ -31,6 +31,16 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/run/holt/web.sock.lock`                | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                                   |
 | `/run/holt/agent.sock`                   | `holt:agent` | `0660` | the agent hook socket, see [Agent events](#agent-events-and-notifications)                 |
 | `/usr/local/libexec/holt/holt-hook`      | `root`       | `0755` | the Claude Code hook that posts to it, see [Agent events](#agent-events-and-notifications) |
+| `/usr/local/libexec/holt/ownerctl`       | `root`       | `0755` | attaches to the owner shell, see [Owner shell](#owner-shell)                               |
+
+With the [owner shell](#owner-shell) turned on, `provision.sh` also installs
+these:
+
+| Path                                           | Owner     | Mode   | What it is                                                 |
+| ---------------------------------------------- | --------- | ------ | ---------------------------------------------------------- |
+| `/etc/sudoers.d/holt-ownerctl`                 | `root`    | `0440` | lets `holt` run `ownerctl attach` as you, and nothing else |
+| `/etc/systemd/system/holt-owner-shell.service` | `root`    | `0644` | your tmux server, run as you                               |
+| `/srv/holt/owner-tmux/`                        | your user | `0700` | the socket of that tmux server                             |
 
 The server listens on Unix sockets only. In production it opens no TCP port.
 `tailscaled` runs as root, so it can still connect to a socket owned by `holt`
@@ -1083,6 +1093,77 @@ would not see a file under the agent's home. The tmux server appends the pane
 with `pipe-pane` into the same `/srv/holt` folder. `holt` cannot read the raw
 files; `agent` cannot read the archive.
 
+## Owner shell
+
+The Work page has an **Owner shell** tab: an ordinary shell of your own login
+user in the browser, for the `git` and `gh` commands the agent may not run. It
+is off by default. Whoever can open it has everything your login has, including
+your GitHub credentials and `sudo` if your user has it.
+
+### Turn it on
+
+```toml
+[owner_shell]
+enabled = true
+unix_user = "<your login>"   # never root, holt or agent
+max_session_age_hours = 12   # 1 to 168
+```
+
+Then run `sudo HOLT_OWNER=<your login> deploy/provision.sh`, restart Holt
+(`sudo systemctl restart holt`) and run `deploy/verify-boundary.sh`.
+
+- `holt-owner-shell.service` runs a tmux server as you, with one session called
+  `owner-shell`, on `/srv/holt/owner-tmux/sock`. It is a unit of its own, so
+  restarting Holt leaves the shell running, and the shell is not inside Holt's
+  sandbox. The socket is not under your home, which `holt.service` cannot see
+  (`ProtectHome=yes`). `socket_dir` can only be that folder.
+- `holt` reaches it with `sudo -n -u <you> /usr/local/libexec/holt/ownerctl
+attach`, the one command `/etc/sudoers.d/holt-ownerctl` allows. `ownerctl`
+  takes no other argument, checks the socket folder is yours alone, sets
+  `no_new_privs`, and attaches with `tmux -N`, so it never starts a server.
+- Leaving the shell (`exit`) ends the tmux server, and systemd starts a fresh
+  one. `provision.sh` never restarts the unit: after it changes, restart it
+  yourself (`sudo systemctl restart holt-owner-shell`), which ends the shell.
+- Your user needs to be the one `provision.sh` set up for the shared clones
+  (`HOLT_OWNER`), so git trusts them.
+
+To turn it off, set `enabled = false`, run `provision.sh` again (which removes
+the sudo rule and disables the unit) and restart Holt. A shell that is still
+running is left alone until `sudo systemctl stop holt-owner-shell`.
+
+### What is checked before it opens
+
+`GET /api/owner-shell` and `GET /ws/owner-shell` take `?sessionId=` or
+`?repo=owner/name`. Both need a signed-in browser from your own device and the
+same Origin, ignore any token in the query, and refuse the agent socket. They
+check, in order:
+
+| Refusal                                                           | Status | `code`           |
+| ----------------------------------------------------------------- | ------ | ---------------- |
+| `enabled = false`                                                 | 404    | `disabled`       |
+| the sign-in is older than `max_session_age_hours`                 | 403    | `stale_sign_in`  |
+| no such session or clone                                          | 404    | `not_found`      |
+| the [trap audit](#the-git-trap-audit) finds anything in the clone | 403    | `clone_findings` |
+
+With neither a session nor a repository named, every clone is audited. A clone
+that cannot be checked counts as one with a finding. The WebSocket repeats the
+checks before it opens the shell, and closes with `4403` if the answer changed.
+
+- **Fresh sign-in.** The age is counted from when the browser was paired, not
+  from when it was last used. To get a fresh one, run `sudo -u holt holt-admin
+pair` and open `/pair`. An open shell is closed when its sign-in passes the
+  limit, and when the sign-in is revoked.
+- **The audit is a moment's picture.** `agent` can change a clone after it was
+  checked, and the shell can go to any folder. Push from the shared clones with
+  [`holtgit`](#holtgit), which the banner reminds you of.
+
+The shell is one terminal shared by everyone watching, with the same limits as
+an agent's terminal (five viewers, 16 KiB input frames, a 1 MiB backlog for a
+slow viewer, pings). Holt keeps its recent output in memory only while somebody
+is watching, never writes it anywhere, and puts no terminal byte in a log or in
+the [audit log](#what-is-recorded): only `owner_shell.open`,
+`owner_shell.close` and `owner_shell.refused`.
+
 ## Agent events and notifications
 
 A session's agent tells Holt when it needs you, and Holt tells your phone. The
@@ -1710,8 +1791,16 @@ opened and closed a terminal stream — never any terminal input or output bytes
 | `terminal.open`  | a viewer opened `/ws/terminal/:id` | `session_id`, `device_label`           |
 | `terminal.close` | a viewer left or was dropped       | `session_id`, `device_label`, `reason` |
 
-Later issues add their own actions (`owner_shell.open`,
-`publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
+The `owner_shell.*` rows (see [Owner shell](#owner-shell)) record who opened and
+closed your shell, never anything typed or printed in it:
+
+| Action                | When                                                                | `detail` keys                                           |
+| --------------------- | ------------------------------------------------------------------- | ------------------------------------------------------- |
+| `owner_shell.open`    | a viewer was let into the shell; without this row there is no shell | `device_label`, `unix_user`, `session_id`, `repo`       |
+| `owner_shell.close`   | a viewer left or was dropped                                        | `device_label`, `unix_user`, `reason`                   |
+| `owner_shell.refused` | a check refused it, at most once a minute per device and reason     | `device_label`, `unix_user`, `reason`, `status`, `repo` |
+
+Later issues add their own actions (`publish.push`). `sudo_user` is `$SUDO_USER` and only informative, because the
 caller sets it. A failed write never stops the server or a command: the server
 logs `audit write failed`, and `holt-admin` prints a warning on `stderr` and
 keeps its exit status. Both report only a diagnostic code for the failure. The
@@ -1901,6 +1990,15 @@ The `[terminal]` section:
 | Key                   | Default           | Notes                                  |
 | --------------------- | ----------------- | -------------------------------------- |
 | `terminal.ring_bytes` | `2097152` (2 MiB) | whole bytes from `65536` to `67108864` |
+
+The `[owner_shell]` section (see [Owner shell](#owner-shell)):
+
+| Key                                 | Default                | Notes                                                                   |
+| ----------------------------------- | ---------------------- | ----------------------------------------------------------------------- |
+| `owner_shell.enabled`               | `false`                | off: both routes answer 404                                             |
+| `owner_shell.unix_user`             | `""`                   | your login user; required when enabled; never `root`, `holt` or `agent` |
+| `owner_shell.max_session_age_hours` | `12`                   | how old a sign-in may be to open the shell, `1` to `168`                |
+| `owner_shell.socket_dir`            | `/srv/holt/owner-tmux` | no other value is accepted                                              |
 
 `data_dir` also holds the `data-repo` copy. `holt-admin credentials check`
 always probes the repositories named under [Check the scopes](#check-the-scopes),

@@ -2,8 +2,9 @@ import "@xterm/xterm/css/xterm.css";
 import { clampTerminalSize, TERMINAL_MAX_INPUT_BYTES } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  socketUrl,
   TerminalConnection,
-  terminalUrl,
+  terminalPath,
   type ConnectionStatus,
   type SocketLike,
   type TimerApi,
@@ -20,15 +21,24 @@ import {
   type ModifierState,
 } from "./keys.js";
 
-export interface TerminalViewProps {
-  /** `holt-` and eight hex digits. */
-  sessionId: string;
+/** An agent session's terminal by its id, or another terminal socket by its path. */
+type TerminalSource =
+  | {
+      /** `holt-` and eight hex digits. */
+      sessionId: string;
+      wsPath?: never;
+    }
+  | { sessionId?: never; wsPath: string };
+
+export type TerminalViewProps = TerminalSource & {
+  /** Told each time the connection comes up, drops to retry, or ends for good. */
+  onStatus?: (status: ConnectionStatus) => void;
   /** Tests bring their own terminal, socket, timers and clipboard. */
   createEngine?: () => TerminalEngine;
   socketFactory?: (url: string) => SocketLike;
   timers?: TimerApi;
   copyText?: (text: string) => Promise<void>;
-}
+};
 
 const encoder = new TextEncoder();
 
@@ -60,13 +70,15 @@ function statusLabel(
 }
 
 /**
- * One viewer of an agent session's shared terminal. The server keeps one PTY
- * per session; this component shows it, types into it, and (when it is the
- * controller) sets its size. It talks to nothing but `/ws/terminal/:id` and
- * writes to the clipboard only when the owner presses Copy selection.
+ * One viewer of a shared terminal. The server keeps one PTY per terminal; this
+ * component shows it, types into it, and (when it is the controller) sets its
+ * size. It talks to nothing but the terminal's socket and writes to the
+ * clipboard only when the owner presses Copy selection.
  */
 export function TerminalView({
   sessionId,
+  wsPath,
+  onStatus,
   createEngine: makeEngine = createEngine,
   socketFactory,
   timers,
@@ -81,6 +93,9 @@ export function TerminalView({
   const modsRef = useRef<ModifierState>(NO_MODIFIERS);
   const copyRef = useRef(copyText);
   copyRef.current = copyText;
+  const statusRef = useRef(onStatus);
+  statusRef.current = onStatus;
+  const path = wsPath ?? terminalPath(sessionId ?? "");
 
   const [status, setStatus] = useState<ConnectionStatus | "connecting">("connecting");
   const [retryIn, setRetryIn] = useState<number | undefined>(undefined);
@@ -103,7 +118,8 @@ export function TerminalView({
   /** Makes the terminal fill its element and, as controller, tells the server. */
   const fitAndSend = useCallback(() => {
     const engine = engineRef.current;
-    if (engine === undefined) {
+    // A terminal on a tab that is not shown has no size of its own.
+    if (engine === undefined || screenRef.current?.closest("[hidden]")) {
       return;
     }
     const size = engine.proposeSize();
@@ -129,7 +145,7 @@ export function TerminalView({
     term.open(screen);
 
     const connection = new TerminalConnection({
-      url: terminalUrl(sessionId, window.location),
+      url: socketUrl(path, window.location),
       ...(socketFactory === undefined ? {} : { socketFactory }),
       ...(timers === undefined ? {} : { timers }),
       onStatus: (next, detail) => {
@@ -139,6 +155,7 @@ export function TerminalView({
           controllerRef.current = false;
           setController(false);
         }
+        statusRef.current?.(next);
       },
       onBytes: (data) => {
         term.write(sanitizer.write(data));
@@ -221,8 +238,8 @@ export function TerminalView({
       connectionRef.current = undefined;
       engineRef.current = undefined;
     };
-    // The engine, socket and timers are chosen once per session.
-  }, [sessionId]);
+    // The engine, socket and timers are chosen once per terminal.
+  }, [path]);
 
   const pressKey = (key: ExtraKeyId): void => {
     const applicationCursor = engineRef.current?.term.applicationCursorKeys() ?? false;

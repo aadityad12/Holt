@@ -92,6 +92,32 @@ unit runs with the extra group `agent` (`SupplementaryGroups=agent`) so that it
 can give the socket to that group; `web.sock` stays `0600 holt`, which `agent`
 cannot open. See `docs/operations.md`, "Agent events and notifications".
 
+## Owner shell (off by default)
+
+Holt can show a shell of your own login user in the browser. It is set up only
+when `/etc/holt/config.toml` turns it on:
+
+```toml
+[owner_shell]
+enabled = true
+unix_user = "<your login>"
+```
+
+Run `sudo HOLT_OWNER=<your login> deploy/provision.sh` after that change. It
+creates `/srv/holt/owner-tmux` (yours, `0700`), installs and starts
+`holt-owner-shell.service` (a tmux server running as you), gives you search
+permission on `/etc/holt` so that server can read `tmux.conf`, and installs
+`/etc/sudoers.d/holt-ownerctl`, which lets `holt` run
+`/usr/local/libexec/holt/ownerctl attach` as you and nothing else. With the
+shell off, the script installs none of that (`ownerctl` itself is always
+installed and does nothing for anyone without the rule), and removes the rule if
+it was there.
+
+Then run `deploy/verify-boundary.sh`, which checks that `agent` cannot reach the
+shell and that `holt` can run nothing else as you. Opening the shell needs a sign-in less than
+12 hours old and refuses a clone with git traps: see
+[docs/operations.md](../docs/operations.md), "Owner shell".
+
 ## Before you start
 
 1. Make sure you can reach the box over Tailscale (for example

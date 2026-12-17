@@ -60,8 +60,14 @@ function open(): void {
 }
 
 async function confirmCleanup(): Promise<void> {
-  fireEvent.click(await screen.findByRole("button", { name: "Clean up" }));
+  await openCleanup();
   fireEvent.click(screen.getByRole("button", { name: "Confirm clean up" }));
+}
+
+/** The header's button shows the clean up card, whose own button asks to confirm. */
+async function openCleanup(): Promise<void> {
+  fireEvent.click(await screen.findByRole("button", { name: "Clean up…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clean up" }));
 }
 
 describe("work page clean up", () => {
@@ -73,7 +79,7 @@ describe("work page clean up", () => {
   it("sends the request only once confirmed, and shows why it was refused", async () => {
     const server = serve();
     open();
-    fireEvent.click(await screen.findByRole("button", { name: "Clean up" }));
+    await openCleanup();
     expect(server.posted).toEqual([]);
     fireEvent.click(screen.getByRole("button", { name: "Confirm clean up" }));
     expect(server.posted).toEqual(["{}"]);

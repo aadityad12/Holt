@@ -4,7 +4,8 @@
 #
 #     deploy/verify-boundary.sh
 #
-# Prints PASS or FAIL for each check and exits non-zero if anything failed.
+# Prints PASS or FAIL for each check (SKIP for what is turned off) and exits
+# non-zero if anything failed.
 set -uo pipefail
 shopt -s nullglob
 
@@ -860,6 +861,92 @@ check_agent_hooks() {
 }
 # end check_agent_hooks
 check_agent_hooks
+
+# --- the owner shell (#17) ---------------------------------------------------
+# begin check_owner_shell
+# agent can never reach the owner's shell, and holt can run exactly one command
+# as the owner: ownerctl attach. The first checks hold whether the shell is on or
+# off; those of what is installed are skipped while it is off.
+check_owner_shell() {
+  local ownerctl=/usr/local/libexec/holt/ownerctl
+  local rules_file=/etc/sudoers.d/holt-ownerctl
+  local dir=/srv/holt/owner-tmux unit=holt-owner-shell
+  local owner home rules out installed=0
+  # The user the installed rule names. With the shell off, you.
+  owner=$(sudo sed -n 's/^holt ALL=(\([a-z_][a-z0-9_-]*\)) NOPASSWD:.*/\1/p' "$rules_file" 2>/dev/null | head -n1)
+  if sudo test -e "$rules_file"; then installed=1; fi
+  [[ -n $owner ]] || owner=$(id -un)
+  home=$(getent passwd "$owner" | cut -d: -f6)
+
+  if [[ $(sudo stat -c '%F %a %U:%G' "$ownerctl" 2>/dev/null) == "regular file 755 root:root" ]]; then
+    pass "ownerctl is a regular file, 0755 root:root"
+  else
+    fail "ownerctl is a regular file, 0755 root:root"
+  fi
+  expect_fail "agent cannot use ownerctl to attach" as_agent "$ownerctl" attach
+  # sudo itself must refuse: a failure further on would prove nothing.
+  if ! out=$(as_agent env LC_ALL=C sudo -n -u "$owner" "$ownerctl" attach 2>&1) &&
+    grep -qE '^(sudo(-rs)?: |Sorry, user )' <<<"$out"; then
+    pass "sudo refuses agent ownerctl attach as $owner"
+  else
+    fail "sudo refuses agent ownerctl attach as $owner"
+  fi
+  expect_fail "holt cannot run anything else as $owner" as_holt sudo -n -u "$owner" id
+  if [[ $(sudo stat -c '%F %a %U' "$home" 2>/dev/null) == "directory 700 $owner" ]]; then
+    pass "$home is 0700 and owned by $owner"
+  else
+    fail "$home is 0700 and owned by $owner"
+  fi
+  expect_fail "agent cannot traverse $home" as_agent test -x "$home"
+  if ! out=$(as_agent env LC_ALL=C ls "$home" 2>&1) && grep -q 'Permission denied' <<<"$out"; then
+    pass "agent cannot list $home"
+  else
+    fail "agent cannot list $home"
+  fi
+
+  if ((!installed)); then
+    printf 'SKIP  the owner shell is off: %s is not installed\n' "$rules_file"
+    return
+  fi
+  if [[ $(sudo stat -c '%a %U:%G' "$rules_file" 2>/dev/null) == "440 root:root" ]]; then
+    pass "owner shell sudoers drop-in is 0440 root:root"
+  else
+    fail "owner shell sudoers drop-in is 0440 root:root"
+  fi
+  expect_ok "owner shell sudoers drop-in passes visudo" sudo visudo -cqf "$rules_file"
+  rules=$(sudo grep -vE '^[[:space:]]*(#|$)' "$rules_file" 2>/dev/null)
+  if [[ $owner != root && $owner != holt && $owner != agent &&
+    $rules == "holt ALL=($owner) NOPASSWD: $ownerctl attach" ]]; then
+    pass "owner shell sudoers drop-in contains only the ownerctl attach rule"
+  else
+    fail "owner shell sudoers drop-in contains only the ownerctl attach rule"
+  fi
+  # -l asks sudo whether the command is allowed, and runs nothing.
+  expect_ok "holt may run ownerctl attach as $owner" as_holt sudo -n -l -u "$owner" "$ownerctl" attach
+  expect_fail "holt may not add an argument to ownerctl attach" \
+    as_holt sudo -n -l -u "$owner" "$ownerctl" attach extra
+  expect_fail "holt may not run ownerctl with no argument" as_holt sudo -n -l -u "$owner" "$ownerctl"
+  if [[ $(sudo stat -c '%F %a %U' "$dir" 2>/dev/null) == "directory 700 $owner" ]]; then
+    pass "$dir is 0700 and owned by $owner"
+  else
+    fail "$dir is 0700 and owned by $owner"
+  fi
+  expect_ok "$unit.service is running" systemctl is-active --quiet "$unit"
+  if [[ $(systemctl show -p User --value "$unit" 2>/dev/null) == "$owner" ]]; then
+    pass "$unit.service runs as $owner"
+  else
+    fail "$unit.service runs as $owner"
+  fi
+  # Refused by the folder's mode, not because no server is there.
+  if ! out=$(as_agent env LC_ALL=C tmux -S "$dir/sock" list-sessions 2>&1) &&
+    grep -q 'Permission denied' <<<"$out"; then
+    pass "agent cannot reach the owner shell's tmux socket"
+  else
+    fail "agent cannot reach the owner shell's tmux socket"
+  fi
+}
+# end check_owner_shell
+check_owner_shell
 
 echo
 if ((FAILED)); then

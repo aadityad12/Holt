@@ -27,6 +27,9 @@ import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
 import { NtfyNotifier } from "./notify/ntfy.js";
+import { OwnerShellChecks } from "./owner-shell/checks.js";
+import { OwnerShellHub } from "./owner-shell/hub.js";
+import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
 import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
@@ -135,6 +138,8 @@ export interface StartOptions {
   sessionRunner?: SessionRunner;
   /** Replaces the PTY that attaches a terminal to a tmux session. Tests inject one. */
   ptyFactory?: PtyFactory;
+  /** Replaces the PTY of the owner shell. Tests inject one. */
+  ownerPtyFactory?: PtyFactory;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
   briefingsSourceDir?: string;
   /** Replaces the requests to ntfy. Tests inject one. */
@@ -501,6 +506,23 @@ export async function startServer(
       },
       logger,
     });
+    const ownerShell = {
+      checks: new OwnerShellChecks({
+        config: config.owner_shell,
+        clones: workspaces,
+        sessionRepo: (id) => sessions.get(id)?.repo,
+        logger,
+      }),
+      hub: new OwnerShellHub({
+        factory:
+          options.ownerPtyFactory ?? createOwnerShellPtyFactory(config.owner_shell.unix_user),
+        audit,
+        unixUser: config.owner_shell.unix_user,
+        ringBytes: config.terminal.ring_bytes,
+        logger,
+      }),
+      audit,
+    };
     const nightlyStore = new NightlyDispatchStore(db);
     const runAgainTracker = new RunAgainTracker({
       store: nightlyStore,
@@ -556,6 +578,7 @@ export async function startServer(
         },
       },
       metrics: { registry: metrics.registry },
+      ownerShell,
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

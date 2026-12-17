@@ -40,6 +40,12 @@ import {
 } from "./holt-metrics.js";
 import { knownErrorCode } from "./logger.js";
 import { registerMetricsRoute, type MetricsServices } from "./metrics/routes.js";
+import {
+  createOwnerShellGate,
+  registerOwnerShellApi,
+  registerOwnerShellRoute,
+  type OwnerShellServices,
+} from "./owner-shell/routes.js";
 import { sanitizeUrlPath } from "./safe-url.js";
 import { registerScoutApi, type ScoutServices } from "./scout/routes.js";
 import {
@@ -109,6 +115,8 @@ export interface AppDependencies {
   terminal?: TerminalServices;
   /** Prometheus metrics registry and route options. */
   metrics?: MetricsServices;
+  /** The owner shell. Without it, no owner-shell route; when turned off, its routes answer 404. */
+  ownerShell?: OwnerShellServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -341,6 +349,9 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
   );
 
+  const ownerShell = deps.ownerShell;
+  const ownerShellGate = ownerShell === undefined ? undefined : createOwnerShellGate(ownerShell);
+
   // Routes go in these plugins, behind the gate a second time. A hook belongs
   // to the routes of its plugin, so it runs however the request path is
   // spelled. (The root hook has already run the rules once; it is not run twice.)
@@ -381,12 +392,22 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.runAgain !== undefined) {
         registerRunAgainApi(api, deps.runAgain);
       }
+      if (ownerShellGate !== undefined) {
+        registerOwnerShellApi(api, {
+          gate: ownerShellGate,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
     },
     { prefix: "/api" },
   );
-  if (deps.terminal !== undefined) {
+  if (deps.terminal !== undefined || ownerShell !== undefined) {
     const terminal = deps.terminal;
-    // Registered before the route that uses it. The request rules run on the
+    const closeTerminals = (): void => {
+      terminal?.hub.closeAll();
+      ownerShell?.hub.closeAll();
+    };
+    // Registered before the routes that use it. The request rules run on the
     // upgrade request as on any other, before the socket is accepted.
     // A refused upgrade (401, 403, 404) leaves its socket half open: Node
     // detached the HTTP parser, so the client's FIN closes nothing. The
@@ -403,28 +424,38 @@ export function buildApp(deps: AppDependencies): HoltApp {
         await sockets.register(websocket, {
           options: { maxPayload: TERMINAL_MAX_PAYLOAD, perMessageDeflate: false },
           preClose: function (done) {
-            terminal.hub.closeAll();
+            closeTerminals();
             for (const client of this.websocketServer.clients) client.close();
             this.websocketServer.close(done);
           },
         });
         sockets.addHook("onRequest", signInGate);
-        registerTerminalRoute(sockets, {
-          ...terminal,
-          ...(terminal.onReconnectReplay === undefined && defaultMetrics !== undefined
-            ? {
-                onReconnectReplay: (seconds) => {
-                  defaultMetrics.recordReconnectReplay(seconds);
-                },
-              }
-            : {}),
-          connections,
-        });
+        if (terminal !== undefined) {
+          registerTerminalRoute(sockets, {
+            ...terminal,
+            ...(terminal.onReconnectReplay === undefined && defaultMetrics !== undefined
+              ? {
+                  onReconnectReplay: (seconds) => {
+                    defaultMetrics.recordReconnectReplay(seconds);
+                  },
+                }
+              : {}),
+            connections,
+          });
+        }
+        if (ownerShell !== undefined && ownerShellGate !== undefined) {
+          registerOwnerShellRoute(sockets, {
+            ...ownerShell,
+            gate: ownerShellGate,
+            connections,
+            ...(signIn !== undefined ? { publicOrigin: signIn.publicOrigin } : {}),
+          });
+        }
       },
       { prefix: "/ws" },
     );
     app.addHook("onClose", async () => {
-      terminal.hub.closeAll();
+      closeTerminals();
     });
   }
   void app.register(async (pages) => {

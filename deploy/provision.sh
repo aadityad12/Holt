@@ -49,6 +49,12 @@ MANAGED_SETTINGS_FILE=$MANAGED_SETTINGS_DIR/50-holt-guard.json
 # The hook that tells Holt, over /run/holt/agent.sock, what an agent session is doing.
 HOLT_HOOK=/usr/local/libexec/holt/holt-hook
 
+# The owner shell (#17) is set up only when config.toml turns it on.
+HOLT_CONFIG=/etc/holt/config.toml
+OWNER_SOCKET_DIR=/srv/holt/owner-tmux
+OWNER_SHELL_UNIT=/etc/systemd/system/holt-owner-shell.service
+OWNER_SHELL_SUDOERS=/etc/sudoers.d/holt-ownerctl
+
 NTFY_PORT=2586
 NTFY_SERVE_PORT=8443
 
@@ -532,6 +538,8 @@ step_bridge() {
   # The Claude Code hook of the agent sessions (managed settings name it, below):
   # root's file, so the agent cannot change what it sends or where.
   ensure_file "$FILES_DIR/holt-hook" "$HOLT_HOOK" root root 0755
+  # What holt may run as the owner, once step_owner_shell installs its rule.
+  ensure_file "$FILES_DIR/ownerctl" /usr/local/libexec/holt/ownerctl root root 0755
   visudo -cqf "$FILES_DIR/holt-agentctl.sudoers" >/dev/null ||
     die "the sudoers file did not pass visudo"
   ensure_file "$FILES_DIR/holt-agentctl.sudoers" /etc/sudoers.d/holt-agentctl root root 0440
@@ -702,6 +710,103 @@ step_tmux() {
   fi
 }
 
+# Prints "on:<owner_shell.unix_user>" when config.toml turns the owner shell on,
+# nothing when it does not. Fails when the file cannot be read as TOML.
+owner_shell_setting() {
+  [[ -f $HOLT_CONFIG ]] || return 0
+  /usr/bin/python3 -I - "$HOLT_CONFIG" <<'EOF'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as file:
+    table = tomllib.load(file).get("owner_shell", {})
+if isinstance(table, dict) and table.get("enabled") is True:
+    user = table.get("unix_user")
+    print("on:" + (user if isinstance(user, str) else ""))
+EOF
+}
+
+# With the shell off, holt has no way to run anything as the owner. A shell that
+# is running is left alone: stopping it would end what the owner has in it.
+remove_owner_shell_bridge() {
+  if [[ -e $OWNER_SHELL_SUDOERS || -L $OWNER_SHELL_SUDOERS ]]; then
+    rm -f -- "$OWNER_SHELL_SUDOERS"
+    changed
+  fi
+  [[ -e $OWNER_SHELL_UNIT ]] || return 0
+  if systemctl is-enabled --quiet holt-owner-shell; then
+    systemctl disable holt-owner-shell >/dev/null 2>&1
+    changed
+  fi
+  if systemctl is-active --quiet holt-owner-shell; then
+    WARNINGS+=("the owner shell is turned off but its server still runs: 'sudo systemctl stop holt-owner-shell' ends it")
+  fi
+}
+
+# The tmux server of the owner shell runs as the owner, in a unit of its own, and
+# holt may only attach to it, through ownerctl. Like holt-tmux, it is never
+# restarted from here: that would end the shell.
+step_owner_shell() {
+  local setting user group reload=0 active=0
+  if ! setting=$(owner_shell_setting 2>/dev/null); then
+    skipped "owner shell: $HOLT_CONFIG cannot be read as TOML, so nothing of it was changed"
+    return
+  fi
+  if [[ $setting != on:* ]]; then
+    remove_owner_shell_bridge
+    return
+  fi
+  user=${setting#on:}
+  [[ $user =~ ^[a-z_][a-z0-9_-]{0,31}$ && $user != root && $user != holt && $user != agent ]] ||
+    die "owner_shell.unix_user in $HOLT_CONFIG must be your own login user, not root, holt or agent"
+  id "$user" >/dev/null 2>&1 || die "owner_shell.unix_user '$user' does not exist"
+  [[ $(id -u "$user") != 0 ]] || die "owner_shell.unix_user '$user' is root under another name"
+  group=$(id -gn "$user")
+
+  # The shell works in the shared clones.
+  if ! id -nG "$user" | tr ' ' '\n' | grep -qx contrib; then
+    usermod -aG contrib "$user"
+    changed
+  fi
+  if [[ $user != "$OWNER" ]]; then
+    WARNINGS+=("owner_shell.unix_user is $user: run this with HOLT_OWNER=$user so git trusts the shared clones for them")
+  fi
+  # The owner's server reads tmux.conf, and may not list what else is there.
+  if ! getfacl -cp /etc/holt | grep -qx "user:$user:--x"; then
+    setfacl -m "u:$user:--x" /etc/holt
+    changed
+  fi
+  # The socket folder: the owner's alone. Not under their home, which
+  # holt.service cannot see (ProtectHome=yes).
+  ensure_dir "$OWNER_SOCKET_DIR" "$user" "$group" 700
+
+  sed "s/@OWNER_USER@/$user/g" "$SYSTEMD_FILES_DIR/holt-owner-shell.service" \
+    >"$TMP_DIR/holt-owner-shell.service"
+  refuse_symlink "$OWNER_SHELL_UNIT"
+  cmp -s "$TMP_DIR/holt-owner-shell.service" "$OWNER_SHELL_UNIT" || reload=1
+  ! systemctl is-active --quiet holt-owner-shell || active=1
+  ensure_file "$TMP_DIR/holt-owner-shell.service" "$OWNER_SHELL_UNIT" root root 0644
+  ((reload == 0)) || systemctl daemon-reload
+  if ((reload && active)); then
+    WARNINGS+=("holt-owner-shell.service changed: 'sudo systemctl restart holt-owner-shell' applies it and ends the owner shell")
+  fi
+  if ! systemctl is-enabled --quiet holt-owner-shell; then
+    systemctl enable holt-owner-shell >/dev/null 2>&1
+    changed
+  fi
+  if ((!active)); then
+    systemctl start holt-owner-shell
+    changed
+  fi
+
+  # Last, so the rule never names a user whose server was not set up.
+  sed "s/@OWNER_USER@/$user/g" "$FILES_DIR/holt-ownerctl.sudoers" >"$TMP_DIR/holt-ownerctl.sudoers"
+  visudo -cqf "$TMP_DIR/holt-ownerctl.sudoers" >/dev/null ||
+    die "the owner shell sudoers file did not pass visudo"
+  ensure_file "$TMP_DIR/holt-ownerctl.sudoers" "$OWNER_SHELL_SUDOERS" root root 0440
+  visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
+}
+
 step_ntfy() {
   local arch
   arch=$(dpkg --print-architecture)
@@ -861,6 +966,7 @@ step guard step_guard
 step claude-settings step_claude_settings
 step agent-clis step_agent_clis
 step tmux step_tmux
+step owner-shell step_owner_shell
 step ntfy step_ntfy
 step ntfy-serve step_ntfy_serve
 

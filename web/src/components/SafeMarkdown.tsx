@@ -147,9 +147,49 @@ const SAFE_SANITIZE_SCHEMA = {
   },
 };
 
+interface MdNode {
+  type: string;
+  value?: string;
+  children?: MdNode[];
+}
+
+/** The node types whose children are text in a line, not blocks. */
+const INLINE_PARENTS = new Set([
+  "paragraph",
+  "heading",
+  "emphasis",
+  "strong",
+  "delete",
+  "link",
+  "linkReference",
+]);
+
+/** Turns every piece of raw HTML in the Markdown into text that shows what was written. */
+function htmlToText(node: MdNode): void {
+  if (!Array.isArray(node.children)) {
+    return;
+  }
+  node.children = node.children.map((child) => {
+    if (child.type !== "html") {
+      htmlToText(child);
+      return child;
+    }
+    const text = { type: "text", value: child.value ?? "" };
+    return INLINE_PARENTS.has(node.type) ? text : { type: "paragraph", children: [text] };
+  });
+}
+
+function remarkHtmlAsText() {
+  return (tree: MdNode): void => {
+    htmlToText(tree);
+  };
+}
+
 export interface SafeMarkdownProps {
   children: string;
   className?: string;
+  /** Shows raw HTML as the text it is, instead of leaving it out. It is never parsed as HTML. */
+  showHtml?: boolean;
 }
 
 function SafeLink({ href, children }: { href?: string | undefined; children?: ReactNode }) {
@@ -167,10 +207,11 @@ function SafeLink({ href, children }: { href?: string | undefined; children?: Re
   return <span>{children}</span>;
 }
 
-export function SafeMarkdown({ children, className }: SafeMarkdownProps) {
+export function SafeMarkdown({ children, className, showHtml = false }: SafeMarkdownProps) {
   return (
     <div className={className ? `safe-markdown ${className}` : "safe-markdown"}>
       <Markdown
+        remarkPlugins={showHtml ? [remarkHtmlAsText] : []}
         rehypePlugins={[
           rehypeStripImages,
           rehypeNormalizeHrefs,

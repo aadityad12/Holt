@@ -1,0 +1,132 @@
+#!/usr/bin/python3 -I
+"""The one bridge from the holt user to the owner's shell.
+
+The holt user may run only `ownerctl attach` as the owner, through the sudo rule
+in /etc/sudoers.d/holt-ownerctl. It takes no other argument, reads nothing from
+the caller but the name of its terminal, and nothing is ever passed to a shell.
+
+It attaches the terminal to the tmux session "owner-shell" of the server that
+holt-owner-shell.service runs as the owner, on a socket in a folder of the
+owner's own. It never starts a server: that would put the owner's shell inside
+whatever unit called it.
+"""
+
+import ctypes
+import os
+import pwd
+import re
+import stat
+import sys
+
+TMUX = "/usr/bin/tmux"
+TMUX_CONF = "/etc/holt/tmux.conf"
+SOCKET_DIR = "/srv/holt/owner-tmux"
+SOCKET_NAME = "sock"
+SESSION = "owner-shell"
+# The owner is a login user of their own: never root, the service or the agent.
+REFUSED_USERS = ("root", "holt", "agent")
+PR_SET_NO_NEW_PRIVS = 38
+PLAIN_TERM = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
+
+
+class Failure(Exception):
+    pass
+
+
+def check_user() -> None:
+    """Refuses to run as anyone but a login user of the owner's kind."""
+    for uid in (os.getuid(), os.geteuid()):
+        try:
+            name = pwd.getpwuid(uid).pw_name
+        except KeyError as error:
+            raise Failure("this user has no account") from error
+        refused = uid == 0 or name in REFUSED_USERS
+        for other in REFUSED_USERS:
+            try:
+                refused = refused or pwd.getpwnam(other).pw_uid == uid
+            except KeyError:
+                pass
+        if refused:
+            raise Failure("will not run as root, holt or agent")
+
+
+def check_socket_dir(path: str) -> None:
+    """The folder of the socket must be this user's own and closed to everyone else."""
+    try:
+        # O_NOFOLLOW: a symlink in the folder's place is refused, not followed.
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError as error:
+        raise Failure(f"{path} does not exist (run deploy/provision.sh)") from error
+    except OSError as error:
+        raise Failure(f"{path} is not a real directory that can be opened") from error
+    try:
+        info = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+        raise Failure(f"{path} must belong to this user and be closed to everyone else")
+
+
+def attach_args() -> list[str]:
+    # -N: never start a server, only attach to the one that is running.
+    return [
+        TMUX,
+        "-N",
+        "-f",
+        TMUX_CONF,
+        "-S",
+        f"{SOCKET_DIR}/{SOCKET_NAME}",
+        "attach-session",
+        "-t",
+        SESSION,
+    ]
+
+
+def attach_env() -> dict[str, str]:
+    """A fixed environment, with the caller's terminal type when it is a plain name."""
+    term = os.getenv("TERM", "")
+    return {
+        "PATH": "/usr/bin:/bin",
+        "LANG": "C.UTF-8",
+        "TERM": term if PLAIN_TERM.fullmatch(term) else "xterm-256color",
+    }
+
+
+def set_no_new_privs() -> None:
+    """Forbids this process, and what it runs, to gain privilege with exec.
+
+    The tmux client runs inside holt.service, and a server can tell an attached
+    client to run a command (`detach-client -E`, `lock-command`). That command
+    must not be able to use a setuid program such as sudo.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl.argtypes = [
+        ctypes.c_int,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+        ctypes.c_ulong,
+    ]
+    libc.prctl.restype = ctypes.c_int
+    if libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        error = ctypes.get_errno()
+        raise Failure(f"could not set no_new_privs: {os.strerror(error)}")
+
+
+def main(argv: list[str]) -> int:
+    if argv != ["attach"]:
+        print("ownerctl: the only command is: attach", file=sys.stderr)
+        return 2
+    try:
+        check_user()
+        check_socket_dir(SOCKET_DIR)
+        set_no_new_privs()
+        # Replaces ownerctl: the terminal is tmux's from here on.
+        os.execve(TMUX, attach_args(), attach_env())
+    except (Failure, OSError) as error:
+        print(f"ownerctl: {error}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

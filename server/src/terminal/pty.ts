@@ -53,60 +53,75 @@ const ATTACH_ENV: Readonly<Record<string, string>> = {
   LANG: "C.UTF-8",
 };
 
+async function loadNodePty(): Promise<NodePtyModule> {
+  const imported = (await import("node-pty")) as unknown as NodePtyModule & {
+    default?: NodePtyModule;
+  };
+  return typeof imported.spawn === "function" ? imported : (imported.default ?? imported);
+}
+
 /**
- * The real factory: `sudo -n -u agent agentctl attach <name>` in a PTY made by
- * node-pty, so the tmux client runs as `agent`, never as `holt`. node-pty is
- * a native module and is loaded when the first terminal opens, so a server
- * without it still runs everything else.
+ * Runs one program in a new pseudo-terminal made by node-pty, with a fixed
+ * environment that takes nothing from the server's. node-pty is a native module
+ * and is loaded when the first terminal opens, so a server without it still
+ * runs everything else.
+ */
+export async function spawnInPty(
+  command: { file: string; args: string[] },
+  size: { cols: number; rows: number },
+  load: () => Promise<NodePtyModule> = loadNodePty,
+): Promise<PtyHandle> {
+  const pty = await load();
+  const child = pty.spawn(command.file, command.args, {
+    name: "xterm-256color",
+    cols: size.cols,
+    rows: size.rows,
+    cwd: "/",
+    env: { ...ATTACH_ENV },
+    // Raw bytes, not strings: the history is a byte buffer.
+    encoding: null,
+  });
+  return {
+    onData(listener) {
+      child.onData((data) => {
+        listener(typeof data === "string" ? Buffer.from(data, "utf8") : data);
+      });
+    },
+    onExit(listener) {
+      child.onExit((event) => {
+        listener(event.exitCode);
+      });
+    },
+    write: (data) => {
+      child.write(typeof data === "string" ? data : Buffer.from(data));
+    },
+    resize: (c, r) => {
+      child.resize(c, r);
+    },
+    kill: () => {
+      if (child.destroy !== undefined) child.destroy();
+      else child.kill();
+    },
+  };
+}
+
+/**
+ * The real factory: `sudo -n -u agent agentctl attach <name>` in a PTY, so the
+ * tmux client runs as `agent`, never as `holt`.
  */
 export function createNodePtyFactory(
   options: { load?: () => Promise<NodePtyModule> } = {},
 ): PtyFactory {
-  const load =
-    options.load ??
-    (async (): Promise<NodePtyModule> => {
-      const imported = (await import("node-pty")) as unknown as NodePtyModule & {
-        default?: NodePtyModule;
-      };
-      return typeof imported.spawn === "function" ? imported : (imported.default ?? imported);
-    });
   return {
     async spawn({ name, cols, rows }) {
       if (!isSessionId(name)) {
         throw new Error("bad session name");
       }
-      const pty = await load();
-      const child = pty.spawn(SUDO_PATH, ["-n", "-u", "agent", AGENTCTL_PATH, "attach", name], {
-        name: "xterm-256color",
-        cols,
-        rows,
-        cwd: "/",
-        env: { ...ATTACH_ENV },
-        // Raw bytes, not strings: the history is a byte buffer.
-        encoding: null,
-      });
-      return {
-        onData(listener) {
-          child.onData((data) => {
-            listener(typeof data === "string" ? Buffer.from(data, "utf8") : data);
-          });
-        },
-        onExit(listener) {
-          child.onExit((event) => {
-            listener(event.exitCode);
-          });
-        },
-        write: (data) => {
-          child.write(typeof data === "string" ? data : Buffer.from(data));
-        },
-        resize: (c, r) => {
-          child.resize(c, r);
-        },
-        kill: () => {
-          if (child.destroy !== undefined) child.destroy();
-          else child.kill();
-        },
-      };
+      return spawnInPty(
+        { file: SUDO_PATH, args: ["-n", "-u", "agent", AGENTCTL_PATH, "attach", name] },
+        { cols, rows },
+        options.load,
+      );
     },
   };
 }
