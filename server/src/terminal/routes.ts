@@ -9,6 +9,8 @@ export interface TerminalServices {
   hub: TerminalHub;
   /** Tests only: shorter intervals than the real ones. */
   heartbeat?: Heartbeat;
+  /** Called once per viewer when initial hello + replay bytes have flushed to the socket. */
+  onReconnectReplay?: (durationSeconds: number) => void;
 }
 
 /**
@@ -25,6 +27,7 @@ export function registerTerminalRoute(
     "/terminal/:sessionId",
     { websocket: true, config: { auditRefusals: true } },
     (socket, request) => {
+      const connectedAtNs = process.hrtime.bigint();
       serveViewer(socket, request, {
         connections: deps.connections,
         heartbeat: deps.heartbeat,
@@ -35,6 +38,17 @@ export function registerTerminalRoute(
             deviceLabel: session.device_label,
             peer,
             cancelled,
+            ...(deps.onReconnectReplay === undefined
+              ? {}
+              : {
+                  onReplayFlushed: () => {
+                    const durationSeconds = Math.max(
+                      0,
+                      Number(process.hrtime.bigint() - connectedAtNs) / 1e9,
+                    );
+                    deps.onReconnectReplay?.(durationSeconds);
+                  },
+                }),
           }),
       });
     },

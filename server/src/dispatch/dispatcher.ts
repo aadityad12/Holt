@@ -128,6 +128,8 @@ export interface ActionDispatcherOptions extends Omit<SendOptions, "credential">
   credential: Secret | undefined;
   /** Called when GitHub accepted a dispatch, or may have. */
   onDispatched?: () => void;
+  /** Called once per dispatch attempt with bounded contract action (or "unknown") and result. */
+  onOutcome?: (action: string, result: AuditResult) => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
 
@@ -263,6 +265,12 @@ export class ActionDispatcher {
     pendingId: number | undefined,
     reason?: string,
   ): boolean {
+    if (name === "action.dispatch") {
+      const safeAction = (ACT_CONTRACT.actions as readonly string[]).includes(described.action)
+        ? described.action
+        : "unknown";
+      this.options.onOutcome?.(safeAction, result);
+    }
     return this.options.audit({
       actor: context.actor,
       ...(context.peer === undefined ? {} : { peer: context.peer }),

@@ -180,6 +180,7 @@ export default tseslint.config(
       "web/playwright.config.ts",
       "server/**/*.ts",
       "shared/**/*.ts",
+      "bench/**/*.ts",
       "scripts/**/*.{js,mjs}",
       "*.config.{js,mjs,ts}",
     ],

@@ -100,12 +100,32 @@ function isWsPath(path: string | undefined): boolean {
   return lower === "/ws" || lower.startsWith("/ws/");
 }
 
+function isMetricsPath(path: string | undefined): boolean {
+  if (path === undefined) {
+    return false;
+  }
+  const lower = path.toLowerCase();
+  return lower === "/metrics" || lower.startsWith("/metrics/");
+}
+
 function decodedPath(path: string): string {
   try {
     return decodeURIComponent(path);
   } catch {
     return path;
   }
+}
+
+function requestPathCandidates(request: FastifyRequest): (string | undefined)[] {
+  const path = sanitizeUrlPath(request.url);
+  const rawTarget = request.url.split(/[?#]/, 1)[0] ?? "";
+  return [
+    request.routeOptions.url,
+    path,
+    decodedPath(path).replace(/\/+/g, "/"),
+    rawTarget.replace(/\/+/g, "/"),
+    decodedPath(rawTarget).replace(/\/+/g, "/"),
+  ];
 }
 
 function isApiRoute(request: FastifyRequest): boolean {
@@ -129,16 +149,17 @@ export function isApiOrWsRequest(request: FastifyRequest): boolean {
   if (isApiRequest(request)) {
     return true;
   }
-  const path = sanitizeUrlPath(request.url);
-  const rawTarget = request.url.split(/[?#]/, 1)[0] ?? "";
-  const candidates = [
-    request.routeOptions.url,
-    path,
-    decodedPath(path).replace(/\/+/g, "/"),
-    rawTarget.replace(/\/+/g, "/"),
-    decodedPath(rawTarget).replace(/\/+/g, "/"),
-  ];
-  return candidates.some((candidate) => isApiPath(candidate) || isWsPath(candidate));
+  return requestPathCandidates(request).some(
+    (candidate) => isApiPath(candidate) || isWsPath(candidate),
+  );
+}
+
+/**
+ * True for /metrics or /metrics/* requests, including repeated-slash variants
+ * like //metrics, mixed case like /METRICS, or percent-encoded forms like /%6detrics.
+ */
+export function isMetricsRequest(request: FastifyRequest): boolean {
+  return requestPathCandidates(request).some(isMetricsPath);
 }
 
 /** True when a request targets a static web asset rather than an HTML document route. */
@@ -307,7 +328,7 @@ export interface RequestRulesOptions {
   now?: () => number;
   /**
    * When true (web app dist is configured), signed-out GET/HEAD browser document
-   * navigations outside /api/* and /ws/* redirect to /pair with 303 See Other.
+   * navigations outside /api/*, /ws/*, and /metrics* redirect to /pair with 303 See Other.
    */
   redirectUnauthenticatedHtml?: boolean;
 }
@@ -423,6 +444,7 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
           isSafeMethod(request.method) &&
           !isUpgrade(request) &&
           !isApiOrWsRequest(request) &&
+          !isMetricsRequest(request) &&
           !isStaticAssetRequest(request) &&
           isBrowserDocumentNavigation(request)
         ) {
