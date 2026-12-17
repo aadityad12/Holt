@@ -386,6 +386,7 @@ function formatRunCounts(run: FeedRecord): string[] {
 
 function ItemComposer({
   item,
+  syncCommit,
   login,
   enabledActions,
   pending,
@@ -395,6 +396,7 @@ function ItemComposer({
   onUnauthorized,
 }: {
   item: InboxItem;
+  syncCommit?: string | null | undefined;
   login?: string | undefined;
   enabledActions?: readonly string[] | undefined;
   pending: boolean;
@@ -404,6 +406,15 @@ function ItemComposer({
   onUnauthorized: ActivityFeedProps["onUnauthorized"];
 }) {
   const slug = itemSlug(item);
+  const statusVal = typeof item["status"] === "string" ? item["status"] : "";
+  const refreshAttempts =
+    typeof item["refresh_attempts"] === "number" ? item["refresh_attempts"] : -1;
+  const failureObj = isPlainObject(item["failure"]) ? item["failure"] : undefined;
+  const failureSig =
+    failureObj === undefined
+      ? ""
+      : `${typeof failureObj["why"] === "string" ? failureObj["why"] : ""}|${typeof failureObj["refresh_by"] === "string" ? failureObj["refresh_by"] : ""}`;
+  const reloadKey = `${slug}|${syncCommit ?? ""}|${statusVal}|${refreshAttempts}|${failureSig}`;
   const [full, setFull] = useState<InboxItem | null>(null);
   useEffect(() => {
     setFull(null);
@@ -436,10 +447,10 @@ function ItemComposer({
     return () => {
       controller.abort();
     };
-  }, [loadItem, onUnauthorized, slug]);
+  }, [loadItem, onUnauthorized, reloadKey, slug]);
   return (
     <ScoutComposer
-      key={full === null ? `${slug}:summary` : `${slug}:full`}
+      key={full === null ? `${reloadKey}:summary` : `${reloadKey}:full`}
       item={full ?? item}
       {...(login !== undefined ? { login } : {})}
       enabledActions={enabledActions}
@@ -521,11 +532,18 @@ export function ActivityFeed({
   const hasData = scout.generated_at !== null;
   const failures = collectFailures(scout);
   const failureFixById = new Map<string, string>();
+  const failureComposerIds = new Set<string>();
   for (const failed of failures) {
+    const ids = itemIdentifiers(failed);
+    if (asInboxItem(failed) !== undefined) {
+      for (const id of ids) {
+        failureComposerIds.add(id);
+      }
+    }
     const failure = failed["failure"];
     const fix = isPlainObject(failure) ? failureFix(failure) : undefined;
     if (fix !== undefined) {
-      for (const id of itemIdentifiers(failed)) {
+      for (const id of ids) {
         failureFixById.set(id, fix);
       }
     }
@@ -654,6 +672,7 @@ export function ActivityFeed({
                     return inboxItem === undefined ? null : (
                       <ItemComposer
                         item={inboxItem}
+                        syncCommit={scout.sync.commit}
                         login={scout.login}
                         enabledActions={scout.enabled_actions}
                         pending={isPending(key)}
@@ -776,6 +795,7 @@ export function ActivityFeed({
                   ) : null}
                   <ItemComposer
                     item={item}
+                    syncCommit={scout.sync.commit}
                     login={scout.login}
                     enabledActions={scout.enabled_actions}
                     pending={isPending(key)}
@@ -859,16 +879,19 @@ export function ActivityFeed({
                       </a>
                     </div>
                   ) : null}
-                  <ItemComposer
-                    item={item}
-                    login={scout.login}
-                    enabledActions={scout.enabled_actions}
-                    pending={isPending(key)}
-                    onSend={onSend}
-                    onStartWork={onStartWork}
-                    loadItem={loadItem}
-                    onUnauthorized={onUnauthorized}
-                  />
+                  {itemIdentifiers(item).some((id) => failureComposerIds.has(id)) ? null : (
+                    <ItemComposer
+                      item={item}
+                      syncCommit={scout.sync.commit}
+                      login={scout.login}
+                      enabledActions={scout.enabled_actions}
+                      pending={isPending(key)}
+                      onSend={onSend}
+                      onStartWork={onStartWork}
+                      loadItem={loadItem}
+                      onUnauthorized={onUnauthorized}
+                    />
+                  )}
                 </article>
               );
             })}

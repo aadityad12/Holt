@@ -129,7 +129,7 @@ export function ScoutComposer({
     (status === "ready" || status === "approved") &&
     mode === "draft" &&
     !aiPostsForbidden &&
-    (allowed("submit", enabledActions) || allowed("post", enabledActions));
+    allowed(isPr ? "submit" : "post", enabledActions);
   const showFollowup =
     followup !== undefined && !followupDone && allowed("followup", enabledActions);
   const showApprove = status === "ready" && allowed("approve", enabledActions);
@@ -153,6 +153,7 @@ export function ScoutComposer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [remote, setRemote] = useState<string[]>([]);
+  const checkedKey = useRef<string | null>(null);
   const guard = useRef(false);
   const titleId = useId();
 
@@ -166,9 +167,11 @@ export function ScoutComposer({
     : [];
   const problems = [...local, ...remote];
   const locked = pending || busy;
+  const checkKey = `${item.key}\0${textAction}\0${textAction === "submit" ? title : ""}\0${body}\0${disclosure ?? ""}`;
 
   useEffect(() => {
     if (onCheckText === undefined || !checking || local.length > 0) {
+      checkedKey.current = null;
       setRemote([]);
       return undefined;
     }
@@ -179,7 +182,7 @@ export function ScoutComposer({
         {
           key: item.key,
           action: textAction,
-          ...(textAction === "post" ? {} : { title }),
+          ...(textAction === "submit" ? { title } : {}),
           body,
           disclosure,
         },
@@ -187,11 +190,13 @@ export function ScoutComposer({
       ).then(
         (result) => {
           if (active) {
+            checkedKey.current = result.ok ? checkKey : null;
             setRemote(result.ok ? [] : result.problems);
           }
         },
         () => {
           if (active && !controller.signal.aborted) {
+            checkedKey.current = null;
             setRemote(["the text checker could not be run"]);
           }
         },
@@ -202,7 +207,17 @@ export function ScoutComposer({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [body, checking, disclosure, item.key, local.length, onCheckText, textAction, title]);
+  }, [
+    body,
+    checkKey,
+    checking,
+    disclosure,
+    item.key,
+    local.length,
+    onCheckText,
+    textAction,
+    title,
+  ]);
 
   if (
     !showReady &&
@@ -227,6 +242,30 @@ export function ScoutComposer({
     setError(null);
     const controller = new AbortController();
     try {
+      if (
+        TEXT_ASK.has(payload.action) &&
+        onCheckText !== undefined &&
+        checkedKey.current !== checkKey
+      ) {
+        const result = await onCheckText(
+          {
+            key: item.key,
+            action: payload.action,
+            ...(payload.action === "submit" ? { title } : {}),
+            body,
+            disclosure,
+          },
+          controller.signal,
+        );
+        if (!result.ok) {
+          checkedKey.current = null;
+          setRemote(result.problems);
+          setConfirm(null);
+          return;
+        }
+        checkedKey.current = checkKey;
+        setRemote([]);
+      }
       const outcome = await onSend(payload, controller.signal);
       if (!outcome.ok) {
         setError(outcome.error ?? "Request failed.");
@@ -386,7 +425,9 @@ export function ScoutComposer({
             <button
               type="button"
               className="btn-primary"
-              disabled={locked}
+              disabled={
+                locked || (confirm !== null && TEXT_ASK.has(confirm) && problems.length > 0)
+              }
               onClick={() => {
                 const action = confirm ?? "";
                 const payload: SendBody = { key: item.key, action };

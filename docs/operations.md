@@ -470,9 +470,11 @@ checks are those of the dashboard Worker in `oss-scout`:
   `title` and `body` and send empty strings.
 - `summary` needs a `body` of one line, at most 200 characters (empty removes
   it), and ignores `title`.
-- Other actions take an optional `title` of at most 256 characters and `body` of
-  at most 60000 characters, whose base64 form is at most 60000 characters too.
-  Past that base64 limit the error is exactly `text is too long to send; shorten it`.
+- `submit`, `post` and `followup` require a non-empty `body` of at most 60000
+  characters (and an optional `title` of at most 256 characters), whose base64
+  form is at most 60000 characters too. Past that base64 limit the error is
+  exactly `text is too long to send; shorten it`. Other actions take optional
+  `title` and `body` under the same size limits.
 - When `publish.oss_scout_dir` is a real root-owned checkout, `submit`, `post`,
   `followup` and `summary` are also checked with `python3 -I` `scout check-text`
   before anything is sent. A missing checkout skips that step. A checkout that
