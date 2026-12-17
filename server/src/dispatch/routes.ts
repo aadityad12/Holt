@@ -5,11 +5,19 @@ import { ACT_CONTRACT } from "./contract.js";
 import type { ActionDispatcher, DispatchContext, DispatchOutcome } from "./dispatcher.js";
 import type { PendingStore } from "./pending.js";
 import type { RunAgainDispatcher, RunAgainOutcome } from "./run-again.js";
+import {
+  inspectionBody,
+  inspectActionText,
+  parseActionTextInput,
+  type TextCheckOptions,
+} from "./text-gate.js";
 import { isJsonObject } from "./validate.js";
 
 export interface ActionServices {
   dispatcher: ActionDispatcher;
   store: PendingStore;
+  /** Scout text check for `POST /api/actions/check-text`. The dispatch path has its own. */
+  textCheck?: TextCheckOptions;
 }
 
 export interface ActionApiDependencies extends ActionServices {
@@ -108,6 +116,39 @@ export function registerActionApi(api: FastifyInstance, deps: ActionApiDependenc
             ? deps.dispatcher.refuse(400, "bad JSON", context)
             : await deps.dispatcher.dispatchAction(request.body, context);
         return answer(reply, outcome);
+      },
+    );
+
+    scope.post(
+      "/actions/check-text",
+      {
+        bodyLimit: ACT_CONTRACT.limits.max_request_bytes,
+        onRequest: refuseForeignOrigin(deps.publicOrigin),
+        config: { auditRefusals: true },
+        errorHandler: (error: FastifyError, _request, reply) => {
+          if (error.statusCode === 413) {
+            return reply
+              .code(413)
+              .header("cache-control", "no-store")
+              .send({ ok: false, error: "request too large", problems: [] });
+          }
+          throw error;
+        },
+      },
+      async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        if (request.body === NOT_JSON) {
+          return reply.code(400).send({ ok: false, error: "bad JSON", problems: [] });
+        }
+        const parsed = parseActionTextInput(request.body);
+        if (parsed === undefined) {
+          return reply.code(400).send({ ok: false, error: "bad request", problems: [] });
+        }
+        const inspected = await inspectActionText(deps.textCheck ?? { directory: "" }, parsed);
+        if (!inspected.ok && inspected.error !== undefined && inspected.problems.length === 0) {
+          return reply.code(502).send({ ok: false, error: inspected.error, problems: [] });
+        }
+        return inspectionBody(inspected);
       },
     );
   });

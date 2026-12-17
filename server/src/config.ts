@@ -3,6 +3,7 @@ import { isAbsolute } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
 import { PROVIDER_NAME_RE } from "@holt/shared";
 import { z } from "zod";
+import { ACT_CONTRACT } from "./dispatch/contract.js";
 import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
 
 export const DEFAULT_CONFIG_PATH = "/etc/holt/config.toml";
@@ -184,8 +185,12 @@ const scoutSchema = z.strictObject({
     .default(120),
 });
 
-/** The actions `POST /api/actions` accepts unless the config says otherwise. */
-export const DEFAULT_ENABLED_ACTIONS = ["later", "skip", "pair", "unpair"] as const;
+/**
+ * The actions `POST /api/actions` accepts unless the config says otherwise.
+ * The full `act.yml` contract: Holt can send every scout action, and a config
+ * list that drops a name still refuses that name.
+ */
+export const DEFAULT_ENABLED_ACTIONS: readonly string[] = ACT_CONTRACT.actions;
 
 const ENABLED_ERROR = "must be a list of action names";
 

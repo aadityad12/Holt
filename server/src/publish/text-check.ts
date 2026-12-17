@@ -18,22 +18,24 @@ export class TextCheckError extends Error {
  */
 export async function checkPublishText(
   directory: string,
-  title: string,
+  title: string | null,
   body: string,
   disclosure: string | null,
 ): Promise<PublishTextResponse> {
   if (
     !isAbsolute(directory) ||
     directory.includes("\0") ||
-    title.length > 256 ||
+    (title !== null && (title.length > 256 || title.includes("\0"))) ||
     body.length > 60_000 ||
-    title.includes("\0") ||
     body.includes("\0") ||
     (disclosure !== null && (disclosure.includes("\0") || disclosure.length > 60_000))
   ) {
     throw new TextCheckError("invalid text check input");
   }
-  const args = ["-I", "-c", RUN_CHECK, directory, "check-text", "--json", `--title=${title}`];
+  // `--title=` is an empty title. act.py treats a missing title as "use the saved one",
+  // and rejects an empty one, so the flag is omitted when there is nothing to check.
+  const args = ["-I", "-c", RUN_CHECK, directory, "check-text", "--json"];
+  if (title !== null) args.push(`--title=${title}`);
   if (disclosure !== null) args.push(`--disclosure=${disclosure}`);
   return new Promise((resolve, reject) => {
     const child = execFile(

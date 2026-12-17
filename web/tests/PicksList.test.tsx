@@ -1010,6 +1010,26 @@ describe("PicksList", () => {
     expect(screen.getByRole("status").textContent).toContain("newer than this Holt can read");
   });
 
+  it("shows Submit PR for a ready draft when submit is enabled", async () => {
+    const ready = item({
+      key: "o/r#1",
+      slug: "o__r__1",
+      status: "ready",
+      kind: "pr",
+      patch: "+<script>alert(1)</script>",
+      pr: { title: "Fix", body: "Keep this sentence.", disclosure: "Keep this sentence." },
+    });
+    renderPicks({
+      items: [ready],
+      scout: makeScout([ready], { enabled_actions: ["later", "skip", "submit"] }),
+      loadItem: async () => ({ item: ready, sync: makeScout([]).sync }),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Show briefing" }));
+    expect(await screen.findByRole("button", { name: "Submit PR" })).toBeTruthy();
+    expect(screen.getByText("+<script>alert(1)</script>")).toBeTruthy();
+    expect(document.querySelector("script")).toBeNull();
+  });
+
   it("never includes 60 days anywhere under web/src/", () => {
     const files = listFilesRecursive(resolve(WEB_DIR, "src"));
     expect(files.length).toBeGreaterThan(0);

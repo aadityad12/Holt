@@ -14,6 +14,7 @@ import {
 import { assertDataDirUsable, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { ACT_CONTRACT, effectiveActions } from "./dispatch/contract.js";
 import { ActionDispatcher } from "./dispatch/dispatcher.js";
+import type { TextCheckOptions } from "./dispatch/text-gate.js";
 import { PendingStore, PendingTracker } from "./dispatch/pending.js";
 import { NightlyDispatchStore, RunAgainDispatcher, RunAgainTracker } from "./dispatch/run-again.js";
 import { buildAgentApp } from "./events/routes.js";
@@ -408,12 +409,17 @@ export async function startServer(
       audit,
       logger,
     });
+    const textCheck: TextCheckOptions = {
+      directory: config.publish.oss_scout_dir,
+      disclosureOf: (key) => scoutSync.disclosureFor?.(key) ?? null,
+    };
     const dispatcher = new ActionDispatcher({
       store: pendingStore,
       audit,
       allowed: effectiveActions(config.actions.enabled),
       dataRepo: config.scout.data_repo,
       credential: credentials?.githubDispatch,
+      textCheck,
       onDispatched: () => {
         pendingTracker.expect();
       },
@@ -605,7 +611,7 @@ export async function startServer(
         },
         nightlyDispatch: () => nightlyStore.current(),
       },
-      actions: { dispatcher, store: pendingStore },
+      actions: { dispatcher, store: pendingStore, textCheck },
       workspaces: { manager: workspaces },
       sessions: { manager: sessions, cleanup, history },
       chat: { service: chat },

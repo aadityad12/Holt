@@ -107,11 +107,13 @@ describe("POST /api/actions input checks (the Worker's vectors)", () => {
       { enabled: ["later", "merge"] },
     );
     await withActions(async (h) => {
-      expect((await h.post({ key: "o/r#7", action: "submit" })).json()).toEqual({
+      expect((await h.post({ key: "o/r#7", action: "merge" })).json()).toEqual({
         ok: false,
         error: "bad action",
       });
       expect(h.github).not.toHaveBeenCalled();
+      const submit = await h.post({ key: "o/r#8", action: "submit", body: "A fix." });
+      expect(submit.statusCode).toBe(200);
     });
   });
 

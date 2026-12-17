@@ -29,8 +29,9 @@ base_url = "http://127.0.0.1:2586"
 topic = ""
 
 [scout]
-# The data repository is copied read-only into <data_dir>/data-repo and only
-# dashboard.json is read from it (docs/operations.md, "Scout data").
+# The data repository is copied read-only into <data_dir>/data-repo.
+# dashboard.json is served from it, and briefings/<slug>/* is read for the
+# item screen and for the disclosure check (docs/operations.md, "Scout data").
 data_repo = "aadityad12/oss-scout-data"
 data_branch = "claude/scout-data"
 tool_repo = "aadityad12/oss-scout" # its nightly.yml runs are shown
@@ -39,8 +40,22 @@ sync_interval_seconds = 120         # 10 to 86400
 [actions]
 # The scout actions Holt may start through the data repository's act.yml. A name
 # the act.yml contract (server/src/contract/act-dispatch.json) does not list is
-# ignored. An empty list turns dispatching off.
-enabled = ["later", "skip", "pair", "unpair"]
+# ignored. An empty list turns dispatching off. The default is the whole contract.
+enabled = [
+  "submit",
+  "post",
+  "followup",
+  "approve",
+  "later",
+  "skip",
+  "prepare",
+  "pair",
+  "unpair",
+  "feature",
+  "unfeature",
+  "summary",
+  "refresh",
+]
 
 [sessions]
 # Agent sessions run in tmux as the agent user (docs/operations.md, "Agent sessions").

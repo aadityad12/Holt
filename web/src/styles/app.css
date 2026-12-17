@@ -1705,3 +1705,121 @@ a {
 .publish-done {
   margin-top: 0.75rem;
 }
+
+.scout-composer,
+.public-contributions {
+  margin-top: 0.75rem;
+}
+
+.composer-summary,
+.composer-risks,
+.disclosure-lock,
+.composer-failure {
+  margin: 0.5rem 0;
+  overflow-wrap: anywhere;
+}
+
+.disclosure-lock {
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--surface-alt);
+}
+
+.disclosure-lock mark {
+  background: var(--blue-bg);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.composer-failure {
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--red-bg);
+}
+
+.patch-view {
+  margin: 0.5rem 0;
+  max-width: 100%;
+  overflow: auto;
+  padding: 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.patch-view code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  white-space: pre;
+}
+
+.composer-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0.5rem 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.composer-field input,
+.composer-field textarea {
+  width: 100%;
+  font: inherit;
+  font-weight: 400;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.6rem 0.75rem;
+}
+
+.composer-field textarea {
+  min-height: 8rem;
+  resize: vertical;
+}
+
+.composer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.composer-actions button {
+  min-height: 44px;
+}
+
+.summary-count {
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.public-pr-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.public-pr {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.public-pr-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: center;
+}
+
+.composer-discuss ul {
+  margin: 0.25rem 0 0.5rem;
+  padding-left: 1.1rem;
+}

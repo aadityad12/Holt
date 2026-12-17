@@ -8,6 +8,7 @@ import { Secret, type FetchLike } from "../src/credentials.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { effectiveActions } from "../src/dispatch/contract.js";
 import { ActionDispatcher } from "../src/dispatch/dispatcher.js";
+import type { TextCheckOptions } from "../src/dispatch/text-gate.js";
 import { PendingStore, PendingTracker } from "../src/dispatch/pending.js";
 import { buildApp, type HoltApp } from "../src/http.js";
 import { createLogger } from "../src/logger.js";
@@ -80,6 +81,8 @@ export interface Harness {
 export interface HarnessOptions {
   enabled?: readonly string[];
   credential?: Secret | undefined;
+  /** Pre-send text check, shared by `POST /api/actions` and `/api/actions/check-text`. */
+  textCheck?: TextCheckOptions;
   /** Replaces the audit function the dispatcher writes with. */
   wrapAudit?: (audit: AuditFn) => AuditFn;
   /** Adds the workspace routes, built on the harness's database and dispatcher. */
@@ -144,6 +147,7 @@ export async function withActions(
     allowed: effectiveActions(options.enabled ?? DEFAULT_ENABLED_ACTIONS),
     dataRepo: config.scout.data_repo,
     credential,
+    ...(options.textCheck === undefined ? {} : { textCheck: options.textCheck }),
     fetchFn: github,
     onDispatched: () => {
       tracker.expect();
@@ -154,7 +158,11 @@ export async function withActions(
     db,
     logger,
     signIn: { publicOrigin: ORIGIN, identity: allowEveryone, audit, now },
-    actions: { dispatcher, store },
+    actions: {
+      dispatcher,
+      store,
+      ...(options.textCheck === undefined ? {} : { textCheck: options.textCheck }),
+    },
     ...(options.workspaces === undefined
       ? {}
       : { workspaces: options.workspaces({ db, dispatcher, audit }) }),

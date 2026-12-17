@@ -364,6 +364,20 @@ describe("App shell layout, routing, and styles", () => {
       if (url === "/api/pending") {
         return jsonResponse({ pending: [] });
       }
+      if (url === "/api/sessions") {
+        return jsonResponse({ sessions: [], providers: [], max_sessions: 2 });
+      }
+      if (url === "/api/scout/item/o__r__1") {
+        return jsonResponse({
+          item: { key: "o/r#1", slug: "o__r__1", headline: "Dashboard item" },
+          sync: {
+            last_ok_at: "2026-12-03T00:00:00Z",
+            last_error: null,
+            commit: "abc123",
+            schema: "ok",
+          },
+        });
+      }
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
@@ -372,12 +386,16 @@ describe("App shell layout, routing, and styles", () => {
       expect(screen.getByText("Dashboard item")).toBeTruthy();
     });
 
-    expect(fetchSpy.mock.calls.map(([input]) => String(input)).sort()).toEqual([
-      "/api/pending",
-      "/api/runs",
-      "/api/scout",
-      "/api/status",
-    ]);
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.map(([input]) => String(input)).sort()).toEqual([
+        "/api/pending",
+        "/api/runs",
+        "/api/scout",
+        "/api/scout/item/o__r__1",
+        "/api/sessions",
+        "/api/status",
+      ]);
+    });
     for (const [, init] of fetchSpy.mock.calls) {
       expect((init?.method ?? "GET").toUpperCase()).toBe("GET");
     }

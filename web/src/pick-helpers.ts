@@ -154,7 +154,7 @@ export function claimedSessionNote(status: string): string | undefined {
 }
 
 export function actionAllowed(
-  action: "later" | "skip" | "pair",
+  action: string,
   enabledActions: readonly string[] | undefined,
 ): boolean {
   if (enabledActions === undefined) {

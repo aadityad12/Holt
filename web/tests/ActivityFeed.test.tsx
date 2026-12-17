@@ -143,8 +143,8 @@ describe("ActivityFeed", () => {
     // Failed item appears only once in Couldn't send even though it was in both in_flight and inbox.
     const failureCards = container.querySelectorAll(".feed-card--failure");
     expect(failureCards).toHaveLength(1);
-    expect(screen.getByText("Could not push branch")).toBeTruthy();
-    expect(screen.getByText("Remote ref diverged")).toBeTruthy();
+    expect(screen.getAllByText("Could not push branch").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Remote ref diverged").length).toBeGreaterThan(0);
     expect(screen.getByText("Refresh by 2026-12-10")).toBeTruthy();
     expect(screen.getByText("Refresh draft")).toBeTruthy();
 
@@ -382,7 +382,7 @@ describe("ActivityFeed", () => {
     const { container } = render(<ActivityFeed scout={scout} />);
 
     expect(container.querySelector("script")).toBeNull();
-    expect(screen.getByText("<script>alert(1)</script>")).toBeTruthy();
+    expect(screen.getAllByText("<script>alert(1)</script>").length).toBeGreaterThan(0);
 
     // Only the safe https:// link inside the SafeMarkdown comment should exist.
     const links = [...container.querySelectorAll("a")];
@@ -737,7 +737,7 @@ describe("ActivityFeed links and ids", () => {
         />,
       );
       expect(screen.getByText("Readable card")).toBeTruthy();
-      expect(screen.getByText("Broke")).toBeTruthy();
+      expect(screen.getAllByText("Broke").length).toBeGreaterThan(0);
       expect(container.querySelectorAll("article[id]")).toHaveLength(0);
       expect(container.querySelectorAll("[data-feed-card]")).toHaveLength(0);
       expect(hrefs(container)).toEqual([]);
@@ -932,5 +932,43 @@ describe("ActivityFeed sync states", () => {
     );
     expect(screen.queryByRole("link", { name: "Submit on Worker" })).toBeNull();
     expect(screen.getByText(/Sending failed with no quick fix/i)).toBeTruthy();
+  });
+
+  it("offers Push fix & reply and Refresh & send when those actions are enabled", () => {
+    render(
+      <ActivityFeed
+        scout={makeScout({
+          enabled_actions: ["followup", "refresh"],
+          inbox: [
+            {
+              id: "waiting",
+              label: "Waiting on you",
+              items: [
+                {
+                  key: "o/r#3",
+                  slug: "o__r__3",
+                  repo: "o/r",
+                  followup: { kind: "small", reply: "Renamed, thanks.", patch: "+ok" },
+                },
+              ],
+            },
+          ],
+          in_flight: [
+            {
+              key: "o/r#4",
+              slug: "o__r__4",
+              failure: {
+                plain: "Couldn't send.",
+                fix_action: "refresh",
+                refresh_by: "2999-01-01",
+              },
+            },
+          ],
+        })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Push fix & reply" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Refresh & send" })).toBeTruthy();
+    expect(screen.getByText("+ok")).toBeTruthy();
   });
 });

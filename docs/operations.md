@@ -474,8 +474,17 @@ checks are those of the dashboard Worker in `oss-scout`:
   `title` and `body` and send empty strings.
 - `summary` needs a `body` of one line, at most 200 characters (empty removes
   it), and ignores `title`.
-- Other actions take an optional `title` of at most 256 characters and `body` of
-  at most 60000 characters, whose base64 form is at most 60000 characters too.
+- `submit`, `post` and `followup` require a non-empty `body` of at most 60000
+  characters (and an optional `title` of at most 256 characters), whose base64
+  form is at most 60000 characters too. Past that base64 limit the error is
+  exactly `text is too long to send; shorten it`. Other actions take optional
+  `title` and `body` under the same size limits.
+- When `publish.oss_scout_dir` is a real root-owned checkout, `submit`, `post`,
+  `followup` and `summary` are also checked with `python3 -I` `scout check-text`
+  before anything is sent. A missing checkout skips that step. A checkout that
+  exists but is not root's, is writable by someone else, or is a symlink refuses
+  the text. `submit` also refuses a body that dropped the item's disclosure
+  sentence. `act.py` checks again on GitHub Actions.
 - A `key` that contains a loaded credential or something that looks like a token
   is a `bad key`. It is not stored, and the audit log has it redacted.
 - `dry_run` is always `"false"`. Nothing in the request can change it, and the
@@ -492,6 +501,15 @@ checks are those of the dashboard Worker in `oss-scout`:
 | `502`  | `GitHub refused the request (<status>)`, `500` or above | it may have started: the action stays `dispatched`  |
 | `502`  | `GitHub did not confirm the request; check GitHub`      | it may have started: the action stays `dispatched`  |
 | `503`  | no `github-dispatch` credential, or no audit record     | nothing was sent                                    |
+
+### `POST /api/actions/check-text`
+
+The same sign-in and Origin rules as `POST /api/actions`. The body is
+`{"action","key"?,"title"?,"body"?,"disclosure"?}`. The answer is
+`{"ok":true,"problems":[]}` or `{"ok":false,"problems":["..."]}` with the
+contract limit text and, when the scout checkout can be used, the scout's own
+problem lines. A checker that cannot be run answers `502` and
+`the text checker could not be run`. Nothing is dispatched.
 
 Every refusal has the shape `{"ok":false,"error":"..."}`, except the sign-in,
 Origin and `415` refusals every route shares, and a request whose framing is
@@ -2106,9 +2124,9 @@ The `[scout]` section (see [Scout data](#scout-data)):
 
 The `[actions]` section (see [Scout actions](#scout-actions)):
 
-| Key               | Default                               | Notes                                                           |
-| ----------------- | ------------------------------------- | --------------------------------------------------------------- |
-| `actions.enabled` | `["later", "skip", "pair", "unpair"]` | names outside the contract are ignored. `[]` refuses everything |
+| Key               | Default                                                                                                                                                            | Notes                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| `actions.enabled` | the whole `act.yml` contract (`submit`, `post`, `followup`, `approve`, `later`, `skip`, `prepare`, `pair`, `unpair`, `feature`, `unfeature`, `summary`, `refresh`) | names outside the contract are ignored. `[]` refuses everything |
 
 The `[sessions]` section and the `[providers.<name>]` tables (see
 [Agent sessions](#agent-sessions)):

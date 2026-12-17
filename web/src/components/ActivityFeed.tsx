@@ -1,13 +1,24 @@
-import { isValidScoutSlug, type InboxItem, type ScoutSummaryResponse } from "@holt/shared";
+import type { ActionDispatchResponse, InboxItem, ScoutSummaryResponse } from "@holt/shared";
+import { isValidScoutSlug } from "@holt/shared";
 import { useEffect, useId, useRef, useState } from "react";
+import { checkActionText, fetchScoutItem, postAction, UnauthorizedError } from "../api.js";
 import { buildSubmitItemUrl } from "../pick-helpers.js";
 import { classifyHref, SafeMarkdown } from "./SafeMarkdown.js";
+import { PublicContributions, ScoutComposer } from "./ScoutComposer.js";
 import { SyncNotice } from "./SyncNotice.js";
 
 export interface ActivityFeedProps {
   scout: ScoutSummaryResponse;
   hash?: string;
   pendingKeys?: ReadonlySet<string>;
+  onSend?: (
+    body: { key: string; action: string; title?: string; body?: string },
+    signal: AbortSignal,
+  ) => Promise<ActionDispatchResponse>;
+  onStartWork?: (key: string) => void;
+  onUnauthorized?: () => void;
+  /** Overrides `GET /api/scout/item/:slug` (tests). */
+  loadItem?: (slug: string, signal: AbortSignal) => ReturnType<typeof fetchScoutItem>;
 }
 
 type FeedRecord = Record<string, unknown>;
@@ -57,6 +68,15 @@ function safeHttpsUrl(raw: unknown): string | null {
   }
   const classified = classifyHref(raw);
   return classified.kind === "external" ? classified.href : null;
+}
+
+function asInboxItem(item: FeedRecord): InboxItem | undefined {
+  const key = stringField(item, "key");
+  const slug = stringField(item, "slug");
+  if (key === undefined || slug === undefined) {
+    return undefined;
+  }
+  return item as InboxItem;
 }
 
 function itemSlug(item: FeedRecord): string {
@@ -364,7 +384,105 @@ function formatRunCounts(run: FeedRecord): string[] {
   return counts;
 }
 
-export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
+function ItemComposer({
+  item,
+  syncCommit,
+  login,
+  enabledActions,
+  pending,
+  onSend,
+  onStartWork,
+  loadItem,
+  onUnauthorized,
+}: {
+  item: InboxItem;
+  syncCommit?: string | null | undefined;
+  login?: string | undefined;
+  enabledActions?: readonly string[] | undefined;
+  pending: boolean;
+  onSend: ActivityFeedProps["onSend"];
+  onStartWork: ActivityFeedProps["onStartWork"];
+  loadItem: ActivityFeedProps["loadItem"];
+  onUnauthorized: ActivityFeedProps["onUnauthorized"];
+}) {
+  const slug = itemSlug(item);
+  const statusVal = typeof item["status"] === "string" ? item["status"] : "";
+  const refreshAttempts =
+    typeof item["refresh_attempts"] === "number" ? item["refresh_attempts"] : -1;
+  const failureObj = isPlainObject(item["failure"]) ? item["failure"] : undefined;
+  const failureSig =
+    failureObj === undefined
+      ? ""
+      : `${typeof failureObj["why"] === "string" ? failureObj["why"] : ""}|${typeof failureObj["refresh_by"] === "string" ? failureObj["refresh_by"] : ""}`;
+  const reloadKey = `${slug}|${syncCommit ?? ""}|${statusVal}|${refreshAttempts}|${failureSig}`;
+  const [full, setFull] = useState<InboxItem | null>(null);
+  useEffect(() => {
+    setFull(null);
+    if (!isValidScoutSlug(slug)) {
+      return undefined;
+    }
+    const controller = new AbortController();
+    const runner =
+      loadItem ??
+      ((name: string, signal: AbortSignal) =>
+        fetchScoutItem(name, {
+          signal,
+          ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+        }));
+    runner(slug, controller.signal).then(
+      (response) => {
+        if (!controller.signal.aborted) {
+          setFull(response.item);
+        }
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) {
+          return;
+        }
+        if (error instanceof UnauthorizedError) {
+          onUnauthorized?.();
+        }
+      },
+    );
+    return () => {
+      controller.abort();
+    };
+  }, [loadItem, onUnauthorized, reloadKey, slug]);
+  return (
+    <ScoutComposer
+      key={full === null ? `${reloadKey}:summary` : `${reloadKey}:full`}
+      item={full ?? item}
+      {...(login !== undefined ? { login } : {})}
+      enabledActions={enabledActions}
+      pending={pending}
+      onCheckText={(body, signal) =>
+        checkActionText(body, {
+          signal,
+          ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+        })
+      }
+      onSend={
+        onSend ??
+        ((body, signal) =>
+          postAction(body, {
+            signal,
+            ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+          }))
+      }
+      {...(onStartWork !== undefined ? { onStartWork } : {})}
+    />
+  );
+}
+
+export function ActivityFeed({
+  scout,
+  hash,
+  pendingKeys,
+  onSend,
+  onStartWork,
+  onUnauthorized,
+  loadItem,
+}: ActivityFeedProps) {
   // Generated, so a section heading can never share an id with an item slug.
   const headingId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -414,11 +532,18 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
   const hasData = scout.generated_at !== null;
   const failures = collectFailures(scout);
   const failureFixById = new Map<string, string>();
+  const failureComposerIds = new Set<string>();
   for (const failed of failures) {
+    const ids = itemIdentifiers(failed);
+    if (asInboxItem(failed) !== undefined) {
+      for (const id of ids) {
+        failureComposerIds.add(id);
+      }
+    }
     const failure = failed["failure"];
     const fix = isPlainObject(failure) ? failureFix(failure) : undefined;
     if (fix !== undefined) {
-      for (const id of itemIdentifiers(failed)) {
+      for (const id of ids) {
         failureFixById.set(id, fix);
       }
     }
@@ -440,7 +565,8 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
     recentActions.length === 0 &&
     recentRuns.length === 0;
 
-  if (isAllEmpty) {
+  const hasPublic = scout.public_prs !== undefined && scout.public_prs.length > 0;
+  if (isAllEmpty && !hasPublic) {
     return (
       <div ref={containerRef} className="activity-feed">
         <SyncNotice sync={scout.sync} hasData={hasData} />
@@ -469,6 +595,13 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
   return (
     <div ref={containerRef} className="activity-feed">
       <SyncNotice sync={scout.sync} hasData={hasData} />
+      {isAllEmpty ? (
+        <div className="card feed-empty">
+          <p className="feed-empty-text">
+            {hasData ? "Nothing needs you" : "Scout data is not available yet."}
+          </p>
+        </div>
+      ) : null}
       {failures.length > 0 ? (
         <section
           className="feed-section feed-section--failure"
@@ -534,6 +667,22 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
                       </a>
                     </div>
                   ) : null}
+                  {(() => {
+                    const inboxItem = asInboxItem(item);
+                    return inboxItem === undefined ? null : (
+                      <ItemComposer
+                        item={inboxItem}
+                        syncCommit={scout.sync.commit}
+                        login={scout.login}
+                        enabledActions={scout.enabled_actions}
+                        pending={isPending(key)}
+                        onSend={onSend}
+                        onStartWork={onStartWork}
+                        loadItem={loadItem}
+                        onUnauthorized={onUnauthorized}
+                      />
+                    );
+                  })()}
                 </article>
               );
             })}
@@ -644,6 +793,17 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
                       </a>
                     </div>
                   ) : null}
+                  <ItemComposer
+                    item={item}
+                    syncCommit={scout.sync.commit}
+                    login={scout.login}
+                    enabledActions={scout.enabled_actions}
+                    pending={isPending(key)}
+                    onSend={onSend}
+                    onStartWork={onStartWork}
+                    loadItem={loadItem}
+                    onUnauthorized={onUnauthorized}
+                  />
                 </article>
               );
             })}
@@ -719,6 +879,19 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
                       </a>
                     </div>
                   ) : null}
+                  {itemIdentifiers(item).some((id) => failureComposerIds.has(id)) ? null : (
+                    <ItemComposer
+                      item={item}
+                      syncCommit={scout.sync.commit}
+                      login={scout.login}
+                      enabledActions={scout.enabled_actions}
+                      pending={isPending(key)}
+                      onSend={onSend}
+                      onStartWork={onStartWork}
+                      loadItem={loadItem}
+                      onUnauthorized={onUnauthorized}
+                    />
+                  )}
                 </article>
               );
             })}
@@ -874,6 +1047,23 @@ export function ActivityFeed({ scout, hash, pendingKeys }: ActivityFeedProps) {
             ) : null}
           </div>
         </section>
+      ) : null}
+      {hasPublic && scout.public_prs !== undefined ? (
+        <PublicContributions
+          prs={scout.public_prs}
+          featuredLimit={scout.limits?.featured ?? 3}
+          summaryLimit={scout.limits?.summary ?? 200}
+          enabledActions={scout.enabled_actions}
+          {...(pendingKeys !== undefined ? { pendingKeys } : {})}
+          onSend={
+            onSend ??
+            ((body, signal) =>
+              postAction(body, {
+                signal,
+                ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+              }))
+          }
+        />
       ) : null}
     </div>
   );

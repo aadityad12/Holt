@@ -270,7 +270,9 @@ export async function fetchScoutItem(
 
 export interface PostActionBody {
   key: string;
-  action: "later" | "skip" | "unpair";
+  action: string;
+  title?: string;
+  body?: string;
 }
 
 export async function postAction(
@@ -317,6 +319,18 @@ export async function fetchPublishPreview(
 ): Promise<PublishPreview> {
   return apiRequest(`/api/publish/preview?session=${encodeURIComponent(sessionId)}`, {
     schema: publishPreviewSchema,
+    ...options,
+  });
+}
+
+export async function checkActionText(
+  body: { key?: string; action: string; title?: string; body?: string; disclosure?: string | null },
+  options: FetchStatusOptions = {},
+): Promise<PublishTextResponse> {
+  return apiRequest("/api/actions/check-text", {
+    method: "POST",
+    json: body,
+    schema: publishTextResponseSchema,
     ...options,
   });
 }
