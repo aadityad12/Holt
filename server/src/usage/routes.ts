@@ -33,6 +33,7 @@ export interface UsageRouteOptions extends UsageServices {
 
 const VALID_CSV_GROUPS: ReadonlySet<string> = new Set([
   "events",
+  "app",
   "session",
   "model",
   "key",

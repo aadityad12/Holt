@@ -138,17 +138,20 @@ export class Applier {
     peer: string,
   ): Promise<void> {
     try {
-      // Attach app = "applier" at this session call when core usage tagging lands.
-      const result = await this.options.sessions.run(run.provider, {
-        instruction: DRAFT_INSTRUCTION,
-        files: [
-          {
-            name: "posting.md",
-            text: `${application.role} at ${application.company}\n\n${application.posting}`,
-          },
-          ...documents.map(({ name, text }) => ({ name: `context/${name}`, text })),
-        ],
-      });
+      const result = await this.options.sessions.run(
+        run.provider,
+        {
+          instruction: DRAFT_INSTRUCTION,
+          files: [
+            {
+              name: "posting.md",
+              text: `${application.role} at ${application.company}\n\n${application.posting}`,
+            },
+            ...documents.map(({ name, text }) => ({ name: `context/${name}`, text })),
+          ],
+        },
+        "applier",
+      );
       const json = result
         .trim()
         .replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i, "$1");

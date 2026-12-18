@@ -13,7 +13,7 @@ interface DocumentInput {
 export interface DocumentSessions {
   providers(): string[];
   hasCapacity(): boolean;
-  run(provider: string, input: DocumentInput): Promise<string>;
+  run(provider: string, input: DocumentInput, app: string): Promise<string>;
 }
 
 /** Some chat CLI arguments can re-enable tools or write diagnostic files. */
@@ -47,6 +47,7 @@ export class PrivateDocumentSessions implements DocumentSessions {
     private readonly launcher: ChatLauncher,
     providers: Providers,
     private readonly atCapacity: () => boolean,
+    private readonly recordUsage: (app: string, usage: unknown) => void,
   ) {
     for (const [name, provider] of providers) {
       const launch = chatLaunch(provider);
@@ -73,7 +74,7 @@ export class PrivateDocumentSessions implements DocumentSessions {
     await Promise.allSettled([...this.running.values()].map((stop) => stop()));
   }
 
-  async run(provider: string, input: DocumentInput): Promise<string> {
+  async run(provider: string, input: DocumentInput, app: string): Promise<string> {
     const launch = this.launches.get(provider);
     const request = { type: "document_request", ...input };
     if (
@@ -110,6 +111,13 @@ export class PrivateDocumentSessions implements DocumentSessions {
         const event = JSON.parse(line) as { type?: string; text?: unknown };
         if (event.type === "error") failed = true;
         if (event.type === "document_cleaned") cleaned = true;
+        if (event.type === "document_usage" && !this.closed) {
+          try {
+            this.recordUsage(app, event);
+          } catch {
+            // Metering must not fail a draft whose provider turn already finished.
+          }
+        }
         if (event.type === "document_result" && typeof event.text === "string") result = event.text;
       } catch {
         failed = true;

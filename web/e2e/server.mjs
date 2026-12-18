@@ -85,6 +85,7 @@ const jsonBodies = {
     by_session: [],
     by_model: [],
     by_provider: [],
+    by_app: [],
     by_day: [],
     by_week: [],
     by_month: [],

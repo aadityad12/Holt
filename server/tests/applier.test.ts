@@ -4,12 +4,14 @@ import {
   applierApplicationSchema,
   applierIndexSchema,
   applierRunSchema,
+  usageResponseSchema,
   type ApplierDraft,
 } from "@holt/shared";
 import type { InjectOptions } from "fastify";
 import { expect, it, vi } from "vitest";
 import { startFullApp } from "./boundaries/full-app.js";
 import { ContextLibrary } from "../src/applier/library.js";
+import { parsePriceCatalog } from "../src/usage/prices.js";
 import { makeTempDir } from "./helpers.js";
 
 const API = "/api/applier";
@@ -40,6 +42,22 @@ const DRAFT: ApplierDraft = {
 async function fixture() {
   const profile = { prompt: "", supports_read_only: false, read_only_args: [] };
   const app = await startFullApp({
+    priceCatalog: parsePriceCatalog(`
+schema = 1
+version = 1
+[[model]]
+provider = "claude"
+id = "fictional-model"
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.0
+output_per_mtok = 10.0
+cache_read_per_mtok = 0.1
+cache_write_5m_per_mtok = 2.5
+cache_write_1h_per_mtok = 4.0
+source = "https://example.invalid/orchard"
+checked = "2026-12-17"
+`),
     providers: {
       orchard: { ...profile, argv: ["claude", "--model=fictional-model"] },
       "unsafe-profile": { ...profile, argv: ["claude", "--debug-file", "/tmp/runner.log"] },
@@ -64,8 +82,12 @@ async function fixture() {
     expect(response.statusCode).toBe(202);
     return applierRunSchema.parse(response.json());
   };
-  const finish = async (draft: ApplierDraft, { cleaned = true } = {}) => {
+  const finish = async (
+    draft: ApplierDraft,
+    { cleaned = true, usage }: { cleaned?: boolean; usage?: object } = {},
+  ) => {
     const runner = app.chat.last;
+    if (usage !== undefined) runner.say(usage);
     runner.say({ type: "document_result", text: JSON.stringify(draft) });
     if (cleaned) runner.say({ type: "document_cleaned" });
     runner.exit(0);
@@ -75,8 +97,169 @@ async function fixture() {
       return result;
     });
   };
-  return { app, inject, initial, path, detail, start, finish };
+  return { app, cookie, inject, initial, path, detail, start, finish };
 }
+
+it("meters a fake provider draft once when its final result is replayed", async () => {
+  const { app, cookie, start, finish } = await fixture();
+  const usage = {
+    type: "document_usage",
+    session_id: "12345678-1234-4000-8000-123456789abc",
+    usage: { service_tier: "standard", input_tokens: 3000, output_tokens: 600 },
+    modelUsage: {
+      "fictional-model": {
+        inputTokens: 3000,
+        outputTokens: 600,
+        thinkingTokens: 100,
+        cacheReadInputTokens: 500,
+        cacheCreationInputTokens: 300,
+        cacheCreationEphemeral5mInputTokens: 200,
+        cacheCreationEphemeral1hInputTokens: 100,
+        webSearchRequests: 0,
+        costUSD: 999,
+      },
+    },
+  };
+  const counts = {
+    app: "applier",
+    input_tokens: 3000,
+    output_tokens: 500,
+    reasoning_tokens: 100,
+    cache_read_tokens: 500,
+    cache_write_5m_tokens: 200,
+    cache_write_1h_tokens: 100,
+    web_search_requests: 0,
+  };
+  const rows = () => app.server.db.prepare("SELECT * FROM usage_events").all();
+
+  await start();
+  const privateAnswer = "Private fixture answer";
+  await finish(DRAFT, {
+    usage: {
+      ...usage,
+      result: privateAnswer,
+      modelUsage: {
+        ...usage.modelUsage,
+        "invalid-model": { ...usage.modelUsage["fictional-model"], outputTokens: -1 },
+      },
+    },
+  });
+  expect(rows()).toEqual([
+    expect.objectContaining({
+      ...counts,
+      provider: "claude",
+      model: "fictional-model",
+      session_id: null,
+      cache_split_assumed: 0,
+    }),
+  ]);
+  await start();
+  await finish(DRAFT, { usage });
+  expect(rows()).toHaveLength(1);
+
+  const response = await app.inject({ method: "GET", url: "/api/usage" }, cookie);
+  expect(response.statusCode).toBe(200);
+  const summary = usageResponseSchema.parse(response.json());
+  expect(summary.by_app).toEqual([
+    expect.objectContaining({ ...counts, total_tokens: 4400, cost_usd: 0.01295, known_count: 1 }),
+  ]);
+
+  for (const group of ["events", "app", "model"]) {
+    const csv = await app.inject({ method: "GET", url: `/api/usage.csv?group=${group}` }, cookie);
+    expect(csv.statusCode).toBe(200);
+    const [, header, ...records] = csv.body.trimEnd().split("\n");
+    expect(header).toMatch(/,app$/);
+    expect(records).toEqual([expect.stringMatching(/,0\.01295,known,applier$/)]);
+  }
+
+  const metrics = await app.inject({ method: "GET", url: "/metrics" }, cookie);
+  expect(metrics.statusCode).toBe(200);
+  expect(metrics.body).toContain(
+    'holt_usage_tokens_total{provider="claude",model="fictional-model",type="input"} 3000\n',
+  );
+  const diagnostics =
+    JSON.stringify({ rows: rows(), audit: app.audit() }) + app.logs() + metrics.body;
+  for (const text of [
+    DOCUMENT.name,
+    ...DOCUMENT.text.split("\n"),
+    APPLICATION.posting,
+    APPLICATION.company,
+    "Calibrated the spring gauge.",
+    "I would enjoy helping tend your floating orchard.",
+    privateAnswer,
+  ]) {
+    expect(diagnostics).not.toContain(text);
+  }
+
+  const freshSession = "12345678-1234-4000-8000-123456789abd";
+  await start();
+  await finish(DRAFT, {
+    usage: {
+      ...usage,
+      session_id: freshSession,
+      usage: { service_tier: null },
+      modelUsage: {
+        "fictional-model": {
+          inputTokens: 3000,
+          outputTokens: 600,
+          cacheReadInputTokens: 500,
+          cacheCreationInputTokens: 300,
+          webSearchRequests: 0,
+        },
+      },
+    },
+  });
+  expect(rows()).toHaveLength(2);
+  expect(rows()).toContainEqual(
+    expect.objectContaining({
+      ...counts,
+      native_session_id: freshSession,
+      service_tier: "standard",
+      cache_write_5m_tokens: 300,
+      cache_write_1h_tokens: 0,
+      cache_split_assumed: 1,
+      output_tokens: 600,
+      reasoning_tokens: 0,
+    }),
+  );
+
+  // A single-model run takes the cache lifetimes from the result's aggregate split.
+  const splitSession = "12345678-1234-4000-8000-123456789abe";
+  await start();
+  await finish(DRAFT, {
+    usage: {
+      type: "document_usage",
+      session_id: splitSession,
+      usage: {
+        service_tier: "standard",
+        cache_creation: { ephemeral_5m_input_tokens: 120, ephemeral_1h_input_tokens: 180 },
+      },
+      modelUsage: {
+        "fictional-model": {
+          inputTokens: 40,
+          outputTokens: 7,
+          thinkingTokens: 9,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 300,
+        },
+      },
+    },
+  });
+  expect(rows()).toHaveLength(3);
+  expect(rows()).toContainEqual(
+    expect.objectContaining({
+      app: "applier",
+      native_session_id: splitSession,
+      input_tokens: 40,
+      output_tokens: 7,
+      reasoning_tokens: 9,
+      cache_write_5m_tokens: 120,
+      cache_write_1h_tokens: 180,
+      cache_split_assumed: 0,
+      web_search_requests: 0,
+    }),
+  );
+});
 
 it("runs the selected fake provider on pasted text and context and stores all three outputs as version 1", async () => {
   const { app, inject, initial, path, start, finish } = await fixture();

@@ -1,3 +1,5 @@
+ALTER TABLE usage_events ADD COLUMN app TEXT DEFAULT NULL;
+
 CREATE TABLE applier_applications (
   id TEXT PRIMARY KEY,
   company TEXT NOT NULL,

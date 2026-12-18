@@ -48,7 +48,28 @@ assert all(path.read_text() not in str(sys.argv) for path in files)
 while not (cwd / 'release-provider').exists():
     time.sleep(0.02)
 print('Fixture diagnostics must stay private', file=sys.stderr)
-print(json.dumps({'is_error': False, 'result': 'Fictional document output'}))
+print(json.dumps({
+    'type': 'result',
+    'is_error': False,
+    'result': 'Fictional document output',
+    'session_id': '12345678-1234-4000-8000-123456789abc',
+    'usage': {
+        'service_tier': 'standard', 'input_tokens': 3000, 'debug_text': prompt,
+        'cache_creation': {
+            'ephemeral_5m_input_tokens': 200, 'ephemeral_1h_input_tokens': 100,
+            'debug_text': prompt,
+        },
+    },
+    'modelUsage': {'fictional-model': {
+        'inputTokens': 3000, 'outputTokens': 600, 'thinkingTokens': 100,
+        'cacheReadInputTokens': 500, 'cacheCreationInputTokens': 300,
+        'cacheCreationEphemeral5mInputTokens': 200,
+        'cacheCreationEphemeral1hInputTokens': 100,
+        'webSearchRequests': 0,
+        'costUSD': 999,
+        'document': 'glass orchard.md',
+    }},
+}))
 """
 
 
@@ -111,6 +132,24 @@ class DocumentWorkspaceTest(unittest.TestCase):
     def test_context_is_present_during_the_turn_and_removed_before_cleanup_acknowledgement(self):
         workspace = self.stage()
         (workspace / "release-provider").touch()
+        usage = json.loads(self.lines.readline())
+        self.assertEqual(usage, {
+            "type": "document_usage",
+            "session_id": "12345678-1234-4000-8000-123456789abc",
+            "usage": {
+                "service_tier": "standard",
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 200, "ephemeral_1h_input_tokens": 100,
+                },
+            },
+            "modelUsage": {"fictional-model": {
+                "inputTokens": 3000, "outputTokens": 600, "thinkingTokens": 100,
+                "cacheReadInputTokens": 500, "cacheCreationInputTokens": 300,
+                "cacheCreationEphemeral5mInputTokens": 200,
+                "cacheCreationEphemeral1hInputTokens": 100,
+                "webSearchRequests": 0,
+            }},
+        })
         result = json.loads(self.lines.readline())
         self.assertEqual(result, {"type": "document_result", "text": "Fictional document output"})
         self.assertEqual(json.loads(self.lines.readline()), {"type": "document_cleaned"})

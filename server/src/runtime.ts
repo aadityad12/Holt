@@ -62,6 +62,7 @@ import {
   type SocketLock,
 } from "./sockets.js";
 import { getVersion } from "./version.js";
+import { recordDocumentUsage } from "./usage/document-usage.js";
 import { createAgentctlUsageReader, UsageCollector, type UsageReader } from "./usage/ingest.js";
 import { loadPriceCatalog, type PriceCatalog } from "./usage/prices.js";
 import { existingWebDistDir } from "./web-static.js";
@@ -492,10 +493,19 @@ export async function startServer(
       logger,
     });
     const chatLauncher = options.chatLauncher ?? createChatLauncher({ logger });
+    const usageDb = db;
     const documentSessions = new PrivateDocumentSessions(
       chatLauncher,
       providers,
       () => sessions.activeCount() >= sessions.maxSessions,
+      (app, usage) => {
+        try {
+          const summary = recordDocumentUsage(usageDb, priceCatalog, app, usage);
+          if (summary !== undefined) metrics.recordUsageIngest(summary);
+        } catch {
+          logger.warn({}, "could not record private document usage");
+        }
+      },
     );
     const applier = Applier.open({ dataDir, db, sessions: documentSessions, audit });
     const chat = new ChatService({

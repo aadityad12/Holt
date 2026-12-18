@@ -7,6 +7,20 @@ const MAX_INPUT_BYTES = 1024 * 1024;
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const CLAUDE = /^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/;
 const FILE = /^(?:[A-Za-z0-9_-]+\/)?[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.md$/;
+const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const MODEL = /^[A-Za-z0-9._:/@-]{1,100}$/;
+const SERVICE_TIERS = new Set(["standard", "priority", "batch", "flex", "scale", "fast"]);
+const TOKEN_FIELDS = [
+  "inputTokens",
+  "outputTokens",
+  "thinkingTokens",
+  "cacheReadInputTokens",
+  "cacheCreationInputTokens",
+  "cacheCreationEphemeral5mInputTokens",
+  "cacheCreationEphemeral1hInputTokens",
+  "webSearchRequests",
+];
+const CACHE_SPLIT_FIELDS = ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"];
 
 function providerArgs(args) {
   return (
@@ -49,6 +63,57 @@ async function stageFiles(files) {
     await writeFile(file.name, file.text, { flag: "wx", mode: 0o600 });
   }
   return Promise.all(files.map(async ({ name }) => ({ name, text: await readFile(name, "utf8") })));
+}
+
+function resultUsage(output) {
+  if (
+    output?.type !== "result" ||
+    typeof output.session_id !== "string" ||
+    !SESSION_ID.test(output.session_id) ||
+    !output.modelUsage ||
+    typeof output.modelUsage !== "object" ||
+    Array.isArray(output.modelUsage)
+  ) {
+    return undefined;
+  }
+
+  const modelUsage = Object.create(null);
+  for (const [model, counts] of Object.entries(output.modelUsage)) {
+    if (!MODEL.test(model) || !counts || typeof counts !== "object") continue;
+    const fields = TOKEN_FIELDS.filter((key) => Object.hasOwn(counts, key)).map((key) => [
+      key,
+      counts[key],
+    ]);
+    if (fields.every(([, value]) => typeof value === "number")) {
+      modelUsage[model] = Object.fromEntries(fields);
+    }
+  }
+  const tier = output.usage?.service_tier;
+  let serviceTier = "standard";
+  if (tier != null && tier !== "") {
+    serviceTier = SERVICE_TIERS.has(tier) ? tier : "unknown";
+  }
+  // The result's aggregate cache-lifetime split; the server uses it only for a single-model run.
+  const cacheCreation = output.usage?.cache_creation;
+  const split =
+    cacheCreation && typeof cacheCreation === "object" && !Array.isArray(cacheCreation)
+      ? Object.fromEntries(
+          CACHE_SPLIT_FIELDS.filter((key) => typeof cacheCreation[key] === "number").map((key) => [
+            key,
+            cacheCreation[key],
+          ]),
+        )
+      : {};
+  return {
+    type: "document_usage",
+    session_id: output.session_id,
+    usage: {
+      service_tier: serviceTier,
+      ...(output.usage?.speed === "fast" ? { speed: "fast" } : {}),
+      ...(Object.keys(split).length > 0 ? { cache_creation: split } : {}),
+    },
+    modelUsage,
+  };
 }
 
 async function draft(config, prompt) {
@@ -103,9 +168,14 @@ async function draft(config, prompt) {
     }
     chunks.push(chunk);
   }
-  if ((await closed) !== 0) throw new Error("provider failed");
+  const code = await closed;
   const output = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  if (output?.is_error !== false || typeof output.result !== "string")
+  // Single-prompt JSON mode returns the terminal result object without intermediate events.
+  const usage = resultUsage(output);
+  if (usage !== undefined) {
+    await new Promise((resolve) => process.stdout.write(`${JSON.stringify(usage)}\n`, resolve));
+  }
+  if (code !== 0 || output?.is_error !== false || typeof output.result !== "string")
     throw new Error("invalid response");
   return output.result;
 }

@@ -2475,7 +2475,8 @@ supports the provider's `--model` and `--effort` options. The chat broker runs o
 tool-free turn in a fresh temporary workspace using the agent's existing
 provider login. The model provider receives the copied context and posting.
 The workspace is removed on completion or disconnect. A Holt restart marks an
-unfinished draft as interrupted. Generate a new draft to retry.
+unfinished draft as interrupted. Generate a new draft to retry. The provider's
+final token counts appear under `applier` in **Usage → Apps**.
 
 A saved draft has a resume, cover letter and a note citing the context documents.
 Applier flags a citation when the file was absent from the run's inputs or has

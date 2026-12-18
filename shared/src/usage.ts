@@ -40,6 +40,7 @@ export type UsageSkippedDto = z.infer<typeof usageSkippedSchema>;
 
 export const usageSessionRowSchema = usageTotalsSchema.extend({
   session_id: z.string().nullable(),
+  app: z.string().nullable(),
   key: z.string().nullable(),
   repo: z.string().nullable(),
   source: z.string(),
@@ -57,6 +58,10 @@ export const usageModelRowSchema = usageTotalsSchema.extend({
 });
 
 export type UsageModelRowDto = z.infer<typeof usageModelRowSchema>;
+
+const usageAppRowSchema = usageTotalsSchema.extend({
+  app: z.string().nullable(),
+});
 
 export const usageProviderRowSchema = usageTotalsSchema.extend({
   provider: z.string(),
@@ -92,6 +97,7 @@ export const usageResponseSchema = z.object({
   by_session: z.array(usageSessionRowSchema),
   by_model: z.array(usageModelRowSchema),
   by_provider: z.array(usageProviderRowSchema),
+  by_app: z.array(usageAppRowSchema),
   by_day: z.array(usagePeriodRowSchema),
   by_week: z.array(usagePeriodRowSchema),
   by_month: z.array(usagePeriodRowSchema),
