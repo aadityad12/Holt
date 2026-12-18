@@ -62,7 +62,11 @@ function vitest(config, files = [], more = []) {
   return { ...result, ok: result.ok && tests > 0, tests };
 }
 
-const boundary = (file) => vitest("vitest.boundaries.config.ts", [`tests/boundaries/${file}`]);
+const boundary = (...files) =>
+  vitest(
+    "vitest.boundaries.config.ts",
+    files.map((file) => `tests/boundaries/${file}`),
+  );
 
 /** Lines covered in each gated folder, from the summary the coverage run writes. */
 function coverage() {
@@ -134,7 +138,7 @@ const GROUPS = [
   ["auth", () => boundary("auth.test.ts")],
   ["modes", () => boundary("modes.test.ts")],
   ["fake PTY", () => boundary("pty.test.ts")],
-  ["guard", () => boundary("guard.test.ts")],
+  ["guard", () => boundary("guard.test.ts", "guard-note-parity.test.ts")],
   ["secrets", secrets],
   ["web smoke", smoke],
   ["coverage gate", coverage],

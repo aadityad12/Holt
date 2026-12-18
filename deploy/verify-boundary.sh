@@ -827,7 +827,8 @@ check_holt_web
 # --- the agent hook socket and the hook (#18) --------------------------------
 # begin check_agent_hooks
 # agent.sock is the one door the agent has into Holt: 0660 holt:agent, and it
-# serves only POST /internal/agent-event, with the session's own token. The web
+# serves only POST /internal/agent-event and POST /internal/permission-request, each with the
+# session's own token. The web
 # socket stays closed to agent (checked in check_holt_web).
 HOLT_AGENT_SOCKET=/run/holt/agent.sock
 HOLT_HOOK=/usr/local/libexec/holt/holt-hook

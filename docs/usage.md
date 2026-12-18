@@ -102,7 +102,7 @@ thinking_tokens` in all 1,764 checked lines). The extractor subtracts
 3. **Collector (`server/src/usage/ingest.ts`):** Polls active sessions every 5s
    and continues for 30s after a session ends. Re-validates every record with
    Zod (`jitless: true`), stores rows in `usage_events` and cursors in
-   `usage_cursors` (migration `0012_usage.sql`), and resumes from stored cursors
+   `usage_cursors` (migration `0013_usage.sql`), and resumes from stored cursors
    on restart.
 
 ## Pricing (`prices/models.toml`)

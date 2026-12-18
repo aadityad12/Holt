@@ -127,6 +127,15 @@ describe("sanitize", () => {
       type: "a???b?" + "z".repeat(34),
     });
     expect(parseRunnerLine("[1,2]")).toEqual({ kind: "unknown", type: "none" });
+    // A request the agent withdrew is not an event of the chat: it has its own kind.
+    expect(parseRunnerLine('{"type":"permission_cancelled","id":"r1"}')).toEqual({
+      kind: "cancelled",
+      id: "r1",
+    });
+    expect(parseRunnerLine('{"type":"permission_cancelled"}')).toEqual({
+      kind: "unknown",
+      type: "permission_cancelled",
+    });
   });
 });
 

@@ -22,6 +22,33 @@ stopped, the socket unreachable, a slow answer, an error in this file), nothing
 is printed and the exit status is 0. The whole run is cut off after
 TIMEOUT_SECONDS. Without HOLT_SESSION_TOKEN and HOLT_SESSION_ID (every Claude
 Code that is not an agent session of Holt's) it does nothing and sends nothing.
+
+`PermissionRequest` is the one event that waits. Claude Code runs it when it is about
+to ask for permission to use a tool, with `tool_name` and `tool_input` on standard
+input. After reporting the event as above, the hook asks Holt to put the request to the
+owner's phone and waits for the answer, up to PERMISSION_WAIT_SECONDS (5 minutes):
+
+    POST http://localhost/internal/permission-request
+    {"session_id": "...", "tool_name": "...", "tool_input": {...}, "truncated"?: true}
+
+A request that is too big is cut to fit. A cut is never silent: the text ends in
+"…[truncated]" and the request says `"truncated": true`, so Holt shows the owner that it is
+not shown in full and the owner can deny it, never approve it.
+
+Holt answers {"decision": "allow" | "deny" | "none", "message"?}. Only an `allow` or
+a `deny` the owner gave is printed, as Claude Code's PermissionRequest decision:
+
+    {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                            "decision": {"behavior": "allow"}}}
+    {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                            "decision": {"behavior": "deny", "message": "..."}}}
+
+In every other case (no answer in time, Holt stopped or restarted, the socket lost, a
+`none`, any error) nothing is printed and Claude Code asks in the terminal as it always
+did. The hook never answers for the owner and never allows anything by itself. It
+cannot get past the guard either: the guard is a PreToolUse hook and runs before the
+tool is asked about, so a call it blocks never reaches this one. Holt answers `none` at
+once for a chat session, which asks through its own chat.
 """
 
 import http.client
@@ -31,13 +58,28 @@ import re
 import signal
 import socket
 import sys
+from typing import IO
 
 SOCKET_PATH = "/run/holt/agent.sock"
 EVENT_PATH = "/internal/agent-event"
+PERMISSION_PATH = "/internal/permission-request"
 EVENTS = ("Notification", "PermissionRequest", "Stop", "Activity")
 TIMEOUT_SECONDS = 3
+# How long a permission request waits for the owner. Holt gives up a little sooner, and
+# the settings that run this hook (deploy/provision.sh) allow it a little longer.
+PERMISSION_WAIT_SECONDS = 300
+PERMISSION_SOCKET_SECONDS = PERMISSION_WAIT_SECONDS + 10
+PERMISSION_ALARM_SECONDS = PERMISSION_WAIT_SECONDS + 15
 MAX_STDIN_BYTES = 1024 * 1024
 MAX_MESSAGE_CHARS = 200
+MAX_REQUEST_BYTES = 120 * 1024
+MAX_DENY_MESSAGE_CHARS = 500
+MAX_TOOL_NAME_CHARS = 200
+# What ends a text that was cut (Holt reads the same words: server/src/chat/sanitize.ts).
+CUT_MARK = "\u2026[truncated]"
+MAX_LIST_ITEMS = 200
+MAX_OBJECT_KEYS = 64
+MAX_KEY_CHARS = 100
 SESSION_ID = re.compile(r"holt-[0-9a-f]{8}")
 SESSION_TOKEN = re.compile(r"hst_[0-9a-f]{64}")
 
@@ -80,12 +122,19 @@ def request_body(event: str, session_id: str, stdin: bytes) -> bytes:
     return json.dumps(body, ensure_ascii=True).encode("ascii")
 
 
-def send(path: str, token: str, body: bytes) -> None:
-    connection = UnixHTTPConnection(path, TIMEOUT_SECONDS)
+def send(
+    path: str,
+    token: str,
+    body: bytes,
+    route: str = EVENT_PATH,
+    timeout: float = TIMEOUT_SECONDS,
+    keep: int = 1024,
+) -> bytes:
+    connection = UnixHTTPConnection(path, timeout)
     try:
         connection.request(
             "POST",
-            EVENT_PATH,
+            route,
             body=body,
             headers={
                 "Authorization": f"Bearer {token}",
@@ -93,12 +142,114 @@ def send(path: str, token: str, body: bytes) -> None:
                 "Content-Length": str(len(body)),
             },
         )
-        connection.getresponse().read(1024)
+        response = connection.getresponse()
+        data = response.read(keep)
+        return data if response.status == 200 else b""
     finally:
         connection.close()
 
 
-def run(argv: list[str], environ: dict[str, str], stdin: bytes, socket_path: str) -> None:
+def shrink(value: object, limit: int, depth: int = 0, cut: list[bool] | None = None) -> object:
+    """`value` with every text cut to `limit` characters and every list or object kept short.
+
+    A cut is never silent: the text ends in CUT_MARK, a list or object that lost items gets
+    one more saying so, and `cut[0]` is set, so the request is sent as `truncated`."""
+    if cut is None:
+        cut = [False]
+    if isinstance(value, str):
+        if len(value) <= limit:
+            return value
+        cut[0] = True
+        return value[:limit] + CUT_MARK
+    if depth >= 6:
+        cut[0] = True
+        return CUT_MARK
+    if isinstance(value, list):
+        items = [shrink(item, limit, depth + 1, cut) for item in value[:MAX_LIST_ITEMS]]
+        if len(value) > MAX_LIST_ITEMS:
+            cut[0] = True
+            items.append(CUT_MARK)
+        return items
+    if isinstance(value, dict):
+        entries = list(value.items())
+        shown: dict[str, object] = {}
+        for key, item in entries[:MAX_OBJECT_KEYS]:
+            name = str(key)
+            if len(name) > MAX_KEY_CHARS:
+                cut[0] = True
+                name = name[:MAX_KEY_CHARS] + CUT_MARK
+            shown[name] = shrink(item, limit, depth + 1, cut)
+        if len(entries) > MAX_OBJECT_KEYS:
+            cut[0] = True
+            shown[CUT_MARK] = CUT_MARK
+        return shown
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    # Something JSON cannot hold: not shown, so not whole.
+    cut[0] = True
+    return CUT_MARK
+
+
+def permission_body(session_id: str, stdin: bytes) -> bytes | None:
+    """The request for Holt: the tool and its input, cut to fit. None when stdin names no tool.
+
+    Whatever was cut sets `"truncated": true`, so the owner is told the request is not shown
+    in full and cannot approve it."""
+    try:
+        event = json.loads(stdin.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(event, dict):
+        return None
+    tool = event.get("tool_name")
+    if not isinstance(tool, str) or not tool:
+        return None
+    for limit in (16384, 4096, 512, 0):
+        cut = [len(tool) > MAX_TOOL_NAME_CHARS]
+        request: dict[str, object] = {
+            "session_id": session_id,
+            "tool_name": tool[:MAX_TOOL_NAME_CHARS],
+            "tool_input": shrink(event.get("tool_input"), limit, 0, cut),
+        }
+        if cut[0]:
+            request["truncated"] = True
+        body = json.dumps(request, ensure_ascii=True).encode("ascii")
+        if len(body) <= MAX_REQUEST_BYTES:
+            return body
+    return None
+
+
+def decision_output(answer: bytes) -> str | None:
+    """Claude Code's PermissionRequest decision for Holt's answer; None for anything but allow or deny."""
+    try:
+        data = json.loads(answer.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    decision = data.get("decision")
+    if decision == "allow":
+        behavior: dict[str, object] = {"behavior": "allow"}
+    elif decision == "deny":
+        message = data.get("message")
+        behavior = {"behavior": "deny"}
+        if isinstance(message, str) and message.strip():
+            behavior["message"] = message[:MAX_DENY_MESSAGE_CHARS]
+    else:
+        return None
+    return json.dumps(
+        {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": behavior}},
+        ensure_ascii=True,
+    )
+
+
+def run(
+    argv: list[str],
+    environ: dict[str, str],
+    stdin: bytes,
+    socket_path: str,
+    out: IO[str] | None = None,
+) -> None:
     token = environ.get("HOLT_SESSION_TOKEN", "")
     session_id = environ.get("HOLT_SESSION_ID", "")
     if not token or not session_id:
@@ -108,6 +259,25 @@ def run(argv: list[str], environ: dict[str, str], stdin: bytes, socket_path: str
     if not SESSION_TOKEN.fullmatch(token) or not SESSION_ID.fullmatch(session_id):
         return
     send(socket_path, token, request_body(argv[0], session_id, stdin))
+    if argv[0] != "PermissionRequest":
+        return
+    body = permission_body(session_id, stdin)
+    if body is None:
+        return
+    # The one wait. The whole run is cut off after this, and prints nothing then.
+    signal.alarm(PERMISSION_ALARM_SECONDS)
+    answer = send(
+        socket_path,
+        token,
+        body,
+        route=PERMISSION_PATH,
+        timeout=PERMISSION_SOCKET_SECONDS,
+        keep=2048,
+    )
+    output = decision_output(answer)
+    if output is not None:
+        (sys.stdout if out is None else out).write(output + "\n")
+        (sys.stdout if out is None else out).flush()
 
 
 def give_up(_signal: int, _frame: object) -> None:
@@ -119,6 +289,7 @@ def main(
     environ: dict[str, str] | None = None,
     stdin: bytes | None = None,
     socket_path: str = SOCKET_PATH,
+    out: IO[str] | None = None,
 ) -> int:
     """Always 0."""
     try:
@@ -128,7 +299,7 @@ def main(
         # Nothing is read, or sent, unless this is an agent session of Holt's.
         if env.get("HOLT_SESSION_TOKEN") and env.get("HOLT_SESSION_ID"):
             data = sys.stdin.buffer.read(MAX_STDIN_BYTES) if stdin is None else stdin
-            run(argv, dict(env), data, socket_path)
+            run(argv, dict(env), data, socket_path, out)
     except BaseException:  # noqa: BLE001 - a hook must never fail the agent
         pass
     finally:

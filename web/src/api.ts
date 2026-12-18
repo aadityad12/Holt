@@ -1,5 +1,7 @@
 import {
   actionDispatchResponseSchema,
+  approvalResponseSchema,
+  approvalsResponseSchema,
   cleanupResponseSchema,
   historyResponseSchema,
   ownerShellRefusalSchema,
@@ -20,7 +22,10 @@ import {
   usageResponseSchema,
   usageSessionResponseSchema,
   type ActionDispatchResponse,
+  type ApprovalResponse,
+  type ApprovalsResponse,
   type CleanupResponse,
+  type DecideApprovalRequest,
   type HistoryResponse,
   type OwnerShellRefusal,
   type OwnerShellResponse,
@@ -177,6 +182,31 @@ export async function fetchSession(
 ): Promise<SessionResponse> {
   return apiRequest(`/api/sessions/${id}`, {
     schema: sessionResponseSchema,
+    ...options,
+  });
+}
+
+/** The requests for approval of a session, and where each stands. */
+export async function fetchApprovals(
+  sessionId: string,
+  options: FetchStatusOptions = {},
+): Promise<ApprovalsResponse> {
+  return apiRequest(`/api/sessions/${sessionId}/approvals`, {
+    schema: approvalsResponseSchema,
+    ...options,
+  });
+}
+
+/** Answers one request. A 409 (already answered) or 410 (expired) is an `ApiResponseError`. */
+export async function postApproval(
+  id: string,
+  body: DecideApprovalRequest,
+  options: FetchStatusOptions = {},
+): Promise<ApprovalResponse> {
+  return apiRequest(`/api/approvals/${id}`, {
+    method: "POST",
+    json: body,
+    schema: approvalResponseSchema,
     ...options,
   });
 }

@@ -1328,7 +1328,8 @@ and one route.
 ### The agent socket
 
 `listen.agent_socket` (`/run/holt/agent.sock`) is a second listener, `0660`
-`holt:agent`. It serves `POST /internal/agent-event` and nothing else: every other
+`holt:agent`. It serves `POST /internal/agent-event` and `POST /internal/permission-request`
+(see [Terminal sessions](#terminal-sessions)) and nothing else: every other
 path and method (`/api/status`, `/api/sessions`, `/healthz`, the pages, the
 static files, the sign-in routes) answers `404` and has no route behind it. It
 has no tailnet identity check and no cookie. Every request on it is marked as
@@ -1418,11 +1419,12 @@ error in the script itself: still `0`. The whole run is cut off after 3 seconds
 
 ### What an event does
 
-| Event                               | State     | Tells your phone (when no viewer is attached) |
-| ----------------------------------- | --------- | --------------------------------------------- |
-| `Notification`, `PermissionRequest` | `waiting` | `Session waiting for you (o/r#7)`             |
-| `Stop`                              | `waiting` | `Session waiting for you (o/r#7)`             |
-| `Activity`                          | `running` | nothing                                       |
+| Event               | State     | Tells your phone (when no viewer is attached)                                 |
+| ------------------- | --------- | ----------------------------------------------------------------------------- |
+| `Notification`      | `waiting` | `Session waiting for you (o/r#7)`                                             |
+| `Stop`              | `waiting` | `Session waiting for you (o/r#7)`                                             |
+| `PermissionRequest` | `waiting` | nothing from the event; the request itself says `Approval needed` (see below) |
+| `Activity`          | `running` | nothing                                                                       |
 
 Only a session that is `starting`, `running` or `waiting` moves. `Stop` maps to
 `waiting` and sends `Session waiting for you` rather than ending the session or
@@ -1568,7 +1570,7 @@ permission.
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 9, mode 600
+PASS database: holt.db opens, schema version 13, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```
@@ -1877,6 +1879,11 @@ so a request without a valid session answers `401`.
 | `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                 | see below                                           |
 | `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                       | see below                                           |
 | `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                               | see below                                           |
+| `approval.requested`        | `agent`                            | an agent asked for approval. `target` is the session id; the detail is the tool, `input_sha256`, the source (`chat` or `terminal`) and whether the guard will block it                                                  |
+| `approval.decided`          | `owner:<device>`                   | the owner approved or denied a request: the tool, `input_sha256`, `decision`, `device`, `source` and `time_to_decide_ms`. Never the input or the note                                                                   |
+| `approval.expired`          | `system`                           | a request timed out, or its agent ended or Holt restarted: `reason` and `waited_ms`                                                                                                                                     |
+| `approval.refused`          | `owner:<device>`                   | an answer that changed nothing: `reason` is `unknown`, `already_decided`, `expired` or `agent_gone`                                                                                                                     |
+| `approval.resumed`          | `system`                           | the answer reached the agent: `dispatch_ms` (tap to the runner) and `resume_ms` (tap to the agent's next output, `null` if it was not delivered), `delivered`                                                           |
 | `hook.event`                | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state (throttled to once per 10s per `(sessionId, event)` when state is unchanged). `target` is the session id  | `event`, `session_id`                               |
 | `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                        | `dispatch_id`                                       |
 | `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                        | `dispatch_id`, `run_id`, `status`, `reason`         |
@@ -2074,7 +2081,7 @@ Access rules:
   cookie answer `401`; requests failing tailnet identity or sending a foreign `Origin`
   answer `403`.
 - **Agent socket refused**: requests on `/run/holt/agent.sock` receive `404` (only
-  `POST /internal/agent-event` is mounted there), and any request marked as arriving
+  `POST /internal/agent-event` and `POST /internal/permission-request` are mounted there), and any request marked as arriving
   from the agent socket is refused with `403`.
 - **Bounded enum labels only**: metric labels never contain issue keys, repository
   names, session IDs, user text, or secrets.
@@ -2140,6 +2147,7 @@ The `[sessions]` section and the `[providers.<name>]` tables (see
 | `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                    |
 | `sessions.pair_unattended_stop_minutes`   | `30`                    | whole minutes from 1 to 1440                 |
 | `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                 |
+| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                 |
 | `sessions.briefings_dir`                  | `/srv/holt/briefings`   | absolute path                                |
 | `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`            |
 | `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000         |
@@ -2388,8 +2396,65 @@ check above, because `sudo agentctl` has to keep working.
 
 ## Chat sessions
 
-A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat view. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI using streaming JSON and translates its output into structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). Phone permission responses are not yet implemented.
+A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat view. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI using streaming JSON and translates its output into structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). When the agent asks before it acts, the owner answers from the phone: see [Phone approvals](#phone-approvals).
 
 The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay followed by live events and accepts messages and cancellation. Messages sent during a turn wait in a bounded queue. Reconnection replaces the view with stored history. The `chat_events` table retains up to 5,000 events per session; older events are removed as new ones arrive. Event contents may include prompts, agent output, and tool summaries, so protect the database and backups accordingly.
 
 Audit records include `chat.start`, `chat.message`, `chat.tool_use`, and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
+
+## Phone approvals
+
+An agent that must ask before it acts is paused until the owner answers, and the owner can answer from the phone.
+
+**Which sessions ask.** `pair` and `own` chat sessions ask for everything their permission mode does not allow: `--permission-mode manual`, with the host answering (`--permission-prompts host --permission-prompt-tool stdio`). `own` also has its edit and write tools removed. `draft` chat sessions keep `--permission-mode acceptEdits`, which accepts file edits inside the clone, and now also ask the host for the rest (a shell command, a tool that is not allowed by default), where #21 gave them `--permission-prompts none` and the runner denied those without asking anyone. An approval never makes a session more autonomous: the runner answers a request only with `allow` for that one call or `deny`, never with a permission update, so nothing is remembered. A flag that changes the mode or the prompts is still refused in every mode (`agent-runner/runner.mjs`, `deploy/tests/test_deploy.py`). A `draft` chat starts without a viewer, so its requests wait for the phone, and time out as denied (below) if nobody comes.
+
+**What happens.** The runner prints a `permission_request` (its own request id, the tool, an input summary, and what the owner decides on: `command`, `file_path`, `diff`). Holt removes credentials from every part, cuts each to a size, and stores one row in `approvals` (migration `0012_approvals.sql`) with Holt's own id (`apr_` and 24 hex digits), the session, the runner's request id (unique within the session, so the same request is never stored twice), the tool, the cleaned summary and display, the SHA-256 of the cleaned input (`input_hash`, the same hash `chat.tool_use` records, so the two rows can be joined), whether the input mentions what the guard blocks, the times, and status `pending`. The event in the chat carries the approval's id, and every viewer of `/ws/chat/:sessionId` is sent an `approval` frame. The `replay` frame of a new or reconnected viewer lists the session's approvals with their current status, so a card never shows a button for a request that was answered or has expired, and a socket that dropped mid-request shows the pending card again.
+
+**The notification.** Holt sends one ntfy notification for each request, titled `Approval needed`, with `Click` set to `<public_origin>/work/<session id>/chat#approval-<approval id>` (a terminal session: `/work/<session id>#approval-<approval id>`). The text is the tool's name and the project only, such as `Bash in o/r#7`: never the command, a path or any input. Unlike `Session waiting for you`, it is sent also while a browser is attached, because a locked phone or a tab in the background still holds a socket open for a while. Approval notifications have a budget of their own and never count against the hourly limit of routine ones (`waiting`, `finished`: 30): a session may push up to 3 in a minute and the box up to 60 in an hour, so a busy `pair` or `own` session, or an agent that hammers `POST /internal/permission-request`, cannot use up the `waiting` and `finished` notifications of the others. A request over its limit sends no push (the notifier counts it as throttled or dropped), and its card is on the screen all the same.
+
+**Answering.** `POST /api/approvals/:id` with `{"decision": "approve" | "deny", "message"?, "sessionId"?}` (up to 500 characters of message, kept only for a denial). It is behind the same sign-in, tailnet identity and `Origin` rules as every other route: `401` with no cookie, `403` for a wrong or missing `Origin`, and nothing is decided. The 12-hour fresh-cookie rule of the owner shell and Publish is not asked: an answer can only let the agent act inside its clone and under the guard. `sessionId`, when sent, must be the session the request belongs to; one that is not answers `404`, as an unknown id does, and the web app always sends it.
+
+| Answer | When                                                                                                                                                                                                                                                  |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `200`  | decided: the row changes in one statement (`WHERE status = 'pending'`), the audit row `approval.decided` is written in the same transaction, then the runner is sent `permission_response {id, allow, message?}` and every viewer an `approval` frame |
+| `404`  | no such approval, or it belongs to another session                                                                                                                                                                                                    |
+| `409`  | already approved or denied; nothing is sent to the runner                                                                                                                                                                                             |
+| `410`  | expired, including one past its time that no timer has swept yet (it is expired at that moment), or one whose agent is gone (its runner ended, or its input can no longer be written to)                                                              |
+| `502`  | the answer was recorded and then could not be handed to the agent: it is withdrawn (the row becomes `expired`, `The agent did not receive the answer`, and `approval.resumed` is written with `delivered: false`), never left standing as an approval |
+| `503`  | the audit log cannot be written: nothing is decided                                                                                                                                                                                                   |
+
+An approval is valid for its exact request and session, once: the id is made by Holt and unguessable, the row names its session, and the runner ignores a `permission_response` for an id it is not waiting for.
+
+**Time and failure always deny.** A request not answered within `sessions.approval_timeout_minutes` (default 30) is denied: the runner is sent `permission_response {id, allow: false, message: "Approval timed out"}`, the row becomes `expired` and the viewers are told. If the chat socket drops, the request stays `pending` and the runner keeps waiting; it is never approved on its own. If Holt is down, the runner is waiting on a pipe that ends with it. A restart of Holt ends the runners (their pipes close), so at start the requests of the last run are closed as `expired` with the note `Holt restarted`: nothing is ever approved, and nobody can answer a runner that is gone. A request whose runner ended while it waited is closed the same way (`The agent ended`). More than 20 requests pending in one session are denied without being asked (requests that ran out of time are expired first, so they do not count).
+
+**A request ends with its turn.** The runner drops its pending requests when the owner presses Stop (`cancel`), when a turn ends (`result`) and when Claude Code withdraws one (`control_cancel_request`, which the runner turns into a `permission_cancelled` line). Holt closes the same requests, as `expired` (`The turn was stopped`, `The turn ended`, `The agent cancelled the request`) and sends the agent nothing, so a card never keeps buttons for a request the agent will no longer hear and a late tap gets `410` with no `approval.decided` or `approval.resumed` row. The agent's next `permission_request` is not credited as the agent going on: `resume_ms` ends at its next tool call, tool result, message or end of turn. Before it records an answer, Holt checks that the runner's input can still be written to.
+
+**The guard still applies.** If the input mentions what the guard blocks (a `gh` write such as `gh pr create`, `gh issue comment` or `gh api -X POST`, or `git push`; the same words `deploy/files/holt-guard-hook`'s guard reads, `server/src/approvals/guard-note.ts`), the card says `the guard will block this`. The note reads a call as `guard.py --profile agent` does, by tool: a shell tool as text (every `gh` write word including `delete-asset`, `mark-template` and the `item-` and `field-` words of `gh project`, `git push`, `sudo`, `socat` and `nc -U`, remote and URL rewrites, `curl`, `wget`, `httpie` and `xh` writes to a GitHub host, and Holt's folders, also with quote marks and backslashes taken out, as in `g'i't pu\sh`), a file tool by the paths it names only (a document that mentions `git push` is not flagged), and any other tool by its name and every string of its input. `server/tests/boundaries/guard-note-parity.test.ts` runs the real guard on the same calls and requires the two to agree. Approving cannot get past the guard, which runs on the tool call before the answer is acted on, and Holt's own user split (no GitHub write login or key) is the other barrier. The note is only to save the owner a pointless tap, so it flags a harmless mention too.
+
+**The card.** `web/src/components/ApprovalCard.tsx` shows a shell command in a monospace block, a file edit as its path and a coloured diff, a read as its path, and any other tool by name and cleaned summary, all as text (`<b>x</b>` and `</pre>` are shown as those characters). It has **Approve once**, **Deny** and **Deny with message**; there is no approve-all and nothing is remembered. A request that was cut anywhere (by the hook, by the runner's own cap or by Holt's limits on the command, path and diff, or on the summary when it is all there is to read) has `truncated: true`: the card says `This request was truncated and is not shown in full — inspect in the terminal or deny.` and **Approve once** is disabled, while **Deny** and **Deny with message** still work, so nobody approves text they cannot read. When decided or expired, the buttons are replaced by `Approved`, `Denied` or `Expired`, and a `409` or `410` answer updates the card to what the request really is. It has the anchor `id="approval-<id>"` and scrolls to itself when the address ends in `#approval-<id>`.
+
+**Audit.** `approval.requested` (the tool, `input_sha256`, the source, the guard flag), `approval.decided` (the tool, `input_sha256`, the decision, the device, `time_to_decide_ms`), `approval.expired` (the reason and how long it waited), `approval.refused` (a decision that changed nothing, with the reason) and `approval.resumed`, which records how long the answer took to reach the agent and for the agent to go on: `dispatch_ms` is the time from Holt receiving the tap to writing the answer to the runner, and `resume_ms` the time to the agent's next output (a tool result or a message), written when that output arrives. Neither the command, a path, a diff nor the owner's message is ever written.
+
+### Terminal sessions
+
+Whether a terminal session can be answered from the phone depends on Claude Code, so this was checked before it was built, against the hooks documentation (`https://code.claude.com/docs/en/hooks.md`, read 2026-12-17) and the installed `claude 2.1.346`. Findings:
+
+- `PermissionRequest` is a hook event that "runs when Claude Code is about to ask you for permission to use a tool" and receives `tool_name` and `tool_input` on standard input.
+- A command hook answers by printing `{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow" | "deny", "message"?: ..., "interrupt"?: ...}}}` and exiting `0`. The field names matter: `permissionDecision` and `permissionDecisionReason` belong to `PreToolUse`, not to this event, and `claude 2.1.346` names `hookSpecificOutput.decision: {"behavior": ...}` for it in its own validation text. Exit code `2` is not read as a decision on this event; a hook that fails, times out or prints nothing gives no decision and Claude Code asks in the terminal as usual (`onFailure: "block"` would make a failure a denial; Holt does not set it).
+- It runs after `PreToolUse`, so a call the guard hook blocks never reaches it, and a hook cannot approve what a deny rule refuses.
+- A hook's `timeout` can be set per hook (the default is 600 seconds for a command hook).
+
+So the permission hook is wired. `holt-hook PermissionRequest` first reports the event as before (the session is `waiting`), then sends `POST /internal/permission-request` on `agent.sock` with `{session_id, tool_name, tool_input}` (cut so it fits in 120 KiB; a cut is marked `…[truncated]` and sent as `"truncated": true`, which makes the card deny-only) and waits up to 5 minutes. A waiting hook holds one of the 32 connections of `agent.sock`, so at most 2 hooks of one session and 12 in all wait at once; a request over either limit is answered `none` at once and the terminal asks as it always did, so the `Activity`, `Notification` and `Stop` hooks of every session always find a connection. When a session ends, its pending requests expire and its hooks are let go. Holt stores the request (source `terminal`) and sends the same `Approval needed` notification; the card is on the session's page (`/work/<id>#approval-<id>`, read again every 3 seconds while the session is alive), because a terminal session has no chat. When the owner answers, Holt answers the hook `{"decision": "allow" | "deny", "message"?}` and the hook prints Claude Code's decision. In every other case the hook prints nothing and exits `0`, and the terminal asks as it always did:
+
+| Case                                                                                                                  | Hook prints  | Row                                       |
+| --------------------------------------------------------------------------------------------------------------------- | ------------ | ----------------------------------------- |
+| the owner approves or denies within 5 minutes                                                                         | the decision | `approved` or `denied`                    |
+| no answer in 5 minutes (Holt answers `none` at 300 s, the hook's socket gives up at 310 s and the whole run at 315 s) | nothing      | `expired`, `Approval timed out`           |
+| Holt is down, restarted, or the socket is lost                                                                        | nothing      | stays `pending`, closed at the next start |
+| the hook was cut off (its alarm, or Claude Code's `timeout` of 330 s)                                                 | nothing      | `expired`, `The terminal stopped waiting` |
+| the session ends while the hook waits                                                                                 | nothing      | `expired`, `The session ended`            |
+| Holt stops while the hook waits (every waiting hook is answered `none` first)                                         | nothing      | stays `pending`, closed at the next start |
+| more than 2 hooks of one session, or 12 in all, are already waiting                                                   | nothing      | none (not kept)                           |
+| a chat session (it asks through its own chat)                                                                         | nothing      | none                                      |
+
+`deploy/provision.sh` gives the `PermissionRequest` hook a `timeout` of 330 seconds and every other Holt hook 5. The hook still has no `onFailure: block`, and it never allows anything on its own: an error, a refusal or silence all end in the terminal's own prompt. While it waits the one tool call is held, as it would be at the terminal's prompt.

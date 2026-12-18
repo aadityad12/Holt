@@ -161,6 +161,30 @@ describe("no token leaves Holt", () => {
     expect(hook.status).toBe(200);
     seen.push({ what: "agent event", text: hook.body });
 
+    // The agent's own name for its tool is token-shaped (a prompt-injected agent can call
+    // its tool anything), and it asks to be allowed: the hook waits for the owner.
+    const asked = overSocket(
+      app.agentSocket,
+      "POST",
+      "/internal/permission-request",
+      { "content-type": "application/json", authorization: `Bearer ${sessionToken}` },
+      JSON.stringify({
+        session_id: first,
+        tool_name: `mcp__${credentials.githubDispatch}__${STRAYS[0]}__${sessionToken}`,
+        tool_input: { command: `echo ${leak()}` },
+      }),
+    );
+    for (let waited = 0; waited < 300; waited += 1) {
+      if ((app.server.db.prepare("SELECT 1 FROM approvals").all() as unknown[]).length > 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await send("GET", `/api/sessions/${first}/approvals`);
+    seen.push({
+      what: "table approvals (the request, before the session is cleaned up)",
+      text: JSON.stringify(app.server.db.prepare("SELECT * FROM approvals").all()),
+    });
+    expect(app.server.db.prepare("SELECT tool FROM approvals").all()).toHaveLength(1);
+
     // GitHub, ntfy and git fail.
     dispatchFails = true;
     await app.runsPoller.pollNow();
@@ -250,6 +274,13 @@ describe("no token leaves Holt", () => {
       confirmKey: "o/r#1",
     });
     expect(cleaned.statusCode, cleaned.body).toBe(200);
+    // The session is over: the hook that waited is let go with nothing to say.
+    const answered = await Promise.race([
+      asked,
+      new Promise<undefined>((resolve) => setTimeout(resolve, 5000)),
+    ]);
+    expect(answered?.status).toBe(200);
+    seen.push({ what: "the answer to the permission request", text: answered?.body ?? "" });
     const history = await send("GET", "/api/history");
     const [entry] = history.json<{ entries: { id: number }[] }>().entries;
     const shown = await send("GET", `/api/history/${entry!.id}/transcript`);

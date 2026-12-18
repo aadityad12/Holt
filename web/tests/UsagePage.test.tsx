@@ -7,7 +7,7 @@ import { App } from "../src/App.js";
 const okStatus = async () => ({
   version: "0.1.0",
   uptime_seconds: 10,
-  database: { state: "ok" as const, schema_version: 12 },
+  database: { state: "ok" as const, schema_version: 13 },
 });
 
 function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {

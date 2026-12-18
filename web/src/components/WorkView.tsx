@@ -24,6 +24,7 @@ import { ChatView } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
+import { SessionApprovals } from "./SessionApprovals.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
 
 /** How often an active session's state is read again. */
@@ -379,6 +380,15 @@ export function WorkView({
       <div className="work-columns">
         {session === null ? null : renderPanel(session)}
         <div className="card work-terminals">
+          {/* A terminal session has no chat to ask in: its requests for approval are here. */}
+          {session === null || chat ? null : (
+            <SessionApprovals
+              key={sessionId}
+              sessionId={sessionId}
+              active={isActiveSessionStatus(session.status)}
+              onUnauthorized={onUnauthorized}
+            />
+          )}
           {notChat ? (
             <p className="work-notice" role="status">
               This session is a terminal session, so it has no chat.

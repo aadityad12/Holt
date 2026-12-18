@@ -52,6 +52,8 @@ export interface FullAppOptions {
   providers?: HoltConfig["providers"];
   /** Settings of the sessions (poll and check intervals, timeouts). */
   sessions?: Partial<HoltConfig["sessions"]>;
+  /** How long a request for approval waits for the owner, in milliseconds. */
+  approvalTimeoutMs?: number;
 }
 
 export interface FullApp {
@@ -206,6 +208,9 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     agentctl: clones.runner,
     sessionRunner: runner,
     chatLauncher: chat,
+    ...(options.approvalTimeoutMs === undefined
+      ? {}
+      : { approvalTimeoutMs: options.approvalTimeoutMs }),
     ptyFactory: terminalPty,
     ownerPtyFactory: ownerPty,
     briefingsSourceDir,

@@ -707,9 +707,14 @@ step_claude_settings() {
   # (UserPromptSubmit, PostToolUse). holt-hook does nothing in any Claude Code
   # that has no HOLT_SESSION_TOKEN (the owner's own), always exits 0, and has no
   # onFailure: block, so it can never hold the agent up.
+  #
+  # PermissionRequest is the one that waits: holt-hook puts the request to the owner's
+  # phone and waits up to 5 minutes (PERMISSION_WAIT_SECONDS) for an allow or a deny. Its
+  # timeout is a little longer than that wait. A timeout is no decision (Claude Code then
+  # asks in the terminal), and without onFailure: block it is never a denial either.
   jq --arg runner "$GUARD_RUNNER" --arg hook "$HOLT_HOOK" '
-    def holt($event; $matcher):
-      [{hooks: [{type: "command", command: ($hook + " " + $event), timeout: 5}]}
+    def holt($event; $matcher; $timeout):
+      [{hooks: [{type: "command", command: ($hook + " " + $event), timeout: $timeout}]}
         + (if $matcher == "" then {} else {matcher: $matcher} end)];
     .permissions = {"disableBypassPermissionsMode": "disable"}
     | .hooks.PreToolUse |= map(.hooks |= map(
@@ -718,11 +723,11 @@ step_claude_settings() {
         else .
         end
       ))
-    | .hooks.Notification = ((.hooks.Notification // []) + holt("Notification"; ""))
-    | .hooks.PermissionRequest = ((.hooks.PermissionRequest // []) + holt("PermissionRequest"; ""))
-    | .hooks.Stop = ((.hooks.Stop // []) + holt("Stop"; ""))
-    | .hooks.UserPromptSubmit = ((.hooks.UserPromptSubmit // []) + holt("Activity"; ""))
-    | .hooks.PostToolUse = ((.hooks.PostToolUse // []) + holt("Activity"; "*"))
+    | .hooks.Notification = ((.hooks.Notification // []) + holt("Notification"; ""; 5))
+    | .hooks.PermissionRequest = ((.hooks.PermissionRequest // []) + holt("PermissionRequest"; ""; 330))
+    | .hooks.Stop = ((.hooks.Stop // []) + holt("Stop"; ""; 5))
+    | .hooks.UserPromptSubmit = ((.hooks.UserPromptSubmit // []) + holt("Activity"; ""; 5))
+    | .hooks.PostToolUse = ((.hooks.PostToolUse // []) + holt("Activity"; "*"; 5))
   ' "$GUARD_DIR/settings.agent.json" >"$TMP_DIR/managed-guard.json"
   ensure_file "$TMP_DIR/managed-guard.json" "$MANAGED_SETTINGS_FILE" root root 0644
 }

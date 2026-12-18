@@ -22,7 +22,7 @@ const jsonBodies = {
   "/api/status": {
     version: "0.1.0",
     uptime_seconds: 65,
-    database: { state: "ok", schema_version: 10 },
+    database: { state: "ok", schema_version: 13 },
   },
   "/api/scout": {
     generated_at: "2026-12-03T00:00:00Z",
@@ -172,6 +172,13 @@ await preview({
             res.statusCode = 200;
             res.setHeader("content-type", "text/plain; charset=utf-8");
             res.end(textBodies[pathname]);
+            return;
+          }
+          if (
+            req.method === "GET" &&
+            /^\/api\/sessions\/holt-[0-9a-f]{8}\/approvals$/.test(pathname)
+          ) {
+            answer(res, 200, "application/json", JSON.stringify({ approvals: [] }));
             return;
           }
           if (pathname.startsWith("/api/usage/session/")) {
