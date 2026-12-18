@@ -1,6 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
+import { holtLogo } from "../brand.js";
 import { markup } from "../html.js";
 import { PairingLimiter, redeemPairingCode, type RedeemResult } from "./pairing.js";
 import { peerOf } from "./rules.js";
@@ -122,6 +123,7 @@ export function renderPairPage(): string {
 <script src="/pair.js" defer></script>
 </head>
 <body>
+${holtLogo}
 <h1>Pair this device</h1>
 <p>On the mini PC, run <code>sudo -u holt holt-admin pair</code> and enter the code it prints. A code works once, for 5 minutes.</p>
 <form id="pair" method="post" action="/api/pair">

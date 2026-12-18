@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 213 104" fill="#162d53" role="img" aria-label="Holt — Cove">
+  <title>Holt — Cove</title>
+  <path d="M6 14H23V43H53V14H70V90H53V58H23V90H6Z"/>
+  <g fill="#325dd3" transform="translate(71 20) scale(.67)">
+    <path fill-rule="evenodd" d="M108 56C109 87 86 108 59 108A48 48 0 1 1 73 14Q77 7 84 11Q89 13 88 20Q98 25 101 33L102 34Q102 43 112 44Q106 54 94 54Q85 55 75 48C51 32 30 57 44 77C59 95 93 83 108 56ZM87 33a3.4 3.4 0 1 0 6.8 0a3.4 3.4 0 1 0-6.8 0ZM92 44L101 51L105 48Z"/>
+    <path d="M106 36Q116 35 113 41Q107 41 106 36Z"/>
+  </g>
+  <path d="M151 10H167V90H151ZM181 17H197V31H209V44H197V69Q197 80 209 76V89Q181 96 181 71V44H173V31H181Z"/>
+</svg>

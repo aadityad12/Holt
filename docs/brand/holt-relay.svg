@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 104" fill="#242339" role="img" aria-label="Holt — Relay">
+  <title>Holt — Relay</title>
+  <g fill="none" stroke="#6955ce" stroke-width="11" stroke-linecap="round">
+    <path d="M12 18H27C51 18 43 52 67 52H87M12 52H35M12 86H27C51 86 43 52 67 52"/>
+  </g>
+  <circle cx="87" cy="52" r="12" fill="#6955ce"/>
+  <path d="M116 23H130V45H155V23H169V81H155V58H130V81H116Z"/>
+  <path fill-rule="evenodd" d="M208 22C249 22 249 82 208 82C167 82 167 22 208 22ZM208 35C186 35 186 69 208 69C230 69 230 35 208 35Z"/>
+  <path d="M247 23H261V69H289V81H247ZM282 23H335V36H316V81H302V36H282Z"/>
+</svg>

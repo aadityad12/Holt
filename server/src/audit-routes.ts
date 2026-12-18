@@ -8,6 +8,7 @@ import {
   type AuditRow,
 } from "./audit.js";
 import type { Db } from "./db.js";
+import { holtLogo } from "./brand.js";
 import { escapeHtml, markup, type SafeHtml } from "./html.js";
 
 /** Rows per page when no limit is given. */
@@ -262,6 +263,7 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 <style>${STYLE}</style>
 </head>
 <body>
+${holtLogo}
 <h1>Audit log</h1>
 <form method="get" action="/audit">
 <label>Action starts with <input name="action" value="${query.action}" maxlength="64"></label>
