@@ -22,7 +22,7 @@ const jsonBodies = {
   "/api/status": {
     version: "0.1.0",
     uptime_seconds: 65,
-    database: { state: "ok", schema_version: 14 },
+    database: { state: "ok", schema_version: 15 },
   },
   "/api/scout": {
     generated_at: "2026-12-03T00:00:00Z",

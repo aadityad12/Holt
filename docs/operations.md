@@ -1484,6 +1484,17 @@ puts the connection to sleep, and a "waiting for you" message can arrive minutes
 late, or when you next wake the phone. Instant delivery also stops while the phone
 is offline or Tailscale is off.
 
+### Subscription limit alerts
+
+Set a phone alert threshold on **Usage & Cost → Subscription limits**. Each
+provider and window defaults to 80% and can have a second threshold. Holt tries
+once per threshold and reset, recording the attempt in SQLite so restarts do not
+repeat it. Readings more than 30 minutes old, windows already reset, and manual
+readings with an inferred reset do not generate a push. Limit alerts have their
+own budget of 30 attempts per hour. ntfy failures are logged while collection
+continues. The push shows the provider, window, used percentage and UTC reset
+time. A tap opens `/usage/limits`.
+
 ### Check
 
 `deploy/verify-boundary.sh` checks that `/run/holt` is `0711 holt:holt` and

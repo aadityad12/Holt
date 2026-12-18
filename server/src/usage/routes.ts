@@ -1,5 +1,9 @@
 import {
   isSessionId,
+  limitAlertRequestSchema,
+  limitPlanRequestSchema,
+  limitsResponseSchema,
+  manualLimitRequestSchema,
   usageByKeyResponseSchema,
   usageResponseSchema,
   usageSessionResponseSchema,
@@ -8,6 +12,14 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import type { Db } from "../db.js";
+import { queryLimits } from "../limits/analysis.js";
+import {
+  saveLimitPlan,
+  saveLimitSettings,
+  storeManualLimit,
+  type LimitSnapshot,
+} from "../limits/store.js";
+import { redactText } from "../redact.js";
 import { isAgentSocketRequest } from "../sessions/channel.js";
 import { MAX_USAGE_TS_MS } from "./ingest.js";
 import { isValidIsoDate, type PriceCatalog } from "./prices.js";
@@ -24,6 +36,7 @@ export interface UsageServices {
   catalog: PriceCatalog;
   audit: AuditFn;
   now?: () => number;
+  onLimits?: (snapshots: readonly LimitSnapshot[]) => void;
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
 
@@ -88,9 +101,41 @@ function contextOf(request: FastifyRequest): { actor: string; peer: string } {
   };
 }
 
+const missingAudit = new Error("limit audit write failed");
+
+function auditedLimitWrite(
+  options: UsageServices,
+  request: FastifyRequest,
+  action: string,
+  provider: string,
+  write: () => { saved: boolean; detail: Record<string, unknown> } | null,
+): { saved: boolean } | null | undefined {
+  try {
+    return options.db
+      .transaction(() => {
+        const result = write();
+        if (result === null) return null;
+        if (
+          !options.audit({
+            ...contextOf(request),
+            action,
+            target: provider,
+            result: "ok",
+            detail: result.detail,
+          }).ok
+        )
+          throw missingAudit;
+        return { saved: result.saved };
+      })
+      .immediate();
+  } catch (error) {
+    if (error === missingAudit) return undefined;
+    throw error;
+  }
+}
+
 /**
- * Registers `/api/usage`, `/api/usage/session/:id`, `/api/usage/by-key`, and `/api/usage.csv`
- * inside the sign-in-protected `/api` scope.
+ * Registers the usage meter and limit tracker in the sign-in-protected `/api` scope.
  */
 export function registerUsageApi(api: FastifyInstance, options: UsageRouteOptions): void {
   const isAgentRequest = options.isAgentRequest ?? isAgentSocketRequest;
@@ -102,6 +147,82 @@ export function registerUsageApi(api: FastifyInstance, options: UsageRouteOption
     return undefined;
   };
   const hooks = [refuseForeignOrigin(options.publicOrigin), refuseAgentRead];
+
+  api.get("/usage/limits", { onRequest: hooks }, async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+    return limitsResponseSchema.parse(queryLimits(options.db, options.catalog, now()));
+  });
+
+  api.post("/usage/limits/snapshots", { onRequest: hooks }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const parsed = manualLimitRequestSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid snapshot." });
+    const input = parsed.data;
+    let snapshot: LimitSnapshot | undefined;
+    const result = auditedLimitWrite(
+      options,
+      request,
+      "usage.limit_snapshot",
+      input.provider,
+      () => {
+        const stored = storeManualLimit(options.db, input, now());
+        if (stored === null) return null;
+        snapshot = stored.latest;
+        return { saved: stored.saved, detail: { window: input.window, saved: stored.saved } };
+      },
+    );
+    if (result === null) {
+      return reply
+        .code(400)
+        .send({ error: "Observation and reset times must fit the selected window." });
+    }
+    if (result === undefined)
+      return reply.code(503).send({ error: "Unable to record audit entry." });
+    if (snapshot !== undefined) options.onLimits?.([snapshot]);
+    return result;
+  });
+
+  api.put("/usage/limits/plan", { onRequest: hooks }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const parsed = limitPlanRequestSchema.safeParse(request.body);
+    if (!parsed.success || redactText(parsed.data.name) !== parsed.data.name) {
+      return reply
+        .code(400)
+        .send({ error: "Enter a short plan name, a valid date and a USD price." });
+    }
+    const plan = parsed.data;
+    const result = auditedLimitWrite(options, request, "usage.limit_plan", plan.provider, () => {
+      saveLimitPlan(options.db, plan);
+      return { saved: true, detail: { effective_date: plan.effective_date } };
+    });
+    return result ?? reply.code(503).send({ error: "Unable to record audit entry." });
+  });
+
+  api.put("/usage/limits/alerts", { onRequest: hooks }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const parsed = limitAlertRequestSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply.code(400).send({ error: "Enter thresholds from 1 to 99 in increasing order." });
+    const settings = parsed.data;
+    const result = auditedLimitWrite(
+      options,
+      request,
+      "usage.limit_alert_settings",
+      settings.provider,
+      () => {
+        saveLimitSettings(options.db, settings);
+        return {
+          saved: true,
+          detail: {
+            window: settings.window,
+            threshold: settings.threshold,
+            second_threshold: settings.second_threshold,
+          },
+        };
+      },
+    );
+    return result ?? reply.code(503).send({ error: "Unable to record audit entry." });
+  });
 
   api.get<{ Querystring: { from?: string; to?: string } }>(
     "/usage",

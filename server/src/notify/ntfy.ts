@@ -9,6 +9,12 @@
  * Sending is best effort. A failure is logged (redacted) and returned, and
  * nothing that called `notify` waits for ntfy or fails because of it.
  */
+import {
+  LIMIT_PROVIDER_NAMES,
+  LIMIT_WINDOW_NAMES,
+  type LimitProvider,
+  type LimitWindow,
+} from "@holt/shared";
 import { scrubName } from "../chat/sanitize.js";
 import { bearerAuthorization, ntfyUrl, type FetchLike, type Secret } from "../credentials.js";
 
@@ -26,6 +32,8 @@ export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 export const SESSION_KIND_INTERVAL_MS = 60_000;
 /** Routine session notifications (`waiting`, `finished`) that may be sent in one hour. */
 export const MAX_PER_HOUR = 30;
+/** Subscription alerts have their own hourly budget. Each threshold also has a durable claim. */
+export const MAX_LIMIT_ALERTS_PER_HOUR = 30;
 /**
  * Notifications of requests for approval have a budget of their own, so a session that asks
  * a lot (or an agent that hammers the permission route) can never use up the `waiting` and
@@ -44,6 +52,7 @@ export const CRITICAL_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Se
 ]);
 const HOUR_MS = 3_600_000;
 const REQUEST_TIMEOUT_MS = 5_000;
+const utcWeekday = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
 
 interface Template {
   title: string;
@@ -123,6 +132,13 @@ export interface NotifyRequest {
   approval?: { id: string; tool: string; source: "chat" | "terminal" };
 }
 
+export interface LimitNotification {
+  provider: LimitProvider;
+  window: LimitWindow;
+  used_percent: number;
+  resets_at: number;
+}
+
 export type NotifyOutcome =
   /** ntfy accepted it. */
   | "sent"
@@ -169,6 +185,7 @@ export class NtfyNotifier {
   private sentAt: number[] = [];
   /** When the approval notifications of the last hour were sent. */
   private approvalSentAt: number[] = [];
+  private limitSentAt: number[] = [];
   /** When each session's approval notifications of the last window were sent. */
   private readonly approvalBySession = new Map<string, number[]>();
   private readonly pending = new Set<Promise<unknown>>();
@@ -201,12 +218,20 @@ export class NtfyNotifier {
 
   /** Never rejects. */
   notify(request: NotifyRequest): Promise<NotifyOutcome> {
-    const work = this.send(request).catch((error: unknown): NotifyOutcome => {
+    return this.track(this.send(request), request.kind);
+  }
+
+  notifyLimit(snapshot: LimitNotification): Promise<NotifyOutcome> {
+    return this.track(this.sendLimit(snapshot), "subscription_limit");
+  }
+
+  private track(
+    pending: Promise<NotifyOutcome>,
+    kind: NotificationKind | "subscription_limit",
+  ): Promise<NotifyOutcome> {
+    const work = pending.catch((error: unknown): NotifyOutcome => {
       this.counts.failed += 1;
-      this.options.logger.warn(
-        { err: error, kind: request.kind },
-        "a notification could not be sent",
-      );
+      this.options.logger.warn({ err: error, kind }, "a notification could not be sent");
       return "failed";
     });
     this.pending.add(work);
@@ -289,10 +314,7 @@ export class NtfyNotifier {
   }
 
   private async send(request: NotifyRequest): Promise<NotifyOutcome> {
-    const { token, topic } = this.options;
-    if (topic === "" || token === undefined) {
-      return "disabled";
-    }
+    if (!this.enabled) return "disabled";
     const refused = this.admit(request);
     if (refused !== undefined) {
       return refused;
@@ -306,6 +328,52 @@ export class NtfyNotifier {
       request.approval === undefined || request.sessionId === undefined
         ? work
         : `${work}${request.approval.source === "chat" ? "/chat" : ""}#approval-${encodeURIComponent(request.approval.id)}`;
+    return this.deliver(
+      request.kind,
+      template,
+      click,
+      template.text(
+        request.key,
+        request.approval === undefined ? undefined : plainTool(request.approval.tool),
+      ),
+    );
+  }
+
+  private async sendLimit(snapshot: LimitNotification): Promise<NotifyOutcome> {
+    if (!this.enabled) return "disabled";
+    const now = this.now();
+    this.limitSentAt = this.limitSentAt.filter((at) => now - at < HOUR_MS);
+    if (this.limitSentAt.length >= MAX_LIMIT_ALERTS_PER_HOUR) {
+      this.counts.dropped += 1;
+      this.options.logger.warn(
+        { kind: "subscription_limit", limit: MAX_LIMIT_ALERTS_PER_HOUR },
+        "a notification was dropped: the hourly limit for subscription alerts is reached",
+      );
+      return "dropped";
+    }
+    this.limitSentAt.push(now);
+    const reset = new Date(snapshot.resets_at * 1_000);
+    const time = reset.toISOString().slice(11, 16);
+    const weekday = snapshot.window === "7d" ? `${utcWeekday.format(reset)} ` : "";
+    const provider = LIMIT_PROVIDER_NAMES[snapshot.provider];
+    const window = LIMIT_WINDOW_NAMES[snapshot.window];
+    const percent = String(Number(snapshot.used_percent.toFixed(2)));
+    return this.deliver(
+      "subscription_limit",
+      { title: "Subscription limit", priority: "default", tags: "bar_chart" },
+      `${this.options.publicOrigin}/usage/limits`,
+      `${provider} ${window} window at ${percent}%, resets ${weekday}${time} UTC`,
+    );
+  }
+
+  private async deliver(
+    kind: NotificationKind | "subscription_limit",
+    template: Pick<Template, "title" | "priority" | "tags">,
+    click: string,
+    body: string,
+  ): Promise<NotifyOutcome> {
+    const { token, topic } = this.options;
+    if (token === undefined || topic === "") return "disabled";
     try {
       const response = await this.fetchFn(
         ntfyUrl(this.options.baseUrl, `/${encodeURIComponent(topic)}`),
@@ -320,10 +388,7 @@ export class NtfyNotifier {
             Tags: template.tags,
             Click: click,
           },
-          body: template.text(
-            request.key,
-            request.approval === undefined ? undefined : plainTool(request.approval.tool),
-          ),
+          body,
           cache: "no-store",
           redirect: "error",
           signal: AbortSignal.timeout(this.options.timeoutMs ?? REQUEST_TIMEOUT_MS),
@@ -333,7 +398,7 @@ export class NtfyNotifier {
       if (response.status !== 200) {
         this.counts.failed += 1;
         this.options.logger.warn(
-          { kind: request.kind, status: response.status },
+          { kind, status: response.status },
           "ntfy did not accept a notification",
         );
         return "failed";
@@ -342,7 +407,7 @@ export class NtfyNotifier {
       return "sent";
     } catch (error) {
       this.counts.failed += 1;
-      this.options.logger.warn({ err: error, kind: request.kind }, "ntfy could not be reached");
+      this.options.logger.warn({ err: error, kind }, "ntfy could not be reached");
       return "failed";
     }
   }

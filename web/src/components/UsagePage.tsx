@@ -284,6 +284,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
       <h1 id="usage-heading" className="page-title">
         Usage &amp; Cost
       </h1>
+      <Link to="/usage/limits">Subscription limits</Link>
       <p className="page-lead usage-disclaimer" role="note">
         {data?.disclaimer ?? USAGE_ESTIMATE_NOTICE}
       </p>

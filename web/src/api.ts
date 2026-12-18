@@ -4,6 +4,8 @@ import {
   approvalsResponseSchema,
   cleanupResponseSchema,
   historyResponseSchema,
+  limitMutationResponseSchema,
+  limitsResponseSchema,
   ownerShellRefusalSchema,
   ownerShellResponseSchema,
   pendingResponseSchema,
@@ -27,6 +29,10 @@ import {
   type CleanupResponse,
   type DecideApprovalRequest,
   type HistoryResponse,
+  type LimitAlertRequest,
+  type LimitPlanRequest,
+  type LimitsResponse,
+  type ManualLimitRequest,
   type OwnerShellRefusal,
   type OwnerShellResponse,
   type PendingResponse,
@@ -441,3 +447,24 @@ export async function fetchUsageByKey(
     ...options,
   });
 }
+
+export async function fetchLimits(options: FetchStatusOptions = {}): Promise<LimitsResponse> {
+  return apiRequest("/api/usage/limits", { schema: limitsResponseSchema, ...options });
+}
+
+export async function saveLimit(
+  change: LimitChange,
+  options: FetchStatusOptions = {},
+): Promise<{ saved: boolean }> {
+  return apiRequest(`/api/usage/limits/${change.path}`, {
+    ...options,
+    method: change.path === "snapshots" ? "POST" : "PUT",
+    json: change.input,
+    schema: limitMutationResponseSchema,
+  });
+}
+
+export type LimitChange =
+  | { path: "snapshots"; input: ManualLimitRequest }
+  | { path: "plan"; input: LimitPlanRequest }
+  | { path: "alerts"; input: LimitAlertRequest };

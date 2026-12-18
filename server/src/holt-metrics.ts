@@ -1,7 +1,16 @@
-import { isProviderName, SESSION_MODES, type SessionMode } from "@holt/shared";
+import {
+  isProviderName,
+  LIMIT_PROVIDERS,
+  LIMIT_WINDOWS,
+  SESSION_MODES,
+  type LimitProvider,
+  type LimitWindow,
+  type SessionMode,
+} from "@holt/shared";
 import { AUDIT_RESULTS, hasAuditTable, type AuditResult } from "./audit.js";
 import type { Db } from "./db.js";
 import { ACT_CONTRACT } from "./dispatch/contract.js";
+import { latestLimits } from "./limits/store.js";
 import { MetricsRegistry } from "./metrics/registry.js";
 import type { UsageIngestSummary } from "./usage/ingest.js";
 import { loadPriceCatalog, priceForRecord, type PriceCatalog } from "./usage/prices.js";
@@ -23,6 +32,7 @@ export interface HoltMetricsSources {
   documentRunsRunning?: () => number;
   lastSyncTimestampSeconds?: () => number;
   priceCatalog?: PriceCatalog;
+  now?: () => number;
 }
 
 export interface StartToFirstOutputObservation {
@@ -38,6 +48,7 @@ export interface HoltMetrics {
   recordInputToEcho(durationSeconds: number): void;
   recordDispatch(action: string, result: AuditResult): void;
   recordUsageIngest(summary: UsageIngestSummary): void;
+  recordLimitAlert(provider: LimitProvider, window: LimitWindow): void;
 }
 
 /** Counts rows in the `audit` SQLite table, returning 0 if unavailable. */
@@ -187,6 +198,47 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
     collect: () => lastUsageIngestSeconds,
   });
 
+  const limitLabels = ["provider", "window"];
+  const snapshots = () => (hasTable(sources.db, "limit_snapshots") ? latestLimits(sources.db) : []);
+  registry.gauge({
+    name: "holt_limit_used_percent",
+    help: "Used percentage in the latest observed subscription snapshot.",
+    labelNames: limitLabels,
+    collectSeries: () =>
+      snapshots().map(({ provider, window, used_percent }) => ({
+        labels: { provider, window },
+        value: used_percent,
+      })),
+  });
+  registry.gauge({
+    name: "holt_limit_snapshot_age_seconds",
+    help: "Age in seconds of the latest observed subscription snapshot.",
+    labelNames: limitLabels,
+    collectSeries: () => {
+      const now = (sources.now ?? Date.now)();
+      return snapshots().map(({ provider, window, observed_at }) => ({
+        labels: { provider, window },
+        value: Math.max(0, (now - observed_at) / 1_000),
+      }));
+    },
+  });
+  const limitAlerts = registry.counter({
+    name: "holt_limit_alerts_total",
+    help: "Subscription limit notifications accepted by ntfy.",
+    labelNames: limitLabels,
+  });
+  for (const provider of LIMIT_PROVIDERS) {
+    for (const window of LIMIT_WINDOWS) limitAlerts.inc({ provider, window }, 0);
+  }
+  if (hasTable(sources.db, "limit_alerts")) {
+    const rows = sources.db
+      .prepare(
+        "SELECT provider, window, COUNT(*) AS count FROM limit_alerts WHERE delivered = 1 GROUP BY provider, window",
+      )
+      .all() as { provider: LimitProvider; window: LimitWindow; count: number }[];
+    for (const { provider, window, count } of rows) limitAlerts.inc({ provider, window }, count);
+  }
+
   const recordTokenBuckets = (
     provider: string,
     model: string,
@@ -269,6 +321,9 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
 
   return {
     registry,
+    recordLimitAlert(provider, window) {
+      limitAlerts.inc({ provider, window });
+    },
     recordStartToFirstOutput({ provider, mode, durationSeconds }) {
       const safeProvider = isProviderName(provider) ? provider : "unknown";
       const safeMode = VALID_MODES.has(mode) ? mode : "unknown";

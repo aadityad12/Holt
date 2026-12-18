@@ -43,12 +43,17 @@ Holt collects usage counts through `sudo agentctl usage-read` (#34). The command
 as `agent` with the agent home and tmux metadata mounted read-only, and access to
 `/var/lib/holt` and network sockets blocked. It accepts a session ID and cursor and
 resolves Claude Code and Codex logs under the agent home. The allowlist extractor
-returns usage fields and skip counts. Private document sessions record token
+returns usage fields, fixed Codex limit fields and skip counts. Private document sessions record token
 counts from the final broker result through the same usage store. That store
 keeps the app tag, provider session ID, and model counters
 (`server/tests/applier.test.ts`, `deploy/tests/test_applier.py`). The usage APIs
 and CSV require the same owner sign-in as other protected routes (`deploy/tests/test_usage_extract.py`,
 `server/tests/usage.test.ts`, `server/tests/boundaries/auth.test.ts`).
+
+Subscription limits use the same broker and owner API boundary. Manual readings,
+plan prices and threshold edits are audited. Limits are reported without access
+to the provider login. Phone alerts send the provider, window, percentage and
+UTC reset time through their own ntfy budget (`server/tests/limits.test.ts`).
 
 ## 4. Who may do what
 

@@ -356,8 +356,9 @@ describe("migrations", () => {
         "0012_approvals.sql",
         "0013_usage.sql",
         "0014_applier.sql",
+        "0015_limits.sql",
       ]);
-      expect(result.version).toBe(14);
+      expect(result.version).toBe(15);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -372,10 +373,15 @@ describe("migrations", () => {
         { name: "approvals" },
         { name: "audit" },
         { name: "chat_events" },
+        { name: "limit_alert_settings" },
+        { name: "limit_alerts" },
+        { name: "limit_snapshot_revisions" },
+        { name: "limit_snapshots" },
         { name: "meta" },
         { name: "nightly_dispatches" },
         { name: "pairing_codes" },
         { name: "pending_actions" },
+        { name: "plans" },
         { name: "schema_migrations" },
         { name: "session_history" },
         { name: "session_tokens" },
@@ -383,8 +389,23 @@ describe("migrations", () => {
         { name: "sqlite_sequence" },
         { name: "usage_cursors" },
         { name: "usage_events" },
+        { name: "usage_revisions" },
         { name: "workspaces" },
       ]);
+      // The limits page's cache relies on these triggers; a rebuilt table would drop them.
+      const triggers = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+        .all();
+      expect(triggers).toEqual(
+        expect.arrayContaining([
+          { name: "limit_snapshots_revision_delete" },
+          { name: "limit_snapshots_revision_insert" },
+          { name: "limit_snapshots_revision_update" },
+          { name: "usage_events_revision_delete" },
+          { name: "usage_events_revision_insert" },
+          { name: "usage_events_revision_update" },
+        ]),
+      );
     } finally {
       db.close();
     }
@@ -393,11 +414,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(14);
+      expect(migrate(db).applied).toHaveLength(15);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(14);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 14 });
+      expect(second.version).toBe(15);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 15 });
     } finally {
       db.close();
     }

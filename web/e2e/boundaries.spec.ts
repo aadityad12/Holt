@@ -130,6 +130,68 @@ test("the policy is Holt's, and a violation would be seen", async ({ page }) => 
   expect(await page.evaluate(() => "__ran" in window)).toBe(false);
 });
 
+test("subscription burn-up charts render under Holt's CSP with no foreign requests", async ({
+  page,
+}) => {
+  const seen = await watch(page);
+  const start = Date.parse("2026-12-17T05:00:00Z");
+  const end = Date.parse("2026-12-17T10:00:00Z");
+  const latest = { observed_at: end - 60_000, used_percent: 52, source: "manual" };
+  const usage = { tokens: 400, cache_read_tokens: 600, cost_usd: 0.25, unpriced: 0 };
+  await page.route("**/api/usage/limits", async (route) => {
+    await route.fulfill({
+      json: {
+        windows: [
+          {
+            provider: "codex",
+            window: "5h",
+            start,
+            end,
+            latest,
+            last_reset_at: null,
+            reset_inferred: false,
+            readings: [latest],
+            cumulative_usage: [{ ts: latest.observed_at, ...usage }],
+            usage,
+            runway_at: null,
+            models: [],
+            estimate: {
+              windows: [],
+              tokens: null,
+              dollars: null,
+              better_proxy: null,
+              confidence: "low",
+            },
+          },
+        ],
+        settings: [],
+        monthly: {
+          month: "2026-12",
+          projection_deferred: false,
+          providers: [],
+          total: {
+            cost_usd: 0.25,
+            unpriced: 0,
+            projected_usd: 0.4,
+            plan_usd: null,
+            ratio: null,
+            projected_ratio: null,
+          },
+        },
+      },
+    });
+  });
+  await page.goto("/usage");
+  await page.getByRole("link", { name: "Subscription limits" }).click();
+  await expect(page.getByRole("img", { name: /burn-up in API-equivalent USD/ })).toBeVisible();
+  await expect(page.getByText("52% used · manual")).toBeVisible();
+  await page.getByLabel("Chart usage").selectOption("tokens");
+  await expect(
+    page.getByRole("img", { name: /burn-up in Tokens excluding cache reads/ }),
+  ).toBeVisible();
+  expectQuiet(seen);
+});
+
 test("hostile Markdown stays inert on the dashboard", async ({ page }) => {
   const seen = await watch(page);
   await useFixture(page, "hostile");

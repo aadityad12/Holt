@@ -17,6 +17,7 @@ export interface GaugeOptions {
   labelNames?: readonly string[];
   /** Pull-based collector evaluated on each scrape (unlabeled gauges only). */
   collect?: () => number;
+  collectSeries?: () => Iterable<{ labels: Labels; value: number }>;
 }
 
 export interface HistogramOptions {
@@ -160,7 +161,8 @@ class GaugeMetric implements Gauge, MetricEntry {
   readonly name: string;
   readonly help: string;
   private readonly labelNames: readonly string[];
-  private readonly collect: (() => number) | undefined;
+  private readonly collect: GaugeOptions["collect"];
+  private readonly collectSeries: GaugeOptions["collectSeries"];
   private readonly series = new Map<string, { values: string[]; value: number }>();
 
   constructor(options: GaugeOptions) {
@@ -169,6 +171,7 @@ class GaugeMetric implements Gauge, MetricEntry {
     this.help = options.help;
     this.labelNames = validateLabelNames(options.labelNames);
     this.collect = options.collect;
+    this.collectSeries = options.collectSeries;
     if (this.collect !== undefined && this.labelNames.length > 0) {
       throw new RangeError("collector gauges cannot have label names");
     }
@@ -212,6 +215,12 @@ class GaugeMetric implements Gauge, MetricEntry {
     if (this.collect !== undefined) {
       const collected = this.collect();
       return [`${this.name} ${formatNumber(Number.isFinite(collected) ? collected : 0)}`];
+    }
+    if (this.collectSeries !== undefined) {
+      return [...this.collectSeries()].map(({ labels, value }) => {
+        const suffix = formatLabelPairs(this.labelNames, labelValuesFor(this.labelNames, labels));
+        return `${this.name}${suffix} ${formatNumber(value)}`;
+      });
     }
     const lines: string[] = [];
     for (const entry of this.series.values()) {

@@ -46,6 +46,78 @@ class UsageExtractTest(unittest.TestCase):
         path.write_text(body, encoding="utf-8")
         return path
 
+    def test_limit_records_share_caps_with_usage_and_resume_a_whole_event(self):
+        log = REPO_ROOT / "server" / "tests" / "fixtures" / "codex-limits.jsonl"
+        first = usage_extract.extract_file(str(log))
+        self.assertEqual(len(first["records"]), 1)
+        self.assertEqual(len(first["limits"]), 6)
+        self.assertEqual(first["skipped_unknown_shape"], 1)
+        self.assertNotIn("CANARY", json.dumps(first))
+        fd = os.open(log, os.O_RDONLY)
+        try:
+            first = usage_extract.extract_from_fd(fd, max_records=3)
+            self.assertEqual(len(first["records"]), 1)
+            self.assertEqual(len(first["limits"]), 2)
+            self.assertTrue(first["truncated"])
+            second = usage_extract.extract_from_fd(
+                fd, offset=first["offset"], state=first["state"], max_records=3,
+            )
+            self.assertEqual(len(second["records"]), 0)
+            self.assertEqual([r["used_percent"] for r in second["limits"]], [81.25, 45, 46.5])
+            self.assertTrue(second["truncated"])
+            third = usage_extract.extract_from_fd(
+                fd, offset=second["offset"], state=second["state"], max_records=3,
+            )
+            self.assertEqual([r["used_percent"] for r in third["limits"]], [101])
+            self.assertEqual(third["skipped_unknown_shape"], 1)
+            self.assertFalse(third["truncated"])
+
+            byte_cap = sum(len(json.dumps(record)) + 2 for record in first["records"] + first["limits"])
+            limited = usage_extract.extract_from_fd(fd, max_bytes=byte_cap)
+            self.assertEqual(limited["records"], first["records"])
+            self.assertEqual(limited["limits"], first["limits"])
+            self.assertEqual(limited["offset"], first["offset"])
+        finally:
+            os.close(fd)
+
+    def test_counts_codex_limit_readings_over_105_percent_as_skipped(self):
+        limits = {
+            "primary": {"used_percent": 105.1, "window_minutes": 300, "resets_at": 1797518100},
+            "secondary": {"used_percent": 105, "window_minutes": 10080, "resets_at": 1797840000},
+        }
+        event = {
+            "type": "event_msg",
+            "timestamp": "2026-12-17T10:03:00Z",
+            "payload": {"type": "token_count", "rate_limits": limits},
+        }
+        log = self._write_lines("codex-over-cap.jsonl", [json.dumps(event)])
+        result = usage_extract.extract_file(str(log))
+        self.assertEqual(result["skipped_unknown_shape"], 1)
+        self.assertEqual([record["used_percent"] for record in result["limits"]], [105])
+
+    def test_skips_other_codex_limit_buckets_without_dropping_token_usage(self):
+        reading = {"used_percent": 82, "window_minutes": 300, "resets_at": 1797518100}
+        buckets = [{"limit_id": "fictional-bucket"}, {"limit_id": None}, {"limit_id": "codex"}, {}]
+        lines = []
+        for index, bucket in enumerate(buckets, start=1):
+            lines.append(json.dumps({
+                "type": "event_msg",
+                "timestamp": f"2026-12-17T10:00:0{index}Z",
+                "payload": {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {
+                        "input_tokens": index * 10, "output_tokens": 0, "total_tokens": index * 10,
+                    }},
+                    "rate_limits": {**bucket, "primary": {**reading, "used_percent": index}},
+                },
+            }))
+        log = self._write_lines("codex-limit-buckets.jsonl", lines)
+        result = usage_extract.extract_file(str(log))
+        self.assertEqual(result["skipped_unknown_shape"], 1)
+        # A null limit_id is the main Codex bucket, the same as a missing one.
+        self.assertEqual([record["used_percent"] for record in result["limits"]], [2, 3, 4])
+        self.assertEqual([record["input_tokens"] for record in result["records"]], [10] * 4)
+
     def test_claude_normalization_allowlist_dedupe_and_conventions(self) -> None:
         lines = [
             json.dumps(
