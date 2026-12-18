@@ -392,6 +392,20 @@ describe("migrations", () => {
         { name: "usage_revisions" },
         { name: "workspaces" },
       ]);
+      // The limits page's cache relies on these triggers; a rebuilt table would drop them.
+      const triggers = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
+        .all();
+      expect(triggers).toEqual(
+        expect.arrayContaining([
+          { name: "limit_snapshots_revision_delete" },
+          { name: "limit_snapshots_revision_insert" },
+          { name: "limit_snapshots_revision_update" },
+          { name: "usage_events_revision_delete" },
+          { name: "usage_events_revision_insert" },
+          { name: "usage_events_revision_update" },
+        ]),
+      );
     } finally {
       db.close();
     }

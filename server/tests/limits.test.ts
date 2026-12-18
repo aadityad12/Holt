@@ -34,6 +34,7 @@ import {
   MAX_PER_HOUR,
   NtfyNotifier,
 } from "../src/notify/ntfy.js";
+import { recordDocumentUsage } from "../src/usage/document-usage.js";
 import { UsageCollector, type UsageReadOutput } from "../src/usage/ingest.js";
 import { parsePriceCatalog } from "../src/usage/prices.js";
 import { registerUsageApi } from "../src/usage/routes.js";
@@ -619,6 +620,55 @@ describe("completed window cache", () => {
     const reloaded = parsePriceCatalog(`${catalogText}\n# reloaded\n`);
     expect(poll(db, reloaded).reads).toBe(cold.reads);
     expect(poll(db, reloaded).reads).toBe(0);
+  });
+
+  it("counts an Applier draft as Claude usage and rereads after one is recorded or replayed", () => {
+    const db = database();
+    for (let index = 1; index <= 2; index += 1) addCompleted(db, NOW - index * 6 * 60 * MINUTE);
+    poll(db);
+    expect(poll(db).reads).toBe(0);
+
+    const result = {
+      session_id: "00000000-0000-4000-8000-000000000001",
+      usage: { service_tier: "standard" },
+      modelUsage: {
+        "fictional-sonnet": {
+          inputTokens: 10,
+          outputTokens: 5,
+          cacheReadInputTokens: 0,
+          cacheCreationInputTokens: 0,
+        },
+      },
+    };
+    const draftAt = NOW - 2 * 60 * MINUTE;
+    recordDocumentUsage(db, catalog, "applier", result, draftAt);
+    expect(
+      db.prepare("SELECT provider, session_id, app FROM usage_events WHERE app = 'applier'").all(),
+    ).toEqual([{ provider: "claude", session_id: null, app: "applier" }]);
+    const revision = (hour: number) =>
+      db
+        .prepare("SELECT revision FROM usage_revisions WHERE provider = 'claude' AND hour = ?")
+        .get(hour) as { revision: number } | undefined;
+    expect(revision(Math.floor(draftAt / 3_600_000))?.revision).toBe(1);
+    expect(poll(db).reads).toBeGreaterThan(0);
+    expect(poll(db).reads).toBe(0);
+
+    // A replay with a later timestamp moves the row: both hours are marked changed.
+    const replayAt = draftAt + 3 * 60 * MINUTE;
+    recordDocumentUsage(
+      db,
+      catalog,
+      "applier",
+      {
+        ...result,
+        modelUsage: {
+          "fictional-sonnet": { ...result.modelUsage["fictional-sonnet"], outputTokens: 6 },
+        },
+      },
+      replayAt,
+    );
+    expect(revision(Math.floor(draftAt / 3_600_000))?.revision).toBe(2);
+    expect(revision(Math.floor(replayAt / 3_600_000))?.revision).toBe(1);
   });
 
   it("answers a warm poll over 90 days of history much faster than a cold one", () => {

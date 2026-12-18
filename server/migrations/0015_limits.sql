@@ -47,6 +47,9 @@ CREATE TABLE limit_alerts (
 -- Revision counters that let the limits page reuse its analysis of completed windows until
 -- their data changes. Any insert, update or delete of a usage row raises the counter for the
 -- provider and UTC hours it touches. The runner wraps each file in a transaction.
+-- Never write these tables with INSERT OR REPLACE: with recursive_triggers off, the row it
+-- replaces fires no delete trigger, so the old hour would keep its revision and a stale
+-- cached window could be served. Use an upsert, an UPDATE or a DELETE instead.
 
 CREATE TABLE usage_revisions (
   provider TEXT NOT NULL CHECK (provider IN ('claude', 'codex')),

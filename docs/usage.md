@@ -238,7 +238,8 @@ counter for each provider and UTC hour whenever a usage row is inserted, updated
 (including an upsert that keeps the row ID) or deleted, and for each provider
 and window whenever a reading changes. A poll reads only the windows, hours and
 readings whose counters moved, so an unchanged poll reads and prices no
-history. The current window, the current hour and the partial first hour of the
+history, apart from a refresh of the model lists and the month to date once an
+hour, when their hour boundaries move. The current window, the current hour and the partial first hour of the
 lookback are read fresh every time. A new price catalog starts an empty cache.
 The cache holds at most 1,024 windows and drops windows that leave the lookback.
 Owner changes are audited. The limit metrics on `/metrics` are
