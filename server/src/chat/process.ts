@@ -44,7 +44,7 @@ export interface ChatProcess {
 }
 
 export interface ChatLauncher {
-  launch(request: { id: string; dir: string; config: RunnerConfig }): ChatProcess;
+  launch(request: { id: string; dir: string | null; config: RunnerConfig }): ChatProcess;
 }
 
 /** Splits a stream into lines, dropping a line that is too long. */
@@ -124,7 +124,15 @@ export function createChatLauncher(
   const start = options.spawn ?? spawnRunner;
   return {
     launch({ id, dir, config }) {
-      const child = start(SUDO_PATH, ["-n", "-u", "agent", AGENTCTL_PATH, "chat-start", id, dir]);
+      const child = start(SUDO_PATH, [
+        "-n",
+        "-u",
+        "agent",
+        AGENTCTL_PATH,
+        "chat-start",
+        id,
+        dir ?? "--temporary",
+      ]);
       const lineHandlers: ((line: string) => void)[] = [];
       const exitHandlers: ((info: { code: number | null; signal: string | null }) => void)[] = [];
       let stderr = "";
@@ -149,7 +157,9 @@ export function createChatLauncher(
           const event = JSON.parse(line) as { type?: string; state?: string; message?: string };
           if (!isReady && event.type === "error") {
             clearTimeout(timer);
-            rejectReady(new Error(event.message ?? "chat runner failed"));
+            rejectReady(
+              new Error((dir === null ? undefined : event.message) ?? "chat runner failed"),
+            );
           }
           if (!isReady && event.type === "status" && event.state === "idle") {
             isReady = true;
@@ -165,7 +175,7 @@ export function createChatLauncher(
         splitter.push(chunk);
       });
       child.stderr?.on("data", (chunk: Buffer) => {
-        stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_KEEP);
+        if (dir !== null) stderr = (stderr + chunk.toString("utf8")).slice(-STDERR_KEEP);
       });
       child.stdin?.on("error", () => undefined);
       child.on("error", (error) => {

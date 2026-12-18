@@ -35,7 +35,7 @@ BindPaths=/home/agent
 ReadWritePaths=/home/agent /srv/holt/oss-contrib /srv/holt/chat
 # Holt's own state is 0700 holt:holt already; make it invisible here as well.
 InaccessiblePaths=/var/lib/holt
-# A /tmp of its own: not Holt's, and not the owner's.
+# Document sessions stage their inputs in this unit's private /tmp.
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

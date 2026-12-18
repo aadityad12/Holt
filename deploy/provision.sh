@@ -444,6 +444,7 @@ ensure_shared_clones() {
 
 step_folders() {
   ensure_dir /var/lib/holt holt holt 700
+  ensure_dir /var/lib/holt/applier-context holt holt 700
   ensure_dir /etc/holt root holt 750
   # agent may pass through /etc/holt, and never list it, to read tmux.conf. What
   # else is in it (the config, the credentials) is closed to agent by its own mode.
@@ -554,6 +555,7 @@ step_bridge() {
   # drives the unmodified claude CLI. Root's file, so the agent cannot change it; like
   # agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
+  ensure_file "$REPO_ROOT/agent-runner/private-document.mjs" /usr/local/libexec/holt/agent-document-runner root root 0755
   cmp -s "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" || CHAT_BROKER_CHANGED=1
   ensure_file "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" root root 0755
   # The Claude Code hook of the agent sessions (managed settings name it, below):

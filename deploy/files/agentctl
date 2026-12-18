@@ -15,7 +15,7 @@ Subcommands:
                                     the workspace folder. The command and its
                                     environment are JSON on standard input:
                                     {"argv": [...], "env": {...}}
-    chat-start <name> <dir>         relay Holt's pipes to the chat broker
+    chat-start <name> <dir|--temporary>         relay Holt's pipes to the chat broker
                                     (holt-chat.service), which runs the chat runner
                                     as agent in a clone of the workspace folder.
                                     The startup config is JSON on that input; no
@@ -74,7 +74,7 @@ import time
 USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
     "agentctl workspace-status <owner/repo> | "
-    "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir> | "
+    "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> | "
     "agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
@@ -1996,7 +1996,7 @@ def chat_env(name: str) -> dict[str, str]:
     return env
 
 
-def exec_chat_runner(directory: str, name: str) -> None:
+def exec_chat_runner(directory: str | None, name: str) -> None:
     """Relay Holt's pipes to the chat broker, which starts the runner and ends its whole
     process group when this connection closes. Nothing is run here.
     """
@@ -2036,16 +2036,17 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
         return fail("chat-start takes <name> <dir>")
     try:
         name = session_name(args[0])
-        directory = session_directory(root, args[1])
+        directory = None if args[1] == "--temporary" else session_directory(root, args[1])
     except ArgumentError as error:
         return fail(str(error))
     check_chat_runner()
-    root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        dir_fd = os.open(os.path.basename(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
-        os.close(dir_fd)
-    finally:
-        os.close(root_fd)
+    if directory is not None:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            dir_fd = os.open(os.path.basename(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
+            os.close(dir_fd)
+        finally:
+            os.close(root_fd)
     set_no_new_privs()
     exec_chat_runner(directory, name)
     return 0

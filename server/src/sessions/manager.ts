@@ -110,6 +110,7 @@ export interface SessionManagerOptions {
   audit: AuditFn;
   config: HoltConfig["sessions"];
   providers: Providers;
+  otherActiveCount?: () => number;
   /**
    * Where the requests for approval of a session are kept. When a session ends, what it was
    * still asking can no longer be answered: they expire and every waiting hook is released.
@@ -332,7 +333,7 @@ export class SessionManager {
     const row = this.options.db
       .prepare(`SELECT COUNT(*) AS n FROM agent_sessions WHERE status IN ${ACTIVE}`)
       .get() as { n: number };
-    return row.n + this.starting.size;
+    return row.n + this.starting.size + (this.options.otherActiveCount?.() ?? 0);
   }
 
   /** Number of viewers currently attached to `id`. */

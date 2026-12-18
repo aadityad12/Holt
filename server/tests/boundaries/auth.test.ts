@@ -31,6 +31,11 @@ const EVIL = "https://evil.example";
 /** Every route of the server with all features on. HEAD twins of GET routes are not listed. */
 const ROUTES = [
   "GET /",
+  "DELETE /api/applier/context",
+  "GET /api/applier",
+  "GET /api/applier/applications/:id",
+  "GET /api/applier/applications/:id/versions/:version/:part/:format",
+  "GET /api/applier/context",
   "GET /api/audit",
   "GET /api/history",
   "GET /api/history/:id/transcript",
@@ -53,6 +58,11 @@ const ROUTES = [
   "GET /ws/chat/:sessionId",
   "GET /ws/owner-shell",
   "GET /ws/terminal/:sessionId",
+  "PATCH /api/applier/applications/:id",
+  "POST /api/applier/applications",
+  "POST /api/applier/applications/:id/runs",
+  "POST /api/applier/applications/:id/versions",
+  "PUT /api/applier/context",
   "POST /api/actions",
   "POST /api/actions/check-text",
   "POST /api/approvals/:id",
@@ -77,6 +87,9 @@ const PARAMS: Record<string, string> = {
   ":sessionId": "holt-0a1b2c3d",
   ":id": "holt-0a1b2c3d",
   ":slug": "o__r__7",
+  ":version": "1",
+  ":part": "resume",
+  ":format": "pdf",
 };
 
 function concrete(url: string): string {

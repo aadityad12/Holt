@@ -142,6 +142,22 @@ if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_RUNNER" 2>/dev/null) == "regular file 
 else
   fail "agent-chat-runner is a regular file, 0755 root:root"
 fi
+if [[ $(sudo stat -c '%F %a %U:%G' /usr/local/libexec/holt/agent-document-runner 2>/dev/null) == "regular file 755 root:root" ]]; then
+  pass "agent-document-runner is a regular file, 0755 root:root"
+else
+  fail "agent-document-runner is a regular file, 0755 root:root"
+fi
+if [[ $(sudo stat -c '%F %a %U:%G' /var/lib/holt/applier-context 2>/dev/null) == "directory 700 holt:holt" ]]; then
+  pass "Applier context library is private"
+else
+  fail "Applier context library is private"
+fi
+expect_fail "agent cannot list the Applier context library" as_agent ls /var/lib/holt/applier-context
+if [[ $(sudo systemctl show -p PrivateTmp --value holt-chat) == "yes" ]]; then
+  pass "document workspaces are in the chat broker's private tmp directory"
+else
+  fail "document workspaces are in the chat broker's private tmp directory"
+fi
 if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_BROKER" 2>/dev/null) == "regular file 755 root:root" ]]; then
   pass "agent-chat-broker is a regular file, 0755 root:root"
 else

@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "node --check runner.mjs"
+    "build": "node --check runner.mjs && node --check private-document.mjs"
   }
 }

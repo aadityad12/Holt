@@ -2454,3 +2454,38 @@ So the permission hook is wired. `holt-hook PermissionRequest` first reports the
 | a chat session (it asks through its own chat)                                                                         | nothing      | none                                      |
 
 `deploy/provision.sh` gives the `PermissionRequest` hook a `timeout` of 330 seconds and every other Holt hook 5. The hook still has no `onFailure: block`, and it never allows anything on its own: an error, a refusal or silence all end in the terminal's own prompt. While it waits the one tool call is held, as it would be at the terminal's prompt.
+
+## Applier
+
+Open **Applier → Context library** to edit personal Markdown files. The same library
+lives at `<data_dir>/applier-context`, normally `/var/lib/holt/applier-context`.
+When editing on disk as `holt`, use `umask 077` and keep the directory at `0700`
+and files at `0600`. Use up to 32 files, each up to 64 KiB, with a filename
+ending in `.md`. A single run can send up to 1 MiB including the JSON framing.
+Protect the data directory and its backups. It holds the library, pasted
+postings, source citations, and every draft version.
+
+Create an application by pasting the posting and adding the company, role and
+date. Choose a configured Claude Code provider and generate a draft. Applier
+supports the provider's `--model` and `--effort` options. The chat broker runs one
+tool-free turn in a fresh temporary workspace using the agent's existing
+provider login. The model provider receives the copied context and posting.
+The workspace is removed on completion or disconnect. A Holt restart marks an
+unfinished draft as interrupted. Generate a new draft to retry.
+
+A saved draft has a resume, cover letter and a note citing the context documents.
+Applier flags a citation when the file was absent from the run's inputs or has
+since been removed. Edits save as a new version. Select any two versions under
+**Compare versions** to inspect changes. PDF and Markdown exports use the chosen
+version. Update the application status when you send it yourself.
+
+### Real-provider check
+
+Apply any `holt-chat` restart requested by provisioning before the check.
+On a provisioned box with a signed-in Claude Code provider, add your Markdown
+context and paste a real posting. Select the provider, generate a draft, and
+check the resume, cover letter, and citations against those inputs. Export the
+resume PDF and open it locally. Check the characters, page breaks, headings,
+and bullets. Save an edit and compare the two versions. Run
+`deploy/verify-boundary.sh` after installing to verify the library permissions,
+broker isolation, and root-owned document runner.

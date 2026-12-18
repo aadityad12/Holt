@@ -354,8 +354,9 @@ describe("migrations", () => {
         "0010_session_history.sql",
         "0011_chat_events.sql",
         "0012_approvals.sql",
+        "0014_applier.sql",
       ]);
-      expect(result.version).toBe(12);
+      expect(result.version).toBe(14);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -364,6 +365,9 @@ describe("migrations", () => {
         { name: "active_work" },
         { name: "agent_events" },
         { name: "agent_sessions" },
+        { name: "applier_applications" },
+        { name: "applier_runs" },
+        { name: "applier_versions" },
         { name: "approvals" },
         { name: "audit" },
         { name: "chat_events" },
@@ -386,11 +390,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(12);
+      expect(migrate(db).applied).toHaveLength(13);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(12);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 12 });
+      expect(second.version).toBe(14);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 13 });
     } finally {
       db.close();
     }
@@ -495,6 +499,30 @@ describe("migrations", () => {
       writeFileSync(join(migrations, "0002_b.sql"), "CREATE TABLE b (id INTEGER PRIMARY KEY);");
       expect(migrate(db, migrations).applied).toEqual(["0002_b.sql"]);
       expect(schemaVersion(db)).toBe(2);
+    } finally {
+      db.close();
+    }
+  });
+
+  it("applies a reserved number late only when the applied successors declare independence", () => {
+    const directory = makeTempDir();
+    const migrations = join(directory, "migrations");
+    mkdirSync(migrations);
+    writeFileSync(join(migrations, "0001_init.sql"), loadMigrations()[0]!.sql);
+    writeFileSync(
+      join(migrations, "0004_documents.sql"),
+      "-- independent-of: 0003\nCREATE TABLE documents (id INTEGER);",
+    );
+    const db = openDatabase(directory);
+    try {
+      expect(migrate(db, migrations).version).toBe(4);
+      writeFileSync(join(migrations, "0003_reserved.sql"), "CREATE TABLE reserved (id INTEGER);");
+      expect(migrate(db, migrations)).toEqual({ version: 4, applied: ["0003_reserved.sql"] });
+      writeFileSync(
+        join(migrations, "0002_unreserved.sql"),
+        "CREATE TABLE unreserved (id INTEGER);",
+      );
+      expect(() => migrate(db, migrations)).toThrow(/older than the applied schema version/);
     } finally {
       db.close();
     }

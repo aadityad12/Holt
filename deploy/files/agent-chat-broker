@@ -8,6 +8,7 @@ import signal
 import socket
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -15,6 +16,9 @@ ROOT = '/srv/holt/oss-contrib'
 SOCKET_DIR = '/srv/holt/chat'
 NODE = '/usr/bin/node'
 RUNNER = '/usr/local/libexec/holt/agent-chat-runner'
+DOCUMENT_RUNNER = '/usr/local/libexec/holt/agent-document-runner'
+WORKSPACES = '/tmp'
+TRUSTED_UID = 0
 
 def checked_directory(path):
     if not isinstance(path, str) or not path.startswith(ROOT + '/'):
@@ -32,6 +36,7 @@ def handle(conn):
     proc = None
     fd = None
     sel = None
+    workspace = None
     try:
         header = b''
         while not header.endswith(b'\n') and len(header) < 4096:
@@ -41,12 +46,19 @@ def handle(conn):
         msg = json.loads(header)
         if not isinstance(msg, dict) or not re.fullmatch(r'holt-[0-9a-f]{8}', str(msg.get('session_id', ''))):
             raise ValueError('bad session')
-        fd = checked_directory(msg.get('dir'))
-        info = os.lstat(RUNNER)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        private = 'dir' in msg and msg['dir'] is None
+        runner = DOCUMENT_RUNNER if private else RUNNER
+        info = os.lstat(runner)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != TRUSTED_UID or info.st_mode & 0o022:
             raise ValueError('untrusted runner')
+        if private:
+            workspace = tempfile.TemporaryDirectory(prefix='session-', dir=WORKSPACES)
+            cwd, fds = workspace.name, ()
+        else:
+            fd = checked_directory(msg.get('dir'))
+            cwd, fds = f'/proc/self/fd/{fd}', (fd,)
         env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
-        proc = subprocess.Popen([NODE, '--experimental-detect-module', RUNNER], cwd=f'/proc/self/fd/{fd}', pass_fds=(fd,), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        proc = subprocess.Popen([NODE, '--experimental-detect-module', runner], cwd=cwd, pass_fds=fds, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         sel = selectors.DefaultSelector()
         sel.register(conn, selectors.EVENT_READ, 'socket')
         sel.register(proc.stdout, selectors.EVENT_READ, 'stdout')
@@ -67,7 +79,7 @@ def handle(conn):
         pass
     finally:
         if sel is not None: sel.close()
-        conn.close()
+        if workspace is None: conn.close()
         if fd is not None: os.close(fd)
         if proc is not None:
             for stream in (proc.stdin, proc.stdout):
@@ -82,6 +94,14 @@ def handle(conn):
                 try: os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError: pass
             proc.wait()
+        if workspace is not None:
+            try:
+                workspace.cleanup()
+                conn.sendall(b'{"type":"document_cleaned"}\n')
+            except OSError:
+                pass
+            finally:
+                conn.close()
 
 def main():
     fd = os.open(SOCKET_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
