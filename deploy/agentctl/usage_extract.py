@@ -345,7 +345,8 @@ def _codex_limit_records(
     limits = payload.get("rate_limits")
     if not isinstance(limits, dict):
         return [], 0
-    if limits.get("limit_id", "codex") != "codex":
+    # A null limit_id is the main Codex bucket, like a missing one.
+    if limits.get("limit_id") not in (None, "codex"):
         return [], 1
     plan = limits.get("plan_type")
     plan_type = plan if isinstance(plan, str) and plan in CODEX_PLAN_TYPES else None

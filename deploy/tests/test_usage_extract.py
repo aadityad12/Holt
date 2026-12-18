@@ -113,8 +113,9 @@ class UsageExtractTest(unittest.TestCase):
             }))
         log = self._write_lines("codex-limit-buckets.jsonl", lines)
         result = usage_extract.extract_file(str(log))
-        self.assertEqual(result["skipped_unknown_shape"], 2)
-        self.assertEqual([record["used_percent"] for record in result["limits"]], [3, 4])
+        self.assertEqual(result["skipped_unknown_shape"], 1)
+        # A null limit_id is the main Codex bucket, the same as a missing one.
+        self.assertEqual([record["used_percent"] for record in result["limits"]], [2, 3, 4])
         self.assertEqual([record["input_tokens"] for record in result["records"]], [10] * 4)
 
     def test_claude_normalization_allowlist_dedupe_and_conventions(self) -> None:

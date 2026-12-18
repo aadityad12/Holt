@@ -150,8 +150,8 @@ no-store`):
 ## Subscription limits
 
 Apply migration `0014` from Applier before or in the same release as
-subscription limits migration `0015`. The migration runner cannot add an older
-migration after a newer one has been applied.
+subscription limits migrations `0015` and `0016`. The migration runner cannot
+add an older migration after a newer one has been applied.
 
 Open **Usage & Cost → Subscription limits** (`/usage/limits`). Codex
 `token_count` readings arrive through the usage broker even when the cumulative
@@ -162,10 +162,12 @@ numeric or boolean credits fields. Usage and limit records share the existing
 advances the cursor in the same SQLite transaction as the new readings.
 
 A null window contributes no reading. The extractor accepts limit events when
-the bucket ID is absent or `codex`. It counts other buckets and readings above
-105% in `skipped_unknown_shape`. The server treats resets less than 60 seconds
-apart for the same provider and window duration as one reset. It records
-percentage changes and new windows and samples unchanged readings at 10-minute
+the bucket ID is absent, null or `codex`. It counts other buckets and readings above
+105% in `skipped_unknown_shape`. The server treats a reported reset within 15
+minutes of an already stored reset for that provider and window as that reset.
+A real next window resets at least 5 hours (or 7 days) later, so the tolerance
+can't merge two windows. A confirmed reset never snaps onto an inferred one. The
+server records percentage changes and new windows and samples unchanged readings at 10-minute
 intervals. Codex values over 100 through 105 stay visible with an over-cap label. The exact
 percentage step size, reset behavior and credits schema await confirmation on a
 real account. The tracker displays neither credits nor an inferred provider plan
@@ -176,7 +178,9 @@ is unavailable.
 Enter a manual reading with the reset time shown by the provider when possible.
 Without it, Holt reuses a known reset for that window or estimates one at one
 window duration after observation. Inferred resets are labelled and are excluded
-from estimates and phone alerts. Manual points are marked in the chart and in the windows
+from estimates and phone alerts. A later reading with a confirmed reset, manual
+or from Codex logs, moves the inferred readings observed in that window onto the
+confirmed reset, and the window then counts in estimates and alerts. Manual points are marked in the chart and in the windows
 used for estimates. Enter plan prices separately. The comparison uses the
 latest plan effective as of today's UTC date for each provider and needs both
 prices for the combined value ratio.
@@ -207,7 +211,17 @@ readings at `POST /api/usage/limits/snapshots`, prices at
 `PUT /api/usage/limits/plan` and thresholds at `PUT /api/usage/limits/alerts`.
 The page polls the report every 30 seconds, so the report reads and prices
 only completed windows that reset in the last 90 days
-(`LIMIT_RULES.estimateHistoryDays`), never the whole history.
+(`LIMIT_RULES.estimateHistoryDays`), never the whole history. A completed
+window doesn't change after it resets, so the server keeps each one's priced
+usage in memory, along with the final readings, the model lists and the whole
+hours of the month to date. Migration `0016` adds triggers that raise a revision
+counter for each provider and UTC hour whenever a usage row is inserted, updated
+(including an upsert that keeps the row ID) or deleted, and for each provider
+and window whenever a reading changes. A poll reads only the windows, hours and
+readings whose counters moved, so an unchanged poll reads and prices no
+history. The current window, the current hour and the partial first hour of the
+lookback are read fresh every time. A new price catalog starts an empty cache.
+The cache holds at most 1,024 windows and drops windows that leave the lookback.
 Owner changes are audited. The limit metrics on `/metrics` are
 `holt_limit_used_percent{provider,window}`,
 `holt_limit_snapshot_age_seconds{provider,window}`, and

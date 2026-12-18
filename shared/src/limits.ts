@@ -6,7 +6,9 @@ export const LIMIT_WINDOW_MINUTES = { "5h": 300, "7d": 10_080 } as const;
 export const LIMIT_PROVIDER_NAMES = { codex: "Codex", claude: "Claude Code" } as const;
 export const LIMIT_WINDOW_NAMES = { "5h": "5-hour", "7d": "weekly" } as const;
 export const LIMIT_RULES = {
-  resetToleranceSeconds: 60,
+  // Reported resets jitter and drift by seconds. A different window always resets at least
+  // 5 hours (or 7 days) after the previous one, so 15 minutes can't merge two real windows.
+  resetToleranceSeconds: 15 * 60,
   snapshotIntervalMs: 10 * 60_000,
   maxUsageGapMs: 10 * 60_000,
   minFinalPercent: 10,

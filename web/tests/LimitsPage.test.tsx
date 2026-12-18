@@ -81,7 +81,7 @@ describe("subscription limits page", () => {
     const estimate = screen.getByRole("heading", { name: "Usage per 1% of the cap" });
     expect(within(estimate.closest("section")!).getByText(/mini PC only/)).toBeTruthy();
     const models = screen.getByRole("heading", { name: "Which model goes furthest" });
-    expect(within(models.closest("section")!).getByText(/mini PC only/)).toBeTruthy();
+    expect(within(models.closest("section")!).getByText(/Mini PC only\./)).toBeTruthy();
     expect(
       within(models.closest("section")!).getByRole("rowheader", { name: "fictional-sonnet" }),
     ).toBeTruthy();

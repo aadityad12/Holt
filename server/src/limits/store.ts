@@ -76,26 +76,65 @@ export function latestLimits(db: Db): LimitSnapshot[] {
   );
 }
 
-function insertSnapshot(db: Db, snapshot: NewSnapshot): number | undefined {
+function snappedReset(db: Db, snapshot: NewSnapshot): number {
   const { resets_at: reportedReset, provider, window } = snapshot;
   const tolerance = LIMIT_RULES.resetToleranceSeconds;
+  // A confirmed reset only joins another confirmed one. An inferred reset joins either, preferring
+  // a confirmed one.
   const knownReset = db
     .prepare(
       "SELECT resets_at FROM limit_snapshots WHERE provider = ? AND window = ? " +
-        "AND resets_at > ? AND resets_at < ? ORDER BY ABS(resets_at - ?), resets_at LIMIT 1",
+        "AND resets_at > ? AND resets_at < ? AND reset_inferred <= ? " +
+        "ORDER BY reset_inferred, ABS(resets_at - ?), resets_at LIMIT 1",
     )
     .pluck()
-    .get(provider, window, reportedReset - tolerance, reportedReset + tolerance, reportedReset) as
-    number | undefined;
-  const resetsAt = knownReset ?? reportedReset;
+    .get(
+      provider,
+      window,
+      reportedReset - tolerance,
+      reportedReset + tolerance,
+      snapshot.reset_inferred,
+      reportedReset,
+    ) as number | undefined;
+  return knownReset ?? reportedReset;
+}
+
+/**
+ * Moves the inferred readings observed during a confirmed window onto its reset, so the window
+ * counts as confirmed. Inferred readings never claim an alert, so no claim key changes.
+ */
+function confirmInferredReadings(db: Db, snapshot: NewSnapshot, resetsAt: number): number {
+  const range = {
+    provider: snapshot.provider,
+    window: snapshot.window,
+    resets_at: resetsAt,
+    from: resetsAt * 1_000 - snapshot.window_minutes * 60_000,
+    until: resetsAt * 1_000,
+  };
+  const where =
+    "WHERE provider = @provider AND window = @window AND reset_inferred = 1 " +
+    "AND observed_at > @from AND observed_at <= @until";
+  const moved = db
+    .prepare(
+      `UPDATE OR IGNORE limit_snapshots SET resets_at = @resets_at, reset_inferred = 0 ${where}`,
+    )
+    .run(range).changes;
+  // What is left repeats a confirmed reading exactly.
+  return moved + db.prepare(`DELETE FROM limit_snapshots ${where}`).run(range).changes;
+}
+
+function insertSnapshot(db: Db, snapshot: NewSnapshot): number | undefined {
+  const resetsAt = snappedReset(db, snapshot);
+  const confirmed =
+    snapshot.reset_inferred === 0 ? confirmInferredReadings(db, snapshot, resetsAt) : 0;
   const previous = db
     .prepare(
-      "SELECT observed_at, used_percent, resets_at, reset_inferred FROM limit_snapshots " +
+      "SELECT id, observed_at, used_percent, resets_at, reset_inferred FROM limit_snapshots " +
         "WHERE provider = @provider AND window = @window AND observed_at <= @observed_at " +
         "ORDER BY observed_at DESC, id DESC LIMIT 1",
     )
     .get(snapshot) as
-    | Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at" | "reset_inferred">
+    | Pick<LimitSnapshot, "id" | "observed_at" | "used_percent" | "resets_at" | "reset_inferred">
     | undefined;
   if (
     previous?.used_percent === snapshot.used_percent &&
@@ -103,7 +142,8 @@ function insertSnapshot(db: Db, snapshot: NewSnapshot): number | undefined {
     previous.reset_inferred <= snapshot.reset_inferred &&
     snapshot.observed_at - previous.observed_at < LIMIT_RULES.snapshotIntervalMs
   )
-    return undefined;
+    // The confirmation was saved by moving the inferred readings.
+    return confirmed > 0 ? previous.id : undefined;
 
   return db
     .prepare(

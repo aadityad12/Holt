@@ -20,7 +20,10 @@ import { utcMonthKey } from "../usage/store.js";
 import { latestLimit, limitSettings, type LimitSnapshot } from "./store.js";
 
 const MINUTE_MS = 60_000;
-const DAY_MS = 24 * 60 * MINUTE_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+/** More than every completed window of 90 days, for both providers and durations. */
+const MAX_CACHED_WINDOWS = 1_024;
 type PricedUsage = {
   ts: number;
   model: string;
@@ -63,6 +66,18 @@ class UsageTotal {
   private cost = 0;
   private priced = 0;
   private unpriced = 0;
+
+  copy(): UsageTotal {
+    return Object.assign(new UsageTotal(), this);
+  }
+
+  merge(other: UsageTotal): void {
+    this.tokens += other.tokens;
+    this.cache += other.cache;
+    this.cost += other.cost;
+    this.priced += other.priced;
+    this.unpriced += other.unpriced;
+  }
 
   add(row: PricedUsage): void {
     this.tokens += row.tokens;
@@ -134,32 +149,184 @@ function confidenceOf(
   return "low";
 }
 
+/** The usage of one completed window, which is all of its analysis that reads usage history. */
+interface WindowUsage {
+  revision: number;
+  last_ts: number | null;
+  usage: LimitUsage;
+  cost_by_model: [string, number][];
+}
+
+/** A value computed from the usage of whole hours [from, until). */
+interface SpanEntry {
+  from: number;
+  until: number;
+  revision: number;
+  value: unknown;
+}
+
+interface HistoryCache {
+  catalogHash: string;
+  windows: Map<string, WindowUsage>;
+  spans: Map<string, SpanEntry>;
+}
+
+const historyCaches = new WeakMap<Db, HistoryCache>();
+
+/** Counts the history reads the cache could not answer, for tests. */
+export const limitHistoryStats = { reads: 0 };
+
+function historyCache(db: Db, catalog: PriceCatalog): HistoryCache {
+  let cache = historyCaches.get(db);
+  if (cache?.catalogHash !== catalog.hash) {
+    cache = { catalogHash: catalog.hash, windows: new Map(), spans: new Map() };
+    historyCaches.set(db, cache);
+  }
+  return cache;
+}
+
+/**
+ * Sums the usage revisions of the hours a window covers. Revisions only grow, and every insert,
+ * update or delete of a usage row raises one, so an unchanged sum means unchanged usage.
+ */
+function revisionReader(db: Db, provider: LimitProvider, from: number, until: number) {
+  const rows = db
+    .prepare(
+      "SELECT hour, revision FROM usage_revisions WHERE provider = ? AND hour BETWEEN ? AND ?",
+    )
+    .all(provider, Math.floor(from / HOUR_MS), Math.floor(until / HOUR_MS)) as {
+    hour: number;
+    revision: number;
+  }[];
+  const revisions = new Map(rows.map((row) => [row.hour, row.revision]));
+  return (start: number, end: number): number => {
+    let total = 0;
+    for (let hour = Math.floor(start / HOUR_MS); hour <= Math.floor((end - 1) / HOUR_MS); hour += 1)
+      total += revisions.get(hour) ?? 0;
+    return total;
+  };
+}
+
+type RevisionOf = (start: number, end: number) => number;
+
+/** Reuses a value for whole hours of usage until those hours change or the span moves. */
+function cachedSpan<T>(
+  cache: HistoryCache,
+  key: string,
+  revisionOf: RevisionOf,
+  from: number,
+  until: number,
+  compute: () => T,
+): T {
+  const revision = revisionOf(from, until);
+  const cached = cache.spans.get(key);
+  if (cached?.from === from && cached.until === until && cached.revision === revision)
+    return cached.value as T;
+  limitHistoryStats.reads += 1;
+  const value = compute();
+  cache.spans.set(key, { from, until, revision, value });
+  return value;
+}
+
+type FinalReading = Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at" | "source">;
+
+/** The last reading of each confirmed window that reset within [cutoff, now]. */
 function completedWindows(
   db: Db,
+  cache: HistoryCache,
   provider: LimitProvider,
   window: LimitWindow,
   cutoff: number,
   now: number,
-): Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at" | "source">[] {
-  return db
-    .prepare(
-      "SELECT observed_at, used_percent, resets_at, source FROM (" +
-        "SELECT observed_at, used_percent, resets_at, source, " +
-        "ROW_NUMBER() OVER (PARTITION BY resets_at ORDER BY observed_at DESC, id DESC) AS rank, " +
-        "MAX(reset_inferred) OVER (PARTITION BY resets_at) AS inferred " +
-        "FROM limit_snapshots WHERE provider = ? AND window = ? AND resets_at BETWEEN ? AND ? " +
-        "AND observed_at BETWEEN resets_at * 1000 - window_minutes * 60000 AND resets_at * 1000" +
-        ") WHERE rank = 1 AND inferred = 0 AND used_percent >= ? ORDER BY resets_at DESC",
-    )
-    .all(
-      provider,
-      window,
-      Math.ceil(cutoff / 1_000),
-      Math.floor(now / 1_000),
-      LIMIT_RULES.minFinalPercent,
-    ) as Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at" | "source">[];
+): FinalReading[] {
+  const from = Math.ceil(cutoff / 1_000);
+  const until = Math.floor(now / 1_000);
+  // Readings since the start of the cutoff's UTC day, so the cache moves once a day.
+  const since = Math.floor(from / 86_400) * 86_400;
+  const revision =
+    (db
+      .prepare("SELECT revision FROM limit_snapshot_revisions WHERE provider = ? AND window = ?")
+      .pluck()
+      .get(provider, window) as number | undefined) ?? 0;
+  const finals = cachedSpan(
+    cache,
+    `${provider}:${window}:readings`,
+    () => revision,
+    since,
+    since,
+    () =>
+      db
+        .prepare(
+          "SELECT observed_at, used_percent, resets_at, source FROM (" +
+            "SELECT observed_at, used_percent, resets_at, source, " +
+            "ROW_NUMBER() OVER (PARTITION BY resets_at ORDER BY observed_at DESC, id DESC) AS rank, " +
+            // One confirming reading confirms the whole window.
+            "MIN(reset_inferred) OVER (PARTITION BY resets_at) AS inferred " +
+            "FROM limit_snapshots WHERE provider = ? AND window = ? AND resets_at >= ? " +
+            "AND observed_at BETWEEN resets_at * 1000 - window_minutes * 60000 AND resets_at * 1000" +
+            ") WHERE rank = 1 AND inferred = 0 AND used_percent >= ? ORDER BY resets_at DESC",
+        )
+        .all(provider, window, since, LIMIT_RULES.minFinalPercent) as FinalReading[],
+  );
+  return finals.filter((final) => final.resets_at >= from && final.resets_at <= until);
 }
 
+function distinctModels(db: Db, provider: LimitProvider, from: number, until: number): string[] {
+  return db
+    .prepare("SELECT DISTINCT model FROM usage_events WHERE provider = ? AND ts >= ? AND ts < ?")
+    .pluck()
+    .all(provider, from, until) as string[];
+}
+
+/** Models with usage in [from, until), with the whole hours between cached. */
+function modelsBetween(
+  db: Db,
+  cache: HistoryCache,
+  key: string,
+  revisionOf: RevisionOf,
+  provider: LimitProvider,
+  from: number,
+  until: number,
+): string[] {
+  const firstHour = Math.min(Math.ceil(from / HOUR_MS) * HOUR_MS, until);
+  const lastHour = Math.max(Math.floor(until / HOUR_MS) * HOUR_MS, firstHour);
+  const models = new Set([
+    ...distinctModels(db, provider, from, firstHour),
+    ...cachedSpan(cache, key, revisionOf, firstHour, lastHour, () =>
+      distinctModels(db, provider, firstHour, lastHour),
+    ),
+    ...distinctModels(db, provider, lastHour, until),
+  ]);
+  return [...models].sort();
+}
+
+function readWindowUsage(
+  db: Db,
+  catalog: PriceCatalog,
+  provider: LimitProvider,
+  start: number,
+  end: number,
+  revision: number,
+): WindowUsage {
+  limitHistoryStats.reads += 1;
+  const rows = readUsage(db, catalog, provider, start, end);
+  const costByModel = new Map<string, number>();
+  for (const row of rows) {
+    costByModel.set(row.model, (costByModel.get(row.model) ?? 0) + (row.cost ?? 0));
+  }
+  return {
+    revision,
+    last_ts: rows.at(-1)?.ts ?? null,
+    usage: summarize(rows),
+    cost_by_model: [...costByModel],
+  };
+}
+
+/**
+ * Completed windows don't change after they reset, so their usage is cached per database, keyed
+ * by the window and the revision of its hours. The final readings are cached until any reading
+ * for this provider and window changes. A new price catalog starts a new cache.
+ */
 export function analyzeCompletedWindows(
   db: Db,
   catalog: PriceCatalog,
@@ -174,26 +341,41 @@ export function analyzeCompletedWindows(
   const modelRates = new Map<string, { tokens: number[]; dollars: number[] }>();
   const cutoff = now - LIMIT_RULES.estimateHistoryDays * DAY_MS;
   const duration = LIMIT_WINDOW_MINUTES[window] * MINUTE_MS;
-  const knownModels = db
-    .prepare(
-      "SELECT DISTINCT model FROM usage_events WHERE provider = ? AND ts BETWEEN ? AND ? ORDER BY model",
-    )
-    .pluck()
-    .all(provider, cutoff - duration, now) as string[];
+  const cache = historyCache(db, catalog);
+  const prefix = `${provider}:${window}:`;
+  const revisionOf = revisionReader(db, provider, cutoff - duration, now);
+  const knownModels = modelsBetween(
+    db,
+    cache,
+    `${prefix}models`,
+    revisionOf,
+    provider,
+    cutoff - duration,
+    now + 1,
+  );
   for (const model of knownModels) modelRates.set(model, { tokens: [], dollars: [] });
 
-  for (const snapshot of completedWindows(db, provider, window, cutoff, now)) {
+  const current = new Set<string>();
+  const completed = completedWindows(db, cache, provider, window, cutoff, now);
+  for (const snapshot of completed) {
     const end = snapshot.resets_at * 1_000;
-    const rows = readUsage(db, catalog, provider, end - duration, end);
-    const last = rows.at(-1);
+    const key = `${prefix}${snapshot.resets_at}`;
+    const revision = revisionOf(end - duration, end);
+    let cached = cache.windows.get(key);
+    if (cached?.revision !== revision) {
+      cached = readWindowUsage(db, catalog, provider, end - duration, end, revision);
+      cache.windows.delete(key);
+      cache.windows.set(key, cached);
+    }
+    current.add(key);
+    const { last_ts: lastTs, usage } = cached;
     if (
-      last === undefined ||
-      snapshot.observed_at < last.ts ||
-      snapshot.observed_at - last.ts > LIMIT_RULES.maxUsageGapMs
+      lastTs === null ||
+      snapshot.observed_at < lastTs ||
+      snapshot.observed_at - lastTs > LIMIT_RULES.maxUsageGapMs
     )
       continue;
 
-    const usage = summarize(rows);
     const priced = usage.cost_usd !== null && usage.unpriced === 0;
     windows.push({ ...snapshot, priced });
     tokenRates.push(usage.tokens / snapshot.used_percent);
@@ -201,17 +383,20 @@ export function analyzeCompletedWindows(
     dollarRates.push(usage.cost_usd / snapshot.used_percent);
     if (usage.cost_usd <= 0) continue;
 
-    const costByModel = new Map<string, number>();
-    for (const row of rows) {
-      costByModel.set(row.model, (costByModel.get(row.model) ?? 0) + (row.cost ?? 0));
-    }
-    for (const [model, cost] of costByModel) {
+    for (const [model, cost] of cached.cost_by_model) {
       const share = cost / usage.cost_usd;
       if (share < LIMIT_RULES.modelShare - Number.EPSILON) continue;
       const rates = modelRates.get(model)!;
       rates.tokens.push((usage.tokens * 100) / snapshot.used_percent);
       rates.dollars.push((usage.cost_usd * 100) / snapshot.used_percent);
     }
+  }
+  for (const key of cache.windows.keys()) {
+    if (key.startsWith(prefix) && !current.has(key)) cache.windows.delete(key);
+  }
+  for (const key of cache.windows.keys()) {
+    if (cache.windows.size <= MAX_CACHED_WINDOWS) break;
+    cache.windows.delete(key);
   }
 
   const tokens = distribution(tokenRates);
@@ -348,12 +533,20 @@ export function queryMonthlyValue(
     "SELECT provider, name, price_usd, effective_date FROM plans WHERE provider = ? AND effective_date <= ? " +
       "ORDER BY effective_date DESC LIMIT 1",
   );
+  const cache = historyCache(db, catalog);
+  const lastHour = Math.max(Math.floor(now / HOUR_MS) * HOUR_MS, monthStart);
   const overall = new UsageTotal();
   const providers = LIMIT_PROVIDERS.map((provider) => {
     const plan = planQuery.get(provider, date) as LimitPlanRequest | undefined;
-    const rows = readUsage(db, catalog, provider, monthStart, now + 1);
-    for (const row of rows) overall.add(row);
-    const usage = summarize(rows);
+    const revisionOf = revisionReader(db, provider, monthStart, now);
+    const totals = cachedSpan(cache, `${provider}:month`, revisionOf, monthStart, lastHour, () => {
+      const hours = new UsageTotal();
+      for (const row of readUsage(db, catalog, provider, monthStart, lastHour)) hours.add(row);
+      return hours;
+    }).copy();
+    for (const row of readUsage(db, catalog, provider, lastHour, now + 1)) totals.add(row);
+    overall.merge(totals);
+    const usage = totals.value();
     return {
       provider,
       plan: plan ?? null,

@@ -221,7 +221,7 @@ export function LimitWindowCard({
       <section className="limit-subsection">
         <h4>Which model goes furthest</h4>
         <p className="usage-section-note">
-          mini PC only. Median usage scaled to 100% in windows where the model accounted for at
+          Mini PC only. Median usage scaled to 100% in windows where the model accounted for at
           least {LIMIT_RULES.modelShare * 100}% of the API-equivalent dollars.
         </p>
         {view.models.length === 0 ? (

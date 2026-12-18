@@ -14,6 +14,7 @@ import { createHoltMetrics } from "../src/holt-metrics.js";
 import { createLimitAlerts } from "../src/limits/alerts.js";
 import {
   analyzeCompletedWindows,
+  limitHistoryStats,
   projectRunway,
   queryLimits,
   queryMonthlyValue,
@@ -48,15 +49,15 @@ afterEach(async () => {
   vi.clearAllMocks();
 });
 
-const catalog = parsePriceCatalog(
+const catalogText =
   "schema = 1\nversion = 1\n" +
-    [
-      ["codex", "fictional-alpha"],
-      ["codex", "fictional-beta"],
-      ["claude", "fictional-sonnet"],
-    ]
-      .map(
-        ([provider, model]) => `
+  [
+    ["codex", "fictional-alpha"],
+    ["codex", "fictional-beta"],
+    ["claude", "fictional-sonnet"],
+  ]
+    .map(
+      ([provider, model]) => `
 [[model]]
 provider = "${provider}"
 id = "${model}"
@@ -69,9 +70,9 @@ cache_read_per_mtok = 0
 source = "https://example.invalid/prices"
 checked = "2026-12-17"
 `,
-      )
-      .join(""),
-);
+    )
+    .join("");
+const catalog = parsePriceCatalog(catalogText);
 
 function database(): Db {
   const directory = mkdtempSync(join(tmpdir(), "holt-limits-"));
@@ -232,6 +233,26 @@ describe("subscription readings", () => {
     });
   });
 
+  it("keeps one window through 7 hours of steady two-second reset drift", () => {
+    const db = database();
+    const end = NOW + 6 * 24 * 60 * MINUTE;
+    const start = NOW - 7 * 60 * MINUTE;
+    // A reading every minute, each reporting a reset two seconds later than the one before.
+    const drifting = Array.from({ length: 420 }, (_, index) => ({
+      ...reading(start + index * MINUTE, 10 + index / 10, end + index * 2_000),
+      window: "7d" as const,
+      window_minutes: 10_080 as const,
+    }));
+    storeCodexLimits(db, drifting, NOW);
+    expect(
+      db
+        .prepare("SELECT DISTINCT resets_at FROM limit_snapshots WHERE window = '7d'")
+        .pluck()
+        .all(),
+    ).toEqual([end / 1_000]);
+    expect(queryLimits(db, catalog, NOW).windows[1]?.readings).toHaveLength(420);
+  });
+
   it("rejects malformed broker records without advancing the cursor", async () => {
     const db = database();
     db.prepare(
@@ -335,6 +356,90 @@ describe("subscription estimates", () => {
     expect(storeManualLimit(db, confirmed, NOW)?.latest?.reset_inferred).toBe(0);
     expect(storeManualLimit(db, confirmed, NOW)).toEqual({ saved: false });
     expect(queryLimits(db, catalog, NOW).windows[2]?.readings).toHaveLength(1);
+  });
+
+  it("moves inferred readings onto a later confirmed reset and counts the window", async () => {
+    const db = database();
+    // The window began 30 seconds before the first reading, which has no reset.
+    const end = NOW - 10 * MINUTE - 30_000 + 5 * 60 * MINUTE;
+    const notifyLimit = vi.fn(async () => "sent" as const);
+    const alert = createLimitAlerts({
+      db,
+      notifier: { enabled: true, notifyLimit },
+      logger,
+      now: () => NOW,
+    });
+    const manual = (percent: number, minutesAgo: number, resetsAt?: number) => {
+      const saved = storeManualLimit(
+        db,
+        {
+          provider: "claude",
+          window: "5h",
+          used_percent: percent,
+          observed_at: NOW - minutesAgo * MINUTE,
+          ...(resetsAt === undefined ? {} : { resets_at: resetsAt / 1_000 }),
+        },
+        NOW,
+      );
+      alert(saved?.latest === undefined ? [] : [saved.latest]);
+      return saved;
+    };
+    const claims = () =>
+      db.prepare("SELECT resets_at, threshold FROM limit_alerts ORDER BY resets_at").all();
+
+    expect(manual(85, 10)?.latest).toMatchObject({
+      resets_at: end / 1_000 + 30,
+      reset_inferred: 1,
+    });
+    expect(claims()).toEqual([]);
+    addUsage(db, NOW - 6 * MINUTE, 172, "fictional-sonnet", "claude");
+    expect(manual(86, 5, end)?.latest).toMatchObject({ resets_at: end / 1_000, reset_inferred: 0 });
+    expect(manual(87, 2, end)?.saved).toBe(true);
+    await Promise.resolve();
+    expect(
+      db.prepare("SELECT used_percent, resets_at, reset_inferred FROM limit_snapshots").all(),
+    ).toEqual(
+      [85, 86, 87].map((used_percent) => ({
+        used_percent,
+        resets_at: end / 1_000,
+        reset_inferred: 0,
+      })),
+    );
+    expect(notifyLimit).toHaveBeenCalledTimes(1);
+    expect(notifyLimit).toHaveBeenCalledWith(
+      expect.objectContaining({ resets_at: end / 1_000, used_percent: 86 }),
+    );
+    expect(claims()).toEqual([{ resets_at: end / 1_000, threshold: 80 }]);
+    expect(queryLimits(db, catalog, NOW).windows[2]).toMatchObject({
+      end,
+      reset_inferred: false,
+      readings: [{ used_percent: 85 }, { used_percent: 86 }, { used_percent: 87 }],
+    });
+    const after = analyzeCompletedWindows(db, catalog, "claude", "5h", end + MINUTE);
+    expect(after.estimate.windows).toEqual([
+      {
+        observed_at: NOW - 2 * MINUTE,
+        used_percent: 87,
+        resets_at: end / 1_000,
+        source: "manual",
+        priced: true,
+      },
+    ]);
+  });
+
+  it("never moves a confirmed reset onto a nearby inferred one", () => {
+    const db = database();
+    const end = NOW + 60 * MINUTE;
+    // Observed 30 seconds before this window began, so inferred 30 seconds before its reset.
+    const early = { provider: "codex", window: "5h", used_percent: 90 } as const;
+    storeManualLimit(db, { ...early, observed_at: end - 300 * MINUTE - 30_000 }, NOW);
+    storeCodexLimits(db, [reading(NOW - MINUTE, 20, end)], NOW);
+    expect(
+      db.prepare("SELECT resets_at, reset_inferred FROM limit_snapshots ORDER BY id").all(),
+    ).toEqual([
+      { resets_at: end / 1_000 - 30, reset_inferred: 1 },
+      { resets_at: end / 1_000, reset_inferred: 0 },
+    ]);
   });
 
   it("only estimates completed windows that reset within the 90-day lookback", () => {
@@ -460,6 +565,110 @@ describe("subscription estimates", () => {
       NOW + MINUTE,
     );
   });
+});
+
+describe("completed window cache", () => {
+  function poll(db: Db, prices = catalog) {
+    const before = limitHistoryStats.reads;
+    const result = queryLimits(db, prices, NOW);
+    return {
+      result,
+      reads: limitHistoryStats.reads - before,
+      q3: result.windows[0]?.estimate.tokens?.q3,
+    };
+  }
+
+  it("answers an unchanged poll without reading history and rereads after any change", () => {
+    const db = database();
+    for (let index = 1; index <= 4; index += 1) addCompleted(db, NOW - index * 6 * 60 * MINUTE);
+    const cold = poll(db);
+    expect(cold.reads).toBeGreaterThan(0);
+    expect(cold.q3).toBe(2);
+    expect(poll(db)).toEqual({ ...cold, reads: 0 });
+
+    // A late usage row inside a completed window. That window, the model lists for both
+    // durations and the month to date are read again.
+    const late = NOW - 6 * 60 * MINUTE - 40 * MINUTE;
+    addUsage(db, late, 100);
+    expect(poll(db)).toMatchObject({ reads: 4, q3: 2.5 });
+    expect(poll(db).reads).toBe(0);
+
+    // An upsert that changes a row in place keeps MAX(id) but still counts.
+    db.prepare(
+      "INSERT INTO usage_events (ts, provider, model, native_session_id, dedupe_id, input_tokens) " +
+        "VALUES (?, 'codex', 'fictional-alpha', 'fixture', ?, 300) " +
+        "ON CONFLICT (provider, dedupe_id) DO UPDATE SET input_tokens = excluded.input_tokens",
+    ).run(late, `${late}:fictional-alpha`);
+    expect(poll(db)).toMatchObject({ reads: 4, q3: 3.5 });
+
+    db.prepare("DELETE FROM usage_events WHERE ts = ?").run(late);
+    expect(poll(db)).toMatchObject({ reads: 4, q3: 2 });
+    expect(poll(db).reads).toBe(0);
+
+    // A manual edit of a completed window's reading, then a new reading. Only the readings are
+    // read again.
+    db.prepare("UPDATE limit_snapshots SET used_percent = 25 WHERE resets_at = ?").run(
+      (NOW - 6 * 60 * MINUTE) / 1_000,
+    );
+    expect(poll(db)).toMatchObject({ reads: 1, q3: 2.5 });
+    storeCodexLimits(db, [reading(NOW - MINUTE, 12)], NOW);
+    expect(poll(db).reads).toBe(1);
+    expect(poll(db).reads).toBe(0);
+
+    // A different price catalog starts again.
+    const reloaded = parsePriceCatalog(`${catalogText}\n# reloaded\n`);
+    expect(poll(db, reloaded).reads).toBe(cold.reads);
+    expect(poll(db, reloaded).reads).toBe(0);
+  });
+
+  it("answers a warm poll over 90 days of history much faster than a cold one", () => {
+    const db = database();
+    const start = NOW - 91 * 24 * 60 * MINUTE;
+    const usage = db.prepare(
+      "INSERT INTO usage_events (ts, provider, model, native_session_id, dedupe_id, input_tokens) " +
+        "VALUES (?, ?, ?, 'fixture', ?, 100)",
+    );
+    const snapshot = db.prepare(
+      "INSERT INTO limit_snapshots (observed_at, provider, source, window, used_percent, resets_at, " +
+        "window_minutes, reset_inferred) VALUES (?, ?, 'manual', ?, ?, ?, ?, 0)",
+    );
+    db.transaction(() => {
+      for (const [provider, model] of [
+        ["codex", "fictional-alpha"],
+        ["claude", "fictional-sonnet"],
+      ] as const) {
+        for (let ts = start; ts < NOW; ts += 2 * MINUTE)
+          usage.run(ts, provider, model, `${provider}${ts}`);
+        for (const [window, minutes] of [
+          ["5h", 300],
+          ["7d", 10_080],
+        ] as const) {
+          const duration = minutes * MINUTE;
+          for (let end = start + duration; end < NOW + duration; end += duration) {
+            for (let at = end - duration + 10 * MINUTE; at <= Math.min(end, NOW); at += 10 * MINUTE)
+              snapshot.run(
+                at,
+                provider,
+                window,
+                (100 * (at - end + duration)) / duration,
+                end / 1_000,
+                minutes,
+              );
+          }
+        }
+      }
+    })();
+    const timed = () => {
+      const began = performance.now();
+      const result = queryLimits(db, catalog, NOW);
+      return { result, elapsed: performance.now() - began };
+    };
+    const cold = timed();
+    const warm = [timed(), timed(), timed()];
+    expect(cold.result.windows[0]?.estimate.windows.length).toBeGreaterThan(400);
+    for (const run of warm) expect(run.result).toEqual(cold.result);
+    expect(Math.min(...warm.map((run) => run.elapsed))).toBeLessThan(cold.elapsed / 5);
+  }, 60_000);
 });
 
 describe("subscription notifications", () => {
