@@ -16,7 +16,7 @@ export class FakeChatProcess implements ChatProcess {
 
   constructor(
     readonly id: string,
-    readonly dir: string,
+    readonly dir: string | null,
     readonly config: RunnerConfig,
   ) {}
 
@@ -80,7 +80,7 @@ export class FakeChatLauncher implements ChatLauncher {
   /** Whether a new runner says it is idle at once, as the real one does. */
   autoIdle = true;
 
-  launch(request: { id: string; dir: string; config: RunnerConfig }): FakeChatProcess {
+  launch(request: { id: string; dir: string | null; config: RunnerConfig }): FakeChatProcess {
     const process = new FakeChatProcess(request.id, request.dir, request.config);
     if (this.failStart !== undefined) {
       process.stderr = this.failStart;

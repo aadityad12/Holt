@@ -445,6 +445,27 @@ describe("limits and concurrency", () => {
     );
   });
 
+  it("counts private document runs toward max_sessions and names them in the refusal", async () => {
+    await withSessions(
+      async (s) => {
+        for (const repo of ["a/a", "b/b"]) s.addItem(`${repo}#1`);
+        let documents = 1;
+        const manager = s.restart({ documentRunCount: () => documents });
+        await s.startSession("a/a#1");
+        expect(manager.activeCount()).toBe(1);
+        expect(manager.atCapacity()).toBe(true);
+        expect(await manager.start({ key: "b/b#1", provider: "claude" }, OWNER)).toEqual({
+          ok: false,
+          status: 429,
+          error: "2 sessions are active already (1 in Work, 1 Applier draft); stop one first",
+        });
+        documents = 0;
+        expect(manager.atCapacity()).toBe(false);
+      },
+      { sessions: { max_sessions: 2 } },
+    );
+  });
+
   it("defaults to three sessions", async () => {
     await withSessions(async (s) => {
       for (const repo of ["a/a", "b/b", "c/c", "d/d"]) s.addItem(`${repo}#1`);

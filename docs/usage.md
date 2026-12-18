@@ -3,8 +3,7 @@
 > **Notice:** API-equivalent estimate at public per-token prices. Not your bill.
 
 Holt meters token usage and estimates API-equivalent USD cost across Claude Code
-and Codex CLI sessions without ever reading raw prompt or answer text into the
-Holt server or database.
+and Codex CLI sessions. The usage pipeline stores token counts and identifiers only.
 
 ## Verified CLI Log Formats (Checked 2026-12-17)
 
@@ -106,6 +105,30 @@ thinking_tokens` in all 1,764 checked lines). The extractor subtracts
    Zod (`jitless: true`), stores rows in `usage_events` and cursors in
    `usage_cursors` (migration `0013_usage.sql`), and resumes from stored cursors
    on restart.
+
+Private one-turn document runs disable CLI session persistence, so the log
+extractor never sees them. The runner reads Claude Code's final
+`--output-format json` result (`type: "result"`) and relays only `session_id`,
+`usage.service_tier`, `usage.speed`, the two `usage.cache_creation` lifetime
+counts, and the numeric `modelUsage` counters (`inputTokens`, `outputTokens`,
+`cacheReadInputTokens`, `cacheCreationInputTokens`, `webSearchRequests`, and
+`thinkingTokens` or per-lifetime cache counts when present). It drops `result`,
+`costUSD`, and every other field. Holt validates each `modelUsage` entry against
+the same record schema as the extractor and writes one row per provider session
+and model through the same store and price catalog, with the calling app's tag
+in `usage_events.app` and dedupe key `document:<session_id>:<model>`. The tier
+rule matches the extractor. A single-model run takes its cache lifetimes from
+`usage.cache_creation` when they add up to `cacheCreationInputTokens`.
+Otherwise unsplit cache writes go to the five-minute bucket with
+`cache_split_assumed` set. Replaying a result hits the same dedupe key and the
+same `ON CONFLICT` rule, so it is not counted twice. A fresh provider session is
+a separate call.
+
+Rows from the log extractor, including those that existed before migration
+`0014`, have `app = NULL` and appear as **Untagged**. The Usage page's **Apps**
+tab shows each app's totals. CSV exports include an `app` column, and
+`group=app` exports one row per app. Other grouped exports keep a separate row
+for each app within a group.
 
 ## Pricing (`prices/models.toml`)
 

@@ -19,6 +19,8 @@ export interface HoltMetricsSources {
   db: Db;
   wsViewers?: () => number;
   sessionsRunning?: () => number;
+  /** Private document runs (Applier drafts), which share the session limit. */
+  documentRunsRunning?: () => number;
   lastSyncTimestampSeconds?: () => number;
   priceCatalog?: PriceCatalog;
 }
@@ -127,6 +129,12 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
     name: "holt_sessions_running",
     help: "Current number of active sessions (pending_attach, starting, running, waiting).",
     collect: () => sources.sessionsRunning?.() ?? countActiveSessionRows(sources.db),
+  });
+
+  registry.gauge({
+    name: "holt_document_runs_running",
+    help: "Current number of private document runs (Applier drafts); they count toward max_sessions.",
+    collect: () => sources.documentRunsRunning?.() ?? 0,
   });
 
   const dispatchTotal = registry.counter({

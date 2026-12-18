@@ -1570,7 +1570,7 @@ permission.
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 13, mode 600
+PASS database: holt.db opens, schema version 14, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```
@@ -2093,6 +2093,7 @@ Access rules:
 | `holt_terminal_input_to_echo_seconds`        | `histogram` | —                  | Server-side time from writing an input chunk to the PTY to the next output chunk received from it                                                                                                                   |
 | `holt_ws_viewers`                            | `gauge`     | —                  | Current number of open terminal WebSocket viewers across all sessions                                                                                                                                               |
 | `holt_sessions_running`                      | `gauge`     | —                  | Current number of active sessions (`pending_attach`, `starting`, `running`, `waiting`)                                                                                                                              |
+| `holt_document_runs_running`                 | `gauge`     | —                  | Current number of private document runs (Applier drafts). They count toward `max_sessions` but do not appear in **Work**                                                                                            |
 | `holt_dispatch_total`                        | `counter`   | `action`, `result` | Total action dispatches by contract action (or `unknown`) and result (`ok`, `refused`, `error`)                                                                                                                     |
 | `holt_sync_last_ok_timestamp_seconds`        | `gauge`     | —                  | Unix timestamp in seconds of the last successful scout sync (`0` if never synced)                                                                                                                                   |
 | `holt_audit_rows`                            | `gauge`     | —                  | Current row count in the `audit` SQLite table                                                                                                                                                                       |
@@ -2458,3 +2459,76 @@ So the permission hook is wired. `holt-hook PermissionRequest` first reports the
 | a chat session (it asks through its own chat)                                                                         | nothing      | none                                      |
 
 `deploy/provision.sh` gives the `PermissionRequest` hook a `timeout` of 330 seconds and every other Holt hook 5. The hook still has no `onFailure: block`, and it never allows anything on its own: an error, a refusal or silence all end in the terminal's own prompt. While it waits the one tool call is held, as it would be at the terminal's prompt.
+
+## Applier
+
+Open **Applier → Context library** to edit personal Markdown files. The same library
+lives at `<data_dir>/applier-context`, normally `/var/lib/holt/applier-context`.
+When editing on disk as `holt`, use `umask 077` and keep the directory at `0700`
+and files at `0600`. Use up to 32 files, each up to 64 KiB, with a filename
+ending in `.md`. A single run can send up to 1 MiB including the JSON framing,
+the posting and the instructions. The library page warns at 80% of that, and a
+draft that would not fit is refused with "too large for one draft".
+Each file is checked on its own. A file over 64 KiB, one that is not UTF-8, one
+that is not a private regular file of `holt`'s (another owner, or a second hard
+link), and every file past the 32nd is listed with the reason and a **Remove**
+button. Drafting is refused until the flagged files are removed or replaced.
+Symbolic links in the library folder are ignored: they are never read, listed
+or removed from the panel. Remove them on disk.
+Protect the data directory and its backups. It holds the library, pasted
+postings, source citations, every draft version, and `applier-audit.key`, the
+per-box secret that keys the filename digests in the audit log. If the key is
+lost, Holt creates a new one on the next start, and earlier audit digests can no
+longer be matched to filenames. A crash while the key is first created can leave
+a `.applier-audit.key.<random>` file behind; it is safe to delete.
+PDF export covers Latin scripts, including Latin Extended. Other scripts, such as
+Vietnamese, Greek and Cyrillic, print as missing-glyph boxes.
+
+Create an application by pasting the posting and adding the company, role and
+date. Choose a configured Claude Code provider and generate a draft. Applier
+supports the provider's `--model` and `--effort` options; providers with other
+flags, and Codex providers, are not offered. The chat broker runs one tool-free
+turn using the agent's existing provider login. The context and posting go to
+the CLI on standard input only. Nothing is written to disk on the agent side: the
+CLI runs in an empty temporary folder, which the broker removes on completion or
+disconnect. The model provider receives the context and posting. A draft counts
+toward `max_sessions` while it runs; it does not appear in **Work**, and a
+refused session start says how many Applier drafts are running. A Holt restart
+or shutdown marks an unfinished draft as interrupted. Generate a new draft to
+retry. A failed draft shows one of these reasons, which is all Holt keeps of it:
+`timeout` (5 minutes), `cleanup_unconfirmed` (the broker did not confirm the
+folder was removed), `parse` (the reply held no valid draft), `provider` (the
+CLI failed), `too_large`, or `interrupted`. The broker logs a folder it could not
+remove with the error number only. The provider's final token counts appear
+under `applier` in **Usage → Apps**, and under `applier` on the **Projects** and
+**Keys** tabs.
+
+A saved draft has a resume, cover letter and a note citing the context documents.
+Applier flags a citation when the file was absent from the run's inputs or has
+since been removed. Edits save as a new version. Select any two versions under
+**Compare versions** to inspect changes. PDF and Markdown exports use the chosen
+version. Update the application status when you send it yourself.
+
+### Real-provider check
+
+Apply any `holt-chat` restart requested by provisioning before the check.
+On a provisioned box with a signed-in Claude Code provider, add your Markdown
+context and paste a real posting. Select the provider, generate a draft, and
+check the resume, cover letter, and citations against those inputs. Export the
+resume PDF and open it locally. Check the characters, page breaks, headings,
+and bullets. Save an edit and compare the two versions. Run
+`deploy/verify-boundary.sh` after installing to verify the library permissions,
+broker isolation, and root-owned document runner.
+
+Then check that the draft left no copy behind. Put a made-up marker in one context
+document (for example `holt-marker-7f3a91`), generate a draft, and after it ends
+search the agent's home and the broker's private `/tmp`:
+
+```sh
+sudo grep -rlF holt-marker-7f3a91 /home/agent/.claude /home/agent/.claude.json /home/agent/.cache 2>/dev/null
+sudo find /tmp/systemd-private-*-holt-chat.service-*/tmp -name 'session-*'
+```
+
+Both commands should print nothing. Claude Code makes an empty
+`~/.claude/projects/-tmp-session-*/` folder for each run's temporary folder; it
+holds no text. Remove the marker from the document afterwards.

@@ -110,6 +110,8 @@ export interface SessionManagerOptions {
   audit: AuditFn;
   config: HoltConfig["sessions"];
   providers: Providers;
+  /** Private document runs (Applier drafts): they share the session limit, not the Work view. */
+  documentRunCount?: () => number;
   /**
    * Where the requests for approval of a session are kept. When a session ends, what it was
    * still asking can no longer be answered: they expire and every waiting hook is released.
@@ -335,6 +337,11 @@ export class SessionManager {
     return row.n + this.starting.size;
   }
 
+  /** Whether the shared limit is reached by sessions and private document runs together. */
+  atCapacity(): boolean {
+    return this.activeCount() + (this.options.documentRunCount?.() ?? 0) >= this.maxSessions;
+  }
+
   /** Number of viewers currently attached to `id`. */
   viewerCount(id: string): number {
     return this.viewers.get(id)?.size ?? 0;
@@ -450,10 +457,15 @@ export class SessionManager {
     if (this.held.has(slot)) {
       return this.refuse(409, `${repo} is being cleaned up; try again shortly`, context, detail);
     }
-    if (this.activeCount() >= this.options.config.max_sessions) {
+    if (this.atCapacity()) {
+      const documents = this.options.documentRunCount?.() ?? 0;
+      const running =
+        documents === 0
+          ? ""
+          : ` (${this.activeCount()} in Work, ${documents} Applier draft${documents === 1 ? "" : "s"})`;
       return this.refuse(
         429,
-        `${this.options.config.max_sessions} sessions are active already; stop one first`,
+        `${this.options.config.max_sessions} sessions are active already${running}; stop one first`,
         context,
         detail,
       );

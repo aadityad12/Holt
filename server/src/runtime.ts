@@ -3,6 +3,7 @@ import { isActiveSessionStatus, TERMINAL_MAX_VIEWERS } from "@holt/shared";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
+import { Applier } from "./applier/applier.js";
 import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
 import {
@@ -42,6 +43,7 @@ import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
+import { PrivateDocumentSessions } from "./sessions/private-documents.js";
 import { describeProvider, loadProviders } from "./sessions/providers.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
 import { HistoryStore } from "./sessions/history.js";
@@ -60,6 +62,7 @@ import {
   type SocketLock,
 } from "./sockets.js";
 import { getVersion } from "./version.js";
+import { recordDocumentUsage } from "./usage/document-usage.js";
 import { createAgentctlUsageReader, UsageCollector, type UsageReader } from "./usage/ingest.js";
 import { loadPriceCatalog, type PriceCatalog } from "./usage/prices.js";
 import { existingWebDistDir } from "./web-static.js";
@@ -406,6 +409,7 @@ export async function startServer(
       db,
       wsViewers: () => terminals.totalViewers() + chat.totalViewers(),
       sessionsRunning: () => sessions.activeCount(),
+      documentRunsRunning: () => documentSessions.activeCount(),
       lastSyncTimestampSeconds: () => isoTimestampToUnixSeconds(scoutSync.status().last_ok_at),
       priceCatalog,
     });
@@ -489,9 +493,25 @@ export async function startServer(
       },
       logger,
     });
+    const chatLauncher = options.chatLauncher ?? createChatLauncher({ logger });
+    const usageDb = db;
+    const documentSessions = new PrivateDocumentSessions(
+      chatLauncher,
+      providers,
+      () => sessions.atCapacity(),
+      (app, usage) => {
+        try {
+          const summary = recordDocumentUsage(usageDb, priceCatalog, app, usage);
+          if (summary !== undefined) metrics.recordUsageIngest(summary);
+        } catch {
+          logger.warn({}, "could not record private document usage");
+        }
+      },
+    );
+    const applier = Applier.open({ dataDir, db, sessions: documentSessions, audit });
     const chat = new ChatService({
       db,
-      launcher: options.chatLauncher ?? createChatLauncher({ logger }),
+      launcher: chatLauncher,
       audit,
       approvals,
       sessions: {
@@ -507,6 +527,7 @@ export async function startServer(
       db,
       runner: sessionRunner,
       chat,
+      documentRunCount: () => documentSessions.activeCount(),
       approvals,
       workspaces,
       registry: activeWork,
@@ -638,7 +659,12 @@ export async function startServer(
       approvals.close();
       pendingTracker.stop();
       runAgainTracker.stop();
-      return Promise.all([scoutSync.stop(), runsPoller.stop(), agentApp?.close()]);
+      return Promise.all([
+        scoutSync.stop(),
+        runsPoller.stop(),
+        agentApp?.close(),
+        documentSessions.close().then(() => applier?.drain()),
+      ]);
     };
     app = buildApp({
       db,
@@ -657,6 +683,7 @@ export async function startServer(
         },
         nightlyDispatch: () => nightlyStore.current(),
       },
+      ...(applier === undefined ? {} : { applier }),
       actions: { dispatcher, store: pendingStore, textCheck },
       workspaces: { manager: workspaces },
       sessions: { manager: sessions, cleanup, history },

@@ -35,7 +35,8 @@ BindPaths=/home/agent
 ReadWritePaths=/home/agent /srv/holt/oss-contrib /srv/holt/chat
 # Holt's own state is 0700 holt:holt already; make it invisible here as well.
 InaccessiblePaths=/var/lib/holt
-# A /tmp of its own: not Holt's, and not the owner's.
+# A /tmp of its own: not Holt's, and not the owner's. Document sessions run in an
+# empty folder here; their documents are never written to disk.
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -43,6 +44,9 @@ ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictSUIDSGID=yes
 LockPersonality=yes
+# A hard core-size limit of 0: a session running as the same UID cannot raise it
+# on the document runner or the CLI and crash them to get their memory on disk.
+LimitCORE=0
 
 [Install]
 WantedBy=multi-user.target

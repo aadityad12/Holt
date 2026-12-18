@@ -7,7 +7,7 @@ import { App } from "../src/App.js";
 const okStatus = async () => ({
   version: "0.1.0",
   uptime_seconds: 10,
-  database: { state: "ok" as const, schema_version: 13 },
+  database: { state: "ok" as const, schema_version: 14 },
 });
 
 function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {
@@ -37,6 +37,7 @@ function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {
     skipped: { unparsed: 0, unknown_shape: 0 },
     by_session: [
       {
+        app: null,
         session_id: "holt-0a1b2c3d",
         key: "acme/app#1",
         repo: "acme/app",
@@ -58,6 +59,7 @@ function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {
         unknown_count: 0,
       },
       {
+        app: null,
         session_id: null,
         key: null,
         repo: null,
@@ -109,6 +111,22 @@ function sampleUsage(over: Partial<UsageResponse> = {}): UsageResponse {
         total_tokens: 1950,
         cost_usd: 1.0,
         known_count: 2,
+        unknown_count: 0,
+      },
+    ],
+    by_app: [
+      {
+        app: "applier",
+        input_tokens: 500,
+        cache_read_tokens: 0,
+        cache_write_5m_tokens: 0,
+        cache_write_1h_tokens: 0,
+        output_tokens: 100,
+        reasoning_tokens: 0,
+        web_search_requests: 0,
+        total_tokens: 600,
+        cost_usd: 0.25,
+        known_count: 1,
         unknown_count: 0,
       },
     ],
@@ -225,6 +243,10 @@ describe("UsagePage", () => {
     // Switch to Projects & Keys
     fireEvent.click(screen.getByRole("tab", { name: "Projects & Keys" }));
     expect(screen.getByText("other devices")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Apps" }));
+    expect(screen.getByRole("row", { name: "applier 600 $0.25" })).toBeTruthy();
+    expect(csvLink.getAttribute("href")).toBe("/api/usage.csv?group=app");
   });
 
   it("polls every 5 seconds while a session is running", async () => {
