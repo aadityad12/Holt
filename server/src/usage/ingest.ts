@@ -5,7 +5,8 @@ import type { Db } from "../db.js";
 import { extractedLimitSchema, storeCodexLimits, type LimitSnapshot } from "../limits/store.js";
 import { redactText } from "../redact.js";
 import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
-import { priceForRecord, type PriceCatalog } from "./prices.js";
+import type { PriceCatalog } from "./prices.js";
+import { prepareUsageUpsert } from "./store.js";
 
 z.config({ jitless: true });
 
@@ -134,19 +135,6 @@ interface SessionCandidateRow {
   provider: string;
   status: string;
   ended_at: string | null;
-}
-
-interface ExistingEventRow {
-  ts: number;
-  model: string;
-  service_tier: string;
-  input_tokens: number;
-  cache_read_tokens: number;
-  cache_write_5m_tokens: number;
-  cache_write_1h_tokens: number;
-  output_tokens: number;
-  reasoning_tokens: number;
-  web_search_requests: number;
 }
 
 function safeErrorSummary(error: unknown): string {
@@ -302,37 +290,7 @@ export class UsageCollector {
     nowIso: string,
   ): { deltas: UsageIngestEventDelta[]; snapshots: LimitSnapshot[] } {
     const { db, catalog } = this.options;
-    const selectExisting = db.prepare(
-      "SELECT ts, model, service_tier, input_tokens, cache_read_tokens, cache_write_5m_tokens, " +
-        "cache_write_1h_tokens, output_tokens, reasoning_tokens, web_search_requests " +
-        "FROM usage_events WHERE provider = ? AND dedupe_id = ?",
-    );
-    const upsertEvent = db.prepare(
-      "INSERT INTO usage_events (" +
-        "ts, provider, model, session_id, source, native_session_id, dedupe_id, service_tier, " +
-        "input_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, " +
-        "output_tokens, reasoning_tokens, web_search_requests, cache_split_assumed, parser_version" +
-        ") VALUES (?, ?, ?, ?, 'box', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-        "ON CONFLICT (provider, dedupe_id) DO UPDATE SET " +
-        "ts = excluded.ts, " +
-        "model = excluded.model, " +
-        "session_id = COALESCE(usage_events.session_id, excluded.session_id), " +
-        "native_session_id = excluded.native_session_id, " +
-        "service_tier = excluded.service_tier, " +
-        "input_tokens = excluded.input_tokens, " +
-        "cache_read_tokens = excluded.cache_read_tokens, " +
-        "cache_write_5m_tokens = excluded.cache_write_5m_tokens, " +
-        "cache_write_1h_tokens = excluded.cache_write_1h_tokens, " +
-        "output_tokens = excluded.output_tokens, " +
-        "reasoning_tokens = excluded.reasoning_tokens, " +
-        "web_search_requests = excluded.web_search_requests, " +
-        "cache_split_assumed = excluded.cache_split_assumed, " +
-        "parser_version = excluded.parser_version " +
-        "WHERE usage_events.provider = 'claude' " +
-        "  AND ((excluded.output_tokens + excluded.reasoning_tokens) > (usage_events.output_tokens + usage_events.reasoning_tokens) " +
-        "    OR ((excluded.output_tokens + excluded.reasoning_tokens) = (usage_events.output_tokens + usage_events.reasoning_tokens) " +
-        "      AND excluded.output_tokens > usage_events.output_tokens))",
-    );
+    const upsertEvent = prepareUsageUpsert(db, catalog);
     const upsertCursor = db.prepare(
       "INSERT INTO usage_cursors (session_id, provider, cursor, skipped_unparsed, skipped_unknown_shape, updated_at) " +
         "VALUES (?, ?, ?, ?, ?, ?) " +
@@ -349,73 +307,8 @@ export class UsageCollector {
     let snapshots: LimitSnapshot[] = [];
     db.transaction(() => {
       for (const rec of output.records) {
-        const existing = selectExisting.get(rec.provider, rec.dedupe_id) as
-          ExistingEventRow | undefined;
-        const result = upsertEvent.run(
-          rec.ts,
-          rec.provider,
-          rec.model,
-          sessionId,
-          rec.native_session_id,
-          rec.dedupe_id,
-          rec.service_tier,
-          rec.input_tokens,
-          rec.cache_read_tokens,
-          rec.cache_write_5m_tokens,
-          rec.cache_write_1h_tokens,
-          rec.output_tokens,
-          rec.reasoning_tokens,
-          rec.web_search_requests,
-          rec.cache_split_assumed ? 1 : 0,
-          rec.parser_version,
-        );
-        if (result.changes === 0) {
-          continue;
-        }
-        if (existing === undefined) {
-          const priced = priceForRecord(catalog, rec);
-          deltas.push({
-            provider: rec.provider,
-            model: rec.model,
-            input_tokens: rec.input_tokens,
-            cache_read_tokens: rec.cache_read_tokens,
-            cache_write_5m_tokens: rec.cache_write_5m_tokens,
-            cache_write_1h_tokens: rec.cache_write_1h_tokens,
-            output_tokens: rec.output_tokens,
-            reasoning_tokens: rec.reasoning_tokens,
-            cost_usd: priced.costUsd,
-            unpriced_delta: priced.priceStatus === "unknown" ? 1 : 0,
-          });
-        } else {
-          const oldPriced = priceForRecord(catalog, {
-            ...existing,
-            provider: rec.provider,
-          });
-          const newPriced = priceForRecord(catalog, rec);
-          const costDelta =
-            newPriced.costUsd !== null && oldPriced.costUsd !== null
-              ? Math.max(0, newPriced.costUsd - oldPriced.costUsd)
-              : newPriced.costUsd;
-          deltas.push({
-            provider: rec.provider,
-            model: rec.model,
-            input_tokens: Math.max(0, rec.input_tokens - existing.input_tokens),
-            cache_read_tokens: Math.max(0, rec.cache_read_tokens - existing.cache_read_tokens),
-            cache_write_5m_tokens: Math.max(
-              0,
-              rec.cache_write_5m_tokens - existing.cache_write_5m_tokens,
-            ),
-            cache_write_1h_tokens: Math.max(
-              0,
-              rec.cache_write_1h_tokens - existing.cache_write_1h_tokens,
-            ),
-            output_tokens: Math.max(0, rec.output_tokens - existing.output_tokens),
-            reasoning_tokens: Math.max(0, rec.reasoning_tokens - existing.reasoning_tokens),
-            cost_usd: costDelta,
-            unpriced_delta:
-              oldPriced.priceStatus === "known" && newPriced.priceStatus === "unknown" ? 1 : 0,
-          });
-        }
+        const delta = upsertEvent(rec, sessionId);
+        if (delta !== undefined) deltas.push(delta);
       }
       upsertCursor.run(
         sessionId,

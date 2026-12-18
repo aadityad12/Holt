@@ -355,10 +355,10 @@ describe("migrations", () => {
         "0011_chat_events.sql",
         "0012_approvals.sql",
         "0013_usage.sql",
+        "0014_applier.sql",
         "0015_limits.sql",
-        "0016_limit_usage_revisions.sql",
       ]);
-      expect(result.version).toBe(16);
+      expect(result.version).toBe(15);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -367,6 +367,9 @@ describe("migrations", () => {
         { name: "active_work" },
         { name: "agent_events" },
         { name: "agent_sessions" },
+        { name: "applier_applications" },
+        { name: "applier_runs" },
+        { name: "applier_versions" },
         { name: "approvals" },
         { name: "audit" },
         { name: "chat_events" },
@@ -400,7 +403,7 @@ describe("migrations", () => {
       expect(migrate(db).applied).toHaveLength(15);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(16);
+      expect(second.version).toBe(15);
       expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 15 });
     } finally {
       db.close();

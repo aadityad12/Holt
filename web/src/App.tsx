@@ -38,6 +38,7 @@ import {
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
 import { HistoryPage } from "./components/HistoryPage.js";
+import { ApplierPage } from "./applier/ApplierPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
@@ -795,6 +796,15 @@ function AppShell({
           <NavLink to="/work" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
             Work
           </NavLink>
+          {/* Listed in /api/status only once Applier's migration has run. */}
+          {status?.apps?.includes("applier") === true && (
+            <NavLink
+              to="/applier"
+              className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
+            >
+              Applier
+            </NavLink>
+          )}
           <NavLink
             to="/history"
             className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
@@ -863,6 +873,10 @@ function AppShell({
                   {...(loadTranscript === undefined ? {} : { loadTranscript })}
                 />
               }
+            />
+            <Route
+              path="/applier/*"
+              element={<ApplierPage onUnauthorized={handleUnauthorized} />}
             />
             <Route
               path="/usage"

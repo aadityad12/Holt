@@ -3,8 +3,7 @@
 > **Notice:** API-equivalent estimate at public per-token prices. Not your bill.
 
 Holt meters token usage and estimates API-equivalent USD cost across Claude Code
-and Codex CLI sessions without ever reading raw prompt or answer text into the
-Holt server or database.
+and Codex CLI sessions. The usage pipeline stores token counts and identifiers only.
 
 ## Verified CLI Log Formats (Checked 2026-12-17)
 
@@ -107,6 +106,30 @@ thinking_tokens` in all 1,764 checked lines). The extractor subtracts
    `usage_cursors` (migration `0013_usage.sql`), and resumes from stored cursors
    on restart.
 
+Private one-turn document runs disable CLI session persistence, so the log
+extractor never sees them. The runner reads Claude Code's final
+`--output-format json` result (`type: "result"`) and relays only `session_id`,
+`usage.service_tier`, `usage.speed`, the two `usage.cache_creation` lifetime
+counts, and the numeric `modelUsage` counters (`inputTokens`, `outputTokens`,
+`cacheReadInputTokens`, `cacheCreationInputTokens`, `webSearchRequests`, and
+`thinkingTokens` or per-lifetime cache counts when present). It drops `result`,
+`costUSD`, and every other field. Holt validates each `modelUsage` entry against
+the same record schema as the extractor and writes one row per provider session
+and model through the same store and price catalog, with the calling app's tag
+in `usage_events.app` and dedupe key `document:<session_id>:<model>`. The tier
+rule matches the extractor. A single-model run takes its cache lifetimes from
+`usage.cache_creation` when they add up to `cacheCreationInputTokens`.
+Otherwise unsplit cache writes go to the five-minute bucket with
+`cache_split_assumed` set. Replaying a result hits the same dedupe key and the
+same `ON CONFLICT` rule, so it is not counted twice. A fresh provider session is
+a separate call.
+
+Rows from the log extractor, including those that existed before migration
+`0014`, have `app = NULL` and appear as **Untagged**. The Usage page's **Apps**
+tab shows each app's totals. CSV exports include an `app` column, and
+`group=app` exports one row per app. Other grouped exports keep a separate row
+for each app within a group.
+
 ## Pricing (`prices/models.toml`)
 
 - Verified on **2026-12-17** against Anthropic
@@ -148,10 +171,6 @@ no-store`):
   - `holt_usage_last_ingest_timestamp_seconds`
 
 ## Subscription limits
-
-Apply migration `0014` from Applier before or in the same release as
-subscription limits migrations `0015` and `0016`. The migration runner cannot
-add an older migration after a newer one has been applied.
 
 Open **Usage & Cost → Subscription limits** (`/usage/limits`). Codex
 `token_count` readings arrive through the usage broker even when the cumulative
@@ -214,7 +233,7 @@ only completed windows that reset in the last 90 days
 (`LIMIT_RULES.estimateHistoryDays`), never the whole history. A completed
 window doesn't change after it resets, so the server keeps each one's priced
 usage in memory, along with the final readings, the model lists and the whole
-hours of the month to date. Migration `0016` adds triggers that raise a revision
+hours of the month to date. Migration `0015` also adds triggers that raise a revision
 counter for each provider and UTC hour whenever a usage row is inserted, updated
 (including an upsert that keeps the row ID) or deleted, and for each provider
 and window whenever a reading changes. A poll reads only the windows, hours and

@@ -22,6 +22,7 @@ import { startServer, type RunningServer } from "../../src/runtime.js";
 import type { GitRunner } from "../../src/scout/git.js";
 import { RunsPoller } from "../../src/scout/runs.js";
 import { ScoutSync } from "../../src/scout/sync.js";
+import type { PriceCatalog } from "../../src/usage/prices.js";
 import { OWNER_LOGIN, startFakeLocalApi, whoisBody, type FakeLocalApi } from "../fake-localapi.js";
 import { createLogCapture, makeConfig, makeTempDir } from "../helpers.js";
 import { fakeClones, FakeSessionRunner, writeBriefing } from "../session-helpers.js";
@@ -54,10 +55,13 @@ export interface FullAppOptions {
   sessions?: Partial<HoltConfig["sessions"]>;
   /** How long a request for approval waits for the owner, in milliseconds. */
   approvalTimeoutMs?: number;
+  priceCatalog?: PriceCatalog;
 }
 
 export interface FullApp {
   server: RunningServer;
+  /** Holt's data folder, where apps keep their own files. */
+  dataDir: string;
   routes: readonly { method: string; url: string }[];
   localApi: FakeLocalApi;
   webSocket: string;
@@ -208,6 +212,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     agentctl: clones.runner,
     sessionRunner: runner,
     chatLauncher: chat,
+    ...(options.priceCatalog === undefined ? {} : { priceCatalog: options.priceCatalog }),
     ...(options.approvalTimeoutMs === undefined
       ? {}
       : { approvalTimeoutMs: options.approvalTimeoutMs }),
@@ -256,6 +261,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
 
   return {
     server,
+    dataDir,
     routes: listRoutes(server.app),
     localApi,
     webSocket: config.listen.web_socket,

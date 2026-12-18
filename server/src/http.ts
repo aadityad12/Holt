@@ -8,6 +8,8 @@ import Fastify, {
   type FastifyReply,
   type FastifyRequest,
 } from "fastify";
+import type { Applier } from "./applier/applier.js";
+import { registerApplierApi } from "./applier/routes.js";
 import { CHAT_MAX_FRAME_BYTES } from "@holt/shared";
 import type { Logger } from "pino";
 import type { AuditFn } from "./audit.js";
@@ -108,6 +110,7 @@ export interface AppDependencies {
   webDistDir?: string;
   /** The scout data copy and the runs poller. Without it, their routes are not registered. */
   scout?: ScoutServices;
+  applier?: Applier;
   /** The `act.yml` dispatcher and its pending actions. Without them, no action routes. */
   actions?: ActionServices;
   /** The project clones. Without them, no workspace route. */
@@ -373,15 +376,22 @@ export function buildApp(deps: AppDependencies): HoltApp {
   void app.register(
     async (api) => {
       api.addHook("onRequest", signInGate);
-      api.get("/status", async () =>
-        collectStatus(deps.db, startedAtMs, Date.now(), await credentialStatus()),
-      );
+      api.get("/status", async () => ({
+        ...collectStatus(deps.db, startedAtMs, Date.now(), await credentialStatus()),
+        apps: deps.applier === undefined ? [] : ["applier"],
+      }));
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
       if (deps.scout !== undefined) {
         registerScoutApi(api, {
           ...deps.scout,
           audit: signIn?.audit ?? refuseAudit,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.applier !== undefined) {
+        registerApplierApi(api, {
+          applier: deps.applier,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

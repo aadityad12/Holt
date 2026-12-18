@@ -44,7 +44,7 @@ function parseFilterBound(raw: string, endOfDay: boolean): number | undefined | 
   return null;
 }
 
-export type UsageTab = "sessions" | "models" | "time" | "projects";
+export type UsageTab = "sessions" | "models" | "time" | "projects" | "apps";
 export type TimeGranularity = "day" | "week" | "month";
 export type SessionSortKey =
   "session" | "key" | "provider" | "input" | "cache_read" | "output" | "total" | "cost";
@@ -92,7 +92,7 @@ function sortSessionRows(
         cmp = (a.session_id ?? "").localeCompare(b.session_id ?? "");
         break;
       case "key":
-        cmp = (a.key ?? "other devices").localeCompare(b.key ?? "other devices");
+        cmp = (a.key ?? a.app ?? "other devices").localeCompare(b.key ?? b.app ?? "other devices");
         break;
       case "provider":
         cmp = a.provider.localeCompare(b.provider);
@@ -265,7 +265,9 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
           ? "model"
           : tab === "projects"
             ? "key"
-            : "events",
+            : tab === "apps"
+              ? "app"
+              : "events",
   });
 
   const periodRows =
@@ -363,6 +365,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
                 ["models", "Models & Providers"],
                 ["time", "Daily / Weekly / Monthly (UTC)"],
                 ["projects", "Projects & Keys"],
+                ["apps", "Apps"],
               ] as const
             ).map(([id, label]) => (
               <button
@@ -467,17 +470,22 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
                       {sortedSessions.map((row) => {
                         const rowNote = unknownPriceNote(row);
                         return (
-                          <tr key={row.session_id ?? `other-${row.source}-${row.provider}`}>
+                          <tr
+                            key={
+                              row.session_id ??
+                              `other-${row.source}-${row.provider}-${row.app ?? ""}`
+                            }
+                          >
                             <td>
                               {row.session_id ? (
                                 <Link to={`/work/${encodeURIComponent(row.session_id)}`}>
                                   {row.session_id}
                                 </Link>
                               ) : (
-                                "other devices"
+                                (row.app ?? "other devices")
                               )}
                             </td>
-                            <td>{row.key ?? "other devices"}</td>
+                            <td>{row.key ?? row.app ?? "other devices"}</td>
                             <td>{row.provider}</td>
                             <td>{formatTokens(row.input_tokens)}</td>
                             <td>{formatTokens(row.cache_read_tokens)}</td>
@@ -638,6 +646,44 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
                             <td>{formatTokens(row.input_tokens)}</td>
                             <td>{formatTokens(row.cache_read_tokens)}</td>
                             <td>{formatTokens(row.output_tokens + row.reasoning_tokens)}</td>
+                            <td>{formatTokens(row.total_tokens)}</td>
+                            <td>
+                              {formatCostUsd(row.cost_usd)}
+                              {rowNote ? (
+                                <span className="usage-cell-note"> ({rowNote})</span>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          ) : null}
+
+          {tab === "apps" ? (
+            <div className="card">
+              <h2>By app</h2>
+              {data.by_app.length === 0 ? (
+                <p className="page-lead">No usage recorded yet.</p>
+              ) : (
+                <div className="usage-table-wrap">
+                  <table className="usage-table">
+                    <thead>
+                      <tr>
+                        <th>App</th>
+                        <th>Total tokens</th>
+                        <th>Cost</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {data.by_app.map((row) => {
+                        const rowNote = unknownPriceNote(row);
+                        return (
+                          <tr key={row.app ?? ""}>
+                            <td>{row.app ?? "Untagged"}</td>
                             <td>{formatTokens(row.total_tokens)}</td>
                             <td>
                               {formatCostUsd(row.cost_usd)}

@@ -13,7 +13,118 @@ import {
   type UsageTotalsDto,
 } from "@holt/shared";
 import type { Db } from "../db.js";
+import type { ExtractedUsageRecord, UsageIngestEventDelta } from "./ingest.js";
 import { priceForRecord, priceMetadata, type PriceCatalog } from "./prices.js";
+
+interface ExistingEventRow {
+  ts: number;
+  model: string;
+  service_tier: string;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_write_5m_tokens: number;
+  cache_write_1h_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+  web_search_requests: number;
+}
+
+/** Both broker results and log ingestion use the same provider/dedupe upsert. */
+export function prepareUsageUpsert(db: Db, catalog: PriceCatalog) {
+  const selectExisting = db.prepare(
+    "SELECT ts, model, service_tier, input_tokens, cache_read_tokens, cache_write_5m_tokens, " +
+      "cache_write_1h_tokens, output_tokens, reasoning_tokens, web_search_requests " +
+      "FROM usage_events WHERE provider = ? AND dedupe_id = ?",
+  );
+  const statement = db.prepare(
+    "INSERT INTO usage_events (" +
+      "ts, provider, model, session_id, source, native_session_id, dedupe_id, service_tier, " +
+      "input_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, " +
+      "output_tokens, reasoning_tokens, web_search_requests, cache_split_assumed, parser_version, app" +
+      ") VALUES (@ts, @provider, @model, @sessionId, 'box', @native_session_id, @dedupe_id, " +
+      "@service_tier, @input_tokens, @cache_read_tokens, @cache_write_5m_tokens, @cache_write_1h_tokens, " +
+      "@output_tokens, @reasoning_tokens, @web_search_requests, @cache_split_assumed, @parser_version, @app) " +
+      "ON CONFLICT (provider, dedupe_id) DO UPDATE SET " +
+      "ts = excluded.ts, " +
+      "model = excluded.model, " +
+      "session_id = COALESCE(usage_events.session_id, excluded.session_id), " +
+      "native_session_id = excluded.native_session_id, " +
+      "service_tier = excluded.service_tier, " +
+      "input_tokens = excluded.input_tokens, " +
+      "cache_read_tokens = excluded.cache_read_tokens, " +
+      "cache_write_5m_tokens = excluded.cache_write_5m_tokens, " +
+      "cache_write_1h_tokens = excluded.cache_write_1h_tokens, " +
+      "output_tokens = excluded.output_tokens, " +
+      "reasoning_tokens = excluded.reasoning_tokens, " +
+      "web_search_requests = excluded.web_search_requests, " +
+      "cache_split_assumed = excluded.cache_split_assumed, " +
+      "parser_version = excluded.parser_version " +
+      "WHERE usage_events.provider = 'claude' " +
+      "  AND ((excluded.output_tokens + excluded.reasoning_tokens) > (usage_events.output_tokens + usage_events.reasoning_tokens) " +
+      "    OR ((excluded.output_tokens + excluded.reasoning_tokens) = (usage_events.output_tokens + usage_events.reasoning_tokens) " +
+      "      AND excluded.output_tokens > usage_events.output_tokens))",
+  );
+  return (
+    rec: ExtractedUsageRecord,
+    sessionId: string | null,
+    app: string | null = null,
+  ): UsageIngestEventDelta | undefined => {
+    const existing = selectExisting.get(rec.provider, rec.dedupe_id) as
+      ExistingEventRow | undefined;
+    const result = statement.run({
+      ...rec,
+      sessionId,
+      app,
+      cache_split_assumed: Number(rec.cache_split_assumed),
+    });
+    if (result.changes === 0) {
+      return undefined;
+    }
+    if (existing === undefined) {
+      const priced = priceForRecord(catalog, rec);
+      return {
+        provider: rec.provider,
+        model: rec.model,
+        input_tokens: rec.input_tokens,
+        cache_read_tokens: rec.cache_read_tokens,
+        cache_write_5m_tokens: rec.cache_write_5m_tokens,
+        cache_write_1h_tokens: rec.cache_write_1h_tokens,
+        output_tokens: rec.output_tokens,
+        reasoning_tokens: rec.reasoning_tokens,
+        cost_usd: priced.costUsd,
+        unpriced_delta: priced.priceStatus === "unknown" ? 1 : 0,
+      };
+    }
+    const oldPriced = priceForRecord(catalog, {
+      ...existing,
+      provider: rec.provider,
+    });
+    const newPriced = priceForRecord(catalog, rec);
+    const costDelta =
+      newPriced.costUsd !== null && oldPriced.costUsd !== null
+        ? Math.max(0, newPriced.costUsd - oldPriced.costUsd)
+        : newPriced.costUsd;
+    return {
+      provider: rec.provider,
+      model: rec.model,
+      input_tokens: Math.max(0, rec.input_tokens - existing.input_tokens),
+      cache_read_tokens: Math.max(0, rec.cache_read_tokens - existing.cache_read_tokens),
+      cache_write_5m_tokens: Math.max(
+        0,
+        rec.cache_write_5m_tokens - existing.cache_write_5m_tokens,
+      ),
+      cache_write_1h_tokens: Math.max(
+        0,
+        rec.cache_write_1h_tokens - existing.cache_write_1h_tokens,
+      ),
+      output_tokens: Math.max(0, rec.output_tokens - existing.output_tokens),
+      reasoning_tokens: Math.max(0, rec.reasoning_tokens - existing.reasoning_tokens),
+      cost_usd: costDelta,
+      unpriced_delta:
+        oldPriced.priceStatus === "known" && newPriced.priceStatus === "unknown" ? 1 : 0,
+    };
+  };
+}
 
 export const OTHER_DEVICES_LABEL = "other devices";
 
@@ -24,6 +135,7 @@ export interface StoredUsageEventRow {
   model: string;
   session_id: string | null;
   source: string;
+  app: string | null;
   native_session_id: string;
   dedupe_id: string;
   service_tier: string;
@@ -207,6 +319,7 @@ export function queryUsageSummary(
     string,
     {
       session_id: string | null;
+      app: string | null;
       key: string | null;
       repo: string | null;
       source: string;
@@ -220,6 +333,7 @@ export function queryUsageSummary(
   >();
   const byModel = new Map<string, { provider: string; model: string; acc: MutableAccumulator }>();
   const byProvider = new Map<string, MutableAccumulator>();
+  const byApp = new Map<string | null, MutableAccumulator>();
   const byDay = new Map<string, MutableAccumulator>();
   const byWeek = new Map<string, MutableAccumulator>();
   const byMonth = new Map<string, MutableAccumulator>();
@@ -231,11 +345,14 @@ export function queryUsageSummary(
     addEvent(summary, row, priced.costUsd, priced.priceStatus);
 
     const sessionMapKey =
-      row.session_id !== null ? `session:${row.session_id}` : `ext:${row.source}:${row.provider}`;
+      row.session_id !== null
+        ? `session:${row.session_id}`
+        : `ext:${row.source}:${row.provider}:${row.app ?? ""}`;
     let sessionEntry = bySession.get(sessionMapKey);
     if (sessionEntry === undefined) {
       sessionEntry = {
         session_id: row.session_id,
+        app: row.app,
         key: row.session_key,
         repo: row.session_repo,
         source: row.source,
@@ -267,6 +384,13 @@ export function queryUsageSummary(
     }
     addEvent(providerAcc, row, priced.costUsd, priced.priceStatus);
 
+    let appAcc = byApp.get(row.app);
+    if (appAcc === undefined) {
+      appAcc = emptyAcc();
+      byApp.set(row.app, appAcc);
+    }
+    addEvent(appAcc, row, priced.costUsd, priced.priceStatus);
+
     const day = utcDayKey(row.ts);
     let dayAcc = byDay.get(day);
     if (dayAcc === undefined) {
@@ -291,7 +415,8 @@ export function queryUsageSummary(
     }
     addEvent(monthAcc, row, priced.costUsd, priced.priceStatus);
 
-    const project = row.session_repo ?? OTHER_DEVICES_LABEL;
+    // An app's own usage (no session) is filed under the app, as the CSV export does.
+    const project = row.session_repo ?? row.app ?? OTHER_DEVICES_LABEL;
     let projectAcc = byProject.get(project);
     if (projectAcc === undefined) {
       projectAcc = emptyAcc();
@@ -299,8 +424,13 @@ export function queryUsageSummary(
     }
     addEvent(projectAcc, row, priced.costUsd, priced.priceStatus);
 
-    const keyLabel = row.session_key ?? OTHER_DEVICES_LABEL;
-    const keyMapId = row.session_key === null ? "__other_devices__" : `k:${row.session_key}`;
+    const keyLabel = row.session_key ?? row.app ?? OTHER_DEVICES_LABEL;
+    const keyMapId =
+      row.session_key !== null
+        ? `k:${row.session_key}`
+        : row.app !== null
+          ? `app:${row.app}`
+          : "__other_devices__";
     let keyEntry = byKey.get(keyMapId);
     if (keyEntry === undefined) {
       keyEntry = { key: row.session_key, label: keyLabel, acc: emptyAcc() };
@@ -313,6 +443,7 @@ export function queryUsageSummary(
     .sort((a, b) => b.latestTs - a.latestTs)
     .map((entry) => ({
       session_id: entry.session_id,
+      app: entry.app,
       key: entry.key,
       repo: entry.repo,
       source: entry.source,
@@ -364,6 +495,9 @@ export function queryUsageSummary(
     by_session: sessionRows,
     by_model: modelRows,
     by_provider: providerRows,
+    by_app: [...byApp.entries()]
+      .map(([app, acc]) => ({ app, ...finalizeTotals(acc) }))
+      .sort((a, b) => (b.cost_usd ?? 0) - (a.cost_usd ?? 0) || b.total_tokens - a.total_tokens),
     by_day: toPeriodRows(byDay),
     by_week: toPeriodRows(byWeek),
     by_month: toPeriodRows(byMonth),
@@ -445,7 +579,7 @@ export function formatCsvCell(value: string | number | null | undefined): string
   return safe;
 }
 
-export type CsvGroup = "events" | "session" | "model" | "key" | "day" | "week" | "month";
+export type CsvGroup = "events" | "session" | "model" | "key" | "day" | "week" | "month" | "app";
 
 export interface UsageCsvResult {
   csv: string;
@@ -466,7 +600,7 @@ export function buildUsageCsv(
   });
 
   const header =
-    "ts,session_id,key,provider,model,source,tier,input,cache_read,cache_write_5m,cache_write_1h,output,reasoning,web_searches,cost_usd,price_status";
+    "ts,session_id,key,provider,model,source,tier,input,cache_read,cache_write_5m,cache_write_1h,output,reasoning,web_searches,cost_usd,price_status,app";
   const lines = [`# prices_version=${meta.version} prices_hash=${meta.hash}`, header];
 
   if (group === "events") {
@@ -475,7 +609,7 @@ export function buildUsageCsv(
       const cells = [
         new Date(row.ts).toISOString(),
         row.session_id ?? "",
-        row.session_key ?? OTHER_DEVICES_LABEL,
+        row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
         row.provider,
         row.model,
         row.source,
@@ -489,6 +623,7 @@ export function buildUsageCsv(
         row.web_search_requests,
         priced.costUsd === null ? "" : roundUsd(priced.costUsd),
         priced.priceStatus,
+        row.app,
       ].map(formatCsvCell);
       lines.push(cells.join(","));
     }
@@ -503,6 +638,7 @@ export function buildUsageCsv(
     model: string;
     source: string;
     tier: string;
+    app: string | null;
     acc: MutableAccumulator;
   }
 
@@ -510,13 +646,13 @@ export function buildUsageCsv(
   for (const row of rows) {
     const priced = priceForRecord(catalog, row);
     let bucketId: string;
-    let template: Omit<GroupedBucket, "acc">;
+    let template: Omit<GroupedBucket, "acc" | "app">;
     if (group === "session") {
       bucketId = row.session_id ?? `${row.source}:${row.provider}`;
       template = {
         tsLabel: row.session_started_at ?? new Date(row.ts).toISOString(),
         sessionId: row.session_id ?? "",
-        key: row.session_key ?? OTHER_DEVICES_LABEL,
+        key: row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
         provider: row.provider,
         model: "all",
         source: row.source,
@@ -538,7 +674,18 @@ export function buildUsageCsv(
       template = {
         tsLabel: "",
         sessionId: "",
-        key: row.session_key ?? OTHER_DEVICES_LABEL,
+        key: row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
+        provider: "",
+        model: "",
+        source: "",
+        tier: "",
+      };
+    } else if (group === "app") {
+      bucketId = "";
+      template = {
+        tsLabel: "",
+        sessionId: "",
+        key: "",
         provider: "",
         model: "",
         source: "",
@@ -562,10 +709,11 @@ export function buildUsageCsv(
         tier: "",
       };
     }
-    let bucket = buckets.get(bucketId);
+    const bucketKey = JSON.stringify([bucketId, row.app]);
+    let bucket = buckets.get(bucketKey);
     if (bucket === undefined) {
-      bucket = { ...template, acc: emptyAcc() };
-      buckets.set(bucketId, bucket);
+      bucket = { ...template, app: row.app, acc: emptyAcc() };
+      buckets.set(bucketKey, bucket);
     }
     addEvent(bucket.acc, row, priced.costUsd, priced.priceStatus);
   }
@@ -595,6 +743,7 @@ export function buildUsageCsv(
       totals.web_search_requests,
       totals.cost_usd === null ? "" : totals.cost_usd,
       priceStatus,
+      bucket.app,
     ].map(formatCsvCell);
     lines.push(cells.join(","));
   }

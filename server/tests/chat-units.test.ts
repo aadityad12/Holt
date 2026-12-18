@@ -339,6 +339,45 @@ rl.on("line", (line) => {
   }, 12_000);
 });
 
+it("starts a private document run with --temporary and keeps none of its output in errors", async () => {
+  const launched: string[][] = [];
+  const launcher = createChatLauncher({
+    spawn: (file, args) => {
+      launched.push([file, ...args]);
+      return spawn(
+        process.execPath,
+        [
+          "-e",
+          `process.stdin.resume(); console.error("Fictional private stderr"); console.log(JSON.stringify({type: "error", message: "Fictional private message"})); setInterval(() => {}, 1000)`,
+        ],
+        { stdio: ["pipe", "pipe", "pipe"] },
+      );
+    },
+  });
+  const child = launcher.launch({
+    id: "holt-00000002",
+    dir: null,
+    config: { mode: "document", command: "claude", args: [], env: {} },
+  });
+  // No folder: the broker makes an empty temporary one. The argv names no document.
+  expect(launched).toEqual([
+    [
+      "/usr/bin/sudo",
+      "-n",
+      "-u",
+      "agent",
+      "/usr/local/libexec/holt/agentctl",
+      "chat-start",
+      "holt-00000002",
+      "--temporary",
+    ],
+  ]);
+  await expect(child.ready).rejects.toThrow(/^chat runner failed$/);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(child.stderrTail()).toBe("");
+  await child.stop();
+}, 12_000);
+
 it("kills a SIGTERM-ignoring standalone CLI process group on stdin close", async () => {
   const dir = makeTempDir();
   const cli = join(dir, "claude");

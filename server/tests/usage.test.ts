@@ -519,7 +519,7 @@ describe("usage collector, SQLite upsert, routes, CSV export, and metrics", () =
     const csvLines = csvRes.body.trim().split("\n");
     expect(csvLines[0]).toMatch(/^# prices_version=7 prices_hash=[0-9a-f]{12}$/);
     expect(csvLines[1]).toBe(
-      "ts,session_id,key,provider,model,source,tier,input,cache_read,cache_write_5m,cache_write_1h,output,reasoning,web_searches,cost_usd,price_status",
+      "ts,session_id,key,provider,model,source,tier,input,cache_read,cache_write_5m,cache_write_1h,output,reasoning,web_searches,cost_usd,price_status,app",
     );
     expect(csvLines[3]).toContain("'=CMD()!A1");
 

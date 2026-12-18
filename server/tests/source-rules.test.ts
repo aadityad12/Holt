@@ -69,6 +69,32 @@ it("keeps the chat core and shared events independent of the app", () => {
   }
 });
 
+it("keeps Applier behind its routes and the core's private document session service", () => {
+  const app = files.filter((file) => file.name.startsWith("applier/"));
+  expect(app.length).toBeGreaterThan(0);
+  for (const file of app) {
+    const imports = [...file.text.matchAll(/from "\.\.\/([^"]+)"/g)].map((match) => match[1]);
+    expect(
+      imports.every((name) =>
+        ["audit.js", "auth/rules.js", "db.js", "sessions/private-documents.js"].includes(
+          name ?? "",
+        ),
+      ),
+      file.name,
+    ).toBe(true);
+    expect(/node:(?:child_process|https?|net)|\bfetch\s*\(/.test(file.text), file.name).toBe(false);
+  }
+  expect(
+    files
+      .filter((file) => file.text.includes('from "./applier/'))
+      .map(({ name }) => name)
+      .sort(),
+  ).toEqual(["http.ts", "runtime.ts"]);
+  expect(files.find(({ name }) => name === "sessions/private-documents.ts")?.text).not.toMatch(
+    /applier|scout/i,
+  );
+});
+
 it("keeps usage and metrics decoupled from OSS Scout specifics", () => {
   const decoupled = files.filter(
     (file) =>
