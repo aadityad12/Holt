@@ -187,6 +187,9 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "dispatch.nightly_matched": ["dispatch_id", "run_id", "status", "reason"],
   "dispatch.nightly_finished": ["dispatch_id", "run_id", "status", "reason"],
   "usage.export": ["row_count", "from", "to"],
+  "usage.limit_snapshot": ["window", "saved"],
+  "usage.limit_plan": ["effective_date"],
+  "usage.limit_alert_settings": ["window", "threshold", "second_threshold"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {

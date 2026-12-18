@@ -47,6 +47,7 @@ const ROUTES = [
   "GET /api/usage",
   "GET /api/usage.csv",
   "GET /api/usage/by-key",
+  "GET /api/usage/limits",
   "GET /api/usage/session/:id",
   "GET /api/workspaces",
   "GET /audit",
@@ -68,6 +69,9 @@ const ROUTES = [
   "POST /api/sessions/:id/cleanup",
   "POST /api/sessions/:id/stop",
   "POST /api/sync",
+  "POST /api/usage/limits/snapshots",
+  "PUT /api/usage/limits/alerts",
+  "PUT /api/usage/limits/plan",
 ];
 
 /**
@@ -205,6 +209,7 @@ describe("the Origin rule", () => {
       "/api/usage",
       "/api/usage.csv",
       "/api/usage/by-key",
+      "/api/usage/limits",
       "/api/usage/session/:id",
       "/api/workspaces",
       "/api/owner-shell",

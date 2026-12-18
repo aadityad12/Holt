@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { Db } from "../db.js";
+import { extractedLimitSchema, storeCodexLimits, type LimitSnapshot } from "../limits/store.js";
 import { redactText } from "../redact.js";
 import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
 import { priceForRecord, type PriceCatalog } from "./prices.js";
@@ -40,14 +41,19 @@ export const extractedUsageRecordSchema = z.strictObject({
 
 export type ExtractedUsageRecord = z.infer<typeof extractedUsageRecordSchema>;
 
-export const usageReadOutputSchema = z.strictObject({
-  records: z.array(extractedUsageRecordSchema),
-  cursor: z.string().refine((value) => Buffer.byteLength(value, "utf8") <= MAX_USAGE_CURSOR_BYTES, {
-    error: "cursor exceeds 256 bytes",
-  }),
-  skipped_unparsed: z.number().int().nonnegative(),
-  skipped_unknown_shape: z.number().int().nonnegative(),
-});
+export const usageReadOutputSchema = z
+  .strictObject({
+    records: z.array(extractedUsageRecordSchema),
+    limits: z.array(extractedLimitSchema).optional(),
+    cursor: z
+      .string()
+      .refine((value) => Buffer.byteLength(value, "utf8") <= MAX_USAGE_CURSOR_BYTES, {
+        error: "cursor exceeds 256 bytes",
+      }),
+    skipped_unparsed: z.number().int().nonnegative(),
+    skipped_unknown_shape: z.number().int().nonnegative(),
+  })
+  .refine((value) => value.records.length + (value.limits?.length ?? 0) <= 5_000);
 
 export type UsageReadOutput = z.infer<typeof usageReadOutputSchema>;
 
@@ -117,6 +123,7 @@ export interface UsageCollectorOptions {
   reader: UsageReader;
   catalog: PriceCatalog;
   onIngest?: (summary: UsageIngestSummary) => void;
+  onLimits?: (snapshots: readonly LimitSnapshot[]) => void;
   logger?: { warn: (fields: object, message: string) => void };
   now?: () => number;
   pollIntervalMs?: number;
@@ -274,7 +281,8 @@ export class UsageCollector {
     const nowMs = this.now();
     const nowIso = new Date(nowMs).toISOString();
     const group = providerGroupOf(session.provider);
-    const deltas = this.applyPollResult(session.id, group, output, nowIso);
+    const { deltas, snapshots } = this.applyPollResult(session.id, group, output, nowMs, nowIso);
+    if (snapshots.length > 0) this.options.onLimits?.(snapshots);
 
     this.options.onIngest?.({
       sessionId: session.id,
@@ -290,8 +298,9 @@ export class UsageCollector {
     sessionId: string,
     providerGroup: "claude" | "codex" | "unknown",
     output: UsageReadOutput,
+    nowMs: number,
     nowIso: string,
-  ): UsageIngestEventDelta[] {
+  ): { deltas: UsageIngestEventDelta[]; snapshots: LimitSnapshot[] } {
     const { db, catalog } = this.options;
     const selectExisting = db.prepare(
       "SELECT ts, model, service_tier, input_tokens, cache_read_tokens, cache_write_5m_tokens, " +
@@ -337,6 +346,7 @@ export class UsageCollector {
 
     const deltas: UsageIngestEventDelta[] = [];
 
+    let snapshots: LimitSnapshot[] = [];
     db.transaction(() => {
       for (const rec of output.records) {
         const existing = selectExisting.get(rec.provider, rec.dedupe_id) as
@@ -415,8 +425,11 @@ export class UsageCollector {
         output.skipped_unknown_shape,
         nowIso,
       );
+      if (providerGroup === "codex" && output.limits !== undefined) {
+        snapshots = storeCodexLimits(db, output.limits, nowMs);
+      }
     }).immediate();
 
-    return deltas;
+    return { deltas, snapshots };
   }
 }

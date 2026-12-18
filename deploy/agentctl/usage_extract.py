@@ -41,6 +41,10 @@ TEMP_FILE_MAX_AGE_SECONDS = 300
 MODEL_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,100}$")
 ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._:/@-]+")
 SERVICE_TIERS = frozenset({"standard", "priority", "batch", "flex", "scale", "fast"})
+CODEX_PLAN_TYPES = frozenset({"free", "go", "plus", "pro", "team", "business", "enterprise", "edu"})
+LIMIT_WINDOWS = {300: "5h", 10080: "7d"}
+MAX_USED_PERCENT = 105
+
 
 TRANSCRIPT_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 CLAUDE_TRANSCRIPT_PATH_RE = re.compile(
@@ -335,6 +339,92 @@ def _normalize_codex_totals(tot: dict[str, Any], info: dict[str, Any]) -> tuple[
     return (raw_total, uncached_in, raw_cached, raw_cw, vis_out, raw_reas)
 
 
+def _codex_limit_records(payload: dict[str, Any], observed_at: int) -> list[dict[str, Any]]:
+    limits = payload.get("rate_limits")
+    if not isinstance(limits, dict):
+        return []
+    plan = limits.get("plan_type")
+    plan_type = plan if isinstance(plan, str) and plan in CODEX_PLAN_TYPES else None
+    raw_credits = limits.get("credits")
+    credits: dict[str, Any] = {}
+    if isinstance(raw_credits, dict):
+        for key in ("has_credits", "unlimited"):
+            if type(raw_credits.get(key)) is bool:
+                credits[key] = raw_credits[key]
+        balance = raw_credits.get("balance")
+        if type(balance) in (int, float) and -1e100 <= balance <= 1e100:
+            credits["balance"] = balance
+    if credits and len(json.dumps(credits).encode("ascii")) > 200:
+        credits = {}
+
+    records = []
+    for key in ("primary", "secondary"):
+        reading = limits.get(key)
+        if not isinstance(reading, dict):
+            continue
+        minutes = reading.get("window_minutes")
+        percent = reading.get("used_percent")
+        resets = reading.get("resets_at")
+        if type(minutes) is not int or minutes not in LIMIT_WINDOWS:
+            continue
+        if type(percent) not in (int, float) or not 0 <= percent <= MAX_USED_PERCENT:
+            continue
+        if type(resets) is not int or not 0 <= resets <= MAX_TS_MS // 1000:
+            continue
+        records.append({
+            "observed_at": observed_at,
+            "window": LIMIT_WINDOWS[minutes],
+            "window_minutes": minutes,
+            "used_percent": percent,
+            "resets_at": resets,
+            "plan_type": plan_type,
+            "credits": credits or None,
+        })
+    return records
+
+
+def _extract_codex_usage(
+    payload: dict[str, Any],
+    ts: int | None,
+    min_ts_ms: int | None,
+    model: str,
+    rollout_id: str,
+    previous: tuple[int, int, int, int, int, int],
+) -> tuple[dict[str, Any] | None, tuple[int, int, int, int, int, int], bool]:
+    info = payload.get("info")
+    if info is None:
+        return None, previous, False
+    totals = info.get("total_token_usage") if isinstance(info, dict) else None
+    if not isinstance(totals, dict) or ts is None:
+        return None, previous, True
+    norm = _normalize_codex_totals(totals, info)
+    if norm is None:
+        return None, previous, True
+    raw_total, uncached_in, cache_read, cache_write, visible_out, reasoning = norm
+    if raw_total <= previous[0]:
+        return None, previous, False
+    if min_ts_ms is not None and ts < min_ts_ms:
+        return None, norm, False
+
+    record = _build_record(
+        ts=ts,
+        provider="codex",
+        model=model,
+        native_session_id=rollout_id,
+        dedupe_id=f"{rollout_id}:{raw_total}",
+        service_tier=_sanitize_tier(payload.get("service_tier") or info.get("service_tier")),
+        input_tokens=max(0, uncached_in - previous[1]),
+        cache_read_tokens=max(0, cache_read - previous[2]),
+        cache_write_5m_tokens=max(0, cache_write - previous[3]),
+        cache_write_1h_tokens=0,
+        output_tokens=max(0, visible_out - previous[4]),
+        reasoning_tokens=max(0, reasoning - previous[5]),
+        web_search_requests=0,
+        cache_split_assumed=False,
+    )
+    return record, norm, False
+
+
 def _record_json_bytes(rec: dict[str, Any]) -> int:
     # json.dumps emits ASCII by default. Include the list separator.
     return len(json.dumps(rec)) + 2
@@ -396,6 +486,7 @@ def extract_from_fd(
 
     claude_by_id: dict[str, dict[str, Any]] = {}
     codex_records: list[dict[str, Any]] = []
+    limit_records: list[dict[str, Any]] = []
     skipped_unparsed = 0
     skipped_unknown_shape = 0
     emitted_bytes = 0
@@ -451,52 +542,14 @@ def extract_from_fd(
 
             is_codex = top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count"
             new_codex_prev = codex_prev
+            new_limits = []
+            unknown = False
             if is_codex:
-                tc_info = payload.get("info")
-                if tc_info is None:
-                    continue
-                if not isinstance(tc_info, dict):
-                    skipped_unknown_shape += 1
-                    continue
-                tot = tc_info.get("total_token_usage")
-                if not isinstance(tot, dict):
-                    skipped_unknown_shape += 1
-                    continue
                 ts = _parse_ts_ms(obj.get("timestamp"))
-                if ts is None:
-                    skipped_unknown_shape += 1
-                    continue
-                norm = _normalize_codex_totals(tot, tc_info)
-                if norm is None:
-                    skipped_unknown_shape += 1
-                    continue
-                raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning = norm
-                if raw_total <= codex_prev[0]:
-                    continue
-                d_in = max(0, uncached_in - codex_prev[1])
-                d_cached = max(0, cache_read - codex_prev[2])
-                d_cw = max(0, cache_write_5m - codex_prev[3])
-                d_out = max(0, vis_out - codex_prev[4])
-                d_reas = max(0, reasoning - codex_prev[5])
-                new_codex_prev = (raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning)
-                if min_ts_ms is not None and ts < min_ts_ms:
-                    codex_prev = new_codex_prev
-                    continue
-                rec = _build_record(
-                    ts=ts,
-                    provider="codex",
-                    model=model,
-                    native_session_id=rollout_id,
-                    dedupe_id=f"{rollout_id}:{raw_total}",
-                    service_tier=_sanitize_tier(payload.get("service_tier") or tc_info.get("service_tier")),
-                    input_tokens=d_in,
-                    cache_read_tokens=d_cached,
-                    cache_write_5m_tokens=d_cw,
-                    cache_write_1h_tokens=0,
-                    output_tokens=d_out,
-                    reasoning_tokens=d_reas,
-                    web_search_requests=0,
-                    cache_split_assumed=False,
+                if ts is not None and (min_ts_ms is None or ts >= min_ts_ms):
+                    new_limits = _codex_limit_records(payload, ts)
+                rec, new_codex_prev, unknown = _extract_codex_usage(
+                    payload, ts, min_ts_ms, model, rollout_id, codex_prev,
                 )
             else:
                 msg = obj.get("message")
@@ -514,13 +567,16 @@ def extract_from_fd(
             existing = None if is_codex else claude_by_id.get(rec["dedupe_id"])
             if existing is not None and not _claude_rec_supersedes(rec, existing):
                 continue
+            added_count = len(new_limits) + int(rec is not None and existing is None)
             added_bytes = 0
             if max_bytes is not None:
-                added_bytes = _record_json_bytes(rec)
+                added_bytes = sum(_record_json_bytes(item) for item in new_limits)
+                if rec is not None:
+                    added_bytes += _record_json_bytes(rec)
                 if existing is not None:
                     added_bytes -= _record_json_bytes(existing)
-            record_count = len(claude_by_id) + len(codex_records)
-            if (max_records is not None and existing is None and record_count >= max_records) or (
+            record_count = len(claude_by_id) + len(codex_records) + len(limit_records)
+            if (max_records is not None and record_count + added_count > max_records) or (
                 max_bytes is not None and emitted_bytes + added_bytes > max_bytes
             ):
                 # Revisit this line on the next poll with the same parser state.
@@ -529,10 +585,13 @@ def extract_from_fd(
                 break
 
             codex_prev = new_codex_prev
-            if is_codex:
-                codex_records.append(rec)
-            else:
-                claude_by_id[rec["dedupe_id"]] = rec
+            if rec is not None:
+                if is_codex:
+                    codex_records.append(rec)
+                else:
+                    claude_by_id[rec["dedupe_id"]] = rec
+            limit_records.extend(new_limits)
+            skipped_unknown_shape += int(unknown)
             emitted_bytes += added_bytes
         except Exception:
             if has_usage or has_token_count:
@@ -542,6 +601,7 @@ def extract_from_fd(
     records.sort(key=lambda r: (r["ts"], r["dedupe_id"]))
     return {
         "records": records,
+        "limits": limit_records,
         "offset": offset + pos,
         "skipped_unparsed": skipped_unparsed,
         "skipped_unknown_shape": skipped_unknown_shape,
@@ -973,6 +1033,7 @@ def read_session_usage(
         if meta is None or not isinstance(meta.get("dir"), str):
             return {
                 "records": [],
+                "limits": [],
                 "cursor": cursor,
                 "skipped_unparsed": 0,
                 "skipped_unknown_shape": 0,
@@ -1006,6 +1067,7 @@ def read_session_usage(
         codex_files = _find_codex_files(session_dir, started_at, resolved_codex)
 
         all_records: list[dict[str, Any]] = []
+        all_limits: list[dict[str, Any]] = []
         delta_unparsed_total = 0
         delta_unknown_total = 0
         # A mismatch requires replaying every file, including files deferred to a later page.
@@ -1053,9 +1115,10 @@ def read_session_usage(
                 scanned_unknown = out["skipped_unknown_shape"] + (prev_unknown if resume else 0)
 
                 all_records.extend(out["records"])
+                all_limits.extend(out["limits"])
                 delta_unparsed_total += max(0, scanned_unparsed - reported_unparsed)
                 delta_unknown_total += max(0, scanned_unknown - reported_unknown)
-                remaining_records -= len(out["records"])
+                remaining_records -= len(out["records"]) + len(out["limits"])
                 remaining_bytes -= out["response_bytes"]
                 next_files[rel_key] = {
                     "ino": info.st_ino,
@@ -1107,6 +1170,7 @@ def read_session_usage(
 
         return {
             "records": final_records,
+            "limits": all_limits,
             "cursor": new_token,
             "skipped_unparsed": delta_unparsed_total,
             "skipped_unknown_shape": delta_unknown_total,

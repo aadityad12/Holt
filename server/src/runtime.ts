@@ -27,6 +27,7 @@ import { createHoltMetrics, isoTimestampToUnixSeconds } from "./holt-metrics.js"
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
+import { createLimitAlerts } from "./limits/alerts.js";
 import { NtfyNotifier } from "./notify/ntfy.js";
 import { OwnerShellChecks } from "./owner-shell/checks.js";
 import { OwnerShellHub } from "./owner-shell/hub.js";
@@ -613,10 +614,17 @@ export async function startServer(
       },
       logger,
     });
+    const limitAlerts = createLimitAlerts({
+      db,
+      notifier,
+      logger,
+      onSent: metrics.recordLimitAlert,
+    });
     const usageCollector = new UsageCollector({
       db,
       reader: options.usageReader ?? createAgentctlUsageReader(),
       catalog: priceCatalog,
+      onLimits: limitAlerts,
       onIngest: (summary) => {
         metrics.recordUsageIngest(summary);
       },
@@ -671,7 +679,7 @@ export async function startServer(
       metrics: { registry: metrics.registry },
       ownerShell,
       publish,
-      usage: { db, catalog: priceCatalog, audit },
+      usage: { db, catalog: priceCatalog, audit, onLimits: limitAlerts },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

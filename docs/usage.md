@@ -146,3 +146,61 @@ no-store`):
   - `holt_usage_unpriced_messages_total{provider,model}`
   - `holt_usage_skipped_lines_total{provider,reason}`
   - `holt_usage_last_ingest_timestamp_seconds`
+
+## Subscription limits
+
+Apply migration `0014` from Applier before or in the same release as
+subscription limits migration `0015`. The migration runner cannot add an older
+migration after a newer one has been applied.
+
+Open **Usage & Cost → Subscription limits** (`/usage/limits`). Codex
+`token_count` readings arrive through the usage broker even when the cumulative
+token counters are unchanged or `info` is null. The broker sends only the two
+recognized durations, timestamps, percentages, allowlisted plan types and
+numeric or boolean credits fields. Usage and limit records share the existing
+5,000-record and 4 MiB reply caps. The server validates the envelope again and
+advances the cursor in the same SQLite transaction as the new readings.
+
+A null window contributes no reading. The server records any percentage or
+reset change and samples unchanged readings at 10-minute intervals. Codex
+values over 100 through 105 stay visible with an over-cap label. The exact
+percentage step size, reset behavior and credits schema await confirmation on a
+real account. The tracker displays neither credits nor an inferred provider plan
+price. For Claude Code, see the [status line decision](decisions/claude-limit-source.md).
+The page shows rolling usage for 5 hours and 7 days when a current percentage
+is unavailable.
+
+Enter a manual reading with the reset time shown by the provider when possible.
+Without it, Holt reuses a known reset for that window or estimates one at one
+window duration after observation. Inferred resets are labelled and do not
+trigger phone alerts. Manual points are marked in the chart and in the windows
+used for estimates. Enter plan prices separately. The comparison uses the
+latest plan effective as of today's UTC date for each provider and needs both
+prices for the combined value ratio.
+
+The burn-up chart uses the reported reset minus the window duration as its
+starting point. It defaults to API-equivalent USD and can show tokens excluding
+cache reads, which are counted separately. The runway projection extends the
+observed percentage slope in the current window after its last decrease and
+requires a recent rising reading. It displays a projected cap time only if the
+projection falls within that window.
+
+A completed window qualifies when its final reading is at least 10% and is
+between zero and 10 minutes after its last logged usage. Holt divides that
+window's usage by its final percentage and compares medians and interquartile
+ranges. Dollar estimates and model comparisons use fully priced qualifying
+windows. A model needs at least 80% of that window's known dollar total. The
+model table scales qualifying window totals to 100% of the provider cap.
+High confidence requires recent imports from every device and is unavailable
+until device import is supported. The window percentage is a provider counter,
+while the estimated tokens and dollars cover logs from the mini PC. The value
+comparison uses UTC calendar months, lists unpriced messages, and projects
+month-end value linearly from time elapsed.
+
+The private API serves the report at `GET /api/usage/limits` and accepts manual
+readings at `POST /api/usage/limits/snapshots`, prices at
+`PUT /api/usage/limits/plan` and thresholds at `PUT /api/usage/limits/alerts`.
+Owner changes are audited. The limit metrics on `/metrics` are
+`holt_limit_used_percent{provider,window}`,
+`holt_limit_snapshot_age_seconds{provider,window}`, and
+`holt_limit_alerts_total{provider,window}`.
