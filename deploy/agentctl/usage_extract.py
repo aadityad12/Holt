@@ -26,6 +26,9 @@ from typing import Any
 PARSER_VERSION = 1
 MAX_TOKEN_VALUE = 10**9
 MAX_READ_BYTES = 64 * 1024 * 1024
+MAX_RECORDS_PER_POLL = 5000
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+RESPONSE_OVERHEAD_BYTES = 256  # Envelope, cursor, skip counts, and newline.
 MAX_TS_MS = 253402300799999  # 9999-12-31T23:59:59.999Z
 MAX_SESSION_META_READ_BYTES = 512 * 1024
 MAX_CURSOR_STATE_BYTES = 4 * 1024 * 1024
@@ -332,6 +335,11 @@ def _normalize_codex_totals(tot: dict[str, Any], info: dict[str, Any]) -> tuple[
     return (raw_total, uncached_in, raw_cached, raw_cw, vis_out, raw_reas)
 
 
+def _record_json_bytes(rec: dict[str, Any]) -> int:
+    # json.dumps emits ASCII by default. Include the list separator.
+    return len(json.dumps(rec)) + 2
+
+
 def extract_from_fd(
     fd: int,
     *,
@@ -339,6 +347,8 @@ def extract_from_fd(
     state: dict[str, Any] | None = None,
     min_ts_ms: int | None = None,
     fallback_session_id: str = "unknown",
+    max_records: int | None = None,
+    max_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Read complete JSONL lines from `fd` starting at `offset` and extract usage records."""
     info = os.fstat(fd)
@@ -384,29 +394,19 @@ def extract_from_fd(
         remaining -= len(chunk)
     data = b"".join(chunks)
 
-    last_nl = data.rfind(b"\n")
-    if last_nl == -1:
-        return {
-            "records": [],
-            "offset": offset,
-            "skipped_unparsed": 0,
-            "skipped_unknown_shape": 0,
-            "state": {
-                "model": model,
-                "rollout_id": rollout_id,
-                "codex_prev": list(codex_prev),
-            },
-        }
-
-    complete = data[: last_nl + 1]
-    new_offset = offset + len(complete)
-
     claude_by_id: dict[str, dict[str, Any]] = {}
     codex_records: list[dict[str, Any]] = []
     skipped_unparsed = 0
     skipped_unknown_shape = 0
+    emitted_bytes = 0
+    truncated = False
+    pos = 0
 
-    for raw_line in complete.split(b"\n")[:-1]:
+    while (nl := data.find(b"\n", pos)) != -1:
+        line_start = pos
+        raw_line = data[pos:nl]
+        pos = nl + 1
+
         line_bytes = raw_line.rstrip(b"\r")
         if not line_bytes:
             continue
@@ -449,7 +449,9 @@ def extract_from_fd(
                     model = _sanitize_model(raw_model)
                 continue
 
-            if top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count":
+            is_codex = top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count"
+            new_codex_prev = codex_prev
+            if is_codex:
                 tc_info = payload.get("info")
                 if tc_info is None:
                     continue
@@ -476,58 +478,75 @@ def extract_from_fd(
                 d_cw = max(0, cache_write_5m - codex_prev[3])
                 d_out = max(0, vis_out - codex_prev[4])
                 d_reas = max(0, reasoning - codex_prev[5])
-                codex_prev = (raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning)
+                new_codex_prev = (raw_total, uncached_in, cache_read, cache_write_5m, vis_out, reasoning)
                 if min_ts_ms is not None and ts < min_ts_ms:
+                    codex_prev = new_codex_prev
                     continue
-                codex_records.append(
-                    _build_record(
-                        ts=ts,
-                        provider="codex",
-                        model=model,
-                        native_session_id=rollout_id,
-                        dedupe_id=f"{rollout_id}:{raw_total}",
-                        service_tier=_sanitize_tier(payload.get("service_tier") or tc_info.get("service_tier")),
-                        input_tokens=d_in,
-                        cache_read_tokens=d_cached,
-                        cache_write_5m_tokens=d_cw,
-                        cache_write_1h_tokens=0,
-                        output_tokens=d_out,
-                        reasoning_tokens=d_reas,
-                        web_search_requests=0,
-                        cache_split_assumed=False,
-                    )
+                rec = _build_record(
+                    ts=ts,
+                    provider="codex",
+                    model=model,
+                    native_session_id=rollout_id,
+                    dedupe_id=f"{rollout_id}:{raw_total}",
+                    service_tier=_sanitize_tier(payload.get("service_tier") or tc_info.get("service_tier")),
+                    input_tokens=d_in,
+                    cache_read_tokens=d_cached,
+                    cache_write_5m_tokens=d_cw,
+                    cache_write_1h_tokens=0,
+                    output_tokens=d_out,
+                    reasoning_tokens=d_reas,
+                    web_search_requests=0,
+                    cache_split_assumed=False,
                 )
-                continue
-
-            msg = obj.get("message")
-            if isinstance(msg, dict) and "usage" in msg:
+            else:
+                msg = obj.get("message")
+                if not isinstance(msg, dict) or "usage" not in msg:
+                    if "usage" in obj or top_type == "token_count":
+                        skipped_unknown_shape += 1
+                    continue
                 rec, status = _extract_claude_line(obj, fallback_session_id)
                 if status == "unknown_shape":
                     skipped_unknown_shape += 1
                     continue
-                if rec is None:
+                if rec is None or (min_ts_ms is not None and rec["ts"] < min_ts_ms):
                     continue
-                if min_ts_ms is not None and rec["ts"] < min_ts_ms:
-                    continue
-                existing = claude_by_id.get(rec["dedupe_id"])
-                if _claude_rec_supersedes(rec, existing):
-                    claude_by_id[rec["dedupe_id"]] = rec
-                continue
 
-            if "usage" in obj or top_type == "token_count":
-                skipped_unknown_shape += 1
+            existing = None if is_codex else claude_by_id.get(rec["dedupe_id"])
+            if existing is not None and not _claude_rec_supersedes(rec, existing):
+                continue
+            added_bytes = 0
+            if max_bytes is not None:
+                added_bytes = _record_json_bytes(rec)
+                if existing is not None:
+                    added_bytes -= _record_json_bytes(existing)
+            record_count = len(claude_by_id) + len(codex_records)
+            if (max_records is not None and existing is None and record_count >= max_records) or (
+                max_bytes is not None and emitted_bytes + added_bytes > max_bytes
+            ):
+                # Revisit this line on the next poll with the same parser state.
+                pos = line_start
+                truncated = True
+                break
+
+            codex_prev = new_codex_prev
+            if is_codex:
+                codex_records.append(rec)
+            else:
+                claude_by_id[rec["dedupe_id"]] = rec
+            emitted_bytes += added_bytes
         except Exception:
             if has_usage or has_token_count:
                 skipped_unknown_shape += 1
-            continue
 
     records = [*claude_by_id.values(), *codex_records]
     records.sort(key=lambda r: (r["ts"], r["dedupe_id"]))
     return {
         "records": records,
-        "offset": new_offset,
+        "offset": offset + pos,
         "skipped_unparsed": skipped_unparsed,
         "skipped_unknown_shape": skipped_unknown_shape,
+        "truncated": truncated,
+        "response_bytes": emitted_bytes,
         "state": {
             "model": model,
             "rollout_id": rollout_id,
@@ -547,13 +566,15 @@ def extract_file(
     """Open `path` without following symlinks and extract usage records."""
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     try:
-        return extract_from_fd(
+        result = extract_from_fd(
             fd,
             offset=offset,
             state=state,
             min_ts_ms=min_ts_ms,
             fallback_session_id=fallback_session_id,
         )
+        del result["truncated"], result["response_bytes"]
+        return result
     finally:
         os.close(fd)
 
@@ -987,10 +1008,17 @@ def read_session_usage(
         all_records: list[dict[str, Any]] = []
         delta_unparsed_total = 0
         delta_unknown_total = 0
-        next_files: dict[str, dict[str, Any]] = dict(prev_files)
+        # A mismatch requires replaying every file, including files deferred to a later page.
+        next_files = dict(prev_files) if token_matches else {
+            key: {**entry, "replay": True} for key, entry in prev_files.items()
+        }
+        remaining_records = MAX_RECORDS_PER_POLL
+        remaining_bytes = MAX_RESPONSE_BYTES - RESPONSE_OVERHEAD_BYTES
 
         try:
             for rel_key, fd, info in [*claude_files, *codex_files]:
+                if remaining_records <= 0 or remaining_bytes <= 0:
+                    break
                 is_codex = rel_key.startswith("codex:")
                 prev_entry = prev_files.get(rel_key)
                 prev_ino = prev_entry.get("ino") if isinstance(prev_entry, dict) else None
@@ -1004,63 +1032,44 @@ def read_session_usage(
                     and isinstance(prev_off, int)
                     and 0 <= prev_off <= info.st_size
                 )
-                prev_skipped_unparsed = (
-                    _nonneg_int(prev_entry.get("skipped_unparsed"), 0)
-                    if same_file_version and prev_entry is not None
-                    else 0
+                previous = prev_entry if same_file_version and prev_entry is not None else {}
+                resume = token_matches and bool(previous) and not previous.get("replay")
+                out = extract_from_fd(
+                    fd,
+                    offset=previous["offset"] if resume else 0,
+                    state=previous if resume and is_codex else None,
+                    min_ts_ms=min_ts_ms,
+                    fallback_session_id=f"holt-{id8}",
+                    max_records=remaining_records,
+                    max_bytes=remaining_bytes,
                 )
-                prev_skipped_unknown = (
-                    _nonneg_int(prev_entry.get("skipped_unknown_shape"), 0)
-                    if same_file_version and prev_entry is not None
-                    else 0
-                )
-
-                if token_matches and same_file_version:
-                    assert prev_off is not None
-                    out = extract_from_fd(
-                        fd,
-                        offset=prev_off,
-                        state=prev_entry if is_codex else None,
-                        min_ts_ms=min_ts_ms,
-                        fallback_session_id=f"holt-{id8}",
-                    )
-                    file_delta_unparsed = _nonneg_int(out["skipped_unparsed"], 0)
-                    file_delta_unknown = _nonneg_int(out["skipped_unknown_shape"], 0)
-                    new_total_unparsed = prev_skipped_unparsed + file_delta_unparsed
-                    new_total_unknown = prev_skipped_unknown + file_delta_unknown
-                else:
-                    out = extract_from_fd(
-                        fd,
-                        offset=0,
-                        state=None,
-                        min_ts_ms=min_ts_ms,
-                        fallback_session_id=f"holt-{id8}",
-                    )
-                    total_unparsed = _nonneg_int(out["skipped_unparsed"], 0)
-                    total_unknown = _nonneg_int(out["skipped_unknown_shape"], 0)
-                    if same_file_version:
-                        file_delta_unparsed = max(0, total_unparsed - prev_skipped_unparsed)
-                        file_delta_unknown = max(0, total_unknown - prev_skipped_unknown)
-                        new_total_unparsed = max(prev_skipped_unparsed, total_unparsed)
-                        new_total_unknown = max(prev_skipped_unknown, total_unknown)
-                    else:
-                        file_delta_unparsed = total_unparsed
-                        file_delta_unknown = total_unknown
-                        new_total_unparsed = total_unparsed
-                        new_total_unknown = total_unknown
+                prev_unparsed = _nonneg_int(previous.get("skipped_unparsed"))
+                prev_unknown = _nonneg_int(previous.get("skipped_unknown_shape"))
+                # A replay can stop before skips that were reported in an earlier scan.
+                # Keep the reported counts independently of the new position.
+                reported_unparsed = _nonneg_int(previous.get("reported_unparsed"), prev_unparsed)
+                reported_unknown = _nonneg_int(previous.get("reported_unknown_shape"), prev_unknown)
+                scanned_unparsed = out["skipped_unparsed"] + (prev_unparsed if resume else 0)
+                scanned_unknown = out["skipped_unknown_shape"] + (prev_unknown if resume else 0)
 
                 all_records.extend(out["records"])
-                delta_unparsed_total += file_delta_unparsed
-                delta_unknown_total += file_delta_unknown
+                delta_unparsed_total += max(0, scanned_unparsed - reported_unparsed)
+                delta_unknown_total += max(0, scanned_unknown - reported_unknown)
+                remaining_records -= len(out["records"])
+                remaining_bytes -= out["response_bytes"]
                 next_files[rel_key] = {
                     "ino": info.st_ino,
                     "offset": int(out["offset"]),
                     "rollout_id": out["state"]["rollout_id"],
                     "model": out["state"]["model"],
                     "codex_prev": out["state"]["codex_prev"],
-                    "skipped_unparsed": new_total_unparsed,
-                    "skipped_unknown_shape": new_total_unknown,
+                    "skipped_unparsed": scanned_unparsed,
+                    "skipped_unknown_shape": scanned_unknown,
+                    "reported_unparsed": max(reported_unparsed, scanned_unparsed),
+                    "reported_unknown_shape": max(reported_unknown, scanned_unknown),
                 }
+                if out["truncated"]:
+                    break
         finally:
             for _, fd, _ in [*claude_files, *codex_files]:
                 os.close(fd)

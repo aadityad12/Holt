@@ -553,6 +553,8 @@ class AgentctlUsageReadTest(unittest.TestCase):
         self.base = Path(self.tmp.name)
         self.tmux_dir = self.base / "tmux"
         self.tmux_dir.mkdir(mode=0o700)
+        self.usage_state_dir = self.base / "usage_state"
+        self.usage_state_dir.mkdir(mode=0o700)
         self.claude_dir = self.base / "claude_projects"
         self.claude_dir.mkdir()
         self.hook_dir = self.base / "hook_sessions"
@@ -562,6 +564,9 @@ class AgentctlUsageReadTest(unittest.TestCase):
 
         for attr, val in [
             ("TMUX_SOCKET_DIR", str(self.tmux_dir)),
+            ("USAGE_STATE_DIR", str(self.usage_state_dir)),
+            ("USAGE_SOCKET", str(self.base / "missing-usage.sock")),
+            ("USAGE_UNIT", str(self.base / "missing-holt-usage.service")),
             ("CLAUDE_PROJECTS_DIR", str(self.claude_dir)),
             ("CLAUDE_HOOK_SESSIONS_DIR", str(self.hook_dir)),
             ("CODEX_SESSIONS_DIR", str(self.codex_dir)),
@@ -753,7 +758,7 @@ class AgentctlUsageReadTest(unittest.TestCase):
         # Create stale .meta- and .cursor- files older than META_FILE_MAX_AGE_SECONDS
         stale_meta = self.tmux_dir / ".meta-deadbeef.json"
         stale_meta.write_text('{"dir":"/tmp"}', encoding="utf-8")
-        stale_cursor = self.tmux_dir / ".cursor-deadbeef.json"
+        stale_cursor = self.usage_state_dir / ".cursor-deadbeef.json"
         stale_cursor.write_text('{"version":1}', encoding="utf-8")
         old_time = time.time() - agentctl.META_FILE_MAX_AGE_SECONDS - 60
         os.utime(stale_meta, (old_time, old_time))
@@ -761,11 +766,18 @@ class AgentctlUsageReadTest(unittest.TestCase):
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")
         self.assertFalse(stale_meta.exists())
 
+        # An active session may still be running after the sweep's retention period.
+        active_meta = self.tmux_dir / ".meta-0a1b2c3d.json"
+        os.utime(active_meta, (old_time, old_time))
+
         code1, out1, _ = self._run(["usage-read", "0a1b2c3d", ""])
         self.assertEqual(code1, 0)
         res1 = json.loads(out1)
         self.assertEqual(res1["skipped_unparsed"], 1)
         self.assertFalse(stale_cursor.exists())
+        self.assertGreater(active_meta.stat().st_mtime, old_time)
+        agentctl.write_session_meta("holt-12345678", session_dir, "claude")
+        self.assertTrue(active_meta.exists())
 
         # Re-read with stale/empty cursor and one more bad line: only delta (1) is reported!
         with log.open("a", encoding="utf-8") as fh:
@@ -829,13 +841,14 @@ class AgentctlUsageReadTest(unittest.TestCase):
             return info
 
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as srv:
+            srv.settimeout(5.0)
             srv.bind(str(sock_path))
             os.chmod(sock_path, 0o600)
             srv.listen(4)
 
-            def serve_one():
+            def serve_one(ext=wrapped):
                 conn, _ = srv.accept()
-                broker.handle(conn, extractor=wrapped)
+                broker.handle(conn, extractor=ext)
 
             with (
                 mock.patch.object(broker, "TMUX_SOCKET_DIR", str(self.tmux_dir)),
@@ -855,12 +868,121 @@ class AgentctlUsageReadTest(unittest.TestCase):
                 self.assertEqual(len(res["records"]), 1)
                 self.assertEqual(res["records"][0]["dedupe_id"], "mb_1")
 
-                # 2. Broker rejects requests containing extra keys (e.g. file paths)
-                t2 = threading.Thread(target=serve_one, daemon=True)
-                t2.start()
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
-                    cli.connect(str(sock_path))
-                    cli.sendall(b'{"session_id":"0a1b2c3d","cursor":"","path":"/etc/passwd"}\n')
-                    reply = json.loads(cli.recv(4096).decode("utf-8"))
-                t2.join(5)
-                self.assertIn("error", reply)
+                def request(payload, extractor=wrapped):
+                    thread = threading.Thread(target=serve_one, args=(extractor,), daemon=True)
+                    thread.start()
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                        client.settimeout(5.0)
+                        client.connect(str(sock_path))
+                        client.sendall(payload)
+                        client.shutdown(socket.SHUT_WR)
+                        with client.makefile("rb") as stream:
+                            reply = stream.readline()
+                    thread.join(5.0)
+                    self.assertFalse(thread.is_alive())
+                    return reply
+
+                bad_payloads = [
+                    (b'{"session_id":"0a1b2c3d","cursor":"","extra":true}\n', "bad request"),
+                    (b'{"session_id":"0a1b2c3d","cursor":NaN}\n', "usage read failed"),
+                    (b'{"session_id":"invalid","cursor":""}\n', "bad session"),
+                    (b"x" * (broker.MAX_REQUEST_BYTES + 1), "request too large"),
+                ]
+                for payload, error in bad_payloads:
+                    with self.subTest(error=error):
+                        self.assertEqual(json.loads(request(payload)), {"error": error})
+                nested = b"[" * (broker.MAX_REQUEST_BYTES - 1) + b"\n"
+                self.assertIn("error", json.loads(request(nested)))
+                self.assertEqual(request(b'{"session_id":"0a1b2c3d",'), b"")
+
+                broken = mock.Mock()
+                broken.read_session_usage.side_effect = RuntimeError("unexpected extractor failure")
+                reply = request(b'{"session_id":"0a1b2c3d","cursor":""}\n', broken)
+                self.assertEqual(json.loads(reply), {"error": "internal error"})
+                self.assertTrue(reply.endswith(b"\n"))
+
+    def test_fails_closed_when_usage_unit_exists_and_socket_missing(self) -> None:
+        unit_file = self.base / "holt-usage.service"
+        unit_file.write_text("[Unit]\n", encoding="utf-8")
+        with mock.patch.object(agentctl, "USAGE_UNIT", str(unit_file)):
+            code, _, err = self._run(["usage-read", "0a1b2c3d", ""])
+        self.assertEqual(code, 1)
+        self.assertIn("usage broker is not running (systemctl status holt-usage)", err)
+
+    def test_paginates_across_polls_when_record_or_byte_cap_is_hit(self) -> None:
+        session_dir = "/srv/holt/oss-contrib/owner__paginate"
+        agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "codex")
+        now = datetime.datetime.now(datetime.timezone.utc)
+        day_dir = self.codex_dir / now.strftime("%Y/%m/%d")
+        day_dir.mkdir(parents=True)
+        timestamp = now.isoformat()
+
+        def write_rollout(rollout_id, count, bad_line):
+            rollout = day_dir / f"rollout-{rollout_id}.jsonl"
+            events = [
+                ("session_meta", {"id": rollout_id, "cwd": session_dir}),
+                ("turn_context", {"model": "test-codex-1"}),
+            ]
+            for i in range(1, count + 1):
+                events.append(("event_msg", {
+                    "type": "token_count",
+                    "info": {"total_token_usage": {
+                        "input_tokens": i * 100,
+                        "output_tokens": i * 10,
+                        "total_tokens": i * 110,
+                    }},
+                }))
+            lines = [
+                json.dumps({"timestamp": timestamp, "type": kind, "payload": payload})
+                for kind, payload in events
+            ]
+            rollout.write_text("\n".join([*lines, bad_line, ""]), encoding="utf-8")
+            return rollout
+
+        bad_json = '{bad "usage"'
+        bad_shape = '{"usage": []}'
+        first_rollout = write_rollout("page-a", 4, bad_json)
+        second_rollout = write_rollout("page-b", 1, bad_shape)
+
+        def poll(cursor):
+            return usage_extract.read_session_usage(
+                "0a1b2c3d", cursor,
+                tmux_dir=str(self.tmux_dir),
+                usage_state_dir=str(self.usage_state_dir),
+                claude_dir=str(self.claude_dir),
+                hook_dir=str(self.hook_dir),
+                codex_dir=str(self.codex_dir),
+            )
+
+        baseline = poll("")
+        records = baseline["records"]
+        self.assertEqual([r["dedupe_id"] for r in records], [
+            "page-a:110", "page-a:220", "page-a:330", "page-a:440", "page-b:110",
+        ])
+        self.assertEqual([r["input_tokens"] for r in records], [100] * 5)
+        self.assertEqual(baseline["skipped_unparsed"], 1)
+        self.assertEqual(baseline["skipped_unknown_shape"], 1)
+        byte_cap = usage_extract.RESPONSE_OVERHEAD_BYTES + sum(
+            len(json.dumps(record)) + 2 for record in records[:3]
+        )
+        for cap, value in (("MAX_RECORDS_PER_POLL", 3), ("MAX_RESPONSE_BYTES", byte_cap)):
+            with self.subTest(cap=cap), mock.patch.object(usage_extract, cap, value):
+                for rollout, line in ((first_rollout, bad_json), (second_rollout, bad_shape)):
+                    with rollout.open("a", encoding="utf-8") as fh:
+                        fh.write(line + "\n")
+
+                first = poll("stale")
+                second = poll(first["cursor"])
+                self.assertEqual(first["records"], records[:3])
+                self.assertEqual(second["records"], records[3:])
+                self.assertEqual(first["skipped_unparsed"], 0)
+                self.assertEqual(first["skipped_unknown_shape"], 0)
+                self.assertEqual(second["skipped_unparsed"], 1)
+                self.assertEqual(second["skipped_unknown_shape"], 1)
+                if cap == "MAX_RESPONSE_BYTES":
+                    for reply in (first, second):
+                        self.assertLessEqual(len(json.dumps(reply).encode("utf-8")) + 1, byte_cap)
+                final = poll(second["cursor"])
+                self.assertEqual(final["records"], [])
+                self.assertEqual(final["skipped_unparsed"], 0)
+                self.assertEqual(final["skipped_unknown_shape"], 0)

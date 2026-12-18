@@ -100,6 +100,11 @@ def handle(conn, extractor=None) -> None:
             conn.sendall(b'{"error":"usage read failed"}\n')
         except OSError:
             pass
+    except Exception:
+        try:
+            conn.sendall(b'{"error":"internal error"}\n')
+        except OSError:
+            pass
     finally:
         conn.close()
 

@@ -833,6 +833,18 @@ describe("usage collector, SQLite upsert, routes, CSV export, and metrics", () =
     expect(sameDayCsv.statusCode).toBe(200);
     expect(sameDayCsv.body).toContain("' =CMD()!A1");
 
+    const oversizedTo = await app.inject({
+      method: "GET",
+      url: "/api/usage?to=9000000000000000",
+    });
+    expect(oversizedTo.statusCode).toBe(400);
+
+    const oversizedCsvTo = await app.inject({
+      method: "GET",
+      url: "/api/usage.csv?to=9000000000000000",
+    });
+    expect(oversizedCsvTo.statusCode).toBe(400);
+
     expect(formatCsvCell("  +SUM(A1)")).toBe("'  +SUM(A1)");
     expect(formatCsvCell("\n=CMD()")).toBe('"\n=CMD()"'.replace("\n=CMD()", "'\n=CMD()"));
     expect(formatCsvCell("\t@evil")).toBe("'\t@evil");

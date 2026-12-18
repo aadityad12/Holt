@@ -9,6 +9,7 @@ import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import type { Db } from "../db.js";
 import { isAgentSocketRequest } from "../sessions/channel.js";
+import { MAX_USAGE_TS_MS } from "./ingest.js";
 import { isValidIsoDate, type PriceCatalog } from "./prices.js";
 import {
   buildUsageCsv,
@@ -55,7 +56,7 @@ function parseTimeBound(
   }
   if (/^\d{1,16}$/.test(raw)) {
     const num = Number(raw);
-    return Number.isSafeInteger(num) ? num : null;
+    return Number.isSafeInteger(num) && num <= MAX_USAGE_TS_MS ? num : null;
   }
   if (DATE_ONLY_RE.test(raw)) {
     if (!isValidIsoDate(raw)) {
@@ -65,7 +66,7 @@ function parseTimeBound(
     return opts.endOfDay ? startMs + MS_PER_DAY - 1 : startMs;
   }
   const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= MAX_USAGE_TS_MS ? parsed : null;
 }
 
 function parseCsvGroup(raw: unknown): CsvGroup | undefined | null {

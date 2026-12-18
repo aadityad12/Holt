@@ -96,9 +96,11 @@ thinking_tokens` in all 1,764 checked lines). The extractor subtracts
    `/home/agent/.codex/sessions/` with `O_NOFOLLOW`, persists per-file cursor
    state (including per-rollout Codex cumulative state) in
    `/srv/holt/usage/.cursor-<id8>.json` (`0600`), and returns an opaque cursor
-   token (`<= 64` bytes). `agentctl usage-read <id8> <cursor>` proxies to
-   `/srv/holt/usage/sock` when present and falls back to the same extractor
-   locally in development/tests.
+   token (`<= 64` bytes). Each reply is limited to 5,000 records or 4 MiB.
+   The next poll continues at the saved offsets. `agentctl usage-read <id8> <cursor>`
+   refreshes the session metadata's mtime and proxies to `/srv/holt/usage/sock`.
+   The local extractor is available in development and tests when the systemd
+   unit is absent.
 3. **Collector (`server/src/usage/ingest.ts`):** Polls active sessions every 5s
    and continues for 30s after a session ends. Re-validates every record with
    Zod (`jitless: true`), stores rows in `usage_events` and cursors in
