@@ -118,11 +118,12 @@ function OnePercentEstimate({ estimate }: { estimate: LimitEstimate }) {
     <section className="limit-subsection">
       <h4>Usage per 1% of the cap</h4>
       {estimate.tokens === null && estimate.dollars === null ? (
-        <p>Not enough data. {estimate.windows.length} qualifying windows.</p>
+        <p>Not enough data. {estimate.windows.length} qualifying windows · mini PC only</p>
       ) : (
         <>
           <p>
-            {estimate.confidence} confidence · {estimate.windows.length} qualifying windows
+            {estimate.confidence} confidence · {estimate.windows.length} qualifying windows · mini
+            PC only
           </p>
           {estimate.tokens !== null && (
             <p>
@@ -213,14 +214,15 @@ export function LimitWindowCard({
         {" · "}
         {formatCostUsd(usage.cost_usd)} API-equivalent
         {usage.unpriced > 0 && ` · ${usage.unpriced} unpriced messages`}
+        {" · mini PC only"}
       </p>
       <BurnChart view={view} unit={unit} />
       <OnePercentEstimate estimate={view.estimate} />
       <section className="limit-subsection">
         <h4>Which model goes furthest</h4>
         <p className="usage-section-note">
-          Median usage scaled to 100% in windows where the model accounted for at least{" "}
-          {LIMIT_RULES.modelShare * 100}% of the API-equivalent dollars.
+          mini PC only. Median usage scaled to 100% in windows where the model accounted for at
+          least {LIMIT_RULES.modelShare * 100}% of the API-equivalent dollars.
         </p>
         {view.models.length === 0 ? (
           <p>No models with logged usage.</p>
@@ -268,8 +270,12 @@ function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
       <td>{formatCostUsd(value.cost_usd)}</td>
       <td>{value.unpriced}</td>
       <td>{ratio(value.ratio)}</td>
-      <td>{formatCostUsd(value.projected_usd)}</td>
-      <td>{ratio(value.projected_ratio)}</td>
+      {!monthly.projection_deferred && (
+        <>
+          <td>{formatCostUsd(value.projected_usd)}</td>
+          <td>{ratio(value.projected_ratio)}</td>
+        </>
+      )}
     </>
   );
   return (
@@ -285,8 +291,12 @@ function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
               <th scope="col">Month to date</th>
               <th scope="col">Unpriced messages</th>
               <th scope="col">Value / fee</th>
-              <th scope="col">Month-end projection</th>
-              <th scope="col">Projected value / fee</th>
+              {!monthly.projection_deferred && (
+                <>
+                  <th scope="col">Month-end projection</th>
+                  <th scope="col">Projected value / fee</th>
+                </>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -311,8 +321,13 @@ function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
       </div>
       <p className="usage-section-note">
         Dollar values use public API list prices for known usage. Actual subscription charges follow
-        your plan, which can include other products. The month-end projection assumes usage
-        continues at the same rate. Enter both plan prices for the total comparison.
+        your plan, which can include other products. Enter both plan prices for the total
+        comparison.
+      </p>
+      <p className="usage-section-note">
+        {monthly.projection_deferred
+          ? "Month-end projections appear after the first 24 hours of the UTC month."
+          : "The month-end projection assumes usage continues at the same rate."}
       </p>
     </section>
   );

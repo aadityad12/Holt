@@ -52,6 +52,7 @@ export const CRITICAL_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Se
 ]);
 const HOUR_MS = 3_600_000;
 const REQUEST_TIMEOUT_MS = 5_000;
+const utcWeekday = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: "UTC" });
 
 interface Template {
   title: string;
@@ -351,7 +352,9 @@ export class NtfyNotifier {
       return "dropped";
     }
     this.limitSentAt.push(now);
-    const time = new Date(snapshot.resets_at * 1_000).toISOString().slice(11, 16);
+    const reset = new Date(snapshot.resets_at * 1_000);
+    const time = reset.toISOString().slice(11, 16);
+    const weekday = snapshot.window === "7d" ? `${utcWeekday.format(reset)} ` : "";
     const provider = LIMIT_PROVIDER_NAMES[snapshot.provider];
     const window = LIMIT_WINDOW_NAMES[snapshot.window];
     const percent = String(Number(snapshot.used_percent.toFixed(2)));
@@ -359,7 +362,7 @@ export class NtfyNotifier {
       "subscription_limit",
       { title: "Subscription limit", priority: "default", tags: "bar_chart" },
       `${this.options.publicOrigin}/usage/limits`,
-      `${provider} ${window} window at ${percent}%, resets ${time} UTC`,
+      `${provider} ${window} window at ${percent}%, resets ${weekday}${time} UTC`,
     );
   }
 

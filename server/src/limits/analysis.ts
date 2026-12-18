@@ -20,6 +20,7 @@ import { utcMonthKey } from "../usage/store.js";
 import { latestLimit, limitSettings, type LimitSnapshot } from "./store.js";
 
 const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
 type PricedUsage = {
   ts: number;
   model: string;
@@ -137,21 +138,26 @@ function completedWindows(
   db: Db,
   provider: LimitProvider,
   window: LimitWindow,
+  cutoff: number,
   now: number,
 ): Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at" | "source">[] {
   return db
     .prepare(
       "SELECT observed_at, used_percent, resets_at, source FROM (" +
         "SELECT observed_at, used_percent, resets_at, source, " +
-        "ROW_NUMBER() OVER (PARTITION BY resets_at ORDER BY observed_at DESC, id DESC) AS rank " +
-        "FROM limit_snapshots WHERE provider = ? AND window = ? AND resets_at <= ? " +
+        "ROW_NUMBER() OVER (PARTITION BY resets_at ORDER BY observed_at DESC, id DESC) AS rank, " +
+        "MAX(reset_inferred) OVER (PARTITION BY resets_at) AS inferred " +
+        "FROM limit_snapshots WHERE provider = ? AND window = ? AND resets_at BETWEEN ? AND ? " +
         "AND observed_at BETWEEN resets_at * 1000 - window_minutes * 60000 AND resets_at * 1000" +
-        ") WHERE rank = 1 AND used_percent >= ? ORDER BY resets_at DESC",
+        ") WHERE rank = 1 AND inferred = 0 AND used_percent >= ? ORDER BY resets_at DESC",
     )
-    .all(provider, window, Math.floor(now / 1_000), LIMIT_RULES.minFinalPercent) as Pick<
-    LimitSnapshot,
-    "observed_at" | "used_percent" | "resets_at" | "source"
-  >[];
+    .all(
+      provider,
+      window,
+      Math.ceil(cutoff / 1_000),
+      Math.floor(now / 1_000),
+      LIMIT_RULES.minFinalPercent,
+    ) as Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at" | "source">[];
 }
 
 export function analyzeCompletedWindows(
@@ -166,21 +172,19 @@ export function analyzeCompletedWindows(
   const dollarRates: number[] = [];
   const windows: LimitEstimate["windows"] = [];
   const modelRates = new Map<string, { tokens: number[]; dollars: number[] }>();
+  const cutoff = now - LIMIT_RULES.estimateHistoryDays * DAY_MS;
+  const duration = LIMIT_WINDOW_MINUTES[window] * MINUTE_MS;
   const knownModels = db
-    .prepare("SELECT DISTINCT model FROM usage_events WHERE provider = ? ORDER BY model")
+    .prepare(
+      "SELECT DISTINCT model FROM usage_events WHERE provider = ? AND ts BETWEEN ? AND ? ORDER BY model",
+    )
     .pluck()
-    .all(provider) as string[];
+    .all(provider, cutoff - duration, now) as string[];
   for (const model of knownModels) modelRates.set(model, { tokens: [], dollars: [] });
 
-  for (const snapshot of completedWindows(db, provider, window, now)) {
+  for (const snapshot of completedWindows(db, provider, window, cutoff, now)) {
     const end = snapshot.resets_at * 1_000;
-    const rows = readUsage(
-      db,
-      catalog,
-      provider,
-      end - LIMIT_WINDOW_MINUTES[window] * MINUTE_MS,
-      end,
-    );
+    const rows = readUsage(db, catalog, provider, end - duration, end);
     const last = rows.at(-1);
     if (
       last === undefined ||
@@ -314,9 +318,9 @@ function monthValue(
   cost: number | null,
   unpriced: number,
   price: number | null,
-  elapsedFraction: number,
+  elapsedFraction: number | null,
 ): LimitMonthlyValue {
-  const projected = cost !== null && elapsedFraction > 0 ? cost / elapsedFraction : null;
+  const projected = cost !== null && elapsedFraction !== null ? cost / elapsedFraction : null;
   return {
     cost_usd: cost,
     unpriced,
@@ -336,7 +340,9 @@ export function queryMonthlyValue(
   const monthStart = Date.parse(`${month}-01T00:00:00Z`);
   const nextMonth = new Date(monthStart);
   nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
-  const fraction = (now - monthStart) / (nextMonth.getTime() - monthStart);
+  const elapsed = now - monthStart;
+  const projectionDeferred = elapsed < DAY_MS;
+  const fraction = projectionDeferred ? null : elapsed / (nextMonth.getTime() - monthStart);
   const date = new Date(now).toISOString().slice(0, 10);
   const planQuery = db.prepare(
     "SELECT provider, name, price_usd, effective_date FROM plans WHERE provider = ? AND effective_date <= ? " +
@@ -358,7 +364,12 @@ export function queryMonthlyValue(
     ? providers.reduce((sum, entry) => sum + (entry.plan_usd ?? 0), 0)
     : null;
   const total = overall.value();
-  return { month, providers, total: monthValue(total.cost_usd, total.unpriced, plans, fraction) };
+  return {
+    month,
+    projection_deferred: projectionDeferred,
+    providers,
+    total: monthValue(total.cost_usd, total.unpriced, plans, fraction),
+  };
 }
 
 export function queryLimits(db: Db, catalog: PriceCatalog, now: number): LimitsResponse {

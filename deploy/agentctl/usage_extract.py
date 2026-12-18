@@ -339,10 +339,14 @@ def _normalize_codex_totals(tot: dict[str, Any], info: dict[str, Any]) -> tuple[
     return (raw_total, uncached_in, raw_cached, raw_cw, vis_out, raw_reas)
 
 
-def _codex_limit_records(payload: dict[str, Any], observed_at: int) -> list[dict[str, Any]]:
+def _codex_limit_records(
+    payload: dict[str, Any], observed_at: int,
+) -> tuple[list[dict[str, Any]], int]:
     limits = payload.get("rate_limits")
     if not isinstance(limits, dict):
-        return []
+        return [], 0
+    if limits.get("limit_id", "codex") != "codex":
+        return [], 1
     plan = limits.get("plan_type")
     plan_type = plan if isinstance(plan, str) and plan in CODEX_PLAN_TYPES else None
     raw_credits = limits.get("credits")
@@ -358,6 +362,7 @@ def _codex_limit_records(payload: dict[str, Any], observed_at: int) -> list[dict
         credits = {}
 
     records = []
+    skipped = 0
     for key in ("primary", "secondary"):
         reading = limits.get(key)
         if not isinstance(reading, dict):
@@ -365,9 +370,12 @@ def _codex_limit_records(payload: dict[str, Any], observed_at: int) -> list[dict
         minutes = reading.get("window_minutes")
         percent = reading.get("used_percent")
         resets = reading.get("resets_at")
+        if type(percent) in (int, float) and percent > MAX_USED_PERCENT:
+            skipped += 1
+            continue
         if type(minutes) is not int or minutes not in LIMIT_WINDOWS:
             continue
-        if type(percent) not in (int, float) or not 0 <= percent <= MAX_USED_PERCENT:
+        if type(percent) not in (int, float) or not 0 <= percent:
             continue
         if type(resets) is not int or not 0 <= resets <= MAX_TS_MS // 1000:
             continue
@@ -380,7 +388,7 @@ def _codex_limit_records(payload: dict[str, Any], observed_at: int) -> list[dict
             "plan_type": plan_type,
             "credits": credits or None,
         })
-    return records
+    return records, skipped
 
 
 def _extract_codex_usage(
@@ -543,11 +551,12 @@ def extract_from_fd(
             is_codex = top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count"
             new_codex_prev = codex_prev
             new_limits = []
+            skipped_limits = 0
             unknown = False
             if is_codex:
                 ts = _parse_ts_ms(obj.get("timestamp"))
                 if ts is not None and (min_ts_ms is None or ts >= min_ts_ms):
-                    new_limits = _codex_limit_records(payload, ts)
+                    new_limits, skipped_limits = _codex_limit_records(payload, ts)
                 rec, new_codex_prev, unknown = _extract_codex_usage(
                     payload, ts, min_ts_ms, model, rollout_id, codex_prev,
                 )
@@ -591,7 +600,7 @@ def extract_from_fd(
                 else:
                     claude_by_id[rec["dedupe_id"]] = rec
             limit_records.extend(new_limits)
-            skipped_unknown_shape += int(unknown)
+            skipped_unknown_shape += int(unknown) + skipped_limits
             emitted_bytes += added_bytes
         except Exception:
             if has_usage or has_token_count:

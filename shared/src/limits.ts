@@ -6,6 +6,7 @@ export const LIMIT_WINDOW_MINUTES = { "5h": 300, "7d": 10_080 } as const;
 export const LIMIT_PROVIDER_NAMES = { codex: "Codex", claude: "Claude Code" } as const;
 export const LIMIT_WINDOW_NAMES = { "5h": "5-hour", "7d": "weekly" } as const;
 export const LIMIT_RULES = {
+  resetToleranceSeconds: 60,
   snapshotIntervalMs: 10 * 60_000,
   maxUsageGapMs: 10 * 60_000,
   minFinalPercent: 10,
@@ -15,6 +16,7 @@ export const LIMIT_RULES = {
   minThreshold: 1,
   maxThreshold: 99,
   minEstimateWindows: 3,
+  estimateHistoryDays: 90,
   mediumWindows: 4,
   mediumSpread: 0.5,
   highWindows: 8,
@@ -121,6 +123,7 @@ export const limitsResponseSchema = z.object({
   settings: z.array(limitAlertRequestSchema),
   monthly: z.object({
     month: z.string(),
+    projection_deferred: z.boolean(),
     providers: z.array(
       z.object({ provider, plan: limitPlanRequestSchema.nullable(), ...monthlyValue.shape }),
     ),

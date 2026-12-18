@@ -66,65 +66,102 @@ describe("subscription limits page", () => {
     expect(screen.queryByText("100%")).toBeNull();
   });
 
-  it("opens the Usage app route and switches from a manual reading in dollars to tokens", async () => {
-    const latest = { observed_at: now, used_percent: 32, source: "manual" };
-    const view = windowView({
-      provider: "codex",
-      latest,
-      readings: [latest],
-      end: now + 60 * 60_000,
-      runway_at: now + 15 * 60_000,
-    });
-    const value = {
-      cost_usd: 40,
-      unpriced: 1,
-      plan_usd: 20,
-      projected_usd: 80,
-      ratio: 2,
-      projected_ratio: 4,
-    };
-    const response: LimitsResponse = {
-      windows: [view],
-      settings: [{ provider: "codex", window: "5h", threshold: 80, second_threshold: null }],
-      monthly: {
-        month: "2026-12",
-        providers: [
-          {
-            provider: "codex",
-            plan: {
-              provider: "codex",
-              name: "Fictional plan",
-              effective_date: "2026-12-01",
-              price_usd: 20,
-            },
-            ...value,
-          },
-        ],
-        total: value,
-      },
-    };
-    const fetch = vi.fn(async (path: string) => {
-      if (path === "/api/usage/limits") return Response.json(response);
-      return Response.json({ error: "unknown fixture" }, { status: 404 });
-    });
-    vi.stubGlobal("fetch", fetch);
+  it("labels rolling usage, usage per 1%, and model estimates as mini PC only", () => {
+    const range = { median: 100, q1: 80, q3: 120, spread: 0.4, samples: 3 };
     render(
-      <App
-        initialEntries={["/usage/limits"]}
-        loadStatus={async () => ({
-          version: "0.1.0",
-          uptime_seconds: 10,
-          database: { state: "ok", schema_version: 15 },
+      <LimitWindowCard
+        view={windowView({
+          estimate: { ...emptyEstimate, windows: [], tokens: range },
+          models: [{ model: "fictional-sonnet", windows: 3, tokens: 10_000, cost_usd: 4 }],
         })}
+        unit="tokens"
       />,
     );
-    const card = await screen.findByRole("article", { name: "5-hour window" });
-    expect(within(card).getByText("32% used · manual")).toBeTruthy();
-    expect(within(card).getByText(/Projected cap at/)).toBeTruthy();
-    expect(within(card).getByRole("img", { name: /API-equivalent USD/ })).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Chart usage"), { target: { value: "tokens" } });
-    expect(within(card).getByRole("img", { name: /Tokens excluding cache reads/ })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Usage & cost" }).getAttribute("href")).toBe("/usage");
-    expect(screen.getAllByText("2×")).toHaveLength(2);
+    expect(screen.getByText(/Rolling 5h.*mini PC only/)).toBeTruthy();
+    const estimate = screen.getByRole("heading", { name: "Usage per 1% of the cap" });
+    expect(within(estimate.closest("section")!).getByText(/mini PC only/)).toBeTruthy();
+    const models = screen.getByRole("heading", { name: "Which model goes furthest" });
+    expect(within(models.closest("section")!).getByText(/mini PC only/)).toBeTruthy();
+    expect(
+      within(models.closest("section")!).getByRole("rowheader", { name: "fictional-sonnet" }),
+    ).toBeTruthy();
   });
+
+  it.each([false, true])(
+    "renders the Limits route with projection_deferred=%s",
+    async (deferred) => {
+      const latest = { observed_at: now, used_percent: 32, source: "manual" };
+      const view = windowView({
+        provider: "codex",
+        latest,
+        readings: [latest],
+        end: now + 60 * 60_000,
+        runway_at: now + 15 * 60_000,
+      });
+      const value = {
+        cost_usd: 40,
+        unpriced: 1,
+        plan_usd: 20,
+        projected_usd: deferred ? null : 80,
+        ratio: 2,
+        projected_ratio: deferred ? null : 4,
+      };
+      const response: LimitsResponse = {
+        windows: [view],
+        settings: [{ provider: "codex", window: "5h", threshold: 80, second_threshold: null }],
+        monthly: {
+          month: "2026-12",
+          projection_deferred: deferred,
+          providers: [
+            {
+              provider: "codex",
+              plan: {
+                provider: "codex",
+                name: "Fictional plan",
+                effective_date: "2026-12-01",
+                price_usd: 20,
+              },
+              ...value,
+            },
+          ],
+          total: value,
+        },
+      };
+      const fetch = vi.fn(async (path: string) => {
+        if (path === "/api/usage/limits") return Response.json(response);
+        return Response.json({ error: "unknown fixture" }, { status: 404 });
+      });
+      vi.stubGlobal("fetch", fetch);
+      render(
+        <App
+          initialEntries={["/usage/limits"]}
+          loadStatus={async () => ({
+            version: "0.1.0",
+            uptime_seconds: 10,
+            database: { state: "ok", schema_version: 15 },
+          })}
+        />,
+      );
+      const card = await screen.findByRole("article", { name: "5-hour window" });
+      expect(within(card).getByText("32% used · manual")).toBeTruthy();
+      expect(within(card).getByText(/Projected cap at/)).toBeTruthy();
+      expect(within(card).getByRole("img", { name: /API-equivalent USD/ })).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Chart usage"), { target: { value: "tokens" } });
+      expect(within(card).getByRole("img", { name: /Tokens excluding cache reads/ })).toBeTruthy();
+      expect(screen.getByRole("link", { name: "Usage & cost" }).getAttribute("href")).toBe(
+        "/usage",
+      );
+      expect(screen.getAllByText("2×")).toHaveLength(2);
+      const projection = screen.queryByRole("columnheader", { name: "Month-end projection" });
+      const note = screen.queryByText(/Month-end projections appear after the first 24 hours/);
+      if (deferred) {
+        expect(projection).toBeNull();
+        expect(note).toBeTruthy();
+      } else {
+        expect(projection).toBeTruthy();
+        expect(screen.getAllByText("4×")).toHaveLength(2);
+        expect(note).toBeNull();
+      }
+    },
+  );
 });

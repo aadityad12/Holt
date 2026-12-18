@@ -76,30 +76,47 @@ export function latestLimits(db: Db): LimitSnapshot[] {
   );
 }
 
-function insertSnapshot(db: Db, snapshot: NewSnapshot): number | bigint | undefined {
+function insertSnapshot(db: Db, snapshot: NewSnapshot): number | undefined {
+  const { resets_at: reportedReset, provider, window } = snapshot;
+  const tolerance = LIMIT_RULES.resetToleranceSeconds;
+  const knownReset = db
+    .prepare(
+      "SELECT resets_at FROM limit_snapshots WHERE provider = ? AND window = ? " +
+        "AND resets_at > ? AND resets_at < ? ORDER BY ABS(resets_at - ?), resets_at LIMIT 1",
+    )
+    .pluck()
+    .get(provider, window, reportedReset - tolerance, reportedReset + tolerance, reportedReset) as
+    number | undefined;
+  const resetsAt = knownReset ?? reportedReset;
   const previous = db
     .prepare(
-      "SELECT observed_at, used_percent, resets_at FROM limit_snapshots " +
+      "SELECT observed_at, used_percent, resets_at, reset_inferred FROM limit_snapshots " +
         "WHERE provider = @provider AND window = @window AND observed_at <= @observed_at " +
         "ORDER BY observed_at DESC, id DESC LIMIT 1",
     )
-    .get(snapshot) as Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at"> | undefined;
+    .get(snapshot) as
+    | Pick<LimitSnapshot, "observed_at" | "used_percent" | "resets_at" | "reset_inferred">
+    | undefined;
   if (
     previous?.used_percent === snapshot.used_percent &&
-    previous.resets_at === snapshot.resets_at &&
+    previous.resets_at === resetsAt &&
+    previous.reset_inferred <= snapshot.reset_inferred &&
     snapshot.observed_at - previous.observed_at < LIMIT_RULES.snapshotIntervalMs
   )
     return undefined;
 
-  const insert = db
+  return db
     .prepare(
       "INSERT INTO limit_snapshots (observed_at, provider, source, window, used_percent, resets_at, " +
         "window_minutes, plan_type, credits, reset_inferred) VALUES (@observed_at, @provider, @source, " +
         "@window, @used_percent, @resets_at, @window_minutes, @plan_type, @credits, @reset_inferred) " +
-        "ON CONFLICT (provider, window, resets_at, used_percent, observed_at) DO NOTHING",
+        "ON CONFLICT (provider, window, resets_at, used_percent, observed_at) DO UPDATE SET " +
+        "reset_inferred = excluded.reset_inferred, source = excluded.source, " +
+        "plan_type = excluded.plan_type, credits = excluded.credits " +
+        "WHERE limit_snapshots.reset_inferred > excluded.reset_inferred RETURNING id",
     )
-    .run(snapshot);
-  return insert.changes > 0 ? insert.lastInsertRowid : undefined;
+    .pluck()
+    .get({ ...snapshot, resets_at: resetsAt }) as number | undefined;
 }
 
 /** Runs inside the usage collector's transaction, alongside its cursor. */
@@ -108,7 +125,7 @@ export function storeCodexLimits(
   records: readonly ExtractedLimit[],
   now: number,
 ): LimitSnapshot[] {
-  const inserted = new Map<LimitWindow, number | bigint>();
+  const inserted = new Map<LimitWindow, number>();
   for (const record of [...records].sort((a, b) => a.observed_at - b.observed_at)) {
     if (record.observed_at > now) continue;
     const id = insertSnapshot(db, {

@@ -167,6 +167,7 @@ test("subscription burn-up charts render under Holt's CSP with no foreign reques
         settings: [],
         monthly: {
           month: "2026-12",
+          projection_deferred: false,
           providers: [],
           total: {
             cost_usd: 0.25,

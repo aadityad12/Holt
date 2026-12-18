@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LIMIT_RULES } from "@holt/shared";
 import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAudit, verifyAuditChain } from "../src/audit.js";
@@ -22,6 +23,7 @@ import {
   saveLimitPlan,
   saveLimitSettings,
   storeCodexLimits,
+  storeManualLimit,
   type ExtractedLimit,
 } from "../src/limits/store.js";
 import { migrate } from "../src/migrate.js";
@@ -124,7 +126,7 @@ function addCompleted(
 }
 
 describe("subscription readings", () => {
-  it("ingests the Codex fixture with both windows, either null, both null and a replay", async () => {
+  it("ingests the Codex fixture with null windows, replay, and a two-second reset drift", async () => {
     const db = database();
     const extract = fileURLToPath(
       new URL("../../deploy/agentctl/usage_extract.py", import.meta.url),
@@ -179,7 +181,22 @@ describe("subscription readings", () => {
     ]);
     const view = queryLimits(db, catalog, NOW);
     expect(JSON.stringify(view)).not.toContain("credits");
-    expect(view.windows[0]?.latest?.used_percent).toBe(101);
+    expect(view.windows[0]).toMatchObject({
+      end: RESET,
+      latest: { used_percent: 101 },
+      readings: [{ used_percent: 81.25 }, { used_percent: 101 }],
+    });
+    expect(analyzeCompletedWindows(db, catalog, "codex", "5h", RESET).estimate.windows).toEqual([
+      expect.objectContaining({ resets_at: RESET / 1_000, used_percent: 101 }),
+    ]);
+
+    const nextReset = RESET + 5 * 60 * MINUTE;
+    const nextReadingAt = RESET + MINUTE;
+    storeCodexLimits(db, [reading(nextReadingAt, 8, nextReset)], nextReadingAt);
+    expect(queryLimits(db, catalog, nextReadingAt).windows[0]).toMatchObject({
+      end: nextReset,
+      readings: [{ used_percent: 8 }],
+    });
   });
 
   it("samples unchanged rows every ten minutes, retains every change, and hides an expired percentage", () => {
@@ -265,6 +282,77 @@ describe("subscription estimates", () => {
     expect(queryLimits(db, catalog, NOW).windows[0]?.estimate.confidence).toBe("medium");
   });
 
+  it("shows inferred resets in the current chart but excludes them from estimates and model samples", () => {
+    const db = database();
+    const week = 7 * 24 * 60 * MINUTE;
+    for (let index = 1; index <= 3; index += 1) {
+      const reset = NOW - index * week;
+      const observed = reset - MINUTE;
+      addUsage(db, observed - MINUTE, 120, "fictional-sonnet", "claude");
+      storeManualLimit(
+        db,
+        {
+          provider: "claude",
+          window: "7d",
+          used_percent: 60,
+          observed_at: observed,
+          resets_at: reset / 1_000,
+        },
+        NOW,
+      );
+    }
+    const inferred = { provider: "claude", window: "7d", used_percent: 60 } as const;
+    storeManualLimit(db, inferred, NOW);
+    expect(queryLimits(db, catalog, NOW).windows[3]).toMatchObject({
+      reset_inferred: true,
+      readings: [{ used_percent: 60, source: "manual" }],
+    });
+    addUsage(db, NOW + MINUTE, 6, "fictional-sonnet", "claude");
+    storeManualLimit(db, { ...inferred, used_percent: 61 }, NOW + 2 * MINUTE);
+    const result = analyzeCompletedWindows(db, catalog, "claude", "7d", NOW + week);
+    expect(result.estimate.windows).toHaveLength(3);
+    expect(result.estimate).toMatchObject({
+      tokens: { median: 2, q1: 2, q3: 2, samples: 3 },
+      dollars: { median: 2, q1: 2, q3: 2, samples: 3 },
+      confidence: "low",
+    });
+    expect(result.models).toEqual([
+      { model: "fictional-sonnet", windows: 3, tokens: 200, cost_usd: 200 },
+    ]);
+  });
+
+  it("keeps an explicit confirmation of the same inferred reading", () => {
+    const db = database();
+    const request = {
+      provider: "claude",
+      window: "5h",
+      used_percent: 82,
+      observed_at: NOW,
+    } as const;
+    const end = NOW + 5 * 60 * MINUTE;
+    expect(storeManualLimit(db, request, NOW)?.latest?.reset_inferred).toBe(1);
+    const confirmed = { ...request, resets_at: (end - 2_000) / 1_000 };
+    expect(storeManualLimit(db, confirmed, NOW)?.latest?.reset_inferred).toBe(0);
+    expect(storeManualLimit(db, confirmed, NOW)).toEqual({ saved: false });
+    expect(queryLimits(db, catalog, NOW).windows[2]?.readings).toHaveLength(1);
+  });
+
+  it("only estimates completed windows that reset within the 90-day lookback", () => {
+    const db = database();
+    const cutoff = NOW - LIMIT_RULES.estimateHistoryDays * 24 * 60 * MINUTE;
+    addCompleted(db, cutoff - 12 * 60 * MINUTE, { alpha: 0, beta: 800 });
+    addCompleted(db, cutoff - 6 * 60 * MINUTE, { alpha: 900 });
+    for (const end of [cutoff, cutoff + 6 * 60 * MINUTE, NOW - 6 * 60 * MINUTE]) {
+      addCompleted(db, end);
+    }
+    const { estimate, models } = analyzeCompletedWindows(db, catalog, "codex", "5h", NOW);
+    expect(estimate.windows.map((window) => window.resets_at)).toEqual(
+      [NOW - 6 * 60 * MINUTE, cutoff + 6 * 60 * MINUTE, cutoff].map((end) => end / 1_000),
+    );
+    expect(estimate.tokens).toMatchObject({ median: 2, samples: 3 });
+    expect(models).toEqual([{ model: "fictional-alpha", windows: 3, tokens: 200, cost_usd: 200 }]);
+  });
+
   it("counts a model at 80 percent of known dollars and excludes it at 79 percent", () => {
     const db = database();
     addCompleted(db, NOW - 6 * 60 * MINUTE, { alpha: 79, beta: 21 });
@@ -316,6 +404,7 @@ describe("subscription estimates", () => {
     addUsage(db, now + 1, 100);
     const month = queryMonthlyValue(db, catalog, now);
     expect(month.month).toBe("2026-12");
+    expect(month.projection_deferred).toBe(false);
     expect(month.providers[0]).toMatchObject({
       plan_usd: 20,
       cost_usd: 40,
@@ -330,6 +419,30 @@ describe("subscription estimates", () => {
       unpriced: 1,
       projected_usd: 100,
     });
+  });
+
+  it("defers month-end projections until exactly 24 hours into the UTC month", () => {
+    const db = database();
+    const cutoff = Date.parse("2026-12-02T00:00:00Z");
+    addUsage(db, cutoff - MINUTE, 10);
+    saveLimitPlan(db, {
+      provider: "codex",
+      name: "Example plan",
+      price_usd: 20,
+      effective_date: "2026-12-01",
+    });
+
+    const early = queryMonthlyValue(db, catalog, cutoff - 1);
+    expect(early.projection_deferred).toBe(true);
+    for (const value of [...early.providers, early.total]) {
+      expect(value).toMatchObject({ projected_usd: null, projected_ratio: null });
+    }
+    expect(early.providers[0]).toMatchObject({ cost_usd: 10, ratio: 0.5 });
+
+    const ready = queryMonthlyValue(db, catalog, cutoff);
+    expect(ready.projection_deferred).toBe(false);
+    expect(ready.providers[0]).toMatchObject({ projected_usd: 310, projected_ratio: 15.5 });
+    expect(ready.total.projected_usd).toBe(310);
   });
 
   it("projects the cap only within the active window from fresh rising readings", () => {
@@ -389,7 +502,7 @@ describe("subscription notifications", () => {
       storeCodexLimits(db, [reading(NOW - age * MINUTE, percent, reset)], NOW);
     alert(ingest(79, RESET, 4));
     alert(ingest(82, RESET, 3));
-    alert(ingest(85, RESET, 2));
+    alert(ingest(85, RESET + 2_000, 2));
     await notifier.idle();
     expect(received).toEqual([
       {
@@ -442,6 +555,20 @@ describe("subscription notifications", () => {
     expect(metrics.registry.render()).toContain(
       'holt_limit_alerts_total{provider="codex",window="5h"} 3',
     );
+    status = 200;
+    const weeklyReset = Date.parse("2026-12-22T14:35:00Z");
+    alert(
+      storeCodexLimits(
+        db,
+        [{ ...reading(NOW, 88, weeklyReset), window: "7d", window_minutes: 10_080 }],
+        NOW,
+      ),
+    );
+    await notifier.idle();
+    expect(received.at(-1)).toEqual({
+      body: "Codex weekly window at 88%, resets Tue 14:35 UTC",
+      link: "https://holt.example/usage/limits",
+    });
   });
 
   it("keeps routine, approval and subscription hourly budgets independent", async () => {
