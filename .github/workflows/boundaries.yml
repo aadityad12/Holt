@@ -17,7 +17,7 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../ms-playwright
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -26,7 +26,7 @@ jobs:
       # with should fail here, not months later.
       # checkout can only write inside the workspace, so it is moved out after,
       # where lint, format and the repository's own tests do not see it.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: aadityad12/oss-scout
           path: .oss-scout
