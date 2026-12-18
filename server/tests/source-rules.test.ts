@@ -94,3 +94,15 @@ it("keeps Applier behind its routes and the core's private document session serv
     /applier|scout/i,
   );
 });
+
+it("keeps usage and metrics decoupled from OSS Scout specifics", () => {
+  const decoupled = files.filter(
+    (file) =>
+      file.name.startsWith(`usage${process.platform === "win32" ? "\\" : "/"}`) ||
+      file.name.startsWith(`metrics${process.platform === "win32" ? "\\" : "/"}`),
+  );
+  expect(decoupled.length).toBeGreaterThan(0);
+  for (const file of decoupled) {
+    expect(/oss-scout|scout/i.test(file.text), file.name).toBe(false);
+  }
+});

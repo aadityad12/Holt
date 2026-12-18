@@ -1160,7 +1160,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-owner-shell|-oss-scout-update)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-usage|-owner-shell|-oss-scout-update)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()
@@ -6980,6 +6980,38 @@ ensure_file() {
     def test_the_unit_denies_the_agent_the_holt_state(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
         self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
+
+
+class UsageHardeningTest(unittest.TestCase):
+    def test_usage_service_hardening(self) -> None:
+        settings = unit_settings(DEPLOY / "systemd" / "holt-usage.service")
+        for key, value in {
+            "User": "agent",
+            "Group": "agent",
+            "NoNewPrivileges": "yes",
+            "ProtectSystem": "strict",
+            "ProtectHome": "tmpfs",
+            "BindPaths": "/home/agent",
+            "PrivateTmp": "yes",
+            "RestrictAddressFamilies": "AF_UNIX",
+            "RestrictSUIDSGID": "yes",
+            "LockPersonality": "yes",
+            "KillMode": "control-group",
+        }.items():
+            self.assertEqual(settings[key], [value], key)
+        self.assertEqual(settings["ReadOnlyPaths"][0].split(), ["/home/agent", "/srv/holt/tmux"])
+        self.assertEqual(settings["ReadWritePaths"][0].split(), ["/srv/holt/usage"])
+        self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
+
+    def test_provision_and_verify_wire_usage_broker(self) -> None:
+        prov = PROVISION.read_text()
+        self.assertIn("ensure_dir /srv/holt/usage agent agent 700", prov)
+        self.assertIn("agent-usage-broker", prov)
+        self.assertIn("holt-usage.service", prov)
+        verify = VERIFY_BOUNDARY.read_text()
+        self.assertIn("USAGE_BROKER=/usr/local/libexec/holt/agent-usage-broker", verify)
+        self.assertIn("holt-usage", verify)
+        self.assertIn("/srv/holt/usage", verify)
 
 
 if __name__ == "__main__":

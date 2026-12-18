@@ -18,6 +18,9 @@ import {
   sessionsResponseSchema,
   statusResponseSchema,
   transcriptResponseSchema,
+  usageByKeyResponseSchema,
+  usageResponseSchema,
+  usageSessionResponseSchema,
   type ActionDispatchResponse,
   type ApprovalResponse,
   type ApprovalsResponse,
@@ -38,6 +41,9 @@ import {
   type SessionsResponse,
   type StatusResponse,
   type TranscriptResponse,
+  type UsageByKeyResponse,
+  type UsageResponse,
+  type UsageSessionResponse,
 } from "@holt/shared";
 import { z } from "zod";
 
@@ -385,6 +391,53 @@ export async function postPublish(
     method: "POST",
     json: body,
     schema: publishResponseSchema,
+    ...options,
+  });
+}
+
+export interface UsageFilterParams {
+  from?: string;
+  to?: string;
+}
+
+export function usageCsvUrl(params: UsageFilterParams & { group?: string } = {}): string {
+  const qs = new URLSearchParams();
+  if (params.from) qs.set("from", params.from);
+  if (params.to) qs.set("to", params.to);
+  if (params.group) qs.set("group", params.group);
+  const query = qs.toString();
+  return query ? `/api/usage.csv?${query}` : "/api/usage.csv";
+}
+
+export async function fetchUsage(
+  params: UsageFilterParams = {},
+  options: FetchStatusOptions = {},
+): Promise<UsageResponse> {
+  const qs = new URLSearchParams();
+  if (params.from) qs.set("from", params.from);
+  if (params.to) qs.set("to", params.to);
+  const query = qs.toString();
+  return apiRequest(query ? `/api/usage?${query}` : "/api/usage", {
+    schema: usageResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchSessionUsage(
+  sessionId: string,
+  options: FetchStatusOptions = {},
+): Promise<UsageSessionResponse> {
+  return apiRequest(`/api/usage/session/${encodeURIComponent(sessionId)}`, {
+    schema: usageSessionResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchUsageByKey(
+  options: FetchStatusOptions = {},
+): Promise<UsageByKeyResponse> {
+  return apiRequest("/api/usage/by-key", {
+    schema: usageByKeyResponseSchema,
     ...options,
   });
 }

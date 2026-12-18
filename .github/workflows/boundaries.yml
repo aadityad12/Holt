@@ -17,7 +17,7 @@ jobs:
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../ms-playwright
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -26,7 +26,7 @@ jobs:
       # with should fail here, not months later.
       # checkout can only write inside the workspace, so it is moved out after,
       # where lint, format and the repository's own tests do not see it.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: aadityad12/oss-scout
           path: .oss-scout
@@ -35,9 +35,9 @@ jobs:
       - name: Move oss-scout out of the tree
         run: mv .oss-scout "$RUNNER_TEMP/oss-scout"
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version-file: ".nvmrc"
           cache: "pnpm"

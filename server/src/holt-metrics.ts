@@ -3,16 +3,24 @@ import { AUDIT_RESULTS, hasAuditTable, type AuditResult } from "./audit.js";
 import type { Db } from "./db.js";
 import { ACT_CONTRACT } from "./dispatch/contract.js";
 import { MetricsRegistry } from "./metrics/registry.js";
+import type { UsageIngestSummary } from "./usage/ingest.js";
+import { loadPriceCatalog, priceForRecord, type PriceCatalog } from "./usage/prices.js";
+import type { StoredUsageEventRow } from "./usage/store.js";
 
 const VALID_ACTIONS: ReadonlySet<string> = new Set(ACT_CONTRACT.actions);
 const VALID_RESULTS: ReadonlySet<string> = new Set(AUDIT_RESULTS);
 const VALID_MODES: ReadonlySet<string> = new Set(SESSION_MODES);
+
+function safeUsageProvider(value: string): "claude" | "codex" | "unknown" {
+  return value === "claude" || value === "codex" ? value : "unknown";
+}
 
 export interface HoltMetricsSources {
   db: Db;
   wsViewers?: () => number;
   sessionsRunning?: () => number;
   lastSyncTimestampSeconds?: () => number;
+  priceCatalog?: PriceCatalog;
 }
 
 export interface StartToFirstOutputObservation {
@@ -27,6 +35,7 @@ export interface HoltMetrics {
   recordReconnectReplay(durationSeconds: number): void;
   recordInputToEcho(durationSeconds: number): void;
   recordDispatch(action: string, result: AuditResult): void;
+  recordUsageIngest(summary: UsageIngestSummary): void;
 }
 
 /** Counts rows in the `audit` SQLite table, returning 0 if unavailable. */
@@ -65,12 +74,27 @@ export function isoTimestampToUnixSeconds(iso: string | null | undefined): numbe
   return Number.isFinite(ms) && ms > 0 ? ms / 1000 : 0;
 }
 
+function hasTable(db: Db, name: string): boolean {
+  const row = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
+  return row !== undefined;
+}
+
 /**
- * Instantiates the 8 Holt metrics and binds their pull-based gauges to generic callbacks.
- * Enforces bounded enum labels on all labeled metrics.
+ * Instantiates the Holt metrics and binds their pull-based gauges to generic callbacks.
+ * Seeds usage counters from SQLite at startup and enforces bounded/safe labels.
  */
 export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
   const registry = new MetricsRegistry();
+  const catalog = sources.priceCatalog ?? loadPriceCatalog();
+  const canonicalModels = new Map<string, string>();
+  for (const entry of catalog.models) {
+    canonicalModels.set(`${entry.provider}\0${entry.id}`, entry.id);
+    for (const alias of entry.aliases) {
+      canonicalModels.set(`${entry.provider}\0${alias}`, entry.id);
+    }
+  }
+  const safeModelLabel = (provider: string, model: string): string =>
+    canonicalModels.get(`${provider}\0${model}`) ?? "other";
 
   const startToFirstOutput = registry.histogram({
     name: "holt_session_start_to_first_output_seconds",
@@ -123,6 +147,118 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
     collect: () => countAuditRows(sources.db),
   });
 
+  const usageTokensTotal = registry.counter({
+    name: "holt_usage_tokens_total",
+    help: "Total normalized tokens ingested by provider, model, and token type.",
+    labelNames: ["provider", "model", "type"],
+  });
+
+  const usageCostUsdTotal = registry.counter({
+    name: "holt_usage_cost_usd_total",
+    help: "Total API-equivalent estimated cost in USD across records with known prices.",
+    labelNames: ["provider", "model"],
+  });
+
+  const usageUnpricedMessagesTotal = registry.counter({
+    name: "holt_usage_unpriced_messages_total",
+    help: "Total ingested usage messages with unknown model or tier price.",
+    labelNames: ["provider", "model"],
+  });
+
+  const usageSkippedLinesTotal = registry.counter({
+    name: "holt_usage_skipped_lines_total",
+    help: "Total malformed or unrecognized usage log lines skipped during extraction.",
+    labelNames: ["provider", "reason"],
+  });
+
+  let lastUsageIngestSeconds = 0;
+
+  registry.gauge({
+    name: "holt_usage_last_ingest_timestamp_seconds",
+    help: "Unix timestamp in seconds of the last usage ingestion update (0 if never ingested).",
+    collect: () => lastUsageIngestSeconds,
+  });
+
+  const recordTokenBuckets = (
+    provider: string,
+    model: string,
+    counts: {
+      input_tokens: number;
+      cache_read_tokens: number;
+      cache_write_5m_tokens: number;
+      cache_write_1h_tokens: number;
+      output_tokens: number;
+      reasoning_tokens: number;
+    },
+  ): void => {
+    const safeProvider = safeUsageProvider(provider);
+    const safeModel = safeModelLabel(safeProvider, model);
+    const pairs: readonly [string, number][] = [
+      ["input", counts.input_tokens],
+      ["cache_read", counts.cache_read_tokens],
+      ["cache_write_5m", counts.cache_write_5m_tokens],
+      ["cache_write_1h", counts.cache_write_1h_tokens],
+      ["output", counts.output_tokens],
+      ["reasoning", counts.reasoning_tokens],
+    ];
+    for (const [type, amount] of pairs) {
+      if (amount > 0) {
+        usageTokensTotal.inc({ provider: safeProvider, model: safeModel, type }, amount);
+      }
+    }
+  };
+
+  // Seed usage counters from SQLite so server restarts preserve totals.
+  try {
+    if (hasTable(sources.db, "usage_events")) {
+      const rows = sources.db.prepare("SELECT * FROM usage_events").all() as StoredUsageEventRow[];
+      for (const row of rows) {
+        const safeProvider = safeUsageProvider(row.provider);
+        const safeModel = safeModelLabel(safeProvider, row.model);
+        recordTokenBuckets(safeProvider, safeModel, row);
+        const priced = priceForRecord(catalog, row);
+        if (priced.priceStatus === "known" && priced.costUsd !== null && priced.costUsd > 0) {
+          usageCostUsdTotal.inc({ provider: safeProvider, model: safeModel }, priced.costUsd);
+        } else if (priced.priceStatus === "unknown") {
+          usageUnpricedMessagesTotal.inc({ provider: safeProvider, model: safeModel }, 1);
+        }
+      }
+    }
+    if (hasTable(sources.db, "usage_cursors")) {
+      const cursorRows = sources.db
+        .prepare(
+          "SELECT provider, skipped_unparsed, skipped_unknown_shape, updated_at FROM usage_cursors",
+        )
+        .all() as {
+        provider: string;
+        skipped_unparsed: number;
+        skipped_unknown_shape: number;
+        updated_at: string;
+      }[];
+      for (const row of cursorRows) {
+        const safeProvider = safeUsageProvider(row.provider);
+        if (row.skipped_unparsed > 0) {
+          usageSkippedLinesTotal.inc(
+            { provider: safeProvider, reason: "unparsed" },
+            row.skipped_unparsed,
+          );
+        }
+        if (row.skipped_unknown_shape > 0) {
+          usageSkippedLinesTotal.inc(
+            { provider: safeProvider, reason: "unknown_shape" },
+            row.skipped_unknown_shape,
+          );
+        }
+        const tsSec = isoTimestampToUnixSeconds(row.updated_at);
+        if (tsSec > lastUsageIngestSeconds) {
+          lastUsageIngestSeconds = tsSec;
+        }
+      }
+    }
+  } catch {
+    // Minimal test databases without usage tables remain valid.
+  }
+
   return {
     registry,
     recordStartToFirstOutput({ provider, mode, durationSeconds }) {
@@ -140,6 +276,38 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
       const safeAction = VALID_ACTIONS.has(action) ? action : "unknown";
       const safeResult = VALID_RESULTS.has(result) ? result : "error";
       dispatchTotal.inc({ action: safeAction, result: safeResult });
+    },
+    recordUsageIngest(summary) {
+      const safeGroup = safeUsageProvider(summary.providerGroup);
+      if (summary.skippedUnparsed > 0) {
+        usageSkippedLinesTotal.inc(
+          { provider: safeGroup, reason: "unparsed" },
+          summary.skippedUnparsed,
+        );
+      }
+      if (summary.skippedUnknownShape > 0) {
+        usageSkippedLinesTotal.inc(
+          { provider: safeGroup, reason: "unknown_shape" },
+          summary.skippedUnknownShape,
+        );
+      }
+      for (const delta of summary.deltas) {
+        const safeProvider = safeUsageProvider(delta.provider);
+        const safeModel = safeModelLabel(safeProvider, delta.model);
+        recordTokenBuckets(safeProvider, safeModel, delta);
+        if (delta.cost_usd !== null && delta.cost_usd > 0) {
+          usageCostUsdTotal.inc({ provider: safeProvider, model: safeModel }, delta.cost_usd);
+        }
+        if (delta.unpriced_delta > 0) {
+          usageUnpricedMessagesTotal.inc(
+            { provider: safeProvider, model: safeModel },
+            delta.unpriced_delta,
+          );
+        }
+      }
+      if (summary.ingestedAtSeconds > lastUsageIngestSeconds) {
+        lastUsageIngestSeconds = summary.ingestedAtSeconds;
+      }
     },
   };
 }

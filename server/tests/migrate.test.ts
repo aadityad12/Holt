@@ -354,6 +354,7 @@ describe("migrations", () => {
         "0010_session_history.sql",
         "0011_chat_events.sql",
         "0012_approvals.sql",
+        "0013_usage.sql",
         "0014_applier.sql",
       ]);
       expect(result.version).toBe(14);
@@ -380,6 +381,8 @@ describe("migrations", () => {
         { name: "session_tokens" },
         { name: "sessions" },
         { name: "sqlite_sequence" },
+        { name: "usage_cursors" },
+        { name: "usage_events" },
         { name: "workspaces" },
       ]);
     } finally {
@@ -390,11 +393,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(13);
+      expect(migrate(db).applied).toHaveLength(14);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
       expect(second.version).toBe(14);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 13 });
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 14 });
     } finally {
       db.close();
     }
