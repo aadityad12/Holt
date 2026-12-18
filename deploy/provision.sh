@@ -616,7 +616,7 @@ step_holt_service() {
   local unit=/etc/systemd/system/holt.service reload=0
   local chat_changed=$CHAT_BROKER_CHANGED chat_active=0
   local usage_unit=${USAGE_UNIT:-/etc/systemd/system/holt-usage.service}
-  local usage_changed=${USAGE_BROKER_CHANGED:-0} usage_active=0
+  local usage_changed=${USAGE_BROKER_CHANGED:-0}
   ensure_dir /opt/holt root root 755
   ensure_dir /opt/holt/app root root 755
   refuse_symlink "$unit"
@@ -634,7 +634,6 @@ step_holt_service() {
     reload=1
     usage_changed=1
   }
-  ! systemctl is-active --quiet holt-usage || usage_active=1
   ensure_file "$SYSTEMD_FILES_DIR/holt-usage.service" "$usage_unit" root root 0644
   ((reload == 0)) || systemctl daemon-reload
   # Never restarted from here: that would end every chat session.
