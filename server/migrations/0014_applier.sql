@@ -14,6 +14,10 @@ CREATE TABLE applier_runs (
   application_id TEXT NOT NULL REFERENCES applier_applications (id),
   provider TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('running', 'completed', 'failed', 'interrupted')),
+  -- A fixed code for why a run did not complete; never provider output.
+  reason TEXT CHECK (
+    reason IN ('timeout', 'cleanup_unconfirmed', 'parse', 'provider', 'too_large', 'interrupted')
+  ),
   started_at TEXT NOT NULL
 );
 

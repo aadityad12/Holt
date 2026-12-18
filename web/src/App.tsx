@@ -795,12 +795,15 @@ function AppShell({
           <NavLink to="/work" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
             Work
           </NavLink>
-          <NavLink
-            to="/applier"
-            className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
-          >
-            Applier
-          </NavLink>
+          {/* Listed in /api/status only once Applier's migration has run. */}
+          {status?.apps?.includes("applier") === true && (
+            <NavLink
+              to="/applier"
+              className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
+            >
+              Applier
+            </NavLink>
+          )}
           <NavLink
             to="/history"
             className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}

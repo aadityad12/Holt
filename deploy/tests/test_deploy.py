@@ -6709,6 +6709,15 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         self.assertEqual((code, out, err), (0, "", ""))
         self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION)])
 
+    def test_temporary_starts_the_broker_without_a_folder_and_records_none(self) -> None:
+        (code, out, err), calls = self.chat_start([SESSION, "--temporary"])
+        self.assertEqual((code, out, err), (0, "", ""))
+        # None asks the broker for an empty temporary folder of its own.
+        self.assertEqual(calls, [("no_new_privs",), ("exec", None, SESSION)])
+        meta = Path(self.socket_dir) / f"{agentctl.META_FILE_PREFIX}{SESSION.removeprefix('holt-')}.json"
+        self.assertEqual(json.loads(meta.read_text())["dir"], None)
+        self.assertEqual(meta.stat().st_mode & 0o777, 0o600)
+
     def test_chat_environment_is_fixed(self) -> None:
         with mock.patch.dict(os.environ, {"HOLT_SECRET": "x", "ANTHROPIC_API_KEY": "y"}):
             env = agentctl.chat_env(SESSION)

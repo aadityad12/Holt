@@ -6,7 +6,9 @@ import {
   applierStatusSchema,
   type ApplierApplication,
   type ApplierContextDocument,
+  type ApplierContextIssue,
   type ApplierDraft,
+  type ApplierRunReason,
   type ApplierStatus,
 } from "@holt/shared";
 import { createTwoFilesPatch } from "diff";
@@ -28,10 +30,33 @@ const ERRORS: Record<string, string> = {
   invalid_draft: "Enter a resume, cover letter, and all three fields for each choice.",
   library_limit: "Keep up to 32 Markdown files in the library, each up to 64 KiB.",
   empty_context: "Add a context document before drafting.",
+  context_invalid: "Some library files cannot be used. Remove or replace the flagged files first.",
+  context_too_large:
+    "The context library and posting are too large for one draft. Shorten or remove documents.",
   busy: "A drafting run is already active or Holt has reached its session limit.",
   provider_unavailable: "This provider is unavailable for private drafting.",
   not_found: "This item could not be found.",
 };
+
+const ISSUES: Record<ApplierContextIssue, string> = {
+  too_large: "larger than 64 KiB",
+  not_utf8: "not UTF-8 text",
+  unsafe: "not a private file Holt can read safely",
+  too_many: "over the 32-file limit",
+};
+
+const RUN_FAILURES: Record<ApplierRunReason, string> = {
+  timeout: "The provider did not finish within 5 minutes.",
+  cleanup_unconfirmed:
+    "The draft session's cleanup could not be confirmed, so the result was discarded.",
+  parse: "The provider's reply was not a usable draft.",
+  provider: "The provider run failed. Check the provider's login and try again.",
+  too_large: "The context library and posting are too large for one draft.",
+  interrupted: "Holt stopped during the draft. Generate a new draft to try again.",
+};
+
+/** Warn once the library alone takes this share of what a draft request can carry. */
+const SIZE_WARNING = 0.8;
 
 function message(error: unknown): string {
   return (
@@ -169,6 +194,7 @@ function Context({ onUnauthorized }: AuthProps) {
   const [editor, setEditor] = useState<Editor>();
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [removing, setRemoving] = useState<string>();
   const [feedback, setFeedback] = useState<{ error: boolean; text: string }>();
 
   function select(next: Editor) {
@@ -213,7 +239,29 @@ function Context({ onUnauthorized }: AuthProps) {
     }
   }
 
+  async function removeFlagged(name: string) {
+    setSaving(true);
+    setFeedback(undefined);
+    try {
+      library.setData(
+        await apiRequest(`${API}/context`, {
+          method: "DELETE",
+          json: { name },
+          schema: applierContextSchema,
+          onUnauthorized,
+        }),
+      );
+      setRemoving(undefined);
+      setFeedback({ error: false, text: "Document removed." });
+    } catch (failure) {
+      setFeedback({ error: true, text: message(failure) });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   if (library.data === undefined) return <Loading error={library.error} retry={library.reload} />;
+  const { bytes, limit } = library.data.size;
   return (
     <div className="applier-columns">
       <section className="applier-card">
@@ -221,19 +269,68 @@ function Context({ onUnauthorized }: AuthProps) {
         <p className="applier-meta">
           Keep your history, projects, skills, and writing instructions in Markdown.
         </p>
+        {bytes >= limit ? (
+          <p role="alert">
+            The library is larger than one draft can carry. Shorten or remove documents before
+            drafting.
+          </p>
+        ) : (
+          bytes >= limit * SIZE_WARNING && (
+            <p role="status">
+              The library uses {Math.round((bytes / limit) * 100)}% of what one draft can carry. A
+              long posting may not fit.
+            </p>
+          )
+        )}
         <ul className="applier-list">
-          {library.data.documents.map((doc) => (
-            <li key={doc.name}>
-              <button
-                className="btn"
-                disabled={saving}
-                aria-pressed={editor?.name === doc.name && !editor.isNew}
-                onClick={() => select({ ...doc, isNew: false })}
-              >
-                {doc.name}
-              </button>
-            </li>
-          ))}
+          {library.data.documents.map((doc) =>
+            "error" in doc ? (
+              <li key={doc.name} className="applier-flagged">
+                <span>
+                  <strong>{doc.name}</strong>{" "}
+                  <span role="alert">cannot be used: {ISSUES[doc.error]}.</span>
+                </span>
+                {removing === doc.name ? (
+                  <span className="applier-actions">
+                    <button
+                      className="btn"
+                      disabled={saving}
+                      onClick={() => void removeFlagged(doc.name)}
+                    >
+                      Remove file
+                    </button>
+                    <button
+                      className="btn"
+                      disabled={saving}
+                      onClick={() => setRemoving(undefined)}
+                    >
+                      Keep file
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    className="btn"
+                    disabled={saving}
+                    aria-label={`Remove ${doc.name}`}
+                    onClick={() => setRemoving(doc.name)}
+                  >
+                    Remove
+                  </button>
+                )}
+              </li>
+            ) : (
+              <li key={doc.name}>
+                <button
+                  className="btn"
+                  disabled={saving}
+                  aria-pressed={editor?.name === doc.name && !editor.isNew}
+                  onClick={() => select({ ...doc, isNew: false })}
+                >
+                  {doc.name}
+                </button>
+              </li>
+            ),
+          )}
         </ul>
         <button
           className="btn"
@@ -660,11 +757,16 @@ function Application({ id, onUnauthorized }: AuthProps & { id: string }) {
         {latestRun?.state === "running" && <p role="status">Drafting with {latestRun.provider}…</p>}
         {latestRun?.state === "failed" && (
           <p role="alert">
-            The draft could not be saved. Check the provider and context library, then try again.
+            The draft could not be saved.{" "}
+            {latestRun.reason === null
+              ? "Check the provider and context library, then try again."
+              : RUN_FAILURES[latestRun.reason]}
           </p>
         )}
         {latestRun?.state === "interrupted" && (
-          <p role="alert">Holt restarted during the draft. Generate a new draft to try again.</p>
+          <p role="alert">
+            Holt stopped or restarted during the draft. Generate a new draft to try again.
+          </p>
         )}
         {error && <p role="alert">{error}</p>}
       </section>
@@ -744,7 +846,10 @@ function Application({ id, onUnauthorized }: AuthProps & { id: string }) {
           <div className="applier-posting">{data.posting}</div>
         </section>
       </div>
-      {data.versions.length > 1 && <Compare versions={data.versions} />}
+      {data.versions.length > 1 && (
+        // A new version resets the compared pair to the two latest.
+        <Compare key={data.versions[0]?.version} versions={data.versions} />
+      )}
     </>
   );
 }

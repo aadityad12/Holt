@@ -2,12 +2,30 @@ import { randomBytes } from "node:crypto";
 import { type ChatLauncher } from "../chat/process.js";
 import { chatLaunch, type Providers } from "./providers.js";
 
-const MAX_REQUEST_BYTES = 1024 * 1024;
+/** The runner reads one request line of less than this many bytes. */
+export const DOCUMENT_REQUEST_LIMIT = 1024 * 1024;
 const DEADLINE_MS = 5 * 60_000;
 
-interface DocumentInput {
+export interface DocumentInput {
   instruction: string;
   files: readonly { name: string; text: string }[];
+  /** A JSON Schema the provider's final answer must match (Claude Code's `--json-schema`). */
+  output_schema?: Record<string, unknown>;
+}
+
+/** Why a run ended without a result. Codes only: never output or document text. */
+export type DocumentFailure =
+  "timeout" | "cleanup_unconfirmed" | "provider" | "too_large" | "interrupted";
+
+export class DocumentRunError extends Error {
+  constructor(readonly reason: DocumentFailure) {
+    super(`document run failed: ${reason}`);
+  }
+}
+
+/** The bytes of the request line a run would send, which must stay under the limit. */
+export function documentRequestBytes(input: DocumentInput): number {
+  return Buffer.byteLength(JSON.stringify({ type: "document_request", ...input }));
 }
 
 export interface DocumentSessions {
@@ -77,13 +95,11 @@ export class PrivateDocumentSessions implements DocumentSessions {
   async run(provider: string, input: DocumentInput, app: string): Promise<string> {
     const launch = this.launches.get(provider);
     const request = { type: "document_request", ...input };
-    if (
-      launch === undefined ||
-      !this.hasCapacity() ||
-      Buffer.byteLength(JSON.stringify(request)) >= MAX_REQUEST_BYTES
-    ) {
-      throw new Error("document run unavailable");
+    if (this.closed) throw new DocumentRunError("interrupted");
+    if (documentRequestBytes(input) >= DOCUMENT_REQUEST_LIMIT) {
+      throw new DocumentRunError("too_large");
     }
+    if (launch === undefined || !this.hasCapacity()) throw new DocumentRunError("provider");
 
     const id = `holt-${randomBytes(4).toString("hex")}`;
     const process = this.launcher.launch({
@@ -91,17 +107,22 @@ export class PrivateDocumentSessions implements DocumentSessions {
       dir: null,
       config: { mode: "document", ...launch, env: {} },
     });
+    let interruption: DocumentFailure | undefined;
     let interrupt!: () => void;
     const interrupted = new Promise<null>((resolve) => {
       interrupt = () => resolve(null);
     });
+    const stopWith = (reason: DocumentFailure) => {
+      interruption ??= reason;
+      interrupt();
+    };
     let stopping: Promise<void> | undefined;
     const stop = () => (stopping ??= process.stop());
     this.running.set(id, async () => {
-      interrupt();
+      stopWith("interrupted");
       await stop();
     });
-    const deadline = setTimeout(interrupt, DEADLINE_MS);
+    const deadline = setTimeout(() => stopWith("timeout"), DEADLINE_MS);
     deadline.unref();
     let result: string | undefined;
     let cleaned = false;
@@ -126,18 +147,21 @@ export class PrivateDocumentSessions implements DocumentSessions {
     const exited = new Promise<number | null>((resolve) =>
       process.onExit(({ code }) => resolve(code)),
     );
+    const failure = (): DocumentRunError =>
+      new DocumentRunError(interruption ?? (this.closed ? "interrupted" : "provider"));
     try {
-      const ready = await Promise.race([process.ready.then(() => true), interrupted]);
-      if (ready !== true || !process.write(request)) throw new Error("document request failed");
-      if (
-        (await Promise.race([exited, interrupted])) !== 0 ||
-        !cleaned ||
-        failed ||
-        result === undefined ||
-        this.closed
-      ) {
-        throw new Error("document run failed");
-      }
+      const ready = await Promise.race([
+        process.ready.then(
+          () => true,
+          () => false,
+        ),
+        interrupted,
+      ]);
+      if (ready !== true || !process.write(request)) throw failure();
+      const code = await Promise.race([exited, interrupted]);
+      if (interruption !== undefined || this.closed) throw failure();
+      if (code !== 0 || failed || result === undefined) throw failure();
+      if (!cleaned) throw new DocumentRunError("cleanup_unconfirmed");
       return result;
     } finally {
       clearTimeout(deadline);

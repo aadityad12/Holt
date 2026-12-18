@@ -187,9 +187,9 @@ else
 fi
 expect_fail "agent cannot list the Applier context library" as_agent ls /var/lib/holt/applier-context
 if [[ $(sudo systemctl show -p PrivateTmp --value holt-chat) == "yes" ]]; then
-  pass "document workspaces are in the chat broker's private tmp directory"
+  pass "document runs get their empty folders in the chat broker's private tmp directory"
 else
-  fail "document workspaces are in the chat broker's private tmp directory"
+  fail "document runs get their empty folders in the chat broker's private tmp directory"
 fi
 if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_BROKER" 2>/dev/null) == "regular file 755 root:root" ]]; then
   pass "agent-chat-broker is a regular file, 0755 root:root"

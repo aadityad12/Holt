@@ -376,9 +376,10 @@ export function buildApp(deps: AppDependencies): HoltApp {
   void app.register(
     async (api) => {
       api.addHook("onRequest", signInGate);
-      api.get("/status", async () =>
-        collectStatus(deps.db, startedAtMs, Date.now(), await credentialStatus()),
-      );
+      api.get("/status", async () => ({
+        ...collectStatus(deps.db, startedAtMs, Date.now(), await credentialStatus()),
+        apps: deps.applier === undefined ? [] : ["applier"],
+      }));
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
       if (deps.scout !== undefined) {

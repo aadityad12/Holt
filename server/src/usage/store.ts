@@ -415,7 +415,8 @@ export function queryUsageSummary(
     }
     addEvent(monthAcc, row, priced.costUsd, priced.priceStatus);
 
-    const project = row.session_repo ?? OTHER_DEVICES_LABEL;
+    // An app's own usage (no session) is filed under the app, as the CSV export does.
+    const project = row.session_repo ?? row.app ?? OTHER_DEVICES_LABEL;
     let projectAcc = byProject.get(project);
     if (projectAcc === undefined) {
       projectAcc = emptyAcc();
@@ -423,8 +424,13 @@ export function queryUsageSummary(
     }
     addEvent(projectAcc, row, priced.costUsd, priced.priceStatus);
 
-    const keyLabel = row.session_key ?? OTHER_DEVICES_LABEL;
-    const keyMapId = row.session_key === null ? "__other_devices__" : `k:${row.session_key}`;
+    const keyLabel = row.session_key ?? row.app ?? OTHER_DEVICES_LABEL;
+    const keyMapId =
+      row.session_key !== null
+        ? `k:${row.session_key}`
+        : row.app !== null
+          ? `app:${row.app}`
+          : "__other_devices__";
     let keyEntry = byKey.get(keyMapId);
     if (keyEntry === undefined) {
       keyEntry = { key: row.session_key, label: keyLabel, acc: emptyAcc() };

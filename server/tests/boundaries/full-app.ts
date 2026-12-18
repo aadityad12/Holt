@@ -60,6 +60,8 @@ export interface FullAppOptions {
 
 export interface FullApp {
   server: RunningServer;
+  /** Holt's data folder, where apps keep their own files. */
+  dataDir: string;
   routes: readonly { method: string; url: string }[];
   localApi: FakeLocalApi;
   webSocket: string;
@@ -259,6 +261,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
 
   return {
     server,
+    dataDir,
     routes: listRoutes(server.app),
     localApi,
     webSocket: config.listen.web_socket,

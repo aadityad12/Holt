@@ -17,6 +17,8 @@ const RUN_ERROR_STATUS = {
   provider_unavailable: 400,
   busy: 409,
   empty_context: 409,
+  context_invalid: 409,
+  context_too_large: 409,
 };
 
 export function registerApplierApi(
@@ -40,14 +42,14 @@ export function registerApplierApi(
       });
 
       scope.get("/", async () => applier.index());
-      scope.get("/context", async () => ({ documents: applier.context() }));
+      scope.get("/context", async () => applier.context());
       scope.put("/context", { bodyLimit: APPLIER_BODY_LIMIT }, async (request, reply) => {
         const input = applierContextDocumentSchema.safeParse(request.body);
         if (!input.success) return reply.code(400).send({ error: "invalid_document" });
         if (!applier.saveContext(input.data, peerOf(request))) {
           return reply.code(409).send({ error: "library_limit" });
         }
-        return { documents: applier.context() };
+        return applier.context();
       });
       scope.delete("/context", { bodyLimit: 2048 }, async (request, reply) => {
         const input = contextNameSchema.safeParse(request.body);
@@ -55,7 +57,7 @@ export function registerApplierApi(
         if (!applier.removeContext(input.data.name, peerOf(request))) {
           return reply.code(404).send({ error: "not_found" });
         }
-        return { documents: applier.context() };
+        return applier.context();
       });
 
       scope.post("/applications", { bodyLimit: APPLIER_BODY_LIMIT }, async (request, reply) => {

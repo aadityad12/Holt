@@ -409,6 +409,7 @@ export async function startServer(
       db,
       wsViewers: () => terminals.totalViewers() + chat.totalViewers(),
       sessionsRunning: () => sessions.activeCount(),
+      documentRunsRunning: () => documentSessions.activeCount(),
       lastSyncTimestampSeconds: () => isoTimestampToUnixSeconds(scoutSync.status().last_ok_at),
       priceCatalog,
     });
@@ -497,7 +498,7 @@ export async function startServer(
     const documentSessions = new PrivateDocumentSessions(
       chatLauncher,
       providers,
-      () => sessions.activeCount() >= sessions.maxSessions,
+      () => sessions.atCapacity(),
       (app, usage) => {
         try {
           const summary = recordDocumentUsage(usageDb, priceCatalog, app, usage);
@@ -526,7 +527,7 @@ export async function startServer(
       db,
       runner: sessionRunner,
       chat,
-      otherActiveCount: () => documentSessions.activeCount(),
+      documentRunCount: () => documentSessions.activeCount(),
       approvals,
       workspaces,
       registry: activeWork,

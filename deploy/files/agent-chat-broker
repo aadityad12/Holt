@@ -8,6 +8,7 @@ import signal
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -52,6 +53,8 @@ def handle(conn):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != TRUSTED_UID or info.st_mode & 0o022:
             raise ValueError('untrusted runner')
         if private:
+            # An empty folder to run in. The documents travel only through the runner's
+            # standard input; neither the runner nor the CLI writes them here.
             workspace = tempfile.TemporaryDirectory(prefix='session-', dir=WORKSPACES)
             cwd, fds = workspace.name, ()
         else:
@@ -95,11 +98,15 @@ def handle(conn):
                 except ProcessLookupError: pass
             proc.wait()
         if workspace is not None:
+            # The acknowledgement says the process group has ended and the folder is gone.
             try:
                 workspace.cleanup()
-                conn.sendall(b'{"type":"document_cleaned"}\n')
-            except OSError:
-                pass
+            except OSError as error:
+                # The error number only: a path or message could name what was left behind.
+                print(f'document workspace cleanup failed: errno {error.errno}', file=sys.stderr, flush=True)
+            else:
+                try: conn.sendall(b'{"type":"document_cleaned"}\n')
+                except OSError: pass
             finally:
                 conn.close()
 

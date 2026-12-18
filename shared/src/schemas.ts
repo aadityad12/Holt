@@ -29,6 +29,8 @@ export const statusResponseSchema = z.object({
   uptime_seconds: z.number().nonnegative(),
   database: databaseStatusSchema,
   credentials: credentialSummarySchema.optional(),
+  /** The optional apps this server runs, such as `applier` once its migration has run. */
+  apps: z.array(z.string()).optional(),
 });
 
 export type StatusResponse = z.infer<typeof statusResponseSchema>;

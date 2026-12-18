@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  ApplierRunReason,
   ApplierApplication,
   ApplierCreate,
   ApplierDraft,
@@ -37,7 +38,11 @@ export class ApplierStore {
   constructor(private readonly db: Db) {}
 
   interruptRuns(): void {
-    this.db.prepare("UPDATE applier_runs SET state = 'interrupted' WHERE state = 'running'").run();
+    this.db
+      .prepare(
+        "UPDATE applier_runs SET state = 'interrupted', reason = 'interrupted' WHERE state = 'running'",
+      )
+      .run();
   }
 
   list(): ApplierIndex["applications"] {
@@ -69,7 +74,7 @@ export class ApplierStore {
       .all(application.id) as VersionRow[];
     const latest = this.db
       .prepare(
-        "SELECT id, state, provider FROM applier_runs WHERE application_id = ? ORDER BY rowid DESC LIMIT 1",
+        "SELECT id, state, provider, reason FROM applier_runs WHERE application_id = ? ORDER BY rowid DESC LIMIT 1",
       )
       .get(application.id) as ApplierRun | undefined;
     const library = new Set(names);
@@ -97,10 +102,11 @@ export class ApplierStore {
     );
   }
 
-  fail(runId: string): void {
+  /** Ends a run without a version: a shutdown is `interrupted`, anything else `failed`. */
+  fail(runId: string, reason: ApplierRunReason): void {
     this.db
-      .prepare("UPDATE applier_runs SET state = 'failed' WHERE id = ? AND state = 'running'")
-      .run(runId);
+      .prepare("UPDATE applier_runs SET state = ?, reason = ? WHERE id = ? AND state = 'running'")
+      .run(reason === "interrupted" ? "interrupted" : "failed", reason, runId);
   }
 
   save(id: string, draft: ApplierDraft, names: readonly string[], runId?: string): number {

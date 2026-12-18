@@ -15,11 +15,15 @@ Subcommands:
                                     the workspace folder. The command and its
                                     environment are JSON on standard input:
                                     {"argv": [...], "env": {...}}
-    chat-start <name> <dir|--temporary>         relay Holt's pipes to the chat broker
+    chat-start <name> <dir>         relay Holt's pipes to the chat broker
                                     (holt-chat.service), which runs the chat runner
                                     as agent in a clone of the workspace folder.
                                     The startup config is JSON on that input; no
                                     prompt is an argument
+    chat-start <name> --temporary   the same for a private document run: the
+                                    broker runs the document runner in an empty
+                                    temporary folder of its own; the documents
+                                    travel on standard input only
     stop <name>                     end a session (fine when it is gone)
     list                            print the holt-* sessions as JSON
     status <name>                   print one session's state as JSON
@@ -2053,7 +2057,7 @@ def exec_chat_runner(directory: str | None, name: str) -> None:
 
 def cmd_chat_start(args: list[str], runner, root: str) -> int:
     if len(args) != 2:
-        return fail("chat-start takes <name> <dir>")
+        return fail("chat-start takes <name> <dir|--temporary>")
     try:
         name = session_name(args[0])
         directory = None if args[1] == "--temporary" else session_directory(root, args[1])
@@ -2249,8 +2253,9 @@ def sweep_meta_files(dir_fd: int, now: float, skip_name: str | None = None) -> N
             continue
 
 
-def write_session_meta(name: str, directory: str, provider: str) -> None:
-    """Persist session clone directory and start time in agent-private TMUX_SOCKET_DIR."""
+def write_session_meta(name: str, directory: str | None, provider: str) -> None:
+    """Persist session clone directory (None for a temporary document session) and start
+    time in agent-private TMUX_SOCKET_DIR."""
     id8 = name.removeprefix("holt-")
     if not TRANSCRIPT_ID.fullmatch(id8):
         return

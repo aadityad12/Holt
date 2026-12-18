@@ -13,8 +13,20 @@ export const applierContextDocumentSchema = z.strictObject({
   name: applierDocumentNameSchema,
   text: markdown,
 });
+/** Why a file in the library cannot be read into a draft. */
+export const applierContextIssueSchema = z.enum(["too_large", "not_utf8", "unsafe", "too_many"]);
+export const applierContextFlaggedSchema = z.strictObject({
+  name: applierDocumentNameSchema,
+  error: applierContextIssueSchema,
+});
+export const applierContextEntrySchema = z.union([
+  applierContextDocumentSchema,
+  applierContextFlaggedSchema,
+]);
 export const applierContextSchema = z.object({
-  documents: z.array(applierContextDocumentSchema),
+  documents: z.array(applierContextEntrySchema),
+  /** The bytes a draft request needs for the library with an empty posting, and its cap. */
+  size: z.object({ bytes: z.number().int().nonnegative(), limit: z.number().int().positive() }),
 });
 export const applierStatusSchema = z.enum(["drafting", "sent", "closed"]);
 export const applierCreateSchema = z.strictObject({
@@ -35,10 +47,20 @@ export const applierIndexSchema = z.object({
 export const applierRunRequestSchema = z.strictObject({
   provider: z.string().min(1).max(64),
 });
+/** Why a run did not complete. Never carries provider output or document text. */
+export const applierRunReasonSchema = z.enum([
+  "timeout",
+  "cleanup_unconfirmed",
+  "parse",
+  "provider",
+  "too_large",
+  "interrupted",
+]);
 export const applierRunSchema = z.object({
   id: applierIdSchema,
   state: z.enum(["running", "completed", "failed", "interrupted"]),
   provider: z.string(),
+  reason: applierRunReasonSchema.nullable(),
 });
 export const applierChoiceSchema = z.strictObject({
   document: z.string().trim().min(1).max(160),
@@ -64,6 +86,11 @@ export const applierApplicationSchema = applierApplicationSummarySchema.extend({
 
 export type ApplierApplication = z.infer<typeof applierApplicationSchema>;
 export type ApplierContextDocument = z.infer<typeof applierContextDocumentSchema>;
+export type ApplierContextEntry = z.infer<typeof applierContextEntrySchema>;
+export type ApplierContextFlagged = z.infer<typeof applierContextFlaggedSchema>;
+export type ApplierContextIssue = z.infer<typeof applierContextIssueSchema>;
+export type ApplierContext = z.infer<typeof applierContextSchema>;
+export type ApplierRunReason = z.infer<typeof applierRunReasonSchema>;
 export type ApplierCreate = z.infer<typeof applierCreateSchema>;
 export type ApplierDraft = z.infer<typeof applierDraftSchema>;
 export type ApplierIndex = z.infer<typeof applierIndexSchema>;

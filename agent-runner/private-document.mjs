@@ -1,9 +1,13 @@
 #!/usr/bin/node
-/** One private text turn, started by the chat broker in its own temporary workspace. */
+/**
+ * One private text turn, started by the chat broker in an empty temporary folder.
+ * The documents arrive on standard input and leave only on the provider's standard input:
+ * nothing is written to disk, and nothing private is put in an argument or the environment.
+ */
 import { spawn } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 const MAX_INPUT_BYTES = 1024 * 1024;
+const MAX_SCHEMA_BYTES = 8 * 1024;
 const MAX_OUTPUT_BYTES = 512 * 1024;
 const CLAUDE = /^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/;
 const FILE = /^(?:[A-Za-z0-9_-]+\/)?[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.md$/;
@@ -51,18 +55,39 @@ async function* messages() {
   }
 }
 
-async function stageFiles(files) {
+/** The named texts of the request, checked; they stay in memory. */
+function checkedFiles(files) {
   if (!Array.isArray(files) || files.length === 0 || files.length > 64)
     throw new Error("invalid files");
-  for (const file of files) {
-    if (typeof file?.name !== "string" || !FILE.test(file.name) || typeof file.text !== "string") {
+  const names = new Set();
+  return files.map((file) => {
+    if (
+      typeof file?.name !== "string" ||
+      !FILE.test(file.name) ||
+      typeof file.text !== "string" ||
+      names.has(file.name)
+    ) {
       throw new Error("invalid file");
     }
-    const slash = file.name.indexOf("/");
-    if (slash !== -1) await mkdir(file.name.slice(0, slash), { recursive: true, mode: 0o700 });
-    await writeFile(file.name, file.text, { flag: "wx", mode: 0o600 });
+    names.add(file.name);
+    return { name: file.name, text: file.text };
+  });
+}
+
+/** The fixed answer shape the server asks for; it is code's, never document text. */
+function checkedSchema(schema) {
+  if (schema === undefined) return [];
+  const text = JSON.stringify(schema);
+  if (
+    !schema ||
+    typeof schema !== "object" ||
+    Array.isArray(schema) ||
+    schema.type !== "object" ||
+    Buffer.byteLength(text) > MAX_SCHEMA_BYTES
+  ) {
+    throw new Error("invalid schema");
   }
-  return Promise.all(files.map(async ({ name }) => ({ name, text: await readFile(name, "utf8") })));
+  return ["--json-schema", text];
 }
 
 function resultUsage(output) {
@@ -116,7 +141,7 @@ function resultUsage(output) {
   };
 }
 
-async function draft(config, prompt) {
+async function draft(config, prompt, schemaArgs) {
   const child = spawn(
     config.command,
     [
@@ -133,6 +158,7 @@ async function draft(config, prompt) {
       "--no-chrome",
       "--debug-file",
       "/dev/null",
+      ...schemaArgs,
       ...config.args,
     ],
     {
@@ -146,6 +172,8 @@ async function draft(config, prompt) {
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
         DISABLE_TELEMETRY: "1",
         DISABLE_ERROR_REPORTING: "1",
+        // Print mode keeps no prompt history; this asks for none in case a version would.
+        CLAUDE_CODE_SKIP_PROMPT_HISTORY: "1",
       },
     },
   );
@@ -175,8 +203,13 @@ async function draft(config, prompt) {
   if (usage !== undefined) {
     await new Promise((resolve) => process.stdout.write(`${JSON.stringify(usage)}\n`, resolve));
   }
-  if (code !== 0 || output?.is_error !== false || typeof output.result !== "string")
-    throw new Error("invalid response");
+  if (code !== 0 || output?.is_error !== false) throw new Error("invalid response");
+  // With --json-schema the answer is the validated structured output.
+  const structured = output.structured_output;
+  if (structured && typeof structured === "object" && !Array.isArray(structured)) {
+    return JSON.stringify(structured);
+  }
+  if (typeof output.result !== "string") throw new Error("invalid response");
   return output.result;
 }
 
@@ -196,10 +229,12 @@ try {
   const request = (await input.next()).value;
   if (request?.type !== "document_request" || typeof request.instruction !== "string")
     throw new Error("invalid request");
-  const files = await stageFiles(request.files);
+  const files = checkedFiles(request.files);
+  const schemaArgs = checkedSchema(request.output_schema);
   const text = await draft(
     config,
     `${request.instruction}\n\nInput files (JSON):\n${JSON.stringify(files)}`,
+    schemaArgs,
   );
   await new Promise((resolve) =>
     process.stdout.write(`${JSON.stringify({ type: "document_result", text })}\n`, resolve),
