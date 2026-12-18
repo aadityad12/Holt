@@ -27,3 +27,5 @@ Recorded 2026-12-18 for #67 (the app format). Applier (#65) is the second app bu
 - **Claude-specific runner.** The root-owned document runner (`agent-runner/private-document.mjs`) builds Claude Code's flags, reads its JSON result, and passes `--json-schema` for structured output. A second provider family would need its own runner.
 - **The session limit counts runs the Work view cannot show.** Document runs share `max_sessions` with agent sessions. The refusal names both counts, and `holt_document_runs_running` reports them, but the Work view lists only agent sessions.
 - **The broker's private mode is a core feature with one user.** `agentctl chat-start <name> --temporary` and the broker's `"dir": null` mode exist only for document runs (`deploy/files/agentctl`, `deploy/files/agent-chat-broker`).
+- **Core metrics registry.** The document-run gauge `holt_document_runs_running` is added to the core's metric registry, not to an app-owned one.
+- **No enable or disable switch.** `Applier.open` keys on migration 14, which always runs, so Applier is always on. There is no per-app setting to turn an app off.

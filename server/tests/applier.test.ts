@@ -1,5 +1,13 @@
 import { createHash } from "node:crypto";
-import { linkSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   APPLIER_DOCUMENT_BYTES,
@@ -351,6 +359,10 @@ it("runs the selected fake provider on pasted text and context and stores all th
   const key = join(app.dataDir, "applier-audit.key");
   expect(statSync(key).mode & 0o777).toBe(0o600);
   expect(readFileSync(key)).toHaveLength(32);
+  // The key is linked into place from a temporary file, which must not be left behind.
+  expect(readdirSync(app.dataDir).filter((name) => name.startsWith(".applier-audit.key"))).toEqual(
+    [],
+  );
   const diagnostics = JSON.stringify(audit) + app.logs();
   for (const text of [
     DOCUMENT.text,

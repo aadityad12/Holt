@@ -2473,9 +2473,16 @@ Each file is checked on its own. A file over 64 KiB, one that is not UTF-8, one
 that is not a private regular file of `holt`'s (another owner, or a second hard
 link), and every file past the 32nd is listed with the reason and a **Remove**
 button. Drafting is refused until the flagged files are removed or replaced.
+Symbolic links in the library folder are ignored: they are never read, listed
+or removed from the panel. Remove them on disk.
 Protect the data directory and its backups. It holds the library, pasted
 postings, source citations, every draft version, and `applier-audit.key`, the
-per-box secret that keys the filename digests in the audit log.
+per-box secret that keys the filename digests in the audit log. If the key is
+lost, Holt creates a new one on the next start, and earlier audit digests can no
+longer be matched to filenames. A crash while the key is first created can leave
+a `.applier-audit.key.<random>` file behind; it is safe to delete.
+PDF export covers Latin scripts, including Latin Extended. Other scripts, such as
+Vietnamese, Greek and Cyrillic, print as missing-glyph boxes.
 
 Create an application by pasting the posting and adding the company, role and
 date. Choose a configured Claude Code provider and generate a draft. Applier

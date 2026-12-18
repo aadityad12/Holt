@@ -191,6 +191,16 @@ if [[ $(sudo systemctl show -p PrivateTmp --value holt-chat) == "yes" ]]; then
 else
   fail "document runs get their empty folders in the chat broker's private tmp directory"
 fi
+if [[ $(sudo systemctl show -p LimitCORE --value holt-chat) == "0" ]]; then
+  pass "holt-chat cannot write core dumps (LimitCORE=0)"
+else
+  fail "holt-chat cannot write core dumps (LimitCORE=0)"
+fi
+if [[ $(cat /proc/sys/kernel/yama/ptrace_scope 2>/dev/null) -ge 1 ]]; then
+  pass "Yama ptrace_scope is at least 1"
+else
+  fail "Yama ptrace_scope is at least 1"
+fi
 if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_BROKER" 2>/dev/null) == "regular file 755 root:root" ]]; then
   pass "agent-chat-broker is a regular file, 0755 root:root"
 else

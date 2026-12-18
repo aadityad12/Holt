@@ -6990,6 +6990,15 @@ ensure_file() {
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
         self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
 
+    def test_the_unit_forbids_core_dumps(self) -> None:
+        settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
+        self.assertEqual(settings["LimitCORE"], ["0"])
+
+    def test_verify_boundary_checks_core_dumps_and_ptrace_scope(self) -> None:
+        text = (DEPLOY / "verify-boundary.sh").read_text()
+        self.assertIn("show -p LimitCORE --value holt-chat", text)
+        self.assertIn("/proc/sys/kernel/yama/ptrace_scope", text)
+
 
 class UsageHardeningTest(unittest.TestCase):
     def test_usage_service_hardening(self) -> None:

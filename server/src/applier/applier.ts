@@ -4,6 +4,7 @@ import {
   constants,
   fstatSync,
   fsyncSync,
+  linkSync,
   openSync,
   readSync,
   unlinkSync,
@@ -91,32 +92,51 @@ interface ApplierOptions {
 
 class DraftParseError extends Error {}
 
+function syncDir(dir: string): void {
+  const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * A per-box secret for the audit log's document-name digests: an unkeyed hash of a short
  * filename can be reversed by guessing. Created once, 0600, in Holt's own data folder.
  */
 function auditKey(dataDir: string): Buffer {
   const path = join(dataDir, AUDIT_KEY_FILE);
+  // Write the key to a temporary name, then link it into place: the link is atomic and
+  // fails if the key exists, so a crash part-way never leaves a short key behind.
+  const temp = join(dataDir, `.${AUDIT_KEY_FILE}.${randomBytes(8).toString("hex")}`);
+  const created = randomBytes(AUDIT_KEY_BYTES);
+  const tempFd = openSync(
+    temp,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+    0o600,
+  );
+  let open = true;
+  let linked = false;
   try {
-    const fd = openSync(
-      path,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      0o600,
-    );
-    const key = randomBytes(AUDIT_KEY_BYTES);
+    let written = 0;
+    while (written < created.length) written += writeSync(tempFd, created, written);
+    fsyncSync(tempFd);
+    closeSync(tempFd);
+    open = false;
     try {
-      let written = 0;
-      while (written < key.length) written += writeSync(fd, key, written);
-      fsyncSync(fd);
+      linkSync(temp, path);
+      linked = true;
     } catch (error) {
-      closeSync(fd);
-      unlinkSync(path);
-      throw error;
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
     }
-    closeSync(fd);
-    return key;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally {
+    if (open) closeSync(tempFd);
+    unlinkSync(temp);
+  }
+  if (linked) {
+    syncDir(dataDir);
+    return created;
   }
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
