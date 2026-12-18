@@ -1,0 +1,41 @@
+[Unit]
+Description=Holt usage log reader broker
+Documentation=https://github.com/aadityad12/Holt
+After=network.target
+
+# Usage reading runs in this separate service so holt.service keeps ProtectHome=yes
+# while this broker reads Claude Code and Codex logs in /home/agent without network access.
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+ExecStart=/usr/local/libexec/holt/agent-usage-broker
+KillMode=control-group
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+UMask=0077
+Environment=HOME=/home/agent
+Environment=USER=agent
+Environment=LOGNAME=agent
+Environment=LANG=C.UTF-8
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/agent
+ReadOnlyPaths=/home/agent /srv/holt/tmux
+ReadWritePaths=/srv/holt/usage
+InaccessiblePaths=/var/lib/holt
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

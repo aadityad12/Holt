@@ -41,6 +41,9 @@ Subcommands:
                                     the ref refs/remotes/fork/<branch> and the
                                     tracking of <branch>. Runs as agent, so the
                                     owner never writes in the clone
+    usage-read <id8> <cursor>       read newly appended Claude Code and Codex
+                                    usage records for session `holt-<id8>` from
+                                    the opaque cursor, returning JSON
 
 Transcripts are /srv/holt/transcripts/<id8>.raw. The directory is agent's, mode
 0700. holt.service sets ProtectHome=yes, so a file under /home/agent would be
@@ -55,8 +58,10 @@ Exit status: 0 done, 1 the command failed, 2 the arguments were refused.
 
 import contextlib
 import ctypes
+import datetime
 import errno
 import hashlib
+import importlib.util
 import json
 import os
 import pwd
@@ -79,7 +84,8 @@ USAGE = (
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
-    "agentctl publish-record <dir> <owner/repo> <login> <branch> <head>"
+    "agentctl publish-record <dir> <owner/repo> <login> <branch> <head> | "
+    "agentctl usage-read <id8> <cursor>"
 )
 SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
@@ -112,6 +118,19 @@ TMUX_TIMEOUT_SECONDS = 20
 # (and so anything in this file) as agent inside the Holt service's cgroup.
 AGENTCTL_SELF = os.path.abspath(__file__)
 AGENT_EXEC = os.path.join(os.path.dirname(AGENTCTL_SELF), "agent-exec")
+USAGE_EXTRACT = os.path.join(os.path.dirname(AGENTCTL_SELF), "usage_extract.py")
+USAGE_EXTRACT_TRUSTED_UIDS = (0,)
+USAGE_BROKER = "/usr/local/libexec/holt/agent-usage-broker"
+USAGE_BROKER_TRUSTED_UIDS = (0,)
+USAGE_SOCKET_DIR = "/srv/holt/usage"
+USAGE_SOCKET = USAGE_SOCKET_DIR + "/sock"
+USAGE_UNIT = "/etc/systemd/system/holt-usage.service"
+USAGE_STATE_DIR: str | None = None
+INSTALLED_LIBEXEC_DIR = "/usr/local/libexec/holt"
+MAX_USAGE_CURSOR_BYTES = 256
+META_FILE_PREFIX = ".meta-"
+META_FILE_MAX_AGE_SECONDS = 7 * 86400
+META_TEMP_MAX_AGE_SECONDS = 300
 # The variables of a session are handed over in a file, read by agent-exec.
 ENV_FILE = re.compile(r"\.env-[A-Za-z0-9_]{6,32}")
 ENV_FILE_PREFIX = ".env-"
@@ -1966,6 +1985,7 @@ def cmd_start(args: list[str], runner, root: str) -> int:
         except (Failure, OSError):
             pass
         raise
+    write_session_meta(name, directory, provider)
     print("started")
     return 0
 
@@ -2047,6 +2067,7 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
     finally:
         os.close(root_fd)
     set_no_new_privs()
+    write_session_meta(name, directory, "claude")
     exec_chat_runner(directory, name)
     return 0
 
@@ -2159,6 +2180,232 @@ def cmd_attach(args: list[str], runner, root: str) -> int:
     return 1  # not reached
 
 
+# Optional test overrides (None means derive from pwd.getpwuid(os.geteuid()).pw_dir).
+CLAUDE_PROJECTS_DIR: str | None = None
+CLAUDE_HOOK_SESSIONS_DIR: str | None = None
+CODEX_SESSIONS_DIR: str | None = None
+_USAGE_EXTRACT_MOD = None
+
+
+def _load_usage_extract():
+    """Load usage_extract.py from a trusted non-agent-writable location."""
+    global _USAGE_EXTRACT_MOD
+    if _USAGE_EXTRACT_MOD is not None:
+        return _USAGE_EXTRACT_MOD
+    candidates = [USAGE_EXTRACT]
+    if os.path.dirname(AGENTCTL_SELF) != INSTALLED_LIBEXEC_DIR:
+        repo_fallback = os.path.join(
+            os.path.dirname(os.path.dirname(AGENTCTL_SELF)), "agentctl", "usage_extract.py"
+        )
+        candidates.append(repo_fallback)
+    chosen = None
+    for candidate in candidates:
+        try:
+            info = os.lstat(candidate)
+        except OSError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or (info.st_mode & 0o022):
+            raise Failure(f"untrusted usage extractor permissions: {candidate}")
+        if (
+            os.path.dirname(AGENTCTL_SELF) == INSTALLED_LIBEXEC_DIR
+            and info.st_uid not in USAGE_EXTRACT_TRUSTED_UIDS
+        ):
+            raise Failure(f"untrusted usage extractor owner: {candidate}")
+        chosen = candidate
+        break
+    if chosen is None:
+        raise Failure("usage_extract.py is missing (run deploy/provision.sh)")
+    spec = importlib.util.spec_from_file_location("usage_extract", chosen)
+    if spec is None or spec.loader is None:
+        raise Failure("could not load usage_extract.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    _USAGE_EXTRACT_MOD = module
+    return module
+
+
+def sweep_meta_files(dir_fd: int, now: float, skip_name: str | None = None) -> None:
+    """Remove expired session metadata and orphaned temp files in TMUX_SOCKET_DIR."""
+    try:
+        names = os.listdir(dir_fd)
+    except OSError:
+        return
+    meta_pattern = re.compile(re.escape(META_FILE_PREFIX) + r"[0-9a-f]{8}\.json")
+    for name in names:
+        if name == skip_name:
+            continue
+        if meta_pattern.fullmatch(name):
+            limit = META_FILE_MAX_AGE_SECONDS
+        elif name.startswith(".tmp-meta-"):
+            limit = META_TEMP_MAX_AGE_SECONDS
+        else:
+            continue
+        try:
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if stat.S_ISREG(st.st_mode) and now - st.st_mtime > limit:
+                os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            continue
+
+
+def write_session_meta(name: str, directory: str, provider: str) -> None:
+    """Persist session clone directory and start time in agent-private TMUX_SOCKET_DIR."""
+    id8 = name.removeprefix("holt-")
+    if not TRANSCRIPT_ID.fullmatch(id8):
+        return
+    try:
+        dir_fd = os.open(TMUX_SOCKET_DIR, DIRECTORY_FLAGS)
+    except OSError:
+        return
+    try:
+        info = os.fstat(dir_fd)
+        if info.st_uid != os.geteuid() or (info.st_mode & 0o077):
+            return
+        meta_name = f"{META_FILE_PREFIX}{id8}.json"
+        sweep_meta_files(dir_fd, time.time(), skip_name=meta_name)
+        tmp_name = f".tmp-meta-{id8}-{secrets.token_hex(4)}"
+        payload = json.dumps(
+            {"dir": directory, "started_at": time.time(), "provider": provider}
+        ).encode("utf-8")
+        fd = os.open(
+            tmp_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd
+        )
+        try:
+            view = memoryview(payload)
+            while view:
+                view = view[os.write(fd, view) :]
+        except BaseException:
+            os.close(fd)
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name, dir_fd=dir_fd)
+            raise
+        os.close(fd)
+        os.rename(tmp_name, meta_name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
+    """Proxy `usage-read` to holt-usage.service over USAGE_SOCKET."""
+    info = os.lstat(USAGE_BROKER)
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid not in USAGE_BROKER_TRUSTED_UIDS
+        or (info.st_mode & 0o022)
+    ):
+        raise Failure("untrusted usage broker")
+    dir_fd = os.open(USAGE_SOCKET_DIR, DIRECTORY_FLAGS)
+    try:
+        dir_info = os.fstat(dir_fd)
+        if dir_info.st_uid != os.geteuid() or stat.S_IMODE(dir_info.st_mode) != 0o700:
+            raise Failure("unsafe usage socket directory")
+        sock_name = os.path.basename(USAGE_SOCKET)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(12.0)
+            sock.connect(f"/proc/self/fd/{dir_fd}/{sock_name}")
+            sock.sendall(
+                (json.dumps({"session_id": id8, "cursor": cursor}) + "\n").encode("utf-8")
+            )
+            chunks: list[bytes] = []
+            total = 0
+            max_reply = 8 * 1024 * 1024
+            while total < max_reply:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+                if b"\n" in chunk:
+                    break
+    finally:
+        os.close(dir_fd)
+    raw = b"".join(chunks).split(b"\n", 1)[0]
+    if not raw:
+        raise Failure("usage broker returned empty response")
+    parsed = json.loads(raw.decode("utf-8"))
+    if not isinstance(parsed, dict) or "error" in parsed or "records" not in parsed:
+        raise Failure("usage broker returned invalid response")
+    return parsed
+
+
+def _touch_session_meta(id8: str) -> None:
+    """Refresh mtime on .meta-<id8>.json so long-running sessions survive the 7-day sweep."""
+    try:
+        dir_fd = os.open(TMUX_SOCKET_DIR, DIRECTORY_FLAGS)
+    except OSError:
+        return
+    try:
+        info = os.fstat(dir_fd)
+        if info.st_uid != os.geteuid() or (info.st_mode & 0o077):
+            return
+        meta_name = f"{META_FILE_PREFIX}{id8}.json"
+        fd = os.open(meta_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+        try:
+            finfo = os.fstat(fd)
+            if stat.S_ISREG(finfo.st_mode) and finfo.st_uid == os.geteuid():
+                os.utime(fd, None)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
+def cmd_usage_read(args: list[str], runner, root: str) -> int:
+    if len(args) != 2:
+        return fail("usage-read takes <id8> <cursor>")
+    try:
+        id8 = transcript_id(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    cursor = args[1]
+    if len(cursor.encode("utf-8", "surrogatepass")) > MAX_USAGE_CURSOR_BYTES:
+        return fail("cursor exceeds 256 bytes")
+    if "\0" in cursor or "\n" in cursor or "\r" in cursor:
+        return fail("bad cursor")
+
+    _touch_session_meta(id8)
+
+    try:
+        os.lstat(USAGE_SOCKET)
+    except FileNotFoundError:
+        if os.path.exists(USAGE_UNIT):
+            raise Failure("usage broker is not running (systemctl status holt-usage)")
+    else:
+        try:
+            result = _proxy_usage_via_socket(id8, cursor)
+        except (OSError, ValueError, UnicodeDecodeError) as error:
+            raise Failure(f"usage broker error: {error}") from error
+        print(json.dumps(result))
+        return 0
+
+    extractor = _load_usage_extract()
+    home_dir = pwd.getpwuid(os.geteuid()).pw_dir
+    claude_dir = CLAUDE_PROJECTS_DIR or os.path.join(home_dir, ".claude", "projects")
+    hook_dir = CLAUDE_HOOK_SESSIONS_DIR or os.path.join(home_dir, ".claude", "holt-sessions")
+    codex_dir = CODEX_SESSIONS_DIR or os.path.join(home_dir, ".codex", "sessions")
+    state_dir = USAGE_STATE_DIR or (
+        USAGE_SOCKET_DIR if os.path.isdir(USAGE_SOCKET_DIR) else TMUX_SOCKET_DIR
+    )
+    try:
+        result = extractor.read_session_usage(
+            id8,
+            cursor,
+            tmux_dir=TMUX_SOCKET_DIR,
+            usage_state_dir=state_dir,
+            claude_dir=claude_dir,
+            hook_dir=hook_dir,
+            codex_dir=codex_dir,
+        )
+    except (OSError, ValueError) as error:
+        raise Failure(f"usage read failed: {error}") from error
+    print(json.dumps(result))
+    return 0
+
+
 COMMANDS = {
     "ping": cmd_ping,
     "clone": cmd_clone,
@@ -2175,6 +2422,7 @@ COMMANDS = {
     "switch-default": cmd_switch_default,
     "publish-preview": cmd_publish_preview,
     "publish-record": cmd_publish_record,
+    "usage-read": cmd_usage_read,
 }
 
 

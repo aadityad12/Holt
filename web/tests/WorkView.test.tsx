@@ -662,3 +662,51 @@ it("waits for the session kind before mounting a socket view", async () => {
   expect(await screen.findByTestId("chat-view")).toBeTruthy();
   expect(terminals.has(AGENT)).toBe(false);
 });
+
+it("displays live token and cost estimate line in WorkView header", async () => {
+  vi.stubGlobal("fetch", (url: string) => {
+    if (url === `/api/sessions/${ID}`) {
+      return Promise.resolve(answer(200, { session: session() }));
+    }
+    if (url === "/api/scout/item/o__r__7") {
+      return Promise.resolve(
+        answer(200, {
+          item: item(),
+          sync: { last_ok_at: null, last_error: null, commit: null, schema: "ok" },
+        }),
+      );
+    }
+    if (url === `/api/usage/session/${ID}`) {
+      return Promise.resolve(
+        answer(200, {
+          disclaimer: "API-equivalent estimate at public per-token prices. Not your bill.",
+          prices: { version: 1, hash: "abc123456789", newest_checked: "2026-12-17", stale: false },
+          session_id: ID,
+          summary: {
+            input_tokens: 1000,
+            cache_read_tokens: 500,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            output_tokens: 250,
+            reasoning_tokens: 0,
+            web_search_requests: 0,
+            total_tokens: 1750,
+            cost_usd: 0.1234,
+            known_count: 1,
+            unknown_count: 0,
+          },
+          by_model: [],
+          skipped: { unparsed: 0, unknown_shape: 0 },
+        }),
+      );
+    }
+    return new Promise<Response>(() => undefined);
+  });
+  open();
+  const usageLine = await screen.findByTestId("work-usage-line");
+  expect(usageLine.textContent).toContain("1,750 tokens");
+  expect(usageLine.textContent).toContain("$0.12");
+  expect(usageLine.textContent).toContain(
+    "API-equivalent estimate at public per-token prices. Not your bill.",
+  );
+});

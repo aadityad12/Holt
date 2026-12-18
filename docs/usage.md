@@ -1,0 +1,148 @@
+# Usage and Cost Meter
+
+> **Notice:** API-equivalent estimate at public per-token prices. Not your bill.
+
+Holt meters token usage and estimates API-equivalent USD cost across Claude Code
+and Codex CLI sessions without ever reading raw prompt or answer text into the
+Holt server or database.
+
+## Verified CLI Log Formats (Checked 2026-12-17)
+
+### Claude Code (`2.1.346`)
+
+- **Location:** `~/.claude/projects/<encoded-cwd>/<session-uuid>.jsonl` (and
+  optional subagent logs under `<session-uuid>/subagents/*.jsonl`).
+- **Directory encoding:** Every character outside `[A-Za-z0-9-]` (including `/`,
+  `.`, and `_`) is replaced with `-` (`re.sub(r"[^A-Za-z0-9-]", "-", cwd)`).
+- **`--print --output-format=stream-json`:** Persists session JSONL files under
+  `~/.claude/projects/` by default unless `--no-session-persistence` is passed.
+- **Usage event shape:** Lines with `type == "assistant"` carry
+  `message.id`, `message.model`, `message.usage`, and top-level `timestamp`
+  (UTC ISO-8601) and `sessionId`:
+  - `input_tokens`: uncached input tokens.
+  - `cache_read_input_tokens`: cache hit/refresh tokens.
+  - `cache_creation_input_tokens`: total cache write tokens, split by
+    `cache_creation.ephemeral_5m_input_tokens` and
+    `cache_creation.ephemeral_1h_input_tokens`. When `cache_creation` is absent
+    or unsplit while `cache_creation_input_tokens > 0`, all cache-write tokens
+    are assigned to `cache_write_5m_tokens` and `cache_split_assumed = true`.
+  - `output_tokens` and `output_tokens_details.thinking_tokens`: `output_tokens`
+    includes `thinking_tokens` on the observed Claude Code CLI (`output_tokens >=
+thinking_tokens` in all 1,764 checked lines). The extractor subtracts
+    `thinking_tokens` from `output_tokens` (clamped `>= 0`) when included, and
+    preserves both if reported separately (`thinking_tokens > output_tokens` or
+    `output_tokens_includes_thinking: false`).
+  - `service_tier`: normalized against an allowlist (`standard`, `priority`,
+    `batch`, `flex`, `scale`, `fast`), defaulting to `standard` when absent and
+    `unknown` otherwise. When `usage.speed == "fast"`, `service_tier` is mapped
+    to `fast`.
+  - `server_tool_use.web_search_requests`: integer search request count.
+  - **Deduplication:** Repeated assistant lines with the same `message.id` are
+    deduplicated in-chunk by keeping the maximum total generated output
+    `(output_tokens + reasoning_tokens)` (with `output_tokens` as tie-breaker),
+    and in SQLite (`UNIQUE (provider, dedupe_id)`) by updating only when
+    `(excluded.output_tokens + excluded.reasoning_tokens) > (usage_events.output_tokens + usage_events.reasoning_tokens)`
+    (or equal sum with `excluded.output_tokens > usage_events.output_tokens`).
+  - Synthetic status entries (`message.model == "<synthetic>"`) are ignored.
+
+### Codex CLI (`0.166.0`)
+
+- **Location:** `~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`.
+- **Session metadata (`type == "session_meta"`):** `payload.id` (rollout ID),
+  `payload.cli_version`, `payload.cwd`, and `payload.timestamp`.
+- **Model tracking (`type == "turn_context"`):** `payload.model` records the
+  active model name (for example `gpt-6.3-astra`, `gpt-6.2-sol`,
+  `gpt-6.1-terra`). The extractor tracks the latest seen model per rollout file
+  inside the agent-side cursor state across incremental polls.
+- **Usage event shape (`type == "event_msg"`, `payload.type == "token_count"`):**
+  - `payload.info.total_token_usage` holds cumulative session counters:
+    `input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`,
+    `output_tokens`, `reasoning_output_tokens`, `total_tokens`.
+  - Verified across 602 real events in 67 session logs: `cached_input_tokens`
+    is a subset of `input_tokens`, `reasoning_output_tokens` is a subset of
+    `output_tokens`, and `input_tokens + output_tokens == total_tokens`.
+  - The extractor normalizes `uncached_input = input_tokens - cached_input_tokens`
+    (when subset) and `visible_output = output_tokens - reasoning_output_tokens`
+    (when subset, also handling reasoning-separate logs where
+    `total_tokens == input_tokens + output_tokens + reasoning_output_tokens` or
+    `reasoning_output_tokens > output_tokens`).
+  - `cache_write_input_tokens` maps to `cache_write_5m_tokens`.
+  - Events with `info: null` or where cumulative `total_tokens` did not grow
+    (including repeated status / `rate_limits: null` events) are ignored.
+  - Per-row deltas are computed from the prior normalized cumulative totals so
+    the sum of emitted rows equals the final `total_token_usage`.
+  - `dedupe_id` is `<rollout_id>:<cumulative_total_tokens>`, and SQLite ignores
+    duplicate inserts (`ON CONFLICT ... WHERE provider = 'claude' ...`).
+
+## Security Boundary & Extraction Pipeline
+
+1. **Allowlist extractor (`deploy/agentctl/usage_extract.py`):** Python 3.9+
+   stdlib-only module installed root-owned (`0644`) at
+   `/usr/local/libexec/holt/usage_extract.py`. Performs a cheap substring
+   pre-check before strict `json.loads` (rejecting `NaN`/`Infinity`),
+   constructs records strictly from an integer/id allowlist (dropping prompts,
+   answers, and file contents by construction), rejects booleans/negatives/`>=
+10^9` token counts and out-of-range timestamps, and counts malformed or
+   unrecognized lines in `skipped_unparsed` and `skipped_unknown_shape` while
+   isolating errors per line.
+2. **Isolated usage broker (`deploy/files/agent-usage-broker`, `holt-usage.service`):**
+   Runs as `User=agent` with `ProtectHome=tmpfs`, `BindPaths=/home/agent`,
+   `ReadOnlyPaths=/home/agent /srv/holt/tmux`, `ReadWritePaths=/srv/holt/usage`,
+   `InaccessiblePaths=/var/lib/holt`, and `RestrictAddressFamilies=AF_UNIX` (no
+   network), so `holt.service` keeps `ProtectHome=yes` intact. Listens on
+   `/srv/holt/usage/sock` (`0600 agent:agent`), accepts only
+   `{"session_id": "<8 hex>", "cursor": "<=256 bytes>"}\n` (never file paths),
+   resolves session logs under `/home/agent/.claude/projects/` and
+   `/home/agent/.codex/sessions/` with `O_NOFOLLOW`, persists per-file cursor
+   state (including per-rollout Codex cumulative state) in
+   `/srv/holt/usage/.cursor-<id8>.json` (`0600`), and returns an opaque cursor
+   token (`<= 64` bytes). Each reply is limited to 5,000 records or 4 MiB.
+   The next poll continues at the saved offsets. `agentctl usage-read <id8> <cursor>`
+   refreshes the session metadata's mtime and proxies to `/srv/holt/usage/sock`.
+   The local extractor is available in development and tests when the systemd
+   unit is absent.
+3. **Collector (`server/src/usage/ingest.ts`):** Polls active sessions every 5s
+   and continues for 30s after a session ends. Re-validates every record with
+   Zod (`jitless: true`), stores rows in `usage_events` and cursors in
+   `usage_cursors` (migration `0013_usage.sql`), and resumes from stored cursors
+   on restart.
+
+## Pricing (`prices/models.toml`)
+
+- Verified on **2026-12-17** against Anthropic
+  (`https://platform.claude.com/docs/en/about-claude/pricing`) and OpenAI
+  (`https://developers.openai.com/api/docs/pricing`).
+- Cost is computed at **read time** by exact `(provider, id/alias, service_tier)`
+  and UTC message date within `[effective_from, effective_to]`.
+- When `reasoning_per_mtok` is omitted on an entry, `reasoning_tokens` are
+  priced at `output_per_mtok`.
+- Long-context surcharges (for example Haiku 5.5 >100K input tiers) are not
+  modelled separately by this per-token catalog.
+- Unmatched models/tiers (including `fast` unless explicitly configured) or
+  nonzero token buckets without an explicit rate produce
+  `price_status = "unknown"` and `cost_usd = null`, never guessed from a similar
+  model and never counted as `$0` in totals.
+- Run `pnpm check:prices` (also enforced in CI) to verify metadata, date formats,
+  non-negative rates, and non-overlapping date ranges.
+- If the oldest `checked` date across entries is more than 90 days old, the API
+  and UI surface a stale price warning.
+
+## API, CSV Export, and Metrics
+
+- Protected behind sign-in cookie + Tailscale identity + Origin checks
+  (`401` without cookie, `403` on foreign `Origin` or agent socket while absent
+  `Origin` is allowed for same-origin GET / `<a download>`, `Cache-Control:
+no-store`):
+  - `GET /api/usage` (date-only `YYYY-MM-DD` `to` query parameter is treated as
+    inclusive UTC end-of-day `23:59:59.999Z`)
+  - `GET /api/usage/session/:id`
+  - `GET /api/usage/by-key`
+  - `GET /api/usage.csv?from=&to=&group=` (includes `# prices_version=... prices_hash=...` header comment, neutralizes leading whitespace/`=`, `+`, `-`, `@`, tab, CR, LF spreadsheet formula prefixes, and writes a `usage.export` audit row with counts and bounds only)
+- Prometheus metrics on `/metrics` (seeded from SQLite on startup, model labels
+  normalized against `prices/models.toml` with unknown models mapped to
+  `"other"`, no issue keys or user text in labels):
+  - `holt_usage_tokens_total{provider,model,type}`
+  - `holt_usage_cost_usd_total{provider,model}`
+  - `holt_usage_unpriced_messages_total{provider,model}`
+  - `holt_usage_skipped_lines_total{provider,reason}`
+  - `holt_usage_last_ingest_timestamp_seconds`

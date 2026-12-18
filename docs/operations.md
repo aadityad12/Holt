@@ -6,36 +6,40 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 
 ## What gets installed
 
-| Path                                        | Owner        | Mode   | What it is                                                                                      |
-| ------------------------------------------- | ------------ | ------ | ----------------------------------------------------------------------------------------------- |
-| `/etc/systemd/system/holt-chat.service`     | `root`       | `0644` | isolated chat broker service                                                                    |
-| `/usr/local/libexec/holt/agent-chat-runner` | `root`       | `0755` | chat protocol runner                                                                            |
-| `/usr/local/libexec/holt/agent-chat-broker` | `root`       | `0755` | private chat socket broker                                                                      |
-| `/srv/holt/chat/`                           | `agent`      | `0700` | private chat broker socket directory                                                            |
-| `/etc/systemd/system/holt.service`          | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                                    |
-| `/usr/local/bin/holt-admin`                 | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                                         |
-| `/opt/holt/app/`                            | `root`       | `0755` | the built app. `holt` can read it but cannot change it                                          |
-| `/etc/holt/config.toml`                     | `root:holt`  | `0640` | the config file                                                                                 |
-| `/etc/holt/credentials/`                    | `root:root`  | `0700` | directory for the three token files                                                             |
-| `/etc/holt/credentials/github-read`         | `root:root`  | `0600` | fine-grained token, Contents read on the data repo                                              |
-| `/etc/holt/credentials/github-dispatch`     | `root:root`  | `0600` | fine-grained token, Actions read and write on two repos                                         |
-| `/etc/holt/credentials/ntfy-token`          | `root:root`  | `0600` | write-only ntfy token for `holtpub`                                                             |
-| `/usr/local/bin/holtgit`                    | `root`       | `0755` | git with hooks off, see [Workspaces](#workspaces)                                               |
-| `/usr/local/libexec/holt/holt-askpass`      | `root:holt`  | `0750` | prints one credential for git; `agent` cannot read or run it                                    |
-| `/srv/holt/`                                | `root`       | `0755` | only `root` can change it                                                                       |
-| `/srv/holt/oss-contrib/`                    | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                               |
-| `/srv/holt/briefings/`                      | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                     |
-| `/srv/holt/tmux/`                           | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)                    |
-| `/srv/holt/transcripts/`                    | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                       |
-| `/var/lib/holt/archive/`                    | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                          |
-| `/var/lib/holt/holt.db`                     | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                              |
-| `/var/lib/holt/data-repo/`                  | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                          |
-| `/var/lib/holt/dashboard-last-good.json`    | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                               |
-| `/run/holt/web.sock`                        | `holt`       | `0600` | the web socket, reached through `tailscale serve`                                               |
-| `/run/holt/web.sock.lock`                   | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                                        |
-| `/run/holt/agent.sock`                      | `holt:agent` | `0660` | the agent hook socket, see [Agent events](#agent-events-and-notifications)                      |
-| `/usr/local/libexec/holt/holt-hook`         | `root`       | `0755` | the Claude Code hook that posts to it, see [Agent events](#agent-events-and-notifications)      |
-| `/usr/local/libexec/holt/ownerctl`          | `root`       | `0755` | attaches to the owner shell and publishes, see [Owner shell](#owner-shell), [Publish](#publish) |
+| Path                                         | Owner        | Mode   | What it is                                                                                                |
+| -------------------------------------------- | ------------ | ------ | --------------------------------------------------------------------------------------------------------- |
+| `/etc/systemd/system/holt-chat.service`      | `root`       | `0644` | isolated chat broker service                                                                              |
+| `/usr/local/libexec/holt/agent-chat-runner`  | `root`       | `0755` | chat protocol runner                                                                                      |
+| `/usr/local/libexec/holt/agent-chat-broker`  | `root`       | `0755` | private chat socket broker                                                                                |
+| `/srv/holt/chat/`                            | `agent`      | `0700` | private chat broker socket directory                                                                      |
+| `/etc/systemd/system/holt.service`           | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                                              |
+| `/usr/local/bin/holt-admin`                  | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                                                   |
+| `/opt/holt/app/`                             | `root`       | `0755` | the built app. `holt` can read it but cannot change it                                                    |
+| `/etc/holt/config.toml`                      | `root:holt`  | `0640` | the config file                                                                                           |
+| `/etc/holt/credentials/`                     | `root:root`  | `0700` | directory for the three token files                                                                       |
+| `/etc/holt/credentials/github-read`          | `root:root`  | `0600` | fine-grained token, Contents read on the data repo                                                        |
+| `/etc/holt/credentials/github-dispatch`      | `root:root`  | `0600` | fine-grained token, Actions read and write on two repos                                                   |
+| `/etc/holt/credentials/ntfy-token`           | `root:root`  | `0600` | write-only ntfy token for `holtpub`                                                                       |
+| `/usr/local/bin/holtgit`                     | `root`       | `0755` | git with hooks off, see [Workspaces](#workspaces)                                                         |
+| `/usr/local/libexec/holt/holt-askpass`       | `root:holt`  | `0750` | prints one credential for git; `agent` cannot read or run it                                              |
+| `/srv/holt/`                                 | `root`       | `0755` | only `root` can change it                                                                                 |
+| `/srv/holt/oss-contrib/`                     | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                                         |
+| `/srv/holt/briefings/`                       | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                               |
+| `/srv/holt/tmux/`                            | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)                              |
+| `/srv/holt/transcripts/`                     | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                                 |
+| `/var/lib/holt/archive/`                     | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                                    |
+| `/var/lib/holt/holt.db`                      | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                                        |
+| `/var/lib/holt/data-repo/`                   | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                                    |
+| `/var/lib/holt/dashboard-last-good.json`     | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                                         |
+| `/run/holt/web.sock`                         | `holt`       | `0600` | the web socket, reached through `tailscale serve`                                                         |
+| `/run/holt/web.sock.lock`                    | `holt`       | `0600` | the start-up lock (empty file, never removed, see below)                                                  |
+| `/run/holt/agent.sock`                       | `holt:agent` | `0660` | the agent hook socket, see [Agent events](#agent-events-and-notifications)                                |
+| `/usr/local/libexec/holt/holt-hook`          | `root`       | `0755` | the Claude Code hook that posts to it, see [Agent events](#agent-events-and-notifications)                |
+| `/usr/local/libexec/holt/usage_extract.py`   | `root`       | `0644` | allowlist usage extractor loaded by `agentctl usage-read` and `agent-usage-broker`, see [Usage](usage.md) |
+| `/usr/local/libexec/holt/agent-usage-broker` | `root`       | `0755` | private usage log reader broker (`holt-usage.service`, no network)                                        |
+| `/etc/systemd/system/holt-usage.service`     | `root`       | `0644` | isolated usage broker service                                                                             |
+| `/srv/holt/usage/`                           | `agent`      | `0700` | private usage broker socket and per-session cursor state directory                                        |
+| `/usr/local/libexec/holt/ownerctl`           | `root`       | `0755` | attaches to the owner shell and publishes, see [Owner shell](#owner-shell), [Publish](#publish)           |
 
 With the [owner shell](#owner-shell) turned on, `provision.sh` also installs
 these:
@@ -1566,7 +1570,7 @@ permission.
 ```text
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
-PASS database: holt.db opens, schema version 9, mode 600
+PASS database: holt.db opens, schema version 13, mode 600
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```

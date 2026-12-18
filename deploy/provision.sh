@@ -81,6 +81,10 @@ WARNINGS=()
 CHAT_BROKER_CHANGED=0
 CHAT_BROKER_INSTALLED=/usr/local/libexec/holt/agent-chat-broker
 CHAT_UNIT=/etc/systemd/system/holt-chat.service
+USAGE_BROKER_CHANGED=0
+USAGE_BROKER_INSTALLED=/usr/local/libexec/holt/agent-usage-broker
+USAGE_EXTRACT_INSTALLED=/usr/local/libexec/holt/usage_extract.py
+USAGE_UNIT=/etc/systemd/system/holt-usage.service
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -474,6 +478,7 @@ step_folders() {
   # checks this again before every start.
   ensure_dir /srv/holt/tmux agent agent 700
   ensure_dir /srv/holt/chat agent agent 700
+  ensure_dir /srv/holt/usage agent agent 700
   # Raw terminal transcripts. agent owns them (0700) so holt cannot read the
   # text; Holt receives a copy only through `agentctl export-transcript`.
   # Not under /home/agent: holt.service has ProtectHome=yes, and that command
@@ -545,6 +550,12 @@ step_firewall() {
 step_bridge() {
   ensure_dir /usr/local/libexec/holt root root 755
   ensure_file "$FILES_DIR/agentctl" /usr/local/libexec/holt/agentctl root root 0755
+  local usage_extract_dest=${USAGE_EXTRACT_INSTALLED:-/usr/local/libexec/holt/usage_extract.py}
+  local usage_broker_dest=${USAGE_BROKER_INSTALLED:-/usr/local/libexec/holt/agent-usage-broker}
+  cmp -s "$REPO_ROOT/deploy/agentctl/usage_extract.py" "$usage_extract_dest" || USAGE_BROKER_CHANGED=1
+  ensure_file "$REPO_ROOT/deploy/agentctl/usage_extract.py" "$usage_extract_dest" root root 0644
+  cmp -s "$FILES_DIR/agent-usage-broker" "$usage_broker_dest" || USAGE_BROKER_CHANGED=1
+  ensure_file "$FILES_DIR/agent-usage-broker" "$usage_broker_dest" root root 0755
   # What tmux (as agent, in holt-tmux.service) runs for every session. It is
   # deliberately not part of agentctl and not in the sudoers rule below: holt may
   # run any subcommand of agentctl as agent inside holt.service's cgroup, and
@@ -604,6 +615,8 @@ step_workspaces() {
 step_holt_service() {
   local unit=/etc/systemd/system/holt.service reload=0
   local chat_changed=$CHAT_BROKER_CHANGED chat_active=0
+  local usage_unit=${USAGE_UNIT:-/etc/systemd/system/holt-usage.service}
+  local usage_changed=${USAGE_BROKER_CHANGED:-0}
   ensure_dir /opt/holt root root 755
   ensure_dir /opt/holt/app root root 755
   refuse_symlink "$unit"
@@ -616,6 +629,12 @@ step_holt_service() {
   }
   ! systemctl is-active --quiet holt-chat || chat_active=1
   ensure_file "$SYSTEMD_FILES_DIR/holt-chat.service" "$CHAT_UNIT" root root 0644
+  refuse_symlink "$usage_unit"
+  cmp -s "$SYSTEMD_FILES_DIR/holt-usage.service" "$usage_unit" || {
+    reload=1
+    usage_changed=1
+  }
+  ensure_file "$SYSTEMD_FILES_DIR/holt-usage.service" "$usage_unit" root root 0644
   ((reload == 0)) || systemctl daemon-reload
   # Never restarted from here: that would end every chat session.
   if ((chat_active && chat_changed)); then
@@ -627,6 +646,17 @@ step_holt_service() {
   fi
   if ! systemctl is-active --quiet holt-chat; then
     systemctl start holt-chat
+    changed
+  fi
+  if ! systemctl is-enabled --quiet holt-usage; then
+    systemctl enable holt-usage >/dev/null 2>&1
+    changed
+  fi
+  if ! systemctl is-active --quiet holt-usage; then
+    systemctl start holt-usage
+    changed
+  elif ((usage_changed)); then
+    systemctl restart holt-usage
     changed
   fi
   ensure_file "$FILES_DIR/holt-admin" /usr/local/bin/holt-admin root root 0755

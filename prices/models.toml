@@ -1,0 +1,566 @@
+# Public API token prices in USD per million tokens (MTok), or per 1,000 searches.
+# Used ONLY for API-equivalent estimates in Holt Usage; never your subscription bill.
+#
+# Verified on 2026-12-17 against:
+#   - Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
+#   - OpenAI: https://developers.openai.com/api/docs/pricing
+#
+# Open-ended active prices omit `effective_to`. Optional rates not published for a
+# provider/model (such as 5m/1h cache writes on OpenAI models) are omitted rather than
+# guessed; nonzero usage in an unpriced bucket is reported as unknown price.
+
+schema = 1
+version = 1
+
+# --- Anthropic (Claude) -------------------------------------------------------
+
+[[model]]
+provider = "claude"
+id = "claude-fable-5-2"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 8.0
+output_per_mtok = 40.0
+cache_write_5m_per_mtok = 10.0
+cache_write_1h_per_mtok = 16.0
+cache_read_per_mtok = 0.2
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-mythos-5-2"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 8.0
+output_per_mtok = 40.0
+cache_write_5m_per_mtok = 10.0
+cache_write_1h_per_mtok = 16.0
+cache_read_per_mtok = 0.2
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-5-5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 4.0
+output_per_mtok = 20.0
+cache_write_5m_per_mtok = 5.0
+cache_write_1h_per_mtok = 8.0
+cache_read_per_mtok = 0.2
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-sonnet-5-5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.0
+output_per_mtok = 10.0
+cache_write_5m_per_mtok = 2.5
+cache_write_1h_per_mtok = 4.0
+cache_read_per_mtok = 0.1
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-haiku-5-5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 0.1
+output_per_mtok = 0.5
+cache_write_5m_per_mtok = 0.125
+cache_write_1h_per_mtok = 0.2
+cache_read_per_mtok = 0.01
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-fable-5-1"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 10.0
+output_per_mtok = 50.0
+cache_write_5m_per_mtok = 12.5
+cache_write_1h_per_mtok = 20.0
+cache_read_per_mtok = 0.25
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-mythos-5-1"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 10.0
+output_per_mtok = 50.0
+cache_write_5m_per_mtok = 12.5
+cache_write_1h_per_mtok = 20.0
+cache_read_per_mtok = 0.25
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-fable-5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 10.0
+output_per_mtok = 50.0
+cache_write_5m_per_mtok = 12.5
+cache_write_1h_per_mtok = 20.0
+cache_read_per_mtok = 1.0
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-mythos-5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 10.0
+output_per_mtok = 50.0
+cache_write_5m_per_mtok = 12.5
+cache_write_1h_per_mtok = 20.0
+cache_read_per_mtok = 1.0
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 5.0
+output_per_mtok = 25.0
+cache_write_5m_per_mtok = 6.25
+cache_write_1h_per_mtok = 10.0
+cache_read_per_mtok = 0.5
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-4-8"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 5.0
+output_per_mtok = 25.0
+cache_write_5m_per_mtok = 6.25
+cache_write_1h_per_mtok = 10.0
+cache_read_per_mtok = 0.5
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-4-7"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 5.0
+output_per_mtok = 25.0
+cache_write_5m_per_mtok = 6.25
+cache_write_1h_per_mtok = 10.0
+cache_read_per_mtok = 0.5
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-4-6"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 5.0
+output_per_mtok = 25.0
+cache_write_5m_per_mtok = 6.25
+cache_write_1h_per_mtok = 10.0
+cache_read_per_mtok = 0.5
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-4-5"
+aliases = ["claude-opus-4-5-20251101"]
+service_tier = "standard"
+effective_from = "2025-11-01"
+input_per_mtok = 5.0
+output_per_mtok = 25.0
+cache_write_5m_per_mtok = 6.25
+cache_write_1h_per_mtok = 10.0
+cache_read_per_mtok = 0.5
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-4-1"
+aliases = ["claude-opus-4-1-20250805"]
+service_tier = "standard"
+effective_from = "2025-08-05"
+input_per_mtok = 15.0
+output_per_mtok = 75.0
+cache_write_5m_per_mtok = 18.75
+cache_write_1h_per_mtok = 30.0
+cache_read_per_mtok = 1.5
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-opus-4"
+aliases = ["claude-opus-4-20250514"]
+service_tier = "standard"
+effective_from = "2025-05-14"
+input_per_mtok = 15.0
+output_per_mtok = 75.0
+cache_write_5m_per_mtok = 18.75
+cache_write_1h_per_mtok = 30.0
+cache_read_per_mtok = 1.5
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-sonnet-5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.0
+output_per_mtok = 10.0
+cache_write_5m_per_mtok = 2.5
+cache_write_1h_per_mtok = 4.0
+cache_read_per_mtok = 0.2
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-sonnet-4-6"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 3.0
+output_per_mtok = 15.0
+cache_write_5m_per_mtok = 3.75
+cache_write_1h_per_mtok = 6.0
+cache_read_per_mtok = 0.3
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-sonnet-4-5"
+aliases = ["claude-sonnet-4-5-20250929"]
+service_tier = "standard"
+effective_from = "2025-09-29"
+input_per_mtok = 3.0
+output_per_mtok = 15.0
+cache_write_5m_per_mtok = 3.75
+cache_write_1h_per_mtok = 6.0
+cache_read_per_mtok = 0.3
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-sonnet-4"
+aliases = ["claude-sonnet-4-20250514"]
+service_tier = "standard"
+effective_from = "2025-05-14"
+input_per_mtok = 3.0
+output_per_mtok = 15.0
+cache_write_5m_per_mtok = 3.75
+cache_write_1h_per_mtok = 6.0
+cache_read_per_mtok = 0.3
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "claude"
+id = "claude-haiku-4-5"
+aliases = ["claude-haiku-4-5-20251001"]
+service_tier = "standard"
+effective_from = "2025-10-01"
+input_per_mtok = 1.0
+output_per_mtok = 5.0
+cache_write_5m_per_mtok = 1.25
+cache_write_1h_per_mtok = 2.0
+cache_read_per_mtok = 0.1
+web_search_per_1000 = 10.0
+source = "https://platform.claude.com/docs/en/about-claude/pricing"
+checked = "2026-12-17"
+
+# --- OpenAI (Codex) -----------------------------------------------------------
+
+[[model]]
+provider = "codex"
+id = "gpt-6.3-astra"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 8.0
+output_per_mtok = 40.0
+cache_read_per_mtok = 0.4
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-6.2-astra"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 8.0
+output_per_mtok = 40.0
+cache_read_per_mtok = 0.4
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-6.2-sol"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.0
+output_per_mtok = 10.0
+cache_read_per_mtok = 0.1
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-6.1-terra"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 1.0
+output_per_mtok = 5.0
+cache_read_per_mtok = 0.05
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-6.1-sol"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.0
+output_per_mtok = 10.0
+cache_read_per_mtok = 0.1
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-6-astra"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 10.0
+output_per_mtok = 50.0
+cache_read_per_mtok = 1.0
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-6-sol"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.0
+output_per_mtok = 10.0
+cache_read_per_mtok = 0.2
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-6-luna"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 0.1
+output_per_mtok = 0.5
+cache_read_per_mtok = 0.01
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.6-sol"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 5.0
+output_per_mtok = 30.0
+cache_read_per_mtok = 0.5
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.6-terra"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.0
+output_per_mtok = 12.0
+cache_read_per_mtok = 0.2
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.6-luna"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 0.2
+output_per_mtok = 1.2
+cache_read_per_mtok = 0.02
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.5"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 5.0
+output_per_mtok = 30.0
+cache_read_per_mtok = 0.5
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.4"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 2.5
+output_per_mtok = 15.0
+cache_read_per_mtok = 0.25
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.4-mini"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 0.75
+output_per_mtok = 4.5
+cache_read_per_mtok = 0.075
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.4-nano"
+aliases = []
+service_tier = "standard"
+effective_from = "2026-01-01"
+input_per_mtok = 0.2
+output_per_mtok = 1.25
+cache_read_per_mtok = 0.02
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.3-codex"
+aliases = []
+service_tier = "standard"
+effective_from = "2025-01-01"
+input_per_mtok = 1.75
+output_per_mtok = 14.0
+cache_read_per_mtok = 0.175
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.2"
+aliases = []
+service_tier = "standard"
+effective_from = "2025-01-01"
+input_per_mtok = 1.75
+output_per_mtok = 14.0
+cache_read_per_mtok = 0.175
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"
+
+[[model]]
+provider = "codex"
+id = "gpt-5.1"
+aliases = []
+service_tier = "standard"
+effective_from = "2025-01-01"
+input_per_mtok = 1.25
+output_per_mtok = 10.0
+cache_read_per_mtok = 0.125
+web_search_per_1000 = 10.0
+source = "https://developers.openai.com/api/docs/pricing"
+checked = "2026-12-17"

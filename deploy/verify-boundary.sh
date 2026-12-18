@@ -17,6 +17,8 @@ AGENT_CLI_PREFIX=/opt/holt/agent-cli
 CLAUDE_CODE_MIN_VERSION=2.1.295
 AGENTCTL=/usr/local/libexec/holt/agentctl
 AGENT_EXEC=/usr/local/libexec/holt/agent-exec
+USAGE_EXTRACT=/usr/local/libexec/holt/usage_extract.py
+USAGE_BROKER=/usr/local/libexec/holt/agent-usage-broker
 CHAT_RUNNER=/usr/local/libexec/holt/agent-chat-runner
 CHAT_BROKER=/usr/local/libexec/holt/agent-chat-broker
 TMUX_CONF=/etc/holt/tmux.conf
@@ -132,6 +134,37 @@ if [[ $(sudo stat -c '%F %a %U:%G' "$AGENT_EXEC" 2>/dev/null) == "regular file 7
 else
   fail "agent-exec is a regular file, 0755 root:root"
 fi
+if [[ $(sudo stat -c '%F %a %U:%G' "$USAGE_EXTRACT" 2>/dev/null) == "regular file 644 root:root" ]]; then
+  pass "usage_extract.py is a regular file, 0644 root:root"
+else
+  fail "usage_extract.py is a regular file, 0644 root:root"
+fi
+expect_fail "agent cannot write usage_extract.py" as_agent test -w "$USAGE_EXTRACT"
+if [[ $(sudo stat -c '%F %a %U:%G' "$USAGE_BROKER" 2>/dev/null) == "regular file 755 root:root" ]]; then
+  pass "agent-usage-broker is a regular file, 0755 root:root"
+else
+  fail "agent-usage-broker is a regular file, 0755 root:root"
+fi
+expect_fail "agent cannot write agent-usage-broker" as_agent test -w "$USAGE_BROKER"
+if [[ $(sudo stat -c '%F %a %U:%G' /srv/holt/usage 2>/dev/null) == "directory 700 agent:agent" ]]; then
+  pass "usage socket directory is private"
+else
+  fail "usage socket directory is private"
+fi
+expect_fail "holt cannot list the usage socket directory" as_holt ls /srv/holt/usage
+if sudo systemctl is-active --quiet holt-usage && [[ $(sudo systemctl show -p User --value holt-usage) == "agent" ]] && [[ $(sudo systemctl show -p ControlGroup --value holt-usage) != "$(sudo systemctl show -p ControlGroup --value holt)" ]]; then
+  pass "usage broker is active in its own cgroup"
+else
+  fail "usage broker is active in its own cgroup"
+fi
+if sudo grep -q 'usage-broker' "$SUDOERS" 2>/dev/null; then
+  fail "agent-usage-broker is not named in the sudoers drop-in"
+else
+  pass "agent-usage-broker is not named in the sudoers drop-in"
+fi
+expect_fail "holt cannot run agent-usage-broker as agent" as_holt sudo -n -u agent "$USAGE_BROKER"
+expect_fail "holt cannot read Claude session logs directly" as_holt sh -c 'cat /home/agent/.claude/projects/*/*.jsonl </dev/null'
+expect_fail "holt cannot read Codex session logs directly" as_holt sh -c 'cat /home/agent/.codex/sessions/*/*/*/*.jsonl </dev/null'
 if sudo grep -q 'agent-exec\|_exec' "$SUDOERS" 2>/dev/null; then
   fail "agent-exec is not named in the sudoers drop-in"
 else

@@ -64,6 +64,7 @@ import {
   type TerminalServices,
 } from "./terminal/routes.js";
 import { collectStatus } from "./status.js";
+import { registerUsageApi, type UsageServices } from "./usage/routes.js";
 import { createWebStaticHandler } from "./web-static.js";
 import { registerWorkspaceApi, type WorkspaceServices } from "./workspaces/routes.js";
 
@@ -127,6 +128,8 @@ export interface AppDependencies {
   ownerShell?: OwnerShellServices;
   /** Publish. Without it, no /api/publish route. */
   publish?: PublishServices;
+  /** Usage & cost meter. Without it, no /api/usage route. */
+  usage?: UsageServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -418,6 +421,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.publish !== undefined) {
         registerPublishApi(api, {
           ...deps.publish,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.usage !== undefined) {
+        registerUsageApi(api, {
+          ...deps.usage,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

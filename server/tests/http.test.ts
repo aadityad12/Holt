@@ -92,7 +92,7 @@ describe("collectStatus", () => {
       const status = collectStatus(db, 1_000, 66_500);
       expect(status.version).toMatch(/^\d+\.\d+\.\d+/);
       expect(status.uptime_seconds).toBe(65);
-      expect(status.database).toEqual({ state: "ok", schema_version: 12 });
+      expect(status.database).toEqual({ state: "ok", schema_version: 13 });
     } finally {
       db.close();
     }
