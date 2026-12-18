@@ -1,4 +1,3 @@
--- independent-of: 0013
 CREATE TABLE applier_applications (
   id TEXT PRIMARY KEY,
   company TEXT NOT NULL,

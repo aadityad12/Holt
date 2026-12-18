@@ -507,30 +507,6 @@ describe("migrations", () => {
     }
   });
 
-  it("applies a reserved number late only when the applied successors declare independence", () => {
-    const directory = makeTempDir();
-    const migrations = join(directory, "migrations");
-    mkdirSync(migrations);
-    writeFileSync(join(migrations, "0001_init.sql"), loadMigrations()[0]!.sql);
-    writeFileSync(
-      join(migrations, "0004_documents.sql"),
-      "-- independent-of: 0003\nCREATE TABLE documents (id INTEGER);",
-    );
-    const db = openDatabase(directory);
-    try {
-      expect(migrate(db, migrations).version).toBe(4);
-      writeFileSync(join(migrations, "0003_reserved.sql"), "CREATE TABLE reserved (id INTEGER);");
-      expect(migrate(db, migrations)).toEqual({ version: 4, applied: ["0003_reserved.sql"] });
-      writeFileSync(
-        join(migrations, "0002_unreserved.sql"),
-        "CREATE TABLE unreserved (id INTEGER);",
-      );
-      expect(() => migrate(db, migrations)).toThrow(/older than the applied schema version/);
-    } finally {
-      db.close();
-    }
-  });
-
   it("rolls back a migration that fails and records nothing for it", () => {
     const dir = makeTempDir();
     const migrations = join(dir, "migrations");

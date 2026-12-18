@@ -88,20 +88,10 @@ export function migrate(db: Db, dir: string = DEFAULT_MIGRATIONS_DIR): Migration
 
   const applied: string[] = [];
   const apply = db.transaction((migration: Migration): boolean => {
-    const versions = appliedVersions(db);
-    if (versions.has(migration.version)) {
+    if (appliedVersions(db).has(migration.version)) {
       return false;
     }
-    // A change developed in parallel may reserve an earlier number. It may
-    // arrive late only when every applied successor explicitly allows that gap.
-    const independent = `-- independent-of: ${String(migration.version).padStart(4, "0")}`;
-    const dependsOnOrder = migrations.some(
-      ({ version, sql }) =>
-        version > migration.version &&
-        versions.has(version) &&
-        !sql.split(/\r?\n/).includes(independent),
-    );
-    if (dependsOnOrder) {
+    if (migration.version < schemaVersion(db)) {
       throw new Error(`migration ${migration.name} is older than the applied schema version`);
     }
     db.exec(migration.sql);
