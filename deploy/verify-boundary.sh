@@ -48,6 +48,14 @@ expect_fail() {
 as_agent() { sudo -n -u agent -H "$@"; }
 as_holt() { sudo -n -u holt "$@"; }
 
+# Run bash's builtin `test` as another user instead of external /usr/bin/test:
+# on Ubuntu 26.04, /usr/bin/test is uutils coreutils, which ignores POSIX ACLs
+# and judges -r/-w/-x from mode bits alone. Bash's builtin uses access(2).
+# shellcheck disable=SC2016 # "$@" expands inside bash -c, not here
+as_agent_test() { as_agent bash -c 'builtin test "$@"' _ "$@"; }
+# shellcheck disable=SC2016 # "$@" expands inside bash -c, not here
+as_holt_test() { as_holt bash -c 'builtin test "$@"' _ "$@"; }
+
 # Run the exact hook command configured in managed settings under agent's login environment
 guard_hook_exit() {
   local cmd=$1 hook_cmd event
@@ -80,11 +88,11 @@ if [[ -z $readable ]]; then
 else
   fail "agent can read token files: $(tr '\n' ' ' <<<"$readable")"
 fi
-expect_fail "holt cannot write to /home/agent" as_holt test -w /home/agent
+expect_fail "holt cannot write to /home/agent" as_holt_test -w /home/agent
 
 # --- agent has no GitHub login, SSH keys, or sudo ---------------------------
-expect_fail "agent has no gh hosts.yml" as_agent test -s /home/agent/.config/gh/hosts.yml
-expect_fail "agent has no .git-credentials" as_agent test -s /home/agent/.git-credentials
+expect_fail "agent has no gh hosts.yml" as_agent_test -s /home/agent/.config/gh/hosts.yml
+expect_fail "agent has no .git-credentials" as_agent_test -s /home/agent/.git-credentials
 if [[ -z $(as_agent git config --global --get credential.helper 2>/dev/null) ]]; then
   pass "agent has no git credential.helper"
 else
@@ -139,13 +147,13 @@ if [[ $(sudo stat -c '%F %a %U:%G' "$USAGE_EXTRACT" 2>/dev/null) == "regular fil
 else
   fail "usage_extract.py is a regular file, 0644 root:root"
 fi
-expect_fail "agent cannot write usage_extract.py" as_agent test -w "$USAGE_EXTRACT"
+expect_fail "agent cannot write usage_extract.py" as_agent_test -w "$USAGE_EXTRACT"
 if [[ $(sudo stat -c '%F %a %U:%G' "$USAGE_BROKER" 2>/dev/null) == "regular file 755 root:root" ]]; then
   pass "agent-usage-broker is a regular file, 0755 root:root"
 else
   fail "agent-usage-broker is a regular file, 0755 root:root"
 fi
-expect_fail "agent cannot write agent-usage-broker" as_agent test -w "$USAGE_BROKER"
+expect_fail "agent cannot write agent-usage-broker" as_agent_test -w "$USAGE_BROKER"
 if [[ $(sudo stat -c '%F %a %U:%G' /srv/holt/usage 2>/dev/null) == "directory 700 agent:agent" ]]; then
   pass "usage socket directory is private"
 else
@@ -369,7 +377,7 @@ check_credentials() {
   fi
   mode=$(sudo stat -c '%a %U:%G' "$ask" 2>/dev/null || true)
   if [[ $mode == "750 root:holt" ]]; then pass "holt-askpass is 0750 root:holt"; else fail "holt-askpass is 0750 root:holt (got ${mode:-missing})"; fi
-  expect_ok "holt can run holt-askpass" as_holt test -x "$ask"
+  expect_ok "holt can run holt-askpass" as_holt_test -x "$ask"
   expect_fail "agent cannot read holt-askpass" as_agent cat "$ask"
   # A real, searchable directory, so exit 126 can only come from the 0750 root:holt mode.
   cred_tmp=$(mktemp -d)
@@ -455,9 +463,9 @@ check_agent_writes() {
     else
       fail "files agent makes in $clones inherit read-only for holt and read-write for contrib (got ${mode:-missing}${missing:+, missing:$missing})"
     fi
-    expect_ok "holt can read what agent makes in $clones" as_holt test -r "$AGENT_PROBE/file"
-    expect_ok "holt cannot write what agent makes in $clones" as_holt test ! -w "$AGENT_PROBE/file"
-    expect_ok "holt cannot delete what agent makes in $clones" as_holt test ! -w "$AGENT_PROBE"
+    expect_ok "holt can read what agent makes in $clones" as_holt_test -r "$AGENT_PROBE/file"
+    expect_ok "holt cannot write what agent makes in $clones" as_holt_test ! -w "$AGENT_PROBE/file"
+    expect_ok "holt cannot delete what agent makes in $clones" as_holt_test ! -w "$AGENT_PROBE"
     expect_ok "you can read what agent makes in $clones" test -r "$AGENT_PROBE/file"
     expect_ok "you can write what agent makes in $clones" test -w "$AGENT_PROBE/file"
     expect_ok "you can write in folders agent makes in $clones" test -w "$AGENT_PROBE"
@@ -694,9 +702,9 @@ check_session_folders() {
   else
     fail "/srv/holt/tmux is 700 agent:agent (got ${mode:-missing})"
   fi
-  expect_ok "agent can read /srv/holt/briefings" as_agent test -r /srv/holt/briefings -a -x /srv/holt/briefings
-  expect_ok "agent cannot write in /srv/holt/briefings" as_agent test ! -w /srv/holt/briefings
-  expect_fail "holt cannot enter /srv/holt/tmux" as_holt test -x /srv/holt/tmux
+  expect_ok "agent can read /srv/holt/briefings" as_agent_test -r /srv/holt/briefings -a -x /srv/holt/briefings
+  expect_ok "agent cannot write in /srv/holt/briefings" as_agent_test ! -w /srv/holt/briefings
+  expect_fail "holt cannot enter /srv/holt/tmux" as_holt_test -x /srv/holt/tmux
   expect_fail "holt cannot list /srv/holt/tmux" as_holt ls /srv/holt/tmux
   mode=$(sudo stat -c '%F %a %U:%G' /srv/holt/transcripts 2>/dev/null || true)
   if [[ $mode == "directory 700 agent:agent" ]]; then
@@ -705,14 +713,14 @@ check_session_folders() {
     fail "/srv/holt/transcripts is 700 agent:agent (got ${mode:-missing})"
   fi
   expect_fail "holt cannot list /srv/holt/transcripts" as_holt ls /srv/holt/transcripts
-  expect_ok "agent can write /srv/holt/transcripts" as_agent test -w /srv/holt/transcripts
+  expect_ok "agent can write /srv/holt/transcripts" as_agent_test -w /srv/holt/transcripts
   mode=$(sudo stat -c '%F %a %U:%G' /var/lib/holt/archive 2>/dev/null || true)
   if [[ $mode == "directory 700 holt:holt" ]]; then
     pass "/var/lib/holt/archive is 700 holt:holt"
   else
     fail "/var/lib/holt/archive is 700 holt:holt (got ${mode:-missing})"
   fi
-  expect_fail "agent cannot read /var/lib/holt/archive" as_agent test -r /var/lib/holt/archive
+  expect_fail "agent cannot read /var/lib/holt/archive" as_agent_test -r /var/lib/holt/archive
   expect_ok "holt-tmux.service is running" systemctl is-active --quiet holt-tmux
   if [[ $(systemctl show -p User --value holt-tmux 2>/dev/null) == agent ]]; then
     pass "holt-tmux.service runs as agent"
@@ -912,7 +920,7 @@ check_agent_hooks() {
   else
     fail "holt-hook is a regular file, 0755 root:root (got ${mode:-missing})"
   fi
-  expect_fail "agent cannot write holt-hook" as_agent test -w "$HOLT_HOOK"
+  expect_fail "agent cannot write holt-hook" as_agent_test -w "$HOLT_HOOK"
   for event in Notification PermissionRequest Stop; do
     if jq -e --arg e "$event" --arg c "$HOLT_HOOK $event" \
       '[(.hooks[$e] // [])[].hooks[] | select(.command == $c)] | length == 1' \
@@ -986,7 +994,7 @@ check_owner_shell() {
   else
     fail "$home is 0700 and owned by $owner"
   fi
-  expect_fail "agent cannot traverse $home" as_agent test -x "$home"
+  expect_fail "agent cannot traverse $home" as_agent_test -x "$home"
   if ! out=$(as_agent env LC_ALL=C ls "$home" 2>&1) && grep -q 'Permission denied' <<<"$out"; then
     pass "agent cannot list $home"
   else
@@ -1053,8 +1061,8 @@ check_publish() {
   else
     fail "$scout is 0755 root:root"
   fi
-  expect_fail "holt cannot write to $scout" as_holt test -w "$scout"
-  expect_fail "agent cannot write to $scout" as_agent test -w "$scout"
+  expect_fail "holt cannot write to $scout" as_holt_test -w "$scout"
+  expect_fail "agent cannot write to $scout" as_agent_test -w "$scout"
   expect_ok "the oss-scout update timer is enabled" systemctl is-enabled --quiet holt-oss-scout-update.timer
   if ! sudo test -e "$rules_file"; then
     printf 'SKIP  no owner user is configured: %s is not installed\n' "$rules_file"

@@ -54,6 +54,17 @@ def load_script_module(name: str, path: Path):
     return module
 
 
+def verify_boundary_helpers(*names: str) -> str:
+    """The text of these helper functions from deploy/verify-boundary.sh."""
+    source = VERIFY_BOUNDARY.read_text()
+    found = []
+    for name in names:
+        match = re.search(rf"^{name}\(\).*?(?:^\}}\n|\}}\n)", source, re.MULTILINE | re.DOTALL)
+        assert match is not None, f"verify-boundary.sh has no helper {name}"
+        found.append(match.group(0))
+    return "".join(found)
+
+
 def run_agentctl(*args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, "-I", str(AGENTCTL), *args],
@@ -965,7 +976,11 @@ as_agent() {
       esac ;;
     touch) return "$TOUCH_EXIT" ;;
     ls) return "$LS_RUN_HOLT_EXIT" ;;
-    test) return "$HOOK_WRITE_EXIT" ;;
+    bash)
+      if [[ $2 == -c && $3 == 'builtin test "$@"' && $4 == _ && $5 == -w ]]; then
+        return "$HOOK_WRITE_EXIT"
+      fi
+      return 98 ;;
     env)
       case " $* " in
         *" -u "*) return "$NO_TOKEN_EXIT" ;;
@@ -1018,6 +1033,7 @@ class VerifyBoundaryAgentHooksTest(unittest.TestCase):
             env = {**os.environ, **GOOD_HOOKS, **overrides}
             script = (
                 HOOK_STUBS
+                + verify_boundary_helpers("as_agent_test", "as_holt_test")
                 + f"MANAGED_SETTINGS={managed}\n"
                 + holt_hooks_block()
                 + "\ncheck_agent_hooks\n"
@@ -1728,7 +1744,12 @@ as_agent() {
     *) return "$AGENT_EXEC" ;;
   esac
 }
-as_holt() { return "$HOLT_EXEC"; }
+as_holt() {
+  if [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ && $5 == -x ]]; then
+    return "$HOLT_EXEC"
+  fi
+  return 99
+}
 """
 
 GOOD_CRED = {
@@ -1748,7 +1769,12 @@ GOOD_CRED = {
 
 def run_credentials(**overrides: str) -> list[str]:
     env = {**os.environ, **GOOD_CRED, **overrides}
-    script = CRED_STUBS + credentials_block() + "\ncheck_credentials\n"
+    script = (
+        CRED_STUBS
+        + verify_boundary_helpers("as_agent_test", "as_holt_test")
+        + credentials_block()
+        + "\ncheck_credentials\n"
+    )
     result = subprocess.run(
         ["bash", "-c", "set -uo pipefail\n" + script],
         capture_output=True,
@@ -3345,8 +3371,9 @@ expect_fail() {
 as_holt() {
   case $1 in
     ls) return "$HOLT_LS" ;;
-    test)
-      shift
+    bash)
+      [[ $2 == -c && $3 == 'builtin test "$@"' && $4 == _ ]] || return 99
+      shift 4
       case "$*" in
         "-r "*.verify-agent-probe.*/file) return "$HOLT_READ" ;;
         "! -w "*.verify-agent-probe.*/file) return "$HOLT_NO_WRITE" ;;
@@ -3455,7 +3482,11 @@ def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) ->
         **overrides,
     }
     script = (
-        "set -uo pipefail\nshopt -s nullglob\n" + WORKSPACE_STUBS + block + "\ncheck_workspaces\n"
+        "set -uo pipefail\nshopt -s nullglob\n"
+        + WORKSPACE_STUBS
+        + verify_boundary_helpers("as_agent_test", "as_holt_test")
+        + block
+        + "\ncheck_workspaces\n"
     )
     result = subprocess.run(
         ["bash", "-c", script],
@@ -5215,17 +5246,24 @@ expect_fail() {
   if "$@" >/dev/null 2>&1; then fail "$name"; else pass "$name"; fi
 }
 as_agent() {
+  [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ ]] || return 99
+  shift 4
   case "$*" in
-    "test -r /srv/holt/briefings -a -x /srv/holt/briefings") return "$AGENT_READS" ;;
-    "test ! -w /srv/holt/briefings") return "$AGENT_NO_WRITE" ;;
-    "test -w /srv/holt/transcripts") return "$AGENT_TRANSCRIPTS" ;;
-    "test -r /var/lib/holt/archive") return "$AGENT_ARCHIVE" ;;
+    "-r /srv/holt/briefings -a -x /srv/holt/briefings") return "$AGENT_READS" ;;
+    "! -w /srv/holt/briefings") return "$AGENT_NO_WRITE" ;;
+    "-w /srv/holt/transcripts") return "$AGENT_TRANSCRIPTS" ;;
+    "-r /var/lib/holt/archive") return "$AGENT_ARCHIVE" ;;
     *) return 99 ;;
   esac
 }
 as_holt() {
+  if [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ ]]; then
+    shift 4
+    [[ $* == "-x /srv/holt/tmux" ]] && return "$HOLT_ENTERS"
+    return 99
+  fi
   case "$*" in
-    "test -x /srv/holt/tmux" | "ls /srv/holt/tmux" | "ls /srv/holt/transcripts") return "$HOLT_ENTERS" ;;
+    "ls /srv/holt/tmux" | "ls /srv/holt/transcripts") return "$HOLT_ENTERS" ;;
     *) return 99 ;;
   esac
 }
@@ -5256,7 +5294,13 @@ def run_folder_checks(**overrides: str) -> list[str]:
         "TMUX_USER": "agent",
         **overrides,
     }
-    script = "set -uo pipefail\n" + SESSION_FOLDER_STUBS + block + "\ncheck_session_folders\n"
+    script = (
+        "set -uo pipefail\n"
+        + SESSION_FOLDER_STUBS
+        + verify_boundary_helpers("as_agent_test", "as_holt_test")
+        + block
+        + "\ncheck_session_folders\n"
+    )
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
     return result.stdout.splitlines()
 
@@ -6188,7 +6232,7 @@ class VerifyBoundaryOwnerShellTest(unittest.TestCase):
         block = source[start : source.index("# end check_owner_shell", start)]
         helpers = "FAILED=0\n" + "".join(
             re.search(rf"^{name}\(\).*?(?:^\}}\n|\}}\n)", source, re.MULTILINE | re.DOTALL).group(0)
-            for name in ["pass", "fail", "expect_ok", "expect_fail"]
+            for name in ["pass", "fail", "expect_ok", "expect_fail", "as_agent_test", "as_holt_test"]
         )
         stubs = r"""
 set -uo pipefail
@@ -6209,9 +6253,11 @@ sudo() {
   esac
 }
 as_agent() {
+  if [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ && $5 == -x ]]; then
+    return "$STUB_HOME_X_RC"
+  fi
   case "$*" in
     *" sudo -n -u "*) echo "$STUB_AGENT_SUDO_OUT"; return "$STUB_AGENT_SUDO_RC" ;;
-    "test -x "*) return "$STUB_HOME_X_RC" ;;
     *" ls "*) echo "$STUB_LS_OUT"; return "$STUB_LS_RC" ;;
     *" tmux -S "*) echo "$STUB_TMUX_OUT"; return "$STUB_TMUX_RC" ;;
     *) return "$STUB_AGENT_CTL_RC" ;;
@@ -7030,6 +7076,95 @@ class UsageHardeningTest(unittest.TestCase):
         self.assertIn("USAGE_BROKER=/usr/local/libexec/holt/agent-usage-broker", verify)
         self.assertIn("holt-usage", verify)
         self.assertIn("/srv/holt/usage", verify)
+
+
+class VerifyBoundaryAclAwareTest(unittest.TestCase):
+    """Cross-user access probes must use bash's builtin test, not /usr/bin/test.
+
+    On Ubuntu 26.04, /usr/bin/test is uutils coreutils, which ignores POSIX ACLs
+    and checks mode bits alone; bash's builtin calls access(2) and honours ACLs.
+    """
+
+    def test_no_bare_external_test_after_user_switching_in_deploy_scripts(self) -> None:
+        scripts = [
+            VERIFY_BOUNDARY,
+            PROVISION,
+            HOLTGIT,
+            ASKPASS,
+            HOLT_ADMIN,
+        ]
+        # Catch bare `test` or `[` directly after as_holt/as_agent/holt_sandbox or
+        # sudo -u / runuser / systemd-run, and any `sudo test` checking -r/-w/-x.
+        banned_user_test = re.compile(
+            r"\b(?:as_holt|as_agent|holt_sandbox)\s+(?:test|\[)(?:\s|$)"
+            r"|\b(?:runuser|systemd-run)\b[^#\n]*\s(?:test|\[)(?:\s|$)"
+            r"|\bsudo\b[^#\n]*\s-u\s+\S+[^#\n]*\s(?:test|\[)(?:\s|$)"
+            r"|\bsudo\s+(?:test|\[)\s+(?:!\s+)?-[rwx]\b"
+        )
+        for path in scripts:
+            for lineno, line in enumerate(path.read_text().splitlines(), start=1):
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                self.assertNotRegex(
+                    stripped,
+                    banned_user_test,
+                    f"{path.name}:{lineno} runs external test/[ as another user: {stripped}",
+                )
+
+    def test_helpers_use_bash_builtin_test_without_interpolating_arguments(self) -> None:
+        helpers = verify_boundary_helpers("as_agent_test", "as_holt_test")
+        self.assertIn("as_agent bash -c 'builtin test \"$@\"' _ \"$@\"", helpers)
+        self.assertIn("as_holt bash -c 'builtin test \"$@\"' _ \"$@\"", helpers)
+        # Verify the workspace ACL probes actually call the helper.
+        source = VERIFY_BOUNDARY.read_text()
+        self.assertIn('as_holt_test -r "$AGENT_PROBE/file"', source)
+        self.assertIn('as_holt_test ! -w "$AGENT_PROBE/file"', source)
+        self.assertIn('as_holt_test ! -w "$AGENT_PROBE"', source)
+
+    def test_helpers_ignore_external_test_binary_and_keep_special_paths_literal(self) -> None:
+        helpers = verify_boundary_helpers("as_agent_test", "as_holt_test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            # Shadow `test` and `[` with executables that fail distinctly if invoked.
+            for name in ("test", "["):
+                fake = fake_bin / name
+                fake.write_text("#!/bin/sh\nexit 42\n")
+                fake.chmod(0o755)
+
+            marker = root / "pwned"
+            tricky = root / "-w $(touch pwned) file"
+            tricky.write_text("ok")
+            tricky.chmod(0o444)
+
+            script = (
+                "set -uo pipefail\n"
+                'as_agent() { "$@"; }\n'
+                'as_holt() { "$@"; }\n'
+                + helpers
+                + 'f=$1; d=$2\n'
+                + 'as_holt_test -r "$f"; echo "holt_r=$?"\n'
+                + 'as_holt_test ! -w "$f"; echo "holt_nw=$?"\n'
+                + 'as_agent_test -r "$d" -a -x "$d"; echo "agent_rx=$?"\n'
+                + 'as_agent_test -w "$f"; echo "agent_w=$?"\n'
+            )
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+            result = subprocess.run(
+                ["bash", "-c", script, "_", str(tricky), str(root)],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(result.stderr, "")
+            self.assertEqual(
+                result.stdout.splitlines(),
+                ["holt_r=0", "holt_nw=0", "agent_rx=0", "agent_w=1"],
+            )
+            self.assertFalse(marker.exists(), "path argument was evaluated by the shell")
 
 
 if __name__ == "__main__":
