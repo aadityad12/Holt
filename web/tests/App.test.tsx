@@ -51,7 +51,8 @@ describe("App shell layout, routing, and styles", () => {
     const html = renderToStaticMarkup(
       <App initialEntries={["/"]} loadStatus={okStatus} loadScout={okScout} />,
     );
-    expect(html).toContain("Holt");
+    expect(html).toContain('aria-label="Holt"');
+    expect(html).toContain('viewBox="0 0 304 104"');
     expect(html).toContain("Dashboard");
     expect(html).toContain("Picks");
     expect(html).toContain("Work");

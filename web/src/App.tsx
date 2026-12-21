@@ -1,4 +1,5 @@
 import {
+  currentLogo,
   isSessionId,
   type HistoryEntryDto,
   type PendingResponse,
@@ -754,9 +755,15 @@ function AppShell({
   return (
     <div className="app-shell">
       <header className="topbar">
-        <Link to="/" className="topbar-brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <span>Holt</span>
+        <Link to="/" className="topbar-brand" aria-label="Holt">
+          <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
+            <path fill="var(--otter)" transform="translate(0 1)" d={currentLogo.symbol} />
+            <path
+              fill="currentColor"
+              transform="translate(136 0) skewX(-8)"
+              d={currentLogo.lettering}
+            />
+          </svg>
         </Link>
         <div className="topbar-controls">
           <SyncBadge syncState={syncState} />
