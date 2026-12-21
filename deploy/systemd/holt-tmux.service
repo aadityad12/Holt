@@ -41,7 +41,7 @@ ProtectSystem=strict
 ProtectHome=tmpfs
 BindPaths=/home/agent
 # pipe-pane appends the raw transcript under /srv/holt/transcripts (agent, 0700).
-ReadWritePaths=/home/agent /srv/holt/oss-contrib /srv/holt/tmux /srv/holt/transcripts
+ReadWritePaths=/home/agent /srv/agent/oss-contrib /srv/holt/tmux /srv/holt/transcripts
 # A /tmp of its own: not Holt's, and not the owner's.
 PrivateTmp=yes
 ProtectKernelTunables=yes

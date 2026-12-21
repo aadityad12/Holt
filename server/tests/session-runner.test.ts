@@ -25,7 +25,7 @@ describe("createSessionRunner", () => {
     const { exec, runner } = runnerWith("");
     await runner.start({
       id: ID,
-      dir: "/srv/holt/clones/o__r",
+      dir: "/srv/agent/oss-contrib/o__r",
       provider: "claude",
       argv: ["claude", "--", "/contribute o/r#7"],
       env: { OSS_HOLT_MODE: "1" },
@@ -40,7 +40,7 @@ describe("createSessionRunner", () => {
       AGENTCTL_PATH,
       "start",
       ID,
-      "/srv/holt/clones/o__r",
+      "/srv/agent/oss-contrib/o__r",
       "claude",
     ]);
     expect(JSON.parse(options.input!)).toEqual({

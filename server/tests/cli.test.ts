@@ -158,6 +158,19 @@ describe("holt-admin check", () => {
     expect(result.code).toBe(78);
   });
 
+  it("exits 78 when sessions.briefings_dir still points under /srv/holt", async () => {
+    const root = makeTempDir();
+    const config = writeConfig(
+      root,
+      `${VALID_TOML(root)}\n[sessions]\nbriefings_dir = "/srv/holt/briefings"\n`,
+    );
+    const result = await run(["check"], { HOLT_CONFIG: config });
+    expect(result.code).toBe(78);
+    expect(result.stdout).toMatch(/^FAIL config:/);
+    expect(result.stderr).toContain("sessions.briefings_dir");
+    expect(result.stderr).toContain("/srv/agent/briefings");
+  });
+
   it("exits 78 when dev_tcp is set in production mode", async () => {
     const root = makeTempDir();
     const config = writeConfig(

@@ -88,7 +88,7 @@ describe("config parsing", () => {
         pair_unattended_stop_minutes: 30,
         pending_attach_timeout_seconds: 60,
         approval_timeout_minutes: 30,
-        briefings_dir: "/srv/holt/briefings",
+        briefings_dir: "/srv/agent/briefings",
         archive_dir: "/var/lib/holt/archive",
         poll_interval_ms: 2000,
         own_check_interval_ms: 300_000,
@@ -672,5 +672,33 @@ describe("[publish]", () => {
 
   it.each(["relative", "scout"])("refuses the folder %s", (dir) => {
     expect(problemsOf(withTable(`oss_scout_dir = "${dir}"`))).toHaveLength(1);
+  });
+});
+
+describe("[sessions] briefings_dir", () => {
+  it.each([
+    "/srv/holt/briefings",
+    "/srv/holt",
+    "/srv/holt/sub/../briefings",
+    "/var/lib/holt/briefings",
+    "/etc/holt/briefings",
+    "/run/holt/briefings",
+    "/var/run/holt/briefings",
+    "/run/credentials/briefings",
+  ])("refuses guarded Holt folder %s", (dir) => {
+    expect(
+      problemsOf(
+        `public_origin = "https://holt.example.ts.net"\n[sessions]\nbriefings_dir = "${dir}"`,
+      ),
+    ).toEqual([
+      "sessions.briefings_dir: must not be inside Holt's guarded folders (the agent guard blocks reads there); use /srv/agent/briefings",
+    ]);
+  });
+
+  it("accepts /srv/agent/briefings", () => {
+    const config = accepted(
+      'public_origin = "https://holt.example.ts.net"\n[sessions]\nbriefings_dir = "/srv/agent/briefings"',
+    );
+    expect(config.sessions.briefings_dir).toBe("/srv/agent/briefings");
   });
 });

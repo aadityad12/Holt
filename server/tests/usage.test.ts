@@ -81,7 +81,7 @@ function insertSession(
   const repo = opts.repo ?? "acme/widget";
   db.prepare(
     "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, ended_at, started_by) " +
-      "VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, '/srv/holt/oss-contrib/acme__widget', '/srv/holt/briefings/acme__widget__42', '2026-12-17T00:00:00.000Z', ?, 'owner:phone')",
+      "VALUES (?, ?, ?, ?, 'draft', ?, ?, ?, '/srv/agent/oss-contrib/acme__widget', '/srv/agent/briefings/acme__widget__42', '2026-12-17T00:00:00.000Z', ?, 'owner:phone')",
   ).run(
     id,
     key,

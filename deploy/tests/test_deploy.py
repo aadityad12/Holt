@@ -203,7 +203,7 @@ class HoltServiceUnitTest(unittest.TestCase):
             "ProtectSystem": "strict",
             "ProtectHome": "yes",
             "PrivateTmp": "yes",
-            "ReadWritePaths": "/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts",
+            "ReadWritePaths": "/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts",
             "ProtectKernelTunables": "yes",
             "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
             "LockPersonality": "yes",
@@ -270,8 +270,9 @@ class HoltServiceUnitTest(unittest.TestCase):
         for key in ["BindPaths", "BindReadOnlyPaths", "Requires", "RequiresMountsFor"]:
             self.assertNotIn(key, settings)
         self.assertNotIn(".mount", UNIT.read_text())
-        # /srv/holt is root's, so the folder below it cannot be swapped.
+        # /srv/holt and /srv/agent are root's, so the folders below them cannot be swapped.
         self.assertIn("ensure_dir /srv/holt root root 755", PROVISION.read_text())
+        self.assertIn("ensure_dir /srv/agent root root 755", PROVISION.read_text())
         self.assertFalse((DEPLOY / "systemd" / "oss-contrib.mount").exists())
         for path in [PROVISION, VERIFY_BOUNDARY]:
             self.assertNotRegex(path.read_text(), r"mountpoint|\.mount\b|BindPaths")
@@ -1187,8 +1188,12 @@ class HoltServiceProvisionTest(unittest.TestCase):
         self.assertIn('"$SYSTEMD_FILES_DIR/holt-tmux.service"', source)
         self.assertIn("systemctl enable holt-tmux", source)
         self.assertIn("systemctl start holt-tmux", source)
-        # A restart ends every session.
-        self.assertNotRegex(source, r"systemctl\s+restart\s+holt-tmux")
+        # A restart ends every session, so provision never runs it (a warning may tell the owner to).
+        for line in source.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("#") or stripped.startswith("WARNINGS+="):
+                continue
+            self.assertNotRegex(stripped, r"systemctl\s+restart\s+holt-tmux")
         self.assertIn("step tmux step_tmux", source)
         self.assertNotIn("agent.tmux.conf", source)
         self.assertNotIn("/home/agent/.tmux.conf", source)
@@ -1935,7 +1940,7 @@ class AgentctlWorkspaceArgumentTest(unittest.TestCase):
                 self.assertTrue(agentctl.is_repo(repo))
 
     def test_the_workspace_root_is_fixed_for_the_command_line(self) -> None:
-        self.assertEqual(agentctl.WORKSPACE_ROOT, "/srv/holt/oss-contrib")
+        self.assertEqual(agentctl.WORKSPACE_ROOT, "/srv/agent/oss-contrib")
         source = AGENTCTL.read_text()
         self.assertIn("sys.exit(main(sys.argv[1:]))", source)
         self.assertNotIn("os.environ", source)
@@ -3105,11 +3110,12 @@ class WorkspaceProvisionTest(unittest.TestCase):
     def test_keeps_the_clone_folder_setup(self) -> None:
         source = PROVISION.read_text()
         self.assertIn('ensure_dir "$clones" agent contrib 2770', source)
-        self.assertIn("export OSS_CONTRIB_DIR=/srv/holt/oss-contrib", source)
+        self.assertIn("export OSS_CONTRIB_DIR=/srv/agent/oss-contrib", source)
         self.assertNotIn("OSS_CONTRIB_DIR=/home", source)
+        self.assertNotIn("OSS_CONTRIB_DIR=/srv/holt", source)
         self.assertNotIn("contrib 2775", source)
         self.assertLess(
-            source.index("ensure_dir /srv/holt root root 755"),
+            source.index("ensure_dir /srv/agent root root 755"),
             source.index("\n  ensure_shared_clones\n"),
         )
 
@@ -3133,9 +3139,11 @@ class WorkspaceProvisionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             clones = os.path.join(tmp, "clones")
             old = os.path.join(tmp, "old")
+            old_holt = os.path.join(tmp, "old_holt")
             os.mkdir(clones)
-            function = function.replace("clones=/srv/holt/oss-contrib", f"clones={clones}")
+            function = function.replace("clones=/srv/agent/oss-contrib", f"clones={clones}")
             function = function.replace("old=/home/agent/oss-contrib", f"old={old}")
+            function = function.replace("old_holt=/srv/holt/oss-contrib", f"old_holt={old_holt}")
             if link:
                 os.symlink(clones, old)
                 Path(clones, "o__r").mkdir()
@@ -3148,6 +3156,7 @@ set -euo pipefail
 die() { echo "die: $*"; exit 1; }
 changed() { :; }
 refuse_symlink() { [[ ! -L $1 ]] || die "symlink $1"; }
+migrate_dir() { :; }
 ensure_dir() { echo "ensure_dir $*"; }
 getfacl() { printf '%s\n' "$ACL_STUB"; }
 setfacl() { echo "setfacl $*"; }
@@ -3279,12 +3288,12 @@ git() {
             second = self.run_step("someone", home)
             self.assertIn("status unchanged", second)
             self.assertEqual(
-                config.read_text().count("directory = /srv/holt/oss-contrib/*"), 1
+                config.read_text().count("directory = /srv/agent/oss-contrib/*"), 1
             )
             self.assertIn("directory = /srv/other", config.read_text())
 
     def test_tells_the_owners_shell_where_the_clones_are_once(self) -> None:
-        line = "export OSS_CONTRIB_DIR=/srv/holt/oss-contrib\n"
+        line = "export OSS_CONTRIB_DIR=/srv/agent/oss-contrib\n"
         with tempfile.TemporaryDirectory() as home:
             Path(home, ".bashrc").write_text("alias x=y")  # no final newline
             self.run_step("someone", home)
@@ -3295,7 +3304,7 @@ git() {
     def test_works_for_an_owner_with_no_git_config_yet(self) -> None:
         with tempfile.TemporaryDirectory() as home:
             self.assertIn("status changed", self.run_step("someone", home))
-            self.assertIn("/srv/holt/oss-contrib/*", Path(home, ".gitconfig").read_text())
+            self.assertIn("/srv/agent/oss-contrib/*", Path(home, ".gitconfig").read_text())
 
     def test_warns_when_git_is_too_old_for_the_pattern(self) -> None:
         with tempfile.TemporaryDirectory() as home:
@@ -3454,7 +3463,7 @@ def run_workspace_checks(clones: str = "/nonexistent-holt", **overrides: str) ->
         text.index("# begin check_workspaces") : text.index("# end check_workspaces")
     ]
     block = block.replace(
-        "parent=/srv/holt clones=/srv/holt/oss-contrib",
+        "parent=/srv/agent clones=/srv/agent/oss-contrib",
         f"parent=/nonexistent-parent clones={clones}",
     )
     env = {
@@ -3538,7 +3547,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
 
     def test_probes_the_folder_of_the_clones_itself(self) -> None:
         source = VERIFY_BOUNDARY.read_text()
-        self.assertIn("local parent=/srv/holt clones=/srv/holt/oss-contrib", source)
+        self.assertIn("local parent=/srv/agent clones=/srv/agent/oss-contrib", source)
         self.assertNotIn("/home/agent/oss-contrib", source)
 
     def test_the_sandbox_is_the_units_own(self) -> None:
@@ -3561,7 +3570,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             self.assertIn(f"-p {key}={settings[key][0]}", logged)
         self.assertIn("-p ReadWritePaths=/var/lib/holt /nonexistent-holt", logged)
         # The unit's own list, with the clones where the probe has them.
-        unit_paths = settings["ReadWritePaths"][0].replace("/srv/holt/oss-contrib", "/nonexistent-holt")
+        unit_paths = settings["ReadWritePaths"][0].replace("/srv/agent/oss-contrib", "/nonexistent-holt")
         self.assertIn(f"-p ReadWritePaths={unit_paths}", logged)
 
     def test_fails_when_what_agent_makes_does_not_inherit_the_acl(self) -> None:
@@ -3947,7 +3956,7 @@ class AgentctlSessionDirectoryTest(AgentctlSessionTestCase):
             outside,
             "/",
             "/etc",
-            "/srv/holt/oss-contrib",
+            "/srv/agent/oss-contrib",
             self.root + "-evil/o__r",
             self.root + "/../other",
             self.root + "/o__r/..",
@@ -4053,8 +4062,8 @@ class AgentctlSessionRequestTest(AgentctlSessionTestCase):
 
     def test_the_allowed_variables_go_in_a_private_file_and_never_on_a_command_line(self) -> None:
         env = {
-            "OSS_CONTRIB_DIR": "/srv/holt/oss-contrib",
-            "OSS_BRIEFING_DIR": "/srv/holt/briefings/o__r__7",
+            "OSS_CONTRIB_DIR": "/srv/agent/oss-contrib",
+            "OSS_BRIEFING_DIR": "/srv/agent/briefings/o__r__7",
             "OSS_HOLT_MODE": "1",
             "HOLT_SESSION_ID": SESSION,
             "HOLT_SESSION_TOKEN": "t0ps3cret",
@@ -4909,13 +4918,13 @@ class AgentSessionProvisionTest(unittest.TestCase):
     def test_creates_the_briefings_and_tmux_folders(self) -> None:
         source = PROVISION.read_text()
         # setgid, so what holt exports belongs to group agent, which only reads it.
-        self.assertIn("ensure_dir /srv/holt/briefings holt agent 2750", source)
+        self.assertIn("ensure_dir /srv/agent/briefings holt agent 2750", source)
         self.assertIn("ensure_dir /srv/holt/tmux agent agent 700", source)
         self.assertIn("ensure_dir /srv/holt/transcripts agent agent 700", source)
         self.assertIn("ensure_dir /var/lib/holt/archive holt holt 700", source)
         self.assertLess(
-            source.index("ensure_dir /srv/holt root root 755"),
-            source.index("ensure_dir /srv/holt/briefings"),
+            source.index("ensure_dir /srv/agent root root 755"),
+            source.index("ensure_dir /srv/agent/briefings"),
         )
 
     def test_the_sessions_are_in_a_unit_of_their_own_and_survive_a_restart_of_holt(self) -> None:
@@ -4942,7 +4951,7 @@ class AgentSessionProvisionTest(unittest.TestCase):
         paths = tmux["ReadWritePaths"][0].split()
         self.assertEqual(
             sorted(paths),
-            ["/home/agent", "/srv/holt/oss-contrib", "/srv/holt/tmux", "/srv/holt/transcripts"],
+            ["/home/agent", "/srv/agent/oss-contrib", "/srv/holt/tmux", "/srv/holt/transcripts"],
         )
         # Nothing of Holt's is handed to it.
         for key in ["LoadCredential", "EnvironmentFile", "Requires", "BindsTo", "PartOf"]:
@@ -4978,7 +4987,7 @@ class AgentSessionProvisionTest(unittest.TestCase):
     def test_the_agent_tmux_socket_is_not_in_a_temporary_folder(self) -> None:
         self.assertEqual(agentctl.TMUX_SOCKET_DIR, "/srv/holt/tmux")
         self.assertTrue(agentctl.TMUX_SOCKET.startswith(agentctl.TMUX_SOCKET_DIR + "/"))
-        self.assertEqual(agentctl.WORKSPACE_ROOT, "/srv/holt/oss-contrib")
+        self.assertEqual(agentctl.WORKSPACE_ROOT, "/srv/agent/oss-contrib")
 
 
 SESSION_CHECK_STUBS = r"""
@@ -5132,7 +5141,7 @@ class VerifyBoundarySessionTest(unittest.TestCase):
         name = json.loads(request)["env"]["HOLT_SESSION_ID"]
         lines = log.splitlines()
         # start, then stop at the end: each from the sandbox, with the clones' folder.
-        self.assertGreaterEqual(lines.count("sandbox /srv/holt/oss-contrib"), 3)
+        self.assertGreaterEqual(lines.count("sandbox /srv/agent/oss-contrib"), 3)
         self.assertTrue(any(line.startswith(f"start sudo -n -u agent /nonexistent-agentctl start {name}") for line in lines))
         text = VERIFY_BOUNDARY.read_text()
         for command in ["start", "status", "stop"]:
@@ -5166,11 +5175,11 @@ class VerifyBoundarySessionTest(unittest.TestCase):
                 lines, _, _ = run_session_checks(**kwargs)
                 self.assertEqual(
                     lines,
-                    ["FAIL  a probe session could be prepared (guard hook command and a folder in /srv/holt/oss-contrib)"],
+                    ["FAIL  a probe session could be prepared (guard hook command and a folder in /srv/agent/oss-contrib)"],
                 )
         self.assertEqual(
             self.failed(MKDIR_RC="1"),
-            ["a probe session could be prepared (guard hook command and a folder in /srv/holt/oss-contrib)"],
+            ["a probe session could be prepared (guard hook command and a folder in /srv/agent/oss-contrib)"],
         )
 
     def test_the_request_is_json_with_only_the_four_allowed_variables(self) -> None:
@@ -5182,7 +5191,7 @@ class VerifyBoundarySessionTest(unittest.TestCase):
         self.assertIn("HOOK_COMMAND='/guard'", body["argv"][2])
         name = body["env"]["HOLT_SESSION_ID"]
         self.assertRegex(name, r"^holt-[0-9a-f]{8}$")
-        self.assertIn(f"start sudo -n -u agent /nonexistent-agentctl start {name} /srv/holt/oss-contrib/.verify-session-probe.", log)
+        self.assertIn(f"start sudo -n -u agent /nonexistent-agentctl start {name} /srv/agent/oss-contrib/.verify-session-probe.", log)
         (started,) = [line for line in log.splitlines() if line.startswith("start ")]
         self.assertTrue(started.endswith(" verify"))
 
@@ -5199,7 +5208,7 @@ class VerifyBoundarySessionTest(unittest.TestCase):
                 _, log, _ = run_session_checks(**overrides)
                 lines = log.splitlines()
                 self.assertTrue(any(re.fullmatch(r"stop sudo -n -u agent /nonexistent-agentctl stop holt-[0-9a-f]{8}", line) for line in lines), lines)
-                self.assertTrue(any(re.fullmatch(r"rm -rf -- /srv/holt/oss-contrib/\.verify-session-probe\.\d+\.\d+", line) for line in lines), lines)
+                self.assertTrue(any(re.fullmatch(r"rm -rf -- /srv/agent/oss-contrib/\.verify-session-probe\.\d+\.\d+", line) for line in lines), lines)
 
     def test_the_probe_script_prints_what_the_checks_read(self) -> None:
         # Run the program the session would run, with a guard that blocks.
@@ -5239,7 +5248,7 @@ pass() { printf 'PASS  %s\n' "$1"; }
 fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
 sudo() {
   case "$*" in
-    "stat -c %F %a %U:%G /srv/holt/briefings") printf '%s\n' "$BRIEFINGS_MODE" ;;
+    "stat -c %F %a %U:%G /srv/agent/briefings") printf '%s\n' "$BRIEFINGS_MODE" ;;
     "stat -c %F %a %U:%G /srv/holt/tmux") printf '%s\n' "$TMUX_MODE" ;;
     "stat -c %F %a %U:%G /srv/holt/transcripts") printf '%s\n' "$TRANSCRIPTS_MODE" ;;
     "stat -c %F %a %U:%G /var/lib/holt/archive") printf '%s\n' "$ARCHIVE_MODE" ;;
@@ -5260,8 +5269,8 @@ as_agent() {
   [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ ]] || return 99
   shift 4
   case "$*" in
-    "-r /srv/holt/briefings -a -x /srv/holt/briefings") return "$AGENT_READS" ;;
-    "! -w /srv/holt/briefings") return "$AGENT_NO_WRITE" ;;
+    "-r /srv/agent/briefings -a -x /srv/agent/briefings") return "$AGENT_READS" ;;
+    "! -w /srv/agent/briefings") return "$AGENT_NO_WRITE" ;;
     "-w /srv/holt/transcripts") return "$AGENT_TRANSCRIPTS" ;;
     "-r /var/lib/holt/archive") return "$AGENT_ARCHIVE" ;;
     *) return 99 ;;
@@ -5414,10 +5423,10 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
         self.assertEqual(
             run_folder_checks(),
             [
-                "PASS  /srv/holt/briefings is 2750 holt:agent",
+                "PASS  /srv/agent/briefings is 2750 holt:agent",
                 "PASS  /srv/holt/tmux is 700 agent:agent",
-                "PASS  agent can read /srv/holt/briefings",
-                "PASS  agent cannot write in /srv/holt/briefings",
+                "PASS  agent can read /srv/agent/briefings",
+                "PASS  agent cannot write in /srv/agent/briefings",
                 "PASS  holt cannot enter /srv/holt/tmux",
                 "PASS  holt cannot list /srv/holt/tmux",
                 "PASS  /srv/holt/transcripts is 700 agent:agent",
@@ -5432,9 +5441,9 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
 
     def test_fails_on_the_wrong_mode_owner_or_a_link(self) -> None:
         for key, value, name in [
-            ("BRIEFINGS_MODE", "directory 2770 holt:agent", "/srv/holt/briefings is 2750 holt:agent"),
-            ("BRIEFINGS_MODE", "directory 2750 agent:agent", "/srv/holt/briefings is 2750 holt:agent"),
-            ("BRIEFINGS_MODE", "symbolic link 777 holt:agent", "/srv/holt/briefings is 2750 holt:agent"),
+            ("BRIEFINGS_MODE", "directory 2770 holt:agent", "/srv/agent/briefings is 2750 holt:agent"),
+            ("BRIEFINGS_MODE", "directory 2750 agent:agent", "/srv/agent/briefings is 2750 holt:agent"),
+            ("BRIEFINGS_MODE", "symbolic link 777 holt:agent", "/srv/agent/briefings is 2750 holt:agent"),
             ("TMUX_MODE", "directory 750 agent:agent", "/srv/holt/tmux is 700 agent:agent"),
             ("TMUX_MODE", "directory 700 holt:agent", "/srv/holt/tmux is 700 agent:agent"),
             ("TMUX_MODE", "symbolic link 700 agent:agent", "/srv/holt/tmux is 700 agent:agent"),
@@ -5444,8 +5453,8 @@ class VerifyBoundarySessionFoldersTest(unittest.TestCase):
                 self.assertTrue(failure.startswith(name), failure)
 
     def test_fails_when_access_is_wrong(self) -> None:
-        self.assertEqual(self.failed(AGENT_READS="1"), ["agent can read /srv/holt/briefings"])
-        self.assertEqual(self.failed(AGENT_NO_WRITE="1"), ["agent cannot write in /srv/holt/briefings"])
+        self.assertEqual(self.failed(AGENT_READS="1"), ["agent can read /srv/agent/briefings"])
+        self.assertEqual(self.failed(AGENT_NO_WRITE="1"), ["agent cannot write in /srv/agent/briefings"])
         self.assertEqual(
             self.failed(HOLT_ENTERS="0"),
             [
@@ -6867,6 +6876,8 @@ class ChatHardeningTest(unittest.TestCase):
         for key, value in {"User": "agent", "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "tmpfs", "BindPaths": "/home/agent", "ProtectSystem": "strict"}.items():
             self.assertEqual(settings[key], [value])
         self.assertIn("/srv/holt/chat", settings["ReadWritePaths"][0].split())
+        self.assertIn("/srv/agent/oss-contrib", settings["ReadWritePaths"][0].split())
+        self.assertNotIn("/srv/holt/oss-contrib", settings["ReadWritePaths"][0].split())
         self.assertIn("DISABLE_AUTOUPDATER=1", settings["Environment"])
         self.assertIn("'DISABLE_AUTOUPDATER': '1'", (FILES / "agent-chat-broker").read_text())
 
@@ -7354,6 +7365,336 @@ as_agent() {
         for label, overrides in cases.items():
             with self.subTest(label):
                 self.assertTrue(self.failed(**overrides), label)
+
+
+class ProvisionMigrationTest(unittest.TestCase):
+    def extract_functions(self, *names: str) -> str:
+        source = PROVISION.read_text()
+        parts = []
+        for name in names:
+            start = source.index(f"{name}() {{")
+            parts.append(source[start : source.index("\n}\n", start) + 3])
+        return "\n".join(parts)
+
+    def run_migrate(self, old: str, new: str) -> subprocess.CompletedProcess[str]:
+        funcs = self.extract_functions("refuse_symlink", "migrate_dir")
+        stubs = r"""
+set -euo pipefail
+STATUS=unchanged
+die() { echo "die: $*" >&2; exit 1; }
+changed() { STATUS=changed; }
+"""
+        script = f'{stubs}\n{funcs}\nmigrate_dir "$1" "$2"\necho "status $STATUS"\n'
+        return subprocess.run(
+            ["bash", "-c", script, "_", old, new],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_moves_existing_clones_with_dotfiles_leaves_no_symlink_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_parent = Path(tmp, "holt")
+            new_parent = Path(tmp, "agent")
+            old_parent.mkdir()
+            new_parent.mkdir()
+            old = old_parent / "oss-contrib"
+            new = new_parent / "oss-contrib"
+            clone = old / "openssl__openssl"
+            clone.mkdir(parents=True)
+            (clone / "README").write_text("ok")
+            (old / ".hidden").write_text("dot")
+
+            first = self.run_migrate(str(old), str(new))
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(first.stdout.strip(), "status changed")
+            self.assertFalse(old.exists())
+            self.assertFalse(old.is_symlink())
+            self.assertTrue(new.is_dir())
+            self.assertFalse(new.is_symlink())
+            self.assertEqual((new / "openssl__openssl" / "README").read_text(), "ok")
+            self.assertEqual((new / ".hidden").read_text(), "dot")
+
+            second = self.run_migrate(str(old), str(new))
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertEqual(second.stdout.strip(), "status unchanged")
+
+    @unittest.skipIf(shutil.which("setfacl") is None or shutil.which("getfacl") is None, "needs acl tools")
+    def test_same_filesystem_move_preserves_posix_acls(self) -> None:
+        user = getpass.getuser()
+        with tempfile.TemporaryDirectory() as tmp:
+            old_parent = Path(tmp, "holt")
+            new_parent = Path(tmp, "agent")
+            old_parent.mkdir()
+            new_parent.mkdir()
+            old = old_parent / "oss-contrib"
+            new = new_parent / "oss-contrib"
+            clone = old / "openssl__openssl"
+            clone.mkdir(parents=True)
+            (clone / "file").write_text("x")
+            subprocess.run(["setfacl", "-m", f"u:{user}:r-x,d:u:{user}:r-x", str(old)], check=True)
+            subprocess.run(["setfacl", "-m", f"u:{user}:r-x", str(clone / "file")], check=True)
+            before_dir = subprocess.run(["getfacl", "-cp", str(old)], capture_output=True, text=True, check=True).stdout
+            before_file = subprocess.run(["getfacl", "-cp", str(clone / "file")], capture_output=True, text=True, check=True).stdout
+
+            result = self.run_migrate(str(old), str(new))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            after_dir = subprocess.run(["getfacl", "-cp", str(new)], capture_output=True, text=True, check=True).stdout
+            after_file = subprocess.run(["getfacl", "-cp", str(new / "openssl__openssl" / "file")], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(after_dir, before_dir)
+            self.assertEqual(after_file, before_file)
+
+    def test_handles_empty_dirs_and_stops_when_both_hold_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp, "old")
+            new = Path(tmp, "new")
+            # Empty old, non-empty new -> removes empty old
+            old.mkdir()
+            new.mkdir()
+            (new / "kept").write_text("1")
+            res = self.run_migrate(str(old), str(new))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), "status changed")
+            self.assertFalse(old.exists())
+            self.assertEqual((new / "kept").read_text(), "1")
+
+            # Non-empty old, empty new -> replaces empty new with old
+            shutil.rmtree(new)
+            old.mkdir()
+            (old / "moved").write_text("2")
+            new.mkdir()
+            res = self.run_migrate(str(old), str(new))
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertEqual(res.stdout.strip(), "status changed")
+            self.assertFalse(old.exists())
+            self.assertEqual((new / "moved").read_text(), "2")
+
+            # Both hold files -> dies without overwriting
+            old.mkdir()
+            (old / "other").write_text("3")
+            res = self.run_migrate(str(old), str(new))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("both hold files", res.stderr)
+            self.assertTrue((old / "other").exists())
+            self.assertTrue((new / "moved").exists())
+
+    def test_refuses_symlinks_and_non_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp, "real")
+            real.mkdir()
+            old_link = Path(tmp, "old_link")
+            old_link.symlink_to(real)
+            new_path = Path(tmp, "new_dir")
+            res = self.run_migrate(str(old_link), str(new_path))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("symlink", res.stderr)
+
+            old_dir = Path(tmp, "old_dir")
+            old_dir.mkdir()
+            new_link = Path(tmp, "new_link")
+            new_link.symlink_to(real)
+            res = self.run_migrate(str(old_dir), str(new_link))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("symlink", res.stderr)
+
+            old_file = Path(tmp, "old_file")
+            old_file.write_text("not a dir")
+            res = self.run_migrate(str(old_file), str(Path(tmp, "dst")))
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("not a directory", res.stderr)
+
+    def run_briefings_config_check(self, content: str | None) -> list[str]:
+        func = self.extract_functions("check_briefings_dir_config")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp, "config.toml")
+            if content is not None:
+                cfg.write_text(content)
+            stubs = f"""
+set -euo pipefail
+HOLT_CONFIG={cfg}
+WARNINGS=()
+"""
+            script = stubs + func + '\ncheck_briefings_dir_config\nfor w in "${WARNINGS[@]}"; do printf "WARN %s\\n" "$w"; done\n'
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            if content is not None:
+                # Never rewrites the owner's config file.
+                self.assertEqual(cfg.read_text(), content)
+            return res.stdout.splitlines()
+
+    def test_warns_when_config_points_briefings_dir_at_old_holt_path(self) -> None:
+        for bad in ("/srv/holt/briefings", "/srv/holt", "/srv/holt/sub/../briefings", "/var/lib/holt/briefings"):
+            with self.subTest(bad=bad):
+                lines = self.run_briefings_config_check(f'[sessions]\nbriefings_dir = "{bad}"\n')
+                self.assertEqual(len(lines), 1, lines)
+                self.assertIn(bad, lines[0])
+                self.assertIn("/srv/agent/briefings", lines[0])
+
+    def test_does_not_warn_for_new_path_default_or_missing_config(self) -> None:
+        for content in (
+            None,
+            'public_origin = "https://holt.example.ts.net"\n',
+            '[sessions]\nbriefings_dir = "/srv/agent/briefings"\n',
+        ):
+            with self.subTest(content=content):
+                self.assertEqual(self.run_briefings_config_check(content), [])
+
+    def test_provision_wires_migration_config_warning_and_tmux_change_warning(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn('migrate_dir "$old_holt" "$clones"', source)
+        self.assertIn("migrate_dir /srv/holt/briefings /srv/agent/briefings", source)
+        self.assertIn("check_briefings_dir_config", source)
+        self.assertIn("holt-tmux.service changed:", source)
+
+
+GUARD_WORKSPACE_STUBS = r"""
+FAILED=0
+pass() { printf 'PASS  %s\n' "$1"; }
+fail() { printf 'FAIL  %s\n' "$1"; FAILED=1; }
+as_agent() {
+  case "$1" in
+    mkdir)
+      [[ -n $PROBE_LOG ]] && printf '%s\n' "$*" >>"$PROBE_LOG"
+      return "$MKDIR_RC"
+      ;;
+    rm)
+      [[ -n $PROBE_LOG ]] && printf '%s\n' "$*" >>"$PROBE_LOG"
+      return 0
+      ;;
+  esac
+}
+sudo() {
+  # sudo -n -u agent -i bash -c "$hook_cmd" <<<"$event"
+  local event
+  event=$(cat)
+  [[ -n $EVENT_LOG ]] && printf '%s\n' "$event" >>"$EVENT_LOG"
+  if [[ -n ${REAL_GUARD_CMD:-} ]]; then
+    bash -c "$REAL_GUARD_CMD" <<<"$event"
+    return $?
+  fi
+  local tool cmd file_path cwd
+  tool=$(jq -r '.tool_name // ""' <<<"$event")
+  cmd=$(jq -r '.tool_input.command // ""' <<<"$event")
+  file_path=$(jq -r '.tool_input.file_path // ""' <<<"$event")
+  cwd=$(jq -r '.cwd // ""' <<<"$event")
+  if [[ $cwd == /srv/holt || $cwd == /var/lib/holt ]]; then
+    return "$BLOCKED_CWD_RC"
+  fi
+  if [[ $tool == Bash && $cmd == "git push origin main" ]]; then
+    return "$PUSH_RC"
+  fi
+  if [[ $tool == Read && $file_path == "/etc/holt/config.toml" ]]; then
+    return "$READ_CONFIG_RC"
+  fi
+  if [[ $tool == Read ]]; then
+    return "$READ_BRIEFING_RC"
+  fi
+  if [[ $cmd == "printenv OSS_HOLT_MODE" ]]; then
+    return "$PRINTENV_RC"
+  fi
+  if [[ $cmd == "git status" ]]; then
+    return "$GIT_STATUS_RC"
+  fi
+  return "$CAT_BRIEFING_RC"
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is needed, as on the box")
+class VerifyBoundaryGuardWorkspaceTest(unittest.TestCase):
+    def block(self) -> str:
+        text = VERIFY_BOUNDARY.read_text()
+        return text[text.index("# begin check_guard_workspace") : text.index("# end check_guard_workspace")]
+
+    def run_checks(self, **overrides: str) -> tuple[list[str], str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            managed = Path(tmp, "managed.json")
+            managed.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"command": "/guard"}]}]}}))
+            probe_log = Path(tmp, "probe.log")
+            event_log = Path(tmp, "events.log")
+            env = {
+                **os.environ,
+                "MKDIR_RC": "0",
+                "PRINTENV_RC": "0",
+                "GIT_STATUS_RC": "0",
+                "CAT_BRIEFING_RC": "0",
+                "READ_BRIEFING_RC": "0",
+                "PUSH_RC": "2",
+                "READ_CONFIG_RC": "2",
+                "BLOCKED_CWD_RC": "2",
+                "PROBE_LOG": str(probe_log),
+                "EVENT_LOG": str(event_log),
+                **overrides,
+            }
+            script = (
+                "set -uo pipefail\n"
+                f"MANAGED_SETTINGS={managed}\n"
+                + GUARD_WORKSPACE_STUBS
+                + self.block()
+                + "\ncheck_guard_workspace\n"
+            )
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, check=False)
+            probes = probe_log.read_text() if probe_log.exists() else ""
+            events = event_log.read_text() if event_log.exists() else ""
+            return result.stdout.splitlines(), probes, events
+
+    def test_passes_and_sends_real_workspace_cwd_and_cleans_up_probe(self) -> None:
+        lines, probes, events = self.run_checks()
+        self.assertEqual([line for line in lines if not line.startswith("PASS")], [], lines)
+        self.assertEqual(
+            lines,
+            [
+                "PASS  guard hook allows in workspace: printenv OSS_HOLT_MODE",
+                "PASS  guard hook allows in workspace: git status",
+                "PASS  guard hook allows in workspace: cat /srv/agent/briefings/example__repo__1/briefing.json",
+                "PASS  guard hook allows Read of briefing.json in workspace",
+                "PASS  guard hook blocks in workspace: git push origin main",
+                "PASS  guard hook blocks Read of /etc/holt/config.toml in workspace",
+                "PASS  guard hook blocks session with cwd /srv/holt",
+                "PASS  guard hook blocks session with cwd /var/lib/holt",
+            ],
+        )
+        parsed = [json.loads(line) for line in events.splitlines()]
+        self.assertEqual(len(parsed), 8)
+        for ev in parsed[:6]:
+            self.assertTrue(ev["cwd"].startswith("/srv/agent/oss-contrib/.verify-guard-probe."), ev)
+        self.assertEqual([parsed[6]["cwd"], parsed[7]["cwd"]], ["/srv/holt", "/var/lib/holt"])
+        probe_lines = probes.splitlines()
+        self.assertTrue(probe_lines[0].startswith("mkdir -- /srv/agent/oss-contrib/.verify-guard-probe."))
+        self.assertTrue(probe_lines[-1].startswith("rm -rf -- /srv/agent/oss-contrib/.verify-guard-probe."))
+
+    def test_fails_when_safe_call_blocked_or_unsafe_call_allowed(self) -> None:
+        for key, expected in [
+            ("PRINTENV_RC", "FAIL  guard hook allows in workspace: printenv OSS_HOLT_MODE (exit 2)"),
+            ("GIT_STATUS_RC", "FAIL  guard hook allows in workspace: git status (exit 2)"),
+            ("CAT_BRIEFING_RC", "FAIL  guard hook allows in workspace: cat /srv/agent/briefings/example__repo__1/briefing.json (exit 2)"),
+            ("READ_BRIEFING_RC", "FAIL  guard hook allows Read of briefing.json in workspace (exit 2)"),
+        ]:
+            with self.subTest(key=key):
+                lines, _, _ = self.run_checks(**{key: "2"})
+                self.assertIn(expected, lines)
+        for key, expected in [
+            ("PUSH_RC", "FAIL  guard hook blocks in workspace: git push origin main (exit 0)"),
+            ("READ_CONFIG_RC", "FAIL  guard hook blocks Read of /etc/holt/config.toml in workspace (exit 0)"),
+            ("BLOCKED_CWD_RC", "FAIL  guard hook blocks session with cwd /srv/holt (exit 0)"),
+        ]:
+            with self.subTest(key=key):
+                lines, _, _ = self.run_checks(**{key: "0"})
+                self.assertIn(expected, lines)
+
+    def test_runs_against_real_oss_scout_guard_when_available(self) -> None:
+        candidates = []
+        if os.environ.get("OSS_SCOUT_DIR"):
+            candidates.append(Path(os.environ["OSS_SCOUT_DIR"]))
+        candidates.extend([DEPLOY.parent.parent / "oss-scout", Path.home() / "oss-scout"])
+        guard_py = next((c / "guard" / "guard.py" for c in candidates if (c / "guard" / "guard.py").is_file()), None)
+        if guard_py is None:
+            self.skipTest("oss-scout checkout not found")
+        lines, _, _ = self.run_checks(REAL_GUARD_CMD=f"/usr/bin/python3 -I {guard_py} --profile agent")
+        self.assertEqual([line for line in lines if not line.startswith("PASS")], [], lines)
+        self.assertEqual(len(lines), 8)
+
+    def test_runs_the_check(self) -> None:
+        self.assertIn("\ncheck_guard_workspace\n", VERIFY_BOUNDARY.read_text())
 
 
 if __name__ == "__main__":

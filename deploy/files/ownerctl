@@ -137,7 +137,7 @@ def set_no_new_privs() -> None:
 
 # Where the clones are. The request names one of them and never the folder they
 # are in; only a test that imports this file can change it.
-CLONE_ROOT = "/srv/holt/oss-contrib"
+CLONE_ROOT = "/srv/agent/oss-contrib"
 # The read-only checkout that holds the text checker, root's.
 SCOUT_DIR = "/opt/oss-scout"
 # The users that may own SCOUT_DIR and its `scout` folder. Only a test that

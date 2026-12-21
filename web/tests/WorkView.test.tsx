@@ -102,8 +102,8 @@ const answer = (status: number, body: unknown): Response =>
 const SHELL_OK = {
   unix_user: "aadi",
   max_session_age_hours: 12,
-  clone_path: "/srv/holt/oss-contrib/o__r",
-  clones: [{ repo: "o/r", path: "/srv/holt/oss-contrib/o__r" }],
+  clone_path: "/srv/agent/oss-contrib/o__r",
+  clones: [{ repo: "o/r", path: "/srv/agent/oss-contrib/o__r" }],
 };
 
 interface Server {
@@ -468,7 +468,7 @@ describe("work view: publish", () => {
     branch: "fix/list",
     base_branch: "main",
     head: "a".repeat(40),
-    clone_path: "/srv/holt/oss-contrib/o__r",
+    clone_path: "/srv/agent/oss-contrib/o__r",
     ready: true,
     blockers: [],
     commits: ["abc1234 Guard the empty list"],
@@ -537,9 +537,9 @@ describe("work view: the owner shell tab", () => {
     );
     expect(server.gets).toContain(`/api/owner-shell?sessionId=${ID}`);
     const note = banner.closest("[role=note]")?.textContent ?? "";
-    expect(note).toContain("o/r: /srv/holt/oss-contrib/o__r");
+    expect(note).toContain("o/r: /srv/agent/oss-contrib/o__r");
     expect(note).toContain(
-      "holtgit -C /srv/holt/oss-contrib/o__r push https://github.com/<you>/<repo> <branch>",
+      "holtgit -C /srv/agent/oss-contrib/o__r push https://github.com/<you>/<repo> <branch>",
     );
     // The agent's terminal stays attached behind the shell.
     expect(paths()).toEqual([AGENT, SHELL]);
@@ -575,11 +575,11 @@ describe("work view: the owner shell tab", () => {
           clones: [
             {
               repo: "o/r",
-              path: "/srv/holt/oss-contrib/o__r",
+              path: "/srv/agent/oss-contrib/o__r",
               findings: [
                 {
                   kind: "hook",
-                  path: "/srv/holt/oss-contrib/o__r/.git/hooks/pre-push",
+                  path: "/srv/agent/oss-contrib/o__r/.git/hooks/pre-push",
                   detail: "an executable hook",
                 },
               ],

@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute } from "node:path";
+import { isAbsolute, posix } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
 import { PROVIDER_NAME_RE } from "@holt/shared";
 import { z } from "zod";
@@ -209,6 +209,27 @@ function wholeNumber(label: string, min: number, max: number): z.ZodNumber {
     .max(max, { error: message });
 }
 
+/** Where exported session briefings live by default: outside `/srv/holt`, which the agent guard blocks. */
+export const DEFAULT_BRIEFINGS_DIR = "/srv/agent/briefings";
+
+/** Holt's own folders that `guard.py --profile agent` blocks the agent from reading. */
+const GUARDED_HOLT_ROOTS = [
+  "/srv/holt",
+  "/var/lib/holt",
+  "/etc/holt",
+  "/run/holt",
+  "/var/run/holt",
+  "/run/credentials",
+  "/var/run/credentials",
+] as const;
+
+function isInsideGuardedHoltRoot(value: string): boolean {
+  const normalized = posix.normalize(value.replace(/^\/+/, "/"));
+  return GUARDED_HOLT_ROOTS.some(
+    (root) => normalized === root || normalized.startsWith(`${root}/`),
+  );
+}
+
 const sessionsSchema = z.strictObject({
   /** Agent sessions that may be active at once. */
   max_sessions: wholeNumber("of sessions", 1, 32).default(3),
@@ -219,7 +240,11 @@ const sessionsSchema = z.strictObject({
   /** How long an agent's request for approval waits for the owner before it is denied. */
   approval_timeout_minutes: wholeNumber("of minutes", 1, 1440).default(30),
   /** Where the briefings of started sessions are exported. Holt writes, agent reads. */
-  briefings_dir: absolutePath("briefings_dir").default("/srv/holt/briefings"),
+  briefings_dir: absolutePath("briefings_dir")
+    .refine((value) => !isInsideGuardedHoltRoot(value), {
+      error: `must not be inside Holt's guarded folders (the agent guard blocks reads there); use ${DEFAULT_BRIEFINGS_DIR}`,
+    })
+    .default(DEFAULT_BRIEFINGS_DIR),
   /** Redacted transcripts, gzip, mode 0600. Holt writes; agent cannot read this tree. */
   archive_dir: absolutePath("archive_dir").default("/var/lib/holt/archive"),
   poll_interval_ms: wholeNumber("of milliseconds", 250, 60_000).default(2000),
