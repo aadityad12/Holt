@@ -1227,7 +1227,7 @@ class VerifyBoundaryPublishTest(unittest.TestCase):
         block = source[start : source.index("# end check_publish", start)]
         helpers = "FAILED=0\n" + "".join(
             re.search(rf"^{name}\(\).*?(?:^\}}\n|\}}\n)", source, re.MULTILINE | re.DOTALL).group(0)
-            for name in ["pass", "fail", "expect_ok", "expect_fail"]
+            for name in ["pass", "fail", "expect_ok", "expect_fail", "as_agent_test", "as_holt_test"]
         )
         stubs = r"""
 set -uo pipefail
@@ -1247,18 +1247,22 @@ sudo() {
   esac
 }
 as_agent() {
+  if [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ && $5 == -w ]]; then
+    return "$STUB_SCOUT_AGENT_W_RC"
+  fi
   case "$*" in
     *" sudo -n -u "*) echo "$STUB_AGENT_SUDO_OUT"; return "$STUB_AGENT_SUDO_RC" ;;
     *"ownerctl publish"*) return "$STUB_AGENT_CTL_RC" ;;
-    "test -w "*) return "$STUB_SCOUT_AGENT_W_RC" ;;
     *) return "$STUB_AGENT_READ_RC" ;;
   esac
 }
 as_holt() {
+  if [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ && $5 == -w ]]; then
+    return "$STUB_SCOUT_HOLT_W_RC"
+  fi
   case "$*" in
     "sudo -n -l -u aadi /usr/local/libexec/holt/ownerctl publish") return "$STUB_HOLT_PUBLISH_RC" ;;
     "sudo -n -l -u aadi /usr/local/libexec/holt/ownerctl publish extra") return "$STUB_HOLT_EXTRA_RC" ;;
-    "test -w "*) return "$STUB_SCOUT_HOLT_W_RC" ;;
     *) return "$STUB_HOLT_READ_RC" ;;
   esac
 }
