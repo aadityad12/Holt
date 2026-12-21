@@ -24,7 +24,7 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
 
 ## 3. Trust boundaries
 
-The Unix-socket deployment (production requires `tailscale serve` with `unix:` support; a `127.0.0.1` listener is refused in production because local processes could forge the identity headers there and only the pairing cookie would remain). Dashed arrows mark what the untrusted `agent` user starts: the hook and permission request socket (`agent.sock`) and the outbound network (`Internet`) are both built. They do not mean planned. Only a label that says planned (the per-session Podman runtime, #29) is not built.
+The Unix-socket deployment (production requires `tailscale serve` with `unix:` support; a `127.0.0.1` listener is refused in production because local processes could forge the identity headers there and only the pairing cookie would remain). Dashed arrows mark what the untrusted `agent` user starts: the hook and permission request socket (`agent.sock`) and the outbound network (`Internet`) are both built. They do not mean planned. Only a label that says planned (the per-session Podman runtime, #29) is not built. The `__Host-holt_session` cookie uses `SameSite=Lax` (with `HttpOnly`, `Secure`, and `Path=/`) rather than `Strict` so installed Android home-screen launches still send it on top-level `GET /` navigations, while exact `Origin` checks on every non-GET request and WebSocket upgrade keep CSRF blocked (`server/src/auth/sessions.ts`, `server/tests/boundaries/auth.test.ts`).
 
 ```mermaid
 flowchart TD

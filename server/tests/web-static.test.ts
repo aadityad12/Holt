@@ -270,6 +270,24 @@ describe("Server static asset and SPA serving", () => {
         expectSecurityHeaders(res, url);
       }
 
+      const topLevelNav = await request({
+        url: "/",
+        headers: {
+          cookie,
+          accept: "text/html,*/*;q=0.8",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          "sec-fetch-site": "cross-site",
+        },
+      });
+      expect(topLevelNav.statusCode).toBe(200);
+      expect(topLevelNav.headers["location"]).toBeUndefined();
+      expect(topLevelNav.headers["content-type"]).toBe("text/html; charset=utf-8");
+      expect(topLevelNav.body).toContain(
+        '<script type="module" src="/assets/index-abc123.js"></script>',
+      );
+      expectSecurityHeaders(topLevelNav, "top-level GET /");
+
       const getRoot = await request({ url: "/", headers: { cookie } });
       const headRoot = await request({
         method: "HEAD",

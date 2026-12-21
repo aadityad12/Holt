@@ -41,11 +41,16 @@ export function sessionIsLive(row: SessionRow, nowMs: number): boolean {
   );
 }
 
-/** The `Set-Cookie` value for a new session secret. */
+/**
+ * The `Set-Cookie` value for a new session secret.
+ * Uses `SameSite=Lax` so installed Android home-screen launches (which Chrome
+ * treats as cross-site top-level navigations) still send the cookie on `GET /`;
+ * CSRF is blocked by requiring exact `Origin` on non-GET requests and WebSocket upgrades.
+ */
 export function sessionCookie(secret: string): string {
   return (
     `${SESSION_COOKIE}=${secret}; Max-Age=${Math.floor(SESSION_ABSOLUTE_MS / 1000)}; ` +
-    "Path=/; HttpOnly; Secure; SameSite=Strict"
+    "Path=/; HttpOnly; Secure; SameSite=Lax"
   );
 }
 
