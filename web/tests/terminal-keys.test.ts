@@ -12,6 +12,7 @@ describe("terminal extra keys and sticky modifiers", () => {
     expect(EXTRA_KEYS.map((k) => k.id)).toEqual([
       "esc",
       "tab",
+      "ctrl-c",
       "up",
       "down",
       "left",
@@ -30,6 +31,7 @@ describe("terminal extra keys and sticky modifiers", () => {
   it.each<[ExtraKeyId, string]>([
     ["esc", "\u001b"],
     ["tab", "\t"],
+    ["ctrl-c", "\u0003"],
     ["up", "\u001b[A"],
     ["down", "\u001b[B"],
     ["right", "\u001b[C"],
@@ -60,6 +62,7 @@ describe("terminal extra keys and sticky modifiers", () => {
     expect(keySequence("left", { ctrl: false, alt: true })).toBe("\u001b[1;3D");
     expect(keySequence("pageup", { ctrl: true, alt: true })).toBe("\u001b[5;7~");
     expect(keySequence("esc", { ctrl: false, alt: true })).toBe("\u001b\u001b");
+    expect(keySequence("ctrl-c", { ctrl: true, alt: true })).toBe("\u0003");
   });
 
   it("applies sticky Ctrl and Alt to typed characters and leaves pastes untouched", () => {

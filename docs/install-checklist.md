@@ -68,9 +68,9 @@ Run every step separately in Chrome (named `mac-chrome`) and Safari (named
 2. Check the icon shape is clean and the maskable icon is not awkwardly cropped.
 3. Open an active terminal (from **Picks** or `/work/<sessionId>`). Type with
    Gboard or your keyboard; check the extra keys row is visible above it,
-   **Esc**, **Tab**, arrows, and **Ctrl-C** (tap sticky **Ctrl** in the extra
-   keys row, then type `c`) work, and neither the terminal nor the page is
-   hidden by the keyboard.
+   **Esc**, **Tab**, **^C**, arrows, and sticky **Ctrl-C** (tap sticky **Ctrl**
+   in the extra keys row, then type `c`) work, and neither the terminal nor the
+   page is hidden by the keyboard.
 4. Open the same session on the laptop and click **Fit to my screen** so the
    laptop holds control and the phone shows `Size set by another screen`. Rotate
    the phone between portrait and landscape and confirm the laptop terminal size

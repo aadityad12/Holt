@@ -11,6 +11,7 @@ import {
 } from "./connection.js";
 import { TerminalStreamSanitizer } from "./guards.js";
 import { createEngine, type TerminalEngine } from "./engine.js";
+import { createStickyImeBridge, type StickyImeBridge } from "./ime.js";
 import {
   applyModifiers,
   EXTRA_KEYS,
@@ -88,6 +89,7 @@ export function TerminalView({
 }: TerminalViewProps) {
   const screenRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<TerminalEngine | undefined>(undefined);
+  const imeBridgeRef = useRef<StickyImeBridge | undefined>(undefined);
   const connectionRef = useRef<TerminalConnection | undefined>(undefined);
   const controllerRef = useRef(false);
   const modsRef = useRef<ModifierState>(NO_MODIFIERS);
@@ -194,12 +196,24 @@ export function TerminalView({
     connectionRef.current = connection;
 
     const typed = term.onData((data) => {
+      // Multi-char input (such as a paste) passes through applyModifiers unchanged;
+      // the sticky latch is still cleared so it does not linger onto a later key.
       const next = applyModifiers(data, modsRef.current);
       if (modsRef.current.ctrl || modsRef.current.alt) {
         updateMods(NO_MODIFIERS);
       }
       sendInput(next);
     });
+    const imeBridge = createStickyImeBridge({
+      container: screen,
+      getTextarea: () => term.textarea,
+      getModifiers: () => modsRef.current,
+      clearModifiers: () => {
+        updateMods(NO_MODIFIERS);
+      },
+      sendInput,
+    });
+    imeBridgeRef.current = imeBridge;
     const typedBinary = term.onBinary((data) => {
       // A string of bytes (mouse reports): one char is one byte.
       const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff);
@@ -231,6 +245,8 @@ export function TerminalView({
       if (pending !== undefined) {
         clearTimeout(pending);
       }
+      imeBridge.dispose();
+      imeBridgeRef.current = undefined;
       typed.dispose();
       typedBinary.dispose();
       connection.close();
@@ -249,7 +265,11 @@ export function TerminalView({
   };
 
   const toggle = (modifier: Modifier): void => {
-    updateMods({ ...modsRef.current, [modifier]: !modsRef.current[modifier] });
+    const enabling = !modsRef.current[modifier];
+    if (enabling) {
+      imeBridgeRef.current?.prepareForModifier();
+    }
+    updateMods({ ...modsRef.current, [modifier]: enabling });
     engineRef.current?.term.focus();
   };
 
@@ -329,7 +349,7 @@ export function TerminalView({
       </div>
       <div className="terminal-screen" ref={screenRef} />
       <div className="terminal-keys" role="toolbar" aria-label="Extra keys">
-        {EXTRA_KEYS.slice(0, 2).map((key) => (
+        {EXTRA_KEYS.slice(0, 3).map((key) => (
           <button
             key={key.id}
             type="button"
@@ -359,7 +379,7 @@ export function TerminalView({
             {modifier === "ctrl" ? "Ctrl" : "Alt"}
           </button>
         ))}
-        {EXTRA_KEYS.slice(2).map((key) => (
+        {EXTRA_KEYS.slice(3).map((key) => (
           <button
             key={key.id}
             type="button"

@@ -8,7 +8,7 @@ import {
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SocketLike, TimerApi } from "../src/terminal/connection.js";
-import type { TerminalEngine, TerminalPort } from "../src/terminal/engine.js";
+import { createEngine, type TerminalEngine, type TerminalPort } from "../src/terminal/engine.js";
 import { TerminalView } from "../src/terminal/TerminalView.js";
 
 class FakeSocket implements SocketLike {
@@ -414,6 +414,7 @@ describe("TerminalView", () => {
     expect(altBtn.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(screen.getByRole("button", { name: "Tab" }));
+    fireEvent.click(screen.getByRole("button", { name: "Control C" }));
     fireEvent.click(screen.getByRole("button", { name: "Page up" }));
     fireEvent.click(screen.getByRole("button", { name: "Page down" }));
     fireEvent.click(screen.getByRole("button", { name: "Pipe" }));
@@ -422,7 +423,386 @@ describe("TerminalView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Dash" }));
 
     expect(sock.sentInputText).toBe(
-      "\u001b\u0003\u001b[A\u001b[B\u001b[D\u001b[C\u001bOA\u001bx\t\u001b[5~\u001b[6~|~/-",
+      "\u001b\u0003\u001b[A\u001b[B\u001b[D\u001b[C\u001bOA\u001bx\t\u0003\u001b[5~\u001b[6~|~/-",
     );
+  });
+
+  it("places the dedicated ^C key right after Esc and Tab and sends 0x03 directly", () => {
+    const sockets: FakeSocket[] = [];
+    const fakeEngine = createFakeEngine();
+
+    render(
+      <TerminalView
+        sessionId="holt-0a1b2c3d"
+        createEngine={() => fakeEngine.engine}
+        socketFactory={() => {
+          const s = new FakeSocket();
+          sockets.push(s);
+          return s;
+        }}
+        copyText={vi.fn(async () => {})}
+      />,
+    );
+
+    const sock = sockets[0]!;
+    act(() => {
+      sock.serverMessage({
+        type: "hello",
+        cols: 80,
+        rows: 24,
+        controller: true,
+        seq: 0,
+        wrapped: false,
+      });
+    });
+
+    const toolbar = screen.getByRole("toolbar", { name: "Extra keys" });
+    const labels = [...toolbar.querySelectorAll("button")].map((btn) => btn.textContent);
+    expect(labels.slice(0, 5)).toEqual(["Esc", "Tab", "^C", "Ctrl", "Alt"]);
+
+    const ctrlCBtn = screen.getByRole("button", { name: "Control C" });
+    expect(ctrlCBtn.textContent).toBe("^C");
+    fireEvent.click(ctrlCBtn);
+    expect(sock.sentInputText).toBe("\u0003");
+  });
+
+  describe("Android IME composition and sticky modifiers with real xterm", () => {
+    const originalMatchMedia = window.matchMedia;
+
+    function installMatchMediaStub() {
+      Object.defineProperty(window, "matchMedia", {
+        configurable: true,
+        writable: true,
+        value: (query: string) => ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        }),
+      });
+    }
+
+    afterEach(() => {
+      if (originalMatchMedia === undefined) {
+        Reflect.deleteProperty(window, "matchMedia");
+      } else {
+        Object.defineProperty(window, "matchMedia", {
+          configurable: true,
+          writable: true,
+          value: originalMatchMedia,
+        });
+      }
+    });
+
+    function renderRealTerminal() {
+      installMatchMediaStub();
+      const sockets: FakeSocket[] = [];
+      const rendered = render(
+        <TerminalView
+          sessionId="holt-0a1b2c3d"
+          createEngine={createEngine}
+          socketFactory={() => {
+            const s = new FakeSocket();
+            sockets.push(s);
+            return s;
+          }}
+          copyText={vi.fn(async () => {})}
+        />,
+      );
+      const sock = sockets[0]!;
+      act(() => {
+        sock.serverMessage({
+          type: "hello",
+          cols: 80,
+          rows: 24,
+          controller: true,
+          seq: 0,
+          wrapped: false,
+        });
+      });
+      const textarea = rendered.container.querySelector<HTMLTextAreaElement>(
+        "textarea.xterm-helper-textarea",
+      );
+      expect(textarea).not.toBeNull();
+      return { ...rendered, sock, textarea: textarea! };
+    }
+
+    function dispatchKey229(textarea: HTMLTextAreaElement, type: "keydown" | "keyup") {
+      const event = new KeyboardEvent(type, {
+        key: "Unidentified",
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(event, "keyCode", { value: 229 });
+      Object.defineProperty(event, "which", { value: 229 });
+      textarea.dispatchEvent(event);
+    }
+
+    function dispatchComposition(
+      textarea: HTMLTextAreaElement,
+      type: "compositionstart" | "compositionupdate" | "compositionend",
+      data: string,
+    ) {
+      const event =
+        typeof CompositionEvent === "function"
+          ? new CompositionEvent(type, { data, bubbles: true, cancelable: true })
+          : Object.assign(new Event(type, { bubbles: true, cancelable: true }), { data });
+      textarea.dispatchEvent(event);
+    }
+
+    function dispatchInput(
+      textarea: HTMLTextAreaElement,
+      inputType: string,
+      data: string,
+      isComposing: boolean,
+    ) {
+      const event = new InputEvent("input", {
+        inputType,
+        data,
+        isComposing,
+        bubbles: true,
+        composed: true,
+      });
+      textarea.dispatchEvent(event);
+    }
+
+    function flushZeroTimers(): Promise<void> {
+      return new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+    }
+
+    it("applies sticky Ctrl to an active Gboard composition without waiting for compositionend", async () => {
+      const { container, sock, textarea } = renderRealTerminal();
+      const ctrlBtn = screen.getByRole("button", { name: "Ctrl" });
+
+      fireEvent.click(ctrlBtn);
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("true");
+
+      // Gboard with predictive text: keydown 229 -> compositionstart -> compositionupdate("c") ->
+      // insertCompositionText input -> keyup 229, with NO compositionend while suggestions stay up.
+      act(() => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "c";
+        dispatchComposition(textarea, "compositionupdate", "c");
+        dispatchInput(textarea, "insertCompositionText", "c", true);
+        dispatchKey229(textarea, "keyup");
+      });
+
+      expect(sock.sentInputText).toBe("\u0003");
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(textarea.value).toBe("");
+      const compositionView = container.querySelector(".composition-view");
+      expect(compositionView?.classList.contains("active")).toBe(false);
+
+      // Even after xterm's setTimeout(0) timers and a later compositionend, no literal 'c' leaks.
+      await act(async () => {
+        await flushZeroTimers();
+        dispatchComposition(textarea, "compositionend", "c");
+        await flushZeroTimers();
+      });
+      expect(sock.sentInputText).toBe("\u0003");
+    });
+
+    it("handles repeated sticky Ctrl+c without compositionend and subsequent normal Gboard typing", async () => {
+      const { sock, textarea } = renderRealTerminal();
+      const ctrlBtn = screen.getByRole("button", { name: "Ctrl" });
+
+      // First Ctrl+c (no compositionend fired by Chromium after textarea.value = "")
+      fireEvent.click(ctrlBtn);
+      act(() => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "c";
+        dispatchComposition(textarea, "compositionupdate", "c");
+        dispatchInput(textarea, "insertCompositionText", "c", true);
+        dispatchKey229(textarea, "keyup");
+      });
+
+      // Second Ctrl+c (e.g. pressing Ctrl-C twice to exit)
+      fireEvent.click(ctrlBtn);
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("true");
+      act(() => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "c";
+        dispatchComposition(textarea, "compositionupdate", "c");
+        dispatchInput(textarea, "insertCompositionText", "c", true);
+        dispatchKey229(textarea, "keyup");
+      });
+
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("false");
+      expect(sock.sentInputText).toBe("\u0003\u0003");
+
+      // Normal unmodified Gboard composition afterwards still works via xterm.
+      await act(async () => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "hi";
+        dispatchComposition(textarea, "compositionupdate", "hi");
+        dispatchInput(textarea, "insertCompositionText", "hi", true);
+        dispatchComposition(textarea, "compositionend", "hi");
+        dispatchKey229(textarea, "keyup");
+        await flushZeroTimers();
+      });
+      expect(sock.sentInputText).toBe("\u0003\u0003hi");
+    });
+
+    it("applies sticky Alt to an active Gboard composition and clears the latch", async () => {
+      const { sock, textarea } = renderRealTerminal();
+      const altBtn = screen.getByRole("button", { name: "Alt" });
+
+      fireEvent.click(altBtn);
+      expect(altBtn.getAttribute("aria-pressed")).toBe("true");
+
+      act(() => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "x";
+        dispatchComposition(textarea, "compositionupdate", "x");
+        dispatchInput(textarea, "insertCompositionText", "x", true);
+        dispatchKey229(textarea, "keyup");
+      });
+
+      expect(sock.sentInputText).toBe("\u001bx");
+      expect(altBtn.getAttribute("aria-pressed")).toBe("false");
+      await act(async () => {
+        await flushZeroTimers();
+      });
+      expect(sock.sentInputText).toBe("\u001bx");
+    });
+
+    it("applies sticky Ctrl to non-composition Android keyCode-229 insertText input", async () => {
+      const { sock, textarea } = renderRealTerminal();
+      const ctrlBtn = screen.getByRole("button", { name: "Ctrl" });
+
+      fireEvent.click(ctrlBtn);
+      act(() => {
+        dispatchKey229(textarea, "keydown");
+        textarea.value = "[";
+        dispatchInput(textarea, "insertText", "[", false);
+        dispatchKey229(textarea, "keyup");
+      });
+
+      expect(sock.sentInputText).toBe("\u001b");
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("false");
+      await act(async () => {
+        await flushZeroTimers();
+      });
+      expect(sock.sentInputText).toBe("\u001b");
+    });
+
+    it("flushes an in-progress composition when latching sticky Ctrl mid-word", async () => {
+      const { container, sock, textarea } = renderRealTerminal();
+      const ctrlBtn = screen.getByRole("button", { name: "Ctrl" });
+
+      // User typed "foo" on Gboard and it is still composing.
+      act(() => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "foo";
+        dispatchComposition(textarea, "compositionupdate", "foo");
+        dispatchInput(textarea, "insertCompositionText", "foo", true);
+        dispatchKey229(textarea, "keyup");
+      });
+      expect(sock.sentInputText).toBe("");
+
+      // User latches Ctrl, then types 'c'.
+      fireEvent.click(ctrlBtn);
+      expect(sock.sentInputText).toBe("foo");
+      expect(container.querySelector(".composition-view")?.classList.contains("active")).toBe(
+        false,
+      );
+
+      act(() => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "c";
+        dispatchComposition(textarea, "compositionupdate", "c");
+        dispatchInput(textarea, "insertCompositionText", "c", true);
+        dispatchKey229(textarea, "keyup");
+      });
+
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("false");
+      await act(async () => {
+        await flushZeroTimers();
+      });
+      expect(sock.sentInputText).toBe("foo\u0003");
+    });
+
+    it("leaves multi-char pastes untouched and releases the sticky Ctrl latch", async () => {
+      const { sock, textarea } = renderRealTerminal();
+      const ctrlBtn = screen.getByRole("button", { name: "Ctrl" });
+
+      // 1. Clipboard paste event with Ctrl latched.
+      fireEvent.click(ctrlBtn);
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("true");
+      act(() => {
+        const pasteEvent = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(pasteEvent, "clipboardData", {
+          value: { getData: () => "git status" },
+        });
+        textarea.dispatchEvent(pasteEvent);
+      });
+      expect(sock.sentInputText).toBe("git status");
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("false");
+
+      // 2. Multi-char IME composition (e.g. Gboard clipboard chip or swipe) with Ctrl latched.
+      fireEvent.click(ctrlBtn);
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("true");
+      await act(async () => {
+        dispatchKey229(textarea, "keydown");
+        dispatchComposition(textarea, "compositionstart", "");
+        textarea.value = "ls -la";
+        dispatchComposition(textarea, "compositionupdate", "ls -la");
+        dispatchInput(textarea, "insertCompositionText", "ls -la", true);
+        await flushZeroTimers();
+        dispatchComposition(textarea, "compositionend", "ls -la");
+        dispatchKey229(textarea, "keyup");
+        await flushZeroTimers();
+      });
+      expect(sock.sentInputText).toBe("git statusls -la");
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("false");
+    });
+
+    it("keeps desktop keyboard input working with and without sticky Ctrl", () => {
+      const { sock, textarea } = renderRealTerminal();
+      const ctrlBtn = screen.getByRole("button", { name: "Ctrl" });
+
+      // Sticky Ctrl + desktop 'c' keydown (keyCode 67).
+      fireEvent.click(ctrlBtn);
+      act(() => {
+        const keyEvent = new KeyboardEvent("keydown", {
+          key: "c",
+          code: "KeyC",
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(keyEvent, "keyCode", { value: 67 });
+        Object.defineProperty(keyEvent, "which", { value: 67 });
+        textarea.dispatchEvent(keyEvent);
+      });
+      expect(sock.sentInputText).toBe("\u0003");
+      expect(ctrlBtn.getAttribute("aria-pressed")).toBe("false");
+
+      // Plain desktop 'a' without sticky modifiers.
+      act(() => {
+        const keyEvent = new KeyboardEvent("keydown", {
+          key: "a",
+          code: "KeyA",
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(keyEvent, "keyCode", { value: 65 });
+        Object.defineProperty(keyEvent, "which", { value: 65 });
+        textarea.dispatchEvent(keyEvent);
+      });
+      expect(sock.sentInputText).toBe("\u0003a");
+    });
   });
 });
