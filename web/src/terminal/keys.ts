@@ -2,6 +2,7 @@
 export type ExtraKeyId =
   | "esc"
   | "tab"
+  | "ctrl-c"
   | "up"
   | "down"
   | "left"
@@ -34,6 +35,7 @@ export interface ExtraKeyDef {
 export const EXTRA_KEYS: readonly ExtraKeyDef[] = [
   { id: "esc", label: "Esc", name: "Escape" },
   { id: "tab", label: "Tab", name: "Tab" },
+  { id: "ctrl-c", label: "^C", name: "Control C" },
   { id: "up", label: "↑", name: "Arrow up" },
   { id: "down", label: "↓", name: "Arrow down" },
   { id: "left", label: "←", name: "Arrow left" },
@@ -84,6 +86,9 @@ export function keySequence(
   mods: ModifierState = NO_MODIFIERS,
   applicationCursor = false,
 ): string {
+  if (key === "ctrl-c") {
+    return "\u0003";
+  }
   const literal = LITERAL[key];
   if (literal !== undefined) {
     if (mods.ctrl && literal.length === 1 && literal !== "\u001b" && literal !== "\t") {

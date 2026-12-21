@@ -22,6 +22,8 @@ export type TerminalPort = Pick<
   | "onSelectionChange"
   | "dispose"
 > & {
+  /** Underlying xterm helper textarea, available after `open`. */
+  readonly textarea?: HTMLTextAreaElement | undefined;
   /** The program switched the cursor keys to `ESC O A` (DECCKM). */
   applicationCursorKeys(): boolean;
 };
@@ -53,6 +55,9 @@ export function createEngine(): TerminalEngine {
     },
     get rows() {
       return term.rows;
+    },
+    get textarea() {
+      return term.textarea;
     },
     open: (parent) => {
       term.open(parent);
