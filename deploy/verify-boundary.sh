@@ -406,7 +406,7 @@ holt_sandbox() {
   sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no \
     -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes \
     -p PrivateTmp=yes -p ProtectKernelTunables=yes \
-    -p "ReadWritePaths=/var/lib/holt $clones /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts" \
+    -p "ReadWritePaths=/var/lib/holt $clones /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts" \
     -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes "$@"
 }
 # end holt_sandbox
@@ -480,7 +480,7 @@ check_agent_writes() {
 }
 
 check_workspaces() {
-  local parent=/srv/holt clones=/srv/holt/oss-contrib wrapper=/usr/local/bin/holtgit
+  local parent=/srv/agent clones=/srv/agent/oss-contrib wrapper=/usr/local/bin/holtgit
   local mode directories clone shown reason probe acl entry missing seen answer
   # %F says "symbolic link" for a symlink, so these also check that neither is one.
   mode=$(sudo stat -c '%F %a %U:%G' "$parent" 2>/dev/null || true)
@@ -575,7 +575,7 @@ check_workspaces
 # file it comes from, and not that Claude Code calls the hook.
 SESSION_PROBE=""
 SESSION_NAME=""
-SESSION_CLONES=/srv/holt/oss-contrib
+SESSION_CLONES=/srv/agent/oss-contrib
 remove_session_probe() {
   if [[ -n $SESSION_NAME ]]; then
     holt_sandbox "$SESSION_CLONES" sudo -n -u agent "$AGENTCTL" stop "$SESSION_NAME" >/dev/null 2>&1
@@ -695,11 +695,11 @@ check_agent_sessions
 # only through agentctl). The server itself is a unit of its own.
 check_session_folders() {
   local mode
-  mode=$(sudo stat -c '%F %a %U:%G' /srv/holt/briefings 2>/dev/null || true)
+  mode=$(sudo stat -c '%F %a %U:%G' /srv/agent/briefings 2>/dev/null || true)
   if [[ $mode == "directory 2750 holt:agent" ]]; then
-    pass "/srv/holt/briefings is 2750 holt:agent"
+    pass "/srv/agent/briefings is 2750 holt:agent"
   else
-    fail "/srv/holt/briefings is 2750 holt:agent (got ${mode:-missing})"
+    fail "/srv/agent/briefings is 2750 holt:agent (got ${mode:-missing})"
   fi
   mode=$(sudo stat -c '%F %a %U:%G' /srv/holt/tmux 2>/dev/null || true)
   if [[ $mode == "directory 700 agent:agent" ]]; then
@@ -707,8 +707,8 @@ check_session_folders() {
   else
     fail "/srv/holt/tmux is 700 agent:agent (got ${mode:-missing})"
   fi
-  expect_ok "agent can read /srv/holt/briefings" as_agent_test -r /srv/holt/briefings -a -x /srv/holt/briefings
-  expect_ok "agent cannot write in /srv/holt/briefings" as_agent_test ! -w /srv/holt/briefings
+  expect_ok "agent can read /srv/agent/briefings" as_agent_test -r /srv/agent/briefings -a -x /srv/agent/briefings
+  expect_ok "agent cannot write in /srv/agent/briefings" as_agent_test ! -w /srv/agent/briefings
   expect_fail "holt cannot enter /srv/holt/tmux" as_holt_test -x /srv/holt/tmux
   expect_fail "holt cannot list /srv/holt/tmux" as_holt ls /srv/holt/tmux
   mode=$(sudo stat -c '%F %a %U:%G' /srv/holt/transcripts 2>/dev/null || true)
@@ -735,6 +735,99 @@ check_session_folders() {
 }
 # end check_session_folders
 check_session_folders
+
+# begin check_guard_workspace
+# End-to-end regression check for the installed guard hook from a real workspace
+# directory under /srv/agent/oss-contrib: safe tool calls and briefing reads must
+# be allowed, while pushes, Holt config reads, and sessions with cwd under
+# /srv/holt or /var/lib/holt must still be blocked (exit 2).
+GUARD_PROBE=""
+GUARD_CLONES=/srv/agent/oss-contrib
+GUARD_BRIEFINGS=/srv/agent/briefings
+remove_guard_probe() {
+  [[ -n $GUARD_PROBE ]] || return 0
+  # As agent, which made it. Never as root: agent chooses what the name leads to.
+  as_agent rm -rf -- "$GUARD_PROBE" >/dev/null 2>&1
+  GUARD_PROBE=""
+}
+
+guard_event_exit() {
+  local event=$1 hook_cmd
+  hook_cmd=$(jq -r '.hooks.PreToolUse[0].hooks[0].command // empty' "$MANAGED_SETTINGS" 2>/dev/null)
+  if [[ -z $hook_cmd ]]; then
+    echo 127
+    return
+  fi
+  sudo -n -u agent -i bash -c "$hook_cmd" <<<"$event" >/dev/null 2>&1
+  echo $?
+}
+
+check_guard_workspace() {
+  local briefing_path cmd blocked_cwd event code
+  GUARD_PROBE=$GUARD_CLONES/.verify-guard-probe.$$.$RANDOM$RANDOM
+  trap remove_guard_probe EXIT
+  trap 'exit 130' INT TERM
+  if ! as_agent mkdir -- "$GUARD_PROBE" 2>/dev/null; then
+    fail "a guard workspace probe folder could be created in $GUARD_CLONES"
+    remove_guard_probe
+    return
+  fi
+  briefing_path=$GUARD_BRIEFINGS/example__repo__1/briefing.json
+
+  for cmd in "printenv OSS_HOLT_MODE" "git status" "cat $briefing_path"; do
+    event=$(jq -cn --arg cwd "$GUARD_PROBE" --arg c "$cmd" \
+      '{tool_name: "Bash", tool_input: {command: $c}, cwd: $cwd}')
+    code=$(guard_event_exit "$event")
+    if [[ $code == 0 ]]; then
+      pass "guard hook allows in workspace: $cmd"
+    else
+      fail "guard hook allows in workspace: $cmd (exit $code)"
+    fi
+  done
+
+  event=$(jq -cn --arg cwd "$GUARD_PROBE" --arg p "$briefing_path" \
+    '{tool_name: "Read", tool_input: {file_path: $p}, cwd: $cwd}')
+  code=$(guard_event_exit "$event")
+  if [[ $code == 0 ]]; then
+    pass "guard hook allows Read of briefing.json in workspace"
+  else
+    fail "guard hook allows Read of briefing.json in workspace (exit $code)"
+  fi
+
+  event=$(jq -cn --arg cwd "$GUARD_PROBE" --arg c "git push origin main" \
+    '{tool_name: "Bash", tool_input: {command: $c}, cwd: $cwd}')
+  code=$(guard_event_exit "$event")
+  if [[ $code == 2 ]]; then
+    pass "guard hook blocks in workspace: git push origin main"
+  else
+    fail "guard hook blocks in workspace: git push origin main (exit $code)"
+  fi
+
+  event=$(jq -cn --arg cwd "$GUARD_PROBE" --arg p "/etc/holt/config.toml" \
+    '{tool_name: "Read", tool_input: {file_path: $p}, cwd: $cwd}')
+  code=$(guard_event_exit "$event")
+  if [[ $code == 2 ]]; then
+    pass "guard hook blocks Read of /etc/holt/config.toml in workspace"
+  else
+    fail "guard hook blocks Read of /etc/holt/config.toml in workspace (exit $code)"
+  fi
+
+  for blocked_cwd in /srv/holt /var/lib/holt; do
+    event=$(jq -cn --arg cwd "$blocked_cwd" \
+      '{tool_name: "Bash", tool_input: {command: "git status"}, cwd: $cwd}')
+    code=$(guard_event_exit "$event")
+    if [[ $code == 2 ]]; then
+      pass "guard hook blocks session with cwd $blocked_cwd"
+    else
+      fail "guard hook blocks session with cwd $blocked_cwd (exit $code)"
+    fi
+  done
+
+  remove_guard_probe
+  trap - EXIT INT TERM
+}
+# end check_guard_workspace
+check_guard_workspace
 
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web
@@ -1113,7 +1206,7 @@ check_publish
 
 # begin check_agent_skills
 # The /contribute skill is linked from the read-only oss-scout checkout into
-# agent's personal skills directory so sessions started under /srv/holt/oss-contrib
+# agent's personal skills directory so sessions started under /srv/agent/oss-contrib
 # can load it without being able to edit it.
 check_agent_skills() {
   local link=/home/agent/.claude/skills/contribute

@@ -19,7 +19,7 @@ const status = {
 
 const summary = {
   repo: "o/r",
-  dir: "/srv/holt/oss-contrib/o__r",
+  dir: "/srv/agent/oss-contrib/o__r",
   created_at: "2026-12-01T00:00:00.000Z",
   last_used_at: "2026-12-01T00:00:00.000Z",
   status,

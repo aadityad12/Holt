@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-ROOT = '/srv/holt/oss-contrib'
+ROOT = '/srv/agent/oss-contrib'
 SOCKET_DIR = '/srv/holt/chat'
 NODE = '/usr/bin/node'
 RUNNER = '/usr/local/libexec/holt/agent-chat-runner'

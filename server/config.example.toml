@@ -63,7 +63,7 @@ max_sessions = 3                    # active sessions at once, 1 to 32
 pair_unattended_stop_minutes = 30   # a pair or own session nobody watches is stopped after this
 pending_attach_timeout_seconds = 60 # a pair or own session waits this long for its first viewer
 approval_timeout_minutes = 30       # a request for approval nobody answers is denied after this
-briefings_dir = "/srv/holt/briefings" # Holt exports each session's briefing here
+briefings_dir = "/srv/agent/briefings" # Holt exports each session's briefing here
 poll_interval_ms = 2000             # how often running sessions are checked
 own_check_interval_ms = 300000      # how often the clone of an own session is checked
 

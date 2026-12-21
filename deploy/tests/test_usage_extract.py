@@ -251,7 +251,7 @@ class UsageExtractTest(unittest.TestCase):
                 {
                     "timestamp": "2026-12-17T11:00:00.000Z",
                     "type": "session_meta",
-                    "payload": {"id": "rollout-abc", "cwd": "/srv/holt/oss-contrib/o__r"},
+                    "payload": {"id": "rollout-abc", "cwd": "/srv/agent/oss-contrib/o__r"},
                 }
             ),
             json.dumps(
@@ -665,9 +665,9 @@ class AgentctlUsageReadTest(unittest.TestCase):
         self.assertEqual(code, 2)
 
     def test_reads_incrementally_and_handles_truncation_and_symlinks(self) -> None:
-        session_dir = "/srv/holt/oss-contrib/owner__repo"
+        session_dir = "/srv/agent/oss-contrib/owner__repo"
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")
-        encoded = "-srv-holt-oss-contrib-owner--repo"
+        encoded = "-srv-agent-oss-contrib-owner--repo"
         proj = self.claude_dir / encoded
         proj.mkdir()
         log = proj / "11111111-1111-1111-1111-111111111111.jsonl"
@@ -735,7 +735,7 @@ class AgentctlUsageReadTest(unittest.TestCase):
         self.assertIn("agent-usage-broker", verify)
 
     def test_multi_codex_concurrent_rollouts_long_model_and_25_claude_subagents(self) -> None:
-        session_dir = "/srv/holt/oss-contrib/owner__multi"
+        session_dir = "/srv/agent/oss-contrib/owner__multi"
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "codex")
         now = time.time()
         dt_now = datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc)
@@ -767,7 +767,7 @@ class AgentctlUsageReadTest(unittest.TestCase):
         )
 
         # Also create 25 Claude subagent logs + an old pruned Codex dir + non-dir UUID + bad '..' hint
-        encoded = "-srv-holt-oss-contrib-owner--multi"
+        encoded = "-srv-agent-oss-contrib-owner--multi"
         proj = self.claude_dir / encoded
         sub_dir = proj / "11111111-1111-1111-1111-111111111111" / "subagents"
         sub_dir.mkdir(parents=True)
@@ -818,9 +818,9 @@ class AgentctlUsageReadTest(unittest.TestCase):
         self.assertEqual(rec_b["output_tokens"], 40)
 
     def test_stale_cursor_token_does_not_double_count_skipped_lines_and_sweeps_old_state(self) -> None:
-        session_dir = "/srv/holt/oss-contrib/owner__skip"
+        session_dir = "/srv/agent/oss-contrib/owner__skip"
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")
-        encoded = "-srv-holt-oss-contrib-owner--skip"
+        encoded = "-srv-agent-oss-contrib-owner--skip"
         proj = self.claude_dir / encoded
         proj.mkdir()
         log = proj / "11111111-1111-1111-1111-111111111111.jsonl"
@@ -875,9 +875,9 @@ class AgentctlUsageReadTest(unittest.TestCase):
         fake_broker.write_text("#!/bin/sh\n", encoding="utf-8")
         fake_broker.chmod(0o755)
 
-        session_dir = "/srv/holt/oss-contrib/owner__broker"
+        session_dir = "/srv/agent/oss-contrib/owner__broker"
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "claude")
-        encoded = "-srv-holt-oss-contrib-owner--broker"
+        encoded = "-srv-agent-oss-contrib-owner--broker"
         proj = self.claude_dir / encoded
         proj.mkdir()
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
@@ -982,7 +982,7 @@ class AgentctlUsageReadTest(unittest.TestCase):
         self.assertIn("usage broker is not running (systemctl status holt-usage)", err)
 
     def test_paginates_across_polls_when_record_or_byte_cap_is_hit(self) -> None:
-        session_dir = "/srv/holt/oss-contrib/owner__paginate"
+        session_dir = "/srv/agent/oss-contrib/owner__paginate"
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "codex")
         now = datetime.datetime.now(datetime.timezone.utc)
         day_dir = self.codex_dir / now.strftime("%Y/%m/%d")

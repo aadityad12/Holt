@@ -23,8 +23,9 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/usr/local/bin/holtgit`                     | `root`       | `0755` | git with hooks off, see [Workspaces](#workspaces)                                                         |
 | `/usr/local/libexec/holt/holt-askpass`       | `root:holt`  | `0750` | prints one credential for git; `agent` cannot read or run it                                              |
 | `/srv/holt/`                                 | `root`       | `0755` | only `root` can change it                                                                                 |
-| `/srv/holt/oss-contrib/`                     | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                                         |
-| `/srv/holt/briefings/`                       | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                               |
+| `/srv/agent/`                                | `root`       | `0755` | only `root` can change it; outside `/srv/holt` so the agent guard allows tool calls here                  |
+| `/srv/agent/oss-contrib/`                    | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                                         |
+| `/srv/agent/briefings/`                      | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                               |
 | `/srv/holt/tmux/`                            | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)                              |
 | `/srv/holt/transcripts/`                     | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                                 |
 | `/var/lib/holt/archive/`                     | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                                    |
@@ -594,39 +595,44 @@ refusal with a status of `500` or above, look at GitHub before you try again.
 
 ## Workspaces
 
-Each project is cloned once, to `/srv/holt/oss-contrib/<owner>__<repo>`, and
+Each project is cloned once, to `/srv/agent/oss-contrib/<owner>__<repo>`, and
 reused for every item, as the `/contribute` skill does. `origin` is the upstream
 project. Holt creates no fork and no git worktree. [Publish](#publish) adds a
 `fork` remote, and only when you publish. `provision.sh` sets `OSS_CONTRIB_DIR` to this folder in the shell
 files of `agent` and of your own login user.
 
-| Folder                  | Owner and mode          | ACL                                                                        |
-| ----------------------- | ----------------------- | -------------------------------------------------------------------------- |
-| `/srv/holt`             | `root:root`, `0755`     | none                                                                       |
-| `/srv/holt/oss-contrib` | `agent:contrib`, `2770` | `u:holt:rx`, `d:u:holt:rX`, `g:contrib:rwx`, `d:g:contrib:rwx`, `d:o::---` |
+| Folder                   | Owner and mode          | ACL                                                                        |
+| ------------------------ | ----------------------- | -------------------------------------------------------------------------- |
+| `/srv/agent`             | `root:root`, `0755`     | none                                                                       |
+| `/srv/agent/oss-contrib` | `agent:contrib`, `2770` | `u:holt:rx`, `d:u:holt:rX`, `g:contrib:rwx`, `d:g:contrib:rwx`, `d:o::---` |
 
 `agent` and your own login user (in group `contrib`) work in the same clones.
 `holt` can read them, for the clone audit, and cannot write. Every other user is
 kept out. Nothing is mounted.
 
-The clones are under `/srv/holt` and not at `/home/agent/oss-contrib` because
-`agent` owns `/home/agent`. A folder `agent` can rename, replaced by a symlink,
-would redirect whatever `root` does to it: neither the source nor the target of a
-mount there can be trusted. `/srv/holt` belongs to `root`, so the folder of the
-clones cannot be swapped, and `holt.service` can name it directly.
+The clones are under `/srv/agent` and not at `/home/agent/oss-contrib` or
+`/srv/holt/oss-contrib` because `agent` owns `/home/agent` (a folder `agent` can
+rename, replaced by a symlink, would redirect whatever `root` does to it) and
+`guard.py --profile agent` blocks every tool call whose `cwd` or path is inside
+`/srv/holt`. `/srv/agent` belongs to `root`, so the folder of the clones cannot
+be swapped, `holt.service` can name it directly, and the guard allows sessions
+running there.
 
-`provision.sh` stops while `/home/agent/oss-contrib` is a folder that holds
-anything: move your clones from there to `/srv/holt/oss-contrib` and run it
+If `/srv/holt/oss-contrib` exists from an older install, `provision.sh` moves it
+to `/srv/agent/oss-contrib` on the same filesystem so ACLs survive, without
+leaving a symlink behind. `provision.sh` still stops while
+`/home/agent/oss-contrib` is a folder that holds anything: move your clones from
+there to `/srv/agent/oss-contrib` and run it
 again. Moved clones keep their old permissions, so give `holt` the read access a
 new clone gets. Only a file's owner (or `root`) can change its ACL, so run it
 both as `agent` and, for the files in moved clones that are yours, as yourself:
 
 ```sh
 # agent's files. "Operation not permitted" for yours is expected.
-sudo -u agent setfacl -R -P -m u:holt:rX,d:u:holt:rX /srv/holt/oss-contrib
+sudo -u agent setfacl -R -P -m u:holt:rX,d:u:holt:rX /srv/agent/oss-contrib
 # Your own files and folders.
-find /srv/holt/oss-contrib -user "$(id -un)" ! -type l -exec setfacl -m u:holt:rX {} +
-find /srv/holt/oss-contrib -user "$(id -un)" -type d -exec setfacl -m d:u:holt:rX {} +
+find /srv/agent/oss-contrib -user "$(id -un)" ! -type l -exec setfacl -m u:holt:rX {} +
+find /srv/agent/oss-contrib -user "$(id -un)" -type d -exec setfacl -m d:u:holt:rX {} +
 holt-admin workspaces audit
 ```
 
@@ -737,7 +743,7 @@ not the same as an empty list. Requests that overlap share one reading.
 settings when you work in a clone. So check before you do:
 
 ```sh
-holt-admin workspaces audit            # every clone in /srv/holt/oss-contrib
+holt-admin workspaces audit            # every clone in /srv/agent/oss-contrib
 holt-admin workspaces audit --dir <path-of-the-folder-that-holds-clones>
 ```
 
@@ -819,7 +825,7 @@ The audit reports any remote but `origin` and the `fork` remote that
 [Publish](#publish) adds, so to push by hand, use your fork's address:
 
 ```sh
-holtgit -C /srv/holt/oss-contrib/<owner>__<repo> push https://github.com/<you>/<repo> <branch>
+holtgit -C /srv/agent/oss-contrib/<owner>__<repo> push https://github.com/<you>/<repo> <branch>
 ```
 
 Holt still counts the branch as unpushed after this, as no remote-tracking ref
@@ -832,7 +838,7 @@ them**, which can send your push and your credential elsewhere. So run
 
 ### Limits on the box today
 
-- `holt.service` keeps `ProtectSystem=strict`, and lists `/srv/holt/oss-contrib`
+- `holt.service` keeps `ProtectSystem=strict`, and lists `/srv/agent/oss-contrib`
   in `ReadWritePaths=` beside `/var/lib/holt`, so that `agentctl`, running as
   `agent` under the service, can write the clones. `holt` cannot: the mode is
   `2770` and its ACL entry only reads. The folder must exist when the service
@@ -845,7 +851,7 @@ them**, which can send your push and your credential elsewhere. So run
   read but not change it and that you can write it, and removes it.
 - `audit_findings` from the API is `null` wherever the server cannot read a
   clone. `holt-admin workspaces audit`, run as you, does not depend on that.
-- `safe.directory = /srv/holt/oss-contrib/*` needs git 2.46 or newer.
+- `safe.directory = /srv/agent/oss-contrib/*` needs git 2.46 or newer.
   `provision.sh` warns when git is older; then add each clone by name with
   `git config --global --add safe.directory <dir>`. `verify-boundary.sh` asks
   git about each clone and fails for one it refuses.
@@ -957,7 +963,7 @@ are read-only to `agent`).
 
 ### Briefings
 
-`<briefings_dir>/<slug>` (`/srv/holt/briefings/<slug>`) is a copy of the item's
+`<briefings_dir>/<slug>` (`/srv/agent/briefings/<slug>`) is a copy of the item's
 folder in the scout data (`<data_dir>/data-repo/briefings/<slug>`), made by
 `holt` and readable by `agent`. What is copied follows the project's mode:
 
@@ -1048,7 +1054,7 @@ The pinned `permissions.deny` list is deliberately not copied, so nothing else
 changes for the owner. `verify-boundary.sh` checks that both settings are there.
 
 **Personal `/contribute` skill for `agent`.** Agent sessions run in clones under
-`/srv/holt/oss-contrib`, so project skills inside `/opt/oss-scout` do not load
+`/srv/agent/oss-contrib`, so project skills inside `/opt/oss-scout` do not load
 from the working directory. `provision.sh` creates
 `/home/agent/.claude/skills/contribute` as a root-owned symlink to
 `/opt/oss-scout/.claude/skills/contribute` (creating `.claude/skills` as `agent`
@@ -1077,7 +1083,7 @@ the web terminal in #16.
 | `switch-default <dir>`          | `git switch` to the clone's default branch, only when the tree is clean       |
 
 `<name>` is `holt-` and 8 lower-case hex digits. `<dir>` must be a folder
-inside `/srv/holt/oss-contrib`, reached without a symlink. The variables of
+inside `/srv/agent/oss-contrib`, reached without a symlink. The variables of
 `env` may only be `OSS_` and capital letters, digits and `_`, `HOLT_SESSION_ID`
 (which must be the name) and `HOLT_SESSION_TOKEN`; a NUL byte anywhere is
 refused. The program is an absolute path or a bare name (found on the fixed
@@ -1090,7 +1096,7 @@ Holt uses (`systemd-run` with the settings of `holt.service`): a session
 started that way can run, the guard hook exits `2` for `gh pr create` and
 `git push`, the agent's environment holds no token, GitHub, credential, ntfy or
 `NOTIFY_SOCKET` variable, and `/run/credentials/holt.service` cannot be read
-from it. It also checks that `/srv/holt/briefings` is `2750 holt:agent`, that
+from it. It also checks that `/srv/agent/briefings` is `2750 holt:agent`, that
 `/srv/holt/tmux` is `700 agent:agent`, that `holt` cannot list the latter, that
 `agent` can read but not write the briefings, and that `holt-tmux.service` is
 active and runs as `agent`.
@@ -1295,7 +1301,7 @@ message is checked against the same list.
 `ownerctl publish` takes the request as JSON on standard input and checks it a
 third time, as you, before anything is sent: the text checker's folders are
 root's and closed to writes (`/opt/oss-scout` and `scout/` inside it, not
-symlinks), the clone is inside `/srv/holt/oss-contrib` and not a symlink, the
+symlinks), the clone is inside `/srv/agent/oss-contrib` and not a symlink, the
 trap audit, the branch, a clean tree, the reviewed `head` (a branch that moved
 since the preview is refused), the commit messages and who wrote them, and the
 text. The clone's `.git` is only read, as bytes, through folders `ownerctl`
@@ -2176,7 +2182,7 @@ The `[sessions]` section and the `[providers.<name>]` tables (see
 | `sessions.pair_unattended_stop_minutes`   | `30`                    | whole minutes from 1 to 1440                 |
 | `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                 |
 | `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                 |
-| `sessions.briefings_dir`                  | `/srv/holt/briefings`   | absolute path                                |
+| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders |
 | `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`            |
 | `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000         |
 | `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000      |
@@ -2256,7 +2262,7 @@ The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
 `ProtectHome=yes`, `PrivateTmp=yes`, the default `KillMode`,
 `ProtectKernelTunables=yes`, `LockPersonality=yes` and
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, with
-`ReadWritePaths=/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts`. `LoadCredential=` mounts the three token
+`ReadWritePaths=/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts`. `LoadCredential=` mounts the three token
 files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `Environment=`.
 
@@ -2285,7 +2291,7 @@ sandbox (this runs `agentctl ping` as `agent` from a transient unit with the
 unit's sandbox settings):
 
 ```bash
-sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /srv/holt/oss-contrib /srv/holt/briefings /srv/holt/tmux /srv/holt/transcripts" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
+sudo systemd-run --wait --pipe -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p ProtectKernelTunables=yes -p ReadWritePaths="/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts" -p RestrictAddressFamilies="AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes sudo -n -u agent /usr/local/libexec/holt/agentctl ping
 ```
 
 It must print `agent`.

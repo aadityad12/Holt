@@ -417,12 +417,92 @@ step_users() {
   done
 }
 
-# The one folder of the clones. /srv/holt belongs to root, so neither agent nor
-# holt can rename it or put a symlink in its place, and nothing is mounted. Only
-# agent and group contrib can write there; holt can read, for the clone audit,
-# and every other user is kept out.
+# Move an existing directory from an old path to a new path on the same
+# filesystem so owners, modes and POSIX ACLs survive intact. Refuses symlinks
+# and never leaves a symlink behind. Safe to run again once migrated.
+migrate_dir() {
+  local old=$1 new=$2 new_parent old_dev new_dev old_contents new_contents
+  refuse_symlink "$old"
+  refuse_symlink "$new"
+  [[ -e $old ]] || return 0
+  [[ -d $old ]] || die "$old exists and is not a directory"
+  new_parent=$(dirname "$new")
+  refuse_symlink "$new_parent"
+  [[ -d $new_parent ]] || die "$new_parent does not exist"
+  if [[ ! -e $new ]]; then
+    old_dev=$(stat -c '%d' "$old")
+    new_dev=$(stat -c '%d' "$new_parent")
+    [[ $old_dev == "$new_dev" ]] ||
+      die "$old and $new_parent are on different filesystems: move $old to $new manually while preserving ACLs, then run this again"
+    mv -T -- "$old" "$new"
+    changed
+    return 0
+  fi
+  [[ -d $new ]] || die "$new exists and is not a directory"
+  old_contents=$(ls -A "$old")
+  if [[ -z $old_contents ]]; then
+    rmdir -- "$old"
+    changed
+    return 0
+  fi
+  new_contents=$(ls -A "$new")
+  if [[ -z $new_contents ]]; then
+    old_dev=$(stat -c '%d' "$old")
+    new_dev=$(stat -c '%d' "$new_parent")
+    [[ $old_dev == "$new_dev" ]] ||
+      die "$old and $new_parent are on different filesystems: move $old to $new manually while preserving ACLs, then run this again"
+    rmdir -- "$new"
+    mv -T -- "$old" "$new"
+    changed
+    return 0
+  fi
+  die "$old and $new both hold files: move the remaining files from $old into $new, remove $old, and run this again"
+}
+
+# Warn when /etc/holt/config.toml explicitly sets sessions.briefings_dir to a
+# path inside Holt's guarded folders (such as the old /srv/holt/briefings).
+# Never rewrites the owner's config file.
+check_briefings_dir_config() {
+  [[ -f $HOLT_CONFIG && ! -L $HOLT_CONFIG ]] || return 0
+  local configured
+  if ! configured=$(/usr/bin/python3 -I - "$HOLT_CONFIG" 2>/dev/null <<'EOF'
+import os
+import sys
+import tomllib
+
+GUARDED = (
+    "/srv/holt",
+    "/var/lib/holt",
+    "/etc/holt",
+    "/run/holt",
+    "/var/run/holt",
+    "/run/credentials",
+    "/var/run/credentials",
+)
+with open(sys.argv[1], "rb") as file:
+    table = tomllib.load(file).get("sessions", {})
+value = table.get("briefings_dir") if isinstance(table, dict) else None
+if isinstance(value, str) and value.startswith("/"):
+    norm = os.path.normpath(value)
+    if any(norm == root or norm.startswith(root + "/") for root in GUARDED):
+        print(value)
+EOF
+  ); then
+    return 0
+  fi
+  if [[ -n $configured ]]; then
+    WARNINGS+=("$HOLT_CONFIG sets sessions.briefings_dir = \"$configured\" (blocked by the agent guard); change it to \"/srv/agent/briefings\" (or remove the line to use the default) and restart holt")
+  fi
+}
+
+# The one folder of the clones. /srv/agent belongs to root, so neither agent nor
+# holt can rename it or put a symlink in its place, and nothing is mounted. It
+# lives outside /srv/holt so the agent guard allows tool calls whose cwd is a
+# clone. Only agent and group contrib can write there; holt can read, for the
+# clone audit, and every other user is kept out.
 ensure_shared_clones() {
-  local clones=/srv/holt/oss-contrib old=/home/agent/oss-contrib held acl entry incomplete=0
+  local clones=/srv/agent/oss-contrib old=/home/agent/oss-contrib old_holt=/srv/holt/oss-contrib
+  local held acl entry incomplete=0
 
   # Clones from before are not moved by root: the operator moves them.
   if [[ ! -L $old && -d $old ]]; then
@@ -430,6 +510,8 @@ ensure_shared_clones() {
     [[ -z $held ]] ||
       die "$old still holds files: move your clones from there into $clones, then run this again"
   fi
+
+  migrate_dir "$old_holt" "$clones"
 
   ensure_dir "$clones" agent contrib 2770
   refuse_symlink "$clones"
@@ -461,21 +543,25 @@ step_folders() {
   ensure_dir /home/agent agent agent 750
 
   ensure_dir /srv/holt root root 755
+  ensure_dir /srv/agent root root 755
   ensure_shared_clones
 
   # Everything inside /home/agent is modified strictly as agent to prevent
   # symlink attacks against root.
   local rc
   for rc in /home/agent/.profile /home/agent/.bashrc; do
-    ensure_agent_line "$rc" 'export OSS_CONTRIB_DIR=/srv/holt/oss-contrib'
+    ensure_agent_line "$rc" 'export OSS_CONTRIB_DIR=/srv/agent/oss-contrib'
     ensure_agent_line "$rc" "export PATH=\"$AGENT_CLI_PREFIX/bin:\$PATH\""
     ensure_agent_line "$rc" 'export DISABLE_AUTOUPDATER=1'
   done
 
-  # Where Holt exports the briefing of each session. holt writes and agent reads:
+  # Where Holt exports the briefing of each session. Outside /srv/holt so the
+  # agent guard allows reading briefings. holt writes and agent reads:
   # setgid, so what holt makes in it belongs to group agent, and no one else
   # can enter. agent cannot write there.
-  ensure_dir /srv/holt/briefings holt agent 2750
+  migrate_dir /srv/holt/briefings /srv/agent/briefings
+  ensure_dir /srv/agent/briefings holt agent 2750
+  check_briefings_dir_config
   # The tmux socket of the agent sessions. Only agent can enter, and agentctl
   # checks this again before every start.
   ensure_dir /srv/holt/tmux agent agent 700
@@ -582,7 +668,7 @@ step_bridge() {
   visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
 }
 
-# What the owner needs to use the clones in /srv/holt/oss-contrib that agent
+# What the owner needs to use the clones in /srv/agent/oss-contrib that agent
 # owns: the holtgit wrapper, git's permission to work in them, and where they are.
 step_workspaces() {
   ensure_file "$SCRIPT_DIR/bin/holtgit" /usr/local/bin/holtgit root root 0755
@@ -596,7 +682,7 @@ step_workspaces() {
   # Run as the owner, so root never writes inside the owner's home.
   local owner_git=(runuser -u "$OWNER" -- env -u GIT_CONFIG_GLOBAL -u XDG_CONFIG_HOME
     "HOME=$home" git -C / config --global)
-  local pattern='/srv/holt/oss-contrib/*' current rc
+  local pattern='/srv/agent/oss-contrib/*' current rc
   # exit status 1 means the key is not set at all
   current=$("${owner_git[@]}" --get-all safe.directory || [[ $? -eq 1 ]])
   if ! grep -Fqx -- "$pattern" <<<"$current"; then
@@ -604,7 +690,7 @@ step_workspaces() {
     changed
   fi
   for rc in "$home/.profile" "$home/.bashrc"; do
-    ensure_owner_line "$rc" 'export OSS_CONTRIB_DIR=/srv/holt/oss-contrib'
+    ensure_owner_line "$rc" 'export OSS_CONTRIB_DIR=/srv/agent/oss-contrib'
   done
   git_version=$(git --version | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
   if ! dpkg --compare-versions "$git_version" ge 2.46; then
@@ -776,12 +862,16 @@ step_agent_clis() {
 # root's, which agent cannot change. A change to either takes effect when the unit
 # restarts, which ends the sessions, so it is not restarted from here.
 step_tmux() {
-  local unit=/etc/systemd/system/holt-tmux.service reload=0
+  local unit=/etc/systemd/system/holt-tmux.service reload=0 active=0
   ensure_file "$FILES_DIR/tmux.conf" /etc/holt/tmux.conf root root 0644
   refuse_symlink "$unit"
   cmp -s "$SYSTEMD_FILES_DIR/holt-tmux.service" "$unit" || reload=1
+  ! systemctl is-active --quiet holt-tmux || active=1
   ensure_file "$SYSTEMD_FILES_DIR/holt-tmux.service" "$unit" root root 0644
   ((reload == 0)) || systemctl daemon-reload
+  if ((reload && active)); then
+    WARNINGS+=("holt-tmux.service changed: 'sudo systemctl restart holt-tmux' applies it and ends the running agent sessions")
+  fi
   if ! systemctl is-enabled --quiet holt-tmux; then
     systemctl enable holt-tmux >/dev/null 2>&1
     changed
@@ -976,7 +1066,7 @@ step_publish() {
 }
 
 # Expose oss-scout's /contribute skill as a personal Claude Code skill for the
-# agent user. Sessions run in clones under /srv/holt/oss-contrib, so project
+# agent user. Sessions run in clones under /srv/agent/oss-contrib, so project
 # skills from $SCOUT_DIR do not load automatically. A root-owned symlink to the
 # read-only checkout keeps the skill current with the weekly update timer while
 # preventing agent from editing it.

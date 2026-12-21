@@ -18,7 +18,7 @@ const preview = (over: Json = {}): Json => ({
   branch: "fix/list",
   base_branch: "main",
   head: HEAD,
-  clone_path: "/srv/holt/oss-contrib/o__r",
+  clone_path: "/srv/agent/oss-contrib/o__r",
   ready: true,
   blockers: [],
   commits: ["abc1234 Guard the empty list"],

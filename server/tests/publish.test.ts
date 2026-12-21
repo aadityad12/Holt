@@ -35,7 +35,7 @@ import { SESSION } from "./terminal-helpers.js";
 const ORIGIN = "https://holt.example.ts.net";
 const PHONE = "100.64.0.2";
 const HOUR = 60 * 60 * 1000;
-const CONTRIB = "/srv/holt/oss-contrib";
+const CONTRIB = "/srv/agent/oss-contrib";
 const HEAD = "a".repeat(40);
 const DISCLOSURE = "Disclosure: I used an assistant, and I read every line.";
 const PR_URL = "https://github.com/octo/widgets/pull/7";

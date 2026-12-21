@@ -259,7 +259,7 @@ rl.on("line", (line) => {
     });
     await service.start({
       id: "holt-0a0a0a0a",
-      dir: "/srv/holt/oss-contrib/o__r",
+      dir: "/srv/agent/oss-contrib/o__r",
       mode: "pair",
       command: fakeClaude(),
       args: [],
@@ -274,7 +274,7 @@ rl.on("line", (line) => {
       "/usr/local/libexec/holt/agentctl",
       "chat-start",
       "holt-0a0a0a0a",
-      "/srv/holt/oss-contrib/o__r",
+      "/srv/agent/oss-contrib/o__r",
     ]);
     const opened = await service.open({
       sessionId: "holt-0a0a0a0a",

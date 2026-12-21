@@ -1,7 +1,7 @@
 /** Names of projects and their folders, checked as `deploy/files/agentctl` checks them. */
 
 /** Where every project is cloned once, as `<owner>__<repo>` (the `/contribute` skill's layout). */
-export const DEFAULT_CONTRIB_DIR = "/srv/holt/oss-contrib";
+export const DEFAULT_CONTRIB_DIR = "/srv/agent/oss-contrib";
 
 const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAX_NAME_CHARS = 100;
