@@ -7697,6 +7697,147 @@ class VerifyBoundaryGuardWorkspaceTest(unittest.TestCase):
         self.assertIn("\ncheck_guard_workspace\n", VERIFY_BOUNDARY.read_text())
 
 
+class TmuxScrollAndProvisionWarningTests(unittest.TestCase):
+    def test_tmux_conf_enables_mouse_scroll_and_exits_copy_mode_on_typing(self) -> None:
+        conf = TMUX_CONF.read_text()
+        self.assertRegex(conf, r"(?m)^set -g mouse on$")
+        self.assertRegex(conf, r"(?m)^set -g mode-keys emacs$")
+        self.assertRegex(conf, r"(?m)^set -g set-clipboard off$")
+        self.assertRegex(conf, r"(?m)^set -g allow-passthrough off$")
+        self.assertIn("bind-key -T root WheelUpPane", conf)
+        self.assertIn("bind-key -T root WheelDownPane", conf)
+        self.assertIn("bind-key -T copy-mode Any send-keys -X cancel \\; send-keys", conf)
+
+    def test_tmux_conf_scrolls_and_returns_to_typing_in_real_tmux(self) -> None:
+        if shutil.which("tmux") is None:
+            self.skipTest("tmux not installed")
+        import pty
+        import select
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sock = os.path.join(tmp, "holt.sock")
+            env = {**os.environ, "TERM": "xterm-256color"}
+            started = subprocess.run(
+                [
+                    "tmux",
+                    "-f",
+                    str(TMUX_CONF),
+                    "-S",
+                    sock,
+                    "new-session",
+                    "-d",
+                    "-s",
+                    "holt-deadbeef",
+                    "-x",
+                    "80",
+                    "-y",
+                    "20",
+                    "sh",
+                    "-c",
+                    "i=1; while [ $i -le 50 ]; do echo LINE_$i; i=$((i+1)); done; cat",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(started.returncode, 0, started.stderr)
+            try:
+                time.sleep(0.25)
+                pid, fd = pty.fork()
+                if pid == 0:
+                    os.environ["TERM"] = "xterm-256color"
+                    os.execvp("tmux", ["tmux", "-S", sock, "attach-session", "-t", "holt-deadbeef"])
+
+                def drain(duration: float = 0.25) -> None:
+                    deadline = time.time() + duration
+                    while time.time() < deadline:
+                        ready, _, _ = select.select([fd], [], [], 0.05)
+                        if ready:
+                            try:
+                                os.read(fd, 4096)
+                            except OSError:
+                                break
+
+                try:
+                    drain(0.3)
+                    # Wheel-up enters copy-mode and scrolls up immediately.
+                    os.write(fd, b"\x1b[<64;5;5M")
+                    drain(0.2)
+                    in_mode = subprocess.check_output(
+                        ["tmux", "-S", sock, "display-message", "-t", "holt-deadbeef", "-p", "#{pane_in_mode}:#{scroll_position}"],
+                        text=True,
+                    ).strip()
+                    self.assertEqual(in_mode, "1:3")
+
+                    # Typing exits copy-mode and forwards the typed characters to the pane.
+                    os.write(fd, b"typed\r")
+                    drain(0.3)
+                    after_mode = subprocess.check_output(
+                        ["tmux", "-S", sock, "display-message", "-t", "holt-deadbeef", "-p", "#{pane_in_mode}"],
+                        text=True,
+                    ).strip()
+                    self.assertEqual(after_mode, "0")
+                    pane = subprocess.check_output(
+                        ["tmux", "-S", sock, "capture-pane", "-t", "holt-deadbeef", "-p"],
+                        text=True,
+                    )
+                    self.assertIn("typed", pane)
+                finally:
+                    os.close(fd)
+                    try:
+                        os.waitpid(pid, 0)
+                    except ChildProcessError:
+                        pass
+            finally:
+                subprocess.run(["tmux", "-S", sock, "kill-server"], capture_output=True, check=False)
+
+    def test_step_tmux_warns_without_restarting_when_tmux_conf_changes(self) -> None:
+        source = PROVISION.read_text()
+        match = re.search(r"^step_tmux\(\) \{.*?^\}", source, re.M | re.S)
+        self.assertIsNotNone(match)
+        func = match.group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            files_dir = Path(tmp) / "files"
+            systemd_dir = Path(tmp) / "systemd"
+            files_dir.mkdir()
+            systemd_dir.mkdir()
+            (files_dir / "tmux.conf").write_text("set -g mouse on\n")
+            (systemd_dir / "holt-tmux.service").write_text("[Unit]\n")
+            installed_conf = Path(tmp) / "installed-tmux.conf"
+            installed_conf.write_text("set -g mouse off\n")
+            installed_unit = Path(tmp) / "installed-holt-tmux.service"
+            installed_unit.write_text("[Unit]\n")
+
+            patched = func.replace("/etc/holt/tmux.conf", str(installed_conf)).replace(
+                "/etc/systemd/system/holt-tmux.service", str(installed_unit)
+            )
+            script = f"""
+set -euo pipefail
+FILES_DIR={files_dir}
+SYSTEMD_FILES_DIR={systemd_dir}
+TMUX_CONF_CHANGED=0
+WARNINGS=()
+refuse_symlink() {{ :; }}
+changed() {{ :; }}
+ensure_file() {{ cp "$1" "$2"; }}
+systemctl() {{
+  case "$1" in
+    is-active|is-enabled) return 0 ;;
+    *) printf 'SYSTEMCTL %s\\n' "$*"; return 0 ;;
+  esac
+}}
+{patched}
+step_tmux
+printf 'CHANGED=%s\\n' "$TMUX_CONF_CHANGED"
+for w in "${{WARNINGS[@]}}"; do printf 'WARN %s\\n' "$w"; done
+"""
+            res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            self.assertIn("CHANGED=1", res.stdout)
+            self.assertIn(f"WARN {installed_conf} changed: 'sudo systemctl restart holt-tmux'", res.stdout)
+            self.assertNotIn("SYSTEMCTL restart", res.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
 

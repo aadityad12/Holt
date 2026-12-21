@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 
@@ -123,5 +123,180 @@ describe("work page clean up", () => {
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Clean up" })).toBeNull();
+  });
+});
+
+describe("work sessions list (/work)", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const makeSession = (over: Record<string, unknown> = {}) => ({
+    id: FIRST,
+    key: "o/r#7",
+    slug: "o__r__7",
+    repo: "o/r",
+    mode: "draft" as const,
+    kind: "terminal" as const,
+    provider: "claude",
+    tmux_name: FIRST,
+    status: "running" as const,
+    started_at: "2026-12-01T00:00:00.000Z",
+    agent_started_at: "2026-12-01T00:00:10.000Z",
+    ended_at: null,
+    exit_code: null,
+    end_reason: null,
+    started_by: "owner:phone",
+    unattended_since: null,
+    own_changed: false,
+    own_changed_at: null,
+    own_banner: null,
+    viewers: 1,
+    ...over,
+  });
+
+  it("lists active sessions and up to 5 recent ended sessions with a History link and Work nav badge", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-01T00:02:15.000Z") });
+    const activeTerminal = makeSession({
+      id: "holt-1111aaaa",
+      key: "org/alpha#12",
+      slug: "org__alpha__12",
+      repo: "org/alpha",
+      mode: "pair",
+      provider: "claude",
+      status: "waiting",
+    });
+    const activeChat = makeSession({
+      id: "holt-2222bbbb",
+      key: "org/beta#34",
+      slug: "org__beta__34",
+      repo: "org/beta",
+      mode: "draft",
+      kind: "chat",
+      provider: "codex",
+      status: "running",
+      agent_started_at: "2026-12-01T00:01:15.000Z",
+    });
+    const endedList = Array.from({ length: 6 }, (_, index) =>
+      makeSession({
+        id: `holt-0000000${index}`,
+        key: `org/ended#${index + 1}`,
+        slug: `org__ended__${index + 1}`,
+        repo: "org/ended",
+        mode: "draft",
+        provider: "claude",
+        status: index === 0 ? "exited" : "ended",
+        agent_started_at: "2026-12-01T00:00:00.000Z",
+        ended_at: "2026-12-01T00:01:30.000Z",
+        exit_code: index === 0 ? 0 : null,
+        end_reason: index === 0 ? "exited" : "stopped",
+      }),
+    );
+
+    render(
+      <App
+        initialEntries={["/work"]}
+        loadStatus={never}
+        loadScout={never}
+        loadSessions={async () => ({
+          sessions: [activeTerminal, activeChat, ...endedList],
+          providers: [],
+          max_sessions: 3,
+        })}
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    // Work nav item displays the active-session count badge.
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    const workNav = within(nav).getByRole("link", { name: /Work/ });
+    expect(within(workNav).getByLabelText("2 active").textContent).toBe("2");
+
+    // Active sessions section lists both active sessions with key, mode, provider, state, runtime, and links.
+    const activeSection = screen.getByRole("region", { name: "Active sessions" });
+    const alphaLink = within(activeSection).getByRole("link", { name: "org/alpha#12" });
+    expect(alphaLink.getAttribute("href")).toBe("/work/holt-1111aaaa");
+    expect(activeSection.textContent).toContain("Waiting for you");
+    expect(activeSection.textContent).toContain("pair");
+    expect(activeSection.textContent).toContain("claude");
+    expect(activeSection.textContent).toContain("2m 05s");
+
+    const betaLink = within(activeSection).getByRole("link", { name: "org/beta#34" });
+    expect(betaLink.getAttribute("href")).toBe("/work/holt-2222bbbb/chat");
+    expect(activeSection.textContent).toContain("Running");
+    expect(activeSection.textContent).toContain("codex");
+    expect(activeSection.textContent).toContain("1m 00s");
+
+    // Recent ended sessions caps at 5 and links to History.
+    const endedSection = screen.getByRole("region", { name: "Recent ended sessions" });
+    expect(
+      within(endedSection).getByRole("link", { name: "org/ended#1" }).getAttribute("href"),
+    ).toBe("/work/holt-00000000");
+    expect(endedSection.textContent).toContain("Exited · Exit code 0");
+    expect(endedSection.textContent).toContain("Ended · Stopped");
+    expect(within(endedSection).queryByRole("link", { name: "org/ended#6" })).toBeNull();
+    expect(
+      within(endedSection)
+        .getByRole("link", { name: "View history and transcripts" })
+        .getAttribute("href"),
+    ).toBe("/history");
+  });
+
+  it("shows a clear empty state only when there are no sessions at all", async () => {
+    render(
+      <App
+        initialEntries={["/work"]}
+        loadStatus={never}
+        loadScout={never}
+        loadSessions={async () => ({ sessions: [], providers: [], max_sessions: 2 })}
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: "No sessions yet" })).toBeTruthy();
+    expect(within(screen.getByRole("main")).getByRole("link", { name: "Picks" })).toBeTruthy();
+    // No active badge when count is 0.
+    const nav = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(nav).getByRole("link", { name: "Work" }).querySelector(".nav-badge")).toBeNull();
+  });
+
+  it("shows loading and error states when sessions cannot be loaded", async () => {
+    const view = render(
+      <App initialEntries={["/work"]} loadStatus={never} loadScout={never} loadSessions={never} />,
+    );
+    expect(screen.getByText("Loading sessions…")).toBeTruthy();
+    view.unmount();
+
+    render(
+      <App
+        initialEntries={["/work"]}
+        loadStatus={never}
+        loadScout={never}
+        loadSessions={async () => {
+          throw new Error("offline");
+        }}
+      />,
+    );
+    expect(await screen.findByText("Unable to load sessions.")).toBeTruthy();
+  });
+
+  it("navigates into a session when clicked from the /work list", async () => {
+    const active = makeSession({ id: FIRST, key: "o/r#7", status: "running" });
+    vi.stubGlobal("fetch", (url: string) => {
+      if (url === `/api/sessions/${FIRST}`) {
+        return Promise.resolve(answer(200, { session: active }));
+      }
+      return new Promise<Response>(() => undefined);
+    });
+    render(
+      <App
+        initialEntries={["/work"]}
+        loadStatus={never}
+        loadScout={never}
+        loadSessions={async () => ({ sessions: [active], providers: [], max_sessions: 2 })}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("link", { name: "o/r#7" }));
+    expect(await screen.findByRole("heading", { name: `Work · ${FIRST}` })).toBeTruthy();
   });
 });

@@ -86,6 +86,9 @@ USAGE_BROKER_CHANGED=0
 USAGE_BROKER_INSTALLED=/usr/local/libexec/holt/agent-usage-broker
 USAGE_EXTRACT_INSTALLED=/usr/local/libexec/holt/usage_extract.py
 USAGE_UNIT=/etc/systemd/system/holt-usage.service
+# Set by step_tmux when /etc/holt/tmux.conf changed: running tmux servers only
+# read it at start, so holt-tmux and holt-owner-shell keep the old file until restarted.
+TMUX_CONF_CHANGED=0
 TMP_DIR=$(mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -862,7 +865,10 @@ step_agent_clis() {
 # root's, which agent cannot change. A change to either takes effect when the unit
 # restarts, which ends the sessions, so it is not restarted from here.
 step_tmux() {
-  local unit=/etc/systemd/system/holt-tmux.service reload=0 active=0
+  local unit=/etc/systemd/system/holt-tmux.service reload=0 active=0 conf_changed=0
+  refuse_symlink /etc/holt/tmux.conf
+  cmp -s "$FILES_DIR/tmux.conf" /etc/holt/tmux.conf || conf_changed=1
+  ((conf_changed == 0)) || TMUX_CONF_CHANGED=1
   ensure_file "$FILES_DIR/tmux.conf" /etc/holt/tmux.conf root root 0644
   refuse_symlink "$unit"
   cmp -s "$SYSTEMD_FILES_DIR/holt-tmux.service" "$unit" || reload=1
@@ -871,6 +877,8 @@ step_tmux() {
   ((reload == 0)) || systemctl daemon-reload
   if ((reload && active)); then
     WARNINGS+=("holt-tmux.service changed: 'sudo systemctl restart holt-tmux' applies it and ends the running agent sessions")
+  elif ((conf_changed && active)); then
+    WARNINGS+=("/etc/holt/tmux.conf changed: 'sudo systemctl restart holt-tmux' applies it and ends the running agent sessions")
   fi
   if ! systemctl is-enabled --quiet holt-tmux; then
     systemctl enable holt-tmux >/dev/null 2>&1
@@ -961,6 +969,8 @@ step_owner_shell() {
   ((reload == 0)) || systemctl daemon-reload
   if ((reload && active)); then
     WARNINGS+=("holt-owner-shell.service changed: 'sudo systemctl restart holt-owner-shell' applies it and ends the owner shell")
+  elif ((${TMUX_CONF_CHANGED:-0} && active)); then
+    WARNINGS+=("/etc/holt/tmux.conf changed: 'sudo systemctl restart holt-owner-shell' applies it and ends the owner shell")
   fi
   if ! systemctl is-enabled --quiet holt-owner-shell; then
     systemctl enable holt-owner-shell >/dev/null 2>&1

@@ -5,6 +5,8 @@ import type { IDisposable, Terminal } from "@xterm/xterm";
 import { createGuardedTerminal } from "./guards.js";
 import { activateLink, HTTPS_LINK_REGEX } from "./links.js";
 
+export type MouseTrackingMode = "none" | "x10" | "vt200" | "drag" | "any";
+
 /** What the view uses of xterm. Tests bring a fake of this. */
 export type TerminalPort = Pick<
   Terminal,
@@ -17,6 +19,7 @@ export type TerminalPort = Pick<
   | "focus"
   | "getSelection"
   | "hasSelection"
+  | "scrollLines"
   | "onData"
   | "onBinary"
   | "onSelectionChange"
@@ -26,6 +29,8 @@ export type TerminalPort = Pick<
   readonly textarea?: HTMLTextAreaElement | undefined;
   /** The program switched the cursor keys to `ESC O A` (DECCKM). */
   applicationCursorKeys(): boolean;
+  /** Whether the terminal (e.g. tmux with `mouse on`) is capturing mouse events. */
+  mouseTrackingMode(): MouseTrackingMode;
 };
 
 export interface TerminalEngine {
@@ -76,6 +81,9 @@ export function createEngine(): TerminalEngine {
     },
     getSelection: () => term.getSelection(),
     hasSelection: () => term.hasSelection(),
+    scrollLines: (amount) => {
+      term.scrollLines(amount);
+    },
     onData: (listener): IDisposable => term.onData(listener),
     onBinary: (listener): IDisposable => term.onBinary(listener),
     onSelectionChange: (listener): IDisposable => term.onSelectionChange(listener),
@@ -83,6 +91,7 @@ export function createEngine(): TerminalEngine {
       term.dispose();
     },
     applicationCursorKeys: () => term.modes.applicationCursorKeysMode,
+    mouseTrackingMode: () => term.modes.mouseTrackingMode,
   };
   return {
     term: port,

@@ -3,12 +3,23 @@ import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
+import { formatSessionEndDetail } from "../src/components/session-status.js";
 import { formatRuntime } from "../src/components/WorkView.js";
 import type { ConnectionStatus } from "../src/terminal/connection.js";
 
 /** The terminals on screen, by the socket they look at. */
 const terminals = vi.hoisted(
-  () => new Map<string, { onStatus?: (status: ConnectionStatus) => void; mounts: number }>(),
+  () =>
+    new Map<
+      string,
+      {
+        onStatus?: (status: ConnectionStatus) => void;
+        onOutput?: () => void;
+        ended?: boolean;
+        endedDetail?: string | null;
+        mounts: number;
+      }
+    >(),
 );
 
 vi.mock("../src/terminal/TerminalView.js", async () => {
@@ -18,15 +29,28 @@ vi.mock("../src/terminal/TerminalView.js", async () => {
       sessionId?: string;
       wsPath?: string;
       onStatus?: (status: ConnectionStatus) => void;
+      onOutput?: () => void;
+      ended?: boolean;
+      endedDetail?: string | null;
     }) => {
       const path = props.wsPath ?? `/ws/terminal/${props.sessionId}`;
       const entry = terminals.get(path) ?? { mounts: 0 };
       if (props.onStatus !== undefined) entry.onStatus = props.onStatus;
+      if (props.onOutput !== undefined) entry.onOutput = props.onOutput;
+      if (props.ended !== undefined) entry.ended = props.ended;
+      if (props.endedDetail !== undefined) entry.endedDetail = props.endedDetail;
       terminals.set(path, entry);
       useEffect(() => {
         entry.mounts += 1;
       }, [entry]);
-      return <div data-testid="terminal" data-path={path} />;
+      return (
+        <div
+          data-testid="terminal"
+          data-path={path}
+          data-ended={props.ended ? "yes" : "no"}
+          data-ended-detail={props.endedDetail ?? ""}
+        />
+      );
     },
   };
 });
@@ -709,4 +733,100 @@ it("displays live token and cost estimate line in WorkView header", async () => 
   expect(usageLine.textContent).toContain(
     "API-equivalent estimate at public per-token prices. Not your bill.",
   );
+});
+
+describe("work view: ended session terminal state", () => {
+  it("shows Session ended with exit code and History link without opening a terminal for an already-exited session", async () => {
+    serve({
+      session: session({
+        status: "exited",
+        ended_at: "2026-12-01T00:05:00.000Z",
+        exit_code: 0,
+        end_reason: "exited",
+      }),
+    });
+    open();
+    expect(await screen.findByText("Session ended")).toBeTruthy();
+    expect(screen.getByText("Exit code 0")).toBeTruthy();
+    expect(screen.queryByText("Disconnected")).toBeNull();
+    expect(paths()).toEqual([]);
+    const agentPanel = screen.getByRole("tabpanel", { name: "Agent" });
+    const historyLink = within(agentPanel).getByRole("link", { name: "History" });
+    expect(historyLink.getAttribute("href")).toBe("/history");
+  });
+
+  it("shows end reason for an already-ended session stopped by the owner", async () => {
+    serve({
+      session: session({
+        status: "ended",
+        ended_at: "2026-12-01T00:05:00.000Z",
+        exit_code: null,
+        end_reason: "stopped",
+      }),
+    });
+    open();
+    expect(await screen.findByText("Session ended")).toBeTruthy();
+    expect(screen.getByText("Stopped")).toBeTruthy();
+    expect(paths()).toEqual([]);
+  });
+
+  it("keeps the terminal mounted read-only when a session ends after displaying output", async () => {
+    serve({
+      post: () =>
+        answer(200, {
+          session: session({
+            status: "ended",
+            ended_at: "2026-12-01T00:01:00.000Z",
+            exit_code: null,
+            end_reason: "stopped",
+          }),
+        }),
+    });
+    open();
+    await screen.findByText("Running");
+    expect(paths()).toEqual([AGENT]);
+    act(() => {
+      terminals.get(AGENT)?.onOutput?.();
+    });
+    fireEvent.click(button("Stop session"));
+    await screen.findByText("Ended");
+    // Terminal stays mounted in read-only ended mode so the final screen remains visible.
+    expect(paths()).toEqual([AGENT]);
+    const termEl = screen.getByTestId("terminal");
+    expect(termEl.getAttribute("data-ended")).toBe("yes");
+    expect(termEl.getAttribute("data-ended-detail")).toBe("Stopped");
+  });
+
+  it("formats exit codes and end reasons clearly", () => {
+    expect(formatSessionEndDetail({ status: "exited", exit_code: 0, end_reason: "exited" })).toBe(
+      "Exit code 0",
+    );
+    expect(formatSessionEndDetail({ status: "exited", exit_code: 2, end_reason: "exited" })).toBe(
+      "Exit code 2",
+    );
+    expect(
+      formatSessionEndDetail({ status: "exited", exit_code: null, end_reason: "exited" }),
+    ).toBe("Process exited");
+    expect(
+      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "stopped" }),
+    ).toBe("Stopped");
+    expect(formatSessionEndDetail({ status: "ended", exit_code: 0, end_reason: "stopped" })).toBe(
+      "Stopped (exit code 0)",
+    );
+    expect(
+      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "attach_timeout" }),
+    ).toBe("Timed out waiting to be opened");
+    expect(
+      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "unattended" }),
+    ).toBe("Stopped after being left unattended");
+    expect(
+      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "start_failed" }),
+    ).toBe("Agent failed to start");
+    expect(formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "lost" })).toBe(
+      "Session lost",
+    );
+    expect(
+      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: null }),
+    ).toBeNull();
+  });
 });

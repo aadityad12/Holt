@@ -1,6 +1,10 @@
 import "@xterm/xterm/css/xterm.css";
-import { clampTerminalSize, TERMINAL_MAX_INPUT_BYTES } from "@holt/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  clampTerminalSize,
+  TERMINAL_CLOSE_SESSION_ENDED,
+  TERMINAL_MAX_INPUT_BYTES,
+} from "@holt/shared";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   socketUrl,
   TerminalConnection,
@@ -21,6 +25,10 @@ import {
   type Modifier,
   type ModifierState,
 } from "./keys.js";
+import { createTouchScrollBridge } from "./scroll.js";
+
+/** Disables VT mouse reporting locally so a read-only ended screen allows plain text selection. */
+const DISABLE_MOUSE_REPORTING = "\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l";
 
 /** An agent session's terminal by its id, or another terminal socket by its path. */
 type TerminalSource =
@@ -34,6 +42,14 @@ type TerminalSource =
 export type TerminalViewProps = TerminalSource & {
   /** Told each time the connection comes up, drops to retry, or ends for good. */
   onStatus?: (status: ConnectionStatus) => void;
+  /** Told once the terminal receives live output bytes. */
+  onOutput?: () => void;
+  /** True once the backing session is exited or ended: stops reconnecting and shows read-only state. */
+  ended?: boolean;
+  /** Exit code or end reason shown beside "Session ended". */
+  endedDetail?: string | null;
+  /** Optional footer shown beneath a read-only ended terminal (e.g. History link). */
+  endedFooter?: ReactNode;
   /** Tests bring their own terminal, socket, timers and clipboard. */
   createEngine?: () => TerminalEngine;
   socketFactory?: (url: string) => SocketLike;
@@ -52,10 +68,9 @@ function inChunks(bytes: Uint8Array): Uint8Array[] {
   return chunks;
 }
 
-function statusLabel(
-  status: ConnectionStatus | "connecting",
-  retryInSeconds: number | undefined,
-): string {
+type ShownTerminalStatus = ConnectionStatus | "connecting" | "ended";
+
+function statusLabel(status: ShownTerminalStatus, retryInSeconds: number | undefined): string {
   switch (status) {
     case "connected":
       return "Connected";
@@ -65,6 +80,8 @@ function statusLabel(
       return retryInSeconds === undefined
         ? "Reconnecting"
         : `Reconnecting (retry in ${String(retryInSeconds)}s)`;
+    case "ended":
+      return "Session ended";
     case "disconnected":
       return "Disconnected";
   }
@@ -80,6 +97,10 @@ export function TerminalView({
   sessionId,
   wsPath,
   onStatus,
+  onOutput,
+  ended = false,
+  endedDetail = null,
+  endedFooter,
   createEngine: makeEngine = createEngine,
   socketFactory,
   timers,
@@ -97,6 +118,9 @@ export function TerminalView({
   copyRef.current = copyText;
   const statusRef = useRef(onStatus);
   statusRef.current = onStatus;
+  const outputRef = useRef(onOutput);
+  outputRef.current = onOutput;
+  const sawOutputRef = useRef(false);
   const path = wsPath ?? terminalPath(sessionId ?? "");
 
   const [status, setStatus] = useState<ConnectionStatus | "connecting">("connecting");
@@ -104,6 +128,11 @@ export function TerminalView({
   const [controller, setController] = useState(false);
   const [mods, setMods] = useState<ModifierState>(NO_MODIFIERS);
   const [note, setNote] = useState("");
+  const [socketEnded, setSocketEnded] = useState(false);
+
+  const isEnded = ended || socketEnded;
+  const endedRef = useRef(isEnded);
+  endedRef.current = isEnded;
 
   const updateMods = useCallback((next: ModifierState) => {
     modsRef.current = next;
@@ -111,6 +140,9 @@ export function TerminalView({
   }, []);
 
   const sendInput = useCallback((data: string) => {
+    if (endedRef.current) {
+      return;
+    }
     const bytes = encoder.encode(data);
     for (const chunk of inChunks(bytes)) {
       connectionRef.current?.sendBytes(chunk);
@@ -121,7 +153,7 @@ export function TerminalView({
   const fitAndSend = useCallback(() => {
     const engine = engineRef.current;
     // A terminal on a tab that is not shown has no size of its own.
-    if (engine === undefined || screenRef.current?.closest("[hidden]")) {
+    if (endedRef.current || engine === undefined || screenRef.current?.closest("[hidden]")) {
       return;
     }
     const size = engine.proposeSize();
@@ -140,6 +172,8 @@ export function TerminalView({
     if (screen === null) {
       return;
     }
+    setSocketEnded(false);
+    sawOutputRef.current = false;
     const engine = makeEngine();
     engineRef.current = engine;
     const { term } = engine;
@@ -151,6 +185,9 @@ export function TerminalView({
       ...(socketFactory === undefined ? {} : { socketFactory }),
       ...(timers === undefined ? {} : { timers }),
       onStatus: (next, detail) => {
+        if (next === "disconnected" && detail?.closeCode === TERMINAL_CLOSE_SESSION_ENDED) {
+          setSocketEnded(true);
+        }
         setStatus(next);
         setRetryIn(next === "reconnecting" ? detail?.retryInSeconds : undefined);
         if (next !== "connected") {
@@ -160,6 +197,10 @@ export function TerminalView({
         statusRef.current?.(next);
       },
       onBytes: (data) => {
+        if (data.length > 0 && !sawOutputRef.current) {
+          sawOutputRef.current = true;
+          outputRef.current?.();
+        }
         term.write(sanitizer.write(data));
       },
       onMessage: (message) => {
@@ -196,6 +237,9 @@ export function TerminalView({
     connectionRef.current = connection;
 
     const typed = term.onData((data) => {
+      if (endedRef.current) {
+        return;
+      }
       // Multi-char input (such as a paste) passes through applyModifiers unchanged;
       // the sticky latch is still cleared so it does not linger onto a later key.
       const next = applyModifiers(data, modsRef.current);
@@ -214,19 +258,35 @@ export function TerminalView({
       sendInput,
     });
     imeBridgeRef.current = imeBridge;
+    const touchScroll = createTouchScrollBridge({
+      container: screen,
+      getWheelTarget: () =>
+        screen.querySelector<HTMLElement>(".xterm-screen") ??
+        screen.querySelector<HTMLElement>(".xterm") ??
+        screen,
+      getMouseTrackingMode: () => term.mouseTrackingMode(),
+      scrollLines: (lines) => {
+        term.scrollLines(lines);
+      },
+    });
     const typedBinary = term.onBinary((data) => {
+      if (endedRef.current) {
+        return;
+      }
       // A string of bytes (mouse reports): one char is one byte.
       const bytes = Uint8Array.from(data, (char) => char.charCodeAt(0) & 0xff);
       for (const chunk of inChunks(bytes)) {
         connection.sendBytes(chunk);
       }
     });
-    connection.connect();
+    if (!endedRef.current) {
+      connection.connect();
+    }
 
     // A controller's screen size is the terminal's size.
     let pending: ReturnType<typeof setTimeout> | undefined;
     const onResize = (): void => {
-      if (!controllerRef.current) {
+      if (!controllerRef.current || endedRef.current) {
         return;
       }
       if (pending !== undefined) {
@@ -245,6 +305,7 @@ export function TerminalView({
       if (pending !== undefined) {
         clearTimeout(pending);
       }
+      touchScroll.dispose();
       imeBridge.dispose();
       imeBridgeRef.current = undefined;
       typed.dispose();
@@ -257,7 +318,24 @@ export function TerminalView({
     // The engine, socket and timers are chosen once per terminal.
   }, [path]);
 
+  // Once the backing session ends, stop reconnecting and keep the screen read-only.
+  useEffect(() => {
+    if (!isEnded) {
+      return;
+    }
+    connectionRef.current?.close();
+    controllerRef.current = false;
+    setController(false);
+    setRetryIn(undefined);
+    updateMods(NO_MODIFIERS);
+    const term = engineRef.current?.term;
+    if (term !== undefined && term.mouseTrackingMode() !== "none") {
+      term.write(DISABLE_MOUSE_REPORTING);
+    }
+  }, [isEnded, updateMods]);
+
   const pressKey = (key: ExtraKeyId): void => {
+    if (endedRef.current) return;
     const applicationCursor = engineRef.current?.term.applicationCursorKeys() ?? false;
     sendInput(keySequence(key, modsRef.current, applicationCursor));
     updateMods(NO_MODIFIERS);
@@ -265,6 +343,7 @@ export function TerminalView({
   };
 
   const toggle = (modifier: Modifier): void => {
+    if (endedRef.current) return;
     const enabling = !modsRef.current[modifier];
     if (enabling) {
       imeBridgeRef.current?.prepareForModifier();
@@ -274,7 +353,7 @@ export function TerminalView({
   };
 
   const fitToMyScreen = (): void => {
-    if (!connectionRef.current?.isOpen) return;
+    if (endedRef.current || !connectionRef.current?.isOpen) return;
     connectionRef.current.sendMessage({ type: "claim_control" });
     controllerRef.current = true;
     setController(true);
@@ -283,6 +362,7 @@ export function TerminalView({
   };
 
   const redraw = (): void => {
+    if (endedRef.current) return;
     connectionRef.current?.sendMessage({ type: "redraw" });
     engineRef.current?.term.focus();
   };
@@ -308,37 +388,49 @@ export function TerminalView({
     event.preventDefault();
   };
 
+  const shownStatus: ShownTerminalStatus = isEnded ? "ended" : status;
+
   return (
-    <section className="terminal" aria-label="Terminal">
+    <section className="terminal" aria-label="Terminal" data-ended={isEnded ? "yes" : "no"}>
       <div className="terminal-bar">
         <span
           className="terminal-status"
           role="status"
-          data-status={status}
+          data-status={shownStatus}
           data-controller={controller ? "yes" : "no"}
         >
-          {statusLabel(status, retryIn)}
+          {statusLabel(shownStatus, retryIn)}
         </span>
-        <span className="terminal-role">
-          {controller ? "You set the size" : "Size set by another screen"}
-        </span>
+        {isEnded ? (
+          endedDetail ? (
+            <span className="terminal-role">{endedDetail}</span>
+          ) : null
+        ) : (
+          <span className="terminal-role">
+            {controller ? "You set the size" : "Size set by another screen"}
+          </span>
+        )}
         <div className="terminal-actions">
-          <button
-            type="button"
-            className="terminal-btn"
-            disabled={status !== "connected"}
-            onClick={fitToMyScreen}
-          >
-            Fit to my screen
-          </button>
-          <button
-            type="button"
-            className="terminal-btn"
-            disabled={status !== "connected"}
-            onClick={redraw}
-          >
-            Redraw
-          </button>
+          {isEnded ? null : (
+            <>
+              <button
+                type="button"
+                className="terminal-btn"
+                disabled={status !== "connected"}
+                onClick={fitToMyScreen}
+              >
+                Fit to my screen
+              </button>
+              <button
+                type="button"
+                className="terminal-btn"
+                disabled={status !== "connected"}
+                onClick={redraw}
+              >
+                Redraw
+              </button>
+            </>
+          )}
           <button type="button" className="terminal-btn" onClick={copySelection}>
             Copy selection
           </button>
@@ -348,53 +440,59 @@ export function TerminalView({
         </span>
       </div>
       <div className="terminal-screen" ref={screenRef} />
-      <div className="terminal-keys" role="toolbar" aria-label="Extra keys">
-        {EXTRA_KEYS.slice(0, 3).map((key) => (
-          <button
-            key={key.id}
-            type="button"
-            className="terminal-key"
-            aria-label={key.name}
-            onPointerDown={keepFocus}
-            onMouseDown={keepFocus}
-            onClick={() => {
-              pressKey(key.id);
-            }}
-          >
-            {key.label}
-          </button>
-        ))}
-        {(["ctrl", "alt"] as const).map((modifier) => (
-          <button
-            key={modifier}
-            type="button"
-            className="terminal-key terminal-key-sticky"
-            aria-pressed={mods[modifier]}
-            onPointerDown={keepFocus}
-            onMouseDown={keepFocus}
-            onClick={() => {
-              toggle(modifier);
-            }}
-          >
-            {modifier === "ctrl" ? "Ctrl" : "Alt"}
-          </button>
-        ))}
-        {EXTRA_KEYS.slice(3).map((key) => (
-          <button
-            key={key.id}
-            type="button"
-            className="terminal-key"
-            aria-label={key.name}
-            onPointerDown={keepFocus}
-            onMouseDown={keepFocus}
-            onClick={() => {
-              pressKey(key.id);
-            }}
-          >
-            {key.label}
-          </button>
-        ))}
-      </div>
+      {isEnded ? (
+        endedFooter === undefined ? null : (
+          <div className="terminal-ended-footer">{endedFooter}</div>
+        )
+      ) : (
+        <div className="terminal-keys" role="toolbar" aria-label="Extra keys">
+          {EXTRA_KEYS.slice(0, 3).map((key) => (
+            <button
+              key={key.id}
+              type="button"
+              className="terminal-key"
+              aria-label={key.name}
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={() => {
+                pressKey(key.id);
+              }}
+            >
+              {key.label}
+            </button>
+          ))}
+          {(["ctrl", "alt"] as const).map((modifier) => (
+            <button
+              key={modifier}
+              type="button"
+              className="terminal-key terminal-key-sticky"
+              aria-pressed={mods[modifier]}
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={() => {
+                toggle(modifier);
+              }}
+            >
+              {modifier === "ctrl" ? "Ctrl" : "Alt"}
+            </button>
+          ))}
+          {EXTRA_KEYS.slice(3).map((key) => (
+            <button
+              key={key.id}
+              type="button"
+              className="terminal-key"
+              aria-label={key.name}
+              onPointerDown={keepFocus}
+              onMouseDown={keepFocus}
+              onClick={() => {
+                pressKey(key.id);
+              }}
+            >
+              {key.label}
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

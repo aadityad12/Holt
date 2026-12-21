@@ -1017,7 +1017,18 @@ when that file is owned by root and not writable by others (it is removed again
 if the start fails).
 
 `/etc/holt/tmux.conf` is owned by `root` (`0644`), so `agent` cannot change what
-the server does (`exit-empty off`, `remain-on-exit on`, history limit).
+the server does (`exit-empty off`, `remain-on-exit on`, `mouse on`, history
+limit, and `set-clipboard off` / `allow-passthrough off`). Mouse mode lets both
+desktop wheel / trackpad scrolling and phone touch swipes (which the web
+terminal translates into wheel events) scroll tmux's 50,000-line history while
+passing wheel events through to full-screen / mouse-aware TUIs such as Claude
+Code; typing any non-navigation key in tmux copy-mode exits copy-mode and
+forwards the key to the agent. To select text for **Copy selection** while mouse
+mode is active, hold `Shift` and drag on Linux/Windows or `Option` and drag on
+macOS. Because the tmux server reads `/etc/holt/tmux.conf` only when it starts,
+`provision.sh` warns instead of restarting: run `sudo systemctl restart
+holt-tmux` (which ends running agent sessions) and, when the owner shell is
+enabled, `sudo systemctl restart holt-owner-shell` to apply edits to it.
 `provision.sh` gives `agent` search permission on `/etc/holt` with an ACL
 (`u:agent:--x`) so the file can be read. The tmux socket is
 `/srv/holt/tmux/holt.sock`; the folder is `agent`'s alone, mode `0700`, and

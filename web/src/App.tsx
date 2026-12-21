@@ -1,4 +1,5 @@
 import {
+  isActiveSessionStatus,
   isSessionId,
   type HistoryEntryDto,
   type PendingResponse,
@@ -44,6 +45,7 @@ import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
 import { UsagePage } from "./components/UsagePage.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
+import { WorkSessionsList } from "./components/WorkSessionsList.js";
 import { WorkView } from "./components/WorkView.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
@@ -305,9 +307,13 @@ function PicksPage({
 }
 
 function WorkPage({
+  sessions,
+  sessionsError,
   handleUnauthorized,
   chat = false,
 }: {
+  sessions: SessionsResponse | null;
+  sessionsError: boolean;
   handleUnauthorized: () => void;
   /** `/work/:id/chat`: the chat is the first thing shown. */
   chat?: boolean;
@@ -322,7 +328,7 @@ function WorkPage({
       <p className="page-lead">
         {id !== undefined
           ? `Session view for work item ${id}.`
-          : "Active and recent agent sessions will appear here."}
+          : "Active and recent agent sessions."}
       </p>
       {sessionId !== undefined ? (
         <WorkView
@@ -340,14 +346,16 @@ function WorkPage({
             />
           )}
         />
-      ) : (
+      ) : id !== undefined ? (
         <div className="card">
-          <h2>{id !== undefined ? `Session ${id}` : "No active session selected"}</h2>
+          <h2>Session {id}</h2>
           <p className="page-lead">
             Start a session from a pick or open an existing session by ID to inspect terminal
             output.
           </p>
         </div>
+      ) : (
+        <WorkSessionsList sessions={sessions} sessionsError={sessionsError} />
       )}
     </section>
   );
@@ -653,12 +661,17 @@ function AppShell({
   }, [handleUnauthorized, loadStatus, pathname, requestController]);
 
   useEffect(() => {
-    if ((pathname !== "/" && pathname !== "/picks") || unauthorizedRef.current) {
+    if (
+      (pathname !== "/" && pathname !== "/picks" && pathname !== "/work") ||
+      unauthorizedRef.current
+    ) {
       return undefined;
     }
     const controller = requestController();
-    void refreshScout(controller.signal);
-    void refreshPending(controller.signal);
+    if (pathname === "/" || pathname === "/picks") {
+      void refreshScout(controller.signal);
+      void refreshPending(controller.signal);
+    }
     if (pathname === "/") {
       void refreshRuns(controller.signal);
     }
@@ -670,6 +683,13 @@ function AppShell({
 
   const nightlyActive = hasActiveNightlyRun(runs);
   const pendingActive = hasActivePendingActions(pending);
+  const activeSessionCount = useMemo(
+    () =>
+      sessions === null
+        ? 0
+        : sessions.sessions.filter((session) => isActiveSessionStatus(session.status)).length,
+    [sessions],
+  );
 
   // A run or an action that just ended changed the scout data.
   useEffect(() => {
@@ -685,7 +705,7 @@ function AppShell({
 
   // Faster while something runs, but runs started elsewhere must show too.
   useEffect(() => {
-    if ((pathname !== "/" && pathname !== "/picks") || unauthorized) {
+    if ((pathname !== "/" && pathname !== "/picks" && pathname !== "/work") || unauthorized) {
       return undefined;
     }
     const controller = requestController();
@@ -694,10 +714,15 @@ function AppShell({
         if (pathname === "/") {
           void refreshRuns(controller.signal);
         }
-        void refreshPending(controller.signal);
+        if (pathname === "/" || pathname === "/picks") {
+          void refreshPending(controller.signal);
+        }
         void refreshSessions(controller.signal);
       },
-      pathname === "/picks" || nightlyActive || pendingActive
+      pathname === "/picks" ||
+        (pathname === "/work" && activeSessionCount > 0) ||
+        nightlyActive ||
+        pendingActive
         ? ACTIVE_POLL_INTERVAL_MS
         : IDLE_POLL_INTERVAL_MS,
     );
@@ -706,6 +731,7 @@ function AppShell({
       controller.abort();
     };
   }, [
+    activeSessionCount,
     nightlyActive,
     pathname,
     pendingActive,
@@ -794,7 +820,12 @@ function AppShell({
             Picks
           </NavLink>
           <NavLink to="/work" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
-            Work
+            <span>Work</span>
+            {activeSessionCount > 0 ? (
+              <span className="nav-badge" aria-label={`${activeSessionCount} active`}>
+                {activeSessionCount}
+              </span>
+            ) : null}
           </NavLink>
           {/* Listed in /api/status only once Applier's migration has run. */}
           {status?.apps?.includes("applier") === true && (
@@ -855,14 +886,36 @@ function AppShell({
                 />
               }
             />
-            <Route path="/work" element={<WorkPage handleUnauthorized={handleUnauthorized} />} />
+            <Route
+              path="/work"
+              element={
+                <WorkPage
+                  sessions={sessions}
+                  sessionsError={sessionsError}
+                  handleUnauthorized={handleUnauthorized}
+                />
+              }
+            />
             <Route
               path="/work/:id"
-              element={<WorkPage handleUnauthorized={handleUnauthorized} />}
+              element={
+                <WorkPage
+                  sessions={sessions}
+                  sessionsError={sessionsError}
+                  handleUnauthorized={handleUnauthorized}
+                />
+              }
             />
             <Route
               path="/work/:id/chat"
-              element={<WorkPage handleUnauthorized={handleUnauthorized} chat />}
+              element={
+                <WorkPage
+                  sessions={sessions}
+                  sessionsError={sessionsError}
+                  handleUnauthorized={handleUnauthorized}
+                  chat
+                />
+              }
             />
             <Route
               path="/history"

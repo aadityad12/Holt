@@ -271,6 +271,22 @@ a {
   color: var(--blue);
 }
 
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--blue);
+  color: var(--on-blue);
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
 .main-content {
   flex: 1;
   min-width: 0;
@@ -1011,6 +1027,12 @@ a {
   color: var(--red);
 }
 
+.terminal-status[data-status="ended"] {
+  background: var(--surface-alt);
+  color: var(--muted);
+  border: 1px solid var(--line);
+}
+
 .terminal-role,
 .terminal-note {
   font-size: 0.8125rem;
@@ -1046,10 +1068,37 @@ a {
   min-height: 16rem;
   height: 60vh;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 0.25rem;
   border: 1px solid var(--line);
   border-radius: 0.5rem;
   background: #000;
+}
+
+.terminal-ended-body {
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.terminal-ended-body p {
+  margin: 0;
+}
+
+.terminal-ended-body .terminal-ended-note {
+  margin-top: 0.375rem;
+}
+
+.terminal-ended-footer {
+  margin-top: 0.25rem;
+}
+
+.terminal-ended-note {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
 }
 
 .terminal-keys {
@@ -1179,6 +1228,42 @@ a {
 }
 
 /* The work view: the briefing beside the terminals. */
+.work-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.work-sessions-empty {
+  margin: 0;
+}
+
+.work-session-heading {
+  min-width: 0;
+}
+
+.work-session-title-link {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.work-session-title-link:hover {
+  color: var(--blue);
+  text-decoration: underline;
+}
+
+.work-session-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.work-session-meta {
+  margin-top: 0.75rem;
+}
+
+.work-sessions-history {
+  margin: 0.25rem 0 0;
+}
+
 .work-view {
   display: flex;
   flex-direction: column;
