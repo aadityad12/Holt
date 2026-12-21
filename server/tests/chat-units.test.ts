@@ -220,7 +220,7 @@ rl.on("line", (line) => {
   const m = JSON.parse(line);
   if (m.type !== "user") return;
   const say = (o) => console.log(JSON.stringify(o));
-  say({ type: "assistant", message: { content: [{ type: "text", text: "echo " + m.message.content }] } });
+  say({ type: "assistant", message: { content: [{ type: "text", text: "echo " + m.message.content + " upd=" + (process.env.DISABLE_AUTOUPDATER ?? "") }] } });
   say({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: "Bash", input: { command: "echo ${ghp}" } }] } });
   say({ type: "result", duration_ms: 3, num_turns: 1 });
 });
@@ -290,7 +290,7 @@ rl.on("line", (line) => {
     };
     await until(() => service.events("holt-0a0a0a0a").some((e) => e.type === "result"));
     const events = service.events("holt-0a0a0a0a").map((e) => e.event);
-    expect(events).toContainEqual({ type: "assistant_text", text: "echo ping" });
+    expect(events).toContainEqual({ type: "assistant_text", text: "echo ping upd=1" });
     expect(events).toContainEqual({ type: "user_message", text: "ping" });
     expect(JSON.stringify(events)).not.toContain("ghp_");
     await service.stop("holt-0a0a0a0a");

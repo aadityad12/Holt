@@ -54,12 +54,13 @@ With an owner user named in `[publish]` or `[owner_shell]`, `provision.sh` also
 installs what [Publish](#publish) needs. This does not depend on the owner shell
 being on:
 
-| Path                                              | Owner     | Mode   | What it is                                                         |
-| ------------------------------------------------- | --------- | ------ | ------------------------------------------------------------------ |
-| `/etc/sudoers.d/holt-ownerctl-publish`            | `root`    | `0440` | lets `holt` run `ownerctl publish` as you, and nothing else        |
-| `/srv/holt/owner-gh/`                             | your user | `0700` | your `gh` login for Publish (`GH_CONFIG_DIR`)                      |
-| `/opt/oss-scout/`                                 | `root`    | `0755` | read-only checkout of the scout, which holds the text checker      |
-| `/etc/systemd/system/holt-oss-scout-update.timer` | `root`    | `0644` | updates that checkout weekly, with `holt-oss-scout-update.service` |
+| Path                                              | Owner     | Mode    | What it is                                                                            |
+| ------------------------------------------------- | --------- | ------- | ------------------------------------------------------------------------------------- |
+| `/etc/sudoers.d/holt-ownerctl-publish`            | `root`    | `0440`  | lets `holt` run `ownerctl publish` as you, and nothing else                           |
+| `/srv/holt/owner-gh/`                             | your user | `0700`  | your `gh` login for Publish (`GH_CONFIG_DIR`)                                         |
+| `/opt/oss-scout/`                                 | `root`    | `0755`  | read-only checkout of the scout, which holds the text checker and `/contribute` skill |
+| `/home/agent/.claude/skills/contribute`           | `root`    | symlink | points to `/opt/oss-scout/.claude/skills/contribute` for agent Claude Code sessions   |
+| `/etc/systemd/system/holt-oss-scout-update.timer` | `root`    | `0644`  | updates that checkout weekly, with `holt-oss-scout-update.service`                    |
 
 The server listens on Unix sockets only. In production it opens no TCP port.
 `tailscaled` runs as root, so it can still connect to a socket owned by `holt`
@@ -946,10 +947,13 @@ recorded as `session.refused`.
 
 A start reads the briefing, exports it, prepares the clone and the `pair`
 dispatch (the same as `workspace.start`), and starts the agent with exactly this
-environment:
+per-session environment:
 `OSS_CONTRIB_DIR`, `OSS_BRIEFING_DIR=<briefings_dir>/<slug>`, `OSS_HOLT_MODE=1`,
 `HOLT_SESSION_ID` and `HOLT_SESSION_TOKEN` (made for this session: see
-[Agent events](#agent-events-and-notifications)).
+[Agent events](#agent-events-and-notifications)), layered on top of the fixed
+agent environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `TERM` and
+`DISABLE_AUTOUPDATER=1`, because the pinned agent CLIs under `/opt/holt/agent-cli`
+are read-only to `agent`).
 
 ### Briefings
 
@@ -1033,13 +1037,25 @@ the agent could drop in a writable place never comes first.
 
 **Claude Code managed settings.** `provision.sh` writes
 `/etc/claude-code/managed-settings.d/50-holt-guard.json`: the guard hook, run
-through `run-guard` (which acts only when the user is `agent`), and
-`permissions.disableBypassPermissionsMode: "disable"`. Managed settings cannot be
-scoped to one user, so `disableBypassPermissionsMode` applies machine-wide,
-including to the owner's own Claude Code on the box: `--dangerously-skip-permissions`
-and the `bypassPermissions` mode do not work for the owner either. The pinned
-`permissions.deny` list is deliberately not copied, so nothing else changes for
-the owner. `verify-boundary.sh` checks that the setting is there.
+through `run-guard` (which acts only when the user is `agent`),
+`permissions.disableBypassPermissionsMode: "disable"`, and
+`permissions.disableAutoMode: "disable"`. Managed settings cannot be
+scoped to one user, so `disableBypassPermissionsMode` and `disableAutoMode`
+apply machine-wide, including to the owner's own Claude Code on the box:
+`--dangerously-skip-permissions`, `bypassPermissions` mode, and `auto` mode (which
+would otherwise skip Holt's phone approval flow) do not work for the owner either.
+The pinned `permissions.deny` list is deliberately not copied, so nothing else
+changes for the owner. `verify-boundary.sh` checks that both settings are there.
+
+**Personal `/contribute` skill for `agent`.** Agent sessions run in clones under
+`/srv/holt/oss-contrib`, so project skills inside `/opt/oss-scout` do not load
+from the working directory. `provision.sh` creates
+`/home/agent/.claude/skills/contribute` as a root-owned symlink to
+`/opt/oss-scout/.claude/skills/contribute` (creating `.claude/skills` as `agent`
+first and traversing with `O_NOFOLLOW`), so Claude Code discovers `/contribute`
+as a personal skill, keeps it up to date with `holt-oss-scout-update.timer`, and
+cannot edit `SKILL.md` or the skill folder. `verify-boundary.sh` checks the
+symlink, its target, and that `agent` can read `SKILL.md` but cannot write it.
 
 **Threat model note.** The tmux server's own options (`set -s`, hooks such as
 `set-clipboard`, and what a pane may send to the terminal through OSC 52) are

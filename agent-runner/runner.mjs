@@ -258,6 +258,7 @@ function main() {
         USER: process.env.USER,
         LOGNAME: process.env.LOGNAME,
         LANG: "C.UTF-8",
+        DISABLE_AUTOUPDATER: "1",
         ...msg.env,
       };
       child = spawn(msg.command, buildArgs(msg), {

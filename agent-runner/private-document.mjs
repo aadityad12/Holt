@@ -170,6 +170,7 @@ async function draft(config, prompt, schemaArgs) {
         LOGNAME: process.env.LOGNAME,
         LANG: "C.UTF-8",
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
+        DISABLE_AUTOUPDATER: "1",
         DISABLE_TELEMETRY: "1",
         DISABLE_ERROR_REPORTING: "1",
         // Print mode keeps no prompt history; this asks for none in case a version would.

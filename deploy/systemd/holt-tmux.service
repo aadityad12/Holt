@@ -29,6 +29,7 @@ Environment=USER=agent
 Environment=LOGNAME=agent
 Environment=LANG=C.UTF-8
 Environment=PATH=/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin
+Environment=DISABLE_AUTOUPDATER=1
 
 # agent needs no more privilege than it has: nothing here uses sudo or a setuid
 # program, so none may be gained.

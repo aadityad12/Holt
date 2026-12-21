@@ -898,7 +898,10 @@ class HoltHookSettingsTest(unittest.TestCase):
 
     def test_keeps_the_guard_hook_and_the_bypass_setting(self) -> None:
         settings = self.managed()
-        self.assertEqual(settings["permissions"], {"disableBypassPermissionsMode": "disable"})
+        self.assertEqual(
+            settings["permissions"],
+            {"disableBypassPermissionsMode": "disable", "disableAutoMode": "disable"},
+        )
         self.assertEqual(
             settings["hooks"]["PreToolUse"],
             [
@@ -4283,8 +4286,10 @@ class AgentctlSessionStartTest(AgentctlSessionTestCase):
             self.start(runner)
         for env in runner.envs:
             self.assertEqual(
-                sorted(env), ["HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER"]
+                sorted(env),
+                ["DISABLE_AUTOUPDATER", "HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER"],
             )
+            self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
         self.assertNotIn("secret", json.dumps(runner.envs))
 
     def test_it_refuses_a_session_that_exists_already(self) -> None:
@@ -4497,8 +4502,12 @@ class AgentctlSessionControlTest(AgentctlSessionTestCase):
             [agentctl.TMUX, "-S", self.socket_dir + "/holt.sock", "attach-session", "-t", f"={SESSION}"],
         )
         self.assertEqual(env["TERM"], "xterm-kitty")
+        self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
         self.assertNotIn("GITHUB_TOKEN", env)
-        self.assertEqual(sorted(env), ["HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER"])
+        self.assertEqual(
+            sorted(env),
+            ["DISABLE_AUTOUPDATER", "HOME", "LANG", "LOGNAME", "PATH", "TERM", "USER"],
+        )
 
     def test_attach_forbids_gaining_privilege_before_it_runs_tmux(self) -> None:
         order = []
@@ -4586,6 +4595,7 @@ class AgentExecTest(AgentctlSessionTestCase):
             env,
             {**agentctl.tmux_env(), "OSS_HOLT_MODE": "1", "HOLT_SESSION_TOKEN": "t"},
         )
+        self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
         self.assertTrue(env["PATH"].startswith("/opt/holt/agent-cli/bin:"))
         self.assertNotIn("GITHUB_TOKEN", env)
 
@@ -4940,6 +4950,7 @@ class AgentSessionProvisionTest(unittest.TestCase):
         for line in tmux["Environment"]:
             self.assertNotRegex(line, r"(?i)token|secret|credential|github|ntfy")
         self.assertIn("PATH=/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin", tmux["Environment"])
+        self.assertIn("DISABLE_AUTOUPDATER=1", tmux["Environment"])
 
     def test_the_tmux_unit_reads_a_settings_file_that_agent_cannot_write(self) -> None:
         text = TMUX_UNIT.read_text()
@@ -5345,9 +5356,12 @@ class ClaudeManagedSettingsRewriteTest(unittest.TestCase):
         # A hook that is not the guard is left as it is.
         self.assertEqual(hooks[1], {"type": "command", "command": "echo other"})
 
-    def test_only_bypass_mode_is_disabled_machine_wide_and_no_deny_list_is_kept(self) -> None:
+    def test_only_bypass_and_auto_modes_are_disabled_machine_wide_and_no_deny_list_is_kept(self) -> None:
         result = self.rewrite(self.SAMPLE)
-        self.assertEqual(result["permissions"], {"disableBypassPermissionsMode": "disable"})
+        self.assertEqual(
+            result["permissions"],
+            {"disableBypassPermissionsMode": "disable", "disableAutoMode": "disable"},
+        )
         self.assertEqual(result["env"], {"X": "1"})
 
     def test_the_machine_wide_effect_is_documented_where_it_is_set(self) -> None:
@@ -5355,8 +5369,10 @@ class ClaudeManagedSettingsRewriteTest(unittest.TestCase):
         step = source[source.index("step_claude_settings() {") : source.index("installed_npm_pkg_version() {")]
         self.assertIn("every Claude Code on the machine, the owner's included", step)
         self.assertIn("disableBypassPermissionsMode", step.split("jq --arg")[0])
+        self.assertIn("disableAutoMode", step.split("jq --arg")[0])
         docs = (DEPLOY.parent / "docs" / "operations.md").read_text()
         self.assertRegex(docs, r"disableBypassPermissionsMode[^\n]*\n?[^\n]*(owner|machine)")
+        self.assertRegex(docs, r"disableAutoMode[^\n]*\n?[^\n]*(owner|machine)")
 
 
 class VerifyBoundaryAgentExecTest(unittest.TestCase):
@@ -5374,6 +5390,7 @@ class VerifyBoundaryAgentExecTest(unittest.TestCase):
         self.assertIn("TMUX_CONF=/etc/holt/tmux.conf", text)
         self.assertIn('"regular file 644 root:root"', text)
         self.assertIn('.permissions.disableBypassPermissionsMode == "disable"', text)
+        self.assertIn('.permissions.disableAutoMode == "disable"', text)
 
     def test_the_probe_is_removed_before_each_early_return(self) -> None:
         text = VERIFY_BOUNDARY.read_text()
@@ -6767,8 +6784,12 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
     def test_chat_environment_is_fixed(self) -> None:
         with mock.patch.dict(os.environ, {"HOLT_SECRET": "x", "ANTHROPIC_API_KEY": "y"}):
             env = agentctl.chat_env(SESSION)
-        self.assertEqual(sorted(env), ["HOLT_SESSION_ID", "HOME", "LANG", "LOGNAME", "PATH", "USER"])
+        self.assertEqual(
+            sorted(env),
+            ["DISABLE_AUTOUPDATER", "HOLT_SESSION_ID", "HOME", "LANG", "LOGNAME", "PATH", "USER"],
+        )
         self.assertEqual(env["HOLT_SESSION_ID"], SESSION)
+        self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
         self.assertNotIn("ANTHROPIC_API_KEY", env)
 
     def test_refuses_bad_names_directories_and_argument_counts(self) -> None:
@@ -6846,6 +6867,8 @@ class ChatHardeningTest(unittest.TestCase):
         for key, value in {"User": "agent", "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "tmpfs", "BindPaths": "/home/agent", "ProtectSystem": "strict"}.items():
             self.assertEqual(settings[key], [value])
         self.assertIn("/srv/holt/chat", settings["ReadWritePaths"][0].split())
+        self.assertIn("DISABLE_AUTOUPDATER=1", settings["Environment"])
+        self.assertIn("'DISABLE_AUTOUPDATER': '1'", (FILES / "agent-chat-broker").read_text())
 
     def test_chat_start_refuses_runner_symlink(self) -> None:
         agentctl = load_script_module("agentctl_chat_test", AGENTCTL)
@@ -7165,6 +7188,172 @@ class VerifyBoundaryAclAwareTest(unittest.TestCase):
                 ["holt_r=0", "holt_nw=0", "agent_rx=0", "agent_w=1"],
             )
             self.assertFalse(marker.exists(), "path argument was evaluated by the shell")
+
+
+class AgentSkillsProvisionTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(os.path.realpath(temporary.name))
+        self.scout = self.tmp / "oss-scout"
+        self.agent_home = self.tmp / "agent-home"
+        self.agent_home.mkdir()
+
+    def make_scout_skill(self) -> Path:
+        skill = self.scout / ".claude" / "skills" / "contribute"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# contribute\n")
+        return skill
+
+    def run_step(self) -> subprocess.CompletedProcess[str]:
+        stubs = r"""
+set -euo pipefail
+STATUS=unchanged
+WARNINGS=()
+die() { echo "die: $*"; exit 1; }
+changed() { [[ $STATUS == skipped ]] || STATUS=changed; }
+skipped() { STATUS=skipped; WARNINGS+=("$1"); }
+refuse_symlink() { [[ ! -L $1 ]] || die "symlink $1"; }
+runuser() {
+  while [[ ${1:-} != -- ]]; do shift; done
+  shift
+  "$@"
+}
+"""
+        variables = (
+            f"SCOUT_DIR={self.scout}\n"
+            f"AGENT_HOME={self.agent_home}\n"
+        )
+        script = (
+            stubs
+            + variables
+            + bash_functions(PROVISION, "step_agent_skills")
+            + 'step_agent_skills\necho "status $STATUS"\n'
+            + 'for warning in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "warning: $warning"; done\n'
+        )
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+    def test_step_runs_after_publish_in_provision(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn("step publish step_publish\nstep agent-skills step_agent_skills\n", source)
+
+    def test_links_contribute_skill_and_is_idempotent(self) -> None:
+        skill = self.make_scout_skill()
+        first = self.run_step()
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertIn("status changed", first.stdout.splitlines())
+        link = self.agent_home / ".claude" / "skills" / "contribute"
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(os.readlink(link), str(skill))
+        self.assertEqual((link / "SKILL.md").read_text(), "# contribute\n")
+
+        second = self.run_step()
+        self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+        self.assertIn("status unchanged", second.stdout.splitlines())
+
+    def test_replaces_stale_symlink_target(self) -> None:
+        skill = self.make_scout_skill()
+        skills_dir = self.agent_home / ".claude" / "skills"
+        skills_dir.mkdir(parents=True)
+        link = skills_dir / "contribute"
+        link.symlink_to("/tmp/elsewhere")
+
+        result = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("status changed", result.stdout.splitlines())
+        self.assertEqual(os.readlink(link), str(skill))
+
+    def test_refuses_non_symlink_contribute_path_and_symlinked_parents(self) -> None:
+        self.make_scout_skill()
+        # Non-symlink directory at contribute
+        existing = self.agent_home / ".claude" / "skills" / "contribute"
+        existing.mkdir(parents=True)
+        result = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("die:", result.stdout)
+        self.assertTrue(existing.is_dir() and not existing.is_symlink())
+
+        # Symlinked .claude directory
+        shutil.rmtree(self.agent_home / ".claude")
+        decoy = self.tmp / "decoy"
+        decoy.mkdir()
+        (self.agent_home / ".claude").symlink_to(decoy)
+        result = self.run_step()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("die:", result.stdout)
+
+    def test_skips_when_scout_checkout_is_absent_and_dies_if_skill_is_missing(self) -> None:
+        skipped = self.run_step()
+        self.assertEqual(skipped.returncode, 0, skipped.stdout + skipped.stderr)
+        self.assertIn("status skipped", skipped.stdout.splitlines())
+
+        self.scout.mkdir()
+        missing = self.run_step()
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("die:", missing.stdout)
+
+
+class VerifyBoundaryAgentSkillsTest(unittest.TestCase):
+    def run_checks(self, **overrides: str) -> list[str]:
+        source = VERIFY_BOUNDARY.read_text()
+        start = source.index("# begin check_agent_skills")
+        block = source[start : source.index("# end check_agent_skills", start)]
+        helpers = "FAILED=0\n" + verify_boundary_helpers(
+            "pass", "fail", "expect_ok", "expect_fail", "as_agent_test"
+        )
+        stubs = r"""
+set -uo pipefail
+sudo() {
+  case $1 in
+    stat) echo "$STUB_LINK_STAT" ;;
+    readlink) echo "$STUB_LINK_TARGET" ;;
+  esac
+}
+as_agent() {
+  if [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ ]]; then
+    case "$5 $6" in
+      "-r /home/agent/.claude/skills/contribute/SKILL.md") return "$STUB_SKILL_READ_RC" ;;
+      "-w /home/agent/.claude/skills/contribute/SKILL.md") return "$STUB_SKILL_WRITE_RC" ;;
+      "-w /home/agent/.claude/skills/contribute") return "$STUB_DIR_WRITE_RC" ;;
+    esac
+  fi
+  return 1
+}
+"""
+        env = {
+            **os.environ,
+            "STUB_LINK_STAT": "symbolic link root:root",
+            "STUB_LINK_TARGET": "/opt/oss-scout/.claude/skills/contribute",
+            "STUB_SKILL_READ_RC": "0",
+            "STUB_SKILL_WRITE_RC": "1",
+            "STUB_DIR_WRITE_RC": "1",
+            **overrides,
+        }
+        script = stubs + helpers + block + "check_agent_skills\n"
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False, env=env)
+        return result.stdout.splitlines()
+
+    def failed(self, **overrides: str) -> list[str]:
+        return [line for line in self.run_checks(**overrides) if line.startswith("FAIL")]
+
+    def test_passes_when_symlink_is_root_owned_readable_and_not_writable(self) -> None:
+        lines = self.run_checks()
+        self.assertEqual([line for line in lines if line.startswith("FAIL")], [], lines)
+        self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 5, lines)
+
+    def test_fails_when_symlink_ownership_target_or_permissions_are_wrong(self) -> None:
+        cases = {
+            "missing symlink": {"STUB_LINK_STAT": ""},
+            "owned by agent": {"STUB_LINK_STAT": "symbolic link agent:agent"},
+            "real directory": {"STUB_LINK_STAT": "directory root:root"},
+            "wrong target": {"STUB_LINK_TARGET": "/tmp/evil"},
+            "agent cannot read SKILL.md": {"STUB_SKILL_READ_RC": "1"},
+            "agent can write SKILL.md": {"STUB_SKILL_WRITE_RC": "0"},
+            "agent can write skill dir": {"STUB_DIR_WRITE_RC": "0"},
+        }
+        for label, overrides in cases.items():
+            with self.subTest(label):
+                self.assertTrue(self.failed(**overrides), label)
 
 
 if __name__ == "__main__":
