@@ -60,6 +60,7 @@ def tmux_env() -> dict[str, str]:
         "LOGNAME": user.pw_name,
         "LANG": "C.UTF-8",
         "TERM": "xterm-256color",
+        "DISABLE_AUTOUPDATER": "1",
     }
 
 

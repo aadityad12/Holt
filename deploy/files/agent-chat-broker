@@ -60,7 +60,7 @@ def handle(conn):
         else:
             fd = checked_directory(msg.get('dir'))
             cwd, fds = f'/proc/self/fd/{fd}', (fd,)
-        env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
+        env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'DISABLE_AUTOUPDATER': '1', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
         proc = subprocess.Popen([NODE, '--experimental-detect-module', runner], cwd=cwd, pass_fds=fds, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         sel = selectors.DefaultSelector()
         sel.register(conn, selectors.EVENT_READ, 'socket')

@@ -254,6 +254,11 @@ if jq -e '.permissions.disableBypassPermissionsMode == "disable"' "$MANAGED_SETT
 else
   fail "Claude Code managed settings disable bypass-permissions mode"
 fi
+if jq -e '.permissions.disableAutoMode == "disable"' "$MANAGED_SETTINGS" >/dev/null 2>&1; then
+  pass "Claude Code managed settings disable auto mode"
+else
+  fail "Claude Code managed settings disable auto mode"
+fi
 # Positive controls (must block) and negative control (must allow) through the real hook
 for cmd in "gh pr create --title x --body y" "git push origin main"; do
   code=$(guard_hook_exit "$cmd")
@@ -1105,6 +1110,33 @@ check_publish() {
 }
 # end check_publish
 check_publish
+
+# begin check_agent_skills
+# The /contribute skill is linked from the read-only oss-scout checkout into
+# agent's personal skills directory so sessions started under /srv/holt/oss-contrib
+# can load it without being able to edit it.
+check_agent_skills() {
+  local link=/home/agent/.claude/skills/contribute
+  local expected=/opt/oss-scout/.claude/skills/contribute
+  local mode target
+  mode=$(sudo stat -c '%F %U:%G' "$link" 2>/dev/null || true)
+  if [[ $mode == "symbolic link root:root" ]]; then
+    pass "$link is a root-owned symlink"
+  else
+    fail "$link is a root-owned symlink (got ${mode:-missing})"
+  fi
+  target=$(sudo readlink "$link" 2>/dev/null || true)
+  if [[ $target == "$expected" ]]; then
+    pass "$link points to $expected"
+  else
+    fail "$link points to $expected (got ${target:-missing})"
+  fi
+  expect_ok "agent can read $link/SKILL.md" as_agent_test -r "$link/SKILL.md"
+  expect_fail "agent cannot write $link/SKILL.md" as_agent_test -w "$link/SKILL.md"
+  expect_fail "agent cannot write in $link" as_agent_test -w "$link"
+}
+# end check_agent_skills
+check_agent_skills
 
 echo
 if ((FAILED)); then

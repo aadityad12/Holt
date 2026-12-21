@@ -63,6 +63,7 @@ OWNER_GH_DIR=/srv/holt/owner-gh
 SCOUT_DIR=/opt/oss-scout
 SCOUT_REPO_URL=https://github.com/aadityad12/oss-scout
 SCOUT_UPDATE_UNIT_DIR=/etc/systemd/system
+AGENT_HOME=/home/agent
 
 NTFY_PORT=2586
 NTFY_SERVE_PORT=8443
@@ -699,9 +700,11 @@ step_claude_settings() {
   # guard.py --profile agent.
   #
   # Managed settings cannot be scoped to a user, so what is kept here applies to
-  # every Claude Code on the machine, the owner's included: disableBypassPermissionsMode
-  # means --dangerously-skip-permissions does not work for the owner either. The
-  # guard hook itself is a no-op for any user but agent (see run-guard).
+  # every Claude Code on the machine, the owner's included:
+  # disableBypassPermissionsMode means --dangerously-skip-permissions and
+  # bypassPermissions mode do not work for the owner either, and disableAutoMode
+  # disables auto mode (which would otherwise skip Holt's phone approval flow).
+  # The guard hook itself is a no-op for any user but agent (see run-guard).
   #
   # The Holt hooks tell Holt when the agent needs the owner (Notification,
   # PermissionRequest), has finished a turn (Stop) or is working again
@@ -717,7 +720,7 @@ step_claude_settings() {
     def holt($event; $matcher; $timeout):
       [{hooks: [{type: "command", command: ($hook + " " + $event), timeout: $timeout}]}
         + (if $matcher == "" then {} else {matcher: $matcher} end)];
-    .permissions = {"disableBypassPermissionsMode": "disable"}
+    .permissions = {"disableBypassPermissionsMode": "disable", "disableAutoMode": "disable"}
     | .hooks.PreToolUse |= map(.hooks |= map(
         if (.command // "") | contains("guard.py")
         then .command = $runner | .onFailure = "block"
@@ -972,6 +975,122 @@ step_publish() {
   visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
 }
 
+# Expose oss-scout's /contribute skill as a personal Claude Code skill for the
+# agent user. Sessions run in clones under /srv/holt/oss-contrib, so project
+# skills from $SCOUT_DIR do not load automatically. A root-owned symlink to the
+# read-only checkout keeps the skill current with the weekly update timer while
+# preventing agent from editing it.
+step_agent_skills() {
+  if [[ ! -d $SCOUT_DIR ]]; then
+    skipped "agent skills: $SCOUT_DIR is not checked out yet"
+    return
+  fi
+  local skill_src=$SCOUT_DIR/.claude/skills/contribute
+  refuse_symlink "$SCOUT_DIR"
+  refuse_symlink "$SCOUT_DIR/.claude"
+  refuse_symlink "$SCOUT_DIR/.claude/skills"
+  refuse_symlink "$skill_src"
+  [[ -f $skill_src/SKILL.md ]] ||
+    die "agent skills: $skill_src/SKILL.md is missing in $SCOUT_DIR"
+
+  # Create .claude and .claude/skills strictly as agent so root never creates
+  # directories inside agent's home.
+  local created
+  # shellcheck disable=SC2016 # $1/$home/$sub/$p/$made expand inside sh -c, not here
+  created=$(runuser -u agent -- sh -c '
+    home=$1
+    [ ! -L "$home" ] && [ -d "$home" ] || exit 1
+    made=0
+    for sub in .claude .claude/skills; do
+      p="$home/$sub"
+      if [ -L "$p" ]; then
+        echo "symlink:$p" >&2
+        exit 2
+      elif [ -e "$p" ] && [ ! -d "$p" ]; then
+        echo "notdir:$p" >&2
+        exit 2
+      elif [ ! -d "$p" ]; then
+        mkdir "$p" || exit 1
+        made=1
+      fi
+    done
+    printf "%s\n" "$made"
+  ' _ "$AGENT_HOME") || die "could not prepare $AGENT_HOME/.claude/skills as agent"
+  if [[ $created == 1 ]]; then
+    changed
+  fi
+
+  # Traverse strictly with O_DIRECTORY | O_NOFOLLOW so a symlink planted by agent
+  # can never redirect root outside $AGENT_HOME/.claude/skills, then atomically
+  # place the root-owned symlink to $skill_src.
+  local link_state
+  link_state=$(/usr/bin/python3 -I - "$AGENT_HOME" "$skill_src" <<'EOF'
+import errno
+import os
+import secrets
+import stat
+import sys
+
+agent_home, target = sys.argv[1], sys.argv[2]
+dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+def open_dir(name: str, dir_fd: int | None = None) -> int:
+    if dir_fd is None:
+        return os.open(name, dir_flags)
+    return os.open(name, dir_flags, dir_fd=dir_fd)
+
+home_fd = claude_fd = skills_fd = -1
+try:
+    home_fd = open_dir(agent_home)
+    claude_fd = open_dir(".claude", home_fd)
+    skills_fd = open_dir("skills", claude_fd)
+
+    want_uid = os.geteuid()
+    want_gid = os.getegid()
+    try:
+        info = os.lstat("contribute", dir_fd=skills_fd)
+    except FileNotFoundError:
+        info = None
+    if info is not None:
+        if not stat.S_ISLNK(info.st_mode):
+            print("contribute exists and is not a symlink", file=sys.stderr)
+            sys.exit(2)
+        if (
+            os.readlink("contribute", dir_fd=skills_fd) == target
+            and info.st_uid == want_uid
+            and info.st_gid == want_gid
+        ):
+            print("unchanged")
+            sys.exit(0)
+
+    tmp = f".contribute.{secrets.token_hex(8)}.tmp"
+    os.symlink(target, tmp, dir_fd=skills_fd)
+    try:
+        os.replace(tmp, "contribute", src_dir_fd=skills_fd, dst_dir_fd=skills_fd)
+    except OSError:
+        try:
+            os.unlink(tmp, dir_fd=skills_fd)
+        except OSError:
+            pass
+        raise
+    print("changed")
+except OSError as error:
+    if error.errno == errno.ELOOP:
+        print(f"refusing symlink in path under {agent_home}", file=sys.stderr)
+    else:
+        print(str(error), file=sys.stderr)
+    sys.exit(1)
+finally:
+    for fd in (skills_fd, claude_fd, home_fd):
+        if fd >= 0:
+            os.close(fd)
+EOF
+  ) || die "could not link $AGENT_HOME/.claude/skills/contribute to $skill_src"
+  if [[ $link_state == changed ]]; then
+    changed
+  fi
+}
+
 step_ntfy() {
   local arch
   arch=$(dpkg --print-architecture)
@@ -1133,6 +1252,7 @@ step agent-clis step_agent_clis
 step tmux step_tmux
 step owner-shell step_owner_shell
 step publish step_publish
+step agent-skills step_agent_skills
 step ntfy step_ntfy
 step ntfy-serve step_ntfy_serve
 
