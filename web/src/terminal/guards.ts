@@ -33,6 +33,8 @@ export function createGuardedTerminal(options: ITerminalOptions = {}): Terminal 
     fontSize: 14,
     cursorBlink: true,
     convertEol: false,
+    // Allows Option-drag selection on macOS while tmux mouse mode is enabled.
+    macOptionClickForcesSelection: true,
     // OSC 8 links (`ESC ] 8 ; ; url ST`) go through the same check as printed ones.
     linkHandler: {
       activate: (_event, text) => {

@@ -38,7 +38,7 @@ export interface TerminalConnectionOptions {
   timers?: TimerApi;
   onStatus: (
     status: ConnectionStatus,
-    detail?: { attempt: number; retryInSeconds?: number },
+    detail?: { attempt: number; retryInSeconds?: number; closeCode?: number },
   ) => void;
   /** Terminal bytes, in order. */
   onBytes: (data: Uint8Array) => void;
@@ -152,7 +152,7 @@ export class TerminalConnection {
       this.socket = undefined;
       if (this.stopped || FINAL_CLOSE_CODES.has(event.code)) {
         this.stopped = true;
-        this.options.onStatus("disconnected", { attempt: this.attempt });
+        this.options.onStatus("disconnected", { attempt: this.attempt, closeCode: event.code });
         return;
       }
       this.scheduleRetry();
@@ -182,8 +182,13 @@ export class TerminalConnection {
       this.options.onMessage(parsed.data);
       return;
     }
-    if (data instanceof ArrayBuffer) {
-      this.options.onBytes(new Uint8Array(data));
+    if (
+      data instanceof ArrayBuffer ||
+      (typeof data === "object" &&
+        data !== null &&
+        Object.prototype.toString.call(data) === "[object ArrayBuffer]")
+    ) {
+      this.options.onBytes(new Uint8Array(data as ArrayBuffer));
     } else if (ArrayBuffer.isView(data)) {
       this.options.onBytes(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
     }

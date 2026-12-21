@@ -1,0 +1,61 @@
+import type { SessionDto, SessionStatus } from "@holt/shared";
+import { useEffect, useState } from "react";
+
+export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
+  pending_attach: "Waiting to be opened",
+  starting: "Starting",
+  running: "Running",
+  waiting: "Waiting for you",
+  exited: "Exited",
+  ended: "Ended",
+};
+
+const END_REASON_LABELS: Record<string, string> = {
+  stopped: "Stopped",
+  attach_timeout: "Timed out waiting to be opened",
+  unattended: "Stopped after being left unattended",
+  start_failed: "Agent failed to start",
+  lost: "Session lost",
+};
+
+export function formatRuntime(seconds: number): string {
+  const whole = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(whole / 3600);
+  const minutes = Math.floor((whole % 3600) / 60);
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  if (hours > 0) return `${hours}h ${pad(minutes)}m`;
+  return minutes > 0 ? `${minutes}m ${pad(whole % 60)}s` : `${whole}s`;
+}
+
+/** Human-readable exit code and/or end reason for an ended session, or null if neither is present. */
+export function formatSessionEndDetail(
+  session: Pick<SessionDto, "status" | "exit_code" | "end_reason">,
+): string | null {
+  const rawReason = session.end_reason?.trim() ?? "";
+  const exitCode = session.exit_code;
+
+  if (rawReason === "" || rawReason === "exited") {
+    if (exitCode !== null) {
+      return `Exit code ${exitCode}`;
+    }
+    return rawReason === "exited" || session.status === "exited" ? "Process exited" : null;
+  }
+
+  const label = END_REASON_LABELS[rawReason] ?? rawReason;
+  return exitCode !== null ? `${label} (exit code ${exitCode})` : label;
+}
+
+/** How long the agent has run, or ran. */
+export function SessionRuntime({ session }: { session: SessionDto }) {
+  const [now, setNow] = useState(Date.now);
+  const live = session.agent_started_at !== null && session.ended_at === null;
+  useEffect(() => {
+    if (!live) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [live]);
+  if (session.agent_started_at === null) return <>not started</>;
+  const end = session.ended_at === null ? now : Date.parse(session.ended_at);
+  return <>{formatRuntime((end - Date.parse(session.agent_started_at)) / 1000)}</>;
+}

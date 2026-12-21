@@ -182,7 +182,7 @@ describe("terminal connection and reconnect backoff", () => {
 
       conn.connect();
       sockets[0]!.emitClose(code);
-      expect(onStatus).toHaveBeenCalledWith("disconnected", { attempt: 0 });
+      expect(onStatus).toHaveBeenCalledWith("disconnected", { attempt: 0, closeCode: code });
       expect(timerRig.scheduled).toHaveLength(0);
     },
   );

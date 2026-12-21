@@ -8,7 +8,13 @@ import {
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SocketLike, TimerApi } from "../src/terminal/connection.js";
-import { createEngine, type TerminalEngine, type TerminalPort } from "../src/terminal/engine.js";
+import {
+  createEngine,
+  type MouseTrackingMode,
+  type TerminalEngine,
+  type TerminalPort,
+} from "../src/terminal/engine.js";
+import { createGuardedTerminal } from "../src/terminal/guards.js";
 import { TerminalView } from "../src/terminal/TerminalView.js";
 
 class FakeSocket implements SocketLike {
@@ -68,9 +74,11 @@ function createFakeEngine(proposed = { cols: 110, rows: 35 }) {
   let rows = 24;
   let selection = "";
   let appCursor = false;
+  let mouseTracking: MouseTrackingMode = "none";
   let dataListener: ((data: string) => void) | undefined;
   const written: Array<string | Uint8Array> = [];
   const resizes: Array<[number, number]> = [];
+  const scrolledLines: number[] = [];
   let resets = 0;
   let focuses = 0;
 
@@ -99,6 +107,9 @@ function createFakeEngine(proposed = { cols: 110, rows: 35 }) {
     }),
     getSelection: () => selection,
     hasSelection: () => selection !== "",
+    scrollLines: vi.fn((amount) => {
+      scrolledLines.push(amount);
+    }),
     onData: (listener) => {
       dataListener = listener;
       return {
@@ -111,6 +122,7 @@ function createFakeEngine(proposed = { cols: 110, rows: 35 }) {
     onSelectionChange: () => ({ dispose: () => {} }),
     dispose: vi.fn(),
     applicationCursorKeys: () => appCursor,
+    mouseTrackingMode: () => mouseTracking,
   };
 
   const engine: TerminalEngine = {
@@ -123,6 +135,7 @@ function createFakeEngine(proposed = { cols: 110, rows: 35 }) {
     engine,
     written,
     resizes,
+    scrolledLines,
     get resets() {
       return resets;
     },
@@ -134,6 +147,9 @@ function createFakeEngine(proposed = { cols: 110, rows: 35 }) {
     },
     setApplicationCursor(on: boolean) {
       appCursor = on;
+    },
+    setMouseTrackingMode(mode: MouseTrackingMode) {
+      mouseTracking = mode;
     },
     typeData(text: string) {
       dataListener?.(text);
@@ -225,12 +241,16 @@ describe("TerminalView", () => {
       });
     }
 
-    // Session ended is final -> Disconnected, no retry.
+    // Session ended is final -> Session ended (neutral), no retry, live controls hidden.
     act(() => {
       sockets.at(-1)!.serverClose(TERMINAL_CLOSE_SESSION_ENDED);
     });
-    expect(statusEl.getAttribute("data-status")).toBe("disconnected");
-    expect(statusEl.textContent).toBe("Disconnected");
+    expect(statusEl.getAttribute("data-status")).toBe("ended");
+    expect(statusEl.textContent).toBe("Session ended");
+    expect(screen.queryByRole("button", { name: "Fit to my screen" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Redraw" })).toBeNull();
+    expect(screen.queryByRole("toolbar", { name: "Extra keys" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy selection" })).toBeTruthy();
     expect(timerRig.delays()).toEqual([]);
   });
 
@@ -804,5 +824,238 @@ describe("TerminalView", () => {
       });
       expect(sock.sentInputText).toBe("\u0003a");
     });
+
+    function makeTouchEvent(
+      type: "touchstart" | "touchmove" | "touchend" | "touchcancel",
+      touches: Array<{ identifier: number; clientX: number; clientY: number }>,
+    ): Event {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const list = Object.assign([...touches], {
+        item: (index: number) => touches[index] ?? null,
+      });
+      Object.defineProperty(event, "touches", { value: list });
+      Object.defineProperty(event, "changedTouches", { value: list });
+      return event;
+    }
+
+    it("translates touch swipes into wheel events on xterm when tmux mouse mode is active", async () => {
+      const { container, sock } = renderRealTerminal();
+      const screenEl = container.querySelector<HTMLElement>(".terminal-screen")!;
+      const xtermScreen = container.querySelector<HTMLElement>(".xterm-screen")!;
+      const xtermRoot = container.querySelector<HTMLElement>(".xterm")!;
+
+      vi.spyOn(xtermScreen, "getBoundingClientRect").mockReturnValue({
+        left: 10,
+        top: 20,
+        right: 650,
+        bottom: 404,
+        width: 640,
+        height: 384,
+        x: 10,
+        y: 20,
+        toJSON: () => ({}),
+      });
+
+      const wheels: Array<{ deltaY: number; deltaMode: number; clientX: number; clientY: number }> =
+        [];
+      xtermRoot.addEventListener("wheel", (event) => {
+        wheels.push({
+          deltaY: event.deltaY,
+          deltaMode: event.deltaMode,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+      });
+
+      // tmux with `set -g mouse on` turns on VT200 + SGR mouse reporting.
+      await act(async () => {
+        sock.serverBytes("\u001b[?1000h\u001b[?1006h");
+        await flushZeroTimers();
+      });
+      expect(xtermRoot.classList.contains("enable-mouse-events")).toBe(true);
+
+      // Swipe finger DOWN (y: 100 -> 156 = +56px -> 2 steps of 24px -> 2 wheel-up events).
+      act(() => {
+        screenEl.dispatchEvent(
+          makeTouchEvent("touchstart", [{ identifier: 1, clientX: 80, clientY: 100 }]),
+        );
+        const move = makeTouchEvent("touchmove", [{ identifier: 1, clientX: 80, clientY: 156 }]);
+        screenEl.dispatchEvent(move);
+        expect(move.defaultPrevented).toBe(true);
+        screenEl.dispatchEvent(makeTouchEvent("touchend", []));
+      });
+      expect(wheels.map((w) => [w.deltaY, w.deltaMode])).toEqual([
+        [-1, 1],
+        [-1, 1],
+      ]);
+
+      // Swipe finger UP past the top edge (y: 200 -> -10): emits wheel-down events with clamped coords.
+      wheels.length = 0;
+      act(() => {
+        screenEl.dispatchEvent(
+          makeTouchEvent("touchstart", [{ identifier: 2, clientX: 80, clientY: 200 }]),
+        );
+        screenEl.dispatchEvent(
+          makeTouchEvent("touchmove", [{ identifier: 2, clientX: 80, clientY: 170 }]),
+        );
+        screenEl.dispatchEvent(makeTouchEvent("touchend", []));
+      });
+      expect(wheels.map((w) => [w.deltaY, w.deltaMode])).toEqual([[1, 1]]);
+      expect(wheels[0]!.clientY).toBeGreaterThanOrEqual(21);
+
+      // Short tap (< 8px) and multi-touch pinch pass through untouched.
+      wheels.length = 0;
+      act(() => {
+        screenEl.dispatchEvent(
+          makeTouchEvent("touchstart", [{ identifier: 3, clientX: 80, clientY: 100 }]),
+        );
+        const tinyMove = makeTouchEvent("touchmove", [
+          { identifier: 3, clientX: 82, clientY: 103 },
+        ]);
+        screenEl.dispatchEvent(tinyMove);
+        expect(tinyMove.defaultPrevented).toBe(false);
+        screenEl.dispatchEvent(makeTouchEvent("touchend", []));
+
+        screenEl.dispatchEvent(
+          makeTouchEvent("touchstart", [
+            { identifier: 4, clientX: 40, clientY: 100 },
+            { identifier: 5, clientX: 120, clientY: 100 },
+          ]),
+        );
+        const pinchMove = makeTouchEvent("touchmove", [
+          { identifier: 4, clientX: 40, clientY: 180 },
+          { identifier: 5, clientX: 120, clientY: 180 },
+        ]);
+        screenEl.dispatchEvent(pinchMove);
+        expect(pinchMove.defaultPrevented).toBe(false);
+        screenEl.dispatchEvent(makeTouchEvent("touchend", []));
+      });
+      expect(wheels).toEqual([]);
+    });
+
+    it("enables macOptionClickForcesSelection so macOS users can select under mouse mode", () => {
+      installMatchMediaStub();
+      const term = createGuardedTerminal();
+      try {
+        expect(term.options.macOptionClickForcesSelection).toBe(true);
+      } finally {
+        term.dispose();
+      }
+    });
+  });
+
+  it("falls back to local scrollLines on touch swipe when mouse reporting is off", () => {
+    const sockets: FakeSocket[] = [];
+    const fakeEngine = createFakeEngine();
+    const { container } = render(
+      <TerminalView
+        sessionId="holt-0a1b2c3d"
+        createEngine={() => fakeEngine.engine}
+        socketFactory={() => {
+          const s = new FakeSocket();
+          sockets.push(s);
+          return s;
+        }}
+      />,
+    );
+    const screenEl = container.querySelector<HTMLElement>(".terminal-screen")!;
+    const makeTouch = (type: string, y: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const touches = type === "touchend" ? [] : [{ identifier: 1, clientX: 50, clientY: y }];
+      const list = Object.assign([...touches], {
+        item: (i: number) => touches[i] ?? null,
+      });
+      Object.defineProperty(event, "touches", { value: list });
+      Object.defineProperty(event, "changedTouches", { value: list });
+      return event;
+    };
+    act(() => {
+      screenEl.dispatchEvent(makeTouch("touchstart", 100));
+      screenEl.dispatchEvent(makeTouch("touchmove", 150));
+      screenEl.dispatchEvent(makeTouch("touchend", 150));
+    });
+    expect(fakeEngine.scrolledLines).toEqual([-3, -3]);
+  });
+
+  it("shows read-only Session ended state, stops reconnects, and keeps Copy selection when ended", async () => {
+    const sockets: FakeSocket[] = [];
+    const fakeEngine = createFakeEngine();
+    const timerRig = createFakeTimers();
+    const copyText = vi.fn(async () => {});
+    const onOutput = vi.fn();
+
+    const { container, rerender } = render(
+      <TerminalView
+        sessionId="holt-0a1b2c3d"
+        onOutput={onOutput}
+        createEngine={() => fakeEngine.engine}
+        socketFactory={() => {
+          const s = new FakeSocket();
+          sockets.push(s);
+          return s;
+        }}
+        timers={timerRig.timers}
+        copyText={copyText}
+      />,
+    );
+
+    const sock = sockets[0]!;
+    act(() => {
+      sock.serverMessage({
+        type: "hello",
+        cols: 80,
+        rows: 24,
+        controller: true,
+        seq: 0,
+        wrapped: false,
+      });
+      sock.serverBytes("final screen output");
+      fakeEngine.setMouseTrackingMode("drag");
+      // Drop into reconnecting right before the session ends.
+      sock.serverClose(1006);
+    });
+    expect(onOutput).toHaveBeenCalledTimes(1);
+    expect(timerRig.delays()).toEqual([1000]);
+
+    rerender(
+      <TerminalView
+        sessionId="holt-0a1b2c3d"
+        ended
+        endedDetail="Exit code 0"
+        endedFooter={<a href="/history">History</a>}
+        onOutput={onOutput}
+        createEngine={() => fakeEngine.engine}
+        socketFactory={() => {
+          const s = new FakeSocket();
+          sockets.push(s);
+          return s;
+        }}
+        timers={timerRig.timers}
+        copyText={copyText}
+      />,
+    );
+
+    const statusEl = container.querySelector(".terminal-status")!;
+    expect(statusEl.getAttribute("data-status")).toBe("ended");
+    expect(statusEl.textContent).toBe("Session ended");
+    expect(screen.getByText("Exit code 0")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "History" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Fit to my screen" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Redraw" })).toBeNull();
+    expect(screen.queryByRole("toolbar", { name: "Extra keys" })).toBeNull();
+    // Reconnect timer was cleared, and mouse reporting was disabled locally for selection.
+    expect(timerRig.delays()).toEqual([]);
+    expect(fakeEngine.written.at(-1)).toBe("\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?1006l");
+
+    // Typing is ignored on the read-only screen, while Copy selection still works.
+    act(() => {
+      fakeEngine.typeData("ignored");
+    });
+    expect(sock.sentInputText).toBe("");
+    fakeEngine.setSelection("final screen output");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Copy selection" }));
+    });
+    expect(copyText).toHaveBeenCalledWith("final screen output");
   });
 });

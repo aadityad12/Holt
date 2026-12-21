@@ -3,14 +3,9 @@
  * agent's terminal and the owner shell as tabs. It knows nothing about where
  * work items come from: the panel is handed in.
  */
-import {
-  isActiveSessionStatus,
-  type SessionDto,
-  type SessionStatus,
-  type UsageSessionResponse,
-} from "@holt/shared";
+import { isActiveSessionStatus, type SessionDto, type UsageSessionResponse } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   fetchSession,
@@ -25,19 +20,18 @@ import { CleanupConfirm } from "./CleanupConfirm.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
 import { SessionApprovals } from "./SessionApprovals.js";
+import {
+  formatRuntime,
+  formatSessionEndDetail,
+  SESSION_STATUS_LABELS,
+  SessionRuntime,
+} from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
+
+export { formatRuntime };
 
 /** How often an active session's state is read again. */
 const SESSION_POLL_MS = 5000;
-
-const STATUS_LABELS: Record<SessionStatus, string> = {
-  pending_attach: "Waiting to be opened",
-  starting: "Starting",
-  running: "Running",
-  waiting: "Waiting for you",
-  exited: "Exited",
-  ended: "Ended",
-};
 
 type Tab = "chat" | "agent" | "shell";
 /** A terminal session: the agent's screen and the owner shell. */
@@ -62,30 +56,6 @@ export interface WorkViewProps {
   initialKind?: "chat";
 }
 
-export function formatRuntime(seconds: number): string {
-  const whole = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(whole / 3600);
-  const minutes = Math.floor((whole % 3600) / 60);
-  const pad = (value: number): string => String(value).padStart(2, "0");
-  if (hours > 0) return `${hours}h ${pad(minutes)}m`;
-  return minutes > 0 ? `${minutes}m ${pad(whole % 60)}s` : `${whole}s`;
-}
-
-/** How long the agent has run, or ran. */
-function Runtime({ session }: { session: SessionDto }) {
-  const [now, setNow] = useState(Date.now);
-  const live = session.agent_started_at !== null && session.ended_at === null;
-  useEffect(() => {
-    if (!live) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [live]);
-  if (session.agent_started_at === null) return <>not started</>;
-  const end = session.ended_at === null ? now : Date.parse(session.ended_at);
-  return <>{formatRuntime((end - Date.parse(session.agent_started_at)) / 1000)}</>;
-}
-
 function messageOf(error: unknown, fallback: string): string {
   if (error instanceof ApiResponseError && error.detail) return error.detail;
   return error instanceof Error ? error.message : fallback;
@@ -105,6 +75,8 @@ export function WorkView({
   const [picked, setPicked] = useState<Tab | undefined>(undefined);
   /** The owner shell is asked for only once its tab was opened, and then stays. */
   const [shellOpened, setShellOpened] = useState(false);
+  /** True once the live terminal has printed output, so it stays visible read-only after exit. */
+  const [terminalHasOutput, setTerminalHasOutput] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState("");
   const [note, setNote] = useState("");
@@ -240,7 +212,7 @@ export function WorkView({
             <dl className="status-grid">
               <div className="status-item">
                 <dt>State</dt>
-                <dd data-status={session.status}>{STATUS_LABELS[session.status]}</dd>
+                <dd data-status={session.status}>{SESSION_STATUS_LABELS[session.status]}</dd>
               </div>
               <div className="status-item">
                 <dt>Mode</dt>
@@ -253,7 +225,7 @@ export function WorkView({
               <div className="status-item">
                 <dt>Runtime</dt>
                 <dd data-testid="runtime">
-                  <Runtime session={session} />
+                  <SessionRuntime session={session} />
                 </dd>
               </div>
             </dl>
@@ -432,8 +404,44 @@ export function WorkView({
               aria-labelledby="work-tab-agent"
               hidden={tab !== "agent"}
             >
-              {/* Attaching is what starts a session that waits to be opened. */}
-              <TerminalView sessionId={sessionId} onStatus={load} />
+              {active || terminalHasOutput ? (
+                /* Attaching is what starts a session that waits to be opened. */
+                <TerminalView
+                  sessionId={sessionId}
+                  onStatus={load}
+                  onOutput={() => setTerminalHasOutput(true)}
+                  ended={!active}
+                  endedDetail={active ? null : formatSessionEndDetail(session)}
+                  endedFooter={
+                    <p className="terminal-ended-note">
+                      View archived transcripts in <Link to="/history">History</Link>, or use Clean
+                      up above to archive this session&apos;s transcript.
+                    </p>
+                  }
+                />
+              ) : (
+                <section
+                  className="terminal terminal-ended-panel"
+                  aria-label="Terminal"
+                  data-ended="yes"
+                >
+                  <div className="terminal-bar">
+                    <span className="terminal-status" role="status" data-status="ended">
+                      Session ended
+                    </span>
+                    {formatSessionEndDetail(session) !== null ? (
+                      <span className="terminal-role">{formatSessionEndDetail(session)}</span>
+                    ) : null}
+                  </div>
+                  <div className="terminal-ended-body">
+                    <p>This session is no longer active.</p>
+                    <p className="terminal-ended-note">
+                      View archived transcripts in <Link to="/history">History</Link>, or use Clean
+                      up above to archive this session&apos;s transcript.
+                    </p>
+                  </div>
+                </section>
+              )}
             </div>
           )}
           <div
