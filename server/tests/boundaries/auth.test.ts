@@ -269,6 +269,23 @@ describe("the session cookie", () => {
     const navigation = await app.inject({ url: "/", headers: { accept: "text/html" } });
     expect(navigation.statusCode).toBe(303);
     expect(navigation.headers["location"]).toBe("/pair");
+    const { cookie } = await app.pair();
+    const signedInNav = await app.inject(
+      {
+        url: "/",
+        headers: {
+          origin: undefined,
+          accept: "text/html",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+          "sec-fetch-site": "cross-site",
+        },
+      },
+      cookie,
+    );
+    expect(signedInNav.statusCode).toBe(200);
+    expect(signedInNav.headers["content-type"]).toBe("text/html; charset=utf-8");
+    expect(signedInNav.body).toContain("<title>Holt</title>");
     const health = await app.server.app.inject({ url: "/healthz" });
     expect(health.statusCode).toBe(200);
     expect(health.json()).toEqual({ ok: true });
@@ -405,7 +422,7 @@ describe("pairing", () => {
     const first = await redeem(app, code);
     expect(first.statusCode).toBe(200);
     expect(first.headers["set-cookie"]).toMatch(
-      /^__Host-holt_session=[^;]+;.*HttpOnly; Secure; SameSite=Strict$/,
+      /^__Host-holt_session=[^;]+;.*HttpOnly; Secure; SameSite=Lax$/,
     );
     const cookie = String(first.headers["set-cookie"]).split(";")[0] ?? "";
 

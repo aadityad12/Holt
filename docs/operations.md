@@ -94,7 +94,7 @@ Run these from a checkout of the repository on the mini PC.
    ```bash
    pnpm install --frozen-lockfile
    pnpm -r build
-   sudo rsync -a --delete --chown=root:root --exclude /.git --exclude /web ./ /opt/holt/app/
+   sudo rsync -a --delete --chown=root:root --exclude /.git ./ /opt/holt/app/
    ```
 
 4. Create the three credential files. The GitHub clicks, the file modes and

@@ -208,7 +208,7 @@ describe("the session cookie", () => {
     });
   });
 
-  it("sets the cookie HttpOnly, Secure, SameSite=Strict, Path=/ and without Domain", async () => {
+  it("sets the cookie HttpOnly, Secure, SameSite=Lax, Path=/ and without Domain", async () => {
     await withSignIn(async (s) => {
       const response = await s.pair({ code: s.newCode(), device_label: "phone" });
       expect(response.statusCode).toBe(200);
@@ -217,7 +217,7 @@ describe("the session cookie", () => {
       const [pair, ...attributes] = header.split(";").map((part) => part.trim());
       expect(pair).toMatch(new RegExp(`^${SESSION_COOKIE}=[A-Za-z0-9_-]{43}$`));
       expect(attributes.sort()).toEqual(
-        ["HttpOnly", "Max-Age=7776000", "Path=/", "SameSite=Strict", "Secure"].sort(),
+        ["HttpOnly", "Max-Age=7776000", "Path=/", "SameSite=Lax", "Secure"].sort(),
       );
       expect(header.toLowerCase()).not.toContain("domain");
     });
