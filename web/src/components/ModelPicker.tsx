@@ -54,7 +54,9 @@ export function formatModelLabel(
     if (match === undefined) continue;
     if (match.id !== "default" || match.resolved_model === undefined) return match.display_name;
     const named = findModel(group.models, match.resolved_model);
-    return named === undefined || named.id === "default" ? "Default model" : named.display_name;
+    if (named !== undefined && named.id !== "default") return named.display_name;
+    // Codex's own default may be a model it does not list: its id still says which.
+    return group.provider === "claude" ? "Default model" : match.resolved_model;
   }
   return modelId;
 }
@@ -86,7 +88,7 @@ function Menu({
   useEffect(() => {
     if (!open) return;
     const chosen = panel.current?.querySelector<HTMLElement>('[aria-selected="true"]');
-    (chosen ?? panel.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+    (chosen ?? panel.current?.querySelector<HTMLElement>('[role="option"]:enabled'))?.focus();
   }, [open]);
 
   const close = (): void => {
@@ -102,7 +104,9 @@ function Menu({
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    const options = [...(panel.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+    const options = [
+      ...(panel.current?.querySelectorAll<HTMLElement>('[role="option"]:enabled') ?? []),
+    ];
     const at = options.indexOf(document.activeElement as HTMLElement);
     const step = event.key === "ArrowDown" ? 1 : -1;
     options[(at + step + options.length) % options.length]?.focus();
@@ -149,11 +153,13 @@ function Option({
   name,
   description,
   selected,
+  disabled = false,
   onPick,
 }: {
   name: string;
   description?: string | undefined;
   selected: boolean;
+  disabled?: boolean;
   onPick: () => void;
 }) {
   return (
@@ -162,6 +168,7 @@ function Option({
       role="option"
       aria-selected={selected}
       className="model-picker-option"
+      disabled={disabled}
       onClick={onPick}
     >
       <span className="model-picker-option-main">
@@ -246,16 +253,20 @@ export function ModelPicker({
               <div className="model-picker-group-label" aria-hidden="true">
                 {p.label}
               </div>
+              {p.unavailable === undefined ? null : (
+                <p className="model-picker-unavailable">{p.unavailable}</p>
+              )}
               {shown.map((m) => (
                 <Option
                   key={m.id}
                   name={m.display_name}
                   description={m.description}
                   selected={p === group && m === model}
+                  disabled={p.unavailable !== undefined}
                   onPick={() => pickModel(p.provider, m)}
                 />
               ))}
-              {extra.length === 0 ? null : (
+              {extra.length === 0 || p.unavailable !== undefined ? null : (
                 <button
                   type="button"
                   className="model-picker-more"

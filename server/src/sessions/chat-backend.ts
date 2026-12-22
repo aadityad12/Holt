@@ -9,7 +9,7 @@ export interface ChatStartRequest {
   mode: SessionMode;
   /** The provider name (e.g. "claude"). */
   provider?: string;
-  /** The agent CLI (`claude`) and the arguments the provider adds to its own. */
+  /** The agent CLI (`claude` or `codex`) and the arguments the provider adds to its own. */
   command: string;
   args: readonly string[];
   /** OSS_* and HOLT_SESSION_* variables only: the runner refuses any other. */
@@ -22,6 +22,10 @@ export interface ChatStartRequest {
   initialPrompt?: string;
   /** Short note shown in the log for the automatic start turn. */
   initialPromptLabel?: string;
+  /** The opening prompt of another provider, for a chat switched before it went out. */
+  openingFor?: (provider: string) => string | undefined;
+  /** What an agent joining later must know of the session beyond what was said. */
+  about?: (cli: "claude" | "codex") => string;
 }
 
 /**

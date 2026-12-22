@@ -1327,7 +1327,7 @@ describe("the session API", () => {
         modes: ["draft", "pair", "own"],
         chat: true,
       });
-      expect(listed.providers.find((provider) => provider.name === "codex")?.chat).toBe(false);
+      expect(listed.providers.find((provider) => provider.name === "codex")?.chat).toBe(true);
       expect(listed.providers.find((provider) => provider.name === "codex")?.modes).toEqual([
         "draft",
         "pair",

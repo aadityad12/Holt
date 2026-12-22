@@ -5,6 +5,6 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "node --check runner.mjs && node --check private-document.mjs"
+    "build": "node --check runner.mjs && node --check chat-claude.mjs && node --check chat-codex.mjs && node --check chat-common.mjs && node --check private-document.mjs"
   }
 }

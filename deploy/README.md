@@ -306,8 +306,11 @@ Claude Code and Codex are installed at pinned versions under
 `/opt/holt/agent-cli` (`root:agent`, mode `0750`) so `agent` can execute them
 but cannot patch or downgrade them.
 
-**Codex has no guard hook here.** For Codex sessions, the user split is the only
-barrier until #29 (a container per session).
+Codex chats run under the guard too, as a managed `PreToolUse` hook that
+`provision.sh` installs under `/usr/local/lib/holt/codex/` and only
+`holt-chat.service` sees as `/etc/codex` (`docs/operations.md`, "Codex chats").
+**A Codex terminal session has no guard hook**: for those, the user split is the
+only barrier until #29 (a container per session).
 
 Holt's own service tokens are a different set, created in
 `docs/operations.md` (Credentials). They are not stored under `/home/agent`.

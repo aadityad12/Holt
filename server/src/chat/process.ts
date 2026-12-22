@@ -13,7 +13,8 @@ import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
 
 /** The longest line read from the runner, in bytes. A longer one is dropped. */
 export const MAX_LINE_BYTES = 1024 * 1024;
-const READY_TIMEOUT_MS = 20_000;
+/** Codex signs in, checks its guard and sandbox and opens its thread before it is ready. */
+const READY_TIMEOUT_MS = 45_000;
 const STOP_TERM_MS = 3000;
 const STOP_KILL_MS = 8000;
 const STDERR_KEEP = 2000;
@@ -49,6 +50,9 @@ export interface ChatProcess {
 export interface ChatLauncher {
   launch(request: { id: string; dir: string | null; config: RunnerConfig }): ChatProcess;
 }
+
+/** Why a runner could not start, in the runner's own words. */
+export class RunnerError extends Error {}
 
 /** Splits a stream into lines, dropping a line that is too long. */
 export class LineSplitter {
@@ -161,7 +165,9 @@ export function createChatLauncher(
           if (!isReady && event.type === "error") {
             clearTimeout(timer);
             rejectReady(
-              new Error((dir === null ? undefined : event.message) ?? "chat runner failed"),
+              dir !== null && event.message !== undefined
+                ? new RunnerError(event.message)
+                : new Error("chat runner failed"),
             );
           }
           if (!isReady && event.type === "status" && event.state === "idle") {

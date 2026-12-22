@@ -307,14 +307,20 @@ export function pickProvider(
   return providers.find((provider) => providerSupportsMode(provider, mode));
 }
 
-/** The first provider that may run a chat session of this mode (`claude` only). */
+/**
+ * The provider a new chat of this mode starts on: the one the owner chose last
+ * (`preferred`) when it may run it, else the first that may. An own chat never
+ * follows the choice: Codex is not offered for the owner's own code.
+ */
 export function pickChatProvider(
   mode: SessionMode,
   providers: readonly SessionProviderDto[],
+  preferred?: string,
 ): SessionProviderDto | undefined {
-  return providers.find(
+  const able = providers.filter(
     (provider) => provider.chat === true && providerSupportsMode(provider, mode),
   );
+  return (mode === "own" ? undefined : able.find((p) => p.name === preferred)) ?? able[0];
 }
 
 /** Builds a safe GitHub issue URL from an `owner/repo#number` key, or null. */

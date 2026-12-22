@@ -1,0 +1,55 @@
+# Holt's managed requirements for Codex chats. Installed as
+# /usr/local/lib/holt/codex/requirements.toml; holt-chat.service sees that directory as
+# /etc/codex (BindReadOnlyPaths), so they hold the Codex of chats and nothing else: the
+# owner's own Codex, and terminal sessions, read the machine's /etc/codex as before.
+#
+# Codex will not let a config file, a repo or a flag undo any of these. The chat runner
+# (agent-runner/chat-codex.mjs) refuses to start a chat unless Codex reports them.
+
+# Only the hook below runs: no hook of a user's or a repo's config, which could rewrite
+# a command after the guard has read it.
+allow_managed_hooks_only = true
+allowed_approval_policies = ["untrusted", "on-request"]
+allowed_approvals_reviewers = ["user"]
+allowed_sandbox_modes = ["read-only", "workspace-write"]
+allowed_web_search_modes = ["disabled"]
+allow_browser_and_computer_use = false
+allow_remote_control = false
+allow_login_shell = false
+check_for_update_on_startup = false
+model_provider = "openai"
+# No MCP server of any config is started: one runs outside the sandbox.
+mcp_servers = {}
+
+[features]
+hooks = true
+# Without it there is no shell that stays open for later input the guard would not see.
+unified_exec = false
+shell_snapshot = false
+apps = false
+plugins = false
+remote_plugin = false
+browser_use = false
+browser_use_external = false
+computer_use = false
+image_generation = false
+in_app_browser = false
+guardian_approval = false
+multi_agent = false
+goals = false
+memories = false
+skill_mcp_dependency_install = false
+tool_suggest = false
+
+[hooks]
+managed_dir = "/usr/local/lib/holt/codex"
+
+# Every tool call, also those the sandbox runs without asking. A guard that fails for
+# any reason blocks the call: Codex would otherwise go on.
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/usr/local/lib/holt/codex/run-guard || { echo 'Holt guard: refused' >&2; exit 2; }"
+timeout = 60

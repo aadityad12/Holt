@@ -1,0 +1,121 @@
+#!/usr/bin/python3 -I
+"""The guard for Codex chats. Installed as /usr/local/lib/holt/codex/run-guard.
+
+Codex runs this as a managed PreToolUse hook (deploy/files/codex-requirements.toml)
+before every tool call, and the chat runner runs it again before it asks the
+owner to approve anything. It hands each call to the installed guard
+(/usr/local/lib/holt/guard/guard.py, the one Claude chats use) in the event shape
+the guard knows. Anything that is not a clear "allowed" exits 2 with a reason:
+Codex treats other failures of a hook as "go on", so none may get out.
+"""
+import json
+import os
+import subprocess
+import sys
+
+GUARD = "/usr/local/lib/holt/guard/guard.py"
+PYTHON = "/usr/bin/python3"
+# Shorter than the hook's own timeout: a hook that Codex times out lets the call run.
+TIMEOUT = 20
+MAX_EVENT = 4 * 1024 * 1024
+PATCH_MARKS = ("*** Add File: ", "*** Update File: ", "*** Delete File: ", "*** Move to: ")
+
+
+class Refused(Exception):
+    pass
+
+
+def patch_paths(patch, cwd):
+    paths = []
+    for line in patch.splitlines():
+        stripped = line.strip()
+        for mark in PATCH_MARKS:
+            if stripped.startswith(mark):
+                path = stripped[len(mark):].strip()
+                if not path:
+                    raise Refused("a patch names no file")
+                paths.append(path if os.path.isabs(path) else os.path.join(cwd, path))
+    if not paths:
+        raise Refused("the files of a patch could not be read")
+    return paths
+
+
+def guard_events(event):
+    """The events the guard is asked about, in the shape Claude Code sends them."""
+    name = event.get("tool_name")
+    given = event.get("tool_input")
+    cwd = event.get("cwd")
+    if not isinstance(name, str) or not name or not isinstance(given, dict):
+        raise Refused("the tool call is not one the guard can read")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        raise Refused("the tool call has no working directory")
+
+    def made(tool, tool_input):
+        return {"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input, "cwd": cwd}
+
+    if name in ("Bash", "shell", "shell_command", "exec_command", "local_shell"):
+        command = given.get("command", given.get("cmd"))
+        if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
+            # `bash -lc script` as a list: the script is what runs.
+            if len(command) == 3 and os.path.basename(command[0]) in ("bash", "sh", "zsh") and command[1] in ("-c", "-lc"):
+                command = command[2]
+            else:
+                command = " ".join("'" + part.replace("'", "'\\''") + "'" for part in command)
+        if not isinstance(command, str) or not command.strip():
+            raise Refused("the command could not be read")
+        workdir = given.get("workdir")
+        if isinstance(workdir, str) and workdir:
+            cwd = os.path.join(cwd, workdir)
+        return [made("Bash", {"command": command})]
+    if name == "apply_patch":
+        patch = given.get("command", given.get("input"))
+        if not isinstance(patch, str):
+            raise Refused("the patch could not be read")
+        return [made("Edit", {"file_path": path}) for path in patch_paths(patch, cwd)]
+    if name == "view_image":
+        path = given.get("path")
+        if not isinstance(path, str) or not path:
+            raise Refused("the file could not be read")
+        return [made("Read", {"file_path": os.path.join(cwd, path)})]
+    if name == "update_plan":
+        return [made("TodoWrite", {})]
+    # Anything else goes as it is: the guard reads its whole input.
+    return [made(name, given)]
+
+
+def check(event):
+    if not os.path.isfile(GUARD):
+        raise Refused("the guard is not installed")
+    for asked in guard_events(event):
+        done = subprocess.run(
+            [PYTHON, "-I", GUARD, "--profile", "agent"],
+            input=json.dumps(asked).encode(),
+            capture_output=True,
+            timeout=TIMEOUT,
+            env={"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/nonexistent")},
+        )
+        if done.returncode != 0:
+            said = done.stderr.decode(errors="replace").strip()
+            raise Refused(said[:2000] or "the guard refused it")
+
+
+def main():
+    try:
+        raw = sys.stdin.buffer.read(MAX_EVENT + 1)
+        if len(raw) > MAX_EVENT:
+            raise Refused("the tool call is too long to check")
+        event = json.loads(raw)
+        if not isinstance(event, dict):
+            raise Refused("the tool call is not one the guard can read")
+        check(event)
+    except Refused as refused:
+        print(f"Holt guard: {refused}", file=sys.stderr)
+        return 2
+    except BaseException as error:  # noqa: B036 - nothing may leave this as "go on"
+        print(f"Holt guard: it could not run ({type(error).__name__}), so the call is refused", file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

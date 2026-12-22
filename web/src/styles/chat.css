@@ -1035,8 +1035,22 @@ a.chat-key:hover {
   cursor: pointer;
 }
 
-.model-picker-option:hover {
+.model-picker-option:hover:enabled {
   background: var(--surface-alt);
+}
+
+/* A provider this chat cannot use: its reason is read once, above its models. */
+.model-picker-option:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.model-picker-unavailable {
+  margin: 0;
+  padding: 0 0.625rem 0.25rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.35;
 }
 
 .model-picker-option[aria-selected="true"] {

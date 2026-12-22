@@ -147,8 +147,17 @@ describe("chat model catalog, validation, and persistence", () => {
       });
       const registry = new ChatModelRegistry(s.h.db, providers);
 
-      // Only chat-capable providers appear (codex is omitted until part 2).
-      expect(registry.providers().map((p) => p.provider)).toEqual(["claude"]);
+      // Codex is offered before its first chat, with its own configured model.
+      expect(registry.providers().map((p) => p.provider)).toEqual(["claude", "codex"]);
+      expect(registry.providers()[1]).toMatchObject({
+        label: "Codex",
+        source: "default",
+        default_model: "default",
+      });
+      expect(registry.providers()[1]?.unavailable).toBeUndefined();
+      // Only an own chat may not use it, and the list says why.
+      expect(registry.providers("own")[1]?.unavailable).toContain("own mode");
+      expect(registry.providers("pair")[1]?.unavailable).toBeUndefined();
       expect(registry.providers()[0]).toMatchObject({
         provider: "claude",
         source: "config",

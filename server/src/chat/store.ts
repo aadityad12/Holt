@@ -60,6 +60,14 @@ export class ChatStore {
     return { session_id: sessionId, seq, ts, type: event.type, event };
   }
 
+  /** The number of the newest stored event of a session, 0 when it has none. */
+  lastSeq(sessionId: string): number {
+    const row = this.db
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM chat_events WHERE session_id = ?")
+      .get(sessionId) as { seq: number };
+    return row.seq;
+  }
+
   /** Every stored event of a session, oldest first. */
   list(sessionId: string): StoredChatEvent[] {
     const rows = this.db

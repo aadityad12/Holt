@@ -75,6 +75,8 @@ export const chatProviderModelsSchema = z.object({
   default_model: z.string().refine(isSafeModelName),
   default_effort: chatEffortSchema.nullable(),
   source: z.enum(["cli", "config", "default"]),
+  /** Why the chat this list is for cannot use the provider. */
+  unavailable: z.string().max(300).optional(),
 });
 export type ChatProviderModelsDto = z.infer<typeof chatProviderModelsSchema>;
 

@@ -115,6 +115,8 @@ read_only_args = ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"]
 # default_model = "opus"
 # default_effort = "high"             # low, medium, high, xhigh or max
 
+# Also the Codex of chats (draft and pair only; docs/operations.md, "Codex chats").
+# A chat with an empty prompt is told to read the installed /contribute skill.
 [providers.codex]
 argv = ["/opt/holt/agent-cli/bin/codex"]
 prompt = ""

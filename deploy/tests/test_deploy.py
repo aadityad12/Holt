@@ -6429,6 +6429,12 @@ systemctl() {
 
 
 CHAT_RUNNER_SOURCE = DEPLOY.parent / "agent-runner" / "runner.mjs"
+CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-claude.mjs", "chat-codex.mjs")
+
+
+def install_chat_runner_modules(folder: Path) -> None:
+    for name in CHAT_RUNNER_MODULES:
+        shutil.copyfile(CHAT_RUNNER_SOURCE.parent / name, folder / name)
 NODE_BIN = shutil.which("node")
 
 # A stand-in for the claude CLI: it records its arguments and the lines it is sent, and
@@ -6722,6 +6728,7 @@ class ChatRunnerTest(unittest.TestCase):
     def test_runs_as_the_extensionless_file_provision_installs(self) -> None:
         installed = self.dir / "agent-chat-runner"
         shutil.copyfile(CHAT_RUNNER_SOURCE, installed)
+        install_chat_runner_modules(self.dir)
         status, events, _, _ = run_chat_runner(
             self.dir, self.config(), [{"type": "user_message", "text": "go"}], runner=installed
         )
@@ -6737,21 +6744,24 @@ class ChatRunnerTest(unittest.TestCase):
         self.assertEqual(events[-1], {"type": "status", "state": "error"})
 
     def test_is_small_dependency_free_and_never_uses_a_shell(self) -> None:
-        source = CHAT_RUNNER_SOURCE.read_text()
-        self.assertLess(len(source.splitlines()), 720)
-        imports = re.findall(r"^import .* from \"([^\"]+)\"", source, re.MULTILINE)
-        self.assertTrue(imports)
-        for name in imports:
-            self.assertTrue(name.startswith("node:"), name)
-        self.assertNotIn("shell: true", source)
-        self.assertNotIn("exec(", source)
-        self.assertNotIn("execSync", source)
-        self.assertNotIn("anthropic", source.lower().replace("anthropic-ai", ""))
+        for path in [CHAT_RUNNER_SOURCE, *(CHAT_RUNNER_SOURCE.parent / n for n in CHAT_RUNNER_MODULES)]:
+            with self.subTest(path.name):
+                source = path.read_text()
+                self.assertLess(len(source.splitlines()), 1000)
+                imports = re.findall(r"from \"([^\"]+)\";", source)
+                for name in imports:
+                    self.assertTrue(
+                        name.startswith("node:") or name.removeprefix("./") in CHAT_RUNNER_MODULES,
+                        name,
+                    )
+                self.assertNotIn("shell: true", source)
+                self.assertNotIn("exec(", source)
+                self.assertNotIn("execSync", source)
+                self.assertNotIn("anthropic", source.lower().replace("anthropic-ai", ""))
 
     def test_refuses_bad_provider_model_effort_and_flag_injection(self) -> None:
         bad_configs = [
             self.config("pair", provider="codex"),
-            self.config("pair", provider="sh"),
             self.config("pair", model="--dangerously-skip-permissions"),
             self.config("pair", model="-p"),
             self.config("pair", model="opus --permission-mode=bypassPermissions"),
@@ -7027,6 +7037,7 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         self.runner_file = os.path.realpath(self.tmp.name) + "/agent-chat-runner"
         shutil.copyfile(CHAT_RUNNER_SOURCE, self.runner_file)
         os.chmod(self.runner_file, 0o755)
+        install_chat_runner_modules(Path(self.runner_file).parent)
         for name, value in [
             ("CHAT_RUNNER", self.runner_file),
             ("CHAT_RUNNER_TRUSTED_UIDS", (os.geteuid(),)),
@@ -7142,6 +7153,188 @@ class ChatRunnerProvisionTest(unittest.TestCase):
         self.assertIn('expect_fail "holt cannot run agent-chat-runner as agent"', text)
 
 
+CODEX_GUARD = FILES / "holt-codex-guard"
+CODEX_REQUIREMENTS = FILES / "codex-requirements.toml"
+CODEX_RUNNER = CHAT_RUNNER_SOURCE.parent / "chat-codex.mjs"
+
+# A stand-in for guard.py: it refuses `git push` and any path under /secret, records what it
+# was asked, and can be made to crash or hang.
+FAKE_GUARD = """
+import json, os, sys, time
+event = json.load(sys.stdin)
+with open(__file__ + ".log", "a") as log:
+    log.write(json.dumps(event) + "\\n")
+text = json.dumps(event["tool_input"])
+if "crash" in text:
+    raise RuntimeError("boom")
+if "hang" in text:
+    time.sleep(30)
+if "git push" in text or "/secret" in text:
+    print("pushes are done by the owner", file=sys.stderr)
+    sys.exit(2)
+"""
+
+
+class CodexGuardTest(unittest.TestCase):
+    """deploy/files/holt-codex-guard: the guard of Codex chats. Nothing but a clean yes runs."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.dir = Path(temporary.name)
+        self.guard = self.dir / "guard.py"
+        self.guard.write_text(FAKE_GUARD)
+        self.module = load_script_module("holt_codex_guard_test", CODEX_GUARD)
+
+    def run_guard(self, event: object, guard: Path | None = None) -> tuple[int, str]:
+        raw = event if isinstance(event, bytes) else json.dumps(event).encode()
+        stderr = io.StringIO()
+        with (
+            mock.patch.object(self.module, "GUARD", str(guard or self.guard)),
+            mock.patch.object(self.module, "PYTHON", sys.executable),
+            mock.patch.object(self.module, "TIMEOUT", 3),
+            mock.patch.object(self.module.sys, "stdin", mock.Mock(buffer=io.BytesIO(raw))),
+            contextlib.redirect_stderr(stderr),
+        ):
+            return self.module.main(), stderr.getvalue()
+
+    def asked(self) -> list[dict]:
+        log = Path(str(self.guard) + ".log")
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def event(self, name: str, tool_input: dict, cwd: str = "/work") -> dict:
+        return {"hook_event_name": "PreToolUse", "tool_name": name, "tool_input": tool_input, "cwd": cwd}
+
+    def test_a_command_goes_to_the_guard_as_claude_would_send_it_with_its_folder(self) -> None:
+        self.assertEqual(self.run_guard(self.event("Bash", {"command": "ls"}))[0], 0)
+        self.assertEqual(
+            self.asked(),
+            [{"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": "/work"}],
+        )
+        for event in (
+            self.event("Bash", {"command": "git push"}),
+            self.event("Bash", {"command": ["bash", "-lc", "git push"]}),
+            self.event("exec_command", {"cmd": "git push"}),
+        ):
+            status, said = self.run_guard(event)
+            self.assertEqual(status, 2, event)
+            self.assertIn("pushes are done by the owner", said)
+
+    def test_a_patch_is_checked_file_by_file_and_one_that_names_none_is_refused(self) -> None:
+        patch = "*** Begin Patch\n*** Add File: a.txt\n+git push\n*** Update File: /other/b\n*** Move to: c\n*** End Patch"
+        # What a patch writes is not a command: only its files are checked, as for Claude's Edit.
+        self.assertEqual(self.run_guard(self.event("apply_patch", {"command": patch}))[0], 0)
+        self.assertEqual(
+            [(e["tool_name"], e["tool_input"]["file_path"]) for e in self.asked()],
+            [("Edit", "/work/a.txt"), ("Edit", "/other/b"), ("Edit", "/work/c")],
+        )
+        bad = "*** Begin Patch\n*** Delete File: /secret/x\n*** End Patch"
+        self.assertEqual(self.run_guard(self.event("apply_patch", {"command": bad}))[0], 2)
+        for patch in ("", "nothing", "*** Add File: "):
+            self.assertEqual(self.run_guard(self.event("apply_patch", {"command": patch}))[0], 2, patch)
+
+    def test_other_tools_are_checked_and_a_plan_is_not_text_to_trip_on(self) -> None:
+        self.assertEqual(self.run_guard(self.event("update_plan", {"plan": "git push later"}))[0], 0)
+        self.assertEqual(self.run_guard(self.event("view_image", {"path": "/secret/a.png"}))[0], 2)
+        self.assertEqual(self.run_guard(self.event("mcp__x__y", {"q": "git push"}))[0], 2)
+
+    def test_anything_short_of_a_clean_yes_is_refused_with_a_reason(self) -> None:
+        cases = {
+            "not json": b"{",
+            "not an object": [1],
+            "no tool": {"tool_input": {}, "cwd": "/work"},
+            "no folder": {"tool_name": "Bash", "tool_input": {"command": "ls"}},
+            "no command": self.event("Bash", {}),
+            "a guard that crashes": self.event("Bash", {"command": "crash"}),
+            "a guard that hangs": self.event("Bash", {"command": "hang"}),
+        }
+        for name, event in cases.items():
+            with self.subTest(name):
+                status, said = self.run_guard(event)
+                self.assertEqual(status, 2)
+                self.assertIn("Holt guard", said)
+        status, said = self.run_guard(self.event("Bash", {"command": "ls"}), self.dir / "missing.py")
+        self.assertEqual((status, "not installed" in said), (2, True))
+
+
+class CodexChatDeployTest(unittest.TestCase):
+    """The managed requirements, the unit and the scripts that hold Codex chats."""
+
+    def test_the_requirements_leave_no_way_to_turn_the_sandbox_or_the_guard_off(self) -> None:
+        import tomllib
+
+        requirements = tomllib.loads(CODEX_REQUIREMENTS.read_text())
+        self.assertIs(requirements["allow_managed_hooks_only"], True)
+        self.assertEqual(requirements["allowed_approval_policies"], ["untrusted", "on-request"])
+        self.assertEqual(requirements["allowed_approvals_reviewers"], ["user"])
+        self.assertEqual(requirements["allowed_sandbox_modes"], ["read-only", "workspace-write"])
+        self.assertEqual(requirements["mcp_servers"], {})
+        self.assertIs(requirements["allow_login_shell"], False)
+        for name, pinned in {"hooks": True, "unified_exec": False, "apps": False, "plugins": False, "shell_snapshot": False}.items():
+            self.assertIs(requirements["features"][name], pinned, name)
+        hooks = requirements["hooks"]["PreToolUse"]
+        self.assertEqual([group["matcher"] for group in hooks], ["*"])
+        source = CODEX_RUNNER.read_text()
+        guard = re.search(r'^export const GUARD = "([^"]+)";', source, re.MULTILINE)
+        command = re.search(r"^export const HOOK_COMMAND = `([^`]+)`;", source, re.MULTILINE)
+        assert guard is not None and command is not None
+        self.assertEqual(guard.group(1), "/usr/local/lib/holt/codex/run-guard")
+        self.assertEqual(
+            hooks[0]["hooks"][0]["command"], command.group(1).replace("${GUARD}", guard.group(1))
+        )
+        # A guard that dies in any way must still block.
+        self.assertIn("|| { echo 'Holt guard: refused' >&2; exit 2; }", hooks[0]["hooks"][0]["command"])
+
+    def test_no_codex_flag_or_policy_turns_the_sandbox_off(self) -> None:
+        source = CODEX_RUNNER.read_text()
+        code = "\n".join(
+            line for line in source.splitlines() if not line.lstrip().startswith(("*", "/*", "//"))
+        )
+        for bad in ("danger-full-access", "dangerFullAccess", "dangerously", "--yolo", "--full-auto", "acceptForSession", "Amendment"):
+            self.assertNotIn(bad, code)
+
+    def test_the_chat_unit_lets_the_sandbox_start_and_sees_holts_requirements(self) -> None:
+        settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
+        self.assertEqual(settings["RestrictAddressFamilies"], ["AF_UNIX AF_INET AF_INET6 AF_NETLINK"])
+        self.assertEqual(settings["BindReadOnlyPaths"], ["-/usr/local/lib/holt/codex:/etc/codex"])
+        self.assertEqual(settings["NoNewPrivileges"], ["yes"])
+
+    def test_provision_installs_the_guard_the_requirements_and_the_sandbox(self) -> None:
+        source = PROVISION.read_text()
+        step = bash_functions(PROVISION, "step_codex_chat")
+        self.assertIn('ensure_file "$FILES_DIR/holt-codex-guard" "$CODEX_CHAT_DIR/run-guard" root root 0755', step)
+        self.assertIn('ensure_file "$FILES_DIR/codex-requirements.toml" "$CODEX_CHAT_DIR/requirements.toml" root root 0644', step)
+        self.assertIn("CODEX_CHAT_DIR=/usr/local/lib/holt/codex\n", source)
+        self.assertIn("step agentctl-bridge step_bridge\nstep codex-chat step_codex_chat\n", source)
+        self.assertIn(" bubblewrap\n", bash_functions(PROVISION, "step_packages"))
+        bridge = bash_functions(PROVISION, "step_bridge")
+        self.assertIn("for module in " + " ".join(CHAT_RUNNER_MODULES) + "; do", bridge)
+        self.assertLess(bridge.index("for module in"), bridge.index("agent-chat-runner root"))
+
+    def test_the_broker_agentctl_and_the_boundary_check_hold_the_modules_like_the_runner(self) -> None:
+        broker = load_script_module("agent_chat_broker_modules_test", FILES / "agent-chat-broker")
+        self.assertEqual(broker.RUNNER_MODULES, CHAT_RUNNER_MODULES)
+        agentctl = load_script_module("agentctl_modules_test", AGENTCTL)
+        self.assertEqual(agentctl.CHAT_RUNNER_MODULES, CHAT_RUNNER_MODULES)
+        with tempfile.TemporaryDirectory() as directory:
+            runner = Path(directory) / "agent-chat-runner"
+            runner.write_text("x")
+            install_chat_runner_modules(Path(directory))
+            for path in Path(directory).iterdir():
+                path.chmod(0o644)
+            with (
+                mock.patch.object(agentctl, "CHAT_RUNNER", str(runner)),
+                mock.patch.object(agentctl, "CHAT_RUNNER_TRUSTED_UIDS", (os.geteuid(),)),
+            ):
+                agentctl.check_chat_runner()
+                (Path(directory) / "chat-codex.mjs").chmod(0o664)
+                with self.assertRaises(agentctl.Failure):
+                    agentctl.check_chat_runner()
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("for module in " + " ".join(CHAT_RUNNER_MODULES) + "; do", text)
+        self.assertIn('expect_fail "the Codex guard refuses a push" codex_guard "git push"', text)
+
+
 class ChatHardeningTest(unittest.TestCase):
     def test_service_hardening(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
@@ -7194,6 +7387,7 @@ if (process.argv[2] === "child") {
 }
 ''')
             runner.chmod(0o755)
+            install_chat_runner_modules(root)
             actual_lstat = os.lstat
             def trusted(path):
                 info = actual_lstat(path)

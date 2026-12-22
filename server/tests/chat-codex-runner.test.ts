@@ -1,0 +1,389 @@
+/**
+ * The runner's Codex driver against a fake `codex app-server` and a fake guard, and the runner's
+ * switch between a fake claude and that fake codex. The real CLIs are not run.
+ */
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { makeTempDir } from "./helpers.js";
+
+const AGENT_RUNNER = fileURLToPath(new URL("../../agent-runner", import.meta.url));
+
+type Line = Record<string, unknown>;
+interface Driver {
+  start: (run?: object) => Promise<{ resumed: boolean }>;
+  handle: (message: object) => void;
+  stop: () => Promise<void>;
+}
+interface CodexModule {
+  createCodexDriver: (config: object, host: object, paths?: object) => Driver;
+  APP_SERVER_ARGS: string[];
+  HOOK_COMMAND: string;
+  codexHomeProblem: (home: string) => string | undefined;
+  requirementsProblem: (requirements: unknown, hooks: unknown, hook: string) => string | undefined;
+  readableCommand: (command: string) => string;
+}
+
+const codex = (await import(
+  pathToFileURL(join(AGENT_RUNNER, "chat-codex.mjs")).href
+)) as CodexModule;
+
+const executable = (path: string, content: string) => {
+  writeFileSync(path, content);
+  chmodSync(path, 0o755);
+  return path;
+};
+
+const fakeGuard = (dir: string) =>
+  executable(
+    join(dir, "run-guard"),
+    `#!/bin/sh
+if grep -q 'git push'; then echo 'Blocked by the test guard' >&2; exit 2; fi
+`,
+  );
+
+interface Scenario {
+  account?: "chatgpt" | "apiKey" | "none";
+  writesOutside?: boolean;
+  requirements?: "none";
+  approvalPolicy?: string;
+}
+
+/** A `codex app-server` that records what it is told; the words of a turn pick what it does. */
+function fakeCodex(dir: string, hook: string, scenario: Scenario = {}): string {
+  return executable(
+    join(dir, "codex"),
+    `#!/usr/bin/env node
+const fs = require("node:fs");
+const scenario = ${JSON.stringify(scenario)};
+const log = ${JSON.stringify(join(dir, "codex.log"))};
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const notify = (method, params) => say({ method, params: { threadId: "thread-fake1", ...params } });
+const end = () => notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
+let asked;
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  fs.appendFileSync(log, line + "\\n");
+  const msg = JSON.parse(line);
+  const reply = (result) => say({ id: msg.id, result });
+  if (msg.method === undefined) {
+    const ran = msg.result.decision === "accept";
+    notify("item/completed", { item: { ...asked, status: ran ? "completed" : "declined", exitCode: 0 } });
+    return end();
+  }
+  switch (msg.method) {
+    case "initialize": return reply({});
+    case "account/read":
+      return reply({ account: scenario.account === "none" ? null : { type: scenario.account ?? "chatgpt" } });
+    case "configRequirements/read":
+      return reply({ requirements: scenario.requirements === "none" ? null : {
+        allowManagedHooksOnly: true, allowedSandboxModes: ["read-only", "workspace-write"],
+        allowedApprovalPolicies: ["untrusted", "on-request"], allowedApprovalsReviewers: ["user"],
+        featureRequirements: { hooks: true, unified_exec: false } } });
+    case "hooks/list":
+      return reply({ data: [{ hooks: [{ eventName: "preToolUse", command: ${JSON.stringify(hook)}, isManaged: true, enabled: true, matcher: "*" }] }] });
+    case "config/read": return reply({ config: {} });
+    case "command/exec": return reply({ exitCode: scenario.writesOutside ? 3 : 0, stderr: "" });
+    case "model/list":
+      return reply({ data: [{ model: "gpt-test", displayName: "GPT Test", isDefault: true,
+        supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "ultra" }] }] });
+    case "thread/start":
+    case "thread/resume":
+      return reply({ thread: { id: "thread-fake1" }, model: "gpt-test", reasoningEffort: "low",
+        approvalPolicy: scenario.approvalPolicy ?? msg.params.approvalPolicy, approvalsReviewer: "user",
+        sandbox: { type: "workspaceWrite", networkAccess: false } });
+    case "turn/start": {
+      reply({ turn: { id: "turn-1" } });
+      const text = msg.params.input[0].text;
+      const command = text.startsWith("run ") ? text.slice(4) : undefined;
+      if (command !== undefined) {
+        asked = { id: "item-1", type: "commandExecution", command: "/bin/bash -c '" + command + "'", cwd: process.cwd() };
+        notify("item/started", { item: asked });
+        return say({ id: 900, method: "item/commandExecution/requestApproval",
+          params: { threadId: "thread-fake1", itemId: asked.id, command: asked.command, cwd: asked.cwd } });
+      }
+      notify("item/agentMessage/delta", { delta: "He" });
+      notify("item/completed", { item: { id: "m1", type: "agentMessage", text: "Hello from codex" } });
+      return end();
+    }
+    default:
+      if (msg.id !== undefined) reply({});
+  }
+});
+`,
+  );
+}
+
+const received = (dir: string): Line[] =>
+  readFileSync(join(dir, "codex.log"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Line);
+
+async function until(predicate: () => boolean): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > 8000) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+const running: Driver[] = [];
+const children: ChildProcessWithoutNullStreams[] = [];
+afterEach(async () => {
+  await Promise.all(running.splice(0).map((driver) => driver.stop()));
+  for (const child of children.splice(0)) child.kill("SIGKILL");
+  vi.unstubAllEnvs();
+});
+
+/** A driver on the fakes, and what it told Holt. */
+function driver(mode: string, scenario: Scenario = {}) {
+  const dir = makeTempDir();
+  vi.stubEnv("HOME", dir);
+  const guard = fakeGuard(dir);
+  const command = fakeCodex(dir, "the-hook", scenario);
+  const said: Line[] = [];
+  const made = codex.createCodexDriver(
+    { mode, provider: "codex", command, args: [], env: {} },
+    { brokered: false, emit: (event: Line) => said.push(event), gone: () => undefined },
+    { guard, hookCommand: "the-hook" },
+  );
+  running.push(made);
+  const of = (type: string) => said.filter((event) => event["type"] === type);
+  return { dir, made, said, of };
+}
+
+describe("the codex driver", () => {
+  it("starts inside the sandbox and speaks the runner's protocol", async () => {
+    const { dir, made, of } = driver("draft");
+    await made.start({ announce: true });
+    made.handle({ type: "initialize" });
+    made.handle({ type: "user_message", text: "hello" });
+    await until(() => of("result").length === 1);
+    expect(of("assistant_delta")).toEqual([{ type: "assistant_delta", text: "He" }]);
+    expect(of("assistant_text")).toEqual([
+      { type: "assistant_text", text: "Hello from codex", model: "gpt-test" },
+    ]);
+    // `ultra` starts sub-agents and is not offered.
+    expect(of("models")[0]).toMatchObject({
+      models: [
+        { id: "default", resolved_model: "gpt-test", supported_efforts: ["low"] },
+        { id: "gpt-test", supported_efforts: ["low"] },
+      ],
+    });
+    const thread = received(dir).find((m) => m["method"] === "thread/start");
+    expect(thread?.["params"]).toMatchObject({
+      approvalPolicy: "on-request",
+      approvalsReviewer: "user",
+      sandbox: "workspace-write",
+      config: { projects: { [process.cwd()]: { trust_level: "untrusted" } } },
+    });
+    const turn = received(dir).find((m) => m["method"] === "turn/start");
+    expect(turn?.["params"]).toMatchObject({
+      sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+    });
+  });
+
+  it("asks the owner in pair mode and answers that one request only", async () => {
+    const { dir, made, of } = driver("pair");
+    await made.start({ announce: true });
+    made.handle({ type: "user_message", text: "run make test" });
+    await until(() => of("permission_request").length === 1);
+    expect(of("permission_request")[0]).toMatchObject({ tool: "Bash", command: "make test" });
+    made.handle({
+      type: "permission_response",
+      id: of("permission_request")[0]?.["id"],
+      allow: true,
+    });
+    await until(() => of("result").length === 1);
+    expect(received(dir).find((m) => m["id"] === 900)).toEqual({
+      id: 900,
+      result: { decision: "accept" },
+    });
+    expect(of("tool_result")[0]).toMatchObject({ ok: true });
+    expect(received(dir).find((m) => m["method"] === "thread/start")?.["params"]).toMatchObject({
+      approvalPolicy: "untrusted",
+    });
+  });
+
+  it("declines what the owner denies and what the guard blocks, without asking for the latter", async () => {
+    const { dir, made, of } = driver("pair");
+    await made.start({ announce: true });
+    made.handle({ type: "user_message", text: "run make test" });
+    await until(() => of("permission_request").length === 1);
+    made.handle({
+      type: "permission_response",
+      id: of("permission_request")[0]?.["id"],
+      allow: false,
+    });
+    await until(() => of("result").length === 1);
+    expect(received(dir).find((m) => m["id"] === 900)).toMatchObject({
+      result: { decision: "decline" },
+    });
+
+    made.handle({ type: "user_message", text: "run git push" });
+    await until(() => of("result").length === 2);
+    expect(of("permission_request")).toHaveLength(1);
+    expect(of("tool_use").some((e) => e["name"] === "Holt guard")).toBe(true);
+    expect(of("tool_result").some((e) => e["output_summary"] === "Blocked by the test guard")).toBe(
+      true,
+    );
+    const answers = received(dir).filter((m) => m["id"] === 900);
+    expect(answers.at(-1)).toMatchObject({ result: { decision: "decline" } });
+  });
+
+  it.each([
+    ["not signed in", { account: "none" }, "not signed in"],
+    ["signed in with an API key", { account: "apiKey" }, "ChatGPT sign-in only"],
+    ["a sandbox that does not hold", { writesOutside: true }, "sandbox cannot be used"],
+    ["no managed requirements", { requirements: "none" }, "no managed requirements"],
+    ["settings it did not take", { approvalPolicy: "never" }, "did not take the sandbox"],
+  ] as [string, Scenario, string][])("refuses to start with %s", async (_name, scenario, why) => {
+    const { made } = driver("draft", scenario);
+    await expect(made.start({ announce: true })).rejects.toThrow(why);
+  });
+
+  it("refuses own mode and files of the Codex home that loosen it", async () => {
+    const { made } = driver("own");
+    await expect(made.start()).rejects.toThrow("own picks");
+
+    const home = makeTempDir();
+    expect(codex.codexHomeProblem(home)).toBeUndefined();
+    mkdirSync(join(home, "rules"));
+    writeFileSync(join(home, "rules", "a.rules"), "prefix_rule()");
+    expect(codex.codexHomeProblem(home)).toContain("outside its sandbox");
+    writeFileSync(join(home, ".env"), "A=1");
+    expect(codex.codexHomeProblem(home)).toContain(".env");
+  });
+
+  it("pins its command line, and never names a way around the sandbox", () => {
+    const line = codex.APP_SERVER_ARGS.join(" ");
+    for (const setting of [
+      "sandbox_workspace_write.writable_roots=[]",
+      "sandbox_workspace_write.network_access=false",
+      'approvals_reviewer="user"',
+      "notify=[]",
+    ])
+      expect(line).toContain(setting);
+    expect(line).not.toMatch(/danger|bypass|full-auto|yolo|never/);
+    // A guard that cannot run blocks: any failure of the hook ends with exit 2.
+    expect(codex.HOOK_COMMAND).toMatch(/\|\| \{ .*exit 2; \}$/);
+  });
+
+  it("shows a shell command without its wrapper only when that is exact", () => {
+    expect(codex.readableCommand("/bin/bash -c 'ls -la'")).toBe("ls -la");
+    expect(codex.readableCommand("/bin/bash -c 'a'\\''b'")).toBe("/bin/bash -c 'a'\\''b'");
+  });
+});
+
+/** A claude that answers each message with the flags it was started with. */
+function fakeClaude(dir: string): string {
+  return executable(
+    join(dir, "claude"),
+    `#!/usr/bin/env node
+const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
+const resumed = process.argv.includes("--resume");
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.type === "control_request")
+    return say({ type: "control_response", response: { request_id: msg.request_id, subtype: "success",
+      response: { models: [{ value: "opus", displayName: "Opus" }] } } });
+  if (msg.type !== "user") return;
+  say({ type: "system", subtype: "init", session_id: "sess-fake-1" });
+  say({ type: "assistant", message: { model: "claude-test", content: [{ type: "text", text: "claude resumed=" + resumed }] } });
+  say({ type: "result", subtype: "success", session_id: "sess-fake-1", duration_ms: 1, num_turns: 1 });
+});
+`,
+  );
+}
+
+describe("the runner switching between the CLIs", () => {
+  function runner(scenario: Scenario = {}) {
+    const dir = makeTempDir();
+    const guard = fakeGuard(dir);
+    const copy = join(dir, "runner");
+    cpSync(AGENT_RUNNER, copy, {
+      recursive: true,
+      filter: (path) => !path.includes("node_modules"),
+    });
+    const driverFile = join(copy, "chat-codex.mjs");
+    // Only where the guard is installed is changed.
+    writeFileSync(
+      driverFile,
+      readFileSync(driverFile, "utf8").replace(
+        '"/usr/local/lib/holt/codex/run-guard"',
+        JSON.stringify(guard),
+      ),
+    );
+    const hook = codex.HOOK_COMMAND.replace("/usr/local/lib/holt/codex/run-guard", guard);
+    const claude = fakeClaude(dir);
+    const command = fakeCodex(dir, hook, scenario);
+    const child = spawn(process.execPath, [join(copy, "runner.mjs")], {
+      cwd: dir,
+      env: { PATH: process.env["PATH"], HOME: dir },
+    });
+    children.push(child);
+    const said: Line[] = [];
+    createInterface({ input: child.stdout }).on("line", (line) =>
+      said.push(JSON.parse(line) as Line),
+    );
+    const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    send({ mode: "draft", provider: "claude", command: claude, args: [], env: {} });
+    const of = (type: string) => said.filter((event) => event["type"] === type);
+    const answers = () => of("assistant_text").map((e) => e["text"]);
+    const toCodex = () => {
+      send({
+        type: "set_model_choice",
+        provider: "codex",
+        model: "default",
+        effort: null,
+        launch: { command, args: [] },
+      });
+    };
+    const toClaude = () => {
+      send({
+        type: "set_model_choice",
+        provider: "claude",
+        model: "opus",
+        effort: null,
+        launch: { command: claude, args: [] },
+      });
+    };
+    return { send, of, answers, toCodex, toClaude };
+  }
+
+  it("holds what arrives during a switch for the new CLI, and resumes on the way back", async () => {
+    const r = runner();
+    r.send({ type: "user_message", text: "one" });
+    await until(() => r.of("result").length === 1);
+    r.toCodex();
+    r.send({ type: "user_message", text: "two" });
+    await until(() => r.of("result").length === 2);
+    expect(r.of("model_applied")).toEqual([
+      { type: "model_applied", provider: "codex", model: "default", effort: null, resumed: false },
+    ]);
+    r.toClaude();
+    await until(() => r.of("model_applied").length === 2);
+    r.send({ type: "user_message", text: "three" });
+    await until(() => r.of("result").length === 3);
+    expect(r.answers()).toEqual([
+      "claude resumed=false",
+      "Hello from codex",
+      "claude resumed=true",
+    ]);
+  });
+
+  it("stays on the CLI it has when the new one cannot start", async () => {
+    const r = runner({ account: "none" });
+    r.send({ type: "user_message", text: "one" });
+    await until(() => r.of("result").length === 1);
+    r.toCodex();
+    r.send({ type: "user_message", text: "two" });
+    await until(() => r.of("result").length === 2);
+    expect(r.of("model_rejected")[0]?.["message"]).toContain("not signed in");
+    expect(r.answers()).toEqual(["claude resumed=false", "claude resumed=false"]);
+    expect(r.of("error")).toEqual([]);
+  });
+});

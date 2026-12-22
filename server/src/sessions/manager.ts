@@ -44,6 +44,8 @@ import {
   buildArgv,
   chatInitialPrompt,
   chatLaunch,
+  chatModeProblem,
+  CONTRIBUTE_SKILL_PATH,
   describeProvider,
   modeProblem,
   type Providers,
@@ -445,17 +447,13 @@ export class SessionManager {
     if (provider === undefined) {
       return this.refuse(400, "unknown provider", context, { key, mode });
     }
-    const problem = modeProblem(provider, mode);
+    const problem = kind === "chat" ? chatModeProblem(provider, mode) : modeProblem(provider, mode);
     if (problem !== undefined) {
       return this.refuse(400, problem, context, { key, mode, provider: provider.name });
     }
     let chosenModel: string | null = null;
     let chosenEffort: ChatEffort | null = null;
     if (kind === "chat") {
-      const launch = chatLaunch(provider);
-      if (!launch.ok) {
-        return this.refuse(400, launch.problem, context, { key, mode, provider: provider.name });
-      }
       if (this.options.chat === undefined) {
         return this.refuse(503, "chat sessions are not available", context, { key, mode });
       }
@@ -648,7 +646,8 @@ export class SessionManager {
     if (provider === undefined) {
       throw new Error(`provider ${row.provider} is no longer configured`);
     }
-    const problem = modeProblem(provider, row.mode);
+    const problem =
+      row.kind === "chat" ? chatModeProblem(provider, row.mode) : modeProblem(provider, row.mode);
     if (problem !== undefined) {
       throw new Error(problem);
     }
@@ -704,6 +703,21 @@ export class SessionManager {
           ...(initialPrompt === undefined
             ? {}
             : { initialPrompt, initialPromptLabel: `Started on ${row.key}` }),
+          // For a chat that changes provider (chat/service.ts).
+          openingFor: (name) => {
+            const other = this.options.providers.get(name);
+            return other === undefined ? undefined : chatInitialPrompt(other, row.key);
+          },
+          about: (cli) =>
+            [
+              `It is about ${row.key}.`,
+              `The pick's briefing is in ${row.briefing_dir}.`,
+              ...(cli === "codex"
+                ? [
+                    `The rules of this work are in ${CONTRIBUTE_SKILL_PATH}; read it if you have not.`,
+                  ]
+                : []),
+            ].join(" "),
         });
       } else {
         await this.options.runner.start({
