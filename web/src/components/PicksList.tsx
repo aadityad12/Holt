@@ -132,6 +132,7 @@ function PickCard({
   pending,
   sessions,
   sessionsError,
+  chatProviderName,
   snoozeDays,
   enabledActions,
   onLater,
@@ -147,6 +148,8 @@ function PickCard({
   pending: readonly PendingActionDto[];
   sessions: SessionsResponse | null;
   sessionsError: boolean;
+  /** The provider the owner chose for new chats. */
+  chatProviderName?: string | undefined;
   snoozeDays: number;
   enabledActions: readonly string[] | undefined;
   onLater?: PicksListProps["onLater"];
@@ -208,7 +211,7 @@ function PickCard({
   const chatProvider =
     sessions === null || mode === undefined
       ? undefined
-      : pickChatProvider(mode, sessions.providers);
+      : pickChatProvider(mode, sessions.providers, chatProviderName);
 
   const buttonsLocked = pendingState?.kind === "running" || busy || activeSession !== undefined;
   const showLater = actionAllowed("later", enabledActions) && canLaterOrSkip(status);
@@ -726,6 +729,7 @@ export function PicksList({
                   pending={pending}
                   sessions={sessions}
                   sessionsError={sessionsError}
+                  chatProviderName={chatModels?.last_choice?.provider}
                   snoozeDays={snoozeDays}
                   enabledActions={enabledActions}
                   {...(onUnauthorized !== undefined ? { onUnauthorized } : {})}

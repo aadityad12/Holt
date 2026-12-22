@@ -46,6 +46,10 @@ GUARD_DIR=/usr/local/lib/holt/guard
 GUARD_RUNNER=$GUARD_DIR/run-guard
 MANAGED_SETTINGS_DIR=/etc/claude-code/managed-settings.d
 MANAGED_SETTINGS_FILE=$MANAGED_SETTINGS_DIR/50-holt-guard.json
+# What holds the Codex of chat sessions: its guard hook and managed requirements.
+# holt-chat.service sees this directory as /etc/codex.
+CODEX_CHAT_DIR=/usr/local/lib/holt/codex
+CODEX_SYSTEM_DIR=/etc/codex
 # The hook that tells Holt, over /run/holt/agent.sock, what an agent session is doing.
 HOLT_HOOK=/usr/local/libexec/holt/holt-hook
 
@@ -353,7 +357,7 @@ ntfy_user_has_access() {
 
 step_packages() {
   apt_install ca-certificates curl gnupg git gh tmux build-essential python3 jq \
-    sqlite3 ufw unattended-upgrades acl
+    sqlite3 ufw unattended-upgrades acl bubblewrap
   local tmux_version
   tmux_version=$(tmux -V | sed -E 's/^[^0-9]*([0-9]+(\.[0-9]+)*).*/\1/')
   if [[ -z $tmux_version ]] || ! dpkg --compare-versions "$tmux_version" ge 3.2; then
@@ -653,8 +657,13 @@ step_bridge() {
   # must not be able to run an arbitrary program there.
   ensure_file "$FILES_DIR/agent-exec" /usr/local/libexec/holt/agent-exec root root 0755
   # What `agentctl chat-start` runs as agent for a chat session (#21): the runner that
-  # drives the unmodified claude CLI. Root's file, so the agent cannot change it; like
-  # agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
+  # drives the unmodified claude or codex CLI. Root's file, so the agent cannot change it;
+  # like agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
+  # The modules go first: a runner never runs without the ones it imports.
+  local module
+  for module in chat-common.mjs chat-claude.mjs chat-codex.mjs; do
+    ensure_file "$REPO_ROOT/agent-runner/$module" "/usr/local/libexec/holt/$module" root root 0644
+  done
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
   ensure_file "$REPO_ROOT/agent-runner/private-document.mjs" /usr/local/libexec/holt/agent-document-runner root root 0755
   cmp -s "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" || CHAT_BROKER_CHANGED=1
@@ -669,6 +678,24 @@ step_bridge() {
     die "the sudoers file did not pass visudo"
   ensure_file "$FILES_DIR/holt-agentctl.sudoers" /etc/sudoers.d/holt-agentctl root root 0440
   visudo -cq >/dev/null || die "sudoers no longer passes visudo, fix it before logging out"
+}
+
+# What holds Codex chats (docs/threat-model.md): the guard hook, the managed requirements
+# that run it, and the mount point holt-chat.service puts them on. Nothing here changes the
+# owner's own Codex: only that service sees these files as /etc/codex.
+step_codex_chat() {
+  ensure_dir /usr/local/lib/holt root root 755
+  ensure_dir "$CODEX_CHAT_DIR" root root 755
+  ensure_file "$FILES_DIR/holt-codex-guard" "$CODEX_CHAT_DIR/run-guard" root root 0755
+  ensure_file "$FILES_DIR/codex-requirements.toml" "$CODEX_CHAT_DIR/requirements.toml" root root 0644
+  refuse_symlink "$CODEX_SYSTEM_DIR"
+  # Only made when missing: what an owner keeps there is left as it is.
+  [[ -d $CODEX_SYSTEM_DIR ]] || ensure_dir "$CODEX_SYSTEM_DIR" root root 755
+  # Codex's sandbox. Ubuntu may forbid unprivileged user namespaces (AppArmor); that is
+  # not turned off from here, and a chat refuses to start without the sandbox.
+  if ! runuser -u agent -- /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true >/dev/null 2>&1; then
+    WARNINGS+=("bwrap cannot make a sandbox for agent, so Codex chats will be refused: see docs/operations.md, 'Codex chats'")
+  fi
 }
 
 # What the owner needs to use the clones in /srv/agent/oss-contrib that agent
@@ -1344,6 +1371,7 @@ step folders step_folders
 step tailscale step_tailscale
 step firewall step_firewall
 step agentctl-bridge step_bridge
+step codex-chat step_codex_chat
 step workspaces step_workspaces
 step holt-service step_holt_service
 step guard step_guard

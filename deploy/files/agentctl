@@ -150,6 +150,8 @@ NOT_FOUND = 3
 # The chat runner (agent-runner/runner.mjs), installed root-owned beside agentctl, and the
 # Node that runs it. `--experimental-detect-module` lets the extensionless file be ES module code.
 CHAT_RUNNER = "/usr/local/libexec/holt/agent-chat-runner"
+# What the runner imports from beside itself: held to the same rule as it.
+CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-claude.mjs", "chat-codex.mjs")
 CHAT_RUNNER_TRUSTED_UIDS = (0,)
 CHAT_BROKER = "/usr/local/libexec/holt/agent-chat-broker"
 CHAT_SOCKET_DIR = "/srv/holt/chat"
@@ -1996,17 +1998,19 @@ def cmd_start(args: list[str], runner, root: str) -> int:
 
 
 def check_chat_runner() -> None:
-    """The runner must be a file of root's that nobody else can write."""
-    try:
-        info = os.lstat(CHAT_RUNNER)
-    except OSError as error:
-        raise Failure(f"{CHAT_RUNNER} cannot be read (run deploy/provision.sh)") from error
-    if (
-        not stat.S_ISREG(info.st_mode)
-        or info.st_uid not in CHAT_RUNNER_TRUSTED_UIDS
-        or info.st_mode & 0o022
-    ):
-        raise Failure(f"{CHAT_RUNNER} must be a file of root's that nobody else can write")
+    """The runner and its modules must be files of root's that nobody else can write."""
+    folder = os.path.dirname(CHAT_RUNNER)
+    for path in (CHAT_RUNNER, *(os.path.join(folder, name) for name in CHAT_RUNNER_MODULES)):
+        try:
+            info = os.lstat(path)
+        except OSError as error:
+            raise Failure(f"{path} cannot be read (run deploy/provision.sh)") from error
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid not in CHAT_RUNNER_TRUSTED_UIDS
+            or info.st_mode & 0o022
+        ):
+            raise Failure(f"{path} must be a file of root's that nobody else can write")
 
 
 def chat_env(name: str) -> dict[str, str]:

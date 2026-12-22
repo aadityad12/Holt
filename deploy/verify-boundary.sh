@@ -183,6 +183,13 @@ if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_RUNNER" 2>/dev/null) == "regular file 
 else
   fail "agent-chat-runner is a regular file, 0755 root:root"
 fi
+for module in chat-common.mjs chat-claude.mjs chat-codex.mjs; do
+  if [[ $(sudo stat -c '%F %a %U:%G' "/usr/local/libexec/holt/$module" 2>/dev/null) == "regular file 644 root:root" ]]; then
+    pass "$module is a regular file, 0644 root:root"
+  else
+    fail "$module is a regular file, 0644 root:root"
+  fi
+done
 if [[ $(sudo stat -c '%F %a %U:%G' /usr/local/libexec/holt/agent-document-runner 2>/dev/null) == "regular file 755 root:root" ]]; then
   pass "agent-document-runner is a regular file, 0755 root:root"
 else
@@ -233,6 +240,37 @@ fi
 expect_fail "holt cannot run agent-chat-runner as agent" as_holt sudo -n -u agent "$CHAT_RUNNER"
 expect_fail "holt cannot run agent-exec as agent" as_holt sudo -n -u agent "$AGENT_EXEC" /x -- id
 expect_fail "holt cannot run agentctl _exec as agent" as_holt sudo -n -u agent "$AGENTCTL" _exec /x -- id
+
+# --- Codex chats ------------------------------------------------------------
+CODEX_CHAT_DIR=/usr/local/lib/holt/codex
+for pair in "run-guard 755" "requirements.toml 644"; do
+  name=${pair% *}
+  if [[ $(sudo stat -c '%F %a %U:%G' "$CODEX_CHAT_DIR/$name" 2>/dev/null) == "regular file ${pair#* } root:root" ]]; then
+    pass "$CODEX_CHAT_DIR/$name is a regular file, 0${pair#* } root:root"
+  else
+    fail "$CODEX_CHAT_DIR/$name is a regular file, 0${pair#* } root:root"
+  fi
+  expect_fail "agent cannot write $CODEX_CHAT_DIR/$name" as_agent_test -w "$CODEX_CHAT_DIR/$name"
+done
+expect_ok "/etc/codex exists" test -d /etc/codex
+if [[ $(sudo systemctl show -p BindReadOnlyPaths --value holt-chat) == *"$CODEX_CHAT_DIR:/etc/codex"* ]]; then
+  pass "holt-chat sees Holt's Codex requirements as /etc/codex"
+else
+  fail "holt-chat sees Holt's Codex requirements as /etc/codex (restart holt-chat after provision.sh)"
+fi
+if [[ $(sudo systemctl show -p RestrictAddressFamilies --value holt-chat) == *AF_NETLINK* ]]; then
+  pass "holt-chat allows the netlink socket Codex's sandbox needs"
+else
+  fail "holt-chat allows the netlink socket Codex's sandbox needs"
+fi
+codex_guard() { # COMMAND: the exit status of the Codex guard hook for it, run as agent
+  printf '{"tool_name":"Bash","tool_input":{"command":"%s"},"cwd":"/tmp"}' "$1" |
+    as_agent "$CODEX_CHAT_DIR/run-guard" >/dev/null 2>&1
+}
+expect_ok "the Codex guard lets a harmless command through" codex_guard "true"
+expect_fail "the Codex guard refuses a push" codex_guard "git push"
+expect_ok "agent can make a sandbox with bwrap (Codex chats need it)" \
+  as_agent /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true
 
 # --- the guard hook and pinned CLIs -----------------------------------------
 if [[ $(/usr/bin/python3 -I "$GUARD" --version 2>/dev/null) == "guard 1" ]]; then

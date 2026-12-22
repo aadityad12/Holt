@@ -25,6 +25,7 @@ import {
   type ChatModelState,
   type ChatServerMessage,
   type SessionDto,
+  type SessionMode,
   type StoredChatEvent,
 } from "@holt/shared";
 import type { ApprovalAnswer, ApprovalService } from "../approvals/service.js";
@@ -37,8 +38,9 @@ import type { TmuxSessionInfo } from "../sessions/runner.js";
 import type { ViewerSink } from "../terminal/shared-terminal.js";
 import { ViewerRegistry, type ViewerHost, type ViewerLease } from "../terminal/viewers.js";
 import { redactText } from "../redact.js";
+import { buildHandoff } from "./handoff.js";
 import type { ChatModelRegistry } from "./models.js";
-import type { ChatLauncher, ChatProcess } from "./process.js";
+import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
 import { cleanPartial, parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
 import { ChatStore } from "./store.js";
 
@@ -127,8 +129,16 @@ interface Live {
   turns: number;
   queue: string[];
   sinks: Map<string, ViewerSink>;
+  mode: SessionMode;
+  /** What the app of the session says of it, for an agent that joins later. */
+  about: ChatStartRequest["about"];
+  openingFor: ChatStartRequest["openingFor"];
   /** What the runner runs, or is being switched to. */
   choice: ActiveChoice;
+  /** The newest event each provider's own conversation holds, by provider. */
+  seen: Map<string, number>;
+  /** What the provider that now answers has not seen, to go with the next message. */
+  handoff: { after: number; upTo: number } | null;
   /** A change the owner made that waits for the turn to end. */
   pendingChoice: ActiveChoice | null;
   /** While the runner switches: what it ran before, to go back to if it refuses. */
@@ -139,7 +149,7 @@ interface Live {
   streamSent: string;
   streamTimer: ReturnType<typeof setTimeout> | undefined;
   /** The prompt that opens the session, until it has been sent. */
-  opening: { prompt: string; label: string } | undefined;
+  opening: { provider: string; prompt: string; label: string } | undefined;
   /** The owner pressed Stop on this turn. */
   stopRequested: boolean;
 }
@@ -232,7 +242,12 @@ export class ChatService implements ChatBackend {
       turns: 0,
       queue: [],
       sinks: new Map(),
+      mode: request.mode,
+      about: request.about,
+      openingFor: request.openingFor,
       choice: { provider, model: request.model ?? "default", effort: request.effort ?? null },
+      seen: new Map(),
+      handoff: null,
       pendingChoice: null,
       switchingFrom: null,
       switchTimer: undefined,
@@ -242,7 +257,11 @@ export class ChatService implements ChatBackend {
       opening:
         request.initialPrompt === undefined
           ? undefined
-          : { prompt: request.initialPrompt, label: request.initialPromptLabel ?? "Started" },
+          : {
+              provider,
+              prompt: request.initialPrompt,
+              label: request.initialPromptLabel ?? "Started",
+            },
       stopRequested: false,
     };
     this.live.set(id, live);
@@ -262,11 +281,13 @@ export class ChatService implements ChatBackend {
     } catch (error) {
       this.live.delete(id);
       await proc.stop().catch(() => undefined);
-      const tail = proc.stderrTail().trim().split("\n").filter(Boolean).at(-1);
-      throw new Error(
-        `the chat runner could not be started${tail === undefined ? "" : `: ${plain(tail, 200)}`}`,
-        { cause: error },
-      );
+      // The runner's own reason (Codex not signed in, say) is what the owner needs.
+      const tail =
+        error instanceof RunnerError
+          ? redactText(error.message)
+          : proc.stderrTail().trim().split("\n").filter(Boolean).at(-1);
+      const reason = `the chat runner could not be started${tail === undefined ? "" : `: ${plain(tail, 300)}`}`;
+      throw new Error(reason, { cause: error });
     }
     live.started = true;
     // Ask the CLI for its own model and effort list.
@@ -307,6 +328,11 @@ export class ChatService implements ChatBackend {
     const opening = live.opening;
     if (opening === undefined || !live.proc.writable()) return;
     live.opening = undefined;
+    // Switched before it went out: the prompt of the provider that now answers.
+    const prompt =
+      (live.choice.provider === opening.provider
+        ? undefined
+        : live.openingFor?.(live.choice.provider)) ?? opening.prompt;
     const claimed = this.options.db
       .prepare(
         "UPDATE agent_sessions SET initial_prompt_sent = 1 WHERE id = ? AND initial_prompt_sent = 0",
@@ -317,7 +343,7 @@ export class ChatService implements ChatBackend {
       return;
     }
     this.record(live, { type: "note", text: opening.label });
-    this.send(live, opening.prompt);
+    this.send(live, prompt);
   }
 
   async stop(id: string): Promise<void> {
@@ -397,7 +423,11 @@ export class ChatService implements ChatBackend {
       }
       if (parsed.kind === "model_applied" || parsed.kind === "model_rejected") {
         type = parsed.kind;
-        this.switched(live, parsed.kind === "model_rejected" ? parsed.message : undefined);
+        this.switched(
+          live,
+          parsed.kind === "model_rejected" ? parsed.message : undefined,
+          parsed.kind === "model_applied" && parsed.resumed,
+        );
         return;
       }
       type = parsed.event.type;
@@ -417,11 +447,27 @@ export class ChatService implements ChatBackend {
 
   private applyChoice(live: Live, choice: ActiveChoice): void {
     live.pendingChoice = null;
+    // Another provider's CLI is started by the runner, from what Holt's config says.
+    let launch: { command: string; args: string[] } | undefined;
+    if (choice.provider !== live.choice.provider) {
+      const found = this.options.models?.launch(choice.provider, live.mode);
+      if (found?.ok !== true) {
+        this.record(live, {
+          type: "error",
+          message: `Could not switch: ${found?.problem ?? "that provider is not available"}`,
+        });
+        this.broadcastModelState(live);
+        this.advance(live);
+        return;
+      }
+      launch = { command: found.command, args: found.args };
+    }
     const written = live.proc.write({
       type: "set_model_choice",
       provider: choice.provider,
       model: choice.model,
       effort: choice.effort,
+      ...(launch === undefined ? {} : { launch }),
     });
     // Not written: the runner cannot hear, and its exit ends the chat.
     if (!written) return;
@@ -439,19 +485,39 @@ export class ChatService implements ChatBackend {
   }
 
   /** The runner finished a change; `refused` says why when it kept what it had. */
-  private switched(live: Live, refused: string | undefined): void {
+  private switched(live: Live, refused: string | undefined, resumed = false): void {
     const previous = live.switchingFrom;
     if (previous === null || live.dead) return;
     clearTimeout(live.switchTimer);
     live.switchingFrom = null;
+    const wanted = live.choice;
+    const moved = wanted.provider !== previous.provider;
     if (refused !== undefined) {
-      const wanted = live.choice.model;
       live.choice = previous;
       if (live.pendingChoice === null) this.keepChoice(live.id, previous);
-      this.record(live, { type: "error", message: `Could not switch to ${wanted}: ${refused}` });
+      const name = moved
+        ? (this.options.models?.nameOf(wanted.provider, wanted.model) ?? wanted.model)
+        : wanted.model;
+      this.record(live, { type: "error", message: `Could not switch to ${name}: ${refused}` });
+    } else if (moved) {
+      this.moved(live, previous.provider, wanted, resumed);
     }
     this.broadcastModelState(live);
     this.advance(live);
+  }
+
+  /** Another provider answers now: what it has not seen goes with the next message. */
+  private moved(live: Live, from: string, to: ActiveChoice, resumed: boolean): void {
+    const upTo = this.store.lastSeq(live.id);
+    // One that never got its record still holds only what it held before.
+    if (live.handoff === null) live.seen.set(from, upTo);
+    live.handoff = { after: resumed ? (live.seen.get(to.provider) ?? 0) : 0, upTo };
+    if (live.pendingChoice === null) this.keepChoice(live.id, to);
+    this.options.db
+      .prepare("UPDATE agent_sessions SET provider = ? WHERE id = ?")
+      .run(to.provider, live.id);
+    const name = this.options.models?.nameOf(to.provider, to.model) ?? to.model;
+    this.record(live, { type: "note", text: `Switched to ${name}` });
   }
 
   /** Partial text: kept in memory and shown, never stored. */
@@ -662,11 +728,30 @@ export class ChatService implements ChatBackend {
     this.send(live, text);
   }
 
+  /** `text` with the record a newly switched-to agent needs, if it needs one. */
+  private withHandoff(live: Live, text: string): string {
+    const handoff = live.handoff;
+    if (handoff === null) return text;
+    live.handoff = null;
+    const launch = this.options.models?.launch(live.choice.provider, live.mode);
+    const record = buildHandoff({
+      events: this.store
+        .list(live.id)
+        .filter((stored) => stored.seq > handoff.after && stored.seq <= handoff.upTo),
+      returning: handoff.after > 0,
+      mode: live.mode,
+      about: launch?.ok === true ? live.about?.(launch.kind) : undefined,
+    });
+    if (record === undefined) return text;
+    // A slash command must still begin the message.
+    return text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
+  }
+
   private send(live: Live, text: string): void {
     live.working = true;
     live.state = "working";
     live.stopRequested = false;
-    live.proc.write({ type: "user_message", text });
+    live.proc.write({ type: "user_message", text: this.withHandoff(live, text) });
     this.broadcastStatus(live);
   }
 
@@ -754,7 +839,7 @@ export class ChatService implements ChatBackend {
     return {
       active: { ...live.choice },
       pending: live.pendingChoice === null ? null : { ...live.pendingChoice },
-      providers: this.options.models.providers(),
+      providers: this.options.models.providers(live.mode),
     };
   }
 
@@ -808,7 +893,7 @@ export class ChatService implements ChatBackend {
       model: session.model ?? "default",
       effort: session.effort ?? null,
     };
-    return { active, pending: null, providers: this.options.models.providers() };
+    return { active, pending: null, providers: this.options.models.providers(session.mode) };
   }
 
   async open(request: ChatOpenRequest): Promise<ChatOpenOutcome> {
@@ -830,7 +915,8 @@ export class ChatService implements ChatBackend {
         return { ok: false, code: CLOSE_TOO_MANY, reason: "too many viewers" };
       if (attached.status === 404)
         return { ok: false, code: CLOSE_NOT_FOUND, reason: "no such session" };
-      if (attached.status === 409) return this.history(sink, sessionId);
+      // 502: the agent could not be started, and the chat holds why.
+      if (attached.status === 409 || attached.status === 502) return this.history(sink, sessionId);
       return { ok: false, code: CLOSE_UNAVAILABLE, reason: plain(attached.error, 100) };
     }
     const { lease } = attached;
@@ -954,14 +1040,15 @@ export class ChatService implements ChatBackend {
       error("invalid_model");
       return;
     }
-    // Switching across providers mid-chat is reserved for a later change.
-    if (checked.choice.provider !== live.choice.provider) {
-      error("provider_switch_unsupported");
+    const next = checked.choice;
+    const moving = next.provider !== live.choice.provider;
+    if (moving && this.options.models.launch(next.provider, live.mode).ok !== true) {
+      error("provider_unavailable");
       return;
     }
-    const next = checked.choice;
     const busy = live.working || live.switchingFrom !== null || !live.ready;
-    this.keepChoice(live.id, next);
+    // A change of provider is kept once it has happened (`moved`).
+    if (!moving) this.keepChoice(live.id, next);
     this.options.audit({
       actor: `owner:${request.deviceLabel}`,
       peer: request.peer,

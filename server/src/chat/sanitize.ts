@@ -176,7 +176,11 @@ const runnerModelsSchema = z.strictObject({
 });
 
 /** How a model change ended. Holt knows what it asked for, so only the reason is read. */
-const modelAppliedSchema = z.object({ type: z.literal("model_applied") });
+const modelAppliedSchema = z.object({
+  type: z.literal("model_applied"),
+  /** After a change of provider: whether its earlier conversation was picked up. */
+  resumed: z.boolean().optional(),
+});
 const modelRejectedSchema = z.object({ type: z.literal("model_rejected"), message: z.string() });
 
 export type RunnerLine =
@@ -186,7 +190,7 @@ export type RunnerLine =
   /** Live model list reported by the CLI's initialize response. */
   | { kind: "models"; provider: string; models: ChatModelOption[] }
   /** The model or effort change took effect. */
-  | { kind: "model_applied" }
+  | { kind: "model_applied"; resumed: boolean }
   /** The CLI refused the change and runs what it ran before. `message` is cleaned. */
   | { kind: "model_rejected"; message: string }
   /** The runner withdrew a request for permission (`id` is the runner's request id). */
@@ -232,8 +236,9 @@ export function parseRunnerLine(line: string): RunnerLine {
       : { kind: "unknown", type: shown };
   }
   if (name === "model_applied") {
-    return modelAppliedSchema.safeParse(value).success
-      ? { kind: "model_applied" }
+    const applied = modelAppliedSchema.safeParse(value);
+    return applied.success
+      ? { kind: "model_applied", resumed: applied.data.resumed === true }
       : { kind: "unknown", type: shown };
   }
   if (name === "model_rejected") {

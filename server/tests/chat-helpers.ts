@@ -77,14 +77,16 @@ export class FakeChatLauncher implements ChatLauncher {
   readonly processes: FakeChatProcess[] = [];
   /** Makes the next runners fail to start, with this on their standard error. */
   failStart: string | undefined;
+  /** Makes the next runners fail to start, with this as the reason. */
+  failWith: Error | undefined;
   /** Whether a new runner says it is idle at once, as the real one does. */
   autoIdle = true;
 
   launch(request: { id: string; dir: string | null; config: RunnerConfig }): FakeChatProcess {
     const process = new FakeChatProcess(request.id, request.dir, request.config);
-    if (this.failStart !== undefined) {
-      process.stderr = this.failStart;
-      process.ready = Promise.reject(new Error("failed"));
+    if (this.failStart !== undefined || this.failWith !== undefined) {
+      process.stderr = this.failStart ?? "";
+      process.ready = Promise.reject(this.failWith ?? new Error("failed"));
       process.ready.catch(() => undefined);
     } else if (this.autoIdle) {
       queueMicrotask(() => {

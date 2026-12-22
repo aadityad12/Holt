@@ -8,5 +8,5 @@
     "target": "ES2022",
     "skipLibCheck": true
   },
-  "include": ["runner.mjs"]
+  "include": ["runner.mjs", "chat-claude.mjs", "chat-codex.mjs", "chat-common.mjs"]
 }

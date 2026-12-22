@@ -69,7 +69,8 @@ export class PrivateDocumentSessions implements DocumentSessions {
   ) {
     for (const [name, provider] of providers) {
       const launch = chatLaunch(provider);
-      if (!launch.ok) continue;
+      // Private documents are written by Claude only (agent-runner/private-document.mjs).
+      if (!launch.ok || launch.kind !== "claude") continue;
       const args = documentArgs(launch.args);
       if (args !== undefined) this.launches.set(name, { command: launch.command, args });
     }

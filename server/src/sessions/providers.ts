@@ -196,40 +196,75 @@ const CHAT_OWNED_FLAGS =
   /^(?:-p|-r|--print|--resume|--session-id|--include-partial-messages|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings|--bare|--setting-sources)(?:=|$)/;
 
 /**
+ * Where the `/contribute` skill is on the server (deploy/provision.sh, step_agent_skills).
+ * Codex has no slash commands of Claude's, so it is told to read the file.
+ */
+export const CONTRIBUTE_SKILL_PATH = "/home/agent/.claude/skills/contribute/SKILL.md";
+
+/** What opens a Codex chat whose provider configures no prompt of its own. */
+export const CODEX_OPENING_PROMPT =
+  `Read the file ${CONTRIBUTE_SKILL_PATH} and follow it in Holt mode for ${PROMPT_KEY_PLACEHOLDER}. ` +
+  "If you cannot read it, say so and stop.";
+
+/**
  * The initial prompt a chat session sends once on start, with `{key}` expanded,
- * or undefined when the provider configures no prompt.
+ * or undefined when the provider configures no prompt. A Codex provider without one
+ * is told to follow the installed skill.
  */
 export function chatInitialPrompt(provider: Provider, key: string): string | undefined {
-  if (provider.prompt === "") {
+  const codex = chatKind(provider) === "codex";
+  const prompt = provider.prompt === "" && codex ? CODEX_OPENING_PROMPT : provider.prompt;
+  if (prompt === "") {
     return undefined;
   }
   if (!isSafeIssueKey(key)) {
     throw new Error("the key is not safe to put in a prompt");
   }
-  return provider.prompt.split(PROMPT_KEY_PLACEHOLDER).join(key);
+  return prompt.split(PROMPT_KEY_PLACEHOLDER).join(key);
 }
 
+/** The CLI a chat of this provider would drive, by the name of its program. */
+export function chatKind(provider: Provider): ChatKind | undefined {
+  const command = provider.argv[0];
+  if (command === undefined || command.split("/").includes("..")) return undefined;
+  const found = /^(?:\/[A-Za-z0-9_./-]*\/)?(claude|codex)$/.exec(command);
+  return found?.[1] as ChatKind | undefined;
+}
+
+export type ChatKind = "claude" | "codex";
+
 export type ChatLaunch =
-  { ok: true; command: string; args: string[] } | { ok: false; problem: string };
+  { ok: true; kind: ChatKind; command: string; args: string[] } | { ok: false; problem: string };
 
 /**
- * What a chat session runs of a provider: the `claude` CLI and the arguments the
- * provider adds to it (`--model opus`). The permission flags are the runner's, by
- * mode, so a provider that sets any of them cannot run a chat, in any mode.
+ * What a chat session runs of a provider: the `claude` or `codex` CLI. A claude provider
+ * may add arguments (`--model opus`). The permission flags are the runner's, by mode, so
+ * a provider that sets any of them cannot run a chat, in any mode. A codex provider's
+ * arguments reach nothing: the runner builds Codex's whole command line, so only
+ * `--model` is read, as the model a chat starts with, and anything else is refused.
  * `read_only_args` belongs to terminal sessions (`own` chat enforces read-only in
  * the runner); `prompt` is sent once as the chat's initial turn via `chatInitialPrompt`.
  */
 export function chatLaunch(provider: Provider): ChatLaunch {
   const [command, ...args] = provider.argv;
-  if (
-    command === undefined ||
-    command.split("/").includes("..") ||
-    !/^(?:claude|\/[A-Za-z0-9_./-]*\/claude)$/.test(command)
-  ) {
+  const kind = chatKind(provider);
+  if (command === undefined || kind === undefined) {
     return {
       ok: false,
-      problem: `provider ${provider.name} cannot run chat sessions: only the claude CLI can`,
+      problem: `provider ${provider.name} cannot run chat sessions: only the claude and codex CLIs can`,
     };
+  }
+  if (kind === "codex") {
+    const left = [...args];
+    const at = left.findIndex((arg) => arg === "--model" || arg === "-m");
+    if (at >= 0) left.splice(at, 2);
+    const rest = left.filter((arg) => !arg.startsWith("--model="));
+    return rest.length === 0
+      ? { ok: true, kind, command, args: [] }
+      : {
+          ok: false,
+          problem: `provider ${provider.name} cannot run chat sessions: a Codex chat takes no arguments but --model (${rest.join(", ")})`,
+        };
   }
   const owned = args.filter((arg) => CHAT_OWNED_FLAGS.test(arg));
   const denied = [...new Set([...owned, ...deniedFlags(args)])];
@@ -239,5 +274,15 @@ export function chatLaunch(provider: Provider): ChatLaunch {
       problem: `provider ${provider.name} cannot run chat sessions: its arguments set what the chat sets itself (${denied.join(", ")})`,
     };
   }
-  return { ok: true, command, args };
+  return { ok: true, kind, command, args };
+}
+
+/** Why a chat of `mode` may not run on this provider; undefined when it may. */
+export function chatModeProblem(provider: Provider, mode: SessionMode): string | undefined {
+  const launch = chatLaunch(provider);
+  if (!launch.ok) return launch.problem;
+  if (launch.kind === "codex" && mode === "own") {
+    return "Codex is not available in own mode: in your own picks the agent may not write code, and Codex has no way to hold that.";
+  }
+  return modeProblem(provider, mode);
 }

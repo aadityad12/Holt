@@ -336,8 +336,7 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   session_ended: "The session has ended.",
   bad_message: "That could not be sent.",
   invalid_model: "That model or effort level is not available.",
-  provider_switch_unsupported:
-    "A chat cannot change provider yet. Start a new chat to use another one.",
+  provider_unavailable: "That provider cannot be used in this chat.",
   model_change_unavailable: "Model switching is not available on this server.",
 };
 

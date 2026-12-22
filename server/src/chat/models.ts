@@ -16,9 +16,17 @@ import {
   type ChatModelChoice,
   type ChatModelOption,
   type ChatProviderModelsDto,
+  type SessionMode,
 } from "@holt/shared";
 import type { Db } from "../db.js";
-import { chatLaunch, type Provider, type Providers } from "../sessions/providers.js";
+import {
+  chatLaunch,
+  chatKind,
+  chatModeProblem,
+  type ChatLaunch,
+  type Provider,
+  type Providers,
+} from "../sessions/providers.js";
 
 /** Sensible fallback models for Claude before the CLI has reported its live list. */
 export const DEFAULT_CLAUDE_MODELS: readonly ChatModelOption[] = [
@@ -45,6 +53,19 @@ export const DEFAULT_CLAUDE_MODELS: readonly ChatModelOption[] = [
     display_name: "Haiku",
     description: "Fastest for quick answers",
     supported_efforts: [...CHAT_EFFORTS],
+  },
+];
+
+/**
+ * What Codex offers before its CLI has reported a list: its own configured model. The
+ * first Codex chat replaces this with the list of the owner's account.
+ */
+export const DEFAULT_CODEX_MODELS: readonly ChatModelOption[] = [
+  {
+    id: "default",
+    display_name: "Codex default",
+    description: "The model your Codex is set to",
+    supported_efforts: ["low", "medium", "high"],
   },
 ];
 
@@ -155,13 +176,41 @@ export class ChatModelRegistry {
     return true;
   }
 
-  /** Returns the catalog of chat-capable providers and their models. */
-  providers(): ChatProviderModelsDto[] {
+  /**
+   * The catalog of chat-capable providers and their models. With the `mode` of a chat,
+   * a provider that chat cannot use says why.
+   */
+  providers(mode?: SessionMode): ChatProviderModelsDto[] {
     const out: ChatProviderModelsDto[] = [];
     for (const [name, provider] of this.chatProviders) {
-      out.push(this.describeProvider(name, provider));
+      const why = mode === undefined ? undefined : chatModeProblem(provider, mode);
+      const described = this.describeProvider(name, provider);
+      out.push(why === undefined ? described : { ...described, unavailable: why.slice(0, 300) });
     }
     return out;
+  }
+
+  /** What a chat of `provider` runs, and whether a chat of `mode` may. */
+  launch(provider: string, mode: SessionMode): ChatLaunch {
+    const prov = this.chatProviders.get(provider);
+    if (prov === undefined) return { ok: false, problem: "provider is not available for chat" };
+    const problem = chatModeProblem(prov, mode);
+    return problem === undefined ? chatLaunch(prov) : { ok: false, problem };
+  }
+
+  /** What to call a model of a provider in a note: "Opus (Claude)". */
+  nameOf(provider: string, model: string): string {
+    let known = this.findModel(provider, model);
+    let name = model;
+    // "default" is whatever the CLI is set to: name that model, when it says which.
+    if (model === "default") {
+      const resolved = known?.id === "default" ? known.resolved_model : undefined;
+      known = resolved === undefined ? undefined : this.findModel(provider, resolved);
+      if (known?.id === "default") known = undefined;
+      if (known === undefined && resolved === undefined) return labelOf(provider);
+      name = resolved ?? model;
+    }
+    return `${known?.display_name ?? name} (${labelOf(provider)})`;
   }
 
   private describeProvider(name: string, provider: Provider): ChatProviderModelsDto {
@@ -175,7 +224,7 @@ export class ChatModelRegistry {
       models = [...provider.models];
       source = "config";
     } else {
-      models = [...DEFAULT_CLAUDE_MODELS];
+      models = [...(chatKind(provider) === "codex" ? DEFAULT_CODEX_MODELS : DEFAULT_CLAUDE_MODELS)];
       source = "default";
     }
     const argModel = staticFlagValue(provider.argv.slice(1), "--model");
