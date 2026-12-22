@@ -134,6 +134,9 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   // Only the tool's name and the SHA-256 of its input summary, never the input.
   "chat.tool_use": ["session_id", "tool", "input_sha256"],
   "chat.end": ["session_id", "status", "turns"],
+  "chat.model_change": ["session_id", "provider", "model", "effort", "queued"],
+  // The default for new chats, set outside a chat.
+  "chat.preferences": ["provider", "model", "effort"],
   // The tool, the SHA-256 of its cleaned input and the answer: never the command, the path or the note.
   "approval.requested": [
     "approval_id",

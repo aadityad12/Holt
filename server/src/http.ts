@@ -14,7 +14,7 @@ import { CHAT_MAX_FRAME_BYTES } from "@holt/shared";
 import type { Logger } from "pino";
 import type { AuditFn } from "./audit.js";
 import { registerAuditApi, registerAuditPage } from "./audit-routes.js";
-import { registerChatRoute, type ChatServices } from "./chat/routes.js";
+import { registerChatApi, registerChatRoute, type ChatServices } from "./chat/routes.js";
 import { registerPairApi, registerPairPage } from "./auth/pair-routes.js";
 import { PairingLimiter } from "./auth/pairing.js";
 import {
@@ -379,6 +379,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
       api.get("/status", async () => ({
         ...collectStatus(deps.db, startedAtMs, Date.now(), await credentialStatus()),
         apps: deps.applier === undefined ? [] : ["applier"],
+        owner_shell_enabled: deps.ownerShell?.checks.enabled ?? false,
       }));
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
@@ -410,6 +411,13 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.sessions !== undefined) {
         registerSessionApi(api, {
           ...deps.sessions,
+          ownerShellEnabled: deps.ownerShell?.checks.enabled ?? false,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.chat !== undefined) {
+        registerChatApi(api, {
+          ...deps.chat,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

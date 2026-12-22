@@ -110,6 +110,10 @@ argv = ["/opt/holt/agent-cli/bin/claude"]
 prompt = "/contribute {key}"
 supports_read_only = true
 read_only_args = ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"]
+# Chats take their model and effort lists from the CLI itself. These only set
+# what a chat starts with before the owner has chosen.
+# default_model = "opus"
+# default_effort = "high"             # low, medium, high, xhigh or max
 
 [providers.codex]
 argv = ["/opt/holt/agent-cli/bin/codex"]

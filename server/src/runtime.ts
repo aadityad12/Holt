@@ -40,6 +40,7 @@ import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
 import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
 import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
+import { ChatModelRegistry } from "./chat/models.js";
 import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
@@ -510,11 +511,13 @@ export async function startServer(
       },
     );
     const applier = Applier.open({ dataDir, db, sessions: documentSessions, audit });
+    const chatModels = new ChatModelRegistry(db, providers);
     const chat = new ChatService({
       db,
       launcher: chatLauncher,
       audit,
       approvals,
+      models: chatModels,
       sessions: {
         get: (id) => sessions.get(id),
         attachViewer: (id, viewer) => sessions.attachViewer(id, viewer),
@@ -528,6 +531,7 @@ export async function startServer(
       db,
       runner: sessionRunner,
       chat,
+      chatModels,
       documentRunCount: () => documentSessions.activeCount(),
       approvals,
       workspaces,

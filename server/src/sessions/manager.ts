@@ -20,6 +20,7 @@ import {
   OWN_CHANGED_BANNER,
   resolveProjectMode,
   slugOfKey,
+  type ChatEffort,
   type SessionDto,
   type SessionKind,
   type SessionMode,
@@ -28,6 +29,7 @@ import {
   type WorkspaceStatus,
 } from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
+import type { ChatModelRegistry } from "../chat/models.js";
 import type { HoltConfig } from "../config.js";
 import type { Db } from "../db.js";
 import { SessionTokens } from "../events/tokens.js";
@@ -40,6 +42,7 @@ import { BriefingError, type BriefingBundle, type BriefingExporter } from "./bri
 import type { ChatBackend } from "./chat-backend.js";
 import {
   buildArgv,
+  chatInitialPrompt,
   chatLaunch,
   describeProvider,
   modeProblem,
@@ -66,6 +69,9 @@ interface SessionRow {
   mode: SessionMode;
   kind: SessionKind;
   provider: string;
+  model: string | null;
+  effort: ChatEffort | null;
+  initial_prompt_sent: number;
   tmux_name: string;
   status: SessionStatus;
   dir: string;
@@ -98,6 +104,8 @@ export interface SessionManagerOptions {
   runner: SessionRunner;
   /** The runners of the chat sessions. Without it, a chat session is refused. */
   chat?: ChatBackend;
+  /** Provider-neutral model catalog and preference store for chat sessions. */
+  chatModels?: ChatModelRegistry;
   /** Prepares the clone and the `pair` dispatch (`WorkspaceManager.startWork`). */
   workspaces: { startWork(request: StartWorkRequest): Promise<StartWorkOutcome> };
   /** Where the work of a project is held. Released when the session ends. */
@@ -392,7 +400,13 @@ export class SessionManager {
    * and `own` wait for a viewer (`attachViewer`).
    */
   async start(
-    request: { key: unknown; provider: unknown; kind?: unknown },
+    request: {
+      key: unknown;
+      provider: unknown;
+      kind?: unknown;
+      model?: unknown;
+      effort?: unknown;
+    },
     context: SessionContext,
   ): Promise<SessionOutcome> {
     const { key, provider: providerName } = request;
@@ -435,6 +449,8 @@ export class SessionManager {
     if (problem !== undefined) {
       return this.refuse(400, problem, context, { key, mode, provider: provider.name });
     }
+    let chosenModel: string | null = null;
+    let chosenEffort: ChatEffort | null = null;
     if (kind === "chat") {
       const launch = chatLaunch(provider);
       if (!launch.ok) {
@@ -442,6 +458,20 @@ export class SessionManager {
       }
       if (this.options.chat === undefined) {
         return this.refuse(503, "chat sessions are not available", context, { key, mode });
+      }
+      if (this.options.chatModels !== undefined) {
+        const resolved = this.options.chatModels.resolveStartChoice(provider.name, {
+          ...(request.model !== undefined ? { model: request.model } : {}),
+          ...(request.effort !== undefined ? { effort: request.effort } : {}),
+        });
+        if (!resolved.ok) {
+          return this.refuse(400, resolved.error, context, { key, mode, provider: provider.name });
+        }
+        chosenModel = resolved.choice.model;
+        chosenEffort = resolved.choice.effort;
+        if (request.model !== undefined || request.effort !== undefined) {
+          this.options.chatModels.saveLastChoice(resolved.choice);
+        }
       }
     }
     const repo = key.slice(0, key.indexOf("#"));
@@ -505,8 +535,8 @@ export class SessionManager {
         this.options.db
           .prepare(
             "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, " +
-              "briefing_dir, started_at, started_by, initial_workspace_status, kind) " +
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort) " +
+              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           )
           .run(
             id,
@@ -524,6 +554,8 @@ export class SessionManager {
             // Taken as the agent starts (launchNow), from the clone itself.
             null,
             kind,
+            chosenModel,
+            chosenEffort,
           );
       } catch (error) {
         this.options.registry.release(key, id);
@@ -657,13 +689,21 @@ export class SessionManager {
     };
     try {
       if (chat !== undefined && launch?.ok === true) {
+        const initialPrompt =
+          row.initial_prompt_sent === 0 ? chatInitialPrompt(provider, row.key) : undefined;
         await chat.start({
           id,
           dir: row.dir,
           mode: row.mode,
+          provider: row.provider,
           command: launch.command,
           args: launch.args,
           env,
+          ...(row.model !== null ? { model: row.model } : {}),
+          ...(row.effort !== null ? { effort: row.effort } : {}),
+          ...(initialPrompt === undefined
+            ? {}
+            : { initialPrompt, initialPromptLabel: `Started on ${row.key}` }),
         });
       } else {
         await this.options.runner.start({
@@ -1292,6 +1332,8 @@ export class SessionManager {
       mode: row.mode,
       kind: row.kind,
       provider: row.provider,
+      model: row.model ?? null,
+      effort: row.effort ?? null,
       tmux_name: row.tmux_name,
       status: row.status,
       started_at: row.started_at,

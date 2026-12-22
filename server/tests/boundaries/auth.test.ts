@@ -37,6 +37,7 @@ const ROUTES = [
   "GET /api/applier/applications/:id/versions/:version/:part/:format",
   "GET /api/applier/context",
   "GET /api/audit",
+  "GET /api/chat/models",
   "GET /api/history",
   "GET /api/history/:id/transcript",
   "GET /api/owner-shell",
@@ -80,6 +81,7 @@ const ROUTES = [
   "POST /api/sessions/:id/stop",
   "POST /api/sync",
   "POST /api/usage/limits/snapshots",
+  "PUT /api/chat/preferences",
   "PUT /api/usage/limits/alerts",
   "PUT /api/usage/limits/plan",
 ];
@@ -209,6 +211,7 @@ describe("the Origin rule", () => {
     const { cookie } = await app.pair();
     // Every GET that serves private data and asks `refuseForeignOrigin`.
     const privateGets = [
+      "/api/chat/models",
       "/api/scout",
       "/api/scout/item/:slug",
       "/api/sessions",

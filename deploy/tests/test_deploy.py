@@ -6738,7 +6738,7 @@ class ChatRunnerTest(unittest.TestCase):
 
     def test_is_small_dependency_free_and_never_uses_a_shell(self) -> None:
         source = CHAT_RUNNER_SOURCE.read_text()
-        self.assertLess(len(source.splitlines()), 360)
+        self.assertLess(len(source.splitlines()), 720)
         imports = re.findall(r"^import .* from \"([^\"]+)\"", source, re.MULTILINE)
         self.assertTrue(imports)
         for name in imports:
@@ -6747,6 +6747,278 @@ class ChatRunnerTest(unittest.TestCase):
         self.assertNotIn("exec(", source)
         self.assertNotIn("execSync", source)
         self.assertNotIn("anthropic", source.lower().replace("anthropic-ai", ""))
+
+    def test_refuses_bad_provider_model_effort_and_flag_injection(self) -> None:
+        bad_configs = [
+            self.config("pair", provider="codex"),
+            self.config("pair", provider="sh"),
+            self.config("pair", model="--dangerously-skip-permissions"),
+            self.config("pair", model="-p"),
+            self.config("pair", model="opus --permission-mode=bypassPermissions"),
+            self.config("pair", model="opus[1m] --bare"),
+            self.config("pair", effort="turbo"),
+            self.config("pair", effort="--dangerously-skip-permissions"),
+            self.config("pair", args=["--resume", "abc12345"]),
+            self.config("pair", args=["-r", "abc12345"]),
+            self.config("pair", args=["--continue"]),
+            self.config("pair", args=["-c"]),
+            self.config("pair", args=["--fork-session"]),
+        ]
+        for cfg in bad_configs:
+            with self.subTest(config=cfg):
+                status, events, _, log = run_chat_runner(self.dir, cfg, [])
+                self.assertEqual(status, 2)
+                self.assertEqual(events[0]["type"], "error")
+                self.assertEqual(log, [])
+
+    def test_takes_a_long_context_model_and_no_resume_id_from_holt(self) -> None:
+        _, _, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair", model="sonnet[1m]", resume_session_id="abcdefgh-1234"),
+            [],
+        )
+        argv = self.argv(log)
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet[1m]")
+        self.assertNotIn("--resume", argv)
+
+    def fake_cli(self, *, live: bool = True, restart_fails: bool = False) -> None:
+        """A claude that logs what it gets. Without `live` it cannot change effort as it runs."""
+        self.claude.write_text(
+            r"""#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const log = path.join(__dirname, "claude.log");
+const argv = process.argv.slice(2);
+const note = (line) => fs.appendFileSync(log, JSON.stringify(line) + "\n");
+note({ argv });
+if (RESTART_FAILS && argv.includes("--resume") && argv.includes("high")) {
+  process.stderr.write("cannot resume\n");
+  process.exit(1);
+}
+const say = (line) => console.log(JSON.stringify(line));
+const answer = (id, subtype, extra = {}) =>
+  say({ type: "control_response", response: { subtype, request_id: id, ...extra } });
+require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  note({ stdin: msg });
+  if (msg.type === "control_request") {
+    const { subtype, model } = msg.request;
+    if (subtype === "initialize")
+      return answer(msg.request_id, "success", { response: { models: [
+        { value: "opus", resolvedModel: "claude-opus-5-5", displayName: "Opus 5.5", supportsEffort: true, supportedEffortLevels: ["low", "high"] },
+        { value: "claude-haiku-4-5-20251001", displayName: "Haiku 4.5" },
+        { value: "--bad-flag", displayName: "Injected" },
+      ] } });
+    if (subtype === "set_model")
+      return model === "gone"
+        ? answer(msg.request_id, "error", { error: "Model 'gone' not found", error_code: "not_found" })
+        : answer(msg.request_id, "success", { response: { model: "claude-" + model } });
+    if (subtype === "apply_flag_settings" && LIVE) return answer(msg.request_id, "success");
+    if (subtype === "interrupt")
+      return say({ type: "result", subtype: "error_during_execution", is_error: true, terminal_reason: "aborted_streaming", duration_ms: 1, num_turns: 1 });
+    return answer(msg.request_id, "error", { error: "Unsupported control request subtype" });
+  }
+  if (msg.type === "control_response")
+    return say({ type: "result", subtype: "success", duration_ms: 3, num_turns: 1 });
+  if (msg.type !== "user") return;
+  say({ type: "system", subtype: "init", session_id: "sess-12345678" });
+  if (msg.message.content === "ask")
+    return say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+  if (msg.message.content === "wait") return;
+  say({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi " } } });
+  say({ type: "stream_event", parent_tool_use_id: "t1", event: { type: "content_block_delta", delta: { type: "text_delta", text: "subagent" } } });
+  say({ type: "assistant", parent_tool_use_id: "t1", message: { model: "claude-haiku-5-5", content: [{ type: "text", text: "subagent words" }] } });
+  say({ type: "user", message: { role: "user", content: "<local-command-stdout>Set model</local-command-stdout>" } });
+  say({ type: "assistant", message: { model: "claude-sonnet-5-5", content: [{ type: "text", text: "hi there" }] } });
+  say({ type: "result", subtype: "success", duration_ms: 5, num_turns: 1 });
+});
+""".replace("LIVE", "true" if live else "false").replace(
+                "RESTART_FAILS", "true" if restart_fails else "false"
+            )
+        )
+
+    @staticmethod
+    def spawns(log: list[dict]) -> list[list[str]]:
+        return [entry["argv"] for entry in log if "argv" in entry]
+
+    @staticmethod
+    def sent(log: list[dict]) -> list[str]:
+        """What reached claude, in order: a control request's subtype or a message's text."""
+        out = []
+        for entry in log:
+            msg = entry.get("stdin")
+            if msg is None:
+                continue
+            if msg["type"] == "control_request":
+                out.append(msg["request"]["subtype"])
+            elif msg["type"] == "user":
+                out.append(msg["message"]["content"])
+            else:
+                out.append(msg["type"])
+        return out
+
+    @staticmethod
+    def choose(model: str, effort: str | None) -> dict:
+        return {"type": "set_model_choice", "provider": "claude", "model": model, "effort": effort}
+
+    def test_initialize_emits_cli_models_and_folds_away_pinned_ids(self) -> None:
+        self.fake_cli()
+        status, events, _, _ = run_chat_runner(
+            self.dir, self.config("pair"), [{"type": "initialize"}], pause=0.4
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(
+            [e["models"] for e in events if e["type"] == "models"],
+            [
+                [
+                    {
+                        "id": "opus",
+                        "display_name": "Opus 5.5",
+                        "resolved_model": "claude-opus-5-5",
+                        "supported_efforts": ["low", "high"],
+                    },
+                    {
+                        "id": "claude-haiku-4-5-20251001",
+                        "display_name": "Haiku 4.5",
+                        "overflow": True,
+                        "supported_efforts": [],
+                    },
+                ]
+            ],
+        )
+
+    def test_changes_model_and_effort_without_restarting_and_holds_messages_until_done(self) -> None:
+        self.fake_cli()
+        status, events, _, log = run_chat_runner(
+            self.dir,
+            self.config("own", model="haiku", effort="low"),
+            [self.choose("opus", "high"), {"type": "user_message", "text": "hello"}],
+            pause=0.4,
+        )
+        self.assertEqual(status, 0)
+        self.assertEqual(len(self.spawns(log)), 1)
+        self.assertEqual(self.sent(log), ["set_model", "apply_flag_settings", "hello"])
+        # The effort is the only setting the runner ever asks for.
+        settings = [
+            entry["stdin"]["request"]["settings"]
+            for entry in log
+            if entry.get("stdin", {}).get("request", {}).get("subtype") == "apply_flag_settings"
+        ]
+        self.assertEqual(settings, [{"effortLevel": "high"}])
+        self.assertIn(
+            {"type": "model_applied", "provider": "claude", "model": "opus", "effort": "high"},
+            events,
+        )
+        # Partial text of the answer only: a subagent's words are not the answer.
+        self.assertEqual(
+            [e["text"] for e in events if e["type"] == "assistant_delta"], ["hi "]
+        )
+        self.assertEqual(
+            [e for e in events if e["type"] == "assistant_text"],
+            [{"type": "assistant_text", "text": "hi there", "model": "claude-sonnet-5-5"}],
+        )
+
+    def test_a_model_the_cli_does_not_have_or_a_bad_choice_is_rejected(self) -> None:
+        self.fake_cli()
+        _, events, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair", model="haiku"),
+            [self.choose("gone", None), self.choose("--dangerously-skip-permissions", None)],
+            pause=0.4,
+        )
+        self.assertEqual(len(self.spawns(log)), 1)
+        self.assertEqual(self.sent(log), ["set_model"])
+        rejected = [e for e in events if e["type"] == "model_rejected"]
+        self.assertEqual(
+            [(e["model"], e["message"]) for e in rejected],
+            [("haiku", "Model 'gone' not found"), ("haiku", "invalid model")],
+        )
+
+    def test_default_is_set_on_the_running_cli_and_never_passed_as_a_flag(self) -> None:
+        self.fake_cli()
+        _, _, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair", model="default", args=["--model", "opus"]),
+            [{"type": "user_message", "text": "hello"}],
+            pause=0.4,
+        )
+        self.assertNotIn("--model", self.spawns(log)[0])
+        self.assertEqual(self.sent(log), ["set_model", "hello"])
+
+    def test_restarts_with_resume_between_turns_when_the_cli_cannot_change_effort(self) -> None:
+        self.fake_cli(live=False)
+        _, events, _, log = run_chat_runner(
+            self.dir,
+            self.config("own", model="haiku", effort="low"),
+            [
+                {"type": "user_message", "text": "ask"},
+                # A request is waiting for the owner: the CLI must not be replaced yet.
+                self.choose("opus", "high"),
+                {"type": "user_message", "text": "queued"},
+                {"type": "permission_response", "id": "req-1", "allow": False},
+            ],
+            pause=0.6,
+        )
+        first, second = self.spawns(log)
+        self.assertNotIn("--resume", first)
+        self.assertEqual(second[second.index("--resume") + 1], "sess-12345678")
+        self.assertEqual(second[second.index("--model") + 1], "opus")
+        self.assertEqual(second[second.index("--effort") + 1], "high")
+        self.assertEqual(second[second.index("--permission-mode") + 1], "manual")
+        self.assertIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", second)
+        # The answer reached the old CLI, and the held message the new one, after it was up.
+        self.assertEqual(
+            self.sent(log),
+            ["ask", "set_model", "apply_flag_settings", "control_response", "initialize", "queued"],
+        )
+        self.assertIn(
+            {"type": "model_applied", "provider": "claude", "model": "opus", "effort": "high"},
+            events,
+        )
+
+    def test_a_restart_that_fails_goes_back_to_what_worked(self) -> None:
+        self.fake_cli(live=False, restart_fails=True)
+        status, events, _, log = run_chat_runner(
+            self.dir,
+            self.config("pair", model="haiku", effort="low"),
+            [
+                {"type": "user_message", "text": "hello"},
+                self.choose("opus", "high"),
+                {"type": "user_message", "text": "after"},
+            ],
+            pause=1.0,
+        )
+        self.assertEqual(status, 0)
+        spawns = self.spawns(log)
+        self.assertEqual(len(spawns), 3)
+        self.assertEqual(spawns[2][spawns[2].index("--model") + 1], "haiku")
+        self.assertEqual(spawns[2][spawns[2].index("--effort") + 1], "low")
+        rejected = [e for e in events if e["type"] == "model_rejected"]
+        self.assertEqual(
+            rejected,
+            [
+                {
+                    "type": "model_rejected",
+                    "provider": "claude",
+                    "model": "haiku",
+                    "effort": "low",
+                    "message": "cannot resume",
+                }
+            ],
+        )
+        self.assertIn("after", self.sent(log))
+        self.assertNotIn("error", [e["type"] for e in events])
+
+    def test_a_stopped_turn_is_not_an_error(self) -> None:
+        self.fake_cli()
+        _, events, _, _ = run_chat_runner(
+            self.dir,
+            self.config("pair"),
+            [{"type": "user_message", "text": "wait"}, {"type": "cancel"}],
+            pause=0.4,
+        )
+        self.assertEqual([e for e in events if e["type"] == "error"], [])
+        self.assertEqual([e["type"] for e in events].count("result"), 1)
 
 
 class AgentctlChatStartTest(AgentctlSessionTestCase):
