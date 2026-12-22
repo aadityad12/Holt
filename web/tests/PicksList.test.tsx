@@ -552,7 +552,7 @@ describe("PicksList", () => {
     expect(screen.queryByTestId("work-route")).toBeNull();
   });
 
-  it("POSTs { key, provider, kind: 'chat' } on Start chat and opens /work/<id>/chat", async () => {
+  it("POSTs { key, provider, kind: 'chat' } on the main button and opens /work/<id>/chat", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(sessionJson("holt-1234abcd", "chat"), {
         status: 200,
@@ -563,7 +563,7 @@ describe("PicksList", () => {
       items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
       sessions: chatSessionsFixture(),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Start chat" }));
+    fireEvent.click(screen.getByRole("button", { name: "Work on it" }));
     await waitFor(() => {
       expect(screen.getByTestId("chat-route")).toBeTruthy();
     });
@@ -578,7 +578,7 @@ describe("PicksList", () => {
     });
   });
 
-  it("keeps Work on it as a terminal session next to Start chat", async () => {
+  it("keeps Open in terminal as a secondary option next to the main chat button", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(sessionJson("holt-1234abcd", "terminal"), {
         status: 200,
@@ -589,7 +589,7 @@ describe("PicksList", () => {
       items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
       sessions: chatSessionsFixture(),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Work on it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open in terminal" }));
     await waitFor(() => {
       expect(screen.getByTestId("work-route")).toBeTruthy();
     });
@@ -598,11 +598,12 @@ describe("PicksList", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ key: "o/r#1", provider: "claude" });
   });
 
-  it("hides Start chat unless a provider can run chat, and for modes that are refused", () => {
+  it("falls back to terminal-only when no chat provider fits the mode", () => {
     renderPicks({
       items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
     });
-    expect(screen.queryByRole("button", { name: "Start chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in terminal" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Work on it" })).toBeTruthy();
     cleanup();
 
     const base = chatSessionsFixture();
@@ -613,17 +614,18 @@ describe("PicksList", () => {
         providers: base.providers.map((provider) => ({ ...provider, modes: ["draft"] })),
       },
     });
-    expect(screen.queryByRole("button", { name: "Start chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in terminal" })).toBeNull();
     cleanup();
 
     renderPicks({
       items: [item({ key: "o/r#1", slug: "o__r__1", mode: "pair", status: "ready" })],
       sessions: chatSessionsFixture(),
     });
-    expect(screen.getByRole("button", { name: "Start chat" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Work on it with me" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Open in terminal" })).toBeTruthy();
   });
 
-  it("disables Start chat while a pending action runs and while a start is in flight, and hides it once active", async () => {
+  it("disables both chat and terminal buttons while a start or pending action runs", async () => {
     let resolveStart!: (value: never) => void;
     const onStartWork = vi.fn(
       () =>
@@ -636,13 +638,13 @@ describe("PicksList", () => {
       sessions: chatSessionsFixture(),
       onStartWork,
     });
-    const chatBtn = screen.getByRole("button", { name: "Start chat" }) as HTMLButtonElement;
+    const chatBtn = screen.getByRole("button", { name: "Work on it" }) as HTMLButtonElement;
     fireEvent.click(chatBtn);
     expect(onStartWork).toHaveBeenCalledWith("o/r#1", "claude", expect.any(AbortSignal), "chat");
     expect(chatBtn.disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Work on it" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
+    expect(
+      (screen.getByRole("button", { name: "Open in terminal" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
     await act(async () => {
       resolveStart(undefined as never);
     });
@@ -665,12 +667,12 @@ describe("PicksList", () => {
         },
       ],
     });
-    expect((screen.getByRole("button", { name: "Start chat" }) as HTMLButtonElement).disabled).toBe(
+    expect((screen.getByRole("button", { name: "Work on it" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
   });
 
-  it("links an active chat session to /work/<id>/chat and a terminal session to /work/<id>", () => {
+  it("links an active chat session to /work/<id>/chat and opens existing session on 409", async () => {
     const base = chatSessionsFixture();
     const active = (kind: "terminal" | "chat") => ({
       ...base,
@@ -686,11 +688,12 @@ describe("PicksList", () => {
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
       sessions: active("chat"),
     });
-    expect(screen.getByRole("link", { name: "Open work view" }).getAttribute("href")).toBe(
+    expect(screen.getByRole("link", { name: "Open chat" }).getAttribute("href")).toBe(
       "/work/holt-0123abcd/chat",
     );
-    expect(screen.queryByRole("button", { name: "Start chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Open in terminal" })).toBeNull();
     cleanup();
+
     renderPicks({
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
       sessions: active("terminal"),
@@ -698,6 +701,31 @@ describe("PicksList", () => {
     expect(screen.getByRole("link", { name: "Open work view" }).getAttribute("href")).toBe(
       "/work/holt-0123abcd",
     );
+    cleanup();
+
+    // When a stale client gets 409 because an active session already exists for this pick, open it.
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: "o/r already has an active session" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(active("chat")), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", mode: "draft", status: "ready" })],
+      sessions: chatSessionsFixture(),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Work on it" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-route")).toBeTruthy();
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it.each(["dispatched", "running"] as const)(

@@ -142,7 +142,8 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
       aria-label={`Approval needed: ${approval.tool}`}
     >
       <p className="approval-head">
-        <strong>Approval needed</strong> <span className="approval-tool">{approval.tool}</span>
+        <strong>{pending ? "Approval needed" : "Approval"}</strong>{" "}
+        <span className="approval-tool">{approval.tool}</span>
         {approval.status === "pending" ? null : (
           <span className={`chat-badge approval-badge approval-badge-${approval.status}`}>
             {STATUS_LABELS[approval.status]}

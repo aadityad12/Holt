@@ -22,7 +22,7 @@ const jsonBodies = {
   "/api/status": {
     version: "0.1.0",
     uptime_seconds: 65,
-    database: { state: "ok", schema_version: 15 },
+    database: { state: "ok", schema_version: 16 },
   },
   "/api/scout": {
     generated_at: "2026-12-03T00:00:00Z",
@@ -57,6 +57,7 @@ const jsonBodies = {
   },
   "/api/pending": { pending: [] },
   "/api/sessions": { max_sessions: 2, providers: [], sessions: [] },
+  "/api/chat/models": { providers: [], last_choice: null },
   "/api/history": { entries: [] },
   "/api/usage": {
     disclaimer: "API-equivalent estimate at public per-token prices. Not your bill.",

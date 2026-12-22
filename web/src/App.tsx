@@ -1,6 +1,8 @@
 import {
   isActiveSessionStatus,
   isSessionId,
+  type ChatModelChoice,
+  type ChatModelsResponse,
   type HistoryEntryDto,
   type PendingResponse,
   type RunAgainResponse,
@@ -23,6 +25,7 @@ import {
   useParams,
 } from "react-router-dom";
 import {
+  fetchChatModels,
   fetchHistory,
   fetchPending,
   fetchRuns,
@@ -33,11 +36,13 @@ import {
   postAction,
   postRunAgain,
   postSession,
+  putChatPreferences,
   ApiResponseError,
   UnauthorizedError,
   type UsageFilterParams,
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
+import { ChatPage } from "./components/ChatPage.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
@@ -47,6 +52,7 @@ import { UsagePage } from "./components/UsagePage.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkSessionsList } from "./components/WorkSessionsList.js";
 import { WorkView } from "./components/WorkView.js";
+import { activeSessionForKey, sessionWorkPath } from "./pick-helpers.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -149,7 +155,12 @@ function DashboardPage({
 }) {
   const navigate = useNavigate();
   const [workError, setWorkError] = useState<string | null>(null);
-  const workProvider = sessions?.providers.find((provider) => provider.problems.length === 0);
+  const chatProvider = sessions?.providers.find(
+    (provider) => provider.chat === true && provider.problems.length === 0,
+  );
+  const workProvider =
+    chatProvider ?? sessions?.providers.find((provider) => provider.problems.length === 0);
+  const startKind = chatProvider !== undefined ? "chat" : undefined;
   return (
     <section aria-labelledby="dashboard-heading">
       <h1 id="dashboard-heading" className="page-title">
@@ -182,14 +193,39 @@ function DashboardPage({
               ? {
                   onStartWork: (key: string) => {
                     setWorkError(null);
-                    void postSession({ key, provider: workProvider.name }, { onUnauthorized })
+                    const existing =
+                      sessions === null
+                        ? undefined
+                        : activeSessionForKey(key, "", sessions.sessions);
+                    if (existing !== undefined) {
+                      navigate(sessionWorkPath(existing));
+                      return;
+                    }
+                    void postSession(
+                      startKind === "chat"
+                        ? { key, provider: workProvider.name, kind: "chat" }
+                        : { key, provider: workProvider.name },
+                      { onUnauthorized },
+                    )
                       .then((outcome) => {
-                        navigate(`/work/${encodeURIComponent(outcome.session.id)}`);
+                        navigate(sessionWorkPath(outcome.session));
                       })
-                      .catch((error: unknown) => {
+                      .catch(async (error: unknown) => {
                         if (error instanceof UnauthorizedError) {
                           onUnauthorized();
                           return;
+                        }
+                        if (error instanceof ApiResponseError && error.status === 409) {
+                          try {
+                            const latest = await fetchSessions({ onUnauthorized });
+                            const found = activeSessionForKey(key, "", latest.sessions);
+                            if (found !== undefined) {
+                              navigate(sessionWorkPath(found));
+                              return;
+                            }
+                          } catch {
+                            // Fall through to show the 409 error.
+                          }
                         }
                         setWorkError(
                           error instanceof ApiResponseError
@@ -254,6 +290,8 @@ function PicksPage({
   pending,
   sessions,
   sessionsError,
+  chatModels,
+  onChangeChatPreference,
   onRefreshScout,
   onRefreshPending,
   onRefreshSessions,
@@ -264,6 +302,8 @@ function PicksPage({
   pending: PendingResponse | null;
   sessions: SessionsResponse | null;
   sessionsError: boolean;
+  chatModels: ChatModelsResponse | null;
+  onChangeChatPreference: (choice: ChatModelChoice) => void;
   onRefreshScout: () => Promise<void>;
   onRefreshPending: () => Promise<void>;
   onRefreshSessions: () => Promise<void>;
@@ -287,6 +327,8 @@ function PicksPage({
             pending={pending?.pending ?? []}
             sessions={sessions}
             sessionsError={sessionsError}
+            chatModels={chatModels}
+            onChangeChatPreference={onChangeChatPreference}
             onUnauthorized={onUnauthorized}
             onRefreshScout={() => onRefreshScout()}
             onRefreshPending={() => onRefreshPending()}
@@ -310,16 +352,29 @@ function WorkPage({
   sessions,
   sessionsError,
   handleUnauthorized,
+  ownerShellEnabled,
   chat = false,
 }: {
   sessions: SessionsResponse | null;
   sessionsError: boolean;
   handleUnauthorized: () => void;
-  /** `/work/:id/chat`: the chat is the first thing shown. */
+  ownerShellEnabled?: boolean | undefined;
+  /** `/work/:id/chat`: renders the full-height chat page. */
   chat?: boolean;
 }) {
   const { id } = useParams<{ id?: string }>();
   const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
+  if (chat && sessionId !== undefined) {
+    return (
+      <ChatPage
+        key={sessionId}
+        sessionId={sessionId}
+        onUnauthorized={handleUnauthorized}
+        ownerShellEnabled={ownerShellEnabled}
+        onDrop={(key) => postAction({ key, action: "unpair" })}
+      />
+    );
+  }
   return (
     <section aria-labelledby="work-heading">
       <h1 id="work-heading" className="page-title">
@@ -336,7 +391,7 @@ function WorkPage({
           key={sessionId}
           sessionId={sessionId}
           onUnauthorized={handleUnauthorized}
-          {...(chat ? { initialKind: "chat" as const } : {})}
+          ownerShellEnabled={ownerShellEnabled}
           onDrop={(key) => postAction({ key, action: "unpair" })}
           renderPanel={(session) => (
             <WorkBriefing
@@ -476,6 +531,7 @@ function AppShell({
   const [pending, setPending] = useState<PendingResponse | null>(null);
   const [sessions, setSessions] = useState<SessionsResponse | null>(null);
   const [sessionsError, setSessionsError] = useState(false);
+  const [chatModels, setChatModels] = useState<ChatModelsResponse | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   // Terminal for this shell: a sibling request that settles later must not bring it back.
   const unauthorizedRef = useRef(false);
@@ -672,6 +728,16 @@ function AppShell({
       void refreshScout(controller.signal);
       void refreshPending(controller.signal);
     }
+    if (pathname === "/picks") {
+      void fetchChatModels({ signal: controller.signal }).then(
+        (catalog) => {
+          if (!controller.signal.aborted && !unauthorizedRef.current) {
+            setChatModels(catalog);
+          }
+        },
+        () => undefined,
+      );
+    }
     if (pathname === "/") {
       void refreshRuns(controller.signal);
     }
@@ -773,12 +839,44 @@ function AppShell({
     return keys.size > 0 ? keys : pendingKeys;
   }, [pending, pendingKeys]);
 
+  const handleChangeChatPreference = useCallback(
+    (choice: ChatModelChoice) => {
+      setChatModels((current) =>
+        current === null ? current : { ...current, last_choice: choice },
+      );
+      const controller = requestController();
+      void putChatPreferences(choice, { signal: controller.signal }).then(
+        (updated) => {
+          if (!controller.signal.aborted && !unauthorizedRef.current) {
+            setChatModels(updated);
+          }
+        },
+        (error: unknown) => {
+          if (error instanceof UnauthorizedError) {
+            handleUnauthorized();
+            return;
+          }
+          // Not saved: show what the server still has.
+          void fetchChatModels({ signal: controller.signal }).then(
+            (catalog) => {
+              if (!controller.signal.aborted) setChatModels(catalog);
+            },
+            () => undefined,
+          );
+        },
+      );
+    },
+    [handleUnauthorized, requestController],
+  );
+
   if (unauthorized) {
     return null;
   }
 
+  const isChatRoute = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/.test(pathname);
+
   return (
-    <div className="app-shell">
+    <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
       <header className="topbar">
         <Link to="/" className="topbar-brand">
           <span className="brand-mark" aria-hidden="true" />
@@ -850,7 +948,7 @@ function AppShell({
           </a>
         </nav>
 
-        <main className="main-content">
+        <main className={isChatRoute ? "main-content main-content--chat" : "main-content"}>
           <Routes>
             <Route
               path="/"
@@ -879,6 +977,8 @@ function AppShell({
                   pending={pending}
                   sessions={sessions}
                   sessionsError={sessionsError}
+                  chatModels={chatModels}
+                  onChangeChatPreference={handleChangeChatPreference}
                   onRefreshScout={refreshScoutForPicks}
                   onRefreshPending={refreshPendingForPicks}
                   onRefreshSessions={refreshSessionsForPicks}
@@ -893,6 +993,7 @@ function AppShell({
                   sessions={sessions}
                   sessionsError={sessionsError}
                   handleUnauthorized={handleUnauthorized}
+                  ownerShellEnabled={status?.owner_shell_enabled}
                 />
               }
             />
@@ -903,6 +1004,7 @@ function AppShell({
                   sessions={sessions}
                   sessionsError={sessionsError}
                   handleUnauthorized={handleUnauthorized}
+                  ownerShellEnabled={status?.owner_shell_enabled}
                 />
               }
             />
@@ -913,6 +1015,7 @@ function AppShell({
                   sessions={sessions}
                   sessionsError={sessionsError}
                   handleUnauthorized={handleUnauthorized}
+                  ownerShellEnabled={status?.owner_shell_enabled}
                   chat
                 />
               }

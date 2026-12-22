@@ -2,7 +2,12 @@
 export function DiffView({ diff }: { diff: string }) {
   return (
     <pre className="chat-diff" aria-label="Diff">
-      {diff.split("\n").map((line, index) => {
+      {diff.split("\n").map((line, index, lines) => {
+        // The two lines that name the file, which a request's card shows above.
+        const file =
+          index < 2 &&
+          lines[0]?.startsWith("--- ") === true &&
+          lines[1]?.startsWith("+++ ") === true;
         const kind = /^(\+\+\+|---)/.test(line)
           ? "head"
           : line.startsWith("+")
@@ -14,7 +19,10 @@ export function DiffView({ diff }: { diff: string }) {
                 : "ctx";
         return (
           // The diff does not change once shown, so the position is the identity.
-          <code key={index} className={`chat-diff-line chat-diff-${kind}`}>
+          <code
+            key={index}
+            className={`chat-diff-line chat-diff-${kind}${file ? " chat-diff-file" : ""}`}
+          >
             {line}
             {"\n"}
           </code>
