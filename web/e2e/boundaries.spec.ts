@@ -8,6 +8,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 import { build } from "vite";
+import { PAYLOAD } from "./hostile.mjs";
 
 const BASE = "http://127.0.0.1:4173";
 const SESSION = "holt-0123abcd";
@@ -223,6 +224,70 @@ test("hostile briefings stay inert beside a terminal", async ({ page }) => {
   await page.goto(`/work/${SESSION}`);
   await expect(page.locator(".terminal-status[data-status='connected']")).toBeVisible();
   await expectInert(page, ["work-summary", "work-why", "work-walkthrough", "work-step"]);
+  expectQuiet(seen);
+});
+
+test("a hostile chat stays inert, under the policy, on a phone", async ({ page }) => {
+  const seen = await watch(page);
+  await useFixture(page, "hostile");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route(`**/api/sessions/${SESSION}`, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.json()) as { session: Record<string, unknown> };
+    await route.fulfill({ response, json: { session: { ...body.session, kind: "chat" } } });
+  });
+  const long = "x".repeat(300);
+  const events = [
+    { type: "note", text: "MARK-note <script>window.__xss='note'</script>" },
+    { type: "user_message", text: `MARK-mine\n${PAYLOAD}` },
+    { type: "assistant_text", text: `MARK-answer\n\n${PAYLOAD}\n\n\`${long}\`` },
+    { type: "assistant_thinking_summary", summary: `MARK-thinking\n\n${PAYLOAD}` },
+    { type: "tool_use", id: "t", name: "Bash", input_summary: `MARK-input ${PAYLOAD}${long}` },
+    { type: "tool_result", id: "t", ok: true, output_summary: `MARK-output ${PAYLOAD}` },
+    { type: "error", message: "MARK-error <img src=x onerror=alert(1)>" },
+    { type: "result", duration: 1, turns: 1, model: "claude-opus-5-5" },
+  ];
+  await page.routeWebSocket(/\/ws\/chat\//, (ws) => {
+    ws.onMessage(() => undefined);
+    ws.send(
+      JSON.stringify({
+        type: "replay",
+        session_id: SESSION,
+        events: events.map((event, index) => ({
+          session_id: SESSION,
+          seq: index + 1,
+          ts: "2026-12-03T00:00:00Z",
+          type: event.type,
+          event,
+        })),
+        status: "working",
+        queued_count: 0,
+        streaming: { text: `MARK-stream\n\n${PAYLOAD}` },
+      }),
+    );
+  });
+  await page.goto(`/work/${SESSION}/chat`);
+  await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
+  await page.getByRole("button", { name: /Done.*Bash/ }).click();
+  await page.getByText("Thinking", { exact: true }).click();
+  await expectInert(page, [
+    "note",
+    "mine",
+    "answer",
+    "thinking",
+    "input",
+    "output",
+    "error",
+    "stream",
+  ]);
+  // Nothing an agent writes widens the page.
+  const widths = await page.evaluate(() => [
+    document.documentElement.scrollWidth,
+    ...[...document.querySelectorAll(".chat-log")].map(
+      (log) => log.scrollWidth - log.clientWidth + window.innerWidth,
+    ),
+  ]);
+  expect(Math.max(...widths)).toBe(390);
   expectQuiet(seen);
 });
 

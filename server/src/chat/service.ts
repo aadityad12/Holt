@@ -6,18 +6,23 @@
  *
  * Holt writes to the runner and reads from it; the runner holds the agent CLI.
  * A message sent while the agent works on a turn waits in a queue and goes out
- * when the turn is over.
+ * when the turn is over. `advance` decides what goes next: a model or effort
+ * change first, then the session's opening prompt, then the queue.
  */
 import { createHash } from "node:crypto";
 import {
   CHAT_MAX_QUEUED_MESSAGES,
   CHAT_MAX_USER_MESSAGE_BYTES,
+  CHAT_TEXT_MAX_BYTES,
   isSessionId,
   TERMINAL_CLOSE_SESSION_ENDED,
   TERMINAL_CLOSE_SHUTDOWN,
   TERMINAL_CLOSE_TOO_SLOW,
   type ChatClientMessage,
+  type ChatEffort,
   type ChatEvent,
+  type ChatModelChoice,
+  type ChatModelState,
   type ChatServerMessage,
   type SessionDto,
   type StoredChatEvent,
@@ -32,8 +37,9 @@ import type { TmuxSessionInfo } from "../sessions/runner.js";
 import type { ViewerSink } from "../terminal/shared-terminal.js";
 import { ViewerRegistry, type ViewerHost, type ViewerLease } from "../terminal/viewers.js";
 import { redactText } from "../redact.js";
+import type { ChatModelRegistry } from "./models.js";
 import type { ChatLauncher, ChatProcess } from "./process.js";
-import { parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
+import { cleanPartial, parseRunnerLine, sanitizeEvent, wasCut } from "./sanitize.js";
 import { ChatStore } from "./store.js";
 
 export const CHAT_MAX_VIEWERS = 5;
@@ -43,6 +49,10 @@ const SLOW_VIEWER_BYTES = 4 * 1024 * 1024;
 const DEAD_KEEP_MS = 60_000;
 /** The most a replay frame holds of stored events: the newest ones that fit. */
 export const CHAT_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
+/** Longer than the runner takes to change or restart, so a silent one is out of date or hung. */
+const SWITCH_TIMEOUT_MS = 90_000;
+/** Partial text is sent at most this often, always as the whole text so far. */
+const STREAM_FLUSH_MS = 100;
 const CLOSE_NOT_FOUND = 4404;
 const CLOSE_TOO_MANY = 4429;
 const CLOSE_UNAVAILABLE = 1011;
@@ -54,6 +64,8 @@ export interface ChatServiceOptions {
   audit: AuditFn;
   /** The session manager's `get`, `attachViewer` and `detachViewer`. */
   sessions: ViewerHost & { get(id: string): SessionDto | undefined };
+  /** Provider-neutral model catalog and preference store. */
+  models?: ChatModelRegistry;
   /**
    * Where a runner's request for permission is kept and answered (the owner's phone).
    * Without it a request is shown and nobody can answer it: the runner waits.
@@ -64,6 +76,8 @@ export interface ChatServiceOptions {
   >;
   maxViewers?: number;
   now?: () => number;
+  /** Tests only: a shorter wait for the runner to finish a model change. */
+  switchTimeoutMs?: number;
   /** Tests only: fewer stored events than the real limit. */
   maxEvents?: number;
   logger?: { warn: (fields: object, message: string) => void };
@@ -91,6 +105,12 @@ export type ChatOpenOutcome =
   /** `replayed`: the history was sent already, so no error frame is needed. */
   | { ok: false; code: number; reason: string; replayed?: boolean };
 
+interface ActiveChoice {
+  provider: string;
+  model: string;
+  effort: ChatEffort | null;
+}
+
 interface Live {
   id: string;
   proc: ChatProcess;
@@ -107,6 +127,21 @@ interface Live {
   turns: number;
   queue: string[];
   sinks: Map<string, ViewerSink>;
+  /** What the runner runs, or is being switched to. */
+  choice: ActiveChoice;
+  /** A change the owner made that waits for the turn to end. */
+  pendingChoice: ActiveChoice | null;
+  /** While the runner switches: what it ran before, to go back to if it refuses. */
+  switchingFrom: ActiveChoice | null;
+  switchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The assistant's text so far, as it came and as the viewers were last sent it. */
+  streamRaw: string;
+  streamSent: string;
+  streamTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The prompt that opens the session, until it has been sent. */
+  opening: { prompt: string; label: string } | undefined;
+  /** The owner pressed Stop on this turn. */
+  stopRequested: boolean;
 }
 
 /** What the agent does once it has been answered: the first of these shows it went on. */
@@ -117,6 +152,9 @@ const RESUME_EVENTS: ReadonlySet<ChatEvent["type"]> = new Set([
   "assistant_thinking_summary",
   "result",
 ]);
+
+const sameChoice = (a: ActiveChoice, b: ActiveChoice): boolean =>
+  a.provider === b.provider && a.model === b.model && a.effort === b.effort;
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 const plain = (text: string, max: number): string =>
@@ -131,6 +169,22 @@ export class ChatService implements ChatBackend {
   constructor(private readonly options: ChatServiceOptions) {
     this.store = new ChatStore(options.db, options.now ?? Date.now, options.maxEvents);
     this.registry = new ViewerRegistry(options.sessions, options.maxViewers ?? CHAT_MAX_VIEWERS);
+  }
+
+  /** The provider-neutral model registry, when configured. */
+  get models(): ChatModelRegistry | undefined {
+    return this.options.models;
+  }
+
+  /** Sets the model and effort new chats start with. */
+  setDefaultChoice(choice: ActiveChoice, by: { actor: string; peer: string }): void {
+    this.options.models?.saveLastChoice(choice);
+    this.options.audit({
+      ...by,
+      action: "chat.preferences",
+      result: "ok",
+      detail: { provider: choice.provider, model: choice.model, effort: choice.effort },
+    });
   }
 
   /** The stored events of a session, oldest first. */
@@ -151,14 +205,18 @@ export class ChatService implements ChatBackend {
     if (this.live.has(id)) {
       throw new Error("the chat is running already");
     }
+    const provider = request.provider ?? "claude";
     const proc = this.options.launcher.launch({
       id,
       dir: request.dir,
       config: {
         mode: request.mode,
+        provider,
         command: request.command,
         args: request.args,
         env: request.env,
+        ...(request.model === undefined ? {} : { model: request.model }),
+        ...(request.effort === undefined ? {} : { effort: request.effort }),
       },
     });
     const live: Live = {
@@ -174,6 +232,18 @@ export class ChatService implements ChatBackend {
       turns: 0,
       queue: [],
       sinks: new Map(),
+      choice: { provider, model: request.model ?? "default", effort: request.effort ?? null },
+      pendingChoice: null,
+      switchingFrom: null,
+      switchTimer: undefined,
+      streamRaw: "",
+      streamSent: "",
+      streamTimer: undefined,
+      opening:
+        request.initialPrompt === undefined
+          ? undefined
+          : { prompt: request.initialPrompt, label: request.initialPromptLabel ?? "Started" },
+      stopRequested: false,
     };
     this.live.set(id, live);
     proc.onLine((line) => {
@@ -199,6 +269,55 @@ export class ChatService implements ChatBackend {
       );
     }
     live.started = true;
+    // Ask the CLI for its own model and effort list.
+    if (this.options.models !== undefined) {
+      live.proc.write({ type: "initialize" });
+    }
+    this.advance(live);
+  }
+
+  /** Sends what goes next, when the runner is free for it. */
+  private advance(live: Live): void {
+    if (
+      !live.started ||
+      !live.ready ||
+      live.working ||
+      live.switchingFrom !== null ||
+      live.dead ||
+      live.stopping
+    ) {
+      return;
+    }
+    if (live.pendingChoice !== null) {
+      this.applyChoice(live, live.pendingChoice);
+    } else if (live.opening !== undefined) {
+      this.sendOpening(live);
+    } else {
+      const next = live.queue.shift();
+      if (next !== undefined) this.dispatch(live, next);
+    }
+  }
+
+  /**
+   * The opening prompt goes out once in the life of a session: the database row is
+   * claimed first, so a runner started again for the session does not repeat it.
+   * The history shows `label`, not the prompt: the owner did not type it.
+   */
+  private sendOpening(live: Live): void {
+    const opening = live.opening;
+    if (opening === undefined || !live.proc.writable()) return;
+    live.opening = undefined;
+    const claimed = this.options.db
+      .prepare(
+        "UPDATE agent_sessions SET initial_prompt_sent = 1 WHERE id = ? AND initial_prompt_sent = 0",
+      )
+      .run(live.id);
+    if (claimed.changes !== 1) {
+      this.advance(live);
+      return;
+    }
+    this.record(live, { type: "note", text: opening.label });
+    this.send(live, opening.prompt);
   }
 
   async stop(id: string): Promise<void> {
@@ -208,6 +327,7 @@ export class ChatService implements ChatBackend {
     }
     live.stopping = true;
     live.queue.length = 0;
+    this.clearStreaming(live);
     await live.proc.stop();
     this.forget(live);
   }
@@ -226,6 +346,8 @@ export class ChatService implements ChatBackend {
   closeAll(): void {
     this.closed = true;
     for (const live of this.live.values()) {
+      this.clearStreaming(live);
+      clearTimeout(live.switchTimer);
       for (const sink of live.sinks.values()) sink.close(TERMINAL_CLOSE_SHUTDOWN, "shutdown");
       live.sinks.clear();
       void live.proc.stop().catch(() => undefined);
@@ -258,11 +380,103 @@ export class ChatService implements ChatBackend {
         );
         return;
       }
+      if (parsed.kind === "delta") {
+        type = "assistant_delta";
+        this.handleDelta(live, parsed.text);
+        return;
+      }
+      if (parsed.kind === "models") {
+        type = "models";
+        if (this.options.models?.updateCliModels(parsed.provider, parsed.models) === true) {
+          // Broadcast the refreshed model list to every live chat session.
+          for (const active of this.live.values()) {
+            this.broadcastModelState(active);
+          }
+        }
+        return;
+      }
+      if (parsed.kind === "model_applied" || parsed.kind === "model_rejected") {
+        type = parsed.kind;
+        this.switched(live, parsed.kind === "model_rejected" ? parsed.message : undefined);
+        return;
+      }
       type = parsed.event.type;
       this.record(live, parsed.event);
     } catch (error) {
       this.fault(live, "ingest", type, error);
     }
+  }
+
+  /** Keeps a choice for the session and as the default for new chats. */
+  private keepChoice(sessionId: string, choice: ActiveChoice): void {
+    this.options.db
+      .prepare("UPDATE agent_sessions SET model = ?, effort = ? WHERE id = ?")
+      .run(choice.model, choice.effort, sessionId);
+    this.options.models?.saveLastChoice(choice);
+  }
+
+  private applyChoice(live: Live, choice: ActiveChoice): void {
+    live.pendingChoice = null;
+    const written = live.proc.write({
+      type: "set_model_choice",
+      provider: choice.provider,
+      model: choice.model,
+      effort: choice.effort,
+    });
+    // Not written: the runner cannot hear, and its exit ends the chat.
+    if (!written) return;
+    live.switchingFrom = live.choice;
+    live.choice = choice;
+    this.broadcastModelState(live);
+    live.switchTimer = setTimeout(() => {
+      try {
+        this.switched(live, "the chat runner did not answer (deploy/provision.sh updates it)");
+      } catch (error) {
+        this.fault(live, "switch", "model_timeout", error);
+      }
+    }, this.options.switchTimeoutMs ?? SWITCH_TIMEOUT_MS);
+    live.switchTimer.unref();
+  }
+
+  /** The runner finished a change; `refused` says why when it kept what it had. */
+  private switched(live: Live, refused: string | undefined): void {
+    const previous = live.switchingFrom;
+    if (previous === null || live.dead) return;
+    clearTimeout(live.switchTimer);
+    live.switchingFrom = null;
+    if (refused !== undefined) {
+      const wanted = live.choice.model;
+      live.choice = previous;
+      if (live.pendingChoice === null) this.keepChoice(live.id, previous);
+      this.record(live, { type: "error", message: `Could not switch to ${wanted}: ${refused}` });
+    }
+    this.broadcastModelState(live);
+    this.advance(live);
+  }
+
+  /** Partial text: kept in memory and shown, never stored. */
+  private handleDelta(live: Live, chunk: string): void {
+    if (live.streamRaw.length < CHAT_TEXT_MAX_BYTES) live.streamRaw += chunk;
+    if (live.streamTimer !== undefined) return;
+    live.streamTimer = setTimeout(() => {
+      live.streamTimer = undefined;
+      try {
+        const text = cleanPartial(live.streamRaw, CHAT_TEXT_MAX_BYTES);
+        if (text === live.streamSent || live.dead) return;
+        live.streamSent = text;
+        this.broadcast(live, { type: "stream", text, model: live.choice.model });
+      } catch (error) {
+        this.fault(live, "stream", "assistant_delta", error);
+      }
+    }, STREAM_FLUSH_MS);
+    live.streamTimer.unref();
+  }
+
+  private clearStreaming(live: Live): void {
+    clearTimeout(live.streamTimer);
+    live.streamTimer = undefined;
+    live.streamRaw = "";
+    live.streamSent = "";
   }
 
   /** Logs a failure with what is safe to keep: the session, where, the event type and the error. */
@@ -288,11 +502,32 @@ export class ChatService implements ChatBackend {
 
   /** Cleans an event, stores it, sends it to the viewers and acts on what it means. */
   private record(live: Live, raw: ChatEvent): void {
-    let event = sanitizeEvent(raw);
+    let enriched: ChatEvent = raw;
+    if (raw.type === "assistant_text" || raw.type === "result" || raw.type === "error") {
+      this.clearStreaming(live);
+    }
+    if (
+      this.options.models !== undefined &&
+      (raw.type === "assistant_text" || raw.type === "result")
+    ) {
+      const { provider, model, effort } = live.choice;
+      enriched = {
+        ...raw,
+        provider,
+        model: raw.model ?? model,
+        ...(effort === null ? {} : { effort }),
+      };
+    }
+
+    let event = sanitizeEvent(enriched);
     if (event.type === "permission_request" && this.options.approvals !== undefined) {
       const named = this.request(live, raw, event);
       if (named === undefined) return;
       event = named;
+    }
+    if (event.type === "result" && live.stopRequested) {
+      live.stopRequested = false;
+      this.record(live, { type: "note", text: "Stopped" });
     }
     try {
       const stored = this.store.append(live.id, event);
@@ -322,14 +557,14 @@ export class ChatService implements ChatBackend {
       case "status": {
         live.state = event.state;
         live.working = event.state === "working" || event.state === "waiting";
-        if (event.state === "idle" && !live.ready) {
-          live.ready = true;
-          this.drain(live);
-        }
         if (event.state === "ended" || event.state === "error") {
           live.queue.length = 0;
         }
         this.broadcastStatus(live);
+        if (event.state === "idle" && !live.ready) {
+          live.ready = true;
+          this.advance(live);
+        }
         break;
       }
       case "result":
@@ -337,7 +572,7 @@ export class ChatService implements ChatBackend {
         live.working = false;
         // The turn is over: a request still open belongs to it and can no longer be answered.
         this.options.approvals?.expireSession(live.id, "The turn ended");
-        this.drain(live);
+        this.advance(live);
         break;
       default:
         break;
@@ -422,20 +657,15 @@ export class ChatService implements ChatBackend {
     if (live !== undefined) this.broadcast(live, { type: "approval", approval: toDto(approval) });
   }
 
-  /** Sends the next waiting message when the agent is free. */
-  private drain(live: Live): void {
-    const next = live.queue[0];
-    if (next === undefined || live.working || !live.ready || live.dead || live.stopping) {
-      return;
-    }
-    live.queue.shift();
-    this.dispatch(live, next);
-  }
-
   private dispatch(live: Live, text: string): void {
     this.record(live, { type: "user_message", text });
+    this.send(live, text);
+  }
+
+  private send(live: Live, text: string): void {
     live.working = true;
     live.state = "working";
+    live.stopRequested = false;
     live.proc.write({ type: "user_message", text });
     this.broadcastStatus(live);
   }
@@ -445,17 +675,21 @@ export class ChatService implements ChatBackend {
     live.dead = true;
     live.exitCode = code;
     live.queue.length = 0;
+    clearTimeout(live.switchTimer);
+    live.switchingFrom = null;
+    live.pendingChoice = null;
+    this.clearStreaming(live);
     // What the agent asked can no longer be answered.
     this.options.approvals?.expireSession(live.id, "The agent ended");
     if (!live.started) {
       return;
     }
-    const clean = live.stopping || code === 0 || code === null;
-    if (!clean) {
+    const cleanExit = live.stopping || code === 0 || code === null;
+    if (!cleanExit) {
       this.record(live, { type: "error", message: `the chat runner exited with status ${code}` });
     }
     if (live.state !== "ended" && live.state !== "error") {
-      this.record(live, { type: "status", state: clean ? "ended" : "error" });
+      this.record(live, { type: "status", state: cleanExit ? "ended" : "error" });
     } else {
       this.broadcastStatus(live);
     }
@@ -463,10 +697,10 @@ export class ChatService implements ChatBackend {
       actor: "system",
       action: "chat.end",
       target: live.id,
-      result: clean ? "ok" : "error",
+      result: cleanExit ? "ok" : "error",
       detail: {
         session_id: live.id,
-        status: live.stopping ? "stopped" : clean ? "exited" : "error",
+        status: live.stopping ? "stopped" : cleanExit ? "exited" : "error",
         turns: live.turns,
       },
     });
@@ -477,6 +711,7 @@ export class ChatService implements ChatBackend {
   }
 
   private forget(live: Live): void {
+    this.clearStreaming(live);
     if (this.live.get(live.id) === live) {
       this.live.delete(live.id);
     }
@@ -514,8 +749,40 @@ export class ChatService implements ChatBackend {
     this.broadcast(live, { type: "status", state: live.state, queued_count: live.queue.length });
   }
 
-  private replay(sink: ViewerSink, sessionId: string, status: string, queued: number): void {
+  private modelStateOf(live: Live): ChatModelState | undefined {
+    if (this.options.models === undefined) return undefined;
+    return {
+      active: { ...live.choice },
+      pending: live.pendingChoice === null ? null : { ...live.pendingChoice },
+      providers: this.options.models.providers(),
+    };
+  }
+
+  private broadcastModelState(live: Live): void {
+    const state = this.modelStateOf(live);
+    if (state === undefined) return;
+    this.broadcast(live, {
+      type: "model_state",
+      active: state.active,
+      pending: state.pending ?? null,
+      providers: state.providers,
+    });
+  }
+
+  private replay(
+    sink: ViewerSink,
+    sessionId: string,
+    status: string,
+    queued: number,
+    live?: Live,
+  ): void {
     const { events, truncated } = this.store.listTail(sessionId, CHAT_REPLAY_MAX_BYTES);
+    const modelState =
+      live !== undefined ? this.modelStateOf(live) : this.endedModelState(sessionId);
+    const streaming =
+      live !== undefined && live.streamSent !== ""
+        ? { text: live.streamSent, model: live.choice.model }
+        : undefined;
     const message: ChatServerMessage = {
       type: "replay",
       session_id: sessionId,
@@ -526,8 +793,22 @@ export class ChatService implements ChatBackend {
       ...(this.options.approvals === undefined
         ? {}
         : { approvals: this.options.approvals.list(sessionId) }),
+      ...(streaming === undefined ? {} : { streaming }),
+      ...(modelState === undefined ? {} : { model_state: modelState }),
     };
     sink.sendText(JSON.stringify(message));
+  }
+
+  private endedModelState(sessionId: string): ChatModelState | undefined {
+    if (this.options.models === undefined) return undefined;
+    const session = this.options.sessions.get(sessionId);
+    if (session === undefined) return undefined;
+    const active: ChatModelChoice = {
+      provider: session.provider,
+      model: session.model ?? "default",
+      effort: session.effort ?? null,
+    };
+    return { active, pending: null, providers: this.options.models.providers() };
   }
 
   async open(request: ChatOpenRequest): Promise<ChatOpenOutcome> {
@@ -565,7 +846,7 @@ export class ChatService implements ChatBackend {
     // Joined and given the history in one step: no event can fall between them.
     live.sinks.set(lease.id, sink);
     try {
-      this.replay(sink, sessionId, live.state, live.queue.length);
+      this.replay(sink, sessionId, live.state, live.queue.length, live);
     } catch (error) {
       // No viewer is left behind that nobody will ever release.
       live.sinks.delete(lease.id);
@@ -602,9 +883,16 @@ export class ChatService implements ChatBackend {
     error: (reason: string) => void,
   ): void {
     if (message.type === "cancel") {
-      if (!live.dead) live.proc.write({ type: "cancel" });
+      if (!live.dead) {
+        live.stopRequested = live.working;
+        live.proc.write({ type: "cancel" });
+      }
       // "Stop" ends what the turn asked: the agent drops its requests, so none can be answered now.
       this.options.approvals?.expireSession(live.id, "The turn was stopped");
+      return;
+    }
+    if (message.type === "set_model") {
+      this.handleSetModel(live, message, request, error);
       return;
     }
     const bytes = Buffer.byteLength(message.text, "utf8");
@@ -616,7 +904,12 @@ export class ChatService implements ChatBackend {
       error("session_ended");
       return;
     }
-    const waiting = live.working || !live.ready || live.queue.length > 0;
+    const waiting =
+      live.working ||
+      live.switchingFrom !== null ||
+      !live.ready ||
+      live.opening !== undefined ||
+      live.queue.length > 0;
     if (waiting && live.queue.length >= CHAT_MAX_QUEUED_MESSAGES) {
       error("queue_full");
       return;
@@ -636,6 +929,57 @@ export class ChatService implements ChatBackend {
     } else {
       this.dispatch(live, message.text);
     }
+  }
+
+  private handleSetModel(
+    live: Live,
+    message: Extract<ChatClientMessage, { type: "set_model" }>,
+    request: ChatOpenRequest,
+    error: (reason: string) => void,
+  ): void {
+    if (live.dead || live.stopping) {
+      error("session_ended");
+      return;
+    }
+    if (this.options.models === undefined) {
+      error("model_change_unavailable");
+      return;
+    }
+    const checked = this.options.models.validateChoice({
+      provider: message.provider,
+      model: message.model,
+      effort: message.effort ?? null,
+    });
+    if (!checked.ok) {
+      error("invalid_model");
+      return;
+    }
+    // Switching across providers mid-chat is reserved for a later change.
+    if (checked.choice.provider !== live.choice.provider) {
+      error("provider_switch_unsupported");
+      return;
+    }
+    const next = checked.choice;
+    const busy = live.working || live.switchingFrom !== null || !live.ready;
+    this.keepChoice(live.id, next);
+    this.options.audit({
+      actor: `owner:${request.deviceLabel}`,
+      peer: request.peer,
+      action: "chat.model_change",
+      target: live.id,
+      result: "ok",
+      detail: {
+        session_id: live.id,
+        provider: next.provider,
+        model: next.model,
+        effort: next.effort,
+        queued: busy,
+      },
+    });
+    // Choosing what already runs takes back a change that waits.
+    live.pendingChoice = sameChoice(next, live.choice) ? null : next;
+    this.broadcastModelState(live);
+    if (!busy) this.advance(live);
   }
 
   private viewerOf(live: Live, lease: ViewerLease, request: ChatOpenRequest): ChatViewer {

@@ -1,0 +1,615 @@
+/**
+ * The chat page of a pick: a slim header, the conversation with its composer, and
+ * the briefing beside it (a sheet on a phone, closed until asked for). What acts
+ * on the session (stop, drop, publish, clean up) and its usage are in one menu.
+ */
+import {
+  isActiveSessionStatus,
+  type ChatModelsResponse,
+  type ChatModelState,
+  type SessionDto,
+  type UsageSessionResponse,
+} from "@holt/shared";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import {
+  ApiResponseError,
+  fetchChatModels,
+  fetchScoutItem,
+  fetchSession,
+  fetchSessionUsage,
+  postCleanup,
+  postStopSession,
+  UnauthorizedError,
+} from "../api.js";
+import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
+import { ChatView, type ChatLiveState } from "./ChatView.js";
+import { CleanupConfirm } from "./CleanupConfirm.js";
+import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
+import { OwnerShellTab } from "./OwnerShellTab.js";
+import { PublishSheet, type PublishState } from "./PublishSheet.js";
+import { SESSION_STATUS_LABELS, SessionRuntime } from "./session-status.js";
+import { formatCostUsd, formatTokens } from "./UsagePage.js";
+import { WorkBriefing } from "./WorkBriefing.js";
+
+const SESSION_POLL_MS = 5000;
+/** From this width the briefing has room beside the conversation, and starts open. */
+const BRIEFING_BESIDE = "(min-width: 1100px)";
+
+export interface ChatPageProps {
+  sessionId: string;
+  onUnauthorized: () => void;
+  onDrop?: (key: string) => Promise<unknown>;
+  ownerShellEnabled?: boolean | undefined;
+}
+
+function messageOf(error: unknown, fallback: string): string {
+  if (error instanceof ApiResponseError && error.detail) return error.detail;
+  return error instanceof Error ? error.message : fallback;
+}
+
+/**
+ * Sizes the page to what is visible, so the composer stays above an on-screen
+ * keyboard. `100dvh` does not shrink for it in every browser.
+ */
+function useVisibleHeight(): void {
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return undefined;
+    const root = document.documentElement.style;
+    const clear = () => {
+      root.removeProperty("--chat-height");
+      root.removeProperty("--chat-top");
+    };
+    const update = () => {
+      // Pinch zoom shrinks the visual viewport too, and the page must not follow that.
+      if (viewport.scale > 1.01) return clear();
+      root.setProperty("--chat-height", `${viewport.height}px`);
+      root.setProperty("--chat-top", `${viewport.offsetTop}px`);
+    };
+    update();
+    viewport.addEventListener("resize", update);
+    viewport.addEventListener("scroll", update);
+    return () => {
+      viewport.removeEventListener("resize", update);
+      viewport.removeEventListener("scroll", update);
+      clear();
+    };
+  }, []);
+}
+
+function useEscape(active: boolean, onEscape: () => void): void {
+  const latest = useRef(onEscape);
+  latest.current = onEscape;
+  useEffect(() => {
+    if (!active) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") latest.current();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [active]);
+}
+
+function Modal({
+  title,
+  wide = false,
+  onClose,
+  children,
+}: {
+  title: string;
+  wide?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const close = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => close.current?.focus(), []);
+  // A terminal inside needs Escape for itself.
+  useEscape(!wide, onClose);
+  return (
+    <div className="chat-modal-backdrop">
+      <div
+        className={wide ? "chat-modal chat-modal--wide" : "chat-modal"}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
+        <div className="chat-modal-top">
+          <button
+            ref={close}
+            type="button"
+            className="chat-icon-btn"
+            aria-label={`Close ${title.toLowerCase()}`}
+            onClick={onClose}
+          >
+            <CrossIcon />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+type Sheet = "publish" | "cleanup" | "shell";
+
+export function ChatPage({
+  sessionId,
+  onUnauthorized,
+  onDrop,
+  ownerShellEnabled: ownerShellProp,
+}: ChatPageProps) {
+  const navigate = useNavigate();
+  const { hash } = useLocation();
+  const [session, setSession] = useState<SessionDto | null>(null);
+  const [ownerShellFromSession, setOwnerShellFromSession] = useState<boolean | undefined>(
+    undefined,
+  );
+  const [pickTitle, setPickTitle] = useState<string | null>(null);
+  const [usage, setUsage] = useState<UsageSessionResponse | null>(null);
+  const [catalog, setCatalog] = useState<ChatModelsResponse | null>(null);
+  const [liveState, setLiveState] = useState<ChatLiveState>({
+    agent: "starting",
+    connection: "connecting",
+  });
+  const [loadError, setLoadError] = useState("");
+  const [briefingOpen, setBriefingOpen] = useState(
+    () => typeof window.matchMedia === "function" && window.matchMedia(BRIEFING_BESIDE).matches,
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [actionError, setActionError] = useState("");
+  const [note, setNote] = useState("");
+  const [dropAsked, setDropAsked] = useState(false);
+  const [publishState, setPublishState] = useState<PublishState>("unknown");
+  const [cleanupError, setCleanupError] = useState("");
+  const view = useRef(new AbortController());
+  const menu = useRef<HTMLDivElement | null>(null);
+
+  useVisibleHeight();
+
+  const load = useCallback(() => {
+    const { signal } = view.current;
+    const failed = (show: () => void) => (error: unknown) => {
+      if (signal.aborted) return;
+      if (error instanceof UnauthorizedError) onUnauthorized();
+      else show();
+    };
+    void fetchSession(sessionId, { signal }).then(
+      (body) => {
+        if (signal.aborted) return;
+        setSession(body.session);
+        setOwnerShellFromSession(body.owner_shell_enabled);
+        setLoadError("");
+      },
+      failed(() => setLoadError("Unable to load the session.")),
+    );
+    void fetchSessionUsage(sessionId, { signal }).then(
+      (body) => {
+        if (!signal.aborted) setUsage(body);
+      },
+      failed(() => undefined),
+    );
+  }, [sessionId, onUnauthorized]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    view.current = controller;
+    load();
+    void fetchChatModels({ signal: controller.signal }).then(
+      (body) => {
+        if (!controller.signal.aborted) setCatalog(body);
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [load]);
+
+  const slug = session?.slug;
+  useEffect(() => {
+    if (slug === undefined) return undefined;
+    const controller = new AbortController();
+    void fetchScoutItem(slug, { signal: controller.signal }).then(
+      (body) => {
+        if (!controller.signal.aborted) setPickTitle(itemHeadline(body.item));
+      },
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [slug]);
+
+  const active = session !== null && isActiveSessionStatus(session.status);
+  useEffect(() => {
+    if (!active) return undefined;
+    const timer = setInterval(load, SESSION_POLL_MS);
+    return () => clearInterval(timer);
+  }, [active, load]);
+
+  const closeMenu = (): void => {
+    setMenuOpen(false);
+    setDropAsked(false);
+  };
+  useEscape(menuOpen, closeMenu);
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const onDown = (event: MouseEvent) => {
+      if (!menu.current?.contains(event.target as Node)) closeMenu();
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [menuOpen]);
+
+  // Only the sheet over the conversation closes on Escape, not the panel beside it.
+  useEscape(briefingOpen && !menuOpen && sheet === null, () => {
+    if (!window.matchMedia?.(BRIEFING_BESIDE).matches) setBriefingOpen(false);
+  });
+
+  /** Runs one button's request; a failure is shown where `show` says. */
+  const run = <T,>(
+    request: Promise<T>,
+    done: (value: T) => void,
+    show: (message: string) => void,
+    fallback: string,
+  ): void => {
+    const { signal } = view.current;
+    setBusy(true);
+    setActionError("");
+    setCleanupError("");
+    setNote("");
+    // Not aborted with the view: what was sent runs to its end.
+    void request.then(
+      (value) => {
+        if (signal.aborted) return;
+        setBusy(false);
+        done(value);
+      },
+      (error: unknown) => {
+        if (error instanceof UnauthorizedError) return onUnauthorized();
+        if (signal.aborted) return;
+        setBusy(false);
+        show(messageOf(error, fallback));
+      },
+    );
+  };
+
+  // A terminal session has no chat: its own page has the terminal and its approvals.
+  if (session !== null && session.kind !== "chat") {
+    return <Navigate replace to={`/work/${encodeURIComponent(session.id)}${hash}`} />;
+  }
+
+  const ownerShell = ownerShellFromSession ?? ownerShellProp ?? false;
+  const issueUrl = session === null ? null : githubIssueUrl(session.key);
+  const title = pickTitle ?? session?.key ?? "Chat";
+
+  const [state, kind] =
+    session !== null && !active
+      ? [SESSION_STATUS_LABELS[session.status], "ended"]
+      : liveState.connection === "reconnecting"
+        ? ["Reconnecting", "warn"]
+        : liveState.connection !== "connected"
+          ? ["Connecting", "neutral"]
+          : liveState.agent === "waiting"
+            ? ["Needs approval", "warn"]
+            : liveState.agent === "working"
+              ? ["Working", "busy"]
+              : liveState.agent === "idle"
+                ? ["Ready", "ok"]
+                : liveState.agent === "error"
+                  ? ["Error", "error"]
+                  : ["Starting", "neutral"];
+
+  // Until the history arrives, the controls show what the session was started with.
+  const provider = catalog?.providers.find((group) => group.provider === session?.provider);
+  const initialModelState: ChatModelState | null =
+    session === null || catalog === null || provider === undefined
+      ? null
+      : {
+          active: {
+            provider: provider.provider,
+            model: session.model ?? provider.default_model,
+            effort: session.effort ?? null,
+          },
+          pending: null,
+          providers: catalog.providers,
+        };
+
+  return (
+    <div className="chat-page">
+      <header className="chat-header">
+        <Link to="/picks" className="chat-icon-btn" aria-label="Back to picks">
+          <BackIcon />
+        </Link>
+        <div className="chat-header-title">
+          <h1 title={title}>{title}</h1>
+          <p className="chat-header-sub">
+            {session === null ? null : issueUrl === null ? (
+              <span className="chat-key">{session.key}</span>
+            ) : (
+              <a
+                href={issueUrl}
+                className="chat-key"
+                target="_blank"
+                rel="noopener noreferrer nofollow"
+              >
+                {/* A narrow header cuts the owner short first, never the issue number. */}
+                <span>{session.key.slice(0, session.key.indexOf("/") + 1)}</span>
+                <span>{session.key.slice(session.key.indexOf("/") + 1)}</span>
+              </a>
+            )}
+            {session === null || session.mode === "draft" ? null : (
+              <span className="chat-mode-tag">{session.mode}</span>
+            )}
+            <span className="chat-state" data-kind={kind} role="status">
+              <span className="chat-state-dot" aria-hidden="true" />
+              {state}
+            </span>
+          </p>
+        </div>
+        <button
+          type="button"
+          className="chat-icon-btn"
+          aria-label="Briefing"
+          title="Briefing"
+          aria-expanded={briefingOpen}
+          aria-controls="chat-briefing"
+          disabled={session === null}
+          onClick={() => setBriefingOpen((open) => !open)}
+        >
+          <BriefingIcon />
+        </button>
+        <div className="chat-menu" ref={menu}>
+          <button
+            type="button"
+            className="chat-icon-btn"
+            aria-label="Session menu"
+            title="Session menu"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}
+          >
+            <MoreIcon />
+          </button>
+          {menuOpen && session !== null ? (
+            <div className="chat-menu-popover">
+              <div role="menu" aria-label="Session actions">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="chat-menu-item"
+                  disabled={busy || !active}
+                  onClick={() => {
+                    closeMenu();
+                    run(
+                      postStopSession(sessionId),
+                      (body) => setSession(body.session),
+                      setActionError,
+                      "the session could not be stopped",
+                    );
+                  }}
+                >
+                  Stop session
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="chat-menu-item"
+                  onClick={() => {
+                    closeMenu();
+                    setSheet("publish");
+                  }}
+                >
+                  Publish…
+                  {publishState === "ready"
+                    ? " (ready)"
+                    : publishState === "blocked"
+                      ? " (blocked)"
+                      : ""}
+                </button>
+                {onDrop === undefined || dropAsked ? null : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-menu-item"
+                    disabled={busy}
+                    onClick={() => setDropAsked(true)}
+                  >
+                    Drop it
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="chat-menu-item"
+                  onClick={() => {
+                    closeMenu();
+                    setSheet("cleanup");
+                  }}
+                >
+                  Clean up…
+                </button>
+                {ownerShell ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-menu-item"
+                    onClick={() => {
+                      closeMenu();
+                      setSheet("shell");
+                    }}
+                  >
+                    Owner shell
+                  </button>
+                ) : null}
+              </div>
+              {onDrop !== undefined && dropAsked ? (
+                <div className="chat-menu-confirm" role="group" aria-label="Confirm drop">
+                  <p>Give up {session.key}? This sends unpair to the scout.</p>
+                  <div className="chat-menu-confirm-actions">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={busy}
+                      onClick={() => {
+                        closeMenu();
+                        run(
+                          onDrop(session.key),
+                          () =>
+                            setNote("Unpair sent. The session keeps running until you stop it."),
+                          setActionError,
+                          "the item could not be dropped",
+                        );
+                      }}
+                    >
+                      Confirm drop
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setDropAsked(false)}
+                    >
+                      Keep it
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+              <dl className="chat-menu-meta">
+                <dt>Session</dt>
+                <dd>{session.id}</dd>
+                <dt>Runtime</dt>
+                <dd data-testid="runtime">
+                  <SessionRuntime session={session} />
+                </dd>
+                {usage === null ? null : (
+                  <>
+                    <dt>Usage</dt>
+                    <dd data-testid="work-usage-line">
+                      {formatTokens(usage.summary.total_tokens)} tokens ·{" "}
+                      {formatCostUsd(usage.summary.cost_usd)}
+                      {usage.summary.unknown_count > 0
+                        ? ` (plus ${String(usage.summary.unknown_count)} ${usage.summary.unknown_count === 1 ? "message" : "messages"} with unknown price)`
+                        : ""}
+                    </dd>
+                  </>
+                )}
+              </dl>
+              {usage === null ? null : <p className="chat-menu-disclaimer">{usage.disclaimer}</p>}
+            </div>
+          ) : null}
+        </div>
+      </header>
+
+      {loadError === "" ? null : (
+        <p className="chat-banner chat-banner--error" role="alert">
+          {loadError}
+        </p>
+      )}
+      {session?.own_banner == null ? null : (
+        <p className="chat-banner chat-banner--error" role="alert">
+          {session.own_banner}
+        </p>
+      )}
+      {active && session.unattended_since !== null ? (
+        <p className="chat-banner chat-banner--warn" role="status">
+          Unattended since {new Date(session.unattended_since).toLocaleTimeString()}. A{" "}
+          {session.mode} session left unwatched is stopped.
+        </p>
+      ) : null}
+      {note === "" ? null : (
+        <div className="chat-banner chat-banner--info" role="status">
+          <span>{note}</span>
+          <button
+            type="button"
+            className="chat-icon-btn"
+            aria-label="Dismiss notice"
+            onClick={() => setNote("")}
+          >
+            <CrossIcon />
+          </button>
+        </div>
+      )}
+      {actionError === "" ? null : (
+        <div className="chat-banner chat-banner--error" role="alert">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            className="chat-icon-btn"
+            aria-label="Dismiss error"
+            onClick={() => setActionError("")}
+          >
+            <CrossIcon />
+          </button>
+        </div>
+      )}
+
+      <div className="chat-body">
+        {/* Attaching is what starts a session that waits to be opened. */}
+        <ChatView
+          sessionId={sessionId}
+          initialModelState={initialModelState}
+          notice={
+            session === null || session.mode === "draft"
+              ? undefined
+              : "You write every post and the PR text. The agent never runs on its own."
+          }
+          onStatus={load}
+          onLiveState={setLiveState}
+          onUnauthorized={onUnauthorized}
+        />
+        {session !== null && briefingOpen ? (
+          <>
+            <div
+              className="chat-briefing-backdrop"
+              aria-hidden="true"
+              onClick={() => setBriefingOpen(false)}
+            />
+            <div id="chat-briefing" className="chat-briefing">
+              <WorkBriefing
+                slug={session.slug}
+                mode={session.mode}
+                embedded
+                onClose={() => setBriefingOpen(false)}
+                onUnauthorized={onUnauthorized}
+              />
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      {session !== null && sheet === "publish" ? (
+        <Modal title="Publish" onClose={() => setSheet(null)}>
+          <PublishSheet
+            key={session.id}
+            sessionId={session.id}
+            onUnauthorized={onUnauthorized}
+            onState={setPublishState}
+            onClose={() => setSheet(null)}
+          />
+        </Modal>
+      ) : null}
+      {session !== null && sheet === "cleanup" ? (
+        <Modal title="Clean up" onClose={() => setSheet(null)}>
+          <CleanupConfirm
+            key={session.id}
+            itemKey={session.key}
+            busy={busy}
+            error={cleanupError}
+            onCleanup={(body) => {
+              run(
+                postCleanup(session.id, body),
+                () => navigate("/history"),
+                setCleanupError,
+                "clean up failed",
+              );
+            }}
+          />
+        </Modal>
+      ) : null}
+      {session !== null && ownerShell && sheet === "shell" ? (
+        <Modal title="Owner shell" wide onClose={() => setSheet(null)}>
+          <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
+        </Modal>
+      ) : null}
+    </div>
+  );
+}

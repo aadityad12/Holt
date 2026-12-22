@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isValidScoutSlug } from "./dashboard.js";
+import { chatEffortSchema, isSafeModelName } from "./events.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 // Set here too, so importing only this module is safe. It must run before any schema is built.
@@ -118,6 +119,8 @@ export const startSessionRequestSchema = z.strictObject({
   key: z.string().refine(isSafeIssueKey, { error: "must be owner/repo#number" }),
   provider: z.string().refine(isProviderName, { error: "must be a provider name" }),
   kind: sessionKindSchema.optional(),
+  model: z.string().refine(isSafeModelName, { error: "must be a safe model name" }).optional(),
+  effort: chatEffortSchema.nullable().optional(),
 });
 
 export const sessionSchema = z.object({
@@ -129,6 +132,10 @@ export const sessionSchema = z.object({
   /** Absent in an answer of an older server: a `terminal` session. */
   kind: sessionKindSchema.optional(),
   provider: z.string(),
+  /** Chosen model for a chat session; absent or null for terminal or default. */
+  model: z.string().nullable().optional(),
+  /** Chosen effort level for a chat session; absent or null for default. */
+  effort: chatEffortSchema.nullable().optional(),
   tmux_name: z.string(),
   status: sessionStatusSchema,
   started_at: z.string(),
@@ -167,7 +174,11 @@ export const sessionsResponseSchema = z.object({
 });
 
 /** `GET /api/sessions/:id`, `POST /api/sessions` and `POST /api/sessions/:id/stop`. */
-export const sessionResponseSchema = z.object({ session: sessionSchema });
+export const sessionResponseSchema = z.object({
+  session: sessionSchema,
+  /** Whether the owner shell is enabled on this server. Absent in answers from older servers. */
+  owner_shell_enabled: z.boolean().optional(),
+});
 
 /** `POST /api/sessions/:id/cleanup`. Every field is optional; `force` needs `confirmKey`. */
 export const cleanupRequestSchema = z.strictObject({

@@ -1,13 +1,16 @@
 import {
   CHAT_MAX_FRAME_BYTES,
   chatClientMessageSchema,
+  chatModelChoiceSchema,
+  chatModelsResponseSchema,
   TERMINAL_CLOSE_IDLE,
   TERMINAL_CLOSE_SIGNED_OUT,
+  type ChatModelsResponse,
   type ChatServerMessage,
 } from "@holt/shared";
 import type { FastifyInstance } from "fastify";
 import type { RawData, WebSocket } from "ws";
-import { peerOf, sessionOf } from "../auth/rules.js";
+import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import type { SessionConnections } from "../auth/sessions.js";
 import { IDLE_TIMEOUT_MS, PING_INTERVAL_MS, type Heartbeat } from "../terminal/serve.js";
 import type { ViewerSink } from "../terminal/shared-terminal.js";
@@ -21,6 +24,57 @@ export interface ChatServices {
   service: ChatService;
   /** Tests only: shorter intervals than the real ones. */
   heartbeat?: Heartbeat;
+}
+
+const PREFS_BODY_LIMIT = 1024;
+
+/**
+ * REST routes under `/api` for the chat model catalog and persisted default choice:
+ *   GET /api/chat/models
+ *   PUT /api/chat/preferences
+ */
+export function registerChatApi(
+  api: FastifyInstance,
+  deps: ChatServices & { publicOrigin?: string },
+): void {
+  const onRequest = refuseForeignOrigin(deps.publicOrigin);
+
+  api.get("/chat/models", { onRequest }, async (_request, reply): Promise<ChatModelsResponse> => {
+    reply.header("cache-control", "no-store");
+    const registry = deps.service.models;
+    return chatModelsResponseSchema.parse({
+      providers: registry?.providers() ?? [],
+      last_choice: registry?.lastChoice() ?? null,
+    });
+  });
+
+  api.put(
+    "/chat/preferences",
+    { bodyLimit: PREFS_BODY_LIMIT, onRequest },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const registry = deps.service.models;
+      if (registry === undefined) {
+        return reply.code(503).send({ error: "chat models are not available" });
+      }
+      const parsed = chatModelChoiceSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "bad request: provider, model and effort only" });
+      }
+      const checked = registry.validateChoice(parsed.data);
+      if (!checked.ok) {
+        return reply.code(400).send({ error: checked.error });
+      }
+      deps.service.setDefaultChoice(checked.choice, {
+        actor: `owner:${sessionOf(request)?.device_label ?? "unknown"}`,
+        peer: peerOf(request),
+      });
+      return chatModelsResponseSchema.parse({
+        providers: registry.providers(),
+        last_choice: registry.lastChoice(),
+      });
+    },
+  );
 }
 
 function sinkOf(socket: WebSocket): ViewerSink {

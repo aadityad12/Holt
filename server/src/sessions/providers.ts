@@ -4,7 +4,13 @@
  * command a session runs.
  */
 import { basename } from "node:path";
-import { isSafeIssueKey, type SessionMode, type SessionProviderDto } from "@holt/shared";
+import {
+  isSafeIssueKey,
+  type ChatEffort,
+  type ChatModelOption,
+  type SessionMode,
+  type SessionProviderDto,
+} from "@holt/shared";
 import { PROMPT_KEY_PLACEHOLDER, type HoltConfig } from "../config.js";
 
 /** Flags that turn an agent's permission prompts off or hand it a one-shot run. */
@@ -90,6 +96,9 @@ export interface Provider {
   prompt: string;
   supportsReadOnly: boolean;
   readOnlyArgs: readonly string[];
+  models?: readonly ChatModelOption[];
+  defaultModel?: string;
+  defaultEffort?: ChatEffort;
 }
 
 export type Providers = ReadonlyMap<string, Provider>;
@@ -97,12 +106,22 @@ export type Providers = ReadonlyMap<string, Provider>;
 export function loadProviders(config: HoltConfig["providers"]): Providers {
   const providers = new Map<string, Provider>();
   for (const [name, provider] of Object.entries(config)) {
+    const models = provider.models?.map((m): ChatModelOption => ({
+      id: m.id,
+      display_name: m.display_name ?? m.id,
+      ...(m.description === undefined ? {} : { description: m.description }),
+      ...(m.overflow ? { overflow: true } : {}),
+      supported_efforts: [...m.supported_efforts],
+    }));
     providers.set(name, {
       name,
       argv: provider.argv,
       prompt: provider.prompt,
       supportsReadOnly: provider.supports_read_only,
       readOnlyArgs: provider.read_only_args,
+      ...(models === undefined ? {} : { models }),
+      ...(provider.default_model === undefined ? {} : { defaultModel: provider.default_model }),
+      ...(provider.default_effort === undefined ? {} : { defaultEffort: provider.default_effort }),
     });
   }
   return providers;
@@ -171,10 +190,24 @@ export function buildArgv(provider: Provider, mode: SessionMode, key: string): s
 
 /**
  * Flags the chat runner sets itself (agent-runner/runner.mjs refuses them too):
- * the I/O format, the permission mode and prompts, and the tool lists.
+ * the I/O format, the permission mode and prompts, session resume, and the tool lists.
  */
 const CHAT_OWNED_FLAGS =
-  /^(?:-p|--print|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings|--bare|--setting-sources)(?:=|$)/;
+  /^(?:-p|-r|--print|--resume|--session-id|--include-partial-messages|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings|--bare|--setting-sources)(?:=|$)/;
+
+/**
+ * The initial prompt a chat session sends once on start, with `{key}` expanded,
+ * or undefined when the provider configures no prompt.
+ */
+export function chatInitialPrompt(provider: Provider, key: string): string | undefined {
+  if (provider.prompt === "") {
+    return undefined;
+  }
+  if (!isSafeIssueKey(key)) {
+    throw new Error("the key is not safe to put in a prompt");
+  }
+  return provider.prompt.split(PROMPT_KEY_PLACEHOLDER).join(key);
+}
 
 export type ChatLaunch =
   { ok: true; command: string; args: string[] } | { ok: false; problem: string };
@@ -182,9 +215,9 @@ export type ChatLaunch =
 /**
  * What a chat session runs of a provider: the `claude` CLI and the arguments the
  * provider adds to it (`--model opus`). The permission flags are the runner's, by
- * mode, so a provider that sets any of them cannot run a chat, in any mode. The
- * provider's `prompt` and `read_only_args` belong to terminal sessions and are
- * not used: a chat starts with the owner's first message.
+ * mode, so a provider that sets any of them cannot run a chat, in any mode.
+ * `read_only_args` belongs to terminal sessions (`own` chat enforces read-only in
+ * the runner); `prompt` is sent once as the chat's initial turn via `chatInitialPrompt`.
  */
 export function chatLaunch(provider: Provider): ChatLaunch {
   const [command, ...args] = provider.argv;

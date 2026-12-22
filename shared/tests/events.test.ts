@@ -6,8 +6,11 @@ import {
   CHAT_OUTPUT_SUMMARY_MAX_BYTES,
   chatClientMessageSchema,
   chatEventSchema,
+  chatModelChoiceSchema,
   chatPath,
   chatServerMessageSchema,
+  isChatEffort,
+  isSafeModelName,
   sessionSchema,
   startSessionRequestSchema,
   storedChatEventSchema,
@@ -18,6 +21,13 @@ import {
 const EVENTS: ChatEvent[] = [
   { type: "user_message", text: "hi" },
   { type: "assistant_text", text: "hello" },
+  {
+    type: "assistant_text",
+    text: "hello",
+    model: "claude-opus-5-5",
+    provider: "claude",
+    effort: "high",
+  },
   { type: "assistant_thinking_summary", summary: "thinking" },
   { type: "tool_use", id: "t1", name: "Bash", input_summary: "ls" },
   { type: "tool_use", id: "t2", name: "Edit", input_summary: "{}", diff: "-a\n+b" },
@@ -25,8 +35,9 @@ const EVENTS: ChatEvent[] = [
   { type: "permission_request", id: "p1", tool: "Bash", input_summary: "rm" },
   { type: "status", state: "working" },
   { type: "result", duration: 1200, turns: 2 },
-  { type: "result", cost: 0.25, duration: 1, turns: 0 },
+  { type: "result", cost: 0.25, duration: 1, turns: 0, model: "claude-opus-5-5" },
   { type: "error", message: "boom" },
+  { type: "note", text: "Started on o/r#1" },
 ];
 
 describe("chat events", () => {
@@ -199,5 +210,57 @@ describe("the kind of a session", () => {
     expect(
       startSessionRequestSchema.safeParse({ key, provider: "claude", mode: "own" }).success,
     ).toBe(false);
+    expect(
+      startSessionRequestSchema.parse({
+        key,
+        provider: "claude",
+        kind: "chat",
+        model: "claude-opus-5-5",
+        effort: "high",
+      }),
+    ).toEqual({
+      key,
+      provider: "claude",
+      kind: "chat",
+      model: "claude-opus-5-5",
+      effort: "high",
+    });
+    expect(
+      startSessionRequestSchema.safeParse({
+        key,
+        provider: "claude",
+        model: "--dangerously-skip-permissions",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates safe model names, effort levels, set_model frames, and stream frames", () => {
+    expect(isSafeModelName("opus")).toBe(true);
+    expect(isSafeModelName("claude-haiku-4-5-20251001")).toBe(true);
+    expect(isSafeModelName("gpt-5.4")).toBe(true);
+    // Claude Code's long-context suffix, and no other bracket.
+    expect(isSafeModelName("sonnet[1m]")).toBe(true);
+    expect(isSafeModelName("sonnet[1m] --bare")).toBe(false);
+    expect(isSafeModelName("sonnet[2m]")).toBe(false);
+    expect(isSafeModelName("--model")).toBe(false);
+    expect(isSafeModelName("-p")).toBe(false);
+    expect(isSafeModelName("opus --flag")).toBe(false);
+    expect(isChatEffort("xhigh")).toBe(true);
+    expect(isChatEffort("turbo")).toBe(false);
+    expect(
+      chatModelChoiceSchema.parse({ provider: "claude", model: "sonnet", effort: "medium" }),
+    ).toEqual({ provider: "claude", model: "sonnet", effort: "medium" });
+    expect(
+      chatClientMessageSchema.parse({
+        type: "set_model",
+        provider: "claude",
+        model: "opus",
+        effort: "max",
+      }),
+    ).toEqual({ type: "set_model", provider: "claude", model: "opus", effort: "max" });
+    expect(chatServerMessageSchema.parse({ type: "stream", text: "partial" })).toEqual({
+      type: "stream",
+      text: "partial",
+    });
   });
 });

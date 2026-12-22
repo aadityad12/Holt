@@ -1,36 +1,67 @@
 /**
- * The chat of an agent session: messages as bubbles, tools as cards that open on
- * a tap, and a composer pinned above the soft keyboard. It knows nothing of
- * where the session came from: give it a session id (or a socket path) and it
- * shows that chat, so a general-purpose chat reuses it as it is.
+ * The chat of an agent session: the conversation, and a composer fixed under it
+ * with the model and effort controls.
  *
- * Everything the agent wrote is shown as text. Messages go through
- * SafeMarkdown; tool input, tool output and diffs are plain text in <pre>.
+ * Everything the agent wrote is shown as text. Its messages go through
+ * SafeMarkdown; what the owner wrote, tool input, tool output and diffs are
+ * plain text.
  */
 import {
-  CHAT_MAX_USER_MESSAGE_BYTES,
   CHAT_MAX_STORED_EVENTS,
+  CHAT_MAX_USER_MESSAGE_BYTES,
   chatPath,
   TERMINAL_CLOSE_SIGNED_OUT,
   type ApprovalDto,
   type ChatEvent,
+  type ChatModelChoice,
+  type ChatModelState,
+  type ChatProviderModelsDto,
   type ChatServerMessage,
   type StoredChatEvent,
 } from "@holt/shared";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 import { DiffView } from "./DiffView.js";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CrossIcon,
+  SendIcon,
+  StopIcon,
+} from "./icons.js";
+import { formatEffortLabel, formatModelLabel, ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
+
+export interface ChatLiveState {
+  agent: string;
+  connection: ConnectionStatus | "connecting";
+}
 
 export interface ChatViewProps {
   /** `holt-` and eight hex digits; the socket is `/ws/chat/<id>`. */
   sessionId: string;
   /** Another socket path of this origin, for a chat that is not a session. */
   wsPath?: string;
-  /** Told when the connection comes up, drops, or ends for good, and when the agent's state changes. */
+  /** Told when the connection comes up, drops, or ends for good. */
   onStatus?: (status: ConnectionStatus) => void;
+  /** Told whenever the agent's state or the connection changes, for the page header. */
+  onLiveState?: (state: ChatLiveState) => void;
+  /** The model controls to show before the history arrives. */
+  initialModelState?: ChatModelState | null;
+  /** A line shown above the conversation, such as what the session's mode means. */
+  notice?: string | undefined;
   /** The sign-in ended. */
   onUnauthorized?: () => void;
   /** Tests bring their own socket and timers. */
@@ -40,42 +71,34 @@ export interface ChatViewProps {
 
 type Shown = ConnectionStatus | "connecting";
 
-const STATE_LABELS: Record<string, string> = {
-  starting: "Starting",
-  idle: "Ready",
-  working: "Working",
-  waiting: "Waiting for approval",
-  ended: "Ended",
-  error: "Error",
-};
+/** This close to the bottom, the conversation keeps following new messages. */
+const FOLLOW_PX = 80;
+const INPUT_MAX_PX = 160;
 
 const textBytes = (text: string): number => new TextEncoder().encode(text).length;
 
+const isTouchDevice = (): boolean =>
+  typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+
 /** One thing in the log: an event, or a tool's use joined with its result. */
-type Item =
-  | { kind: "event"; stored: StoredChatEvent }
-  | {
-      kind: "tool";
-      seq: number;
-      use: Extract<ChatEvent, { type: "tool_use" }> | undefined;
-      result: Extract<ChatEvent, { type: "tool_result" }> | undefined;
-      id: string;
-    };
+type Tool = {
+  kind: "tool";
+  seq: number;
+  use: Extract<ChatEvent, { type: "tool_use" }> | undefined;
+  result: Extract<ChatEvent, { type: "tool_result" }> | undefined;
+};
+type Item = { kind: "event"; stored: StoredChatEvent } | Tool;
+/** Tool calls that follow each other are shown as one list. */
+type Block = { kind: "event"; stored: StoredChatEvent } | { kind: "tools"; tools: Tool[] };
 
 /** Joins each tool_result to the tool_use of the same id; the rest stay as they came. */
 export function toItems(events: readonly StoredChatEvent[]): Item[] {
   const items: Item[] = [];
-  const tools = new Map<string, Extract<Item, { kind: "tool" }>>();
+  const tools = new Map<string, Tool>();
   for (const stored of events) {
     const { event } = stored;
     if (event.type === "tool_use") {
-      const item: Extract<Item, { kind: "tool" }> = {
-        kind: "tool",
-        seq: stored.seq,
-        use: event,
-        result: undefined,
-        id: event.id,
-      };
+      const item: Tool = { kind: "tool", seq: stored.seq, use: event, result: undefined };
       tools.set(event.id, item);
       items.push(item);
     } else if (event.type === "tool_result") {
@@ -83,7 +106,7 @@ export function toItems(events: readonly StoredChatEvent[]): Item[] {
       if (joined !== undefined && joined.result === undefined) {
         joined.result = event;
       } else {
-        items.push({ kind: "tool", seq: stored.seq, use: undefined, result: event, id: event.id });
+        items.push({ kind: "tool", seq: stored.seq, use: undefined, result: event });
       }
     } else if (event.type !== "status") {
       items.push({ kind: "event", stored });
@@ -92,18 +115,67 @@ export function toItems(events: readonly StoredChatEvent[]): Item[] {
   return items;
 }
 
-function oneLine(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim();
-  return line.length > 90 ? `${line.slice(0, 90)}…` : line;
+function toBlocks(items: readonly Item[]): Block[] {
+  const blocks: Block[] = [];
+  for (const item of items) {
+    const last = blocks.at(-1);
+    if (item.kind === "event") blocks.push(item);
+    else if (last?.kind === "tools") last.tools.push(item);
+    else blocks.push({ kind: "tools", tools: [item] });
+  }
+  return blocks;
 }
 
-function ToolCard({ item }: { item: Extract<Item, { kind: "tool" }> }) {
+function oneLine(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > 120 ? `${line.slice(0, 120)}…` : line;
+}
+
+/** The end of a long path says more than its start. */
+function shortPath(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return path.startsWith("/") && parts.length > 3 ? `…/${parts.slice(-3).join("/")}` : path;
+}
+
+function parseInput(raw: string): Record<string, unknown> | undefined {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return typeof value === "object" && value !== null
+      ? (value as Record<string, unknown>)
+      : undefined;
+  } catch {
+    // Cut to size, or not JSON.
+    return undefined;
+  }
+}
+
+/** The file, command or search a tool call is about, when its input says. */
+function toolSummary(raw: string): string {
+  const input = parseInput(raw);
+  if (input !== undefined) {
+    for (const key of ["file_path", "path"]) {
+      const value = input[key];
+      if (typeof value === "string" && value !== "") return oneLine(shortPath(value));
+    }
+    for (const key of ["command", "pattern", "query", "url", "skill", "description"]) {
+      const value = input[key];
+      if (typeof value === "string" && value !== "") return oneLine(value);
+    }
+  }
+  return oneLine(raw);
+}
+
+/** `mcp__server__tool` reads as `server · tool`. */
+const toolName = (name: string): string =>
+  name.startsWith("mcp__") ? name.slice(5).split("__").join(" · ") : name;
+
+function ToolRow({ tool }: { tool: Tool }) {
   const [open, setOpen] = useState(false);
-  const { use, result } = item;
-  const name = use?.name ?? "Tool";
-  const summary = oneLine(use?.input_summary ?? result?.output_summary ?? "");
+  const { use, result } = tool;
   const status = result === undefined ? "running" : result.ok ? "ok" : "failed";
   const label = { running: "Running", ok: "Done", failed: "Failed" }[status];
+  const input = use === undefined ? undefined : parseInput(use.input_summary);
+  const command = typeof input?.["command"] === "string" ? input["command"] : undefined;
   return (
     <div className="chat-tool" data-status={status}>
       <button
@@ -112,19 +184,31 @@ function ToolCard({ item }: { item: Extract<Item, { kind: "tool" }> }) {
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="chat-tool-name">{name}</span>
-        <span className="chat-tool-summary">{summary}</span>
-        <span className={`chat-badge chat-badge-${status}`}>{label}</span>
+        <span className="chat-tool-state" title={label}>
+          {status === "ok" ? <CheckIcon /> : status === "failed" ? <CrossIcon /> : null}
+          <span className="visually-hidden">{label}</span>
+        </span>
+        <span className="chat-tool-name">{toolName(use?.name ?? "Tool")}</span>
+        <span className="chat-tool-summary">
+          {toolSummary(use?.input_summary ?? result?.output_summary ?? "")}
+        </span>
+        <span className="chat-tool-chevron">
+          {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+        </span>
       </button>
       {open ? (
         <div className="chat-tool-body">
-          {use === undefined ? null : (
+          {use === undefined ? null : use.diff !== undefined ? (
+            <DiffView diff={use.diff} />
+          ) : (
             <>
-              <p className="chat-tool-label">Input</p>
+              <p className="chat-tool-label">{command === undefined ? "Input" : "Command"}</p>
               <pre className="chat-pre">
-                <code>{use.input_summary}</code>
+                <code>
+                  {command ??
+                    (input === undefined ? use.input_summary : JSON.stringify(input, null, 2))}
+                </code>
               </pre>
-              {use.diff === undefined ? null : <DiffView diff={use.diff} />}
             </>
           )}
           {result === undefined ? null : (
@@ -148,29 +232,50 @@ interface Approvals {
   onUnauthorized: (() => void) | undefined;
 }
 
-function EventRow({ event, approvals }: { event: ChatEvent; approvals: Approvals }) {
+function formatDuration(ms: number): string {
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const seconds = Math.round(ms / 1000);
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+}
+
+/** Markdown is costly to parse: a message that has not changed is not parsed again. */
+const Message = memo(function Message({ text }: { text: string }) {
+  return <SafeMarkdown showHtml>{text}</SafeMarkdown>;
+});
+
+function EventRow({
+  event,
+  approvals,
+  providers,
+}: {
+  event: ChatEvent;
+  approvals: Approvals;
+  providers: readonly ChatProviderModelsDto[];
+}) {
   switch (event.type) {
+    case "note":
+      return (
+        <div className="chat-note" role="note">
+          <span>{event.text}</span>
+        </div>
+      );
     case "user_message":
       return (
-        <div className="chat-row chat-row-user">
-          <div className="chat-bubble chat-bubble-user">
-            <SafeMarkdown showHtml>{event.text}</SafeMarkdown>
-          </div>
+        <div className="chat-row-user">
+          <div className="chat-bubble-user">{event.text}</div>
         </div>
       );
     case "assistant_text":
       return (
-        <div className="chat-row chat-row-assistant">
-          <div className="chat-bubble chat-bubble-assistant">
-            <SafeMarkdown showHtml>{event.text}</SafeMarkdown>
-          </div>
+        <div className="chat-assistant">
+          <Message text={event.text} />
         </div>
       );
     case "assistant_thinking_summary":
       return (
         <details className="chat-thinking">
           <summary>Thinking</summary>
-          <SafeMarkdown showHtml>{event.summary}</SafeMarkdown>
+          <Message text={event.summary} />
         </details>
       );
     case "permission_request": {
@@ -199,14 +304,21 @@ function EventRow({ event, approvals }: { event: ChatEvent; approvals: Approvals
         </div>
       );
     }
-    case "result":
+    case "result": {
+      // The foot of a turn: which model answered, and how long it took.
+      const model = formatModelLabel(event.model, providers, event.provider);
       return (
         <p className="chat-result">
-          Turn done · {(event.duration / 1000).toFixed(1)}s · {event.turns} turn
-          {event.turns === 1 ? "" : "s"}
-          {event.cost === undefined ? "" : ` · $${event.cost.toFixed(2)}`}
+          {model === undefined ? null : (
+            <span data-testid="assistant-model">
+              {model}
+              {event.effort === undefined ? "" : ` · ${formatEffortLabel(event.effort)}`}
+            </span>
+          )}
+          <span>{formatDuration(event.duration)}</span>
         </p>
       );
+    }
     case "error":
       return (
         <p className="chat-error" role="alert">
@@ -218,30 +330,54 @@ function EventRow({ event, approvals }: { event: ChatEvent; approvals: Approvals
   }
 }
 
+const PROBLEMS: Readonly<Record<string, string>> = {
+  queue_full: "Too many messages are waiting. Wait for the agent.",
+  message_too_big: "That message is too long.",
+  session_ended: "The session has ended.",
+  bad_message: "That could not be sent.",
+  invalid_model: "That model or effort level is not available.",
+  provider_switch_unsupported:
+    "A chat cannot change provider yet. Start a new chat to use another one.",
+  model_change_unavailable: "Model switching is not available on this server.",
+};
+
 export function ChatView({
   sessionId,
   wsPath,
   onStatus,
+  onLiveState,
+  initialModelState = null,
+  notice,
   onUnauthorized,
   socketFactory,
   timers,
 }: ChatViewProps) {
   const [events, setEvents] = useState<StoredChatEvent[]>([]);
+  const [truncated, setTruncated] = useState(false);
   const [approvals, setApprovals] = useState<ReadonlyMap<string, ApprovalDto>>(new Map());
+  const [streaming, setStreaming] = useState<{ text: string; model?: string | undefined } | null>(
+    null,
+  );
+  const [liveModelState, setModelState] = useState<ChatModelState | null>(null);
   const [agent, setAgent] = useState("starting");
   const [queued, setQueued] = useState(0);
   const [shown, setShown] = useState<Shown>("connecting");
   const [retryIn, setRetryIn] = useState<number | undefined>(undefined);
   const [draft, setDraft] = useState("");
   const [problem, setProblem] = useState("");
-  const [over, setOver] = useState(false);
+  const [away, setAway] = useState(false);
   const connection = useRef<ChatConnection | undefined>(undefined);
   const lastSeq = useRef(0);
   const log = useRef<HTMLDivElement | null>(null);
-  const stuck = useRef(true);
+  const input = useRef<HTMLTextAreaElement | null>(null);
+  const follow = useRef(true);
   // The latest callbacks, so the socket is made once.
-  const callbacks = useRef({ onStatus, onUnauthorized });
-  callbacks.current = { onStatus, onUnauthorized };
+  const callbacks = useRef({ onStatus, onUnauthorized, onLiveState });
+  callbacks.current = { onStatus, onUnauthorized, onLiveState };
+
+  useEffect(() => {
+    callbacks.current.onLiveState?.({ agent, connection: shown });
+  }, [agent, shown]);
 
   const receive = useCallback((message: ChatServerMessage): void => {
     switch (message.type) {
@@ -249,7 +385,10 @@ export function ChatView({
         // Everything, again: what is shown is replaced, so nothing is shown twice.
         lastSeq.current = message.events.reduce((max, stored) => Math.max(max, stored.seq), 0);
         setEvents(message.events);
+        setTruncated(message.truncated === true);
         setApprovals(new Map((message.approvals ?? []).map((approval) => [approval.id, approval])));
+        setStreaming(message.streaming ?? null);
+        setModelState(message.model_state ?? null);
         setAgent(message.status);
         setQueued(message.queued_count);
         setProblem("");
@@ -257,9 +396,23 @@ export function ChatView({
       case "event":
         if (message.event.seq > lastSeq.current) {
           lastSeq.current = message.event.seq;
+          const { type } = message.event;
+          if (type === "assistant_text" || type === "result" || type === "error") {
+            setStreaming(null);
+          }
           const next = message.event;
           setEvents((current) => [...current, next].slice(-CHAT_MAX_STORED_EVENTS));
         }
+        break;
+      case "stream":
+        setStreaming({ text: message.text, model: message.model });
+        break;
+      case "model_state":
+        setModelState({
+          active: message.active,
+          pending: message.pending ?? null,
+          providers: message.providers,
+        });
         break;
       case "approval": {
         // The newest word on a request wins, whoever gave it.
@@ -272,37 +425,33 @@ export function ChatView({
         setQueued(message.queued_count);
         break;
       case "error":
-        setProblem(
-          {
-            queue_full: "Too many messages are waiting. Wait for the agent.",
-            message_too_big: "That message is too long.",
-            session_ended: "The session has ended.",
-            bad_message: "That could not be sent.",
-          }[message.reason] ?? "The chat reported a problem.",
-        );
+        setProblem(PROBLEMS[message.reason] ?? "The chat reported a problem.");
         break;
     }
   }, []);
 
   useEffect(() => {
-    setOver(false);
     setEvents([]);
+    setTruncated(false);
     setApprovals(new Map());
+    setStreaming(null);
+    setModelState(null);
     lastSeq.current = 0;
+    // A notification opens the chat at a request: that card is shown, not the newest line.
+    follow.current = !window.location.hash.startsWith("#approval-");
     setAgent("starting");
     setQueued(0);
     setProblem("");
     const path = wsPath ?? chatPath(sessionId);
-    const url = socketUrl(path, window.location);
     const next = new ChatConnection({
-      url,
+      url: socketUrl(path, window.location),
       ...(socketFactory === undefined ? {} : { socketFactory }),
       ...(timers === undefined ? {} : { timers }),
       onStatus: (status, detail) => {
         setShown(status);
         setRetryIn(detail.retryInSeconds);
         if (status === "disconnected") {
-          setOver(true);
+          setStreaming(null);
           if (detail.closeCode === TERMINAL_CLOSE_SIGNED_OUT) callbacks.current.onUnauthorized?.();
         }
         callbacks.current.onStatus?.(status);
@@ -318,28 +467,59 @@ export function ChatView({
     };
   }, [sessionId, wsPath, socketFactory, timers, receive]);
 
-  // Stay at the bottom while the owner has not scrolled up.
+  const toLatest = useCallback((): void => {
+    const element = log.current;
+    if (element !== null) element.scrollTop = element.scrollHeight;
+  }, []);
+
+  useEffect(() => {
+    if (follow.current) toLatest();
+  }, [events, streaming, approvals, agent, toLatest]);
+
+  // The log shrinks when a phone's keyboard opens: keep the newest lines in sight.
   useEffect(() => {
     const element = log.current;
-    if (element !== null && stuck.current) {
-      element.scrollTop = element.scrollHeight;
-    }
-  }, [events]);
+    if (element === null || typeof ResizeObserver === "undefined") return undefined;
+    const observer = new ResizeObserver(() => {
+      if (follow.current) toLatest();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [toLatest]);
 
-  const items = useMemo(() => toItems(events), [events]);
+  // The composer grows with what is typed, up to a few lines.
+  useEffect(() => {
+    const element = input.current;
+    if (element === null) return;
+    element.style.height = "auto";
+    element.style.height = `${Math.min(element.scrollHeight, INPUT_MAX_PX)}px`;
+  }, [draft]);
+
+  const blocks = useMemo(() => toBlocks(toItems(events)), [events]);
+  const modelState = liveModelState ?? initialModelState;
+  const providers = useMemo(() => modelState?.providers ?? [], [modelState]);
+  const unauthorized = useCallback(() => callbacks.current.onUnauthorized?.(), []);
   const approvalProps = useMemo<Approvals>(
     () => ({
       byId: approvals,
       onUpdate: (approval) =>
         setApprovals((current) => new Map(current).set(approval.id, approval)),
-      onUnauthorized: callbacks.current.onUnauthorized,
+      onUnauthorized: unauthorized,
     }),
-    [approvals],
+    [approvals, unauthorized],
   );
+  // True once the history has arrived: the server takes nothing before that.
   const connected = shown === "connected";
-  const ended = over || agent === "ended" || agent === "error";
+  const ended = shown === "disconnected" || agent === "ended" || agent === "error";
   const working = agent === "working" || agent === "waiting";
   const tooBig = textBytes(draft) > CHAT_MAX_USER_MESSAGE_BYTES;
+  const choice = modelState?.pending ?? modelState?.active;
+  const pending = modelState?.pending ?? null;
+  const answering = formatModelLabel(
+    streaming?.model ?? modelState?.active.model,
+    providers,
+    modelState?.active.provider,
+  );
 
   const send = (event?: FormEvent): void => {
     event?.preventDefault();
@@ -348,107 +528,183 @@ export function ChatView({
     if (connection.current?.send({ type: "user_message", text }) === true) {
       setDraft("");
       setProblem("");
+      follow.current = true;
+      setAway(false);
     }
   };
 
-  const connectionLabel =
-    shown === "reconnecting"
-      ? retryIn === undefined
-        ? "Reconnecting"
-        : `Reconnecting (retry in ${String(retryIn)}s)`
-      : shown === "connected"
-        ? "Connected"
-        : shown === "connecting"
-          ? "Connecting"
-          : "Disconnected";
+  const select = (next: ChatModelChoice): void => {
+    const sent = connection.current?.send({
+      type: "set_model",
+      provider: next.provider,
+      model: next.model,
+      effort: next.effort ?? null,
+    });
+    if (sent === true) setProblem("");
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
+    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+    // On a phone, Enter is a new line and the button sends.
+    if (event.ctrlKey || event.metaKey || (!isTouchDevice() && !event.shiftKey && !event.altKey)) {
+      event.preventDefault();
+      send();
+    }
+  };
 
   return (
     <section className="chat-view" aria-label="Chat">
-      <header className="chat-status">
-        <span className="chat-conn" data-status={shown} role="status">
-          {connectionLabel}
-        </span>
-        <span className="chat-agent" data-state={agent}>
-          {STATE_LABELS[agent] ?? agent}
-        </span>
-        {queued > 0 ? (
-          <span className="chat-queued" data-testid="queued">
-            {queued} queued
-          </span>
-        ) : null}
-        {working && connected ? (
-          <button
-            type="button"
-            className="btn-secondary chat-cancel"
-            onClick={() => connection.current?.send({ type: "cancel" })}
-          >
-            Stop turn
-          </button>
-        ) : null}
-      </header>
       <div
         className="chat-log"
         ref={log}
         role="log"
-        aria-live="polite"
+        aria-label="Conversation"
+        tabIndex={0}
         onScroll={(event) => {
-          const el = event.currentTarget;
-          stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          const element = event.currentTarget;
+          follow.current =
+            element.scrollHeight - element.scrollTop - element.clientHeight < FOLLOW_PX;
+          setAway(!follow.current);
         }}
       >
-        {items.length === 0 ? (
-          <p className="chat-empty">
-            {connected ? "No messages yet. Say something below." : "Waiting for the chat…"}
-          </p>
-        ) : (
-          items.map((item) =>
-            item.kind === "tool" ? (
-              <ToolCard key={`tool-${item.seq}`} item={item} />
+        <div className="chat-log-inner">
+          {truncated ? <p className="chat-hint">Older messages are not shown.</p> : null}
+          {notice === undefined ? null : <p className="chat-hint">{notice}</p>}
+          {blocks.length === 0 && streaming === null && !working ? (
+            <p className="chat-empty">
+              {connected ? "No messages yet. Ask the agent about this item." : "Opening the chat…"}
+            </p>
+          ) : null}
+          {blocks.map((block) =>
+            block.kind === "tools" ? (
+              <div key={`tools-${block.tools[0]!.seq}`} className="chat-tools">
+                {block.tools.map((tool) => (
+                  <ToolRow key={tool.seq} tool={tool} />
+                ))}
+              </div>
             ) : (
-              <EventRow key={item.stored.seq} event={item.stored.event} approvals={approvalProps} />
+              <EventRow
+                key={block.stored.seq}
+                event={block.stored.event}
+                approvals={approvalProps}
+                providers={providers}
+              />
             ),
-          )
-        )}
+          )}
+          {streaming === null ? null : (
+            <div className="chat-assistant" data-testid="chat-streaming" aria-live="off">
+              <Message text={streaming.text} />
+            </div>
+          )}
+          {working && connected ? (
+            <p className="chat-working" role="status">
+              <span className="chat-working-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              {agent === "waiting"
+                ? "Waiting for your approval"
+                : `${answering ?? "The agent"} is working`}
+            </p>
+          ) : null}
+        </div>
       </div>
-      {problem === "" ? null : (
-        <p className="chat-error" role="alert">
-          {problem}
-        </p>
-      )}
       <form className="chat-composer" onSubmit={send}>
-        <textarea
-          className="chat-input"
-          aria-label="Message"
-          rows={2}
-          value={draft}
-          disabled={ended}
-          placeholder={
-            ended
-              ? "This chat has ended"
-              : working
-                ? "The agent is working. Your message will wait its turn."
-                : "Message the agent"
-          }
-          onChange={(event) => setDraft(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-              send();
-            }
-          }}
-        />
-        <button
-          type="submit"
-          className="btn-primary chat-send"
-          disabled={ended || !connected || draft.trim() === "" || tooBig}
-        >
-          {working ? "Queue" : "Send"}
-        </button>
+        <div className="chat-composer-inner">
+          {away ? (
+            <button
+              type="button"
+              className="chat-jump"
+              onClick={() => {
+                follow.current = true;
+                setAway(false);
+                toLatest();
+              }}
+            >
+              <ChevronDownIcon />
+              Latest
+            </button>
+          ) : null}
+          {problem === "" ? null : (
+            <p className="chat-error" role="alert">
+              {problem}
+            </p>
+          )}
+          {tooBig ? (
+            <p className="chat-error" role="alert">
+              That message is too long to send.
+            </p>
+          ) : null}
+          {shown === "reconnecting" ? (
+            <p className="chat-hint" role="status">
+              Connection lost. Reconnecting
+              {retryIn === undefined ? "…" : ` in ${String(retryIn)}s…`}
+            </p>
+          ) : null}
+          {pending === null || ended ? null : (
+            <p className="chat-pending" role="status" data-testid="model-pending-note">
+              Applies to next turn: {formatModelLabel(pending.model, providers, pending.provider)} ·{" "}
+              {formatEffortLabel(pending.effort)}
+            </p>
+          )}
+          {ended ? (
+            <p className="chat-ended" role="status">
+              This chat has ended.
+            </p>
+          ) : (
+            <div className="chat-composer-box">
+              <textarea
+                ref={input}
+                className="chat-input"
+                aria-label="Message"
+                rows={1}
+                value={draft}
+                placeholder={working ? "Queue a message…" : "Message the agent…"}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={onKeyDown}
+              />
+              <div className="chat-composer-bar">
+                {modelState !== null && choice !== undefined ? (
+                  <ModelPicker
+                    providers={providers}
+                    choice={choice}
+                    disabled={!connected}
+                    onSelect={select}
+                  />
+                ) : null}
+                <div className="chat-composer-actions">
+                  {queued > 0 ? (
+                    <span className="chat-queued" data-testid="queued">
+                      {queued} queued
+                    </span>
+                  ) : null}
+                  {working && connected ? (
+                    <button
+                      type="button"
+                      className="chat-round chat-stop"
+                      aria-label="Stop"
+                      title="Stop this turn"
+                      onClick={() => connection.current?.send({ type: "cancel" })}
+                    >
+                      <StopIcon />
+                    </button>
+                  ) : null}
+                  <button
+                    type="submit"
+                    className="chat-round chat-send"
+                    aria-label={working ? "Queue" : "Send"}
+                    title={working ? "Queue for the next turn" : "Send"}
+                    disabled={!connected || draft.trim() === "" || tooBig}
+                  >
+                    <SendIcon />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
       </form>
-      {tooBig ? (
-        <p className="chat-error" role="alert">
-          That message is too long to send.
-        </p>
-      ) : null}
     </section>
   );
 }

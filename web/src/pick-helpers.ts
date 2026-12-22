@@ -1,5 +1,6 @@
 import {
   isActiveSessionStatus,
+  isSafeIssueKey,
   isValidScoutSlug,
   resolveProjectMode,
   type InboxItem,
@@ -314,6 +315,17 @@ export function pickChatProvider(
   return providers.find(
     (provider) => provider.chat === true && providerSupportsMode(provider, mode),
   );
+}
+
+/** Builds a safe GitHub issue URL from an `owner/repo#number` key, or null. */
+export function githubIssueUrl(key: string): string | null {
+  if (!isSafeIssueKey(key)) {
+    return null;
+  }
+  const hash = key.indexOf("#");
+  const repo = key.slice(0, hash);
+  const num = key.slice(hash + 1);
+  return `https://github.com/${repo}/issues/${num}`;
 }
 
 /** Where a session opens: the chat view for a chat session, else the terminal view. */

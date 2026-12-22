@@ -1,4 +1,4 @@
-import type { SessionMode } from "@holt/shared";
+import type { ChatEffort, SessionMode } from "@holt/shared";
 import type { TmuxSessionInfo } from "./runner.js";
 
 /** What the session manager gives the chat to start the runner of a session. */
@@ -7,11 +7,21 @@ export interface ChatStartRequest {
   /** The clone the agent works in. */
   dir: string;
   mode: SessionMode;
+  /** The provider name (e.g. "claude"). */
+  provider?: string;
   /** The agent CLI (`claude`) and the arguments the provider adds to its own. */
   command: string;
   args: readonly string[];
   /** OSS_* and HOLT_SESSION_* variables only: the runner refuses any other. */
   env: Readonly<Record<string, string>>;
+  /** Chosen model for this chat session, or null for the CLI default. */
+  model?: string | null;
+  /** Chosen effort level for this chat session, or null for the CLI default. */
+  effort?: ChatEffort | null;
+  /** First prompt sent once automatically when the runner becomes ready. */
+  initialPrompt?: string;
+  /** Short note shown in the log for the automatic start turn. */
+  initialPromptLabel?: string;
 }
 
 /**

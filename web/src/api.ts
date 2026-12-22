@@ -2,6 +2,7 @@ import {
   actionDispatchResponseSchema,
   approvalResponseSchema,
   approvalsResponseSchema,
+  chatModelsResponseSchema,
   cleanupResponseSchema,
   historyResponseSchema,
   limitMutationResponseSchema,
@@ -26,6 +27,9 @@ import {
   type ActionDispatchResponse,
   type ApprovalResponse,
   type ApprovalsResponse,
+  type ChatEffort,
+  type ChatModelChoice,
+  type ChatModelsResponse,
   type CleanupResponse,
   type DecideApprovalRequest,
   type HistoryResponse,
@@ -341,6 +345,8 @@ export interface PostSessionBody {
   provider: string;
   /** `chat` for a chat session; a terminal session when left out. */
   kind?: "terminal" | "chat";
+  model?: string;
+  effort?: ChatEffort | null;
 }
 
 export async function postSession(
@@ -351,6 +357,27 @@ export async function postSession(
     method: "POST",
     json: body,
     schema: sessionResponseSchema,
+    ...options,
+  });
+}
+
+export async function fetchChatModels(
+  options: FetchStatusOptions = {},
+): Promise<ChatModelsResponse> {
+  return apiRequest("/api/chat/models", {
+    schema: chatModelsResponseSchema,
+    ...options,
+  });
+}
+
+export async function putChatPreferences(
+  choice: ChatModelChoice,
+  options: FetchStatusOptions = {},
+): Promise<ChatModelsResponse> {
+  return apiRequest("/api/chat/preferences", {
+    method: "PUT",
+    json: choice,
+    schema: chatModelsResponseSchema,
     ...options,
   });
 }

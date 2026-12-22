@@ -1,0 +1,295 @@
+/**
+ * The model and effort controls of a chat composer, and of the default for new
+ * chats. Models are grouped by provider and only the efforts the chosen model
+ * supports are offered. On a phone each list opens as a bottom sheet.
+ */
+import type {
+  ChatEffort,
+  ChatModelChoice,
+  ChatModelOption,
+  ChatProviderModelsDto,
+} from "@holt/shared";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
+import { CheckIcon, ChevronDownIcon } from "./icons.js";
+
+const EFFORT_LABELS: Readonly<Record<ChatEffort, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra high",
+  max: "Max",
+};
+
+export function formatEffortLabel(effort: ChatEffort | null | undefined): string {
+  return effort === null || effort === undefined ? "Default effort" : EFFORT_LABELS[effort];
+}
+
+/** The catalog entry an id names: the entry itself, or the one that resolves to it. */
+function findModel(models: readonly ChatModelOption[], id: string): ChatModelOption | undefined {
+  return (
+    models.find((m) => m.id === id) ??
+    // `default` resolves to the same model as an alias: name the alias.
+    models.find((m) => m.resolved_model === id && m.id !== "default") ??
+    models.find((m) => m.resolved_model === id)
+  );
+}
+
+/** What to call a model: `claude-opus-5-5` and `default` become `Opus 5.5`. */
+export function formatModelLabel(
+  modelId: string | undefined,
+  providers: readonly ChatProviderModelsDto[],
+  providerName?: string,
+): string | undefined {
+  if (modelId === undefined || modelId === "") return undefined;
+  const groups = providers.filter((p) => providerName === undefined || p.provider === providerName);
+  for (const group of groups) {
+    const match = findModel(group.models, modelId);
+    if (match === undefined) continue;
+    if (match.id !== "default" || match.resolved_model === undefined) return match.display_name;
+    const named = findModel(group.models, match.resolved_model);
+    return named === undefined || named.id === "default" ? "Default model" : named.display_name;
+  }
+  return modelId;
+}
+
+/** A button and the list it opens. Arrow keys move in the list, Escape closes it. */
+function Menu({
+  label,
+  listLabel,
+  text,
+  open,
+  onOpen,
+  disabled,
+  placement,
+  children,
+}: {
+  label: string;
+  listLabel: string;
+  text: string;
+  open: boolean;
+  onOpen: (open: boolean) => void;
+  disabled: boolean;
+  placement: "up" | "down";
+  children: ReactNode;
+}) {
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const chosen = panel.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    (chosen ?? panel.current?.querySelector<HTMLElement>('[role="option"]'))?.focus();
+  }, [open]);
+
+  const close = (): void => {
+    onOpen(false);
+    trigger.current?.focus();
+  };
+
+  const onKeyDown = (event: ReactKeyboardEvent): void => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const options = [...(panel.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])];
+    const at = options.indexOf(document.activeElement as HTMLElement);
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    options[(at + step + options.length) % options.length]?.focus();
+  };
+
+  return (
+    <div className="model-picker-control">
+      <button
+        ref={trigger}
+        type="button"
+        className="model-picker-trigger"
+        disabled={disabled}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-controls={id}
+        aria-label={`${label}: ${text}`}
+        onClick={() => onOpen(!open)}
+      >
+        <span className="model-picker-trigger-text">{text}</span>
+        <ChevronDownIcon />
+      </button>
+      {open ? (
+        <>
+          <div className="model-picker-backdrop" aria-hidden="true" onClick={close} />
+          <div className="model-picker-popover" data-placement={placement} onKeyDown={onKeyDown}>
+            <p className="model-picker-title">{listLabel}</p>
+            <div
+              ref={panel}
+              id={id}
+              className="model-picker-list"
+              role="listbox"
+              aria-label={listLabel}
+            >
+              {children}
+            </div>
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function Option({
+  name,
+  description,
+  selected,
+  onPick,
+}: {
+  name: string;
+  description?: string | undefined;
+  selected: boolean;
+  onPick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      role="option"
+      aria-selected={selected}
+      className="model-picker-option"
+      onClick={onPick}
+    >
+      <span className="model-picker-option-main">
+        <span className="model-picker-option-name">{name}</span>
+        {description === undefined ? null : (
+          <span className="model-picker-option-desc">{description}</span>
+        )}
+      </span>
+      <span className="model-picker-check">{selected ? <CheckIcon /> : null}</span>
+    </button>
+  );
+}
+
+export interface ModelPickerProps {
+  providers: readonly ChatProviderModelsDto[];
+  /** What runs, or what waits to run: what the controls show as chosen. */
+  choice: ChatModelChoice;
+  disabled?: boolean;
+  /** Where the lists open on a wide screen: "up" from a composer at the bottom. */
+  placement?: "up" | "down";
+  onSelect: (choice: ChatModelChoice) => void;
+}
+
+export function ModelPicker({
+  providers,
+  choice,
+  disabled = false,
+  placement = "up",
+  onSelect,
+}: ModelPickerProps) {
+  const [open, setOpen] = useState<"model" | "effort" | null>(null);
+  const [showMore, setShowMore] = useState(false);
+  const container = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (open === null) return undefined;
+    const onPointerDown = (event: MouseEvent) => {
+      if (!container.current?.contains(event.target as Node)) setOpen(null);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [open]);
+
+  const group = providers.find((p) => p.provider === choice.provider);
+  if (group === undefined) return null;
+  const model = findModel(group.models, choice.model);
+  const efforts = model?.supported_efforts ?? [];
+  const effort = choice.effort ?? null;
+
+  const pickModel = (provider: string, next: ChatModelOption) => {
+    setOpen(null);
+    onSelect({
+      provider,
+      model: next.id,
+      effort: effort !== null && next.supported_efforts.includes(effort) ? effort : null,
+    });
+  };
+  const pickEffort = (next: ChatEffort | null) => {
+    setOpen(null);
+    onSelect({ provider: choice.provider, model: choice.model, effort: next });
+  };
+
+  return (
+    <div className="model-picker" ref={container}>
+      <Menu
+        label="Choose model"
+        listLabel="Model"
+        text={formatModelLabel(choice.model, providers, choice.provider) ?? choice.model}
+        open={open === "model"}
+        onOpen={(next) => setOpen(next ? "model" : null)}
+        disabled={disabled}
+        placement={placement}
+      >
+        {providers.map((p) => {
+          const extra = p.models.filter((m) => m.overflow === true);
+          // The chosen model is listed even while the older ones are folded away.
+          const shown = p.models.filter(
+            (m) => m.overflow !== true || showMore || (p === group && m === model),
+          );
+          return (
+            <div key={p.provider} className="model-picker-group" role="group" aria-label={p.label}>
+              <div className="model-picker-group-label" aria-hidden="true">
+                {p.label}
+              </div>
+              {shown.map((m) => (
+                <Option
+                  key={m.id}
+                  name={m.display_name}
+                  description={m.description}
+                  selected={p === group && m === model}
+                  onPick={() => pickModel(p.provider, m)}
+                />
+              ))}
+              {extra.length === 0 ? null : (
+                <button
+                  type="button"
+                  className="model-picker-more"
+                  aria-expanded={showMore}
+                  onClick={() => setShowMore((value) => !value)}
+                >
+                  {showMore ? "Fewer models" : "More models"}
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </Menu>
+      {efforts.length === 0 ? null : (
+        <Menu
+          label="Choose effort level"
+          listLabel="Effort"
+          text={formatEffortLabel(effort)}
+          open={open === "effort"}
+          onOpen={(next) => setOpen(next ? "effort" : null)}
+          disabled={disabled}
+          placement={placement}
+        >
+          <Option name="Default" selected={effort === null} onPick={() => pickEffort(null)} />
+          {efforts.map((level) => (
+            <Option
+              key={level}
+              name={EFFORT_LABELS[level]}
+              selected={effort === level}
+              onPick={() => pickEffort(level)}
+            />
+          ))}
+        </Menu>
+      )}
+    </div>
+  );
+}

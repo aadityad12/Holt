@@ -26,6 +26,8 @@ export interface SessionServices {
   >;
   cleanup: Pick<SessionCleanup, "run" | "refuseRequest">;
   history: Pick<HistoryStore, "list" | "transcript">;
+  /** Whether the owner shell is enabled on this server. */
+  ownerShellEnabled?: boolean;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
@@ -101,7 +103,12 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
       if (session === undefined) {
         return reply.code(404).send({ error: "no such session" });
       }
-      return sessionResponseSchema.parse({ session });
+      return sessionResponseSchema.parse({
+        session,
+        ...(deps.ownerShellEnabled === undefined
+          ? {}
+          : { owner_shell_enabled: deps.ownerShellEnabled }),
+      });
     },
   );
 
@@ -219,7 +226,11 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         if (!parsed.success) {
           return answer(
             reply,
-            deps.manager.refuse(400, "bad request: key, provider and kind only", context),
+            deps.manager.refuse(
+              400,
+              "bad request: key, provider, kind, model and effort only",
+              context,
+            ),
           );
         }
         return answer(reply, await deps.manager.start(parsed.data, context), true);

@@ -292,3 +292,32 @@ describe("[sessions] and [providers.*] in the config", () => {
     expect(refusedWith(`[providers."${name}"]\nargv = ["x"]\n`).length).toBeGreaterThan(0);
   });
 });
+
+describe("a provider's chat models", () => {
+  it("reads the fallback list and the defaults", () => {
+    const provider = providersOf(`
+[providers.claude]
+argv = ["claude"]
+default_model = "opus[1m]"
+default_effort = "high"
+[[providers.claude.models]]
+id = "opus[1m]"
+supported_efforts = ["low", "high"]
+`).get("claude")!;
+    expect(provider.defaultModel).toBe("opus[1m]");
+    expect(provider.defaultEffort).toBe("high");
+    expect(provider.models).toEqual([
+      { id: "opus[1m]", display_name: "opus[1m]", supported_efforts: ["low", "high"] },
+    ]);
+  });
+
+  it.each([
+    'default_model = "--dangerously-skip-permissions"',
+    'default_model = "opus --bare"',
+    'default_effort = "turbo"',
+    'models = [{ id = "-p" }]',
+    'models = [{ id = "opus", supported_efforts = ["all"] }]',
+  ])("refuses %s", (line) => {
+    expect(refusedWith(`[providers.claude]\nargv = ["claude"]\n${line}\n`)).not.toEqual([]);
+  });
+});

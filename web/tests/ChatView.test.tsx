@@ -72,16 +72,16 @@ describe("ChatView", () => {
       "working",
     );
     expect(container.querySelector(".chat-bubble-user")?.textContent).toContain("Hello");
-    expect(container.querySelector(".chat-bubble-assistant")?.textContent).toContain(
+    expect(container.querySelector(".chat-assistant")?.textContent).toContain(
       "<img src=x onerror=alert(1)>",
     );
     expect(container.querySelectorAll("img, [onerror]")).toHaveLength(0);
     expect(screen.getByText("Thinking")).toBeTruthy();
     expect(screen.getByText("Considering options")).toBeTruthy();
-    expect(screen.getByText("Working")).toBeTruthy();
+    expect(screen.getByText("The agent is working")).toBeTruthy();
     expect(screen.getByText(/Waiting for approval/)).toBeTruthy();
     expect(screen.getByText("<approve>")).toBeTruthy();
-    expect(screen.getByText(/Turn done · 1.2s · 1 turn · \$0.02/)).toBeTruthy();
+    expect(screen.getByText("1.2s")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toBe("Oops");
   });
   it("joins collapsed tool cards and shows escaped details and colored diff lines", () => {
@@ -95,7 +95,7 @@ describe("ChatView", () => {
       },
       { type: "tool_result", id: "t", ok: true, output_summary: "<output>" },
     ]);
-    const button = screen.getByRole("button", { name: /Edit.*first <detail>.*Done/ });
+    const button = screen.getByRole("button", { name: /Done.*Edit.*first <detail>/ });
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(container.querySelector(".chat-tool-body")).toBeNull();
     fireEvent.click(button);
@@ -167,10 +167,199 @@ describe("ChatView", () => {
     const { container } = setup();
     const view = container.querySelector(".chat-view")!;
     expect(view.querySelector(".chat-log")?.nextElementSibling?.className).toBe("chat-composer");
-    const css = readFileSync("src/styles/app.css", "utf8");
+    const css = readFileSync("src/styles/chat.css", "utf8");
     expect(css).toMatch(/\.chat-view\s*\{[^}]*display:\s*flex/s);
     expect(css).toMatch(/\.chat-log\s*\{[^}]*overflow-y:\s*auto/s);
-    expect(css).toMatch(/\.chat-composer\s*\{[^}]*position:\s*sticky/s);
-    expect(css).toContain("@media (max-width: 400px)");
+    // The composer never shrinks away: the log above it does.
+    expect(css).toMatch(/\.chat-composer\s*\{[^}]*flex:\s*none/s);
+    expect(css).toContain("@media (max-width: 640px)");
+  });
+
+  it("renders note events, model attribution, live streaming deltas, and clears stream on final text", () => {
+    const { container, sockets } = setup([
+      { type: "note", text: "Started on o/r#7" },
+      { type: "assistant_text", text: "Summary with `code`.", model: "claude-opus-5-5" },
+      {
+        type: "result",
+        duration: 2000,
+        turns: 1,
+        provider: "claude",
+        model: "claude-opus-5-5",
+        effort: "high",
+      },
+    ]);
+    expect(screen.getByRole("note").textContent).toBe("Started on o/r#7");
+    expect(container.querySelector(".chat-bubble-user")).toBeNull();
+    expect(screen.getByTestId("assistant-model").textContent).toBe("claude-opus-5-5 · High");
+
+    act(() => {
+      sockets[0]!.message({
+        type: "stream",
+        text: "Streaming **part**",
+        model: "claude-sonnet-5-5",
+      });
+    });
+    expect(screen.getByTestId("chat-streaming").textContent).toContain("Streaming part");
+
+    act(() => {
+      sockets[0]!.message({
+        type: "event",
+        event: stored(
+          { type: "assistant_text", text: "Final answer", model: "claude-sonnet-5-5" },
+          4,
+        ),
+      });
+    });
+    expect(screen.queryByTestId("chat-streaming")).toBeNull();
+    expect(screen.getByText("Final answer")).toBeTruthy();
+  });
+
+  const catalog = {
+    provider: "claude",
+    label: "Claude",
+    default_model: "default",
+    default_effort: null,
+    source: "cli" as const,
+    models: [
+      {
+        id: "default",
+        display_name: "Default (recommended)",
+        resolved_model: "claude-opus-5-5",
+        supported_efforts: ["low" as const],
+      },
+      {
+        id: "opus",
+        display_name: "Opus 5.5",
+        resolved_model: "claude-opus-5-5",
+        supported_efforts: [
+          "low" as const,
+          "medium" as const,
+          "high" as const,
+          "xhigh" as const,
+          "max" as const,
+        ],
+      },
+      {
+        id: "claude-haiku-4-5-20251001",
+        display_name: "Haiku 4.5",
+        overflow: true,
+        supported_efforts: [],
+      },
+    ],
+  };
+  const opus = { provider: "claude", model: "opus", effort: "high" as const };
+  const sentLast = (socket: Socket) =>
+    JSON.parse(socket.send.mock.calls.at(-1)![0] as string) as unknown;
+
+  it("groups models by provider, offers only supported efforts, and says when a change waits", () => {
+    const { sockets } = setup([], "working");
+    act(() =>
+      sockets[0]!.message({
+        type: "model_state",
+        active: opus,
+        pending: null,
+        providers: [catalog],
+      }),
+    );
+    expect(screen.queryByTestId("model-pending-note")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Choose effort level/ }));
+    expect(screen.getByRole("option", { name: "Extra high" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("option", { name: "Max" }));
+    expect(sentLast(sockets[0]!)).toEqual({ type: "set_model", ...opus, effort: "max" });
+
+    // The server says the change waits for the turn to end; the controls show what waits.
+    act(() =>
+      sockets[0]!.message({
+        type: "model_state",
+        active: opus,
+        pending: { ...opus, effort: "max" },
+        providers: [catalog],
+      }),
+    );
+    expect(screen.getByTestId("model-pending-note").textContent).toBe(
+      "Applies to next turn: Opus 5.5 · Max",
+    );
+
+    // Older models are folded away until asked for. One without efforts has no effort control.
+    fireEvent.click(screen.getByRole("button", { name: "Choose model: Opus 5.5" }));
+    expect(screen.getByRole("group", { name: "Claude" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: /Haiku 4\.5/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "More models" }));
+    fireEvent.click(screen.getByRole("option", { name: /Haiku 4\.5/ }));
+    expect(sentLast(sockets[0]!)).toEqual({
+      type: "set_model",
+      provider: "claude",
+      model: "claude-haiku-4-5-20251001",
+      effort: null,
+    });
+    act(() =>
+      sockets[0]!.message({
+        type: "model_state",
+        active: { provider: "claude", model: "claude-haiku-4-5-20251001", effort: null },
+        pending: null,
+        providers: [catalog],
+      }),
+    );
+    expect(screen.queryByRole("button", { name: /Choose effort level/ })).toBeNull();
+  });
+
+  it("closes a picker list on Escape and returns to its button", () => {
+    const { sockets } = setup();
+    act(() =>
+      sockets[0]!.message({
+        type: "model_state",
+        active: opus,
+        pending: null,
+        providers: [catalog],
+      }),
+    );
+    const trigger = screen.getByRole("button", { name: "Choose model: Opus 5.5" });
+    fireEvent.click(trigger);
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: /Opus 5\.5/ }));
+    fireEvent.keyDown(document.activeElement!, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(screen.getByRole("option", { name: /Default/ }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("keeps what the owner wrote as written, and offers Stop only during a turn", () => {
+    const { container, sockets } = setup([{ type: "user_message", text: "a\n# b" }], "working");
+    expect(container.querySelector(".chat-bubble-user")?.textContent).toBe("a\n# b");
+    expect(container.querySelector(".chat-bubble-user h1")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    expect(sentLast(sockets[0]!)).toEqual({ type: "cancel" });
+    act(() => sockets[0]!.message({ type: "status", state: "idle", queued_count: 0 }));
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
+  });
+
+  it("says a chat has ended instead of offering a composer", () => {
+    setup([], "ended");
+    expect(screen.getByText("This chat has ended.")).toBeTruthy();
+    expect(screen.queryByLabelText("Message")).toBeNull();
+  });
+
+  it("sends on Enter on desktop, newlines on Shift+Enter, and does not send on Enter on touch keyboards", () => {
+    const matchMedia = vi.fn().mockReturnValue({ matches: false });
+    vi.stubGlobal("matchMedia", matchMedia);
+    const { sockets } = setup();
+    const input = screen.getByLabelText("Message");
+
+    fireEvent.change(input, { target: { value: "Line 1" } });
+    fireEvent.keyDown(input, { key: "Enter", shiftKey: true });
+    expect(sockets[0]!.send).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(sockets[0]!.send).toHaveBeenCalledTimes(1);
+
+    // Coarse pointer (touch): Enter does NOT send; button sends.
+    matchMedia.mockReturnValue({ matches: true });
+    fireEvent.change(input, { target: { value: "Touch msg" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(sockets[0]!.send).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(sockets[0]!.send).toHaveBeenCalledTimes(2);
+    vi.unstubAllGlobals();
   });
 });

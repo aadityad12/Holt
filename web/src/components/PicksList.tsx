@@ -1,4 +1,6 @@
 import type {
+  ChatModelChoice,
+  ChatModelsResponse,
   InboxItem,
   PendingActionDto,
   ScoutSummaryResponse,
@@ -10,6 +12,7 @@ import {
   ApiResponseError,
   checkActionText,
   fetchScoutItem,
+  fetchSessions,
   postAction,
   postSession,
   UnauthorizedError,
@@ -44,6 +47,7 @@ import {
   workButtonLabel,
   type PickGroupId,
 } from "../pick-helpers.js";
+import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
@@ -53,6 +57,9 @@ export interface PicksListProps {
   pending: readonly PendingActionDto[];
   sessions: SessionsResponse | null;
   sessionsError?: boolean;
+  /** Chat model catalog and default choice for pre-chat selection. */
+  chatModels?: ChatModelsResponse | null;
+  onChangeChatPreference?: (choice: ChatModelChoice) => void;
   onRefreshPending?: () => Promise<void>;
   onRefreshScout?: () => Promise<void>;
   onRefreshSessions?: () => Promise<void>;
@@ -305,6 +312,10 @@ function PickCard({
 
   const startWork = useCallback(
     async (kind: "terminal" | "chat") => {
+      if (activeSession !== undefined) {
+        navigate(sessionWorkPath(activeSession));
+        return;
+      }
       const chosen = kind === "chat" ? chatProvider : provider;
       if (chosen === undefined || mode === undefined) {
         return;
@@ -340,6 +351,21 @@ function PickCard({
           return;
         }
         if (error instanceof ApiResponseError) {
+          if (error.status === 409) {
+            try {
+              const latest = await fetchSessions({ signal: controller.signal });
+              if (controller.signal.aborted || !mountedRef.current) {
+                return;
+              }
+              const existing = activeSessionForKey(item.key, item.slug, latest.sessions);
+              if (existing !== undefined) {
+                navigate(sessionWorkPath(existing));
+                return;
+              }
+            } catch {
+              // Fall through and show the 409 error detail.
+            }
+          }
           setActionError(error.detail ?? error.message);
           return;
         }
@@ -351,7 +377,17 @@ function PickCard({
         }
       }
     },
-    [chatProvider, item.key, mode, navigate, onStartWork, onUnauthorized, provider],
+    [
+      activeSession,
+      chatProvider,
+      item.key,
+      item.slug,
+      mode,
+      navigate,
+      onStartWork,
+      onUnauthorized,
+      provider,
+    ],
   );
 
   const cancelSkipConfirm = useCallback(() => {
@@ -470,7 +506,7 @@ function PickCard({
                 return outcome;
               }}
               onStartWork={() => {
-                void startWork("terminal");
+                void startWork(chatProvider !== undefined ? "chat" : "terminal");
               }}
             />
           ) : null}
@@ -485,8 +521,8 @@ function PickCard({
 
       <div className="feed-actions pick-actions">
         {activeSession !== undefined ? (
-          <Link to={sessionWorkPath(activeSession)} className="btn-link feed-link">
-            Open work view
+          <Link to={sessionWorkPath(activeSession)} className="btn-primary btn-link feed-link">
+            {activeSession.kind === "chat" ? "Open chat" : "Open work view"}
           </Link>
         ) : null}
         {submitUrl !== null ? (
@@ -555,7 +591,26 @@ function PickCard({
             </button>
           )
         ) : null}
-        {showWork && mode !== undefined ? (
+        {showWork && mode !== undefined && chatProvider !== undefined ? (
+          <>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={buttonsLocked}
+              onClick={() => void startWork("chat")}
+            >
+              {workButtonLabel(mode)}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={buttonsLocked || provider === undefined}
+              onClick={() => void startWork("terminal")}
+            >
+              Open in terminal
+            </button>
+          </>
+        ) : showWork && mode !== undefined ? (
           <button
             type="button"
             className="btn-primary"
@@ -563,16 +618,6 @@ function PickCard({
             onClick={() => void startWork("terminal")}
           >
             {workButtonLabel(mode)}
-          </button>
-        ) : null}
-        {showWork && mode !== undefined && chatProvider !== undefined ? (
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={buttonsLocked}
-            onClick={() => void startWork("chat")}
-          >
-            Start chat
           </button>
         ) : null}
       </div>
@@ -585,6 +630,8 @@ export function PicksList({
   pending,
   sessions,
   sessionsError = false,
+  chatModels = null,
+  onChangeChatPreference,
   onRefreshPending,
   onRefreshScout,
   onRefreshSessions,
@@ -603,6 +650,16 @@ export function PicksList({
   const afterAction = useCallback(async () => {
     await Promise.all([onRefreshPending?.(), onRefreshScout?.(), onRefreshSessions?.()]);
   }, [onRefreshPending, onRefreshScout, onRefreshSessions]);
+
+  const firstChatProvider = chatModels?.providers[0];
+  const defaultChatChoice: ChatModelChoice | null =
+    firstChatProvider === undefined
+      ? null
+      : (chatModels?.last_choice ?? {
+          provider: firstChatProvider.provider,
+          model: firstChatProvider.default_model,
+          effort: firstChatProvider.default_effort,
+        });
 
   if (groups.length === 0) {
     let emptyTitle = "No picks right now";
@@ -634,6 +691,20 @@ export function PicksList({
   return (
     <div className="pick-list">
       <SyncNotice sync={scout.sync} hasData={hasData} />
+      {chatModels !== null &&
+      chatModels.providers.length > 0 &&
+      defaultChatChoice !== null &&
+      onChangeChatPreference !== undefined ? (
+        <div className="picks-model-bar" role="group" aria-label="Default chat model">
+          <span className="picks-model-bar-label">New chats use</span>
+          <ModelPicker
+            providers={chatModels.providers}
+            choice={defaultChatChoice}
+            placement="down"
+            onSelect={onChangeChatPreference}
+          />
+        </div>
+      ) : null}
       {groups.map((group) => {
         const groupHeadingId = `${listId}-${group.id}`;
         return (

@@ -1,11 +1,12 @@
 /**
- * One agent session: its state and controls, a panel about the work, and the
+ * One terminal session: its state and controls, a panel about the work, and the
  * agent's terminal and the owner shell as tabs. It knows nothing about where
- * work items come from: the panel is handed in.
+ * work items come from: the panel is handed in. A chat session has its own page
+ * (ChatPage), where this one sends it.
  */
 import { isActiveSessionStatus, type SessionDto, type UsageSessionResponse } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   fetchSession,
@@ -15,7 +16,6 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { TerminalView } from "../terminal/TerminalView.js";
-import { ChatView } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
@@ -33,16 +33,10 @@ export { formatRuntime };
 /** How often an active session's state is read again. */
 const SESSION_POLL_MS = 5000;
 
-type Tab = "chat" | "agent" | "shell";
-/** A terminal session: the agent's screen and the owner shell. */
-const TERMINAL_TABS: readonly { id: Tab; label: string }[] = [
+type Tab = "agent" | "shell";
+const TABS: readonly { id: Tab; label: string }[] = [
   { id: "agent", label: "Agent" },
   { id: "shell", label: "Owner shell" },
-];
-/** A chat session has no screen of its own: the raw terminal is the owner shell, in the clone. */
-const CHAT_TABS: readonly { id: Tab; label: string }[] = [
-  { id: "chat", label: "Chat" },
-  { id: "shell", label: "Terminal" },
 ];
 
 export interface WorkViewProps {
@@ -52,8 +46,8 @@ export interface WorkViewProps {
   onDrop?: (key: string) => Promise<unknown>;
   /** The panel about the work item of the session. */
   renderPanel: (session: SessionDto) => ReactNode;
-  /** `/work/:id/chat`: what to show first, before the session says what it is. */
-  initialKind?: "chat";
+  /** Whether the owner shell is enabled on this server. When false, its tab is hidden. */
+  ownerShellEnabled?: boolean | undefined;
 }
 
 function messageOf(error: unknown, fallback: string): string {
@@ -66,10 +60,14 @@ export function WorkView({
   onUnauthorized,
   onDrop,
   renderPanel,
-  initialKind,
+  ownerShellEnabled: ownerShellProp,
 }: WorkViewProps) {
   const navigate = useNavigate();
+  const { hash } = useLocation();
   const [session, setSession] = useState<SessionDto | null>(null);
+  const [ownerShellFromSession, setOwnerShellFromSession] = useState<boolean | undefined>(
+    undefined,
+  );
   const [usage, setUsage] = useState<UsageSessionResponse | null>(null);
   const [loadError, setLoadError] = useState("");
   const [picked, setPicked] = useState<Tab | undefined>(undefined);
@@ -95,6 +93,9 @@ export function WorkView({
       (body) => {
         if (signal.aborted) return;
         setSession(body.session);
+        if (body.owner_shell_enabled !== undefined) {
+          setOwnerShellFromSession(body.owner_shell_enabled);
+        }
         setLoadError("");
       },
       (error: unknown) => {
@@ -179,13 +180,15 @@ export function WorkView({
     );
   };
 
-  // What the session is decides the tabs; until it is known, the address does.
-  const kind = session?.kind ?? initialKind ?? "terminal";
-  const chat = kind === "chat";
-  const tabs = chat ? CHAT_TABS : TERMINAL_TABS;
+  if (session?.kind === "chat") {
+    // The hash names the request a notification was about.
+    return <Navigate replace to={`/work/${encodeURIComponent(session.id)}/chat${hash}`} />;
+  }
+
+  const ownerShellHidden = (ownerShellFromSession ?? ownerShellProp) === false;
+  const tabs = ownerShellHidden ? TABS.filter((t) => t.id !== "shell") : TABS;
   const tab: Tab =
     picked !== undefined && tabs.some(({ id }) => id === picked) ? picked : tabs[0]!.id;
-  const notChat = initialKind === "chat" && session !== null && session.kind !== "chat";
 
   const openTab = (next: Tab): void => {
     setPicked(next);
@@ -353,7 +356,7 @@ export function WorkView({
         {session === null ? null : renderPanel(session)}
         <div className="card work-terminals">
           {/* A terminal session has no chat to ask in: its requests for approval are here. */}
-          {session === null || chat ? null : (
+          {session === null ? null : (
             <SessionApprovals
               key={sessionId}
               sessionId={sessionId}
@@ -361,16 +364,7 @@ export function WorkView({
               onUnauthorized={onUnauthorized}
             />
           )}
-          {notChat ? (
-            <p className="work-notice" role="status">
-              This session is a terminal session, so it has no chat.
-            </p>
-          ) : null}
-          <div
-            className="work-tabs"
-            role="tablist"
-            aria-label={chat ? "Chat and terminal" : "Terminals"}
-          >
+          <div className="work-tabs" role="tablist" aria-label="Terminals">
             {tabs.map(({ id, label }) => (
               <button
                 key={id}
@@ -386,18 +380,8 @@ export function WorkView({
               </button>
             ))}
           </div>
-          {/* Both stay mounted: a hidden agent terminal or chat still counts as someone watching. */}
-          {session === null ? null : chat ? (
-            <div
-              role="tabpanel"
-              id="work-panel-chat"
-              aria-labelledby="work-tab-chat"
-              hidden={tab !== "chat"}
-            >
-              {/* Attaching is what starts a session that waits to be opened. */}
-              <ChatView sessionId={sessionId} onStatus={load} onUnauthorized={onUnauthorized} />
-            </div>
-          ) : (
+          {/* Both stay mounted: a hidden agent terminal still counts as someone watching. */}
+          {session === null ? null : (
             <div
               role="tabpanel"
               id="work-panel-agent"
@@ -444,16 +428,18 @@ export function WorkView({
               )}
             </div>
           )}
-          <div
-            role="tabpanel"
-            id="work-panel-shell"
-            aria-labelledby="work-tab-shell"
-            hidden={tab !== "shell"}
-          >
-            {shellOpened ? (
-              <OwnerShellTab sessionId={sessionId} onUnauthorized={onUnauthorized} />
-            ) : null}
-          </div>
+          {!ownerShellHidden ? (
+            <div
+              role="tabpanel"
+              id="work-panel-shell"
+              aria-labelledby="work-tab-shell"
+              hidden={tab !== "shell"}
+            >
+              {shellOpened ? (
+                <OwnerShellTab sessionId={sessionId} onUnauthorized={onUnauthorized} />
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>

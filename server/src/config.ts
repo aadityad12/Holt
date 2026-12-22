@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, posix } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
-import { PROVIDER_NAME_RE } from "@holt/shared";
+import { chatEffortSchema, isSafeModelName, PROVIDER_NAME_RE } from "@holt/shared";
 import { z } from "zod";
 import { ACT_CONTRACT } from "./dispatch/contract.js";
 import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
@@ -366,6 +366,14 @@ const isProgram = (value: string | undefined): boolean =>
   !value.includes("=") &&
   (value.startsWith("/") || !value.includes("/"));
 
+const providerModelSchema = z.strictObject({
+  id: str().refine(isSafeModelName, { error: "must be a safe model name" }),
+  display_name: str().min(1).max(120).optional(),
+  description: str().max(300).optional(),
+  supported_efforts: z.array(chatEffortSchema).default(() => []),
+  overflow: z.boolean({ error: "must be true or false" }).default(false),
+});
+
 const providerSchema = z.strictObject({
   /** The program and its fixed arguments, run as an argument list and never by a shell. */
   argv: z
@@ -394,6 +402,12 @@ const providerSchema = z.strictObject({
     .array(providerArg(), { error: "must be a list of arguments" })
     .max(MAX_PROVIDER_ARGS, { error: `must be at most ${MAX_PROVIDER_ARGS} arguments` })
     .default(() => []),
+  /** Optional fallback model list for chat sessions when the CLI has not reported its own. */
+  models: z.array(providerModelSchema).max(64).optional(),
+  /** Optional default model name for chat sessions of this provider. */
+  default_model: str().refine(isSafeModelName, { error: "must be a safe model name" }).optional(),
+  /** Optional default effort level for chat sessions of this provider. */
+  default_effort: chatEffortSchema.optional(),
 });
 
 const providersSchema = z.record(

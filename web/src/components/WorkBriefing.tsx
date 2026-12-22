@@ -7,12 +7,17 @@ import type { SessionMode } from "@holt/shared";
 import { useEffect, useState, type ReactNode } from "react";
 import { ApiResponseError, fetchScoutItem, UnauthorizedError } from "../api.js";
 import { workBriefing, type WorkBriefingFields } from "../briefing-helpers.js";
+import { CrossIcon } from "./icons.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 
 export interface WorkBriefingProps {
   slug: string;
   mode: SessionMode;
   onUnauthorized: () => void;
+  /** When true, renders flat inside a side panel or mobile sheet without its own card/toggle. */
+  embedded?: boolean;
+  /** Close handler shown when rendered inside a collapsible side panel or mobile sheet. */
+  onClose?: () => void;
 }
 
 type Loaded =
@@ -121,7 +126,13 @@ function Content({ briefing, mode }: { briefing: WorkBriefingFields; mode: Sessi
 }
 
 /** A panel beside the terminal; on a phone, a drawer above it that starts closed. */
-export function WorkBriefing({ slug, mode, onUnauthorized }: WorkBriefingProps) {
+export function WorkBriefing({
+  slug,
+  mode,
+  onUnauthorized,
+  embedded = false,
+  onClose,
+}: WorkBriefingProps) {
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
   const [open, setOpen] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -150,21 +161,38 @@ export function WorkBriefing({ slug, mode, onUnauthorized }: WorkBriefingProps) 
 
   const forbidden = loaded.kind === "ready" && loaded.briefing.aiPostsForbidden;
   return (
-    <aside className="work-briefing card" aria-label="Briefing" data-open={open}>
+    <aside
+      className={embedded ? "work-briefing work-briefing--embedded" : "work-briefing card"}
+      aria-label="Briefing"
+      data-open={embedded ? "true" : open}
+    >
       <div className="work-briefing-head">
         <h2>Briefing</h2>
         <span className="badge" data-mode={mode}>
           {mode}
         </span>
-        <button
-          type="button"
-          className="btn-secondary work-briefing-toggle"
-          aria-expanded={open}
-          aria-controls="work-briefing-body"
-          onClick={() => setOpen((value) => !value)}
-        >
-          {open ? "Hide briefing" : "Show briefing"}
-        </button>
+        {embedded ? (
+          onClose !== undefined ? (
+            <button
+              type="button"
+              className="chat-icon-btn chat-panel-close"
+              aria-label="Close briefing"
+              onClick={onClose}
+            >
+              <CrossIcon />
+            </button>
+          ) : null
+        ) : (
+          <button
+            type="button"
+            className="btn-secondary work-briefing-toggle"
+            aria-expanded={open}
+            aria-controls="work-briefing-body"
+            onClick={() => setOpen((value) => !value)}
+          >
+            {open ? "Hide briefing" : "Show briefing"}
+          </button>
+        )}
       </div>
       {/* Outside the drawer: this must be seen before anything is posted. */}
       {forbidden ? (

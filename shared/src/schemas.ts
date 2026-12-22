@@ -31,6 +31,8 @@ export const statusResponseSchema = z.object({
   credentials: credentialSummarySchema.optional(),
   /** The optional apps this server runs, such as `applier` once its migration has run. */
   apps: z.array(z.string()).optional(),
+  /** Whether the owner shell is enabled on this server. Absent in answers from older servers. */
+  owner_shell_enabled: z.boolean().optional(),
 });
 
 export type StatusResponse = z.infer<typeof statusResponseSchema>;

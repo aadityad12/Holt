@@ -11,10 +11,13 @@ import {
   CHAT_OUTPUT_SUMMARY_MAX_BYTES,
   CHAT_TEXT_MAX_BYTES,
   chatEventSchema,
+  chatModelOptionSchema,
   permissionCancelledSchema,
   truncateUtf8,
   type ChatEvent,
+  type ChatModelOption,
 } from "@holt/shared";
+import { z } from "zod";
 import { redact, redactText, REDACTED } from "../redact.js";
 
 /** Cut text here after the cut: the longest an event's string may be, however long it came. */
@@ -77,6 +80,22 @@ function cutMarked(scrubbed: string, maxBytes: number): string {
   return truncateUtf8(scrubbed, room).text + MARK;
 }
 
+/** A last token shorter than this is held back from a partial text. */
+const PARTIAL_HOLD_CHARS = 64;
+
+/**
+ * `clean` for text that is still being written. A secret is only recognised once it
+ * is long enough, so a short last token waits for what follows it. Every pattern
+ * matches well before `PARTIAL_HOLD_CHARS`, so a longer one is checked already.
+ */
+export function cleanPartial(text: string, maxBytes: number): string {
+  const tail = /\S*$/.exec(text)?.[0] ?? "";
+  return clean(
+    tail.length < PARTIAL_HOLD_CHARS ? text.slice(0, -tail.length || undefined) : text,
+    maxBytes,
+  );
+}
+
 /** True when `text` was cut by `clean`: it ends in the mark. */
 export function wasCut(text: string): boolean {
   return text.endsWith(CUT_MARK);
@@ -92,8 +111,15 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
   const safe = chatEventSchema.parse(redact(event));
   switch (safe.type) {
     case "user_message":
-    case "assistant_text":
+    case "note":
       return { ...safe, text: clean(safe.text, CHAT_TEXT_MAX_BYTES) };
+    case "assistant_text":
+      return {
+        ...safe,
+        text: clean(safe.text, CHAT_TEXT_MAX_BYTES),
+        ...(safe.model === undefined ? {} : { model: clean(safe.model, 160) }),
+        ...(safe.provider === undefined ? {} : { provider: clean(safe.provider, 40) }),
+      };
     case "assistant_thinking_summary":
       return { ...safe, summary: clean(safe.summary, CHAT_TEXT_MAX_BYTES) };
     case "tool_use": {
@@ -130,12 +156,39 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
     case "error":
       return { ...safe, message: clean(safe.message, MAX_ERROR_BYTES) };
     case "result":
-      return safe;
+      return {
+        ...safe,
+        ...(safe.model === undefined ? {} : { model: clean(safe.model, 160) }),
+        ...(safe.provider === undefined ? {} : { provider: clean(safe.provider, 40) }),
+      };
   }
 }
 
+const assistantDeltaSchema = z.strictObject({
+  type: z.literal("assistant_delta"),
+  text: z.string(),
+});
+
+const runnerModelsSchema = z.strictObject({
+  type: z.literal("models"),
+  provider: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+  models: z.array(chatModelOptionSchema).max(64),
+});
+
+/** How a model change ended. Holt knows what it asked for, so only the reason is read. */
+const modelAppliedSchema = z.object({ type: z.literal("model_applied") });
+const modelRejectedSchema = z.object({ type: z.literal("model_rejected"), message: z.string() });
+
 export type RunnerLine =
   | { kind: "event"; event: ChatEvent }
+  /** Ephemeral partial assistant text; broadcast live, never stored. */
+  | { kind: "delta"; text: string }
+  /** Live model list reported by the CLI's initialize response. */
+  | { kind: "models"; provider: string; models: ChatModelOption[] }
+  /** The model or effort change took effect. */
+  | { kind: "model_applied" }
+  /** The CLI refused the change and runs what it ran before. `message` is cleaned. */
+  | { kind: "model_rejected"; message: string }
   /** The runner withdrew a request for permission (`id` is the runner's request id). */
   | { kind: "cancelled"; id: string }
   /** Not an event Holt knows. Only its type name (cut, plain) is kept for the log. */
@@ -156,14 +209,37 @@ export function parseRunnerLine(line: string): RunnerLine {
       ? (value as { type: string }).type
       : "none";
   const shown = name.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 40);
-  // The runner never reports a user's message: Holt is the only source of those.
-  if (name === "user_message") {
+  // The runner never reports a user's message or Holt note: Holt is the only source of those.
+  if (name === "user_message" || name === "note") {
     return { kind: "unknown", type: shown };
   }
   if (name === "permission_cancelled") {
     const cancelled = permissionCancelledSchema.safeParse(value);
     return cancelled.success
       ? { kind: "cancelled", id: clean(cancelled.data.id, MAX_SHORT_BYTES) }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "assistant_delta") {
+    const delta = assistantDeltaSchema.safeParse(value);
+    return delta.success
+      ? { kind: "delta", text: delta.data.text }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "models") {
+    const models = runnerModelsSchema.safeParse(value);
+    return models.success
+      ? { kind: "models", provider: models.data.provider, models: models.data.models }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "model_applied") {
+    return modelAppliedSchema.safeParse(value).success
+      ? { kind: "model_applied" }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "model_rejected") {
+    const rejected = modelRejectedSchema.safeParse(value);
+    return rejected.success
+      ? { kind: "model_rejected", message: clean(rejected.data.message, MAX_SHORT_BYTES * 2) }
       : { kind: "unknown", type: shown };
   }
   const parsed = chatEventSchema.safeParse(value);

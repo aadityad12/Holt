@@ -20,9 +20,12 @@ const STDERR_KEEP = 2000;
 
 export interface RunnerConfig {
   mode: string;
+  provider?: string;
   command: string;
   args: readonly string[];
   env: Readonly<Record<string, string>>;
+  model?: string | null;
+  effort?: string | null;
 }
 
 export interface ChatProcess {

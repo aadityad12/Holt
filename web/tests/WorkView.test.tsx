@@ -655,19 +655,35 @@ describe("work view: the owner shell tab", () => {
     await openShell();
     await waitFor(() => expect(screen.queryByRole("tab", { name: "Agent" })).toBeNull());
   });
+
+  it("hides the Owner shell tab when owner_shell_enabled is false", async () => {
+    vi.stubGlobal("fetch", (url: string) => {
+      if (url === `/api/sessions/${ID}`) {
+        return Promise.resolve(answer(200, { session: session(), owner_shell_enabled: false }));
+      }
+      if (url === "/api/scout/item/o__r__7") {
+        return Promise.resolve(
+          answer(200, {
+            item: item(),
+            sync: { last_ok_at: null, last_error: null, commit: null, schema: "ok" },
+          }),
+        );
+      }
+      return new Promise<Response>(() => undefined);
+    });
+    open();
+    await screen.findByText("Running");
+    expect(screen.getByRole("tab", { name: "Agent" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Owner shell" })).toBeNull();
+  });
 });
 
-it("switches between chat and terminal while retaining the chat", async () => {
+it("sends a chat session to its chat page, which has no tabs or session card", async () => {
   serve({ session: session({ kind: "chat" }) });
   open();
-  const chat = await screen.findByRole("tab", { name: "Chat" });
-  expect(chat.getAttribute("aria-selected")).toBe("true");
-  const chatPanel = screen.getByRole("tabpanel", { name: "Chat" });
-  fireEvent.click(screen.getByRole("tab", { name: "Terminal" }));
-  expect(chatPanel.hidden).toBe(true);
-  expect(screen.getByTestId("chat-view")).toBeTruthy();
-  fireEvent.click(chat);
-  expect(chatPanel.hidden).toBe(false);
+  expect(await screen.findByTestId("chat-view")).toBeTruthy();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(screen.queryByTestId("terminal")).toBeNull();
 });
 
 it("waits for the session kind before mounting a socket view", async () => {
@@ -682,9 +698,9 @@ it("waits for the session kind before mounting a socket view", async () => {
   open();
   expect(screen.queryByTestId("terminal")).toBeNull();
   expect(screen.queryByTestId("chat-view")).toBeNull();
+  // Every later look at the session finds the same kind.
   await act(async () => resolveSession(answer(200, { session: session({ kind: "chat" }) })));
-  expect(await screen.findByTestId("chat-view")).toBeTruthy();
-  expect(terminals.has(AGENT)).toBe(false);
+  await waitFor(() => expect(terminals.has(AGENT)).toBe(false));
 });
 
 it("displays live token and cost estimate line in WorkView header", async () => {
