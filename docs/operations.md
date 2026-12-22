@@ -119,7 +119,10 @@ Run these from a checkout of the repository on the mini PC.
    status `78`, without being restarted, on any config problem. Read the reason
    with `journalctl -u holt`.
 
-To update later, repeat step 3 and run `sudo systemctl restart holt`. Replacing a
+To update later, run `sudo deploy/provision.sh` again, repeat step 3 and run
+`sudo systemctl restart holt`. Provisioning is what installs the root-owned
+scripts outside `/opt/holt/app`, the chat runner among them, so skipping it
+leaves an old runner under a new server. Replacing a
 token is the same restart, after the file contents change (see
 [Credentials](#credentials)). Pending
 database migrations run when the server starts. You can also apply them without
@@ -2187,20 +2190,23 @@ The `[actions]` section (see [Scout actions](#scout-actions)):
 The `[sessions]` section and the `[providers.<name>]` tables (see
 [Agent sessions](#agent-sessions)):
 
-| Key                                       | Default                 | Notes                                        |
-| ----------------------------------------- | ----------------------- | -------------------------------------------- |
-| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                    |
-| `sessions.pair_unattended_stop_minutes`   | `30`                    | whole minutes from 1 to 1440                 |
-| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                 |
-| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                 |
-| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders |
-| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`            |
-| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000         |
-| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000      |
-| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64    |
-| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key |
-| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                             |
-| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                    |
+| Key                                       | Default                 | Notes                                           |
+| ----------------------------------------- | ----------------------- | ----------------------------------------------- |
+| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                       |
+| `sessions.pair_unattended_stop_minutes`   | `30`                    | whole minutes from 1 to 1440                    |
+| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                    |
+| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                    |
+| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders    |
+| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`               |
+| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000            |
+| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000         |
+| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64       |
+| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key    |
+| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                |
+| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                       |
+| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions) |
+| `providers.<name>.default_effort`         | none                    | chats only                                      |
+| `providers.<name>.models`                 | none                    | chats only                                      |
 
 The `[terminal]` section:
 
@@ -2441,11 +2447,27 @@ check above, because `sudo agentctl` has to keep working.
 
 ## Chat sessions
 
-A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat view. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI using streaming JSON and translates its output into structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). When the agent asks before it acts, the owner answers from the phone: see [Phone approvals](#phone-approvals).
+A pick's main button opens a chat page (`/work/<id>/chat`); **Open in terminal** starts the same work in tmux instead, and a pick that already has a session opens it. A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat page. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI using streaming JSON and translates its output into structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). When the agent asks before it acts, the owner answers from the phone: see [Phone approvals](#phone-approvals).
 
-The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay followed by live events and accepts messages and cancellation. Messages sent during a turn wait in a bounded queue. Reconnection replaces the view with stored history. The `chat_events` table retains up to 5,000 events per session; older events are removed as new ones arrive. Event contents may include prompts, agent output, and tool summaries, so protect the database and backups accordingly.
+**The opening prompt.** A chat begins with the provider's `prompt` (`/contribute {key}`), so the agent reads the briefing and opens with a summary. The history shows `Started on <key>`, not the prompt. Holt claims `agent_sessions.initial_prompt_sent` before it sends, so it goes out at most once in the life of a session: not on a reconnect, for a second viewer, after a model change or after the CLI restarts. A provider with an empty `prompt` starts with the owner's first message.
 
-Audit records include `chat.start`, `chat.message`, `chat.tool_use`, and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
+**Model and effort.** The composer, and the **New chats use** control on the picks page, choose a model and an effort level. The list comes from the CLI's own answer to `initialize` (kept in `chat_provider_models`); before a chat has ever started, the provider's `models` from the config or a built-in list of aliases stands in. Pinned `claude-…` ids are under **More models**, and only the efforts a model supports are offered. A choice made during a turn waits for the turn to end and the page says so; it applies before any queued message. The choice is kept on the session and becomes the default for new chats (`chat_preferences`). Each turn shows which model answered. **Default (recommended)** is the CLI's recommended model, which the runner sets on the running CLI: it can differ from the model the CLI starts with when given no `--model`.
+
+The runner changes a running CLI with the `set_model` and `apply_flag_settings` control requests; the only setting it ever sends is `effortLevel`. A model the CLI refuses leaves the chat on what it had, with the reason in the conversation. Only when the CLI cannot make the change does the runner restart it with `--resume`, between turns and with no request waiting, so the conversation is kept; a restart that does not come up goes back to the previous choice. A change the runner never answers is given up after 90 seconds: that is what an outdated installed runner looks like, and `sudo deploy/provision.sh` updates it. Provider settings for chats:
+
+| Key                               | Default | Notes                                                                                                  |
+| --------------------------------- | ------- | ------------------------------------------------------------------------------------------------------ |
+| `providers.<name>.default_model`  | none    | what a chat starts with before the owner has chosen; otherwise `--model` in `argv`, then the CLI's own |
+| `providers.<name>.default_effort` | none    | `low`, `medium`, `high`, `xhigh` or `max`                                                              |
+| `providers.<name>.models`         | none    | fallback list until the CLI has reported its own: tables with `id` and `supported_efforts`             |
+
+Only providers whose program is `claude` and that set no permission flag can chat; no other provider is listed in the picker.
+
+The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay followed by live events and accepts messages, model changes and cancellation. `GET /api/chat/models` and `PUT /api/chat/preferences` read and set the default for new chats, behind the same sign-in and `Origin` rules as every route. Messages sent during a turn wait in a bounded queue. Reconnection replaces the view with stored history. The text of an answer still being written is sent to viewers as it arrives and is never stored; credentials are removed from it first, and its last word is held back until it can be checked. The `chat_events` table retains up to 5,000 events per session; older events are removed as new ones arrive. Event contents may include prompts, agent output, and tool summaries, so protect the database and backups accordingly.
+
+Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model_change`, `chat.preferences` and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
+
+**Restarts.** Restarting `holt.service` ends every chat session (its pipes to the runners close); terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
 
 ## Phone approvals
 
