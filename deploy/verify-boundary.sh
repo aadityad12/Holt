@@ -226,6 +226,18 @@ if [[ $(sudo stat -c '%F %a %U:%G' /srv/holt/chat 2>/dev/null) == "directory 700
 else
   fail "chat socket directory is private"
 fi
+CHAT_SCRATCH=/srv/agent/chat-workspaces
+if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_SCRATCH" 2>/dev/null) == "directory 700 agent:agent" ]]; then
+  pass "general chat workspace root is private"
+else
+  fail "general chat workspace root is private"
+fi
+if [[ $(sudo systemctl show -p ReadWritePaths --value holt-chat) == *"$CHAT_SCRATCH"* ]]; then
+  pass "the chat broker may write general chat workspaces"
+else
+  fail "the chat broker may write general chat workspaces"
+fi
+expect_fail "holt cannot list general chat workspaces" as_holt ls "$CHAT_SCRATCH"
 expect_fail "holt cannot list the chat socket directory" as_holt ls /srv/holt/chat
 if sudo systemctl is-active --quiet holt-chat && [[ $(sudo systemctl show -p User --value holt-chat) == "agent" ]] && [[ $(sudo systemctl show -p ControlGroup --value holt-chat) != "$(sudo systemctl show -p ControlGroup --value holt)" ]]; then
   pass "chat broker is active in its own cgroup"
@@ -880,6 +892,32 @@ check_guard_workspace() {
 }
 # end check_guard_workspace
 check_guard_workspace
+
+# The agent guard must work even in a chat with no contribution environment.
+check_general_chat_guard() {
+  local tool hook cmd event wanted code
+  for tool in claude codex; do
+    if [[ $tool == claude ]]; then
+      hook=/usr/local/lib/holt/guard/run-guard
+    else
+      hook=$CODEX_CHAT_DIR/run-guard
+    fi
+    for cmd in "true" "git push"; do
+      wanted=0
+      [[ $cmd == "true" ]] || wanted=2
+      event=$(jq -cn --arg cwd "$CHAT_SCRATCH" --arg c "$cmd" \
+        '{hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $cwd}')
+      as_agent env -i PATH=/usr/bin:/bin HOME=/home/agent "$hook" <<<"$event" >/dev/null 2>&1
+      code=$?
+      if [[ $code == "$wanted" ]]; then
+        pass "$tool guard returns $wanted without contribution variables: $cmd"
+      else
+        fail "$tool guard returns $wanted without contribution variables: $cmd (exit $code)"
+      fi
+    done
+  done
+}
+check_general_chat_guard
 
 # --- holt web socket and sign-in (#6) ----------------------------------------
 # begin check_holt_web

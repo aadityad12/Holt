@@ -6,7 +6,7 @@ import {
   sessionExperimentSchema,
   testsResultSchema,
 } from "./evaluations.js";
-import { chatEffortSchema, isSafeModelName } from "./events.js";
+import { CHAT_MAX_USER_MESSAGE_BYTES, chatEffortSchema, isSafeModelName } from "./events.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 // Set here too, so importing only this module is safe. It must run before any schema is built.
@@ -121,7 +121,8 @@ export function resolveProjectMode(raw: unknown): ProjectModeResult {
 }
 
 /** `POST /api/sessions`. Nothing else may be in the body. */
-export const startSessionRequestSchema = z.strictObject({
+export const startPickSessionRequestSchema = z.strictObject({
+  source: z.literal("pick").optional(),
   key: z.string().refine(isSafeIssueKey, { error: "must be owner/repo#number" }),
   provider: z.string().refine(isProviderName, { error: "must be a provider name" }),
   kind: sessionKindSchema.optional(),
@@ -131,11 +132,35 @@ export const startSessionRequestSchema = z.strictObject({
   skip_experiment: z.boolean().optional(),
 });
 
+export const SESSION_TITLE_LIMIT = 120;
+export const sessionTitleSchema = z.string().trim().min(1).max(SESSION_TITLE_LIMIT);
+
+export const startGeneralChatRequestSchema = z.strictObject({
+  source: z.literal("general"),
+  request_id: z.uuid(),
+  provider: z.string().refine(isProviderName),
+  model: z.string().refine(isSafeModelName),
+  effort: chatEffortSchema.nullable(),
+  message: z
+    .string()
+    .max(CHAT_MAX_USER_MESSAGE_BYTES)
+    .refine((text) => text.trim() !== ""),
+});
+
+export const startSessionRequestSchema = z.discriminatedUnion("source", [
+  startPickSessionRequestSchema,
+  startGeneralChatRequestSchema,
+]);
+
+export const renameSessionRequestSchema = z.strictObject({ title: sessionTitleSchema });
+export type StartGeneralChatRequest = z.infer<typeof startGeneralChatRequestSchema>;
+
 export const sessionSchema = z.object({
   id: z.string(),
-  key: z.string(),
-  slug: z.string(),
-  repo: z.string(),
+  key: z.string().nullable(),
+  slug: z.string().nullable(),
+  repo: z.string().nullable(),
+  title: z.string().nullable(),
   mode: sessionModeSchema,
   /** Absent in an answer of an older server: a `terminal` session. */
   kind: sessionKindSchema.optional(),
@@ -198,6 +223,7 @@ export const sessionResponseSchema = z.object({
 /** `POST /api/sessions/:id/cleanup`. Every field is optional; `force` needs `confirmKey`. */
 export const cleanupRequestSchema = z.strictObject({
   stopFirst: z.boolean().optional(),
+  deleteFiles: z.literal(true).optional(),
   force: z.boolean().optional(),
   confirmKey: z.string().max(300).optional(),
   tests_result: testsResultSchema.optional(),
@@ -208,8 +234,9 @@ export const cleanupRequestSchema = z.strictObject({
 export const historyEntrySchema = z.object({
   id: z.number().int().positive(),
   session_id: z.string(),
-  key: z.string(),
-  repo: z.string(),
+  key: z.string().nullable(),
+  repo: z.string().nullable(),
+  title: z.string().nullable(),
   mode: sessionModeSchema,
   provider: z.string(),
   started_at: z.string(),

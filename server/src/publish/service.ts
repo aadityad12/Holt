@@ -70,7 +70,16 @@ export type PublishOutcome = { ok: true; result: PublishResponse } | PublishFail
 
 export interface PublishServiceOptions {
   config: Pick<HoltConfig, "publish" | "owner_shell">;
-  sessions: { publishInfo(id: string): PublishSessionInfo | undefined };
+  sessions: {
+    publishInfo(id: string):
+      | PublishSessionInfo
+      | (Omit<PublishSessionInfo, "key" | "repo" | "briefingDir"> & {
+          key: string | null;
+          repo: string | null;
+          briefingDir: string | null;
+        })
+      | undefined;
+  };
   inspector: CloneInspector;
   runner: OwnerctlRunner;
   audit: AuditFn;
@@ -148,11 +157,15 @@ export class PublishService {
     if (info === undefined) {
       return { ok: false, status: 404, reason: "no such session" };
     }
+    const { key, repo, briefingDir } = info;
+    if (key === null || repo === null || briefingDir === null) {
+      return { ok: false, status: 409, reason: "publishing needs a Scout pick" };
+    }
     const contrib = this.options.contribDir ?? DEFAULT_CONTRIB_DIR;
     if (!info.dir.startsWith(`${contrib}/`)) {
       return { ok: false, status: 409, reason: "the session's clone is not in the clones folder" };
     }
-    return info;
+    return { ...info, key, repo, briefingDir };
   }
 
   private async findings(dir: string, repo: string): Promise<string[]> {

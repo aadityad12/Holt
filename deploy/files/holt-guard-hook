@@ -12,6 +12,7 @@ keep working while every session under the agent user is strictly guarded.
 
 import os
 import pwd
+import subprocess
 import sys
 
 GUARD_USER = "agent"
@@ -31,8 +32,16 @@ def should_enforce(euid: int, target_user: str = GUARD_USER) -> bool:
 def main() -> int:
     if not should_enforce(os.geteuid()):
         return 0
-    os.execv(PYTHON_BIN, [PYTHON_BIN, "-I", GUARD_SCRIPT, "--profile", "agent"])
-    return 2
+    try:
+        result = subprocess.run(
+            [PYTHON_BIN, "-I", GUARD_SCRIPT, "--profile", "agent"],
+            timeout=20,
+            env={"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/nonexistent")},
+        )
+        return 0 if result.returncode == 0 else 2
+    except (OSError, subprocess.TimeoutExpired):
+        print("Holt guard could not check the call", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

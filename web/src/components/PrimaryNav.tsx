@@ -1,5 +1,5 @@
 /**
- * The app's navigation: a rail beside the page, and on a phone a bar of the four
+ * The app's navigation: a rail beside the page, and on a phone a bar of the
  * daily pages with everything else (and the theme) behind "More".
  */
 import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -11,6 +11,7 @@ import {
   HistoryIcon,
   MoreIcon,
   PicksIcon,
+  PlusIcon,
   UsageIcon,
   WorkIcon,
 } from "./icons.js";
@@ -29,6 +30,7 @@ interface NavPage {
 
 function navPages(apps: readonly string[]): NavPage[] {
   return [
+    { to: "/new", label: "New chat", Icon: PlusIcon, daily: true },
     { to: "/", label: "Dashboard", Icon: DashboardIcon, daily: true },
     { to: "/picks", label: "Picks", Icon: PicksIcon, daily: true },
     { to: "/work", label: "Work", Icon: WorkIcon, daily: true },
@@ -51,7 +53,7 @@ function NavEntry({
 }) {
   const { pathname } = useLocation();
   const { to, label, Icon, external, also } = page;
-  const base = `nav-item${className === "" ? "" : ` ${className}`}`;
+  const base = `nav-item${to === "/new" ? " nav-new-chat" : ""}${className === "" ? "" : ` ${className}`}`;
   if (external === true) {
     return (
       <a href={to} className={base}>

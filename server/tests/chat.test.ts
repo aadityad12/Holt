@@ -9,10 +9,14 @@ import {
 } from "@holt/shared";
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { ChatModelRegistry } from "../src/chat/models.js";
+import { ChatService } from "../src/chat/service.js";
+import { loadProviders } from "../src/sessions/providers.js";
 import { revokeAllSessions } from "../src/auth/sessions.js";
 import { setExactSecrets } from "../src/redact.js";
 import { startFullApp, type FullApp } from "./boundaries/full-app.js";
-import { FakeChatProcess } from "./chat-helpers.js";
+import { FakeChatLauncher, FakeChatProcess } from "./chat-helpers.js";
+import { withSessions } from "./session-helpers.js";
 
 const ORIGIN = "https://holt.example.ts.net";
 const PHONE = "100.64.0.2";
@@ -709,5 +713,204 @@ describe("the audit log", () => {
     expect(text).not.toContain("echo hello");
     expect(text).not.toContain(ghp);
     client.ws.close();
+  });
+});
+
+describe("a standalone chat", () => {
+  const message = '  <img src=x onerror="window.hostile=true">  \nHello, agent.';
+  const opening = {
+    source: "general" as const,
+    provider: "claude",
+    model: "sonnet",
+    effort: "high" as const,
+    request_id: "66b915d8-a6d9-482b-8802-d63121ad1337",
+    message,
+  };
+
+  const providers = {
+    claude: {
+      argv: ["claude"],
+      prompt: "/contribute {key}",
+      supports_read_only: true,
+      read_only_args: [],
+    },
+    codex: { argv: ["codex"], prompt: "", supports_read_only: false, read_only_args: [] },
+  };
+
+  it("starts without Scout, keeps the first message exactly once and counts toward capacity", async () => {
+    const app = await startFullApp({ providers, sessions: { max_sessions: 2 } });
+    const { cookie } = await app.pair();
+    const post = (body: object) =>
+      app.inject({ method: "POST", url: "/api/sessions", payload: body }, cookie);
+    expect((await post({ ...opening, key: KEY })).statusCode).toBe(400);
+    expect((await post({ ...opening, model: "not-offered" })).statusCode).toBe(400);
+    expect((await post({ ...opening, message: "🪴".repeat(5000) })).statusCode).toBe(413);
+    const [made, retry] = await Promise.all([post(opening), post(opening)]);
+    expect(made.statusCode, made.body).toBe(201);
+    expect(retry.statusCode, retry.body).toBe(201);
+    expect(made.json()).toEqual(retry.json());
+    const { session } = made.json<{ session: { id: string } }>();
+    const runner = app.chat.last;
+    expect(session).toMatchObject({
+      title: '<img src=x onerror="window.hostile=true">',
+      key: null,
+      slug: null,
+      repo: null,
+      mode: "draft",
+      provider: "claude",
+      model: "sonnet",
+      effort: "high",
+      task_kind: null,
+      experiment: null,
+      status: "running",
+    });
+    expect(runner.dir).toBe(`/srv/agent/chat-workspaces/${session.id}`);
+    expect(Object.keys(runner.config.env).sort()).toEqual([
+      "HOLT_SESSION_ID",
+      "HOLT_SESSION_TOKEN",
+    ]);
+    expect(JSON.stringify(runner.config)).not.toContain(message);
+    expect(app.chat.processes).toHaveLength(1);
+    expect(runner.sent("user_message")).toEqual([{ type: "user_message", text: message }]);
+    expect(await app.inject({ url: "/api/sessions" }, cookie).then((r) => r.json())).toMatchObject({
+      sessions: [session],
+    });
+    expect(
+      app.server.db
+        .prepare("SELECT pending_message, initial_prompt_sent FROM agent_sessions")
+        .get(),
+    ).toEqual({ pending_message: null, initial_prompt_sent: 1 });
+    expect(app.clones.runner.clone).not.toHaveBeenCalled();
+    app.server.db
+      .prepare(
+        "INSERT INTO usage_events (ts, provider, model, session_id, native_session_id, dedupe_id, input_tokens) " +
+          "VALUES (?, 'claude', 'sonnet', ?, 'native', 'usage', 37)",
+      )
+      .run(Date.now(), session.id);
+    expect((await app.inject({ url: "/api/usage" }, cookie)).json()).toMatchObject({
+      by_session: [{ session_id: session.id, repo: null, key: null, input_tokens: 37 }],
+      by_project: [{ project: "General chats", input_tokens: 37 }],
+    });
+    const socket = await connect(app, cookie, session.id);
+    await socket.until((client) => client.of("replay").length === 1);
+    expect(stored(socket).filter((event) => event.type === "user_message")).toEqual([
+      expect.objectContaining({ event: { type: "user_message", text: message } }),
+    ]);
+    socket.ws.close();
+
+    const codex = {
+      ...opening,
+      provider: "codex",
+      model: "default",
+      effort: null,
+      request_id: "4f5bea76-2c92-4e39-b346-8786dc75ab21",
+    };
+    const second = await post(codex);
+    expect(second.statusCode, second.body).toBe(201);
+    expect(app.chat.last.config.command).toBe("codex");
+    expect(app.chat.last.sent("user_message")).toEqual([{ type: "user_message", text: message }]);
+    expect(app.chat.last.dir).not.toBe(runner.dir);
+    expect(
+      (await post({ ...codex, request_id: "28b0689b-7971-4f7e-82bb-2922c8ec2cde" })).statusCode,
+    ).toBe(429);
+    expect(app.logs()).not.toContain("window.hostile");
+    expect(JSON.stringify(app.audit())).not.toContain("window.hostile");
+  });
+
+  it("recovers an unclaimed first message once and leaves a claimed turn alone after restart", async () => {
+    await withSessions(async (s) => {
+      const configured = loadProviders(providers);
+      const models = new ChatModelRegistry(s.h.db, configured);
+      function boot(autoIdle: boolean) {
+        const launcher = new FakeChatLauncher();
+        launcher.autoIdle = autoIdle;
+        const chat = new ChatService({
+          db: s.h.db,
+          launcher,
+          audit: () => ({ ok: true, id: 1 }),
+          sessions: s.manager,
+          models,
+        });
+        const manager = s.restart({ chat, chatModels: models, providers: configured });
+        return { manager, chat, launcher };
+      }
+
+      const owner = { actor: "owner:phone" };
+      const first = boot(false);
+      const started = await first.manager.startGeneral(opening, owner);
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+      const id = started.session.id;
+      expect(first.launcher.last.sent("user_message")).toEqual([]);
+      first.chat.closeAll();
+
+      const recovered = boot(true);
+      await recovered.manager.recover();
+      expect(recovered.launcher.last.id).toBe(id);
+      expect(recovered.launcher.last.sent("user_message")).toEqual([
+        { type: "user_message", text: message },
+      ]);
+      expect(
+        recovered.chat.events(id).filter((event) => event.type === "user_message"),
+      ).toHaveLength(1);
+      recovered.chat.closeAll();
+
+      const after = boot(true);
+      await after.manager.recover();
+      expect(await after.manager.startGeneral(opening, owner)).toMatchObject({
+        ok: true,
+        session: { id, status: "ended" },
+      });
+      expect(after.launcher.processes).toHaveLength(0);
+    });
+  });
+
+  it("retries a failed runner start, renames by title, and archives files only on confirmation", async () => {
+    const app = await startFullApp({ providers });
+    const { cookie } = await app.pair();
+    const post = (url: string, payload: object) =>
+      app.inject({ method: "POST", url, payload }, cookie);
+    app.chat.failStart = "CLI could not connect";
+    const failed = await post("/api/sessions", opening);
+    expect(failed.statusCode).toBe(502);
+    expect(failed.body).toContain("CLI could not connect");
+    expect(app.chat.last.sent("user_message")).toEqual([]);
+    const id = app.chat.last.id;
+    app.chat.failStart = undefined;
+    expect((await post("/api/sessions", opening)).statusCode).toBe(201);
+    expect(app.chat.last.id).toBe(id);
+    expect(app.chat.last.sent("user_message")).toEqual([{ type: "user_message", text: message }]);
+
+    const title = "<b>Renamed</b>";
+    const rename = await app.inject(
+      { method: "PATCH", url: `/api/sessions/${id}`, payload: { title } },
+      cookie,
+    );
+    expect(rename.statusCode).toBe(200);
+    expect(rename.json()).toMatchObject({ session: { id, title } });
+    expect(
+      (await app.inject({ url: `/api/publish/preview?session=${id}` }, cookie)).statusCode,
+    ).toBe(409);
+    expect(app.publishRuns.inspected).toEqual([]);
+    expect((await post("/api/run-again", { session_id: id })).statusCode).toBe(400);
+    const cleanup = `/api/sessions/${id}/cleanup`;
+    expect((await post(cleanup, {})).statusCode).toBe(409);
+    expect(app.clones.runner.deleteScratch).not.toHaveBeenCalled();
+    app.clones.runner.deleteScratch.mockResolvedValueOnce("has_files");
+    const hasFiles = await post(cleanup, { stopFirst: true });
+    expect(hasFiles.statusCode).toBe(409);
+    expect(app.chat.last.stopped).toBe(true);
+    expect(app.clones.runner.deleteScratch).toHaveBeenLastCalledWith(id, false);
+    const archived = await post(cleanup, { deleteFiles: true });
+    expect(archived.statusCode, archived.body).toBe(200);
+    expect(app.clones.runner.deleteScratch).toHaveBeenLastCalledWith(id, true);
+    const { history } = archived.json<{ history: { id: number } }>();
+    expect(history).toMatchObject({ title, key: null, repo: null, transcript_available: true });
+    expect(
+      (await app.inject({ url: `/api/history/${history.id}/transcript` }, cookie)).body,
+    ).toContain("Hello, agent.");
+    expect((await post("/api/evaluations/rebuild", {})).statusCode).toBe(200);
+    expect(app.server.db.prepare("SELECT * FROM session_outcomes").all()).toEqual([]);
+    expect(JSON.stringify(app.audit())).not.toContain("Renamed");
   });
 });

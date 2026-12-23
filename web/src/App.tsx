@@ -53,6 +53,7 @@ import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
 import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
 import { UsagePage } from "./components/UsagePage.js";
+import { NewChatPage } from "./components/NewChatPage.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkSessionsList } from "./components/WorkSessionsList.js";
 import { WorkView } from "./components/WorkView.js";
@@ -202,7 +203,7 @@ function DashboardPage({
               <SessionRow
                 key={session.id}
                 session={session}
-                title={titles.get(canonicalItemKey(session.key))}
+                title={session.key === null ? undefined : titles.get(canonicalItemKey(session.key))}
               />
             ))}
           </div>
@@ -407,6 +408,7 @@ function WorkPage({
   titles,
   handleUnauthorized,
   ownerShellEnabled,
+  onSessionsChanged,
   chat = false,
 }: {
   sessions: SessionsResponse | null;
@@ -414,6 +416,7 @@ function WorkPage({
   titles: ReadonlyMap<string, string>;
   handleUnauthorized: () => void;
   ownerShellEnabled?: boolean | undefined;
+  onSessionsChanged?: () => Promise<void>;
   /** `/work/:id/chat`: renders the full-height chat page. */
   chat?: boolean;
 }) {
@@ -427,6 +430,7 @@ function WorkPage({
         onUnauthorized={handleUnauthorized}
         ownerShellEnabled={ownerShellEnabled}
         onDrop={(key) => postAction({ key, action: "unpair" })}
+        {...(onSessionsChanged === undefined ? {} : { onSessionsChanged })}
       />
     );
   }
@@ -448,13 +452,15 @@ function WorkPage({
           onUnauthorized={handleUnauthorized}
           ownerShellEnabled={ownerShellEnabled}
           onDrop={(key) => postAction({ key, action: "unpair" })}
-          renderPanel={(session) => (
-            <WorkBriefing
-              slug={session.slug}
-              mode={session.mode}
-              onUnauthorized={handleUnauthorized}
-            />
-          )}
+          renderPanel={(session) =>
+            session.slug === null ? null : (
+              <WorkBriefing
+                slug={session.slug}
+                mode={session.mode}
+                onUnauthorized={handleUnauthorized}
+              />
+            )
+          }
         />
       ) : id !== undefined ? (
         <div className="card">
@@ -817,7 +823,10 @@ function AppShell({
       activeSessionsFirstWaiting(sessions?.sessions ?? []).map((session) => ({
         id: session.id,
         to: sessionWorkPath(session),
-        title: titles.get(canonicalItemKey(session.key)) ?? session.key,
+        title:
+          session.key === null
+            ? (session.title ?? "Chat")
+            : (titles.get(canonicalItemKey(session.key)) ?? session.key),
         waiting: needsOwner(session.status),
       })),
     [sessions, titles],
@@ -1018,6 +1027,17 @@ function AppShell({
               }
             />
             <Route
+              path="/new"
+              element={
+                <NewChatPage
+                  catalog={chatModels}
+                  onPreference={handleChangeChatPreference}
+                  onStarted={refreshSessionsForPicks}
+                  onUnauthorized={handleUnauthorized}
+                />
+              }
+            />
+            <Route
               path="/work"
               element={
                 <WorkPage
@@ -1050,6 +1070,7 @@ function AppShell({
                   titles={titles}
                   handleUnauthorized={handleUnauthorized}
                   ownerShellEnabled={status?.owner_shell_enabled}
+                  onSessionsChanged={refreshSessionsForPicks}
                   chat
                 />
               }

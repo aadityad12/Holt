@@ -58,6 +58,7 @@ import {
   type ScoutSummaryResponse,
   type SessionResponse,
   type SessionsResponse,
+  type StartGeneralChatRequest,
   type StatusResponse,
   type TranscriptResponse,
   type UsageByKeyResponse,
@@ -406,7 +407,7 @@ export interface PostSessionBody {
 }
 
 export async function postSession(
-  body: PostSessionBody,
+  body: PostSessionBody | StartGeneralChatRequest,
   options: FetchStatusOptions = {},
 ): Promise<SessionResponse> {
   return apiRequest("/api/sessions", {
@@ -414,6 +415,14 @@ export async function postSession(
     json: body,
     schema: sessionResponseSchema,
     ...options,
+  });
+}
+
+export async function patchSessionTitle(id: string, title: string): Promise<SessionResponse> {
+  return apiRequest(`/api/sessions/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    json: { title },
+    schema: sessionResponseSchema,
   });
 }
 

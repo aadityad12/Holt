@@ -95,6 +95,12 @@ export function migrate(db: Db, dir: string = DEFAULT_MIGRATIONS_DIR): Migration
       throw new Error(`migration ${migration.name} is older than the applied schema version`);
     }
     db.exec(migration.sql);
+    if (
+      migration.sql.includes("-- foreign-keys-off") &&
+      db.prepare("PRAGMA foreign_key_check").get() !== undefined
+    ) {
+      throw new Error(`migration ${migration.name} violates foreign keys`);
+    }
     db.prepare("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)").run(
       migration.version,
       migration.name,
@@ -104,8 +110,13 @@ export function migrate(db: Db, dir: string = DEFAULT_MIGRATIONS_DIR): Migration
   });
 
   for (const migration of migrations) {
-    if (apply.immediate(migration)) {
-      applied.push(migration.name);
+    const rebuild = migration.sql.includes("-- foreign-keys-off");
+    const foreignKeys = rebuild && db.pragma("foreign_keys", { simple: true }) === 1;
+    if (foreignKeys) db.pragma("foreign_keys = OFF");
+    try {
+      if (apply.immediate(migration)) applied.push(migration.name);
+    } finally {
+      if (foreignKeys) db.pragma("foreign_keys = ON");
     }
   }
   return { applied, version: schemaVersion(db) };

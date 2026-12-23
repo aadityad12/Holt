@@ -507,7 +507,7 @@ export async function startServer(
       notify: (request) => {
         notifier.notifyInBackground(request);
       },
-      keyOf: (id) => sessions.get(id)?.key,
+      keyOf: (id) => sessions.get(id)?.key ?? undefined,
       respond: (approval, answer) => chat.respondPermission(approval, answer),
       canRespond: (approval) => chat.canRespond(approval),
       changed: (approval) => {
@@ -571,14 +571,14 @@ export async function startServer(
         notifier.notifyInBackground({
           kind: "unattended_warning",
           sessionId: session.id,
-          key: session.key,
+          ...(session.key === null ? {} : { key: session.key }),
         });
       },
       onFinished: (session) => {
         notifier.notifyInBackground({
           kind: "finished",
           sessionId: session.id,
-          key: session.key,
+          ...(session.key === null ? {} : { key: session.key }),
         });
       },
       onStartToFirstOutput: (observation) => {
@@ -623,7 +623,7 @@ export async function startServer(
       checks: new OwnerShellChecks({
         config: config.owner_shell,
         clones: workspaces,
-        sessionRepo: (id) => sessions.get(id)?.repo,
+        sessionRepo: (id) => sessions.get(id)?.repo ?? undefined,
         logger,
       }),
       hub: new OwnerShellHub({

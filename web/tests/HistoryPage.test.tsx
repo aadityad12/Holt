@@ -8,6 +8,7 @@ import { HistoryPage } from "../src/components/HistoryPage.js";
 const ENTRY: HistoryEntryDto = {
   id: 1,
   session_id: "holt-0123abcd",
+  title: null,
   key: "o/r#7",
   repo: "o/r",
   mode: "draft",

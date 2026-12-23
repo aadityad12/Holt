@@ -20,6 +20,9 @@ Subcommands:
                                     as agent in a clone of the workspace folder.
                                     The startup config is JSON on that input; no
                                     prompt is an argument
+    chat-start <name> <scratch>    create/open the named chat's private workspace
+    chat-cleanup <name> [--delete-files]
+                                    remove that chat's workspace after it ends
     chat-start <name> --temporary   the same for a private document run: the
                                     broker runs the document runner in an empty
                                     temporary folder of its own; the documents
@@ -84,7 +87,7 @@ USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
     "agentctl workspace-status <owner/repo> | "
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> | "
-    "agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
+    "agentctl chat-cleanup <name> [--delete-files] | agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
@@ -95,6 +98,7 @@ SUBCOMMAND = re.compile(r"[a-z][a-z0-9-]{0,31}")
 MAX_ARGS = 16
 
 WORKSPACE_ROOT = "/srv/agent/oss-contrib"
+CHAT_SCRATCH_ROOT = "/srv/agent/chat-workspaces"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 MAX_NAME_CHARS = 100
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
@@ -2025,10 +2029,8 @@ def chat_env(name: str) -> dict[str, str]:
     return env
 
 
-def exec_chat_runner(directory: str | None, name: str, *, arena: bool = False) -> None:
-    """Relay Holt's pipes to the chat broker, which starts the runner and ends its whole
-    process group when this connection closes. Nothing is run here.
-    """
+@contextlib.contextmanager
+def chat_socket():
     info = os.lstat(CHAT_BROKER)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
         raise Failure("untrusted chat broker")
@@ -2038,27 +2040,42 @@ def exec_chat_runner(directory: str | None, name: str, *, arena: bool = False) -
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
             raise Failure("unsafe chat socket directory")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(5)
             sock.connect(f"/proc/self/fd/{fd}/sock")
-            header = {"session_id": name, "arena": True} if arena else {"session_id": name, "dir": directory}
-            sock.sendall((json.dumps(header) + "\n").encode())
-            with selectors.DefaultSelector() as sel:
-                sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
-                sel.register(sock, selectors.EVENT_READ, "socket")
-                while True:
-                    for key, _ in sel.select():
-                        data = os.read(key.fileobj.fileno(), 65536)
-                        if not data:
-                            if key.data == "stdin":
-                                sock.shutdown(socket.SHUT_WR)
-                                sel.unregister(key.fileobj)
-                                continue
-                            return
-                        if key.data == "stdin": sock.sendall(data)
-                        else:
-                            sys.stdout.buffer.write(data)
-                            sys.stdout.buffer.flush()
+            sock.settimeout(None)
+            yield sock
     finally:
         os.close(fd)
+
+
+def exec_chat_runner(directory: str | None, name: str, *, arena: bool = False, scratch: bool = False) -> None:
+    """Relay Holt's pipes to the chat broker, which starts the runner and ends its whole
+    process group when this connection closes. Nothing is run here.
+    """
+    if arena:
+        header = {"session_id": name, "arena": True}
+    elif scratch:
+        header = {"session_id": name, "scratch": True}
+    else:
+        header = {"session_id": name, "dir": directory}
+    with chat_socket() as sock:
+        sock.sendall((json.dumps(header) + "\n").encode())
+        with selectors.DefaultSelector() as sel:
+            sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
+            sel.register(sock, selectors.EVENT_READ, "socket")
+            while True:
+                for key, _ in sel.select():
+                    data = os.read(key.fileobj.fileno(), 65536)
+                    if not data:
+                        if key.data == "stdin":
+                            sock.shutdown(socket.SHUT_WR)
+                            sel.unregister(key.fileobj)
+                            continue
+                        return
+                    if key.data == "stdin": sock.sendall(data)
+                    else:
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
 
 
 def cmd_chat_start(args: list[str], runner, root: str) -> int:
@@ -2066,11 +2083,14 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
         return fail("chat-start takes <name> <dir|--temporary>")
     try:
         name = session_name(args[0])
-        directory = None if args[1] == "--temporary" else session_directory(root, args[1])
+        scratch = args[1] == f"{CHAT_SCRATCH_ROOT}/{name}"
+        directory = args[1] if scratch else (
+            None if args[1] == "--temporary" else session_directory(root, args[1])
+        )
     except ArgumentError as error:
         return fail(str(error))
     check_chat_runner()
-    if directory is not None:
+    if directory is not None and not scratch:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             dir_fd = os.open(os.path.basename(directory), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
@@ -2079,7 +2099,30 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
             os.close(root_fd)
     set_no_new_privs()
     write_session_meta(name, directory, "claude")
-    exec_chat_runner(directory, name)
+    if scratch:
+        exec_chat_runner(directory, name, scratch=True)
+    else:
+        exec_chat_runner(directory, name)
+    return 0
+
+
+def cmd_chat_cleanup(args: list[str], runner, root: str) -> int:
+    if len(args) not in (1, 2) or (len(args) == 2 and args[1] != "--delete-files"):
+        return fail("chat-cleanup takes <name> [--delete-files]")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    set_no_new_privs()
+    with chat_socket() as sock:
+        sock.settimeout(25)
+        header = {"session_id": name, "delete_scratch": len(args) == 2}
+        sock.sendall((json.dumps(header) + "\n").encode())
+        with sock.makefile("rb") as response:
+            result = response.readline(64)
+    if result not in (b"deleted\n", b"has_files\n", b"busy\n"):
+        raise Failure("chat workspace cleanup failed")
+    print(result.decode().strip())
     return 0
 
 
@@ -2437,6 +2480,7 @@ COMMANDS = {
     "workspace-status": cmd_workspace_status,
     "start": cmd_start,
     "chat-start": cmd_chat_start,
+    "chat-cleanup": cmd_chat_cleanup,
     "arena-run": cmd_arena_run,
     "stop": cmd_stop,
     "list": cmd_list,

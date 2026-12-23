@@ -127,6 +127,7 @@ export function fakeClones(initial: Partial<WorkspaceStatus> & { dirty_paths?: s
   const state = { status: { ...CLEAN, ...initial } };
   const commands: string[][] = [];
   const runner = {
+    deleteScratch: vi.fn<NonNullable<AgentctlRunner["deleteScratch"]>>(async () => "deleted"),
     clone: vi.fn<AgentctlRunner["clone"]>(async () => "cloned"),
     workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) => {
       commands.push(["workspace-status", repo]);

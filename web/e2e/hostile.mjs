@@ -65,6 +65,7 @@ const session = {
   repo: "owner/repo",
   mode: "draft",
   provider: "agent-cli",
+  title: null,
   tmux_name: HOSTILE_SESSION,
   status: "running",
   started_at: "2026-12-03T00:00:00Z",
@@ -129,6 +130,7 @@ export const hostileBodies = {
       {
         id: 1,
         session_id: HOSTILE_SESSION,
+        title: null,
         key: KEY,
         repo: "owner/repo",
         mode: "draft",

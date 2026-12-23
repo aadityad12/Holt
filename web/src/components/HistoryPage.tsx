@@ -69,16 +69,18 @@ export function HistoryPage({ entries, transcript = null, error = "", onView }: 
               <li key={entry.id} className="card history-item">
                 <div className="history-head">
                   <div>
-                    <h2 className="feed-card-title">{entry.key}</h2>
+                    <h2 className="feed-card-title">{entry.title ?? entry.key ?? "Chat"}</h2>
                     <p className="feed-meta">
                       <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
-                      {entry.provider} · {entry.mode} · {formatDuration(entry.duration_seconds)}
+                      {entry.provider} · {entry.key === null ? "" : `${entry.mode} · `}
+                      {formatDuration(entry.duration_seconds)}
                       {entry.exit_code === null || entry.exit_code === 0
                         ? ""
                         : ` · exit code ${entry.exit_code}`}
                       {entry.transcript_available ? "" : " · no transcript"}
                     </p>
-                    {entry.outcome_note === "cleaned up" ? null : (
+                    {entry.outcome_note === "cleaned up" ||
+                    entry.outcome_note === "Chat archived" ? null : (
                       <p className="history-note">{entry.outcome_note}</p>
                     )}
                   </div>

@@ -573,6 +573,7 @@ step_folders() {
   # checks this again before every start.
   ensure_dir /srv/holt/tmux agent agent 700
   ensure_dir /srv/holt/chat agent agent 700
+  ensure_dir /srv/agent/chat-workspaces agent agent 700
   ensure_dir /srv/holt/usage agent agent 700
   ensure_dir /srv/holt/arena-input holt agent 2750
   ensure_dir /srv/holt/arena-logs agent agent 700

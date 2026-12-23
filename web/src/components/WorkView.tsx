@@ -187,6 +187,7 @@ export function WorkView({
     return <Navigate replace to={`/work/${encodeURIComponent(session.id)}/chat${hash}`} />;
   }
 
+  const itemKey = session?.key;
   const ownerShellHidden = (ownerShellFromSession ?? ownerShellProp) === false;
   const tabs = ownerShellHidden ? TABS.filter((t) => t.id !== "shell") : TABS;
   const tab: Tab =
@@ -304,14 +305,14 @@ export function WorkView({
                 Clean up…
               </button>
             </div>
-            {dropAsked ? (
+            {dropAsked && itemKey != null ? (
               <div className="work-actions" role="group" aria-label="Confirm drop">
                 <p>Give up {session.key}? This sends unpair to the scout.</p>
                 <button
                   type="button"
                   className="btn-primary"
                   disabled={busy}
-                  onClick={() => drop(session.key)}
+                  onClick={() => drop(itemKey)}
                 >
                   Confirm drop
                 </button>
@@ -338,10 +339,10 @@ export function WorkView({
           onClose={() => setPublishShown(false)}
         />
       ) : null}
-      {session !== null && cleanupShown ? (
+      {session !== null && itemKey != null && cleanupShown ? (
         <CleanupConfirm
           key={session.id}
-          itemKey={session.key}
+          itemKey={itemKey}
           taskKinds={taskKinds}
           initialTaskKind={session.task_kind ?? ""}
           busy={busy}

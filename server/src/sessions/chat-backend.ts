@@ -20,6 +20,8 @@ export interface ChatStartRequest {
   effort?: ChatEffort | null;
   /** First prompt sent once automatically when the runner becomes ready. */
   initialPrompt?: string;
+  /** The opening is a user message already recorded in this general chat. */
+  general?: true;
   /** Short note shown in the log for the automatic start turn. */
   initialPromptLabel?: string;
   /** The opening prompt of another provider, for a chat switched before it went out. */

@@ -134,7 +134,7 @@ class GuardHookTest(unittest.TestCase):
     def test_runs_in_isolated_mode_without_shell(self) -> None:
         source = GUARD_HOOK.read_text()
         self.assertEqual(source.splitlines()[0], "#!/usr/bin/python3 -I")
-        for banned in ["subprocess", "os.system", "os.popen", "shell=True", "eval(", "exec("]:
+        for banned in ["os.system", "os.popen", "shell=True", "eval(", "exec("]:
             with self.subTest(banned=banned):
                 self.assertNotIn(banned, source)
 
@@ -145,6 +145,21 @@ class GuardHookTest(unittest.TestCase):
         self.assertTrue(mod.should_enforce(my_uid, target_user=me))
         self.assertFalse(mod.should_enforce(my_uid + 1, target_user=me))
         self.assertTrue(mod.should_enforce(my_uid, target_user="nonexistent-holt-user-xyz"))
+
+
+    def test_guard_failure_blocks_without_any_oss_environment(self) -> None:
+        mod = load_script_module("holt_guard_hook_failure", GUARD_HOOK)
+        with tempfile.TemporaryDirectory() as directory:
+            guard = Path(directory) / "guard.py"
+            with mock.patch.object(mod, "should_enforce", return_value=True), \
+                    mock.patch.object(mod, "GUARD_SCRIPT", str(guard)), \
+                    mock.patch.dict(os.environ, {"HOME": directory}, clear=True):
+                # Python's file-not-found exit code must not reach the CLI as-is.
+                self.assertEqual(mod.main(), 2)
+                guard.write_text("import os, sys\nassert not any(k.startswith('OSS_') for k in os.environ)\nsys.exit(0)\n")
+                self.assertEqual(mod.main(), 0)
+                guard.write_text("raise RuntimeError('fixture guard failure')\n")
+                self.assertEqual(mod.main(), 2)
 
 
 class SudoersTest(unittest.TestCase):
@@ -7236,6 +7251,18 @@ class CodexGuardTest(unittest.TestCase):
             status, said = self.run_guard(event)
             self.assertEqual(status, 2, event)
             self.assertIn("pushes are done by the owner", said)
+
+    def test_general_chat_guard_with_no_contribution_environment(self) -> None:
+        root = os.environ.get("OSS_SCOUT_DIR")
+        if not root or not (Path(root) / "guard" / "guard.py").is_file():
+            self.skipTest("oss-scout checkout not found")
+        guard = Path(root) / "guard" / "guard.py"
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "HOME": str(self.dir)}, clear=True):
+            for command, expected in (("true", 0), ("git push", 2), ("gh issue create", 2)):
+                with self.subTest(command=command):
+                    event = self.event("Bash", {"command": command}, "/srv/agent/chat-workspaces/holt-abcdef12")
+                    self.assertEqual(self.run_guard(event, guard)[0], expected)
+            self.assertEqual(self.run_guard(self.event("Bash", {"command": "true"}), self.dir / "missing")[0], 2)
 
     def test_a_patch_is_checked_file_by_file_and_one_that_names_none_is_refused(self) -> None:
         patch = "*** Begin Patch\n*** Add File: a.txt\n+git push\n*** Update File: /other/b\n*** Move to: c\n*** End Patch"

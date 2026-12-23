@@ -110,6 +110,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "workspace.start": ["key", "session_id", "pair_dispatched"],
   "workspace.refused": ["key", "reason", "status"],
   "workspace.drop": ["key", "session_id", "reason"],
+  "session.rename": ["session_id"],
   "session.start": ["key", "mode", "provider", "session_id"],
   "session.refused": ["key", "reason", "status", "mode", "provider"],
   "session.stop": ["key", "session_id", "reason"],

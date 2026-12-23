@@ -9,6 +9,15 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
 - **Owner's `gh` login and SSH keys**: kept only in the separate owner Unix user's home directory (`0700`), used by the opt-in owner shell (default off; `server/src/owner-shell/checks.ts`) and by the Publish flow (#23: 12-hour cookie age, text checks, workspace `.git` audit and explicit confirmation; `server/tests/publish.test.ts`, `deploy/tests/test_publish.py`), whose `gh login` lives in `/srv/holt/owner-gh` (`0700`, the owner's; `deploy/verify-boundary.sh`).
 - **Agent CLI logins**: Claude Code and Codex credentials under the `agent` Unix user (`deploy/provision.sh`).
 - **Session terminals**: shared PTYs attached to `agent` tmux sessions and the opt-in owner shell (`server/src/terminal/hub.ts`, `server/tests/boundaries/pty.test.ts`).
+- **General chat workspaces**. The chat broker creates and opens only the directory
+  matching the session ID under `/srv/agent/chat-workspaces`. It checks ownership,
+  mode `0700` and directory type and opens without following symlinks. Only the
+  agent user can access the root. Agent processes share that Unix identity.
+  The broker refuses cleanup while a runner holds the directory and requires
+  confirmation for a nonempty directory. General chats use the draft approval
+  policy and managed guards with no Scout prompt or `OSS_*` variables. The
+  opening message travels over the chat pipe, and only session IDs are used to
+  identify general chat starts and title changes in the audit.
 - **Applier context library and drafts**. Personal Markdown documents live under `<data_dir>/applier-context` (directory `0700`, files `0600`, owned by `holt`). Postings, drafts and citations live in Holt's private SQLite database. The documents and the posting never touch the agent side's disk: for a draft, Holt sends them over the chat broker's socket to the root-owned document runner, which passes them to the CLI on standard input only, never in an argument or environment variable. The CLI runs in an empty temporary folder in `holt-chat.service`'s private `/tmp`, which the broker removes when the turn ends or the relay disconnects. Audit targets are application and run IDs, or filename HMACs keyed by a per-box secret (`<data_dir>/applier-audit.key`, `0600`). Context text, posting text and output stay out of Holt logs, chat history, ntfy and metrics; a failed run keeps only a fixed reason code (`server/tests/applier.test.ts`, `deploy/tests/test_applier.py`, `deploy/verify-boundary.sh`).
 - **SQLite database and audit log**: `/var/lib/holt/holt.db` (`0600`) and its append-only, hash-chained `audit` table (`server/src/audit.ts`, `server/tests/audit.test.ts`).
 

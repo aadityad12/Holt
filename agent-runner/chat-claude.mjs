@@ -67,6 +67,7 @@ export function buildArgs(config, run = {}) {
     "--permission-prompt-tool",
     "stdio",
   ];
+  if (config.general === true) args.push("--disable-slash-commands");
   if (config.mode === "own") args.push("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit");
   const model = "model" in run ? run.model : config.model;
   const effort = "effort" in run ? run.effort : config.effort;

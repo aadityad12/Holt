@@ -174,6 +174,7 @@ describe("the kind of a session", () => {
     repo: "o/r",
     mode: "draft",
     provider: "claude",
+    title: null,
     tmux_name: "holt-0a0a0a0a",
     status: "running",
     started_at: "t",
@@ -201,9 +202,9 @@ describe("the kind of a session", () => {
       key,
       provider: "claude",
     });
-    expect(startSessionRequestSchema.parse({ key, provider: "claude", kind: "chat" }).kind).toBe(
-      "chat",
-    );
+    expect(
+      startSessionRequestSchema.parse({ key, provider: "claude", kind: "chat" }),
+    ).toMatchObject({ kind: "chat" });
     expect(
       startSessionRequestSchema.safeParse({ key, provider: "claude", kind: "x" }).success,
     ).toBe(false);

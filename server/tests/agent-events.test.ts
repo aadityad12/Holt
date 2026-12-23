@@ -879,7 +879,7 @@ describe("real session exit notification", () => {
           notifier.notifyInBackground({
             kind: "finished",
             sessionId: session.id,
-            key: session.key,
+            ...(session.key === null ? {} : { key: session.key }),
           });
         },
       });

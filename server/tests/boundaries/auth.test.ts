@@ -95,6 +95,7 @@ const ROUTES = [
   "POST /api/publish",
   "POST /api/publish/check-text",
   "POST /api/run-again",
+  "PATCH /api/sessions/:id",
   "POST /api/sessions",
   "POST /api/sessions/:id/cleanup",
   "POST /api/sessions/:id/stop",

@@ -834,7 +834,8 @@ a.chat-key:hover {
   border-color: var(--blue);
 }
 
-.chat-composer .chat-input {
+.chat-composer .chat-input,
+.new-chat-composer .chat-input {
   display: block;
   width: 100%;
   max-height: 10rem;
@@ -1322,4 +1323,53 @@ a.chat-key:hover {
 /* The dialog has its own close button: the sheet's header one would be a second. */
 .chat-modal .publish-head > .btn-secondary {
   display: none;
+}
+
+.new-chat {
+  width: min(100%, 48rem);
+  margin-inline: auto;
+}
+
+.new-chat-composer {
+  margin-top: 1rem;
+}
+
+.new-chat-composer .chat-input {
+  width: 100%;
+  resize: vertical;
+  min-height: 7rem;
+}
+
+.new-chat-send {
+  margin-inline-start: auto;
+}
+
+.chat-header .chat-new-link {
+  display: none;
+}
+
+.chat-rename {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.chat-rename input {
+  min-width: 0;
+}
+
+.chat-rename .btn-primary {
+  justify-self: start;
+}
+
+@media (max-width: 640px) {
+  .chat-header .chat-new-link {
+    display: inline-flex;
+    width: auto;
+    gap: 0.125rem;
+    padding-inline: 0.375rem;
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+  }
 }

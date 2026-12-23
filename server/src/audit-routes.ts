@@ -262,6 +262,7 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 <style>${STYLE}</style>
 </head>
 <body>
+<a href="/new">New chat</a>
 <h1>Audit log</h1>
 <form method="get" action="/audit">
 <label>Action starts with <input name="action" value="${query.action}" maxlength="64"></label>
