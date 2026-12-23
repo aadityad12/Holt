@@ -314,7 +314,7 @@ export function toClaude(msg, pending, count) {
  * runs. Without it (a switch from another provider) it resolves once the CLI has
  * answered, and rejects with why it could not.
  * @param {any} config
- * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean }} host
+ * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void } }} host
  */
 export function createClaudeDriver(config, host) {
   const { brokered } = host;
@@ -504,6 +504,34 @@ export function createClaudeDriver(config, host) {
       }
       if (out?.type === "control_response" && answered(out.response?.request_id, out.response))
         return;
+      if (
+        host.arena &&
+        out?.type === "control_request" &&
+        out.request?.subtype === "can_use_tool" &&
+        out.request.tool_name === "AskUserQuestion" &&
+        Array.isArray(out.request.input?.questions)
+      ) {
+        const questions = out.request.input.questions.slice(0, 20);
+        const answer = host.arena.answer;
+        const answers = Object.fromEntries(
+          questions
+            .filter((item) => typeof item?.question === "string")
+            .map((item) => [item.question, answer]),
+        );
+        write({
+          type: "control_response",
+          response: {
+            subtype: "success",
+            request_id: out.request_id,
+            response: { behavior: "allow", updatedInput: { ...out.request.input, answers } },
+          },
+        });
+        host.arena.questions(Object.keys(answers).length);
+        return;
+      }
+      if (out?.type === "result" && String(out.terminal_reason).startsWith("aborted")) {
+        host.arena?.stopped();
+      }
       // Every turn begins with this, also one the CLI starts by itself.
       if (out?.type === "system" && out.subtype === "init") turn = true;
       const events = mapLine(out, pending, cli);

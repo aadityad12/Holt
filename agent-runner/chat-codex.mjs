@@ -265,7 +265,7 @@ function groupOf(pid) {
 /**
  * One codex app server for a chat.
  * @param {any} config
- * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean }} host
+ * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void } }} host
  * @param {{ guard?: string; hookCommand?: string }} [paths] Tests only.
  */
 export function createCodexDriver(config, host, paths = {}) {
@@ -368,6 +368,7 @@ export function createCodexDriver(config, host, paths = {}) {
     turn = undefined;
     cancelAsked();
     items.clear();
+    if (status === "interrupted") host.arena?.stopped();
     if (status === "failed") {
       const unauthorized = error?.codexErrorInfo === "unauthorized";
       emit({
@@ -644,7 +645,16 @@ export function createCodexDriver(config, host, paths = {}) {
     } else if (method === "mcpServer/elicitation/request") {
       send({ id: rpcId, result: { action: "decline", content: null, _meta: null } });
     } else if (method === "item/tool/requestUserInput") {
-      send({ id: rpcId, result: { answers: {} } });
+      const arena = host.arena;
+      const questions =
+        arena && Array.isArray(params?.questions) ? params.questions.slice(0, 20) : [];
+      const answers = Object.fromEntries(
+        questions
+          .filter((item) => typeof item?.id === "string")
+          .map((item) => [item.id, { answers: [arena?.answer] }]),
+      );
+      send({ id: rpcId, result: { answers } });
+      arena?.questions(Object.keys(answers).length);
     } else if (method === "execCommandApproval" || method === "applyPatchApproval") {
       send({ id: rpcId, result: { decision: "denied" } });
     } else {
@@ -684,7 +694,10 @@ export function createCodexDriver(config, host, paths = {}) {
       HOLT_CHAT_MARK: mark,
       ...config.env,
     };
-    child = spawn(config.command, APP_SERVER_ARGS, {
+    const args = host.arena
+      ? [...APP_SERVER_ARGS, "-c", "features.default_mode_request_user_input=true"]
+      : APP_SERVER_ARGS;
+    child = spawn(config.command, args, {
       cwd,
       env,
       detached: !host.brokered,
@@ -808,7 +821,7 @@ export function createCodexDriver(config, host, paths = {}) {
     spawnServer();
     await rpc("initialize", {
       clientInfo: { name: "holt", title: "Holt", version: "1.0.0" },
-      capabilities: { experimentalApi: false, requestAttestation: false },
+      capabilities: { experimentalApi: host.arena !== undefined, requestAttestation: false },
     });
     send({ method: "initialized" });
     const account = await rpc("account/read", { refreshToken: false });
@@ -844,7 +857,7 @@ export function createCodexDriver(config, host, paths = {}) {
       effort: run.effort ?? null,
     };
     // A saved effort the model no longer has is dropped; a model it no longer has is said.
-    if (choiceProblem(choice) !== undefined) choice = { ...choice, effort: null };
+    if (!host.arena && choiceProblem(choice) !== undefined) choice = { ...choice, effort: null };
     const problem = choiceProblem(choice);
     if (problem !== undefined) throw new Error(problem);
     return { resumed: await open(run.resume) };

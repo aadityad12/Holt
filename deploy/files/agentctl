@@ -2025,7 +2025,7 @@ def chat_env(name: str) -> dict[str, str]:
     return env
 
 
-def exec_chat_runner(directory: str | None, name: str) -> None:
+def exec_chat_runner(directory: str | None, name: str, *, arena: bool = False) -> None:
     """Relay Holt's pipes to the chat broker, which starts the runner and ends its whole
     process group when this connection closes. Nothing is run here.
     """
@@ -2039,7 +2039,8 @@ def exec_chat_runner(directory: str | None, name: str) -> None:
             raise Failure("unsafe chat socket directory")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.connect(f"/proc/self/fd/{fd}/sock")
-            sock.sendall((json.dumps({"session_id": name, "dir": directory}) + "\n").encode())
+            header = {"session_id": name, "arena": True} if arena else {"session_id": name, "dir": directory}
+            sock.sendall((json.dumps(header) + "\n").encode())
             with selectors.DefaultSelector() as sel:
                 sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
                 sel.register(sock, selectors.EVENT_READ, "socket")
@@ -2079,6 +2080,19 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
     set_no_new_privs()
     write_session_meta(name, directory, "claude")
     exec_chat_runner(directory, name)
+    return 0
+
+
+def cmd_arena_run(args: list[str], runner, root: str) -> int:
+    if len(args) != 1:
+        return fail("arena-run takes <name>")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    set_no_new_privs()
+    write_session_meta(name, "/workspace", "arena")
+    exec_chat_runner(None, name, arena=True)
     return 0
 
 
@@ -2423,6 +2437,7 @@ COMMANDS = {
     "workspace-status": cmd_workspace_status,
     "start": cmd_start,
     "chat-start": cmd_chat_start,
+    "arena-run": cmd_arena_run,
     "stop": cmd_stop,
     "list": cmd_list,
     "status": cmd_status,

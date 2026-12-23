@@ -98,7 +98,9 @@ Run these from a checkout of the repository on the mini PC.
    ```bash
    pnpm install --frozen-lockfile
    pnpm -r build
-   sudo rsync -a --delete --chown=root:root --exclude /.git ./ /opt/holt/app/
+   sudo install -d -o root -g holt -m 0750 /opt/holt/app/arena
+   sudo rsync -a --delete --chown=root:root --exclude /.git --exclude /arena/ ./ /opt/holt/app/
+   sudo rsync -a --delete --chown=root:holt --chmod='D750,Fu=rwX,Fg=rX,Fo=' arena/ /opt/holt/app/arena/
    ```
 
 4. Create the three credential files. The GitHub clicks, the file modes and

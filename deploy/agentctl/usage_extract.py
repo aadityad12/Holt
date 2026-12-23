@@ -1059,6 +1059,13 @@ def read_session_usage(
         resolved_hook = hook_dir or os.path.join(home_dir, ".claude", "holt-sessions")
         resolved_codex = codex_dir or os.path.join(home_dir, ".codex", "sessions")
 
+        if meta.get("provider") == "arena":
+            arena = os.path.join("/srv/holt/arena-logs", f"holt-{id8}")
+            resolved_claude = os.path.join(arena, "projects")
+            resolved_codex = os.path.join(arena, "sessions")
+            # Arena's project path is local to its sandbox; no terminal hint applies.
+            resolved_hook = ""
+
         stored = _read_cursor_state(state_dir_fd, id8)
         token_matches = bool(cursor) and isinstance(stored, dict) and stored.get("token") == cursor
         raw_prev_files = (

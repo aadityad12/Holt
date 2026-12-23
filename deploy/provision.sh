@@ -574,6 +574,8 @@ step_folders() {
   ensure_dir /srv/holt/tmux agent agent 700
   ensure_dir /srv/holt/chat agent agent 700
   ensure_dir /srv/holt/usage agent agent 700
+  ensure_dir /srv/holt/arena-input holt agent 2750
+  ensure_dir /srv/holt/arena-logs agent agent 700
   # Raw terminal transcripts. agent owns them (0700) so holt cannot read the
   # text; Holt receives a copy only through `agentctl export-transcript`.
   # Not under /home/agent: holt.service has ProtectHome=yes, and that command
@@ -666,6 +668,9 @@ step_bridge() {
   done
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
   ensure_file "$REPO_ROOT/agent-runner/private-document.mjs" /usr/local/libexec/holt/agent-document-runner root root 0755
+  cmp -s "$FILES_DIR/arena_broker.py" /usr/local/libexec/holt/arena_broker.py || CHAT_BROKER_CHANGED=1
+  ensure_file "$FILES_DIR/arena_broker.py" /usr/local/libexec/holt/arena_broker.py root root 0644
+  ensure_file "$REPO_ROOT/agent-runner/arena-runner.mjs" /usr/local/libexec/holt/arena-runner.mjs root root 0644
   cmp -s "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" || CHAT_BROKER_CHANGED=1
   ensure_file "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" root root 0755
   # The Claude Code hook of the agent sessions (managed settings name it, below):
