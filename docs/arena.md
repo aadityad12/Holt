@@ -200,7 +200,7 @@ A match runs one task version against two or more recipe versions for `N` repeat
 - **Shared session limit:** Active Arena runs count toward `sessions.max_sessions` alongside Work sessions and Applier drafts. When capacity is full, queued Arena runs wait for a free slot rather than exceeding the limit.
 - **Cancel and restart:** Cancelling a match aborts active runs and marks queued and active runs `cancelled`. After a server restart, any match or run left in progress becomes `interrupted`; it is never silently repeated and never counted as passed or failed.
 - **Database storage (`0019_arena.sql`):** `arena_matches` and `arena_runs` store only ids, version hashes, accounts, timings, check results, question/stop counts, and limit readings — never prompt text, instructions, transcripts, or agent output.
-- **No runner configured:** When Holt starts without an `ArenaRunner`, all read endpoints and recipe edits still work, while `POST /api/arena/matches` refuses with `503`.
+- **No runner configured:** Holt sets up the runner in production only (`NODE_ENV=production`, which the systemd unit sets). Without it, all read endpoints and recipe edits still work, while `POST /api/arena/matches` refuses with `503`.
 
 ### Estimate confirmation
 

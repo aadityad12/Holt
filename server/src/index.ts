@@ -1,3 +1,4 @@
+import { createArenaAgentRunner } from "./arena/agent-runner.js";
 import {
   ConfigError,
   EXIT_CONFIG,
@@ -153,13 +154,18 @@ export async function runServer(options: RunServerOptions): Promise<void> {
 /**
  * How the real process starts the server. `HOLT_SCOUT_BACKGROUND=0` turns off
  * the periodic scout sync and runs poll, for tests and local development. It is
- * ignored when `NODE_ENV` is `production`.
+ * ignored when `NODE_ENV` is `production`. Arena matches need the installed
+ * broker and login, so they can only be started in production.
  */
 export function entrypointStartOptions(env: NodeJS.ProcessEnv): StartOptions {
+  const production = env["NODE_ENV"] === "production";
   return {
     env,
     requireCredentials: true,
-    startBackground: env["NODE_ENV"] === "production" || env["HOLT_SCOUT_BACKGROUND"] !== "0",
+    startBackground: production || env["HOLT_SCOUT_BACKGROUND"] !== "0",
+    ...(production
+      ? { createArenaRunner: (providers) => createArenaAgentRunner({ providers }) }
+      : {}),
   };
 }
 
