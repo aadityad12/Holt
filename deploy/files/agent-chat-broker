@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Private per-connection chat process broker, run only by holt-chat.service."""
+import importlib.util
 import json
 import os
 import re
@@ -22,6 +23,19 @@ RUNNER_MODULES = ('chat-common.mjs', 'chat-claude.mjs', 'chat-codex.mjs')
 DOCUMENT_RUNNER = '/usr/local/libexec/holt/agent-document-runner'
 WORKSPACES = '/tmp'
 TRUSTED_UID = 0
+
+ARENA_MODULE = '/usr/local/libexec/holt/arena_broker.py'
+arena = None
+
+def load_arena():
+    info = os.lstat(ARENA_MODULE)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != TRUSTED_UID or info.st_mode & 0o022:
+        raise ValueError('untrusted Arena broker')
+    spec = importlib.util.spec_from_file_location('arena_broker', ARENA_MODULE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 def checked_directory(path):
     if not isinstance(path, str) or not path.startswith(ROOT + '/'):
@@ -49,6 +63,11 @@ def handle(conn):
         msg = json.loads(header)
         if not isinstance(msg, dict) or not re.fullmatch(r'holt-[0-9a-f]{8}', str(msg.get('session_id', ''))):
             raise ValueError('bad session')
+        if set(msg) == {'session_id', 'arena'} and msg['arena'] is True:
+            if arena is None:
+                raise ValueError('Arena is unavailable')
+            arena.handle(conn, msg['session_id'])
+            return
         private = 'dir' in msg and msg['dir'] is None
         runner = DOCUMENT_RUNNER if private else RUNNER
         needed = [runner]
@@ -117,6 +136,13 @@ def handle(conn):
                 conn.close()
 
 def main():
+    global arena
+    try:
+        module = load_arena()
+        module.sweep()
+        arena = module
+    except Exception:
+        print('Arena broker unavailable', file=sys.stderr, flush=True)
     fd = os.open(SOCKET_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     info = os.fstat(fd)
     if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
