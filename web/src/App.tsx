@@ -42,6 +42,7 @@ import {
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
 import { ChatPage } from "./components/ChatPage.js";
+import { EvaluationsPage } from "./components/EvaluationsPage.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
@@ -1030,6 +1031,10 @@ function AppShell({
             <Route
               path="/usage/limits"
               element={<LimitsPage onUnauthorized={handleUnauthorized} />}
+            />
+            <Route
+              path="/evaluations"
+              element={<EvaluationsPage onUnauthorized={handleUnauthorized} />}
             />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>

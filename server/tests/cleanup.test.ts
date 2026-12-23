@@ -57,6 +57,33 @@ describe("POST /api/sessions/:id/cleanup", () => {
       expect(results.map((result) => result.statusCode).sort()).toEqual([200, 409]);
     });
   });
+  it("records allowed owner annotations and refuses malformed or unconfigured inputs", async () => {
+    await withSessions(
+      async (s) => {
+        const { id } = await stopped(s);
+        expect((await s.get(`/api/sessions/${id}`)).json()).toMatchObject({
+          evaluation_task_kinds: ["qa"],
+        });
+        for (const body of [
+          { tests_result: "green" },
+          { task_kind: "test" },
+          { task_kind: ["sk", "example"].join("-") },
+        ]) {
+          expect((await s.cleanup(id, body)).statusCode).toBe(400);
+        }
+        expect((await s.cleanup(id, { tests_result: "not_run", task_kind: "qa" })).statusCode).toBe(
+          200,
+        );
+        expect(
+          s.h.db
+            .prepare("SELECT tests_result, task_kind FROM session_history WHERE session_id = ?")
+            .get(id),
+        ).toEqual({ tests_result: "not_run", task_kind: "qa" });
+      },
+      { taskKinds: ["qa"] },
+    );
+  });
+
   it("refuses a running session", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY, { status: "merged" });

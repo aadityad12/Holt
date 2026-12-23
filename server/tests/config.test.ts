@@ -106,6 +106,7 @@ describe("config parsing", () => {
         ownerctl_path: "/usr/local/libexec/holt/ownerctl",
       },
       providers: {},
+      evaluations: { task_kinds: ["bugfix", "test", "docs", "build", "refactor", "feature"] },
     });
   });
 
@@ -700,5 +701,18 @@ describe("[sessions] briefings_dir", () => {
       'public_origin = "https://holt.example.ts.net"\n[sessions]\nbriefings_dir = "/srv/agent/briefings"',
     );
     expect(config.sessions.briefings_dir).toBe("/srv/agent/briefings");
+  });
+});
+
+describe("evaluation task kinds", () => {
+  it("accepts a configured list and rejects duplicates and unsafe names", () => {
+    const config = (values: string[]) => `${VALID}
+[evaluations]
+task_kinds = ${JSON.stringify(values)}
+`;
+    expect(accepted(config(["support", "qa"])).evaluations.task_kinds).toEqual(["support", "qa"]);
+    for (const values of [[], ["qa", "qa"], ["QA"], [["sk", "example"].join("-")]]) {
+      expect(problemsOf(config(values)).join(" ")).toContain("evaluations.task_kinds");
+    }
   });
 });

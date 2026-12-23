@@ -2,7 +2,7 @@
  * Rows written when a session is cleaned up, newest first, and the plain text
  * of a stored transcript.
  */
-import type { HistoryEntryDto } from "@holt/shared";
+import type { HistoryEntryDto, TestsResult } from "@holt/shared";
 import type { Db } from "../db.js";
 import { archiveExists, readTranscriptArchive } from "./archive.js";
 
@@ -38,6 +38,8 @@ export interface HistoryInsert {
   exitCode: number | null;
   archivePath: string | null;
   outcomeNote: string;
+  testsResult?: TestsResult | undefined;
+  taskKind?: string | undefined;
 }
 
 export class HistoryStore {
@@ -61,8 +63,8 @@ export class HistoryStore {
       .prepare(
         "INSERT INTO session_history " +
           "(session_id, key, repo, mode, provider, started_at, ended_at, exit_code, " +
-          "archive_path, outcome_note, created_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING " +
+          "archive_path, outcome_note, created_at, tests_result, task_kind) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING " +
           COLUMNS,
       )
       .get(
@@ -77,6 +79,8 @@ export class HistoryStore {
         row.archivePath,
         row.outcomeNote,
         createdAt,
+        row.testsResult ?? "unknown",
+        row.taskKind ?? null,
       ) as HistoryRow;
     return inserted;
   }

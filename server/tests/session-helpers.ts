@@ -208,6 +208,7 @@ export interface SessionSetupOptions {
   isAgentRequest?: SessionServices["isAgentRequest"];
   clones?: Partial<WorkspaceStatus>;
   revokeHookToken?: (sessionId: string) => Promise<void>;
+  taskKinds?: readonly string[];
 }
 
 /** Writes a briefing folder the way the scout does, with files that must not be exported. */
@@ -396,6 +397,7 @@ export async function withSessions(
           audit,
           archiveDir,
           now,
+          ...(options.taskKinds === undefined ? {} : { taskKinds: options.taskKinds }),
           ...(options.revokeHookToken === undefined
             ? {}
             : { revokeHookToken: options.revokeHookToken }),
@@ -404,6 +406,7 @@ export async function withSessions(
           manager,
           cleanup,
           history,
+          ...(options.taskKinds === undefined ? {} : { evaluationTaskKinds: options.taskKinds }),
           ...(options.isAgentRequest === undefined
             ? {}
             : { isAgentRequest: options.isAgentRequest }),

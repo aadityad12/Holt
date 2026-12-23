@@ -16,6 +16,8 @@
 import { rm } from "node:fs/promises";
 import {
   ACTIVE_SESSION_STATUSES,
+  DEFAULT_TASK_KINDS,
+  type CleanupRequest,
   isActiveSessionStatus,
   slugOfKey,
   type HistoryEntryDto,
@@ -25,6 +27,7 @@ import {
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import type { ActionDispatcher } from "../dispatch/dispatcher.js";
+import { evaluationName } from "../eval/fields.js";
 import { redactText } from "../redact.js";
 import type { AgentctlRunner } from "../workspaces/agentctl.js";
 import { writeTranscriptArchive } from "./archive.js";
@@ -55,12 +58,6 @@ const MAX_WARNING = 120;
 /** Keeps the audit `detail` under its cap. */
 const MAX_AUDIT_WARNINGS = 400;
 
-export interface CleanupRequest {
-  stopFirst?: boolean | undefined;
-  force?: boolean | undefined;
-  confirmKey?: string | undefined;
-}
-
 export type CleanupOutcome =
   { ok: true; history: HistoryEntryDto } | { ok: false; status: SessionErrorStatus; error: string };
 
@@ -87,6 +84,8 @@ type StatusReport = WorkspaceStatus & { dirty_paths?: readonly string[] };
 
 interface PerformOptions {
   force: boolean;
+  testsResult: CleanupRequest["tests_result"];
+  taskKind: CleanupRequest["task_kind"];
   /** Another active session holds the project: leave the clone and the item alone. */
   shared: boolean;
   /** The tmux session of an exited session may still hold a dead pane. */
@@ -112,6 +111,7 @@ export interface SessionCleanupOptions {
   exporter: Pick<BriefingExporter, "discard">;
   audit: AuditFn;
   archiveDir: string;
+  taskKinds?: readonly string[];
   /** Optional. Issue #18 sets this so cleanup revokes the session's hook token. */
   revokeHookToken?: HookTokenRevoker;
   now?: () => number;
@@ -259,6 +259,15 @@ export class SessionCleanup {
       return this.refuse(row, context, 400, "type the item's exact key to force clean up", true);
     }
 
+    const taskKind = request.task_kind;
+    if (
+      taskKind !== undefined &&
+      (!evaluationName.safeParse(taskKind).success ||
+        !(this.options.taskKinds ?? DEFAULT_TASK_KINDS).includes(taskKind))
+    ) {
+      return this.refuse(row, context, 400, "choose a configured task kind", force);
+    }
+
     let current = row;
     const wasActive = isActiveSessionStatus(current.status);
     if (wasActive) {
@@ -314,6 +323,8 @@ export class SessionCleanup {
       return await this.perform(current, status, context, {
         force,
         shared,
+        testsResult: request.tests_result,
+        taskKind,
         // Stopping an active session ended its tmux session already.
         stopTmux: !wasActive,
         warnings,
@@ -505,6 +516,8 @@ export class SessionCleanup {
         exitCode: row.exit_code,
         archivePath: archived,
         outcomeNote: note,
+        testsResult: options.testsResult,
+        taskKind: options.taskKind,
       } satisfies HistoryInsert);
       committed = true;
       // The chat events of the session (already cleaned of credentials) go with its clone.

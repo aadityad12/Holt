@@ -2281,3 +2281,30 @@ a {
 .applier-flagged {
   overflow-wrap: anywhere;
 }
+
+.evaluations-page,
+.evaluations-page .card {
+  min-width: 0;
+}
+
+.evaluations-page .theme-switch,
+.evaluation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.evaluations-page .usage-table th,
+.evaluations-page .usage-table td {
+  vertical-align: top;
+}
+
+.evaluation-sample,
+.evaluation-limits {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.evaluation-limits {
+  margin-top: 1rem;
+}

@@ -38,6 +38,8 @@ const ROUTES = [
   "GET /api/applier/context",
   "GET /api/audit",
   "GET /api/chat/models",
+  "GET /api/evaluations",
+  "GET /api/evaluations.csv",
   "GET /api/history",
   "GET /api/history/:id/transcript",
   "GET /api/owner-shell",
@@ -72,6 +74,7 @@ const ROUTES = [
   "POST /api/actions",
   "POST /api/actions/check-text",
   "POST /api/approvals/:id",
+  "POST /api/evaluations/rebuild",
   "POST /api/pair",
   "POST /api/publish",
   "POST /api/publish/check-text",
@@ -212,6 +215,8 @@ describe("the Origin rule", () => {
     // Every GET that serves private data and asks `refuseForeignOrigin`.
     const privateGets = [
       "/api/chat/models",
+      "/api/evaluations",
+      "/api/evaluations.csv",
       "/api/scout",
       "/api/scout/item/:slug",
       "/api/sessions",
