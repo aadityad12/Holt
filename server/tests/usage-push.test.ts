@@ -309,6 +309,21 @@ describe("devices", () => {
     expect(queryLimits(h.db, catalog, h.clock.now).devices?.map((device) => device.recent)).toEqual(
       [false, true],
     );
+    // A revoked device is no longer waited for, but one whose session ran out is.
+    h.db
+      .prepare("UPDATE sessions SET revoked_at = ? WHERE device_label = 'desk'")
+      .run("2026-12-20");
+    expect(queryLimits(h.db, catalog, h.clock.now).devices?.map((device) => device.label)).toEqual([
+      "laptop",
+    ]);
+    h.clock.now += 100 * 24 * 60 * 60 * 1000;
+    expect(queryLimits(h.db, catalog, h.clock.now).devices).toMatchObject([
+      { label: "laptop", recent: false },
+    ]);
+    h.db
+      .prepare("UPDATE sessions SET revoked_at = ? WHERE device_label = 'laptop'")
+      .run("2027-03-30");
+    expect(queryLimits(h.db, catalog, h.clock.now).devices).toEqual([]);
   });
 });
 

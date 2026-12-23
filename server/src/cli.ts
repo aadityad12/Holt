@@ -656,12 +656,6 @@ function openExisting(
 }
 
 /**
- * Prints a new pairing code once, grouped (7K3M-Q9XD-4HTA), and the pairing
- * URL. Only its digest is stored. Refuses when no owner login is configured,
- * because sign-in would refuse every request anyway, and when the audit row
- * cannot be written (no code is created then).
- */
-/**
  * The grant of `pair [--scope usage:push --label <name>]`, or undefined when the
  * command line is not right. `--label` goes with `--scope usage:push` only.
  */
@@ -687,6 +681,12 @@ function parsePairArgs(args: readonly string[]): PairingGrant | undefined {
   return { scope: "usage:push", deviceLabel: values.label };
 }
 
+/**
+ * Prints a new pairing code once, grouped (7K3M-Q9XD-4HTA), and the pairing
+ * URL. Only its digest is stored. Refuses when no owner login is configured,
+ * because sign-in would refuse every request anyway, and when the audit row
+ * cannot be written (no code is created then).
+ */
 function runPair(io: CliIo, grant: PairingGrant): number {
   if (grant.scope === "usage:push" && !isPushDeviceLabel(grant.deviceLabel)) {
     io.stderr.write(

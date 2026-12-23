@@ -130,6 +130,19 @@ export function listUsageDevices(db: Db, nowMs: number): UsageDevicesResponse {
       sessions.set(session.device_label, session.last_seen_at);
     }
   }
+  // Labels whose newest session the owner revoked, as opposed to one that expired.
+  const revoked = new Set(
+    (
+      db
+        .prepare(
+          "SELECT device_label, revoked_at, max(id) FROM sessions WHERE scope = 'usage:push' " +
+            "GROUP BY device_label",
+        )
+        .all() as { device_label: string; revoked_at: string | null }[]
+    )
+      .filter((row) => row.revoked_at !== null)
+      .map((row) => row.device_label),
+  );
   const devices = new Map<string, UsageDevice>();
   const stale = (lastPush: string | null) =>
     lastPush === null || nowMs - Date.parse(lastPush) > USAGE_PUSH_RULES.staleAfterMs;
@@ -137,6 +150,7 @@ export function listUsageDevices(db: Db, nowMs: number): UsageDevicesResponse {
     devices.set(row.label, {
       ...row,
       paired: sessions.has(row.label),
+      revoked: revoked.has(row.label) && !sessions.has(row.label),
       last_seen_at: sessions.get(row.label) ?? null,
       rows: rows.get(row.label) ?? 0,
       stale: stale(row.last_push_at),
@@ -147,6 +161,7 @@ export function listUsageDevices(db: Db, nowMs: number): UsageDevicesResponse {
     devices.set(label, {
       label,
       paired: true,
+      revoked: false,
       last_seen_at: lastSeen,
       first_push_at: null,
       last_push_at: null,

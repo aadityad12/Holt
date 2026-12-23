@@ -13,6 +13,7 @@ afterEach(() => {
 
 const device = {
   paired: true,
+  revoked: false,
   last_seen_at: "2026-12-20T11:00:00.000Z",
   first_push_at: "2026-12-01T09:00:00.000Z",
   last_push_at: "2026-12-20T11:00:00.000Z",
@@ -41,16 +42,18 @@ describe("usage devices page", () => {
       devices: [
         { ...device, label: "desk", last_push_at: null, pushes: 0, rows: 0, stale: true },
         { ...device, label: "laptop" },
+        { ...device, label: "old", paired: false, revoked: true, stale: true },
       ],
     });
     const table = await screen.findByRole("table");
     const rows = within(table).getAllByRole("row");
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     expect(within(rows[1]!).getByText("desk")).toBeTruthy();
     expect(within(rows[1]!).getByText("never")).toBeTruthy();
     expect(within(rows[2]!).getByText("laptop")).toBeTruthy();
     expect(within(rows[2]!).getByText("1,180")).toBeTruthy();
     expect(within(rows[2]!).getByText("1,230")).toBeTruthy();
+    expect(within(rows[3]!).getByText("revoked")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toMatch(/No import for 24 hours: desk\./);
   });
 

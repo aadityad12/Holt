@@ -183,6 +183,7 @@ sends what is new, and exits.
 - `--dry-run` prints each request body that would be sent, one per line. It
   sends nothing, needs no network or pairing, and changes no file.
 - `--since 14d` (or `12h`, or a date such as `2026-12-01`) skips older records.
+  Skipped records are not sent by later runs either.
 - `--once` sends at most one request.
 - `--show-schema` prints the allowed fields.
 
@@ -270,7 +271,7 @@ On Linux, add a cron line with `crontab -e`:
 `GET /api/usage/devices`, and the **Devices** page at `/usage/devices`, list
 each device label, whether its session is live, its last push, the rows it
 sent and the rows stored under its label. A device that has not pushed for 24
-hours is flagged. The subscription limits page reads the same list: a device
+hours is flagged, unless you revoked it. The subscription limits page reads the same list: a device
 that pushed in the last 24 hours replaces "mini PC only" with "mini PC and
 <label>", and estimates can reach high confidence only while every known
 device pushed recently.

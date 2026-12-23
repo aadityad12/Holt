@@ -569,15 +569,17 @@ export function queryMonthlyValue(
 
 /**
  * The devices that push usage (#36), and whether every one of them pushed
- * recently. With no such device Holt can't tell whether usage happened
+ * recently. A revoked device counts only while its last push is recent. With no such device Holt can't tell whether usage happened
  * elsewhere, so the answer is false.
  */
 function pushDevices(db: Db, now: number): NonNullable<LimitsResponse["devices"]> {
-  return listUsageDevices(db, now).devices.map((device) => ({
-    label: device.label,
-    last_push_at: device.last_push_at,
-    recent: !device.stale,
-  }));
+  return listUsageDevices(db, now)
+    .devices.filter((device) => !(device.revoked && device.stale))
+    .map((device) => ({
+      label: device.label,
+      last_push_at: device.last_push_at,
+      recent: !device.stale,
+    }));
 }
 
 export function queryLimits(db: Db, catalog: PriceCatalog, now: number): LimitsResponse {

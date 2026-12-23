@@ -27,7 +27,7 @@ function DeviceRow({ device }: { device: UsageDevice }) {
   return (
     <tr>
       <td>{device.label}</td>
-      <td>{device.paired ? "paired" : "signed out"}</td>
+      <td>{device.paired ? "paired" : device.revoked ? "revoked" : "signed out"}</td>
       <td>
         <time dateTime={device.last_push_at ?? undefined}>{when(device.last_push_at)}</time>
       </td>
@@ -73,7 +73,7 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
     };
   }, [loadDevices, onUnauthorized]);
 
-  const stale = data?.devices.filter((device) => device.stale) ?? [];
+  const stale = data?.devices.filter((device) => device.stale && !device.revoked) ?? [];
 
   return (
     <section aria-labelledby="usage-devices-heading">

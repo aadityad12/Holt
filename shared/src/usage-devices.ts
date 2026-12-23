@@ -25,6 +25,8 @@ export const usageDeviceSchema = z.object({
   label: z.string(),
   /** A live `usage:push` session holds this label. */
   paired: z.boolean(),
+  /** The owner revoked its session, so no more pushes are expected. */
+  revoked: z.boolean(),
   last_seen_at: z.string().nullable(),
   first_push_at: z.string().nullable(),
   last_push_at: z.string().nullable(),
