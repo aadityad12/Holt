@@ -372,8 +372,39 @@ a.chat-key:hover {
 }
 
 .chat-empty {
-  padding: 3rem 0;
+  padding: 3rem 0 1rem;
   font-size: 0.9375rem;
+}
+
+.chat-starters {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.chat-starter {
+  appearance: none;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.chat-starter:hover {
+  border-color: var(--blue);
+}
+
+.chat-starter:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
 .chat-note {

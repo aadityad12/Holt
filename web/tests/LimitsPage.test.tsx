@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LimitsResponse, LimitWindowView } from "@holt/shared";
 import { App } from "../src/App.js";
-import { LimitWindowCard } from "../src/components/LimitsPage.js";
+import { coverageLabel, LimitWindowCard } from "../src/components/LimitsPage.js";
 
 const now = Date.parse("2026-12-17T10:00:00Z");
 const emptyEstimate = {
@@ -85,6 +85,23 @@ describe("subscription limits page", () => {
     expect(
       within(models.closest("section")!).getByRole("rowheader", { name: "fictional-sonnet" }),
     ).toBeTruthy();
+  });
+
+  it("drops the mini PC only notice for a device that pushed recently", () => {
+    expect(coverageLabel(undefined)).toBe("mini PC only");
+    expect(coverageLabel([{ label: "laptop", last_push_at: null, recent: false }])).toBe(
+      "mini PC only",
+    );
+    const devices = [
+      { label: "laptop", last_push_at: "2026-12-17T09:00:00.000Z", recent: true },
+      { label: "desk", last_push_at: "2026-12-10T09:00:00.000Z", recent: false },
+    ];
+    expect(coverageLabel(devices)).toBe("mini PC and laptop");
+    render(<LimitWindowCard view={windowView()} unit="tokens" coverage={coverageLabel(devices)} />);
+    expect(screen.queryByText(/mini PC only/i)).toBeNull();
+    expect(screen.getByText(/Rolling 5h.*mini PC and laptop/)).toBeTruthy();
+    const models = screen.getByRole("heading", { name: "Which model goes furthest" });
+    expect(within(models.closest("section")!).getByText(/Mini PC and laptop\./)).toBeTruthy();
   });
 
   it.each([false, true])(

@@ -263,6 +263,19 @@ export function pendingStateForKey(
   return undefined;
 }
 
+/** Headlines of the scout's items by canonical key, so a session shows what it is about. */
+export function headlinesByKey(
+  inbox: readonly { items: readonly InboxItem[] }[],
+): ReadonlyMap<string, string> {
+  return new Map(
+    inbox.flatMap(({ items }) =>
+      items
+        .filter((item) => item.key !== "")
+        .map((item) => [canonicalItemKey(item.key), itemHeadline(item)] as const),
+    ),
+  );
+}
+
 export function activeSessionForKey(
   key: string,
   slug: string,

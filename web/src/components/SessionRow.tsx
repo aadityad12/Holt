@@ -15,8 +15,14 @@ export function activeSessionsFirstWaiting(sessions: readonly SessionDto[]): Ses
     .sort((a, b) => Number(needsOwner(b.status)) - Number(needsOwner(a.status)));
 }
 
-/** One session on one line; the whole row opens it. */
-export function SessionRow({ session }: { session: SessionDto }) {
+/** One session on one line; the whole row opens it. `title` is what it is about, when known. */
+export function SessionRow({
+  session,
+  title,
+}: {
+  session: SessionDto;
+  title?: string | undefined;
+}) {
   const endDetail = isActiveSessionStatus(session.status) ? null : formatSessionEndDetail(session);
   const label = SESSION_STATUS_LABELS[session.status];
   return (
@@ -24,10 +30,11 @@ export function SessionRow({ session }: { session: SessionDto }) {
       <div className="session-row-main">
         <h3 className="feed-card-title">
           <Link to={sessionWorkPath(session)} className="session-row-link">
-            {session.key}
+            {title ?? session.key}
           </Link>
         </h3>
         <p className="feed-meta">
+          {title === undefined ? null : `${session.key} · `}
           {session.provider} · {session.mode} · {session.kind === "chat" ? "chat" : "terminal"} ·{" "}
           <SessionRuntime session={session} />
         </p>

@@ -17,9 +17,22 @@ export const LAST_SEEN_WRITE_MS = 60 * 1000;
 /** How often open WebSockets are checked against the sessions table. */
 export const CONNECTION_SWEEP_MS = 1000;
 
+/**
+ * What a session may do. `full` is the owner's browser. `usage:push` is a device
+ * that uploads usage counts (#36): the request rules accept it on POST
+ * /api/usage/ingest alone (rules.ts).
+ */
+export type SessionScope = "full" | "usage:push";
+export const SESSION_SCOPES: readonly SessionScope[] = ["full", "usage:push"];
+
+export function isSessionScope(value: unknown): value is SessionScope {
+  return value === "full" || value === "usage:push";
+}
+
 export interface SessionRow {
   id: number;
   device_label: string;
+  scope: SessionScope;
   created_at: string;
   last_seen_at: string;
   expires_at: string;
@@ -81,15 +94,16 @@ export function insertSession(
   db: Db,
   deviceLabel: string,
   nowMs: number,
+  scope: SessionScope = "full",
 ): { id: number; secret: string } {
   const secret = newSessionSecret();
   const now = iso(nowMs);
   const result = db
     .prepare(
-      "INSERT INTO sessions (secret_hash, device_label, created_at, last_seen_at, expires_at) " +
-        "VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO sessions (secret_hash, device_label, created_at, last_seen_at, expires_at, scope) " +
+        "VALUES (?, ?, ?, ?, ?, ?)",
     )
-    .run(sha256Hex(secret), deviceLabel, now, now, iso(nowMs + SESSION_ABSOLUTE_MS));
+    .run(sha256Hex(secret), deviceLabel, now, now, iso(nowMs + SESSION_ABSOLUTE_MS), scope);
   return { id: Number(result.lastInsertRowid), secret };
 }
 
@@ -101,12 +115,17 @@ export function findSession(db: Db, secret: string, nowMs: number): SessionRow |
   const hash = sha256Hex(secret);
   const row = db
     .prepare(
-      "SELECT id, secret_hash, device_label, created_at, last_seen_at, expires_at FROM sessions " +
+      "SELECT id, secret_hash, device_label, scope, created_at, last_seen_at, expires_at FROM sessions " +
         "WHERE secret_hash = ? AND revoked_at IS NULL",
     )
     .get(hash) as (SessionRow & { secret_hash: string }) | undefined;
   // The lookup is by digest; comparing it again in constant time costs nothing.
-  if (row === undefined || !digestsEqual(row.secret_hash, hash) || !sessionIsLive(row, nowMs)) {
+  if (
+    row === undefined ||
+    !digestsEqual(row.secret_hash, hash) ||
+    !sessionIsLive(row, nowMs) ||
+    !isSessionScope(row.scope)
+  ) {
     return undefined;
   }
   if (nowMs - Date.parse(row.last_seen_at) >= LAST_SEEN_WRITE_MS) {
@@ -123,6 +142,7 @@ export function findSession(db: Db, secret: string, nowMs: number): SessionRow |
   return {
     id: row.id,
     device_label: row.device_label,
+    scope: row.scope,
     created_at: row.created_at,
     last_seen_at: row.last_seen_at,
     expires_at: row.expires_at,
@@ -133,7 +153,7 @@ export function findSession(db: Db, secret: string, nowMs: number): SessionRow |
 export function listLiveSessions(db: Db, nowMs: number): SessionRow[] {
   const rows = db
     .prepare(
-      "SELECT id, device_label, created_at, last_seen_at, expires_at FROM sessions " +
+      "SELECT id, device_label, scope, created_at, last_seen_at, expires_at FROM sessions " +
         "WHERE revoked_at IS NULL ORDER BY id",
     )
     .all() as SessionRow[];

@@ -319,7 +319,7 @@ export function ChatPage({
   return (
     <div className="chat-page">
       <header className="chat-header">
-        <Link to="/picks" className="chat-icon-btn" aria-label="Back to picks">
+        <Link to="/work" className="chat-icon-btn" aria-label="Back to work">
           <BackIcon />
         </Link>
         <div className="chat-header-title">

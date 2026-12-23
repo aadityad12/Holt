@@ -122,6 +122,12 @@ const monthlyValue = z.object({
 
 export const limitsResponseSchema = z.object({
   windows: z.array(limitWindowView),
+  // Devices that push usage (#36). A device that pushed recently removes the "mini PC only" notice.
+  devices: z
+    .array(
+      z.object({ label: z.string(), last_push_at: z.string().nullable(), recent: z.boolean() }),
+    )
+    .optional(),
   settings: z.array(limitAlertRequestSchema),
   monthly: z.object({
     month: z.string(),

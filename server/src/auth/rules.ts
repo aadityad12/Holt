@@ -4,7 +4,12 @@ import type { Db } from "../db.js";
 import type { IdentityCheck, IdentityRefusal } from "../identity/identity.js";
 import { sanitizeUrlPath } from "../safe-url.js";
 import { isStaticAssetPath } from "../web-static.js";
-import { findSession, sessionSecretFromCookies, type SessionRow } from "./sessions.js";
+import {
+  findSession,
+  sessionSecretFromCookies,
+  type SessionRow,
+  type SessionScope,
+} from "./sessions.js";
 
 /**
  * The request rules every route but /healthz runs first (docs/operations.md,
@@ -20,6 +25,11 @@ import { findSession, sessionSecretFromCookies, type SessionRow } from "./sessio
  *   3. Session: a live `__Host-holt_session` cookie. Otherwise 401. Pairing
  *      routes (/pair, /pair.js, /api/pair) skip this step: they create the
  *      cookie.
+ *   3b. Scope: the session's scope must be one the route lists in
+ *      `config: { scopes }`. A route that lists none accepts `full` alone, so
+ *      a `usage:push` session (a laptop that uploads usage counts, #36) is
+ *      refused with 403 on every route, WebSocket and unknown path, including
+ *      routes added later, except the one that opts in (POST /api/usage/ingest).
  *   4. JSON: a request that is not GET or HEAD to a route under /api/ must say
  *      `Content-Type: application/json`. Otherwise 415.
  *
@@ -38,6 +48,8 @@ declare module "fastify" {
     access?: RouteAccess;
     /** Also record the 401 and 415 refusals of this route. */
     auditRefusals?: boolean;
+    /** The session scopes this route accepts. The default is `["full"]`. */
+    scopes?: readonly SessionScope[];
   }
 }
 
@@ -73,6 +85,17 @@ export function peerOf(request: FastifyRequest): string {
 export function routeAccess(request: FastifyRequest): RouteAccess {
   const access = (request.routeOptions.config as { access?: unknown } | undefined)?.access;
   return access === "public" || access === "pairing" ? access : "signed_in";
+}
+
+const FULL_ONLY: readonly SessionScope[] = ["full"];
+
+/**
+ * The session scopes the matched route accepts: its `config.scopes`, or only
+ * `full` when it names none. Unknown routes (the 404 handler) accept `full` only.
+ */
+export function routeScopes(request: FastifyRequest): readonly SessionScope[] {
+  const scopes = (request.routeOptions.config as { scopes?: unknown } | undefined)?.scopes;
+  return Array.isArray(scopes) ? (scopes as SessionScope[]) : FULL_ONLY;
 }
 
 function isSafeMethod(method: string): boolean {
@@ -231,8 +254,14 @@ const REFUSAL_ROWS_PER_WINDOW = 20;
 const REFUSAL_KEYS_MAX = 256;
 
 export interface RefusalAuditDetail {
-  check: "identity" | "origin" | "session" | "content_type";
-  reason: IdentityRefusal | "origin_mismatch" | "origin_missing" | "no_session" | "not_json";
+  check: "identity" | "origin" | "session" | "scope" | "content_type";
+  reason:
+    | IdentityRefusal
+    | "origin_mismatch"
+    | "origin_missing"
+    | "no_session"
+    | "scope_denied"
+    | "not_json";
   peer: string;
   method: string;
   route: string;
@@ -457,6 +486,18 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
         }
         recordRouteRefusal(request, "session", "no_session");
         await reply.code(401).send({ error: "unauthorized" });
+        return;
+      }
+      if (!routeScopes(request).includes(session.scope)) {
+        request.log.info({ scope: session.scope }, "request refused: scope");
+        options.refusals.record({
+          check: "scope",
+          reason: "scope_denied",
+          peer: peerOf(request),
+          method: request.method,
+          route: routeLabel(request),
+        });
+        await reply.code(403).header("cache-control", "no-store").send({ error: "forbidden" });
         return;
       }
       const state = states.get(request);
