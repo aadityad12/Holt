@@ -47,6 +47,7 @@ import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { PrivateDocumentSessions } from "./sessions/private-documents.js";
 import { describeProvider, loadProviders } from "./sessions/providers.js";
+import { rebuildOutcomes } from "./eval/outcomes.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
 import { HistoryStore } from "./sessions/history.js";
 import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
@@ -404,9 +405,17 @@ export async function startServer(
       log: logger,
     });
     const webDistDir = options.webDistDir ?? existingWebDistDir();
-    const scoutSync =
-      options.scoutSync ?? new ScoutSync({ config: config.scout, dataDir, env, logger });
     const priceCatalog = options.priceCatalog ?? loadPriceCatalog();
+    const evaluationDb = db;
+    const scoutSync =
+      options.scoutSync ??
+      new ScoutSync({
+        config: config.scout,
+        dataDir,
+        env,
+        logger,
+        onEvaluationSync: (snapshot) => rebuildOutcomes(evaluationDb, priceCatalog, snapshot),
+      });
     const metrics = createHoltMetrics({
       db,
       wsViewers: () => terminals.totalViewers() + chat.totalViewers(),
@@ -717,6 +726,12 @@ export async function startServer(
       ownerShell,
       publish,
       usage: { db, catalog: priceCatalog, audit, onLimits: limitAlerts },
+      evaluations: {
+        db,
+        audit,
+        rebuild: () =>
+          rebuildOutcomes(evaluationDb, priceCatalog, scoutSync.evaluationSnapshot?.()),
+      },
       runAgain: { dispatcher: runAgainDispatcher },
       ...(webDistDir !== undefined ? { webDistDir } : {}),
     });

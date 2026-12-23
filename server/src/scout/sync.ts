@@ -10,8 +10,9 @@ import {
 } from "@holt/shared";
 import type { HoltConfig } from "../config.js";
 import { canonicalItemKey } from "../dispatch/contract.js";
+import { scoutEvaluationSnapshot, type EvaluationScoutSnapshot } from "../eval/scout.js";
 import { redactText } from "../redact.js";
-import { readDashboardFile } from "./dashboard-file.js";
+import { MAX_DASHBOARD_BYTES, readBoundedFile, readDashboardFile } from "./dashboard-file.js";
 import { runGit, type GitRunner } from "./git.js";
 import { readBriefingExtras, type BriefingExtras } from "./item-extras.js";
 import { readLastGood, writeLastGood, type AcceptedFile, type LastGood } from "./last-good.js";
@@ -74,6 +75,7 @@ export interface ScoutSyncOptions {
   gitTimeoutMs?: number;
   runGit?: GitRunner;
   now?: () => number;
+  onEvaluationSync?: (snapshot: EvaluationScoutSnapshot) => void;
   schedule?: Schedule;
   logger?: { warn: (fields: object, message: string) => void };
 }
@@ -529,16 +531,59 @@ export class ScoutSync {
     return undefined;
   }
 
+  private evaluationData: EvaluationScoutSnapshot | undefined;
+  private evaluationStateCommit: string | undefined;
+  private lastEvaluation: string | undefined;
+
+  evaluationSnapshot(): EvaluationScoutSnapshot | undefined {
+    return this.evaluationData;
+  }
+
+  private async loadEvaluationSnapshot(data: LastGood["data"], commit: string): Promise<void> {
+    if (this.options.onEvaluationSync === undefined) return;
+    // The cached dashboard may outlive its working copy. Only pair files from the same revision.
+    const state = await this.withCopy(async (): Promise<unknown> => {
+      if (!(await isRealDirectory(this.dir)) || !(await isRealDirectory(this.gitDir)))
+        return undefined;
+      if ((await this.head()) !== commit) return undefined;
+      this.evaluationStateCommit = commit;
+      const file = await readBoundedFile(
+        join(this.dir, "state.json"),
+        MAX_DASHBOARD_BYTES,
+        "state.json",
+      );
+      if (file.state !== "ok") return undefined;
+      return JSON.parse(file.text) as unknown;
+    }).catch(() => undefined);
+    this.evaluationData = scoutEvaluationSnapshot(data, state);
+  }
+
+  private rebuildEvaluations(): void {
+    const snapshot = this.evaluationData;
+    if (snapshot === undefined || this.options.onEvaluationSync === undefined) return;
+    const day = new Date(this.now()).toISOString().slice(0, 10);
+    const key = `${this.snapshot?.commit ?? ""}:${day}`;
+    if (key === this.lastEvaluation) return;
+    try {
+      this.options.onEvaluationSync(snapshot);
+      this.lastEvaluation = key;
+    } catch {
+      this.options.logger?.warn({}, "could not rebuild evaluation outcomes");
+    }
+  }
+
   private async perform(): Promise<void> {
     try {
       // Before any network access, so a restart serves data at once.
       await this.loadCached();
       await this.refreshCopy();
-      const error = await this.load(await this.head());
+      const commit = await this.head();
+      const error = await this.load(commit);
       if (error === null) {
         this.failures = 0;
         this.lastOkAt = new Date(this.now()).toISOString();
         this.lastError = null;
+        this.rebuildEvaluations();
       } else {
         this.fail(error);
       }
@@ -566,7 +611,10 @@ export class ScoutSync {
    * served or already rejected. Returns why the data could not be used, or null.
    */
   private async load(commit: string): Promise<string | null> {
-    if (this.snapshot?.commit !== commit) {
+    if (
+      this.snapshot?.commit !== commit ||
+      (this.options.onEvaluationSync !== undefined && this.evaluationStateCommit !== commit)
+    ) {
       if (this.rejection?.commit === commit) {
         this.schema = this.rejection.schema;
         return this.rejection.error;
@@ -583,6 +631,7 @@ export class ScoutSync {
       if (snapshot === undefined) {
         return this.reject({ commit, schema: "invalid", error: UNSERVABLE_ERROR });
       }
+      await this.loadEvaluationSnapshot(read.data, commit);
       this.snapshot = snapshot;
       this.unsaved = { commit, rawJson: read.rawJson };
     }
@@ -618,7 +667,8 @@ export class ScoutSync {
       await this.restoreOldCopy().catch(() => undefined);
       const saved = await readLastGood(this.options.dataDir);
       const snapshot = saved === undefined ? undefined : toSnapshot(saved);
-      if (snapshot !== undefined) {
+      if (snapshot !== undefined && saved !== undefined) {
+        await this.loadEvaluationSnapshot(saved.data, saved.commit);
         this.snapshot = snapshot;
         this.schema = "ok";
         return;

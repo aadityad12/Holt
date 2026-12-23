@@ -53,6 +53,7 @@ import {
 } from "./owner-shell/routes.js";
 import { registerPublishApi, type PublishServices } from "./publish/routes.js";
 import { sanitizeUrlPath } from "./safe-url.js";
+import { registerEvaluationApi, type EvaluationServices } from "./eval/routes.js";
 import { registerScoutApi, type ScoutServices } from "./scout/routes.js";
 import {
   applySecurityHeaders,
@@ -133,6 +134,7 @@ export interface AppDependencies {
   publish?: PublishServices;
   /** Usage & cost meter. Without it, no /api/usage route. */
   usage?: UsageServices;
+  evaluations?: EvaluationServices;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -439,6 +441,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.publish !== undefined) {
         registerPublishApi(api, {
           ...deps.publish,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.evaluations !== undefined) {
+        registerEvaluationApi(api, {
+          ...deps.evaluations,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }
