@@ -73,10 +73,13 @@ function NavEntry({
 export function PrimaryNav({
   apps,
   activeSessions,
+  waitingSessions = 0,
   themeSwitch,
 }: {
   apps: readonly string[];
   activeSessions: number;
+  /** How many of them wait for the owner. */
+  waitingSessions?: number;
   themeSwitch: ReactNode;
 }) {
   const { pathname } = useLocation();
@@ -111,7 +114,15 @@ export function PrimaryNav({
             {...(page.to === "/work" && activeSessions > 0
               ? {
                   badge: (
-                    <span className="nav-badge" aria-label={`${activeSessions} active`}>
+                    <span
+                      className="nav-badge"
+                      data-waiting={waitingSessions > 0}
+                      aria-label={
+                        waitingSessions > 0
+                          ? `${activeSessions} active, ${waitingSessions} waiting for you`
+                          : `${activeSessions} active`
+                      }
+                    >
                       {activeSessions}
                     </span>
                   ),

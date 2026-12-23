@@ -212,7 +212,7 @@ describe("work sessions list (/work)", () => {
     // Work nav item displays the active-session count badge.
     const nav = screen.getByRole("navigation", { name: "Primary" });
     const workNav = within(nav).getByRole("link", { name: /Work/ });
-    expect(within(workNav).getByLabelText("2 active").textContent).toBe("2");
+    expect(within(workNav).getByLabelText("2 active, 1 waiting for you").textContent).toBe("2");
 
     // Active sessions section lists both active sessions with key, mode, provider, state, runtime, and links.
     const activeSection = screen.getByRole("region", { name: "Active sessions" });
@@ -242,6 +242,28 @@ describe("work sessions list (/work)", () => {
         .getByRole("link", { name: "View history and transcripts" })
         .getAttribute("href"),
     ).toBe("/history");
+  });
+
+  it("keeps the Work badge current on pages that do not list sessions", async () => {
+    vi.useFakeTimers({ now: Date.parse("2026-12-01T00:02:15.000Z") });
+    let status = "running";
+    render(
+      <App
+        initialEntries={["/history"]}
+        loadStatus={never}
+        loadHistory={never}
+        loadSessions={async () => ({
+          sessions: [makeSession({ status })],
+          providers: [],
+          max_sessions: 3,
+        })}
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByLabelText("1 active")).toBeTruthy();
+    status = "waiting";
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByLabelText("1 active, 1 waiting for you")).toBeTruthy();
   });
 
   it("shows a clear empty state only when there are no sessions at all", async () => {

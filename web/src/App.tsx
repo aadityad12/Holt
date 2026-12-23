@@ -46,7 +46,7 @@ import { HistoryPage } from "./components/HistoryPage.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PrimaryNav } from "./components/PrimaryNav.js";
-import { activeSessionsFirstWaiting, SessionRow } from "./components/SessionRow.js";
+import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./components/SessionRow.js";
 import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
 import { UsagePage } from "./components/UsagePage.js";
@@ -732,10 +732,7 @@ function AppShell({
   }, [handleUnauthorized, loadStatus, pathname, requestController]);
 
   useEffect(() => {
-    if (
-      (pathname !== "/" && pathname !== "/picks" && pathname !== "/work") ||
-      unauthorizedRef.current
-    ) {
+    if (unauthorizedRef.current) {
       return undefined;
     }
     const controller = requestController();
@@ -772,6 +769,9 @@ function AppShell({
     [sessions],
   );
 
+  const waitingSessionCount =
+    sessions?.sessions.filter((session) => needsOwner(session.status)).length ?? 0;
+
   // A run or an action that just ended changed the scout data.
   useEffect(() => {
     const was = wasActiveRef.current;
@@ -786,7 +786,7 @@ function AppShell({
 
   // Faster while something runs, but runs started elsewhere must show too.
   useEffect(() => {
-    if ((pathname !== "/" && pathname !== "/picks" && pathname !== "/work") || unauthorized) {
+    if (unauthorized) {
       return undefined;
     }
     const controller = requestController();
@@ -800,10 +800,7 @@ function AppShell({
         }
         void refreshSessions(controller.signal);
       },
-      pathname === "/picks" ||
-        (pathname === "/work" && activeSessionCount > 0) ||
-        nightlyActive ||
-        pendingActive
+      pathname === "/picks" || activeSessionCount > 0 || nightlyActive || pendingActive
         ? ACTIVE_POLL_INTERVAL_MS
         : IDLE_POLL_INTERVAL_MS,
     );
@@ -931,6 +928,7 @@ function AppShell({
         <PrimaryNav
           apps={status?.apps ?? []}
           activeSessions={activeSessionCount}
+          waitingSessions={waitingSessionCount}
           themeSwitch={themeSwitch}
         />
 
