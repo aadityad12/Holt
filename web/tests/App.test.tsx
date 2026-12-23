@@ -391,7 +391,6 @@ describe("App shell layout, routing, and styles", () => {
         "/api/pending",
         "/api/runs",
         "/api/scout",
-        "/api/scout/item/o__r__1",
         "/api/sessions",
         "/api/status",
       ]);

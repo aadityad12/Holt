@@ -1,8 +1,10 @@
 import type { ActionDispatchResponse, InboxItem, ScoutSummaryResponse } from "@holt/shared";
 import { isValidScoutSlug } from "@holt/shared";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { checkActionText, fetchScoutItem, postAction, UnauthorizedError } from "../api.js";
 import { buildSubmitItemUrl } from "../pick-helpers.js";
+import { relativeTime } from "../relative-time.js";
+import { ItemRow } from "./ItemRow.js";
 import { classifyHref, SafeMarkdown } from "./SafeMarkdown.js";
 import { PublicContributions, ScoutComposer } from "./ScoutComposer.js";
 import { SyncNotice } from "./SyncNotice.js";
@@ -266,26 +268,6 @@ function sortWaitingItems(items: readonly InboxItem[]): InboxItem[] {
     .map((entry) => entry.item);
 }
 
-function sortBriefingItems(items: readonly InboxItem[]): InboxItem[] {
-  return items
-    .map((item, index) => ({ item, index }))
-    .sort((a, b) => {
-      const aTime = parseTimestamp(stringField(a.item, "suggested_at"));
-      const bTime = parseTimestamp(stringField(b.item, "suggested_at"));
-      if (aTime !== undefined && bTime !== undefined && aTime !== bTime) {
-        return bTime - aTime;
-      }
-      if (aTime !== undefined && bTime === undefined) {
-        return -1;
-      }
-      if (aTime === undefined && bTime !== undefined) {
-        return 1;
-      }
-      return a.index - b.index;
-    })
-    .map((entry) => entry.item);
-}
-
 function parseComments(item: FeedRecord): ParsedComment[] {
   const rawComments = item["comments"];
   if (!Array.isArray(rawComments)) {
@@ -349,39 +331,106 @@ function decodeSlugHash(rawHash: string): string {
   }
 }
 
-function ItemMeta({ repo, itemKeyValue }: { repo: string | undefined; itemKeyValue: string }) {
-  if (repo === undefined && itemKeyValue === "") {
-    return null;
-  }
-  if (repo !== undefined && itemKeyValue !== "" && !itemKeyValue.includes(repo)) {
-    return (
-      <span className="feed-meta">
-        {repo} · {itemKeyValue}
+/** The parts of a meta line, with a dot between those that exist. */
+function MetaLine({ parts }: { parts: readonly (ReactNode | undefined)[] }) {
+  return parts
+    .filter((part) => part !== undefined)
+    .map((part, index) => (
+      <span key={index} className="meta-part">
+        {part}
       </span>
-    );
-  }
-  return <span className="feed-meta">{itemKeyValue || repo}</span>;
+    ));
 }
 
-const RUN_COUNT_KEYS = [
-  "raw",
-  "eligible",
-  "candidates",
-  "found",
-  "matched",
-  "selected",
-  "errors",
-] as const;
-
-function formatRunCounts(run: FeedRecord): string[] {
-  const counts: string[] = [];
-  for (const key of RUN_COUNT_KEYS) {
-    const num = numberField(run, key);
-    if (num !== undefined) {
-      counts.push(`${key}: ${num}`);
-    }
+/** The key names the repository already, except in odd data. */
+function itemSource(item: FeedRecord): string | undefined {
+  const repo = itemRepo(item);
+  const key = itemKey(item);
+  if (repo !== undefined && key !== "" && !key.includes(repo)) {
+    return `${repo} · ${key}`;
   }
-  return counts;
+  return key || repo;
+}
+
+function pendingPart(pending: boolean): ReactNode | undefined {
+  return pending ? <span className="badge badge--pending">waiting for GitHub</span> : undefined;
+}
+
+function LineList({ lines }: { lines: readonly LineEntry[] }) {
+  return lines.length === 0 ? null : (
+    <div className="feed-lines">
+      {lines.map((line) => (
+        <p key={line.key} className="feed-line">
+          {line.label !== undefined ? (
+            <strong className="feed-line-label">{line.label}: </strong>
+          ) : null}
+          {line.text}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+function SectionHead({
+  id,
+  title,
+  count,
+  failure = false,
+}: {
+  id: string;
+  title: string;
+  count: number;
+  failure?: boolean;
+}) {
+  return (
+    <div className="feed-section-head">
+      <h2 id={id} className={`feed-section-title${failure ? " feed-section-title--failure" : ""}`}>
+        {title}
+      </h2>
+      <span className="feed-section-count">{count}</span>
+    </div>
+  );
+}
+
+const ACTION_LABELS: ReadonlyMap<string, string> = new Map([
+  ["send", "Sent"],
+  ["submit", "Submitted PR"],
+  ["post", "Posted comment"],
+  ["followup", "Replied"],
+  ["refresh", "Refreshed draft"],
+  ["approve", "Approved"],
+  ["prepare", "Asked to prepare"],
+  ["later", "Snoozed"],
+  ["skip", "Skipped"],
+  ["pair", "Started pairing"],
+  ["unpair", "Stopped pairing"],
+  ["feature", "Featured"],
+  ["unfeature", "Removed from featured"],
+  ["summary", "Edited impact line"],
+]);
+
+/** "Checked 240 issues, 31 fit, 5 shortlisted" */
+export function runText(run: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const add = (count: number | undefined, text: (count: number) => string) => {
+    if (count !== undefined) {
+      parts.push(text(count));
+    }
+  };
+  add(numberField(run, "raw") ?? numberField(run, "found"), (n) => `checked ${plural(n, "issue")}`);
+  add(numberField(run, "eligible") ?? numberField(run, "matched"), (n) => `${n} fit`);
+  add(numberField(run, "candidates") ?? numberField(run, "selected"), (n) => `${n} shortlisted`);
+  add(numberField(run, "errors") || undefined, (n) => plural(n, "error"));
+  const text = parts.join(", ");
+  return text === "" ? "Scan completed" : text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function LogTime({ value }: { value: string | undefined }) {
+  return value === undefined ? null : (
+    <time className="feed-meta" dateTime={value} title={value}>
+      {relativeTime(value)}
+    </time>
+  );
 }
 
 function ItemComposer({
@@ -474,6 +523,46 @@ function ItemComposer({
   );
 }
 
+function ExternalLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <div className="feed-actions">
+      <a href={href} className="feed-link" target="_blank" rel="noopener noreferrer nofollow">
+        {children}
+      </a>
+    </div>
+  );
+}
+
+function CommentView({ comment }: { comment: ParsedComment }) {
+  const { author, state, path, at, body } = comment;
+  const hasMeta =
+    author !== undefined || state !== undefined || path !== undefined || at !== undefined;
+  return (
+    <div className="feed-comment">
+      {hasMeta ? (
+        <div className="feed-comment-meta">
+          {author !== undefined ? <strong>{author}</strong> : null}
+          {state !== undefined ? <span>{commentState(state)}</span> : null}
+          {path !== undefined ? <code>{path}</code> : null}
+          {at !== undefined ? (
+            <time dateTime={at} title={at}>
+              {relativeTime(at)}
+            </time>
+          ) : null}
+        </div>
+      ) : null}
+      {body !== undefined ? (
+        <SafeMarkdown className="feed-comment-body">{body}</SafeMarkdown>
+      ) : null}
+    </div>
+  );
+}
+
+/** GitHub's review state in words: "CHANGES_REQUESTED" becomes "changes requested". */
+function commentState(state: string): string {
+  return state.toLowerCase().replaceAll("_", " ");
+}
+
 export function ActivityFeed({
   scout,
   hash,
@@ -522,7 +611,7 @@ export function ActivityFeed({
       setHighlightedSlug(targetSlug);
       if (typeof element.scrollIntoView === "function") {
         const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-        element.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+        element.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
       }
     } else {
       setHighlightedSlug("");
@@ -552,32 +641,15 @@ export function ActivityFeed({
   const waitingItems = sortWaitingItems(waitingGroup?.items ?? []);
   const readyGroup = scout.inbox.find((group) => group.id === "ready");
   const readyItems = readyGroup?.items ?? [];
-  const briefingsGroup = scout.inbox.find((group) => group.id === "briefings");
-  const briefingItems = sortBriefingItems(briefingsGroup?.items ?? []);
-  const recentActions = scout.log.actions.slice(0, RECENT_LIMIT); // newest first already
-  const recentRuns = scout.log.runs.slice(0, RECENT_LIMIT);
-
-  const isAllEmpty =
+  // New briefings live on Picks; only one that a link points at shows here.
+  const targetBriefing = scout.inbox
+    .find((group) => group.id === "briefings")
+    ?.items.find((item) => isValidScoutSlug(targetSlug) && itemSlug(item) === targetSlug);
+  const nothingWaits =
     failures.length === 0 &&
     waitingItems.length === 0 &&
     readyItems.length === 0 &&
-    briefingItems.length === 0 &&
-    recentActions.length === 0 &&
-    recentRuns.length === 0;
-
-  const hasPublic = scout.public_prs !== undefined && scout.public_prs.length > 0;
-  if (isAllEmpty && !hasPublic) {
-    return (
-      <div ref={containerRef} className="activity-feed">
-        <SyncNotice sync={scout.sync} hasData={hasData} />
-        <div className="card feed-empty">
-          <p className="feed-empty-text">
-            {hasData ? "Nothing needs you" : "Scout data is not available yet."}
-          </p>
-        </div>
-      </div>
-    );
-  }
+    targetBriefing === undefined;
 
   const claimedIds = new Set<string>();
   const claimDomId = (slug: string): string | undefined => {
@@ -592,98 +664,99 @@ export function ActivityFeed({
     return key !== "" && pendingKeys?.has(key) === true;
   };
 
+  /** What every row has: its id, whether the link points at it, and its look. */
+  const rowProps = (item: FeedRecord, extraClass = "") => {
+    const domId = claimDomId(itemSlug(item));
+    const highlighted = domId !== undefined && highlightedSlug === domId;
+    return {
+      domId,
+      targeted: domId !== undefined && domId === targetSlug,
+      className: `${extraClass}${highlighted ? " feed-card--highlighted" : ""}`,
+    };
+  };
+
+  const composer = (item: InboxItem) => (
+    <ItemComposer
+      item={item}
+      syncCommit={scout.sync.commit}
+      login={scout.login}
+      enabledActions={scout.enabled_actions}
+      pending={isPending(itemKey(item))}
+      onSend={onSend}
+      onStartWork={onStartWork}
+      loadItem={loadItem}
+      onUnauthorized={onUnauthorized}
+    />
+  );
+
   return (
     <div ref={containerRef} className="activity-feed">
       <SyncNotice sync={scout.sync} hasData={hasData} />
-      {isAllEmpty ? (
+      {nothingWaits ? (
         <div className="card feed-empty">
           <p className="feed-empty-text">
             {hasData ? "Nothing needs you" : "Scout data is not available yet."}
           </p>
         </div>
       ) : null}
+
       {failures.length > 0 ? (
-        <section
-          className="feed-section feed-section--failure"
-          aria-labelledby={`${headingId}-failures`}
-        >
-          <h2
+        <section className="feed-section" aria-labelledby={`${headingId}-failures`}>
+          <SectionHead
             id={`${headingId}-failures`}
-            className="feed-section-title feed-section-title--failure"
-          >
-            Couldn&apos;t send
-          </h2>
-          <div className="feed-list">
+            title="Couldn't send"
+            count={failures.length}
+            failure
+          />
+          <div className="row-list">
             {failures.map((item, idx) => {
               const failure = item["failure"] as FeedRecord;
               const slug = itemSlug(item);
               const key = itemKey(item);
-              const domId = claimDomId(slug);
-              const highlighted = domId !== undefined && highlightedSlug === domId;
               const plain = stringField(failure, "plain");
               const why = stringField(failure, "why");
               const refreshBy = stringField(failure, "refresh_by");
               const fix = failureFix(failure);
-              const needsWorkerAction = fix !== undefined && fix !== "none";
-              const workerUrl = needsWorkerAction
-                ? buildSubmitItemUrl(scout.submit_url, slug)
-                : null;
-
+              const workerUrl =
+                fix !== undefined && fix !== "none"
+                  ? buildSubmitItemUrl(scout.submit_url, slug)
+                  : null;
+              const inboxItem = asInboxItem(item);
               return (
-                <article
+                <ItemRow
                   key={slug || key || `failure-${idx}`}
-                  id={domId}
-                  data-feed-card={domId !== undefined ? "true" : undefined}
-                  className={`card feed-card feed-card--failure${highlighted ? " feed-card--highlighted" : ""}`}
+                  {...rowProps(item, "feed-card--failure")}
+                  title={itemTitle(item)}
+                  meta={
+                    <MetaLine
+                      parts={[
+                        itemSource(item),
+                        fix !== undefined ? (
+                          <span className="badge badge--failure">{FIX_LABELS.get(fix) ?? fix}</span>
+                        ) : undefined,
+                        pendingPart(isPending(key)),
+                      ]}
+                    />
+                  }
+                  notice={
+                    plain !== undefined ? <p className="item-row-notice">{plain}</p> : undefined
+                  }
                 >
-                  <div className="feed-card-header">
-                    <div>
-                      <h3 className="feed-card-title">{itemTitle(item)}</h3>
-                      <ItemMeta repo={itemRepo(item)} itemKeyValue={key} />
-                    </div>
-                    <div className="feed-badges">
-                      {fix !== undefined ? (
-                        <span className="badge badge--failure">{FIX_LABELS.get(fix) ?? fix}</span>
+                  {inboxItem !== undefined ? (
+                    // It explains the failure itself.
+                    composer(inboxItem)
+                  ) : (
+                    <>
+                      {why !== undefined ? <p className="feed-why">{why}</p> : null}
+                      {refreshBy !== undefined ? (
+                        <p className="feed-meta">Refresh by {refreshBy}</p>
                       ) : null}
-                      {isPending(key) ? (
-                        <span className="badge badge--pending">waiting for GitHub</span>
-                      ) : null}
-                    </div>
-                  </div>
-                  {plain !== undefined ? <p className="feed-line">{plain}</p> : null}
-                  {why !== undefined ? <p className="feed-why">{why}</p> : null}
-                  {refreshBy !== undefined ? (
-                    <p className="feed-meta">Refresh by {refreshBy}</p>
-                  ) : null}
+                    </>
+                  )}
                   {workerUrl !== null ? (
-                    <div className="feed-actions">
-                      <a
-                        href={workerUrl}
-                        className="feed-link"
-                        target="_blank"
-                        rel="noopener noreferrer nofollow"
-                      >
-                        Open in Worker
-                      </a>
-                    </div>
+                    <ExternalLink href={workerUrl}>Open in Worker</ExternalLink>
                   ) : null}
-                  {(() => {
-                    const inboxItem = asInboxItem(item);
-                    return inboxItem === undefined ? null : (
-                      <ItemComposer
-                        item={inboxItem}
-                        syncCommit={scout.sync.commit}
-                        login={scout.login}
-                        enabledActions={scout.enabled_actions}
-                        pending={isPending(key)}
-                        onSend={onSend}
-                        onStartWork={onStartWork}
-                        loadItem={loadItem}
-                        onUnauthorized={onUnauthorized}
-                      />
-                    );
-                  })()}
-                </article>
+                </ItemRow>
               );
             })}
           </div>
@@ -692,119 +765,57 @@ export function ActivityFeed({
 
       {waitingItems.length > 0 ? (
         <section className="feed-section" aria-labelledby={`${headingId}-waiting`}>
-          <h2 id={`${headingId}-waiting`} className="feed-section-title">
-            Waiting on you
-          </h2>
-          <div className="feed-list">
+          <SectionHead
+            id={`${headingId}-waiting`}
+            title="Waiting on you"
+            count={waitingItems.length}
+          />
+          <div className="row-list">
             {waitingItems.map((item, idx) => {
-              const slug = itemSlug(item);
               const key = itemKey(item);
-              const domId = claimDomId(slug);
-              const highlighted = domId !== undefined && highlightedSlug === domId;
-              const overdue = item["overdue"] === true;
               const since = stringField(item, "since");
               const followup = isPlainObject(item["followup"]) ? item["followup"] : undefined;
               const followupKind =
                 stringField(item, "followup_kind") ??
                 (followup !== undefined ? stringField(followup, "kind") : undefined);
-              const lines = extractLines(item);
               const prUrl = safeHttpsUrl(item["pr_url"]);
               const comments = parseComments(item);
-
               return (
-                <article
-                  key={slug || key || `waiting-${idx}`}
-                  id={domId}
-                  data-feed-card={domId !== undefined ? "true" : undefined}
-                  className={`card feed-card${highlighted ? " feed-card--highlighted" : ""}`}
+                <ItemRow
+                  key={itemSlug(item) || key || `waiting-${idx}`}
+                  {...rowProps(item)}
+                  title={itemTitle(item, true)}
+                  meta={
+                    <MetaLine
+                      parts={[
+                        item["overdue"] === true ? (
+                          <strong className="meta-alert">Overdue</strong>
+                        ) : undefined,
+                        since !== undefined ? (
+                          <span title={since}>{waitingText(since)}</span>
+                        ) : undefined,
+                        followupKind === "small"
+                          ? "Small fix"
+                          : followupKind === "discuss"
+                            ? "Needs discussion"
+                            : undefined,
+                        itemSource(item),
+                        pendingPart(isPending(key)),
+                      ]}
+                    />
+                  }
                 >
-                  <div className="feed-card-header">
-                    <div>
-                      <h3 className="feed-card-title">{itemTitle(item, true)}</h3>
-                      <ItemMeta repo={itemRepo(item)} itemKeyValue={key} />
-                    </div>
-                    <div className="feed-badges">
-                      {overdue ? <span className="badge badge--overdue">Overdue</span> : null}
-                      {followupKind === "small" ? (
-                        <span className="badge badge--small">Small</span>
-                      ) : followupKind === "discuss" ? (
-                        <span className="badge badge--discuss">Discuss</span>
-                      ) : null}
-                      {isPending(key) ? (
-                        <span className="badge badge--pending">waiting for GitHub</span>
-                      ) : null}
-                    </div>
-                  </div>
-                  {since !== undefined ? (
-                    <p className="feed-meta" title={since}>
-                      {waitingText(since)}
-                    </p>
-                  ) : null}
-                  {followupKind === "discuss" ? (
-                    <p className="feed-discuss-note">Discuss — take this to a work session.</p>
-                  ) : null}
-                  {lines.length > 0 ? (
-                    <div className="feed-lines">
-                      {lines.map((line) => (
-                        <p key={line.key} className="feed-line">
-                          {line.label !== undefined ? (
-                            <strong className="feed-line-label">{line.label}: </strong>
-                          ) : null}
-                          {line.text}
-                        </p>
-                      ))}
-                    </div>
-                  ) : null}
+                  <LineList lines={extractLines(item)} />
                   {comments.length > 0 ? (
                     <div className="feed-comments">
                       {comments.map((comment, cIdx) => (
-                        <div key={cIdx} className="feed-comment">
-                          {comment.author !== undefined ||
-                          comment.state !== undefined ||
-                          comment.path !== undefined ||
-                          comment.at !== undefined ? (
-                            <div className="feed-comment-meta">
-                              {comment.author !== undefined ? (
-                                <strong>{comment.author}</strong>
-                              ) : null}
-                              {comment.state !== undefined ? <span>{comment.state}</span> : null}
-                              {comment.path !== undefined ? <code>{comment.path}</code> : null}
-                              {comment.at !== undefined ? <span>{comment.at}</span> : null}
-                            </div>
-                          ) : null}
-                          {comment.body !== undefined ? (
-                            <SafeMarkdown className="feed-comment-body">
-                              {comment.body}
-                            </SafeMarkdown>
-                          ) : null}
-                        </div>
+                        <CommentView key={cIdx} comment={comment} />
                       ))}
                     </div>
                   ) : null}
-                  {prUrl !== null ? (
-                    <div className="feed-actions">
-                      <a
-                        href={prUrl}
-                        className="feed-link"
-                        target="_blank"
-                        rel="noopener noreferrer nofollow"
-                      >
-                        View PR
-                      </a>
-                    </div>
-                  ) : null}
-                  <ItemComposer
-                    item={item}
-                    syncCommit={scout.sync.commit}
-                    login={scout.login}
-                    enabledActions={scout.enabled_actions}
-                    pending={isPending(key)}
-                    onSend={onSend}
-                    onStartWork={onStartWork}
-                    loadItem={loadItem}
-                    onUnauthorized={onUnauthorized}
-                  />
-                </article>
+                  {composer(item)}
+                  {prUrl !== null ? <ExternalLink href={prUrl}>View PR</ExternalLink> : null}
+                </ItemRow>
               );
             })}
           </div>
@@ -813,16 +824,11 @@ export function ActivityFeed({
 
       {readyItems.length > 0 ? (
         <section className="feed-section" aria-labelledby={`${headingId}-ready`}>
-          <h2 id={`${headingId}-ready`} className="feed-section-title">
-            Ready to send
-          </h2>
-          <div className="feed-list">
+          <SectionHead id={`${headingId}-ready`} title="Ready to send" count={readyItems.length} />
+          <div className="row-list">
             {readyItems.map((item, idx) => {
               const slug = itemSlug(item);
               const key = itemKey(item);
-              const domId = claimDomId(slug);
-              const highlighted = domId !== undefined && highlightedSlug === domId;
-              const lines = extractLines(item);
               const failure = isPlainObject(item["failure"]) ? item["failure"] : undefined;
               const resolvedFix =
                 (failure !== undefined ? failureFix(failure) : undefined) ??
@@ -831,131 +837,90 @@ export function ActivityFeed({
                   .find((value) => value !== undefined);
               const noQuickFix = resolvedFix === "none";
               const workerUrl = noQuickFix ? null : buildSubmitItemUrl(scout.submit_url, slug);
-
               return (
-                <article
+                <ItemRow
                   key={slug || key || `ready-${idx}`}
-                  id={domId}
-                  data-feed-card={domId !== undefined ? "true" : undefined}
-                  className={`card feed-card${highlighted ? " feed-card--highlighted" : ""}`}
+                  {...rowProps(item)}
+                  title={itemTitle(item)}
+                  meta={<MetaLine parts={[itemSource(item), pendingPart(isPending(key))]} />}
                 >
-                  <div className="feed-card-header">
-                    <div>
-                      <h3 className="feed-card-title">{itemTitle(item)}</h3>
-                      <ItemMeta repo={itemRepo(item)} itemKeyValue={key} />
-                    </div>
-                    <div className="feed-badges">
-                      {isPending(key) ? (
-                        <span className="badge badge--pending">waiting for GitHub</span>
-                      ) : null}
-                    </div>
-                  </div>
-                  {lines.length > 0 ? (
-                    <div className="feed-lines">
-                      {lines.map((line) => (
-                        <p key={line.key} className="feed-line">
-                          {line.label !== undefined ? (
-                            <strong className="feed-line-label">{line.label}: </strong>
-                          ) : null}
-                          {line.text}
-                        </p>
-                      ))}
-                    </div>
-                  ) : null}
+                  <LineList lines={extractLines(item)} />
                   {noQuickFix ? (
                     <p className="feed-meta">
                       Sending failed with no quick fix. See &ldquo;Couldn&apos;t send&rdquo; above.
                     </p>
                   ) : null}
+                  {itemIdentifiers(item).some((id) => failureComposerIds.has(id))
+                    ? null
+                    : composer(item)}
                   {workerUrl !== null ? (
-                    <div className="feed-actions">
-                      <a
-                        href={workerUrl}
-                        className="feed-link"
-                        target="_blank"
-                        rel="noopener noreferrer nofollow"
-                      >
-                        Submit on Worker
-                      </a>
-                    </div>
+                    <ExternalLink href={workerUrl}>Submit on Worker</ExternalLink>
                   ) : null}
-                  {itemIdentifiers(item).some((id) => failureComposerIds.has(id)) ? null : (
-                    <ItemComposer
-                      item={item}
-                      syncCommit={scout.sync.commit}
-                      login={scout.login}
-                      enabledActions={scout.enabled_actions}
-                      pending={isPending(key)}
-                      onSend={onSend}
-                      onStartWork={onStartWork}
-                      loadItem={loadItem}
-                      onUnauthorized={onUnauthorized}
-                    />
-                  )}
-                </article>
+                </ItemRow>
               );
             })}
           </div>
         </section>
       ) : null}
 
-      {briefingItems.length > 0 ? (
-        <section className="feed-section" aria-labelledby={`${headingId}-briefings`}>
-          <h2 id={`${headingId}-briefings`} className="feed-section-title">
-            New briefings
-          </h2>
-          <div className="feed-list">
-            {briefingItems.map((item, idx) => {
-              const slug = itemSlug(item);
-              const key = itemKey(item);
-              const domId = claimDomId(slug);
-              const highlighted = domId !== undefined && highlightedSlug === domId;
-              const projectIntro = stringField(item, "project_intro");
-              const fieldObj = isPlainObject(item["field"]) ? item["field"] : undefined;
-              const fieldLabel =
-                fieldObj !== undefined ? stringField(fieldObj, "label") : undefined;
-              const problemLines = extractLines(item, ["problem"]);
-
-              return (
-                <article
-                  key={slug || key || `briefing-${idx}`}
-                  id={domId}
-                  data-feed-card={domId !== undefined ? "true" : undefined}
-                  className={`card feed-card${highlighted ? " feed-card--highlighted" : ""}`}
-                >
-                  <div className="feed-card-header">
-                    <div>
-                      <h3 className="feed-card-title">{itemTitle(item)}</h3>
-                      <ItemMeta repo={itemRepo(item)} itemKeyValue={key} />
-                    </div>
-                    <div className="feed-badges">
-                      {fieldLabel !== undefined ? (
-                        <span className="badge">{fieldLabel}</span>
-                      ) : null}
-                      {isPending(key) ? (
-                        <span className="badge badge--pending">waiting for GitHub</span>
-                      ) : null}
-                    </div>
-                  </div>
-                  {projectIntro !== undefined ? <p className="feed-line">{projectIntro}</p> : null}
-                  {problemLines.map((line) => (
-                    <p key={line.key} className="feed-line">
-                      {line.text}
-                    </p>
-                  ))}
-                </article>
-              );
-            })}
+      {targetBriefing !== undefined && !claimedIds.has(targetSlug) ? (
+        <section className="feed-section" aria-labelledby={`${headingId}-briefing`}>
+          <div className="feed-section-head">
+            <h2 id={`${headingId}-briefing`} className="feed-section-title">
+              New briefing
+            </h2>
+          </div>
+          <div className="row-list">
+            <ItemRow
+              {...rowProps(targetBriefing)}
+              title={itemTitle(targetBriefing)}
+              meta={
+                <MetaLine
+                  parts={[
+                    itemSource(targetBriefing),
+                    pendingPart(isPending(itemKey(targetBriefing))),
+                  ]}
+                />
+              }
+            >
+              <LineList
+                lines={[
+                  ...(stringField(targetBriefing, "project_intro") !== undefined
+                    ? [
+                        {
+                          key: "intro",
+                          text: stringField(targetBriefing, "project_intro") as string,
+                        },
+                      ]
+                    : []),
+                  ...extractLines(targetBriefing, ["problem"]),
+                ]}
+              />
+            </ItemRow>
           </div>
         </section>
       ) : null}
+    </div>
+  );
+}
 
+/** What happened, and the public page: closed until the owner wants them. */
+export function ActivityLog({
+  scout,
+  pendingKeys,
+  onSend,
+  onUnauthorized,
+}: Pick<ActivityFeedProps, "scout" | "pendingKeys" | "onSend" | "onUnauthorized">) {
+  const recentActions = scout.log.actions.slice(0, RECENT_LIMIT); // newest first already
+  const recentRuns = scout.log.runs.slice(0, RECENT_LIMIT);
+  return (
+    <>
       {recentActions.length > 0 || recentRuns.length > 0 ? (
-        <section className="feed-section" aria-labelledby={`${headingId}-recent`}>
-          <h2 id={`${headingId}-recent`} className="feed-section-title">
-            Recent activity
-          </h2>
-          <div className="card feed-recent">
+        <details className="card disclosure">
+          <summary>
+            <h2 className="feed-section-title">Recent activity</h2>
+          </summary>
+          <div className="feed-recent">
             {recentActions.length > 0 ? (
               <div className="feed-recent-group">
                 <h3 className="feed-recent-subtitle">Actions</h3>
@@ -997,13 +962,11 @@ export function ActivityFeed({
                     return (
                       <li key={idx} className="feed-recent-row">
                         <span className="feed-recent-main">
-                          <strong>{action}</strong>
+                          {ACTION_LABELS.get(action) ?? action}
                           {target !== undefined ? ` · ${target}` : ""}
-                          {result !== undefined ? ` — ${result}` : ""}
+                          {result !== undefined && result !== "ok" ? ` · ${result}` : ""}
                         </span>
-                        {timestamp !== undefined ? (
-                          <span className="feed-meta">{timestamp}</span>
-                        ) : null}
+                        <LogTime value={timestamp} />
                       </li>
                     );
                   })}
@@ -1029,16 +992,11 @@ export function ActivityFeed({
                       stringField(entry, "date") ??
                       stringField(entry, "generated_at") ??
                       stringField(entry, "created_at");
-                    const counts = formatRunCounts(entry);
 
                     return (
                       <li key={idx} className="feed-recent-row">
-                        <span className="feed-recent-main">
-                          {counts.length > 0 ? counts.join(" · ") : "Scan completed"}
-                        </span>
-                        {timestamp !== undefined ? (
-                          <span className="feed-meta">{timestamp}</span>
-                        ) : null}
+                        <span className="feed-recent-main">{runText(entry)}</span>
+                        <LogTime value={timestamp} />
                       </li>
                     );
                   })}
@@ -1046,9 +1004,9 @@ export function ActivityFeed({
               </div>
             ) : null}
           </div>
-        </section>
+        </details>
       ) : null}
-      {hasPublic && scout.public_prs !== undefined ? (
+      {scout.public_prs !== undefined && scout.public_prs.length > 0 ? (
         <PublicContributions
           prs={scout.public_prs}
           featuredLimit={scout.limits?.featured ?? 3}
@@ -1065,6 +1023,6 @@ export function ActivityFeed({
           }
         />
       ) : null}
-    </div>
+    </>
   );
 }

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openRows } from "./rows.js";
 import { PicksList } from "../src/components/PicksList.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -105,7 +106,7 @@ function renderPicks(
 ) {
   const items = props.items ?? [item({ key: "o/r#1", slug: "o__r__1" })];
   const scout = props.scout ?? makeScout(items);
-  return render(
+  const result = render(
     <MemoryRouter initialEntries={["/picks"]}>
       <Routes>
         <Route
@@ -115,6 +116,8 @@ function renderPicks(
               scout={scout}
               pending={props.pending ?? []}
               sessions={props.sessions === undefined ? sessionsFixture() : props.sessions}
+              // Opened rows read their item; most tests are about something else.
+              loadItem={() => new Promise<never>(() => undefined)}
               {...props}
             />
           }
@@ -124,6 +127,8 @@ function renderPicks(
       </Routes>
     </MemoryRouter>,
   );
+  openRows(result.container);
+  return result;
 }
 
 function listFilesRecursive(dir: string): string[] {
@@ -257,7 +262,7 @@ describe("PicksList", () => {
     expect(screen.queryByRole("button", { name: /^Skip$/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Work on it/ })).toBeNull();
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
-      "Show briefing",
+      "Fix the bug",
     ]);
 
     // Claimed items skip pair dispatch, so Work on it stays available even when pair is not enabled.
@@ -331,7 +336,6 @@ describe("PicksList", () => {
         items: [item({ key: "o/r#1", slug: "o__r__1", mode, status: "ready" })],
       });
       expect(screen.getByRole("button", { name: "Work on it with me" })).toBeTruthy();
-      expect(screen.getByText("pair")).toBeTruthy();
       expect(
         screen.getByText("You write every post; the agent never runs on its own."),
       ).toBeTruthy();
@@ -365,7 +369,6 @@ describe("PicksList", () => {
         }),
       ],
     });
-    expect(screen.getByText("own")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Work on it with me" })).toBeTruthy();
     expect(
       screen.getByText("This project bans AI-written code, so the agent does not write code."),
@@ -868,7 +871,6 @@ describe("PicksList", () => {
     expect(screen.getByText("medium")).toBeTruthy();
     expect(screen.getByText("45m")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Show briefing" }));
     await waitFor(() => {
       expect(screen.getByText("hello")).toBeTruthy();
     });
@@ -1052,7 +1054,6 @@ describe("PicksList", () => {
       scout: makeScout([ready], { enabled_actions: ["later", "skip", "submit"] }),
       loadItem: async () => ({ item: ready, sync: makeScout([]).sync }),
     });
-    fireEvent.click(screen.getByRole("button", { name: "Show briefing" }));
     expect(await screen.findByRole("button", { name: "Submit PR" })).toBeTruthy();
     expect(screen.getByText("+<script>alert(1)</script>")).toBeTruthy();
     expect(document.querySelector("script")).toBeNull();

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import type { ScoutSummaryResponse } from "@holt/shared";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ActivityFeed } from "../src/components/ActivityFeed.js";
+import { ActivityFeed, ActivityLog } from "../src/components/ActivityFeed.js";
+import { openRows } from "./rows.js";
 
 function makeScout(overrides: Partial<ScoutSummaryResponse> = {}): ScoutSummaryResponse {
   return {
@@ -31,6 +32,12 @@ function makeScout(overrides: Partial<ScoutSummaryResponse> = {}): ScoutSummaryR
   };
 }
 
+function renderOpen(ui: React.ReactElement): ReturnType<typeof render> {
+  const result = render(ui);
+  openRows(result.container);
+  return result;
+}
+
 describe("ActivityFeed", () => {
   afterEach(() => {
     cleanup();
@@ -38,7 +45,7 @@ describe("ActivityFeed", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders all 5 sections in exact order, deduplicates failures, and preserves unique DOM ids", () => {
+  it("renders the sections in exact order, deduplicates failures, and preserves unique DOM ids", () => {
     const scout = makeScout({
       in_flight: [
         {
@@ -127,25 +134,21 @@ describe("ActivityFeed", () => {
       },
     });
 
-    const { container } = render(<ActivityFeed scout={scout} />);
+    const { container } = renderOpen(<ActivityFeed scout={scout} />);
 
     const headings = [...container.querySelectorAll("h2.feed-section-title")].map(
       (el) => el.textContent,
     );
-    expect(headings).toEqual([
-      "Couldn't send",
-      "Waiting on you",
-      "Ready to send",
-      "New briefings",
-      "Recent activity",
-    ]);
+    expect(headings).toEqual(["Couldn't send", "Waiting on you", "Ready to send"]);
 
     // Failed item appears only once in Couldn't send even though it was in both in_flight and inbox.
     const failureCards = container.querySelectorAll(".feed-card--failure");
     expect(failureCards).toHaveLength(1);
     expect(screen.getAllByText("Could not push branch").length).toBeGreaterThan(0);
     expect(screen.getAllByText("Remote ref diverged").length).toBeGreaterThan(0);
-    expect(screen.getByText("Refresh by 2026-12-10")).toBeTruthy();
+    expect(
+      screen.getByText("Refresh by 2026-12-10, or it becomes a laptop briefing."),
+    ).toBeTruthy();
     expect(screen.getByText("Refresh draft")).toBeTruthy();
 
     // DOM id is unique across the whole document.
@@ -162,44 +165,105 @@ describe("ActivityFeed", () => {
       expect(link.getAttribute("rel")).toBe("noopener noreferrer nofollow");
     }
 
-    // Briefing fields & Ready lines render cleanly.
-    expect(screen.getByText("Fast key-value store")).toBeTruthy();
-    expect(screen.getByText("Storage")).toBeTruthy();
-    expect(screen.getByText("Eviction skips expired keys")).toBeTruthy();
     expect(screen.getByText("PR adding null check")).toBeTruthy();
     expect(screen.getByText("Approve and send")).toBeTruthy();
-    expect(screen.getByText(/raw: 50 · eligible: 12 · candidates: 3/)).toBeTruthy();
+
+    // New briefings are on Picks.
+    expect(screen.queryByText("Explore caching bug")).toBeNull();
   });
 
-  it("hides empty sections and renders a single 'Nothing needs you' empty state when all 5 are empty", () => {
-    const partial = makeScout({
-      inbox: [
-        {
-          id: "briefings",
-          label: "New briefings",
-          items: [
+  it("says 'Nothing needs you' when only briefings are left", () => {
+    const { container } = render(
+      <ActivityFeed
+        scout={makeScout({
+          inbox: [
             {
-              key: "o/b#1",
-              slug: "o__b__1",
-              headline: "Only briefing",
-              repo: "o/b",
+              id: "briefings",
+              label: "New briefings",
+              items: [{ key: "o/b#1", slug: "o__b__1", headline: "Only briefing", repo: "o/b" }],
             },
           ],
-        },
-      ],
-    });
-    const { container, rerender } = render(<ActivityFeed scout={partial} />);
-    const partialHeadings = [...container.querySelectorAll("h2.feed-section-title")].map(
-      (el) => el.textContent,
+        })}
+      />,
     );
-    expect(partialHeadings).toEqual(["New briefings"]);
-
-    rerender(<ActivityFeed scout={makeScout()} />);
     expect(container.querySelectorAll("h2.feed-section-title")).toHaveLength(0);
     expect(screen.getByText("Nothing needs you")).toBeTruthy();
   });
 
-  it("sorts waiting items overdue-first then longest-waiting, and shows Small/Discuss labels", () => {
+  it("shows a briefing that a link points at, opened", () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    render(
+      <ActivityFeed
+        hash="#o__b__1"
+        scout={makeScout({
+          inbox: [
+            {
+              id: "briefings",
+              label: "New briefings",
+              items: [
+                {
+                  key: "o/b#1",
+                  slug: "o__b__1",
+                  headline: "Linked briefing",
+                  project_intro: "Fast key-value store",
+                  lines: { problem: "Eviction skips expired keys" },
+                },
+                { key: "o/b#2", slug: "o__b__2", headline: "Other briefing" },
+              ],
+            },
+          ],
+        })}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Linked briefing" }).getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(screen.getByText("Fast key-value store")).toBeTruthy();
+    expect(screen.getByText("Eviction skips expired keys")).toBeTruthy();
+    expect(screen.queryByText("Other briefing")).toBeNull();
+  });
+
+  it("keeps a row closed, and reads nothing for it, until the owner opens it", () => {
+    const loadItem = vi.fn(() => new Promise<never>(() => undefined));
+    render(
+      <ActivityFeed
+        loadItem={loadItem}
+        scout={makeScout({
+          enabled_actions: ["followup"],
+          inbox: [
+            {
+              id: "waiting",
+              label: "Waiting",
+              items: [
+                {
+                  key: "o/r#1",
+                  slug: "o__r__1",
+                  pr_title: "Row",
+                  followup: { kind: "small", reply: "Thanks." },
+                },
+              ],
+            },
+          ],
+        })}
+      />,
+    );
+    const toggle = screen.getByRole("button", { name: "Row" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(loadItem).not.toHaveBeenCalled();
+
+    fireEvent.click(toggle);
+    expect(loadItem).toHaveBeenCalledOnce();
+    fireEvent.change(screen.getByLabelText("Reply"), { target: { value: "Half a reply" } });
+
+    // Closing the row keeps the draft.
+    fireEvent.click(toggle);
+    expect(screen.queryByRole("textbox")).toBeNull();
+    fireEvent.click(toggle);
+    expect((screen.getByLabelText("Reply") as HTMLTextAreaElement).value).toBe("Half a reply");
+    expect(loadItem).toHaveBeenCalledOnce();
+  });
+
+  it("sorts waiting items overdue-first then longest-waiting, and says which are small", () => {
     const scout = makeScout({
       inbox: [
         {
@@ -245,7 +309,7 @@ describe("ActivityFeed", () => {
       ],
     });
 
-    const { container } = render(<ActivityFeed scout={scout} />);
+    const { container } = renderOpen(<ActivityFeed scout={scout} />);
     const titles = [...container.querySelectorAll(".feed-card-title")].map((el) => el.textContent);
     expect(titles).toEqual([
       "Oldest overdue",
@@ -253,15 +317,14 @@ describe("ActivityFeed", () => {
       "Oldest non-overdue",
       "Recent non-overdue",
     ]);
-    expect(screen.getByText("Small")).toBeTruthy();
-    expect(screen.getByText("Discuss")).toBeTruthy();
-    expect(screen.getByText(/take this to a work session/)).toBeTruthy();
+    expect(screen.getByText("Small fix")).toBeTruthy();
+    expect(screen.getByText("Needs discussion")).toBeTruthy();
   });
 
-  it("sorts new briefings newest first and shows the 10 newest actions and runs", () => {
+  it("shows the 10 newest actions and runs", () => {
     // Newest first, as scout/render.py writes both lists: entry 15 is the latest.
     const actions = Array.from({ length: 15 }, (_, idx) => ({
-      action: "tap",
+      action: "later",
       key: `o/r#${15 - idx}`,
       at: `2026-12-01T00:${String(15 - idx).padStart(2, "0")}:00Z`,
       result: "ok",
@@ -272,53 +335,22 @@ describe("ActivityFeed", () => {
     }));
 
     const scout = makeScout({
-      inbox: [
-        {
-          id: "briefings",
-          label: "New briefings",
-          items: [
-            {
-              key: "o/b#1",
-              slug: "o__b__1",
-              headline: "Older briefing",
-              suggested_at: "2026-12-01T08:00:00Z",
-            },
-            {
-              key: "o/b#2",
-              slug: "o__b__2",
-              headline: "Newest briefing",
-              suggested_at: "2026-12-03T08:00:00Z",
-            },
-            {
-              key: "o/b#3",
-              slug: "o__b__3",
-              headline: "Middle briefing",
-              suggested_at: "2026-12-02T08:00:00Z",
-            },
-          ],
-        },
-      ],
       log: { actions, runs },
     });
 
-    const { container } = render(<ActivityFeed scout={scout} />);
-    const briefingTitles = [...container.querySelectorAll(".feed-card-title")].map(
-      (el) => el.textContent,
-    );
-    expect(briefingTitles).toEqual(["Newest briefing", "Middle briefing", "Older briefing"]);
-
+    const { container } = render(<ActivityLog scout={scout} />);
     const [actionList, runList] = [...container.querySelectorAll(".feed-recent-list")];
     const actionRows = [...(actionList?.children ?? [])].map((row) => row.textContent ?? "");
     expect(actionRows).toHaveLength(10);
-    expect(actionRows[0]).toContain("o/r#15 ");
-    expect(actionRows[9]).toContain("o/r#6 ");
-    expect(actionRows.join("\n")).not.toMatch(/o\/r#[1-5] /);
+    expect(actionRows[0]).toContain("Snoozed · o/r#15");
+    expect(actionRows[9]).toContain("o/r#6");
+    expect(actionRows.join("\n")).not.toMatch(/o\/r#[1-5](?!\d)/);
 
     const runRows = [...(runList?.children ?? [])].map((row) => row.textContent ?? "");
     expect(runRows).toHaveLength(10);
-    expect(runRows[0]).toContain("raw: 112");
-    expect(runRows[9]).toContain("raw: 103");
-    expect(runRows.join("\n")).not.toMatch(/raw: 10[12]\b/);
+    expect(runRows[0]).toContain("Checked 112 issues");
+    expect(runRows[9]).toContain("Checked 103 issues");
+    expect(runRows.join("\n")).not.toMatch(/Checked 10[12]\b/);
   });
 
   it("renders failure.why literally, strips unsafe Markdown links via SafeMarkdown, and blocks unsafe URLs", () => {
@@ -379,7 +411,7 @@ describe("ActivityFeed", () => {
       ],
     });
 
-    const { container } = render(<ActivityFeed scout={scout} />);
+    const { container } = renderOpen(<ActivityFeed scout={scout} />);
 
     expect(container.querySelector("script")).toBeNull();
     expect(screen.getAllByText("<script>alert(1)</script>").length).toBeGreaterThan(0);
@@ -437,7 +469,7 @@ describe("ActivityFeed", () => {
     const targetCard = container.querySelector("#owner__repo__42");
     const otherCard = container.querySelector("#owner__other__7");
     expect(targetCard).not.toBeNull();
-    expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
+    expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
     expect(targetCard?.classList.contains("feed-card--highlighted")).toBe(true);
     expect(otherCard?.classList.contains("feed-card--highlighted")).toBe(false);
 
@@ -447,7 +479,7 @@ describe("ActivityFeed", () => {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     });
 
-    expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "center" });
+    expect(scrollSpy).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
     expect(targetCard?.classList.contains("feed-card--highlighted")).toBe(false);
     expect(otherCard?.classList.contains("feed-card--highlighted")).toBe(true);
   });
@@ -588,7 +620,7 @@ describe("ActivityFeed failures and ready drafts", () => {
   it.each(["fix_action", "fix"])(
     "offers no Submit link on a ready draft whose %s is none",
     (field) => {
-      const { container } = render(
+      const { container } = renderOpen(
         <ActivityFeed
           scout={makeScout({
             inbox: [
@@ -647,7 +679,7 @@ describe("ActivityFeed waiting items", () => {
   });
 
   it("shows comment times from at or created_at and skips empty bodies", () => {
-    const { container } = render(
+    const { container } = renderOpen(
       <ActivityFeed
         scout={makeScout({
           inbox: [
@@ -667,8 +699,8 @@ describe("ActivityFeed waiting items", () => {
         })}
       />,
     );
-    expect(screen.getByText("2026-12-01T01:00:00Z")).toBeTruthy();
-    expect(screen.getByText("2026-12-01T02:00:00Z")).toBeTruthy();
+    expect(screen.getByTitle("2026-12-01T01:00:00Z")).toBeTruthy();
+    expect(screen.getByTitle("2026-12-01T02:00:00Z")).toBeTruthy();
     expect(container.querySelectorAll(".feed-comment")).toHaveLength(3);
     expect(container.querySelectorAll(".safe-markdown")).toHaveLength(1);
   });
@@ -710,7 +742,7 @@ describe("ActivityFeed links and ids", () => {
     "https://github.com/%5c%5cevil.example",
     "https://github.com\\@evil.example",
   ])("drops the unsafe URL %s from pr_url and from comment Markdown", (url) => {
-    const { container } = render(
+    const { container } = renderOpen(
       <ActivityFeed
         scout={makeScout({
           inbox: [
@@ -792,7 +824,7 @@ describe("ActivityFeed links and ids", () => {
     vi.stubGlobal("matchMedia", matchMedia);
     try {
       render(<ActivityFeed scout={makeScout({ inbox: [ready("o__r__1")] })} hash="#o__r__1" />);
-      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "auto", block: "center" });
+      expect(scrollSpy).toHaveBeenCalledWith({ behavior: "auto", block: "start" });
     } finally {
       vi.unstubAllGlobals();
     }
@@ -915,7 +947,7 @@ describe("ActivityFeed sync states", () => {
   });
 
   it("suppresses Submit on Worker for ready drafts whose failure lives only in in_flight", () => {
-    render(
+    renderOpen(
       <ActivityFeed
         scout={makeScout({
           inbox: [group("ready", [{ key: "o/r#77", slug: "o__r__77", headline: "Blocked draft" }])],
@@ -935,7 +967,7 @@ describe("ActivityFeed sync states", () => {
   });
 
   it("offers Push fix & reply and Refresh & send when those actions are enabled", () => {
-    render(
+    renderOpen(
       <ActivityFeed
         scout={makeScout({
           enabled_actions: ["followup", "refresh"],
