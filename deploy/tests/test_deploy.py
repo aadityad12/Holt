@@ -203,7 +203,7 @@ class HoltServiceUnitTest(unittest.TestCase):
             "ProtectSystem": "strict",
             "ProtectHome": "yes",
             "PrivateTmp": "yes",
-            "ReadWritePaths": "/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts",
+            "ReadWritePaths": "/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts /srv/holt/arena-input",
             "ProtectKernelTunables": "yes",
             "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
             "LockPersonality": "yes",
@@ -7358,6 +7358,7 @@ class ChatHardeningTest(unittest.TestCase):
         for key, value in {"User": "agent", "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "tmpfs", "BindPaths": "/home/agent", "ProtectSystem": "strict"}.items():
             self.assertEqual(settings[key], [value])
         self.assertIn("/srv/holt/chat", settings["ReadWritePaths"][0].split())
+        self.assertIn("/srv/holt/arena-logs", settings["ReadWritePaths"][0].split())
         self.assertIn("/srv/agent/oss-contrib", settings["ReadWritePaths"][0].split())
         self.assertNotIn("/srv/holt/oss-contrib", settings["ReadWritePaths"][0].split())
         self.assertIn("DISABLE_AUTOUPDATER=1", settings["Environment"])
@@ -7585,7 +7586,9 @@ class UsageHardeningTest(unittest.TestCase):
             "KillMode": "control-group",
         }.items():
             self.assertEqual(settings[key], [value], key)
-        self.assertEqual(settings["ReadOnlyPaths"][0].split(), ["/home/agent", "/srv/holt/tmux"])
+        self.assertEqual(settings["ReadOnlyPaths"][0].split(), [
+            "/home/agent", "/srv/holt/tmux", "/srv/holt/arena-logs",
+        ])
         self.assertEqual(settings["ReadWritePaths"][0].split(), ["/srv/holt/usage"])
         self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
 

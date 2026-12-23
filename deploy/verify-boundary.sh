@@ -458,7 +458,7 @@ holt_sandbox() {
   sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no \
     -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes \
     -p PrivateTmp=yes -p ProtectKernelTunables=yes \
-    -p "ReadWritePaths=/var/lib/holt $clones /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts" \
+    -p "ReadWritePaths=/var/lib/holt $clones /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts /srv/holt/arena-input" \
     -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes "$@"
 }
 # end holt_sandbox
