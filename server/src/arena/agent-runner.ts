@@ -176,7 +176,8 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
         failure = "task_permissions";
         if (task.dir !== join(taskRoot, "tasks", task.id))
           throw new Error("Task outside private tree");
-        await trustedTree(taskRoot, process.getgid?.() ?? -1);
+        const group = process.getgid?.() ?? -1;
+        await trustedTree(taskRoot, group);
         const current = await loadArenaTask(task.dir);
         if (current.version !== task.version) throw new Error("Task version changed");
         failure = "start_failed";
@@ -247,6 +248,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
             const hidden = join(stage, "hidden");
             await mkdir(hidden, { mode: 0o750 });
             await chmod(hidden, 0o2750);
+            await trustedTree(taskRoot, group);
             const gradingTask = await loadArenaTask(current.dir);
             if (gradingTask.version !== current.version) throw new Error("Task version changed");
             await copyHiddenTests(gradingTask, hidden);

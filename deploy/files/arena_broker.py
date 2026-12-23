@@ -438,15 +438,35 @@ def copy_tests(folder, workspace):
 
 
 def remove_tree(path):
-    # The namespace is gone. Restore traversal on directories the agent chmod'ed,
-    # without following symlinks or changing mode on any file.
-    pending = [path]
-    while pending:
-        directory = pending.pop()
-        os.chmod(directory, 0o700, follow_symlinks=False)
-        with os.scandir(directory) as entries:
-            pending.extend(entry.path for entry in entries if entry.is_dir(follow_symlinks=False))
-    shutil.rmtree(path)
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY
+    # The run has ended. Restore directory permissions and walk by fd so even
+    # paths created via chdir or mkdirat beyond PATH_MAX can be removed.
+    os.chmod(path, 0o700, follow_symlinks=False)
+    fd = os.open(path, flags)
+    try:
+        stack = [(None, iter(os.listdir(fd)))]
+        while stack:
+            name, entries = stack[-1]
+            entry = next(entries, None)
+            if entry is None:
+                stack.pop()
+                if name is None:
+                    break
+                parent = os.open("..", flags, dir_fd=fd)
+                os.close(fd)
+                fd = parent
+                os.rmdir(name, dir_fd=fd)
+            elif stat.S_ISDIR(os.stat(entry, dir_fd=fd, follow_symlinks=False).st_mode):
+                os.chmod(f"/proc/self/fd/{fd}/{entry}", 0o700, follow_symlinks=False)
+                child = os.open(entry, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child
+                stack.append((entry, iter(os.listdir(fd))))
+            else:
+                os.unlink(entry, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(path)
 
 
 def scratch_name(path):

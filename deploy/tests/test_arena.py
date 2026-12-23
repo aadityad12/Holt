@@ -186,15 +186,33 @@ class ArenaLoginTest(unittest.TestCase):
 class ArenaSandboxTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not shutil.which("bwrap") or not shutil.which("node"):
-            raise unittest.SkipTest("bubblewrap and Node 22 are required for Arena namespaces")
-        with tempfile.TemporaryDirectory(dir="/tmp") as sandbox:
-            args, program = broker.sandbox(sandbox, ["/usr/bin/true"])
-            result = subprocess.run([*args, "--", *program], capture_output=True, timeout=5)
+        if not Path(broker.BWRAP).is_file() or not Path(broker.NODE).is_file():
+            raise unittest.SkipTest("the deployed bubblewrap and Node paths are required for Arena namespaces")
+        result = subprocess.run(
+            [broker.BWRAP, "--unshare-user", "--unshare-pid", "--ro-bind", "/", "/", "/usr/bin/true"],
+            capture_output=True, text=True, timeout=5,
+        )
         if result.returncode:
-            raise unittest.SkipTest(f"bubblewrap user namespaces unavailable: {result.stderr.decode().strip()}")
+            error = result.stderr.strip()
+            if "Operation not permitted" in error or "namespace" in error and "permission" in error.lower():
+                raise unittest.SkipTest(f"bubblewrap user namespaces unavailable: {error}")
+            raise RuntimeError(error)
         if not (ROOT / "server/node_modules/zod").exists():
             raise unittest.SkipTest("pnpm install is required to load the Arena task helper")
+
+        build = Path(cls.enterClassContext(tempfile.TemporaryDirectory(dir="/tmp")))
+        cls.tasks = build / "tasks.mjs"
+        # Deploy tests also run before pnpm build in CI, where Node on PATH
+        # may be newer than the distro binary the broker uses.
+        subprocess.run([
+            shutil.which("node"), "--disable-warning=ExperimentalWarning", "--input-type=module", "-e",
+            'import {readFileSync,writeFileSync} from "node:fs";'
+            'import {stripTypeScriptTypes} from "node:module";'
+            'const [source,out,zod]=process.argv.slice(1);'
+            'writeFileSync(out,stripTypeScriptTypes(readFileSync(source,"utf8"))'
+            '.replace(\'from "zod"\',\'from \'+JSON.stringify(zod)));',
+            str(TASKS), str(cls.tasks), (ROOT / "server/node_modules/zod/index.js").as_uri(),
+        ], check=True)
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/tmp")))
@@ -218,7 +236,7 @@ class ArenaSandboxTest(unittest.TestCase):
         self.enterContext(patch.multiple(
             broker, STAGING=self.staging, LOGS=self.logs, SCRATCH=self.scratch, LOGIN_HOME=self.home,
             CLI=self.cli, LIBEXEC=self.libexec, CLAUDE_SETTINGS=self.settings, GUARD=self.guard,
-            TASKS_MODULE=str(TASKS),
+            TASKS_MODULE=str(self.tasks),
         ))
         self.enterContext(patch.object(broker.pwd, "getpwnam", return_value=SimpleNamespace(pw_uid=os.getuid())))
         self.enterContext(patch.object(broker, "check_claude_guard"))
@@ -233,7 +251,7 @@ class ArenaSandboxTest(unittest.TestCase):
         (source / "file").write_text("Starter")
         commit = subprocess.check_output([
             shutil.which("node"), "--input-type=module", "-e",
-            f'import {{createTaskWorkspace}} from {json.dumps(TASKS.as_uri())};'
+            f'import {{createTaskWorkspace}} from {json.dumps(self.tasks.as_uri())};'
             'console.log((await createTaskWorkspace({startingPointDir:process.argv[1],dir:process.argv[1]},'
             'process.argv[2])).initialCommit);', str(source), str(stage / "starter"),
         ], text=True).strip()
@@ -348,7 +366,17 @@ class ArenaSandboxTest(unittest.TestCase):
         folder = self.scratch / "holt-arena-abcdefgh"
         locked = folder / "locked"
         locked.mkdir(parents=True)
-        locked.chmod(0)
+        fd = os.open(locked, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for _ in range(65):
+                name = "d" * 100
+                os.mkdir(name, dir_fd=fd)
+                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            os.fchmod(fd, 0)
+        finally:
+            os.close(fd)
         (folder / "link").symlink_to(self.home, target_is_directory=True)
         broker.sweep()
         self.assertTrue(self.home.is_dir())
