@@ -1,0 +1,199 @@
+/** `/arena`: which setup wins, then the matches, the running one first. */
+import type { ArenaMatchDetailDto, ArenaMatchSummaryDto } from "@holt/shared";
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { fetchArenaMatch, fetchArenaMatches, fetchArenaResults } from "../api.js";
+import { relativeTime } from "../relative-time.js";
+import {
+  LoadFailure,
+  Loading,
+  refusalText,
+  StaleNotice,
+  useLoad,
+  type AuthProps,
+} from "./common.js";
+import { contendersOf, matchState, plural, setupNames, taskTitle, type Catalog } from "./format.js";
+import { Results } from "./Results.js";
+
+const FIRST_MATCHES = 10;
+
+function MatchRow({
+  match,
+  catalog,
+  onUnauthorized,
+}: AuthProps & { match: ArenaMatchSummaryDto; catalog: Catalog }) {
+  // The list does not say who played, so each row asks for its own match.
+  const [detail, setDetail] = useState<ArenaMatchDetailDto>();
+  const { id, status, completed_runs: completed } = match;
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchArenaMatch(id, { signal: controller.signal, onUnauthorized }).then(
+      (answer) => {
+        if (!controller.signal.aborted) setDetail(answer.match);
+      },
+      // The row still says what the list knew.
+      () => undefined,
+    );
+    return () => controller.abort();
+  }, [id, status, completed, onUnauthorized]);
+
+  const contenders = contendersOf(detail?.runs ?? []);
+  const names = setupNames(
+    contenders.map(({ setup }) => setup),
+    catalog.recipes,
+  );
+  return (
+    <article className="card session-row">
+      <div className="session-row-main">
+        <h3 className="feed-card-title">
+          <Link to={`/arena/${id}`} className="session-row-link">
+            {taskTitle(match.task_id, catalog.tasks)}
+          </Link>
+        </h3>
+        <p className="item-row-meta">
+          {contenders.map(({ key, passed, counted, runs }) => (
+            <span key={key} className="meta-part">
+              {names.get(key)}
+              {counted === 0
+                ? ""
+                : runs.every((run) => run.status === "failed")
+                  ? ": no run worked"
+                  : `: ${passed} of ${counted} passed`}
+            </span>
+          ))}
+          <span className="meta-part">{relativeTime(match.ended_at ?? match.started_at)}</span>
+        </p>
+      </div>
+      <span className="session-state" data-status={status}>
+        {matchState(match)}
+      </span>
+    </article>
+  );
+}
+
+const anyRunning = ({ matches }: { matches: readonly ArenaMatchSummaryDto[] }) =>
+  matches.some((match) => match.status === "running");
+
+export function Overview({ catalog, onUnauthorized }: AuthProps & { catalog: Catalog }) {
+  const [all, setAll] = useState(false);
+  const loadMatches = useCallback(
+    (signal: AbortSignal) => fetchArenaMatches({ signal, onUnauthorized }),
+    [onUnauthorized],
+  );
+  const list = useLoad(loadMatches, anyRunning);
+  const matches = list.data?.matches;
+  // Results change only when another run ends.
+  const ended = matches?.reduce((sum, match) => sum + match.completed_runs, 0);
+  const [results, setResults] = useState<Awaited<ReturnType<typeof fetchArenaResults>>>();
+  const [resultsFailure, setResultsFailure] = useState<unknown>();
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (ended === undefined) return undefined;
+    const controller = new AbortController();
+    void fetchArenaResults({ signal: controller.signal, onUnauthorized }).then(
+      (answer) => {
+        if (controller.signal.aborted) return;
+        setResults(answer);
+        setResultsFailure(undefined);
+      },
+      (failure: unknown) => {
+        if (!controller.signal.aborted) setResultsFailure(failure);
+      },
+    );
+    return () => controller.abort();
+  }, [ended, attempt, onUnauthorized]);
+
+  const running = matches?.find((match) => match.status === "running");
+  const ordered = [...(matches ?? [])].sort(
+    (a, b) => Number(b.status === "running") - Number(a.status === "running"),
+  );
+  const shown = all ? ordered : ordered.slice(0, FIRST_MATCHES);
+
+  return (
+    <section aria-labelledby="arena-heading">
+      <div className="arena-head">
+        <h1 id="arena-heading" className="page-title">
+          Arena
+        </h1>
+        {matches === undefined || matches.length === 0 ? null : running !== undefined ? (
+          <Link to={`/arena/${running.id}`} className="btn-link">
+            Watch running match
+          </Link>
+        ) : (
+          <Link to="/arena/new" className="btn-link">
+            New match
+          </Link>
+        )}
+      </div>
+
+      {matches === undefined ? (
+        list.failure === undefined ? (
+          <Loading>Loading matches…</Loading>
+        ) : (
+          <LoadFailure
+            failure={list.failure}
+            fallback="Unable to load Arena."
+            onRetry={list.reload}
+          />
+        )
+      ) : matches.length === 0 ? (
+        <div className="card arena-empty">
+          <h2>No matches yet</h2>
+          <p>
+            Find out which model does your kind of work best. A match gives the same coding task to
+            two or more models, then checks each result with tests they never saw.
+          </p>
+          <Link to="/arena/new" className="btn-link">
+            Set up a match
+          </Link>
+        </div>
+      ) : (
+        <>
+          <StaleNotice failure={list.failure} />
+          {results !== undefined ? (
+            <Results results={results} catalog={catalog} />
+          ) : resultsFailure === undefined ? (
+            <Loading>Loading results…</Loading>
+          ) : (
+            <div className="card arena-failure" role="alert">
+              <p>{refusalText(resultsFailure, "Unable to load the results.")}</p>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setResultsFailure(undefined);
+                  setAttempt((count) => count + 1);
+                }}
+              >
+                Try again
+              </button>
+            </div>
+          )}
+          <section className="feed-section" aria-labelledby="arena-matches">
+            <div className="feed-section-head">
+              <h2 id="arena-matches" className="feed-section-title">
+                Matches
+              </h2>
+              <span className="feed-section-count">{matches.length}</span>
+            </div>
+            <div className="row-list">
+              {shown.map((match) => (
+                <MatchRow
+                  key={match.id}
+                  match={match}
+                  catalog={catalog}
+                  onUnauthorized={onUnauthorized}
+                />
+              ))}
+            </div>
+            {shown.length < ordered.length ? (
+              <button type="button" className="btn-secondary" onClick={() => setAll(true)}>
+                Show all {plural(ordered.length, "match", "matches")}
+              </button>
+            ) : null}
+          </section>
+        </>
+      )}
+    </section>
+  );
+}

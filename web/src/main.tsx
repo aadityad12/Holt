@@ -5,6 +5,7 @@ import { z } from "zod";
 import { App } from "./App.js";
 import "./styles/app.css";
 import "./styles/chat.css";
+import "./styles/arena.css";
 import { registerServiceWorker } from "./sw-register.js";
 import { initTheme } from "./theme.js";
 

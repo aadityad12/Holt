@@ -1,0 +1,570 @@
+/* Arena: the overview, a match, and the two forms. */
+
+.arena-page {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.arena-page p {
+  margin: 0 0 0.5rem;
+}
+
+.arena-page .item-row-meta {
+  margin-bottom: 0;
+}
+
+.arena-page h2,
+.arena-page h3,
+.arena-page h4 {
+  margin: 0;
+}
+
+.arena-page .btn-link,
+.arena-page .btn-primary,
+.arena-page .btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+.arena-page .btn-link:focus-visible,
+.arena-back:focus-visible,
+.arena-add:focus-visible,
+.arena-page summary:focus-visible,
+.arena-segments button:focus-visible,
+.arena-field select:focus-visible,
+.arena-field input:focus-visible,
+.arena-field textarea:focus-visible,
+.arena-choice input:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+/* Secondary text. It takes its own line under a name or a number. */
+.arena-note {
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+strong + .arena-note,
+dd .arena-note,
+.arena-choice .arena-note,
+.arena-costs .error-text {
+  display: block;
+}
+
+.arena-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 1rem;
+}
+
+.arena-head .page-title {
+  margin: 0;
+}
+
+.arena-back,
+.arena-add {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-size: 0.9375rem;
+}
+
+.arena-back::before {
+  content: "‹";
+  margin-right: 0.375rem;
+}
+
+.arena-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.arena-page .arena-empty h2,
+.arena-page .arena-verdict {
+  margin: 0 0 0.375rem;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+.arena-page .arena-empty h2 {
+  font-size: 1.25rem;
+}
+
+.arena-empty p,
+.arena-failure p {
+  max-width: 38rem;
+  margin-bottom: 1rem;
+}
+
+.arena-verdict:focus {
+  outline: none;
+}
+
+.arena-facts {
+  margin: 0 0 0.5rem;
+  padding-left: 1.25rem;
+}
+
+/* The chart: a setup's value as a dot on a line from nothing to the most. */
+.arena-chart {
+  margin-top: 1.25rem;
+}
+
+.arena-segments {
+  display: flex;
+  max-width: 28rem;
+  margin: 0 0 1rem;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: 0.625rem;
+  background: var(--surface-alt);
+}
+
+.arena-segments button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.25rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.arena-segments button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.arena-chart-title {
+  font-size: 1rem;
+}
+
+.arena-bars {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.arena-bar,
+.arena-scale {
+  display: grid;
+  grid-template-columns: minmax(0, 14rem) minmax(0, 1fr) 8rem;
+  column-gap: 1.25rem;
+}
+
+.arena-bar {
+  align-items: center;
+  padding: 0.75rem 0;
+}
+
+.arena-bar + .arena-bar {
+  border-top: 1px solid var(--line);
+}
+
+.arena-bar-name {
+  grid-area: 1 / 1;
+}
+
+.arena-bar-plot {
+  grid-area: 1 / 2;
+  position: relative;
+  min-width: 0;
+}
+
+.arena-bar-value {
+  grid-area: 1 / 3;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.arena-bar-value > strong {
+  font-size: 1.25rem;
+  line-height: 1.2;
+}
+
+.arena-bar-plot svg {
+  display: block;
+  overflow: visible;
+}
+
+.arena-track {
+  stroke: var(--line);
+  stroke-width: 2;
+}
+
+.arena-range {
+  stroke: var(--blue);
+  stroke-width: 6;
+  stroke-linecap: round;
+  opacity: 0.4;
+}
+
+.arena-dot {
+  fill: var(--blue);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+
+/* No margin of error yet. */
+.arena-dot--unsure {
+  fill: var(--surface);
+  stroke: var(--blue);
+}
+
+.arena-scale {
+  margin-bottom: 0.75rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.arena-scale > span {
+  grid-area: 1 / 2;
+}
+
+.arena-scale > span:last-child {
+  justify-self: end;
+}
+
+.arena-scale > span:nth-child(2):not(:last-child) {
+  justify-self: center;
+}
+
+/* Every number, closed until asked for. */
+.arena-more {
+  margin-top: 0.75rem;
+  border-top: 1px solid var(--line);
+}
+
+.arena-more > summary {
+  padding: 0.75rem 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.arena-more > section {
+  margin-top: 1rem;
+}
+
+.arena-more h4 {
+  margin-bottom: 0.5rem;
+  font-size: 1rem;
+}
+
+.arena-numbers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: 0.625rem 1rem;
+  margin: 0;
+}
+
+.arena-numbers dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.arena-numbers dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A match. */
+.arena-page .arena-match-meta {
+  margin: -0.5rem 0 1rem;
+}
+
+.arena-match-meta .session-state {
+  margin-right: 0.375rem;
+}
+
+.arena-summary progress {
+  display: block;
+  width: 100%;
+  height: 0.625rem;
+  margin: 0.75rem 0 0.5rem;
+  accent-color: var(--blue);
+}
+
+.arena-summary > .btn-link,
+.arena-cancel {
+  margin-top: 0.75rem;
+}
+
+.arena-contenders {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.arena-contender {
+  min-width: 0;
+  margin: 0;
+}
+
+.arena-page .arena-contender h2 {
+  font-size: 1.125rem;
+}
+
+.arena-page .arena-score {
+  margin: 0.75rem 0;
+}
+
+.arena-score strong {
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+.arena-page .arena-runs-title {
+  margin: 1rem 0 0.25rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.arena-runs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.arena-runs > li {
+  border-top: 1px solid var(--line);
+}
+
+.arena-run--active,
+.arena-run > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.375rem 0;
+}
+
+.arena-run > summary {
+  position: relative;
+  padding-right: 1.25rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.arena-run > summary::-webkit-details-marker {
+  display: none;
+}
+
+.arena-run > summary::after {
+  content: "›";
+  position: absolute;
+  right: 0.25rem;
+  color: var(--muted);
+}
+
+.arena-run[open] > summary::after {
+  transform: rotate(90deg);
+}
+
+.arena-run[open] {
+  padding-bottom: 1rem;
+}
+
+.arena-run-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-weight: 600;
+}
+
+.arena-run-state[data-outcome="passed"] {
+  color: var(--green);
+}
+
+.arena-run-state[data-outcome="failed"],
+.arena-run-state[data-outcome="error"] {
+  color: var(--red);
+}
+
+.arena-run-state[data-outcome="active"],
+.arena-run-state[data-outcome="stopped"] {
+  color: var(--muted);
+}
+
+/* The forms. */
+.arena-form,
+.arena-confirm {
+  max-width: 40rem;
+}
+
+.arena-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  max-width: 34rem;
+  margin: 0 0 0.375rem;
+  font-weight: 600;
+}
+
+.arena-field + .arena-field {
+  margin-top: 1rem;
+}
+
+.arena-form > .arena-field {
+  margin-bottom: 0.375rem;
+}
+
+.arena-field--short input {
+  max-width: 8rem;
+}
+
+.arena-field select,
+.arena-field input,
+.arena-field textarea {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}
+
+.arena-field select {
+  text-overflow: ellipsis;
+}
+
+.arena-results > .arena-field {
+  margin-bottom: 1rem;
+}
+
+.arena-form > .arena-note,
+.arena-form > .arena-choices {
+  margin-bottom: 1.25rem;
+}
+
+.arena-choices {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.arena-choices legend {
+  margin-bottom: 0.375rem;
+  padding: 0;
+  font-weight: 600;
+}
+
+.arena-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.625rem 0.875rem;
+  cursor: pointer;
+}
+
+.arena-choice:hover {
+  background: var(--surface-alt);
+}
+
+.arena-choice input {
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  accent-color: var(--blue);
+}
+
+.arena-form .error-text,
+.arena-confirm .error-text,
+.arena-confirm .feed-notice {
+  margin-bottom: 0.75rem;
+}
+
+.arena-costs {
+  margin: 0.75rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.arena-costs > li {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.arena-cost {
+  flex: none;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .arena-head .btn-link {
+    flex: 1 1 auto;
+  }
+
+  /* The state goes under the text, and each setup gets its own line. */
+  .arena-page .session-row {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .arena-page .session-row-main {
+    flex-basis: 100%;
+  }
+
+  .arena-page .session-row .meta-part {
+    display: block;
+  }
+
+  .arena-page .session-row .meta-part::after {
+    content: none;
+  }
+
+  /* The name and its value on one line, the plot under them. */
+  .arena-bar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .arena-bar-value {
+    grid-area: 1 / 2;
+  }
+
+  .arena-bar-plot {
+    grid-area: 2 / 1 / 3 / 3;
+    margin: 0.25rem 0.5rem 0;
+  }
+
+  .arena-scale {
+    grid-template-columns: minmax(0, 1fr);
+    margin-inline: 0.5rem;
+  }
+
+  .arena-scale > span {
+    grid-area: 1 / 1;
+  }
+}
