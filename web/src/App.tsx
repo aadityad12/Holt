@@ -56,7 +56,8 @@ import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
 import { UsagePage } from "./components/UsagePage.js";
 import { NewChatPage } from "./components/NewChatPage.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
-import { WorkSessionsList } from "./components/WorkSessionsList.js";
+import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
+import { ProjectPage } from "./components/ProjectPage.js";
 import { WorkView } from "./components/WorkView.js";
 import {
   activeSessionForKey,
@@ -64,6 +65,7 @@ import {
   headlinesByKey,
   sessionWorkPath,
 } from "./pick-helpers.js";
+import { useProjects } from "./use-projects.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -403,6 +405,20 @@ function PicksPage({
   );
 }
 
+function WorkSessionsRoute({
+  onUnauthorized,
+  ...list
+}: Omit<WorkSessionsListProps, "projects"> & { onUnauthorized: () => void }) {
+  const { projects } = useProjects(onUnauthorized);
+  return <WorkSessionsList {...list} projects={projects} />;
+}
+
+function ProjectRoute(props: Omit<Parameters<typeof ProjectPage>[0], "projectId">) {
+  const { id = "" } = useParams<{ id: string }>();
+  // A page of its own for each project: nothing carries over.
+  return <ProjectPage key={id} projectId={id} {...props} />;
+}
+
 function WorkPage({
   sessions,
   sessionsError,
@@ -472,7 +488,12 @@ function WorkPage({
           </p>
         </div>
       ) : (
-        <WorkSessionsList sessions={sessions} sessionsError={sessionsError} titles={titles} />
+        <WorkSessionsRoute
+          sessions={sessions}
+          sessionsError={sessionsError}
+          titles={titles}
+          onUnauthorized={handleUnauthorized}
+        />
       )}
     </section>
   );
@@ -1032,6 +1053,7 @@ function AppShell({
               element={
                 <NewChatPage
                   catalog={chatModels}
+                  sessions={sessions?.sessions ?? []}
                   onPreference={handleChangeChatPreference}
                   onStarted={refreshSessionsForPicks}
                   onUnauthorized={handleUnauthorized}
@@ -1073,6 +1095,16 @@ function AppShell({
                   ownerShellEnabled={status?.owner_shell_enabled}
                   onSessionsChanged={refreshSessionsForPicks}
                   chat
+                />
+              }
+            />
+            <Route
+              path="/projects/:id"
+              element={
+                <ProjectRoute
+                  sessions={sessions}
+                  titles={titles}
+                  onUnauthorized={handleUnauthorized}
                 />
               }
             />

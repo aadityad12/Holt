@@ -124,6 +124,14 @@ a.chat-key:hover {
   font-weight: 600;
 }
 
+/* Gives way before the state does, which stays whole beside it. */
+.chat-copy-label {
+  flex: 0 1 auto;
+  min-width: 4rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .chat-state {
   display: inline-flex;
   flex: none;
@@ -1499,6 +1507,22 @@ a.chat-key:hover {
 
   .chat-header-sub {
     gap: 0.5rem;
+  }
+
+  /* On a line of its own, where there is no room to read it beside the rest. */
+  .chat-header-sub:has(.chat-copy-label) {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .chat-header-sub:has(.chat-copy-label) .chat-key {
+    flex: 0 1 auto;
+    max-width: calc(100% - 6rem);
+  }
+
+  .chat-copy-label {
+    order: 1;
+    flex-basis: 100%;
   }
 
   .chat-header .chat-icon-btn {

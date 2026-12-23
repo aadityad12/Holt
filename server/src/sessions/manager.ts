@@ -1360,7 +1360,8 @@ export class SessionManager {
     }
     this.warned.delete(id);
     // Its folder may still be on its way: there is nothing to watch before that.
-    await this.preparing.get(id);
+    const preparing = this.preparing.get(id);
+    if (preparing !== undefined) await preparing;
     if (this.row(id)?.status === "pending_attach" || this.launching.has(id)) {
       try {
         await this.launch(id);

@@ -23,6 +23,11 @@ import {
   ownerShellRefusalSchema,
   ownerShellResponseSchema,
   pendingResponseSchema,
+  projectCopiesResponseSchema,
+  projectErrorSchema,
+  projectOkResponseSchema,
+  projectResponseSchema,
+  projectsResponseSchema,
   publishPreviewSchema,
   publishResponseSchema,
   publishTextResponseSchema,
@@ -59,6 +64,7 @@ import {
   type CleanupRequest,
   type CleanupResponse,
   type CreateExperimentRequest,
+  type CreateProjectRequest,
   type DecideApprovalRequest,
   type DeleteAttachmentResponse,
   type EvaluationsResponse,
@@ -72,6 +78,9 @@ import {
   type OwnerShellRefusal,
   type OwnerShellResponse,
   type PendingResponse,
+  type ProjectCopyDto,
+  type ProjectDto,
+  type RemoveProjectRequest,
   type PublishPreview,
   type PublishResponse,
   type PublishTextResponse,
@@ -459,6 +468,71 @@ export async function patchSessionTitle(id: string, title: string): Promise<Sess
     json: { title },
     schema: sessionResponseSchema,
   });
+}
+
+export async function fetchProjects(options: FetchStatusOptions = {}): Promise<ProjectDto[]> {
+  return (await apiRequest("/api/projects", { schema: projectsResponseSchema, ...options }))
+    .projects;
+}
+
+/** Adds a project. A repository is cloned first, which can take minutes. */
+export async function postProject(body: CreateProjectRequest): Promise<ProjectDto> {
+  return (
+    await apiRequest("/api/projects", { method: "POST", json: body, schema: projectResponseSchema })
+  ).project;
+}
+
+const projectPath = (id: string): string => `/api/projects/${encodeURIComponent(id)}`;
+
+export async function patchProjectName(id: string, name: string): Promise<ProjectDto> {
+  return (
+    await apiRequest(projectPath(id), {
+      method: "PATCH",
+      json: { name },
+      schema: projectResponseSchema,
+    })
+  ).project;
+}
+
+export async function postRemoveProject(id: string, body: RemoveProjectRequest): Promise<void> {
+  await apiRequest(`${projectPath(id)}/remove`, {
+    method: "POST",
+    json: body,
+    schema: projectOkResponseSchema,
+  });
+}
+
+export async function fetchProjectCopies(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ProjectCopyDto[]> {
+  return (
+    await apiRequest(`${projectPath(id)}/copies`, {
+      schema: projectCopiesResponseSchema,
+      ...options,
+    })
+  ).copies;
+}
+
+/** `confirmed` deletes also work that is only in the copy. */
+export async function postDeleteCopy(
+  id: string,
+  copyId: string,
+  confirmed: boolean,
+): Promise<void> {
+  await apiRequest(`${projectPath(id)}/copies/${encodeURIComponent(copyId)}/delete`, {
+    method: "POST",
+    json: confirmed ? { confirm_unsaved: true } : {},
+    schema: projectOkResponseSchema,
+  });
+}
+
+/** The refusal is about work that would be lost: the owner may confirm it. */
+export function isUnsavedRefusal(error: unknown): boolean {
+  return (
+    error instanceof ApiResponseError &&
+    projectErrorSchema.safeParse(error.body).data?.unsaved === true
+  );
 }
 
 export async function fetchChatModels(

@@ -51,7 +51,7 @@ function RefusalView({ status, refusal }: Refusal) {
         {refusal?.error ?? `Holt refused to open the owner shell (status ${status}).`}
       </p>
       {refusal?.clones?.map((clone) => (
-        <div key={clone.repo} className="work-findings">
+        <div key={clone.path} className="work-findings">
           <p>
             <strong>{clone.repo}</strong> <code>{clone.path}</code>
           </p>
@@ -77,7 +77,7 @@ function Banner({ shell }: { shell: OwnerShellResponse }) {
       {shell.clones.length === 0 ? null : (
         <ul>
           {shell.clones.map((clone) => (
-            <li key={clone.repo}>
+            <li key={clone.path}>
               {clone.repo}: <code>{clone.path}</code>
             </li>
           ))}

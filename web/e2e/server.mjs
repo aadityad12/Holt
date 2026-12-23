@@ -57,6 +57,7 @@ const jsonBodies = {
   },
   "/api/pending": { pending: [] },
   "/api/sessions": { max_sessions: 2, providers: [], sessions: [] },
+  "/api/projects": { projects: [] },
   "/api/chat/models": { providers: [], last_choice: null },
   "/api/history": { entries: [] },
   "/api/usage": {
