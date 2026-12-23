@@ -61,7 +61,11 @@ export function useAttachments({ sessionId, disabled, onUnauthorized }: UseAttac
   const [limitNote, setLimitNote] = useState("");
   const [dragOver, setDragOver] = useState(false);
   const itemsRef = useRef<DraftAttachment[]>(items);
-  itemsRef.current = items;
+  // The ref is the truth: a send reads it as soon as the uploads settle, before React renders.
+  const change = useCallback((next: (current: DraftAttachment[]) => DraftAttachment[]) => {
+    itemsRef.current = next(itemsRef.current);
+    setItems(itemsRef.current);
+  }, []);
   const inflight = useRef(new Map<string, Promise<void>>());
   const aborts = useRef(new Map<string, AbortController>());
   const dragDepth = useRef(0);
@@ -118,9 +122,7 @@ export function useAttachments({ sessionId, disabled, onUnauthorized }: UseAttac
         toUpload.push({ localId, file });
       }
 
-      const nextList = [...itemsRef.current, ...added];
-      itemsRef.current = nextList;
-      setItems(nextList);
+      change((current) => [...current, ...added]);
 
       for (const { localId, file } of toUpload) {
         const controller = new AbortController();
@@ -135,8 +137,8 @@ export function useAttachments({ sessionId, disabled, onUnauthorized }: UseAttac
           .then(
             ({ attachment }) => {
               if (controller.signal.aborted) return;
-              setItems((current) => {
-                const updated = current.map((entry) =>
+              change((current) =>
+                current.map((entry) =>
                   entry.localId === localId
                     ? {
                         ...entry,
@@ -147,10 +149,8 @@ export function useAttachments({ sessionId, disabled, onUnauthorized }: UseAttac
                         error: undefined,
                       }
                     : entry,
-                );
-                itemsRef.current = updated;
-                return updated;
-              });
+                ),
+              );
             },
             (failure: unknown) => {
               if (controller.signal.aborted) return;
@@ -159,15 +159,13 @@ export function useAttachments({ sessionId, disabled, onUnauthorized }: UseAttac
                 return;
               }
               const reason = errorReason(failure);
-              setItems((current) => {
-                const updated = current.map((entry) =>
+              change((current) =>
+                current.map((entry) =>
                   entry.localId === localId
                     ? { ...entry, state: "failed" as const, error: reason }
                     : entry,
-                );
-                itemsRef.current = updated;
-                return updated;
-              });
+                ),
+              );
             },
           )
           .finally(() => {
@@ -177,27 +175,26 @@ export function useAttachments({ sessionId, disabled, onUnauthorized }: UseAttac
         inflight.current.set(localId, work);
       }
     },
-    [disabled, sessionId],
+    [change, disabled, sessionId],
   );
 
-  const remove = useCallback((localId: string) => {
-    const controller = aborts.current.get(localId);
-    if (controller !== undefined) {
-      controller.abort();
-      aborts.current.delete(localId);
-    }
-    inflight.current.delete(localId);
-    const target = itemsRef.current.find((entry) => entry.localId === localId);
-    if (target?.state === "ready" && target.attachment !== undefined) {
-      void deleteChatAttachment(target.attachment.id).catch(() => undefined);
-    }
-    setLimitNote("");
-    setItems((current) => {
-      const updated = current.filter((entry) => entry.localId !== localId);
-      itemsRef.current = updated;
-      return updated;
-    });
-  }, []);
+  const remove = useCallback(
+    (localId: string) => {
+      const controller = aborts.current.get(localId);
+      if (controller !== undefined) {
+        controller.abort();
+        aborts.current.delete(localId);
+      }
+      inflight.current.delete(localId);
+      const target = itemsRef.current.find((entry) => entry.localId === localId);
+      if (target?.state === "ready" && target.attachment !== undefined) {
+        void deleteChatAttachment(target.attachment.id).catch(() => undefined);
+      }
+      setLimitNote("");
+      change((current) => current.filter((entry) => entry.localId !== localId));
+    },
+    [change],
+  );
 
   const waitForUploads = useCallback(async (): Promise<
     { ok: true; ids: string[] } | { ok: false; reason: string }
@@ -222,10 +219,9 @@ export function useAttachments({ sessionId, disabled, onUnauthorized }: UseAttac
     for (const controller of aborts.current.values()) controller.abort();
     aborts.current.clear();
     inflight.current.clear();
-    itemsRef.current = [];
-    setItems([]);
+    change(() => []);
     setLimitNote("");
-  }, []);
+  }, [change]);
 
   const onPaste = useCallback(
     (event: ClipboardEvent) => {

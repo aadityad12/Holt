@@ -177,13 +177,15 @@ export function registerChatApi(
       if (download === undefined) {
         return reply.code(404).send({ error: "no such attachment" });
       }
-      return reply
-        .header("content-type", download.attachment.media_type)
-        .header("content-disposition", download.contentDisposition)
-        .header("content-security-policy", "default-src 'none'; sandbox")
-        .header("x-content-type-options", "nosniff")
-        .header("content-length", String(download.attachment.size_bytes))
-        .send(download.stream);
+      return (
+        reply
+          .header("content-type", download.attachment.media_type)
+          .header("content-disposition", download.contentDisposition)
+          .header("content-security-policy", "default-src 'none'; sandbox")
+          .header("x-content-type-options", "nosniff")
+          // No content-length: the agent owns a stored file, so its size may have changed.
+          .send(download.stream)
+      );
     },
   );
 

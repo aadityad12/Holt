@@ -1,14 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   AttachButton,
   AttachmentList,
   MessageAttachments,
+  useAttachments,
   type DraftAttachment,
 } from "../src/components/AttachmentComposer.js";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("AttachmentComposer components", () => {
   it("renders uploading, ready, and failed chips with hostile names safely as text and allows removal", () => {
@@ -112,5 +116,45 @@ describe("AttachmentComposer components", () => {
     const imgs = container.querySelectorAll("img");
     expect(imgs).toHaveLength(1);
     expect(imgs[0]?.getAttribute("src")).toBe("/api/chat/attachments/att_111111111111111111111111");
+  });
+
+  it("includes every file when a send waits for uploads that finish together", async () => {
+    const answers: (() => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        const n = answers.length;
+        const name = decodeURIComponent(
+          (init.headers as Record<string, string>)["X-Attachment-Name"]!,
+        );
+        return new Promise<Response>((resolve) => {
+          answers.push(() =>
+            resolve(
+              Response.json({
+                attachment: {
+                  id: `att_${String(n).repeat(24)}`,
+                  name,
+                  size_bytes: 4,
+                  media_type: "text/plain; charset=utf-8",
+                  kind: "text",
+                },
+              }),
+            ),
+          );
+        });
+      }),
+    );
+    const { result } = renderHook(() => useAttachments({}));
+    act(() => {
+      result.current.addFiles(["a.txt", "b.txt", "c.txt"].map((name) => new File(["text"], name)));
+    });
+    // Outside act(), so React has not rendered the finished uploads when the wait ends.
+    const waiting = result.current.waitForUploads();
+    for (const answer of answers) answer();
+    expect(await waiting).toEqual({
+      ok: true,
+      ids: ["0", "1", "2"].map((n) => `att_${n.repeat(24)}`),
+    });
+    await act(async () => {});
   });
 });

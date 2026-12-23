@@ -363,9 +363,9 @@ describe("migrations", () => {
         "0019_arena.sql",
         "0020_experiments.sql",
         "0021_general_chat.sql",
-        "0023_chat_attachments.sql",
+        "0022_chat_attachments.sql",
       ]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(22);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -436,7 +436,7 @@ describe("migrations", () => {
       expect(migrate(db).applied).toHaveLength(22);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(23);
+      expect(second.version).toBe(22);
       expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 22 });
     } finally {
       db.close();
@@ -643,7 +643,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "experiment_assignments",
     ];
     const before = tables.map((table) => db.prepare(`SELECT * FROM ${table}`).get());
-    expect(migrate(db).applied).toEqual(["0021_general_chat.sql", "0023_chat_attachments.sql"]);
+    expect(migrate(db).applied).toEqual(["0021_general_chat.sql", "0022_chat_attachments.sql"]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     for (const [index, table] of tables.entries()) {

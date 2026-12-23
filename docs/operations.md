@@ -2493,7 +2493,7 @@ To upgrade, install the new build, run `sudo deploy/provision.sh`, then restart
 `holt-chat.service` and `holt.service`. Provision installs the updated broker,
 `agentctl`, and runner, updates `holt-chat.service` (`ReadWritePaths`), and
 creates `/srv/agent/chat-attachments` and `/var/lib/holt/uploads`. Holt applies
-migration 0023 (`chat_attachments`) on startup.
+migration 0022 (`chat_attachments`) on startup.
 
 **Attachments.** Owners can attach PDFs, raster images (PNG, JPEG, GIF, WebP)
 and UTF-8 text files when starting a new chat or sending a message in an active

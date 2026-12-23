@@ -166,9 +166,13 @@ export function cleanOriginalName(rawHeader: string | undefined): string {
   if (cleaned === "" || cleaned === "." || cleaned === "..") {
     return "attachment";
   }
-  return (
-    Array.from(cleaned).slice(0, CHAT_ATTACHMENT_MAX_NAME_CHARS).join("").trim() || "attachment"
-  );
+  // The schema counts UTF-16 units, so count them here too, without splitting a character.
+  let kept = "";
+  for (const char of cleaned) {
+    if (kept.length + char.length > CHAT_ATTACHMENT_MAX_NAME_CHARS) break;
+    kept += char;
+  }
+  return kept.trim() || "attachment";
 }
 
 function extensionOf(name: string): string {
@@ -891,6 +895,19 @@ export class ChatAttachmentService {
         await unlinkIfRegular(this.options.uploadsDir, row.stored_name).catch(() => undefined);
       }
     }
+  }
+
+  /**
+   * Run once at start: a stop in the middle of a transfer leaves a claimed file no message
+   * holds, so free it. The files of an opening message (`message_seq = 1`) keep their claim:
+   * they are stored when the chat is retried.
+   */
+  releaseInterrupted(): void {
+    this.options.db
+      .prepare(
+        "UPDATE chat_attachments SET status = 'staged' WHERE status = 'committing' AND message_seq IS NULL",
+      )
+      .run();
   }
 
   /**

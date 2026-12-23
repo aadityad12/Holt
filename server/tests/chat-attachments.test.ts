@@ -127,6 +127,9 @@ describe("attachment helpers and sanitization", () => {
     );
     expect(cleanOriginalName("   \u0000\u001f   ")).toBe("attachment");
     expect(cleanOriginalName("a".repeat(400) + ".pdf").length).toBeLessThanOrEqual(255);
+    const emoji = cleanOriginalName(encodeURIComponent("\u{1F600}".repeat(200)));
+    expect(emoji.length).toBe(254);
+    expect(() => encodeURIComponent(emoji)).not.toThrow();
   });
 
   it("builds safe Content-Disposition attachment headers", () => {
@@ -686,6 +689,18 @@ describe("chat attachment HTTP, broker, retry, handoff, cleanup and TTL", () => 
       uploadsDir: join(app.dataDir, "uploads"),
     });
     expect(await svc.sweepExpiredStaged()).toBe(1);
+
+    // A claim that a stop interrupted is freed, so the file can be sent or removed again
+    const status = (): unknown =>
+      app.server.db
+        .prepare("SELECT status FROM chat_attachments WHERE id = ?")
+        .pluck()
+        .get(freshId);
+    app.server.db
+      .prepare("UPDATE chat_attachments SET status = 'committing' WHERE id = ?")
+      .run(freshId);
+    svc.releaseInterrupted();
+    expect(status()).toBe("staged");
 
     expect(existsSync(stagedOldPath)).toBe(false);
     expect(existsSync(stagedFreshPath)).toBe(true);

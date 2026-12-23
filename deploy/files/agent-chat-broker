@@ -117,10 +117,19 @@ def put_attachment(conn, root, name, filename, size):
     try:
         try:
             os.stat(filename, dir_fd=chat_fd, follow_symlinks=False)
-            conn.sendall(b'exists\n')
-            return
         except FileNotFoundError:
             pass
+        else:
+            # The sender writes the whole file before it reads the answer: take it all first.
+            conn.settimeout(60)
+            left = size
+            while left > 0:
+                chunk = conn.recv(min(65536, left))
+                if not chunk:
+                    return
+                left -= len(chunk)
+            conn.sendall(b'exists\n')
+            return
         file_fd = os.open(
             tmp_name,
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,

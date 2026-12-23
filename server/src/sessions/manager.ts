@@ -1607,6 +1607,7 @@ export class SessionManager {
     await this.options.exporter.cleanup().catch((error: unknown) => {
       this.options.logger?.warn({ err: error }, "stale briefing staging folders were not removed");
     });
+    this.options.attachments?.releaseInterrupted();
     await this.options.attachments?.sweepExpiredStaged().catch((error: unknown) => {
       this.options.logger?.warn({ err: error }, "expired staged uploads were not removed");
     });

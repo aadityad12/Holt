@@ -94,6 +94,14 @@ class BrokerAttachmentsTest(unittest.TestCase):
                 self.assertEqual(res2, b"exists\n")
                 self.assertEqual(stored.read_bytes(), payload)
 
+                # The whole file is taken first, so a sender that writes all of it still gets the answer
+                big = b"x" * (2 * 1024 * 1024)
+                res3 = self.request(
+                    {"session_id": CHAT, "put_attachment": ATT_PDF, "size": len(big)}, big
+                )
+                self.assertEqual(res3, b"exists\n")
+                self.assertEqual(stored.read_bytes(), payload)
+
                 # Reads back exact header + bytes
                 raw = self.request(
                     {"session_id": CHAT, "get_attachment": ATT_PDF},
