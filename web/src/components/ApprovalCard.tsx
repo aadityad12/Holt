@@ -190,7 +190,7 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
           </button>
           <button
             type="button"
-            className="btn-secondary approval-deny-note"
+            className="btn-quiet approval-deny-note"
             disabled={busy}
             aria-expanded={noting}
             onClick={() => setNoting((value) => !value)}

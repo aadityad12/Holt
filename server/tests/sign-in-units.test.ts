@@ -12,17 +12,27 @@ import {
   sha256Hex,
 } from "../src/auth/codes.js";
 import { buildPairScript, cleanDeviceLabel } from "../src/auth/pair-routes.js";
-import { PairingLimiter, PAIRING_LOCKOUT_MS, PAIRING_WINDOW_MS } from "../src/auth/pairing.js";
+import {
+  createPairingCode,
+  isPushDeviceLabel,
+  PairingLimiter,
+  PAIRING_LOCKOUT_MS,
+  PAIRING_WINDOW_MS,
+  redeemPairingCode,
+} from "../src/auth/pairing.js";
 import {
   isApiOrWsRequest,
   isBrowserDocumentNavigation,
   isJsonContentType,
   isStaticAssetRequest,
   RefusalAudit,
+  routeScopes,
 } from "../src/auth/rules.js";
 import {
   findSession,
   insertSession,
+  isSessionScope,
+  listLiveSessions,
   LAST_SEEN_WRITE_MS,
   revokeSession,
   SESSION_ABSOLUTE_MS,
@@ -463,6 +473,7 @@ describe("sessionIsLive", () => {
   const base = (over: Partial<SessionRow> = {}): SessionRow => ({
     id: 1,
     device_label: "phone",
+    scope: "full",
     created_at: "2026-11-29T08:00:00.000Z",
     last_seen_at: "2026-11-29T08:00:00.000Z",
     expires_at: "2027-02-27T08:00:00.000Z",
@@ -605,5 +616,77 @@ describe("auth request classification helpers", () => {
   it("builds /pair.js with / or /audit redirect target", () => {
     expect(buildPairScript()).toContain('window.location.assign("/audit")');
     expect(buildPairScript("/")).toContain('window.location.assign("/")');
+  });
+});
+
+describe("session scopes", () => {
+  const scoped = (config: unknown) => ({ routeOptions: { config } }) as unknown as FastifyRequest;
+
+  it("lets a route accept full sessions only unless it lists its scopes", () => {
+    expect(routeScopes(scoped(undefined))).toEqual(["full"]);
+    expect(routeScopes(scoped({}))).toEqual(["full"]);
+    expect(routeScopes(scoped({ scopes: "usage:push" }))).toEqual(["full"]);
+    expect(routeScopes(scoped({ scopes: ["usage:push"] }))).toEqual(["usage:push"]);
+    expect(isSessionScope("full")).toBe(true);
+    expect(isSessionScope("usage:push")).toBe(true);
+    expect(isSessionScope("admin")).toBe(false);
+  });
+
+  it("stores the scope, full by default, and refuses others in the table", () => {
+    const db = openDatabase(makeTempDir());
+    try {
+      migrate(db);
+      const now = Date.now();
+      const phone = insertSession(db, "phone", now);
+      const laptop = insertSession(db, "laptop", now, "usage:push");
+      expect(findSession(db, phone.secret, now)?.scope).toBe("full");
+      expect(findSession(db, laptop.secret, now)?.scope).toBe("usage:push");
+      expect(listLiveSessions(db, now).map((row) => row.scope)).toEqual(["full", "usage:push"]);
+      expect(() => insertSession(db, "x", now, "admin" as never)).toThrow();
+    } finally {
+      db.close();
+    }
+  });
+
+  it("names usage devices with short plain labels, never a source Holt writes", () => {
+    for (const label of ["laptop", "work-mac.2", "A_b"])
+      expect(isPushDeviceLabel(label)).toBe(true);
+    for (const label of ["", "-x", "my laptop", "x".repeat(41), "box", "Manual", "codex_log"]) {
+      expect(isPushDeviceLabel(label), label).toBe(false);
+    }
+  });
+
+  it("gives a usage:push session the code's label and scope, and refuses a mismatched scope", () => {
+    const db = openDatabase(makeTempDir());
+    try {
+      migrate(db);
+      const audit = () => ({ ok: true as const, id: 1 });
+      const now = Date.now();
+      expect(() =>
+        createPairingCode(db, audit, "admin:test", {}, now, {
+          scope: "usage:push",
+          deviceLabel: "bad label",
+        }),
+      ).toThrow(/label/);
+      const push = createPairingCode(db, audit, "admin:test", {}, now, {
+        scope: "usage:push",
+        deviceLabel: "laptop",
+      }).code;
+      const full = createPairingCode(db, audit, "admin:test", {}, now).code;
+      expect(redeemPairingCode(db, full, "laptop", now, undefined, "usage:push")).toEqual({
+        ok: false,
+      });
+      expect(redeemPairingCode(db, push, "phone", now, undefined, "full")).toEqual({ ok: false });
+      const pushed = redeemPairingCode(db, push, "phone", now, undefined, "usage:push");
+      expect(pushed).toMatchObject({ ok: true, scope: "usage:push", deviceLabel: "laptop" });
+      // The full code was not used up by the refused attempt.
+      expect(redeemPairingCode(db, full, "phone", now)).toMatchObject({
+        ok: true,
+        scope: "full",
+        deviceLabel: "phone",
+      });
+    } finally {
+      db.close();
+    }
   });
 });

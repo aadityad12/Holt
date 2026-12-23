@@ -115,6 +115,7 @@ describe("holt-admin pair", () => {
     expect(JSON.parse(row?.detail ?? "")).toEqual({
       expires_at: rows[0]?.expires_at,
       sudo_user: "owner",
+      scope: "full",
     });
     expect(JSON.stringify(auditRows(root))).not.toContain(code.replace(/-/g, ""));
 
@@ -124,6 +125,78 @@ describe("holt-admin pair", () => {
     try {
       expect((await pairWith(app, code)).statusCode).toBe(200);
       expect((await pairWith(app, code)).statusCode).toBe(401);
+    } finally {
+      await app.close();
+      db.close();
+    }
+  });
+
+  it("makes a usage:push code for a named device, which pairs only that scope", async () => {
+    const { root, env } = prepared();
+    const result = await run(["pair", "--scope", "usage:push", "--label", "laptop"], env);
+    expect(result.code, result.stderr).toBe(0);
+    const code = PRINTED_CODE.exec(result.stdout)?.[1] ?? "";
+    expect(result.stdout).toContain(`holt usage pair ${ORIGIN}/pair ${code}`);
+    expect(result.stdout).toContain('a device named "laptop" that may only upload usage counts');
+    const [row] = auditRows(root);
+    expect(JSON.parse(row?.detail ?? "")).toMatchObject({
+      scope: "usage:push",
+      device_label: "laptop",
+    });
+    const db = openDatabase(root);
+    const app = appFor(db);
+    try {
+      // The label the device sends is ignored; the scope is the code's.
+      const response = await pairWith(app, code, "my phone");
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ paired: true, scope: "usage:push" });
+      expect(db.prepare("SELECT device_label, scope FROM sessions").get()).toEqual({
+        device_label: "laptop",
+        scope: "usage:push",
+      });
+    } finally {
+      await app.close();
+      db.close();
+    }
+    const listed = await run(["sessions"], env);
+    expect(listed.stdout.split("\n")[1]).toMatch(/^1 +laptop +usage:push +/);
+  });
+
+  it("refuses a bad scope or label, and a label without the scope", async () => {
+    const { root, env } = prepared();
+    for (const args of [
+      ["pair", "--scope", "admin", "--label", "laptop"],
+      ["pair", "--label", "laptop"],
+      ["pair", "--scope", "usage:push"],
+      ["pair", "--scope", "usage:push", "--label", "box"],
+      ["pair", "--scope", "usage:push", "--label", "my laptop"],
+      ["pair", "--scope", "usage:push", "--label", "x".repeat(41)],
+      ["pair", "extra"],
+    ]) {
+      expect((await run(args, env)).code, args.join(" ")).toBe(64);
+    }
+    expect(
+      withDb(root, (db) => db.prepare("SELECT count(*) FROM pairing_codes").pluck().get()),
+    ).toBe(0);
+  });
+
+  it("still makes full codes by default", async () => {
+    const { root, env } = prepared();
+    const code = PRINTED_CODE.exec((await run(["pair"], env)).stdout)?.[1] ?? "";
+    const db = openDatabase(root);
+    const app = appFor(db);
+    try {
+      expect((await pairWith(app, code)).json()).toEqual({ paired: true, scope: "full" });
+      // A device that asks for usage:push gets nothing from a full code.
+      const other = PRINTED_CODE.exec((await run(["pair"], env)).stdout)?.[1] ?? "";
+      const refused = await app.inject({
+        method: "POST",
+        url: "/api/pair",
+        headers: { origin: ORIGIN, "content-type": "application/json" },
+        payload: JSON.stringify({ code: other, scope: "usage:push" }),
+      });
+      expect(refused.statusCode).toBe(401);
+      expect(db.prepare("SELECT scope FROM sessions").pluck().all()).toEqual(["full"]);
     } finally {
       await app.close();
       db.close();
@@ -214,9 +287,11 @@ describe("holt-admin sessions and revoke", () => {
     const result = await run(["sessions"], env);
     expect(result.code).toBe(0);
     const lines = result.stdout.trimEnd().split("\n");
-    expect(lines[0]).toMatch(/^ID +DEVICE +CREATED +LAST SEEN$/);
+    expect(lines[0]).toMatch(/^ID +DEVICE +SCOPE +CREATED +LAST SEEN$/);
     expect(lines).toHaveLength(3);
-    expect(lines[1]).toMatch(/^1 +phone +2026-11-29T08:00:00\.000Z +2026-11-29T08:00:00\.000Z$/);
+    expect(lines[1]).toMatch(
+      /^1 +phone +full +2026-11-29T08:00:00\.000Z +2026-11-29T08:00:00\.000Z$/,
+    );
     // A terminal escape in a label is printed harmless.
     expect(lines[2]).toContain("laptop �[31mred");
     expect(result.stdout).not.toContain("\u001b");

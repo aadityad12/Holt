@@ -23,7 +23,14 @@ import {
   type Probe,
 } from "./credentials.js";
 import { redactText } from "./redact.js";
-import { createPairingCode, hasSignInTables, PAIRING_CODE_TTL_MS } from "./auth/pairing.js";
+import {
+  createPairingCode,
+  FULL_GRANT,
+  hasSignInTables,
+  isPushDeviceLabel,
+  PAIRING_CODE_TTL_MS,
+  type PairingGrant,
+} from "./auth/pairing.js";
 import { effectiveActions, runName } from "./dispatch/contract.js";
 import { ActionDispatcher } from "./dispatch/dispatcher.js";
 import type { TextCheckOptions } from "./dispatch/text-gate.js";
@@ -74,7 +81,9 @@ commands:
   migrate        apply pending database migrations
   audit verify   check the audit log's hash chain, row by row
   pair           print a one-time code that signs a browser in (valid 5 minutes)
-  sessions       list the signed-in browsers
+  pair --scope usage:push --label <name>
+                 print a one-time code for a device that may only upload usage counts
+  sessions       list the signed-in browsers and devices, with their scope
   revoke <id>    sign one browser out now (revoke --all: every browser)
   dispatch --key <owner/repo#n> --action <action> [--title <text>] [--body <text>] [--dry-run]
                  start the data repository's act.yml for one item
@@ -647,12 +656,45 @@ function openExisting(
 }
 
 /**
+ * The grant of `pair [--scope usage:push --label <name>]`, or undefined when the
+ * command line is not right. `--label` goes with `--scope usage:push` only.
+ */
+function parsePairArgs(args: readonly string[]): PairingGrant | undefined {
+  if (args.length === 0) {
+    return FULL_GRANT;
+  }
+  let values;
+  try {
+    ({ values } = parseArgs({
+      args: [...args],
+      options: { scope: { type: "string" }, label: { type: "string" } },
+    }));
+  } catch {
+    return undefined;
+  }
+  if (values.scope === "full" && values.label === undefined) {
+    return FULL_GRANT;
+  }
+  if (values.scope !== "usage:push" || values.label === undefined) {
+    return undefined;
+  }
+  return { scope: "usage:push", deviceLabel: values.label };
+}
+
+/**
  * Prints a new pairing code once, grouped (7K3M-Q9XD-4HTA), and the pairing
  * URL. Only its digest is stored. Refuses when no owner login is configured,
  * because sign-in would refuse every request anyway, and when the audit row
  * cannot be written (no code is created then).
  */
-function runPair(io: CliIo): number {
+function runPair(io: CliIo, grant: PairingGrant): number {
+  if (grant.scope === "usage:push" && !isPushDeviceLabel(grant.deviceLabel)) {
+    io.stderr.write(
+      "holt-admin pair: --label must be 1 to 40 letters, digits, '.', '_' or '-', start with a " +
+        "letter or digit, and not be box, manual, codex_log or mini-pc\n",
+    );
+    return EXIT_USAGE;
+  }
   const opened = openExisting(io, "pair");
   if ("exitCode" in opened) {
     return opened.exitCode;
@@ -666,12 +708,23 @@ function runPair(io: CliIo): number {
       );
       return 1;
     }
-    const created = createPairingCode(db, cliAudit(io, db), adminActor(io), sudoUser(io));
+    const created = createPairingCode(
+      db,
+      cliAudit(io, db),
+      adminActor(io),
+      sudoUser(io),
+      Date.now(),
+      grant,
+    );
     const minutes = Math.round(PAIRING_CODE_TTL_MS / 60_000);
+    const code = formatPairingCode(created.code);
     io.stdout.write(
       `Pairing code (works once, for ${minutes} minutes, until ${created.expiresAt}):\n\n` +
-        `    ${formatPairingCode(created.code)}\n\n` +
-        `Open ${config.public_origin}/pair on the device and enter the code.\n`,
+        `    ${code}\n\n` +
+        (grant.scope === "usage:push"
+          ? `It pairs a device named "${grant.deviceLabel}" that may only upload usage counts.\n` +
+            `On that device run: holt usage pair ${config.public_origin}/pair ${code}\n`
+          : `Open ${config.public_origin}/pair on the device and enter the code.\n`),
     );
     return 0;
   } finally {
@@ -685,10 +738,11 @@ function printableLabel(label: string): string {
 }
 
 function sessionTable(rows: readonly SessionRow[]): string {
-  const header = ["ID", "DEVICE", "CREATED", "LAST SEEN"];
+  const header = ["ID", "DEVICE", "SCOPE", "CREATED", "LAST SEEN"];
   const cells = rows.map((row) => [
     String(row.id),
     printableLabel(row.device_label),
+    row.scope,
     row.created_at,
     row.last_seen_at,
   ]);
@@ -709,7 +763,7 @@ function sessionTable(rows: readonly SessionRow[]): string {
   return [header, ...cells].map(line).join("\n") + "\n";
 }
 
-/** Lists the live sessions: id, device label, created, last seen (UTC). */
+/** Lists the live sessions: id, device label, scope, created, last seen (UTC). */
 function runSessions(io: CliIo): number {
   const opened = openExisting(io, "sessions");
   if ("exitCode" in opened) {
@@ -971,13 +1025,13 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
   let command:
     "check" | "migrate" | "audit verify" | "credentials check" | "dispatch" | SignInCommand;
   let revokeTarget = "";
+  let pairGrant: PairingGrant | undefined;
   let dispatchArgs: DispatchArgs | undefined;
   let sendTest = false;
-  if (
-    (first === "check" || first === "migrate" || first === "pair" || first === "sessions") &&
-    rest.length === 0
-  ) {
+  if ((first === "check" || first === "migrate" || first === "sessions") && rest.length === 0) {
     command = first;
+  } else if (first === "pair" && (pairGrant = parsePairArgs(rest)) !== undefined) {
+    command = "pair";
   } else if (first === "audit" && rest.length === 1 && rest[0] === "verify") {
     command = "audit verify";
   } else if (
@@ -1014,7 +1068,7 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
       case "audit verify":
         return runAuditVerify(io);
       case "pair":
-        return runPair(io);
+        return runPair(io, pairGrant!);
       case "sessions":
         return runSessions(io);
       case "revoke":

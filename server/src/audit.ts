@@ -77,8 +77,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "server.stop": ["signal", "forced", "uptime_seconds"],
   "admin.migrate": ["command", "applied", "schema_version", "sudo_user"],
   "admin.audit_verify": ["rows", "broken_id", "sudo_user"],
-  "pair.create": ["expires_at", "sudo_user"],
-  "pair.ok": ["session_id", "device_label"],
+  "pair.create": ["expires_at", "sudo_user", "scope", "device_label"],
+  "pair.ok": ["session_id", "device_label", "scope"],
   "pair.failed": ["reason", "locked"],
   "session.revoke": ["session_id", "all", "count", "sudo_user"],
   "request.refused": ["check", "reason", "method", "route", "suppressed"],
@@ -195,9 +195,22 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "experiment.assign": ["experiment_id", "arm_id", "session_id"],
   "experiment.skipped": ["experiment_id", "session_id"],
   "usage.export": ["row_count", "from", "to"],
+  // Counts only, never a record.
+  "usage.ingest": ["device_label", "inserted", "updated", "duplicate", "rejected"],
   "usage.limit_snapshot": ["window", "saved"],
   "usage.limit_plan": ["effective_date"],
   "usage.limit_alert_settings": ["window", "threshold", "second_threshold"],
+  "arena.recipe_create": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
+  "arena.recipe_update": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
+  "arena.match_create": [
+    "match_id",
+    "task_id",
+    "task_version",
+    "setup_count",
+    "repeats",
+    "run_count",
+  ],
+  "arena.match_cancel": ["match_id", "cancelled_runs", "completed_runs"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {

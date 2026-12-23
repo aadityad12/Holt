@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { Applier } from "./applier/applier.js";
+import { ArenaService } from "./arena/match.js";
+import type { ArenaRunner } from "./arena/runner.js";
 import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
 import {
@@ -168,6 +170,10 @@ export interface StartOptions {
   usageReader?: UsageReader;
   /** Replaces the pricing TOML catalog. Tests inject one. */
   priceCatalog?: PriceCatalog;
+  /** Optional runner for Arena matches. Without it, Arena reads work and match creation is refused. */
+  arenaRunner?: ArenaRunner;
+  /** Where Arena task folders live. Defaults to the repo's `arena/tasks`. */
+  arenaTasksDir?: string;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
   briefingsSourceDir?: string;
   /** Replaces the requests to ntfy. Tests inject one. */
@@ -547,6 +553,7 @@ export async function startServer(
       chatModels,
       taskKinds: config.evaluations.task_kinds,
       documentRunCount: () => documentSessions.activeCount(),
+      arenaRunCount: () => arena?.activeRunCount() ?? 0,
       approvals,
       workspaces,
       registry: activeWork,
@@ -670,6 +677,16 @@ export async function startServer(
       },
       logger,
     });
+    const arena: ArenaService | undefined = ArenaService.open({
+      db,
+      dataDir,
+      catalog: priceCatalog,
+      audit,
+      hasCapacity: () => sessions.hasCapacity(),
+      logger,
+      ...(options.arenaRunner === undefined ? {} : { runner: options.arenaRunner }),
+      ...(options.arenaTasksDir === undefined ? {} : { tasksDir: options.arenaTasksDir }),
+    });
     // What was asked before this start cannot be answered: the runners and the hooks that
     // asked ended with the last run. Nothing is approved; the requests are closed.
     try {
@@ -690,6 +707,7 @@ export async function startServer(
         scoutSync.stop(),
         runsPoller.stop(),
         agentApp?.close(),
+        arena?.shutdown(),
         documentSessions.close().then(() => applier?.drain()),
       ]);
     };
@@ -731,7 +749,16 @@ export async function startServer(
       metrics: { registry: metrics.registry },
       ownerShell,
       publish,
-      usage: { db, catalog: priceCatalog, audit, onLimits: limitAlerts },
+      usage: {
+        db,
+        catalog: priceCatalog,
+        audit,
+        onLimits: limitAlerts,
+        onIngest: (summary) => {
+          metrics.recordUsageIngest(summary);
+        },
+      },
+      ...(arena === undefined ? {} : { arena: { service: arena } }),
       evaluations: {
         db,
         audit,
