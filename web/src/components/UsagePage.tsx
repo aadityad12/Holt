@@ -302,7 +302,7 @@ function sessionRow(row: UsageSessionRowDto): BreakdownRow {
     id: row.session_id,
     name: (
       <Link to={`/work/${encodeURIComponent(row.session_id)}`}>
-        {row.key ?? row.app ?? "Session without an issue"}
+        {row.title ?? row.key ?? row.app ?? "Session without an issue"}
       </Link>
     ),
     note: [provider, started, running ? "active now" : null].filter(Boolean).join(" · "),

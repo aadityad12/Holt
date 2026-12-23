@@ -42,6 +42,7 @@ export const usageSessionRowSchema = usageTotalsSchema.extend({
   session_id: z.string().nullable(),
   app: z.string().nullable(),
   key: z.string().nullable(),
+  title: z.string().optional(),
   repo: z.string().nullable(),
   source: z.string(),
   provider: z.string(),

@@ -17,6 +17,11 @@
 import { randomBytes } from "node:crypto";
 import {
   DEFAULT_TASK_KINDS,
+  CHAT_MAX_USER_MESSAGE_BYTES,
+  SESSION_TITLE_LIMIT,
+  isSessionId,
+  sessionTitleSchema,
+  type StartGeneralChatRequest,
   isSafeIssueKey,
   OWN_CHANGED_BANNER,
   resolveProjectMode,
@@ -31,6 +36,8 @@ import {
   type WorkspaceStatus,
 } from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
+import { sanitizeEvent, scrub } from "../chat/sanitize.js";
+import { ChatStore } from "../chat/store.js";
 import type { ChatModelRegistry } from "../chat/models.js";
 import type { HoltConfig } from "../config.js";
 import type { Db } from "../db.js";
@@ -50,7 +57,7 @@ import { evaluationName } from "../eval/fields.js";
 import { SessionTokens } from "../events/tokens.js";
 import { redactText } from "../redact.js";
 import type { SessionRegistry } from "../workspaces/active-work.js";
-import type { AgentctlRunner } from "../workspaces/agentctl.js";
+import { CHAT_SCRATCH_ROOT, type AgentctlRunner } from "../workspaces/agentctl.js";
 import type { StartWorkOutcome, StartWorkRequest } from "../workspaces/manager.js";
 import { DEFAULT_CONTRIB_DIR } from "../workspaces/repo.js";
 import { BriefingError, type BriefingBundle, type BriefingExporter } from "./briefing.js";
@@ -80,9 +87,11 @@ export interface SessionContext {
 
 interface SessionRow {
   id: string;
-  key: string;
-  slug: string;
-  repo: string;
+  key: string | null;
+  slug: string | null;
+  repo: string | null;
+  title: string | null;
+  pending_message: string | null;
   mode: SessionMode;
   kind: SessionKind;
   provider: string;
@@ -93,7 +102,7 @@ interface SessionRow {
   tmux_name: string;
   status: SessionStatus;
   dir: string;
-  briefing_dir: string;
+  briefing_dir: string | null;
   started_at: string;
   agent_started_at: string | null;
   ended_at: string | null;
@@ -184,6 +193,12 @@ function shortText(text: string): string {
   return redactText(text)
     .slice(0, MAX_AUDIT_TEXT_CHARS)
     .replace(/[^\x20-\x7e]/g, "?");
+}
+
+function storedTitle(text: string): string {
+  return (
+    scrub(text).replaceAll("\0", "�").trim().slice(0, SESSION_TITLE_LIMIT).trim() || "New chat"
+  );
 }
 
 function plainReason(error: unknown): string {
@@ -285,6 +300,7 @@ export class SessionManager {
   private readonly held = new Map<string, number>();
   /** Agent starts still running, so an attach and a stop wait for them. */
   private readonly launching = new Map<string, Promise<void>>();
+  private readonly generalStarts = new Map<string, Promise<SessionOutcome>>();
   private readonly stopping = new Set<string>();
   /** When each `own` session was last checked, in milliseconds. */
   private readonly ownChecked = new Map<string, number>();
@@ -335,11 +351,11 @@ export class SessionManager {
   publishInfo(id: string):
     | {
         id: string;
-        key: string;
-        repo: string;
+        key: string | null;
+        repo: string | null;
         mode: SessionMode;
         dir: string;
-        briefingDir: string;
+        briefingDir: string | null;
         status: SessionStatus;
       }
     | undefined {
@@ -432,6 +448,132 @@ export class SessionManager {
   }
 
   // --- start ---------------------------------------------------------------
+
+  async startGeneral(
+    request: StartGeneralChatRequest,
+    context: SessionContext,
+  ): Promise<SessionOutcome> {
+    const existing = this.generalStarts.get(request.request_id);
+    if (existing !== undefined) return existing;
+
+    const row = this.options.db
+      .prepare("SELECT * FROM agent_sessions WHERE start_request_id = ?")
+      .get(request.request_id) as SessionRow | undefined;
+    if (row !== undefined && row.end_reason !== "start_failed") {
+      return { ok: true, session: this.toDto(row) };
+    }
+    if (Buffer.byteLength(request.message) > CHAT_MAX_USER_MESSAGE_BYTES) {
+      return this.refuse(413, "message is too large", context);
+    }
+    if (this.options.chat === undefined || this.options.chatModels === undefined) {
+      return this.refuse(503, "chat sessions are not available", context);
+    }
+    const models = this.options.chatModels;
+    const provider = this.options.providers.get(request.provider);
+    if (provider === undefined) return this.refuse(400, "unknown provider", context);
+    const problem = chatModeProblem(provider, "draft");
+    if (problem !== undefined) return this.refuse(400, problem, context);
+    const resolved = models.resolveStartChoice(provider.name, request);
+    if (!resolved.ok) return this.refuse(400, resolved.error, context);
+
+    const id = row?.id ?? this.newId();
+    if (row !== undefined && row.pending_message === null) {
+      return { ok: true, session: this.toDto(row) };
+    }
+    const db = this.options.db;
+    const reserved = db
+      .transaction(() => {
+        if (this.atCapacity()) return false;
+        models.saveLastChoice(resolved.choice);
+        if (row !== undefined) {
+          return (
+            db
+              .prepare(
+                "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
+                  "provider = ?, model = ?, effort = ? " +
+                  "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
+                  "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
+              )
+              .run(provider.name, resolved.choice.model, resolved.choice.effort, id, id).changes ===
+            1
+          );
+        }
+        const line = request.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "";
+        const title = storedTitle(line);
+        const at = new Date(this.now()).toISOString();
+        db.prepare(
+          "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
+            "provider, model, effort, tmux_name, status, dir, started_at, started_by) " +
+            "VALUES (?, ?, ?, ?, 'draft', 'chat', ?, ?, ?, ?, 'starting', ?, ?, ?)",
+        ).run(
+          id,
+          title,
+          request.request_id,
+          request.message,
+          provider.name,
+          resolved.choice.model,
+          resolved.choice.effort,
+          id,
+          `${CHAT_SCRATCH_ROOT}/${id}`,
+          at,
+          context.actor,
+        );
+        new ChatStore(db, this.now).append(
+          id,
+          sanitizeEvent({ type: "user_message", text: request.message }),
+        );
+        return true;
+      })
+      .immediate();
+    if (!reserved) {
+      return this.atCapacity()
+        ? this.refuse(429, "the session limit has been reached", context)
+        : this.refuse(409, "the chat cannot be restarted", context);
+    }
+
+    const work = this.startReservedGeneral(id, context).finally(() => {
+      this.generalStarts.delete(request.request_id);
+    });
+    this.generalStarts.set(request.request_id, work);
+    return work;
+  }
+
+  private async startReservedGeneral(id: string, context: SessionContext): Promise<SessionOutcome> {
+    try {
+      await this.launch(id);
+    } catch (error) {
+      this.finish(id, "ended", "start_failed", null);
+      this.record("chat.start", context, "error", id, { session_id: id });
+      return {
+        ok: false,
+        status: 502,
+        error: `the agent could not be started: ${plainReason(error)}`,
+      };
+    }
+    this.record("session.start", context, "ok", id, { session_id: id });
+    this.record("chat.start", context, "ok", id, { session_id: id });
+    return { ok: true, session: this.get(id)! };
+  }
+
+  rename(id: string, title: string, context: SessionContext): SessionOutcome {
+    const parsed = sessionTitleSchema.safeParse(title);
+    if (!isSessionId(id) || !parsed.success) {
+      return { ok: false, status: 400, error: "bad session id or title" };
+    }
+    const row = this.row(id);
+    if (row === undefined) return { ok: false, status: 404, error: "no such session" };
+    if (row.key !== null)
+      return { ok: false, status: 409, error: "only general chats can be renamed" };
+    const name = storedTitle(parsed.data);
+    this.options.db.transaction(() => {
+      this.options.db.prepare("UPDATE agent_sessions SET title = ? WHERE id = ?").run(name, id);
+      this.options.db
+        .prepare("UPDATE session_history SET title = ? WHERE session_id = ?")
+        .run(name, id);
+    })();
+    this.record("session.rename", context, "ok", id, { session_id: id });
+    return { ok: true, session: this.get(id)! };
+  }
 
   /**
    * Starts a session for an item of the scout data. `draft` runs at once; `pair`
@@ -875,8 +1017,9 @@ export class SessionManager {
     if (launch !== undefined && !launch.ok) {
       throw new Error(launch.problem);
     }
-    const argv = chat === undefined ? buildArgv(provider, row.mode, row.key) : [];
-    if (row.mode === "own") {
+    const argv =
+      chat === undefined && row.key !== null ? buildArgv(provider, row.mode, row.key) : [];
+    if (row.mode === "own" && row.repo !== null) {
       // What the clone looks like as the agent starts is what changes are measured
       // from: without it, nothing could be told, so the agent does not start.
       let current: WorkspaceStatus;
@@ -898,17 +1041,20 @@ export class SessionManager {
     // as an argument, so `ps` and /proc/<pid>/cmdline do not show it.
     const token = this.tokens.issue(id);
     // Nothing else: no Holt secret, and nothing of Holt's own environment.
-    const env = {
-      OSS_CONTRIB_DIR: this.contribDir,
-      OSS_BRIEFING_DIR: row.briefing_dir,
-      OSS_HOLT_MODE: "1",
-      HOLT_SESSION_ID: id,
-      HOLT_SESSION_TOKEN: token,
-    };
+    const env = { HOLT_SESSION_ID: id, HOLT_SESSION_TOKEN: token };
+    const pick =
+      row.key === null || row.briefing_dir === null
+        ? undefined
+        : {
+            key: row.key,
+            briefingDir: row.briefing_dir,
+          };
     try {
       if (chat !== undefined && launch?.ok === true) {
         const initialPrompt =
-          row.initial_prompt_sent === 0 ? chatInitialPrompt(provider, row.key) : undefined;
+          row.initial_prompt_sent === 0 && pick !== undefined
+            ? chatInitialPrompt(provider, pick.key)
+            : undefined;
         await chat.start({
           id,
           dir: row.dir,
@@ -916,35 +1062,42 @@ export class SessionManager {
           provider: row.provider,
           command: launch.command,
           args: launch.args,
-          env,
+          env: pick === undefined ? env : { ...env, ...this.pickEnv(pick.briefingDir) },
           ...(row.model !== null ? { model: row.model } : {}),
           ...(row.effort !== null ? { effort: row.effort } : {}),
-          ...(initialPrompt === undefined
-            ? {}
-            : { initialPrompt, initialPromptLabel: `Started on ${row.key}` }),
-          // For a chat that changes provider (chat/service.ts).
-          openingFor: (name) => {
-            const other = this.options.providers.get(name);
-            return other === undefined ? undefined : chatInitialPrompt(other, row.key);
-          },
-          about: (cli) =>
-            [
-              `It is about ${row.key}.`,
-              `The pick's briefing is in ${row.briefing_dir}.`,
-              ...(cli === "codex"
-                ? [
-                    `The rules of this work are in ${CONTRIBUTE_SKILL_PATH}; read it if you have not.`,
-                  ]
-                : []),
-            ].join(" "),
+          ...(pick === undefined
+            ? {
+                general: true,
+                ...(row.pending_message === null ? {} : { initialPrompt: row.pending_message }),
+              }
+            : {
+                ...(initialPrompt === undefined
+                  ? {}
+                  : { initialPrompt, initialPromptLabel: `Started on ${pick.key}` }),
+                openingFor: (name: string) => {
+                  const other = this.options.providers.get(name);
+                  return other === undefined ? undefined : chatInitialPrompt(other, pick.key);
+                },
+                about: (cli: "claude" | "codex") =>
+                  [
+                    `It is about ${pick.key}.`,
+                    `The pick's briefing is in ${pick.briefingDir}.`,
+                    ...(cli === "codex"
+                      ? [
+                          `The rules of this work are in ${CONTRIBUTE_SKILL_PATH}; read it if you have not.`,
+                        ]
+                      : []),
+                  ].join(" "),
+              }),
         });
       } else {
+        if (pick === undefined) throw new Error("a terminal session needs a pick");
         await this.options.runner.start({
           id,
           dir: row.dir,
           provider: row.provider,
           argv,
-          env,
+          env: { ...env, ...this.pickEnv(pick.briefingDir) },
         });
       }
     } catch (error) {
@@ -971,6 +1124,10 @@ export class SessionManager {
     if (row.mode !== "draft" && (this.viewers.get(id)?.size ?? 0) === 0) {
       this.markUnattended(id);
     }
+  }
+
+  private pickEnv(briefingDir: string) {
+    return { OSS_CONTRIB_DIR: this.contribDir, OSS_BRIEFING_DIR: briefingDir, OSS_HOLT_MODE: "1" };
   }
 
   // --- viewers -------------------------------------------------------------
@@ -1333,6 +1490,7 @@ export class SessionManager {
   }
 
   private async checkOwn(row: SessionRow): Promise<void> {
+    if (row.repo === null) return;
     let current: WorkspaceStatus;
     try {
       current = await this.options.agentctl.workspaceStatus(row.repo);
@@ -1409,6 +1567,14 @@ export class SessionManager {
         this.keepReserved(row);
         continue;
       }
+      if (this.launching.has(row.id) || this.stopping.has(row.id)) continue;
+      if (row.key === null && row.pending_message !== null) {
+        this.options.db
+          .prepare("UPDATE agent_sessions SET status = 'starting' WHERE id = ?")
+          .run(row.id);
+        await this.startReservedGeneral(row.id, { actor: "system" });
+        continue;
+      }
       // A chat's runner is a child of the process that has gone: it is not in tmux.
       const info = row.kind === "chat" ? this.options.chat?.status(row.id) : live.get(row.id);
       if (row.mode === "own" && (info === undefined || info.state !== "running"))
@@ -1429,6 +1595,7 @@ export class SessionManager {
 
   /** Holds the project of a session again, in case the registry lost it. */
   private keepReserved(row: SessionRow): void {
+    if (row.key === null || row.repo === null) return;
     const work = { id: row.id, key: row.key, repo: row.repo };
     if (this.options.registry.findById(row.id) === undefined) {
       this.options.registry.register(work);
@@ -1464,6 +1631,7 @@ export class SessionManager {
   private record(
     action:
       | "session.start"
+      | "session.rename"
       | "session.stop"
       | "session.exit"
       | "session.own_changed"
@@ -1544,7 +1712,7 @@ export class SessionManager {
     if (reason === "start_failed") {
       releaseExperimentAssignment(this.options.db, id);
     }
-    this.options.registry.release(row.key, row.id);
+    if (row.key !== null) this.options.registry.release(row.key, row.id);
     // The agent's hook token stops working with its session.
     this.tokens.revoke(id);
     // What it was still asking can no longer be answered, and its waiting hook is let go.
@@ -1571,6 +1739,7 @@ export class SessionManager {
       key: row.key,
       slug: row.slug,
       repo: row.repo,
+      title: row.title,
       mode: row.mode,
       kind: row.kind,
       provider: row.provider,

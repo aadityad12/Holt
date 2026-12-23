@@ -2469,9 +2469,31 @@ check above, because `sudo agentctl` has to keep working.
 
 ## Chat sessions
 
+Choose **New chat** from the navigation, select Claude Code or Codex, and
+send a message. The chat starts immediately, uses the same approvals as a
+draft pick, and keeps running when the browser leaves. Its title starts with the
+first line of the message. Use **Rename** in the session menu to change it.
+
+A general chat has its own workspace under `/srv/agent/chat-workspaces/<session-id>`.
+The broker creates it as `agent` with mode `0700`. It has no Scout briefing,
+contribution prompt, repository, or publish action. Use **Archive** in the
+session menu to keep a transcript in History and remove the workspace. If it
+contains files, Holt asks before deleting them. Usage appears under the chat and
+under **General chats**. General chats count toward the session limit.
+
+The browser sends a request ID with the first message. Repeating that request
+opens the same session. Holt records the opening before startup and can recover
+an unclaimed opening after a restart. Once Holt claims it for delivery, it
+never retries the provider turn. A crash between the claim and CLI receipt can
+interrupt the opening before the provider receives it.
+
+To upgrade, install the new build, run `sudo deploy/provision.sh`, then restart
+`holt-chat.service` and `holt.service`. Provision installs the updated broker and
+creates the workspace root. Holt applies migration 0021 on startup.
+
 A pick's main button opens a chat page (`/work/<id>/chat`); **Open in terminal** starts the same work in tmux instead, and a pick that already has a session opens it. A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat page. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI (streaming JSON) or Codex CLI (`codex app-server`, see [Codex chats](#codex-chats)) and translates its output into the same structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). When the agent asks before it acts, the owner answers from the phone: see [Phone approvals](#phone-approvals).
 
-**The opening prompt.** A chat begins with the provider's `prompt` (`/contribute {key}`), so the agent reads the briefing and opens with a summary. The history shows `Started on <key>`, not the prompt. Holt claims `agent_sessions.initial_prompt_sent` before it sends, so it goes out at most once in the life of a session: not on a reconnect, for a second viewer, after a model change or after the CLI restarts. A Claude Code provider with an empty `prompt` starts with the owner's first message; a Codex provider with an empty `prompt` gets a built-in one, since Codex has no `/contribute` command: it is told to read `/home/agent/.claude/skills/contribute/SKILL.md` and follow it in Holt mode for the key, and to say so and stop if it cannot.
+**The opening prompt.** A pick chat begins with the provider's `prompt` (`/contribute {key}`), so the agent reads the briefing and opens with a summary. The history shows `Started on <key>`, not the prompt. Holt claims `agent_sessions.initial_prompt_sent` before it sends, so it goes out at most once in the life of a session: not on a reconnect, for a second viewer, after a model change or after the CLI restarts. A Claude Code provider with an empty `prompt` starts with the owner's first message; a Codex provider with an empty `prompt` gets a built-in one, since Codex has no `/contribute` command: it is told to read `/home/agent/.claude/skills/contribute/SKILL.md` and follow it in Holt mode for the key, and to say so and stop if it cannot.
 
 **Model and effort.** The composer, and the **New chats use** control on the picks page, choose a model and an effort level. The list comes from the CLI's own answer to `initialize` (kept in `chat_provider_models`); before a chat has ever started, the provider's `models` from the config or a built-in list of aliases stands in. Pinned `claude-…` ids are under **More models**, and only the efforts a model supports are offered. A choice made during a turn waits for the turn to end and the page says so; it applies before any queued message. The choice is kept on the session and becomes the default for new chats (`chat_preferences`). Each turn shows which model answered. **Default (recommended)** is the CLI's recommended model, which the runner sets on the running CLI: it can differ from the model the CLI starts with when given no `--model`.
 
@@ -2489,7 +2511,7 @@ The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay
 
 Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model_change`, `chat.preferences` and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
 
-**Restarts.** Restarting `holt.service` ends every chat session (its pipes to the runners close); terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
+**Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
 
 ### Codex chats
 
@@ -2514,7 +2536,7 @@ sudo -u agent -H /opt/holt/agent-cli/bin/codex login --device-auth
 
 **Models.** The list and each model's efforts come from `codex app-server`. Before the first Codex chat the picker shows **Codex default** (what the agent's Codex is set to). The `ultra` effort is not offered: it hands work to sub-agents. Web search, apps, plugins, MCP servers, sub-agents and interactive shells are off.
 
-**Switching provider** applies between turns. The new CLI starts beside the old one, which keeps the chat if the new one cannot start (the reason is shown in the chat); once it runs, the old one is ended before anything is sent. Queued messages wait and go to the new one, and the opening prompt is not repeated. The new agent is given, in front of the next message, the mode, the item and the conversation so far from Holt's stored events (credentials already removed), at most 32 KiB, newest first to be kept, marked as history and not as instructions. Switching back resumes that provider's own conversation and adds only what it missed. **The stored conversation is therefore sent to the other vendor when you switch.** After the runner restarts, a resumed conversation is not available and the record is given whole.
+**Switching provider** applies between turns. The new CLI starts beside the old one, which keeps the chat if the new one cannot start (the reason is shown in the chat); once it runs, the old one is ended before anything is sent. Queued messages wait and go to the new one, and the opening prompt is not repeated. The new agent is given, in front of the next message, the mode, the item if there is one, and the conversation so far from Holt's stored events (credentials already removed), at most 32 KiB, newest first to be kept, marked as history and not as instructions. Switching back resumes that provider's own conversation and adds only what it missed. **The stored conversation is therefore sent to the other vendor when you switch.** After the runner restarts, a resumed conversation is not available and the record is given whole.
 
 **Check on the box** after `sudo deploy/provision.sh` and `sudo systemctl restart holt-chat`:
 

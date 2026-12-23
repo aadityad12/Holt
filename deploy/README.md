@@ -345,3 +345,10 @@ Over OpenSSH through Tailscale: `ssh <box>`, then `sudo -u agent tmux -S /srv/ho
 
 ntfy and tailscaled start by themselves. Run `deploy/verify-boundary.sh` again
 to confirm everything still passes.
+
+### General chat upgrade
+
+Run provisioning to create `/srv/agent/chat-workspaces` and install the updated
+bridge and broker unit. Restart `holt-chat.service` and then `holt.service` so the
+new broker and migration 0021 are active. Restarting the broker ends running
+chats. The broker owns workspace creation and deletion as the agent user.

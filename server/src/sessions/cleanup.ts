@@ -25,6 +25,7 @@ import {
   type WorkspaceStatus,
 } from "@holt/shared";
 import type { AuditFn } from "../audit.js";
+import { ChatStore } from "../chat/store.js";
 import type { Db } from "../db.js";
 import type { ActionDispatcher } from "../dispatch/dispatcher.js";
 import { evaluationName } from "../eval/fields.js";
@@ -81,6 +82,15 @@ interface SessionRow {
   task_kind: string | null;
 }
 
+type CleanupRow =
+  | (SessionRow & { title: null })
+  | (Omit<SessionRow, "key" | "slug" | "repo"> & {
+      key: null;
+      slug: null;
+      repo: null;
+      title: string;
+    });
+
 type StatusReport = WorkspaceStatus & { dirty_paths?: readonly string[] };
 
 interface PerformOptions {
@@ -98,7 +108,7 @@ export interface SessionCleanupOptions {
   db: Db;
   history: HistoryStore;
   manager: Pick<SessionManager, "stop" | "holdRepo">;
-  agentctl: Pick<AgentctlRunner, "workspaceStatus" | "switchDefault">;
+  agentctl: Pick<AgentctlRunner, "workspaceStatus" | "switchDefault" | "deleteScratch">;
   runner: Pick<SessionRunner, "exportTranscript" | "deleteTranscript" | "stop">;
   pending: { hasUnfinished(key: string): boolean };
   scout: {
@@ -240,7 +250,9 @@ export class SessionCleanup {
       );
     this.cleaning.add(id);
     try {
-      return await this.runLocked(row, request, context);
+      return await (row.key === null
+        ? this.archiveGeneral(row, request, context)
+        : this.runLocked(row, request, context));
     } finally {
       this.cleaning.delete(id);
     }
@@ -253,6 +265,9 @@ export class SessionCleanup {
   ): Promise<CleanupOutcome> {
     const id = row.id;
     const force = request.force === true;
+    if (request.deleteFiles === true) {
+      return this.refuse(row, context, 400, "file deletion applies only to general chats");
+    }
     if (this.options.history.has(id)) {
       return this.refuse(row, context, 409, "this session was cleaned up already", force);
     }
@@ -291,7 +306,7 @@ export class SessionCleanup {
         return this.refuse(current, context, stopped.status, stopped.error, force);
       }
       const again = this.row(id);
-      if (again === undefined) {
+      if (again === undefined || again.key === null) {
         return this.refuse(current, context, 404, "no such session", force);
       }
       current = again;
@@ -338,6 +353,117 @@ export class SessionCleanup {
       });
     } finally {
       hold.release();
+    }
+  }
+
+  private async archiveGeneral(
+    row: Extract<CleanupRow, { key: null }>,
+    request: CleanupRequest,
+    context: SessionContext,
+  ): Promise<CleanupOutcome> {
+    if (
+      request.force !== undefined ||
+      request.confirmKey !== undefined ||
+      request.tests_result !== undefined ||
+      request.task_kind !== undefined
+    ) {
+      return this.refuse(row, context, 400, "invalid cleanup request for a general chat");
+    }
+    if (this.options.history.has(row.id)) {
+      return this.refuse(row, context, 409, "this session was cleaned up already");
+    }
+    if (isActiveSessionStatus(row.status)) {
+      if (request.stopFirst !== true) {
+        return this.refuse(row, context, 409, "stop the chat first");
+      }
+      const stopped = await this.options.manager.stop(row.id, context);
+      if (!stopped.ok) return this.refuse(row, context, stopped.status, stopped.error);
+    }
+    const ended = this.row(row.id);
+    if (ended === undefined || ended.key !== null || isActiveSessionStatus(ended.status)) {
+      return this.refuse(row, context, 409, "the chat is still running");
+    }
+    // Cancel any unsent opening before awaiting I/O, so a failed start cannot be
+    // resumed while its folder is being archived.
+    this.options.db
+      .prepare("UPDATE agent_sessions SET pending_message = NULL WHERE id = ?")
+      .run(row.id);
+    const events = new ChatStore(this.options.db).listTail(row.id, 16 * 1024 * 1024).events;
+    const transcript = events
+      .flatMap(({ event }) => {
+        if (event.type === "user_message")
+          return [
+            `You
+${event.text}`,
+          ];
+        if (event.type === "assistant_text")
+          return [
+            `Assistant
+${event.text}`,
+          ];
+        return [];
+      })
+      .join("\n\n");
+    let archive: string | null = null;
+    let committed = false;
+    try {
+      if (transcript !== "") {
+        archive = await writeTranscriptArchive(
+          this.options.archiveDir,
+          row.id,
+          transcript,
+          new Date(this.now()),
+        );
+      }
+      const result = await this.options.agentctl.deleteScratch?.(
+        row.id,
+        request.deleteFiles === true,
+      );
+      if (result === "has_files") {
+        return this.refuse(
+          row,
+          context,
+          409,
+          "confirm deletion of the files in this chat's workspace",
+        );
+      }
+      if (result === "busy") {
+        return this.refuse(row, context, 409, "the chat runner is still shutting down");
+      }
+      if (result !== "deleted") throw new Error("chat cleanup is unavailable");
+      const history = this.options.db.transaction(() => {
+        const latest = this.row(row.id);
+        const entry = this.options.history.insert({
+          sessionId: row.id,
+          key: null,
+          repo: null,
+          title: latest?.title ?? row.title,
+          mode: ended.mode,
+          provider: ended.provider,
+          startedAt: ended.started_at,
+          endedAt: ended.ended_at,
+          exitCode: ended.exit_code,
+          archivePath: archive,
+          outcomeNote: "Chat archived",
+        });
+        this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
+        this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
+        return entry;
+      })();
+      committed = true;
+      this.options.audit({
+        actor: context.actor,
+        ...(context.peer === undefined ? {} : { peer: context.peer }),
+        action: "cleanup.done",
+        target: row.id,
+        result: "ok",
+        detail: { session_id: row.id, archived: archive !== null },
+      });
+      return { ok: true, history: (await this.options.history.get(history.id))! };
+    } catch {
+      return this.refuse(row, context, 502, "the general chat could not be archived");
+    } finally {
+      if (!committed && archive !== null) await rm(archive, { force: true }).catch(() => undefined);
     }
   }
 
@@ -581,7 +707,7 @@ export class SessionCleanup {
   }
 
   private refuse(
-    row: SessionRow,
+    row: CleanupRow | SessionRow,
     context: SessionContext,
     status: SessionErrorStatus,
     reason: string,
@@ -594,9 +720,8 @@ export class SessionCleanup {
       target: row.id,
       result: status >= 500 ? "error" : "refused",
       detail: {
-        key: plain(row.key),
+        ...(row.key === null ? {} : { key: plain(row.key), reason: plain(reason) }),
         session_id: row.id,
-        reason: plain(reason),
         status,
         ...(force ? { forced: true } : {}),
       },
@@ -604,13 +729,13 @@ export class SessionCleanup {
     return { ok: false, status, error: reason };
   }
 
-  private row(id: string): SessionRow | undefined {
+  private row(id: string): CleanupRow | undefined {
     return this.options.db
       .prepare(
         "SELECT id, key, slug, repo, mode, provider, kind, status, dir, started_at, ended_at, exit_code, " +
-          "initial_workspace_status, task_kind FROM agent_sessions WHERE id = ?",
+          "initial_workspace_status, task_kind, title FROM agent_sessions WHERE id = ?",
       )
-      .get(id) as SessionRow | undefined;
+      .get(id) as CleanupRow | undefined;
   }
 }
 

@@ -32,6 +32,7 @@ function makeSession(over: Record<string, unknown> = {}) {
     provider: "claude",
     model: "opus",
     effort: "high",
+    title: null,
     tmux_name: ID,
     status: "running",
     started_at: "2026-12-01T00:00:00.000Z",

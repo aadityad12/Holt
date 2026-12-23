@@ -5,6 +5,7 @@
  */
 import {
   isActiveSessionStatus,
+  SESSION_TITLE_LIMIT,
   type ChatModelsResponse,
   type ChatModelState,
   type SessionDto,
@@ -18,6 +19,7 @@ import {
   fetchScoutItem,
   fetchSession,
   fetchSessionUsage,
+  patchSessionTitle,
   postCleanup,
   postStopSession,
   UnauthorizedError,
@@ -25,7 +27,7 @@ import {
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
-import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
+import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
 import { SESSION_STATUS_LABELS, SessionRuntime } from "./session-status.js";
@@ -40,6 +42,7 @@ export interface ChatPageProps {
   sessionId: string;
   onUnauthorized: () => void;
   onDrop?: (key: string) => Promise<unknown>;
+  onSessionsChanged?: () => Promise<void>;
   ownerShellEnabled?: boolean | undefined;
 }
 
@@ -131,12 +134,13 @@ function Modal({
   );
 }
 
-type Sheet = "publish" | "cleanup" | "shell";
+type Sheet = "publish" | "cleanup" | "shell" | "rename";
 
 export function ChatPage({
   sessionId,
   onUnauthorized,
   onDrop,
+  onSessionsChanged,
   ownerShellEnabled: ownerShellProp,
 }: ChatPageProps) {
   const navigate = useNavigate();
@@ -165,6 +169,7 @@ export function ChatPage({
   const [dropAsked, setDropAsked] = useState(false);
   const [publishState, setPublishState] = useState<PublishState>("unknown");
   const [cleanupError, setCleanupError] = useState("");
+  const [renameTitle, setRenameTitle] = useState("");
   const view = useRef(new AbortController());
   const menu = useRef<HTMLDivElement | null>(null);
 
@@ -210,7 +215,7 @@ export function ChatPage({
 
   const slug = session?.slug;
   useEffect(() => {
-    if (slug === undefined) return undefined;
+    if (slug == null) return undefined;
     const controller = new AbortController();
     void fetchScoutItem(slug, { signal: controller.signal }).then(
       (body) => {
@@ -281,8 +286,10 @@ export function ChatPage({
   }
 
   const ownerShell = ownerShellFromSession ?? ownerShellProp ?? false;
-  const issueUrl = session === null ? null : githubIssueUrl(session.key);
-  const title = pickTitle ?? session?.key ?? "Chat";
+  const itemKey = session?.key ?? null;
+  const issueUrl = itemKey === null ? null : githubIssueUrl(itemKey);
+  const title = session?.title ?? pickTitle ?? itemKey ?? "Chat";
+  const confirmFiles = cleanupError === "confirm deletion of the files in this chat's workspace";
 
   const [state, kind] =
     session !== null && !active
@@ -325,8 +332,8 @@ export function ChatPage({
         <div className="chat-header-title">
           <h1 title={title}>{title}</h1>
           <p className="chat-header-sub">
-            {session === null ? null : issueUrl === null ? (
-              <span className="chat-key">{session.key}</span>
+            {itemKey === null ? null : issueUrl === null ? (
+              <span className="chat-key">{itemKey}</span>
             ) : (
               <a
                 href={issueUrl}
@@ -335,8 +342,8 @@ export function ChatPage({
                 rel="noopener noreferrer nofollow"
               >
                 {/* A narrow header cuts the owner short first, never the issue number. */}
-                <span>{session.key.slice(0, session.key.indexOf("/") + 1)}</span>
-                <span>{session.key.slice(session.key.indexOf("/") + 1)}</span>
+                <span>{itemKey.slice(0, itemKey.indexOf("/") + 1)}</span>
+                <span>{itemKey.slice(itemKey.indexOf("/") + 1)}</span>
               </a>
             )}
             {session === null || session.mode === "draft" ? null : (
@@ -353,18 +360,29 @@ export function ChatPage({
             </span>
           </p>
         </div>
-        <button
-          type="button"
-          className="chat-icon-btn"
-          aria-label="Briefing"
-          title="Briefing"
-          aria-expanded={briefingOpen}
-          aria-controls="chat-briefing"
-          disabled={session === null}
-          onClick={() => setBriefingOpen((open) => !open)}
+        <Link
+          to="/new"
+          className="chat-icon-btn chat-new-link"
+          aria-label="New chat"
+          title="New chat"
         >
-          <BriefingIcon />
-        </button>
+          <PlusIcon />
+          <span>New chat</span>
+        </Link>
+        {itemKey === null ? null : (
+          <button
+            type="button"
+            className="chat-icon-btn"
+            aria-label="Briefing"
+            title="Briefing"
+            aria-expanded={briefingOpen}
+            aria-controls="chat-briefing"
+            disabled={session === null}
+            onClick={() => setBriefingOpen((open) => !open)}
+          >
+            <BriefingIcon />
+          </button>
+        )}
         <div className="chat-menu" ref={menu}>
           <button
             type="button"
@@ -397,23 +415,39 @@ export function ChatPage({
                 >
                   Stop session
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="chat-menu-item"
-                  onClick={() => {
-                    closeMenu();
-                    setSheet("publish");
-                  }}
-                >
-                  Publish…
-                  {publishState === "ready"
-                    ? " (ready)"
-                    : publishState === "blocked"
-                      ? " (blocked)"
-                      : ""}
-                </button>
-                {onDrop === undefined || dropAsked ? null : (
+                {itemKey === null ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-menu-item"
+                    onClick={() => {
+                      setCleanupError("");
+                      setRenameTitle(title);
+                      closeMenu();
+                      setSheet("rename");
+                    }}
+                  >
+                    Rename…
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-menu-item"
+                    onClick={() => {
+                      closeMenu();
+                      setSheet("publish");
+                    }}
+                  >
+                    Publish…
+                    {publishState === "ready"
+                      ? " (ready)"
+                      : publishState === "blocked"
+                        ? " (blocked)"
+                        : ""}
+                  </button>
+                )}
+                {itemKey === null || onDrop === undefined || dropAsked ? null : (
                   <button
                     type="button"
                     role="menuitem"
@@ -430,10 +464,11 @@ export function ChatPage({
                   className="chat-menu-item"
                   onClick={() => {
                     closeMenu();
+                    setCleanupError("");
                     setSheet("cleanup");
                   }}
                 >
-                  Clean up…
+                  {itemKey === null ? "Archive…" : "Clean up…"}
                 </button>
                 {ownerShell ? (
                   <button
@@ -449,7 +484,7 @@ export function ChatPage({
                   </button>
                 ) : null}
               </div>
-              {onDrop !== undefined && dropAsked ? (
+              {itemKey !== null && onDrop !== undefined && dropAsked ? (
                 <div className="chat-menu-confirm" role="group" aria-label="Confirm drop">
                   <p>Give up {session.key}? This sends unpair to the scout.</p>
                   <div className="chat-menu-confirm-actions">
@@ -460,7 +495,7 @@ export function ChatPage({
                       onClick={() => {
                         closeMenu();
                         run(
-                          onDrop(session.key),
+                          onDrop(itemKey),
                           () =>
                             setNote("Unpair sent. The session keeps running until you stop it."),
                           setActionError,
@@ -574,7 +609,7 @@ export function ChatPage({
           onLiveState={setLiveState}
           onUnauthorized={onUnauthorized}
         />
-        {session !== null && briefingOpen ? (
+        {session !== null && session.slug !== null && briefingOpen ? (
           <>
             <div
               className="chat-briefing-backdrop"
@@ -594,7 +629,7 @@ export function ChatPage({
         ) : null}
       </div>
 
-      {session !== null && sheet === "publish" ? (
+      {itemKey !== null && session !== null && sheet === "publish" ? (
         <Modal title="Publish" onClose={() => setSheet(null)}>
           <PublishSheet
             key={session.id}
@@ -606,23 +641,109 @@ export function ChatPage({
         </Modal>
       ) : null}
       {session !== null && sheet === "cleanup" ? (
-        <Modal title="Clean up" onClose={() => setSheet(null)}>
-          <CleanupConfirm
-            key={session.id}
-            itemKey={session.key}
-            taskKinds={taskKinds}
-            initialTaskKind={session.task_kind ?? ""}
-            busy={busy}
-            error={cleanupError}
-            onCleanup={(body) => {
+        <Modal
+          title={itemKey === null ? "Archive chat" : "Clean up"}
+          onClose={() => setSheet(null)}
+        >
+          {itemKey === null ? (
+            <div className="card">
+              <h2>Archive chat</h2>
+              <p>The transcript will be available in History.</p>
+              {cleanupError === "" ? null : (
+                <p role="alert" className="error-text">
+                  {confirmFiles
+                    ? "This workspace contains files. Archiving will permanently delete them."
+                    : cleanupError}
+                </p>
+              )}
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={busy}
+                onClick={() => {
+                  run(
+                    postCleanup(
+                      session.id,
+                      confirmFiles ? { deleteFiles: true } : { stopFirst: true },
+                    ),
+                    () => {
+                      void onSessionsChanged?.();
+                      navigate("/history");
+                    },
+                    (error) => {
+                      setCleanupError(error);
+                      load();
+                    },
+                    "the chat could not be archived",
+                  );
+                }}
+              >
+                {confirmFiles
+                  ? "Delete files and archive"
+                  : active
+                    ? "Stop and archive"
+                    : "Archive"}
+              </button>
+            </div>
+          ) : (
+            <CleanupConfirm
+              key={session.id}
+              itemKey={itemKey}
+              taskKinds={taskKinds}
+              initialTaskKind={session.task_kind ?? ""}
+              busy={busy}
+              error={cleanupError}
+              onCleanup={(body) => {
+                run(
+                  postCleanup(session.id, body),
+                  () => navigate("/history"),
+                  setCleanupError,
+                  "clean up failed",
+                );
+              }}
+            />
+          )}
+        </Modal>
+      ) : null}
+      {session !== null && itemKey === null && sheet === "rename" ? (
+        <Modal title="Rename chat" onClose={() => setSheet(null)}>
+          <form
+            className="card chat-rename"
+            onSubmit={(event) => {
+              event.preventDefault();
               run(
-                postCleanup(session.id, body),
-                () => navigate("/history"),
+                patchSessionTitle(session.id, renameTitle),
+                ({ session: renamed }) => {
+                  setSession(renamed);
+                  setSheet(null);
+                  void onSessionsChanged?.();
+                },
                 setCleanupError,
-                "clean up failed",
+                "the title could not be saved",
               );
             }}
-          />
+          >
+            <h2>Rename chat</h2>
+            <label htmlFor="chat-title">Title</label>
+            <input
+              id="chat-title"
+              value={renameTitle}
+              maxLength={SESSION_TITLE_LIMIT}
+              onChange={(event) => setRenameTitle(event.target.value)}
+            />
+            {cleanupError === "" ? null : (
+              <p className="error-text" role="alert">
+                {cleanupError}
+              </p>
+            )}
+            <button
+              className="btn-primary"
+              type="submit"
+              disabled={busy || renameTitle.trim() === ""}
+            >
+              Save
+            </button>
+          </form>
         </Modal>
       ) : null}
       {session !== null && ownerShell && sheet === "shell" ? (

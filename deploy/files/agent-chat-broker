@@ -1,10 +1,12 @@
 #!/usr/bin/python3 -I
 """Private per-connection chat process broker, run only by holt-chat.service."""
+import errno
 import importlib.util
 import json
 import os
 import re
 import selectors
+import shutil
 import signal
 import socket
 import stat
@@ -15,6 +17,10 @@ import threading
 import time
 
 ROOT = '/srv/agent/oss-contrib'
+SCRATCH_ROOT = '/srv/agent/chat-workspaces'
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+scratch_lock = threading.Condition()
+scratch_busy = set()
 SOCKET_DIR = '/srv/holt/chat'
 NODE = '/usr/bin/node'
 RUNNER = '/usr/local/libexec/holt/agent-chat-runner'
@@ -49,11 +55,58 @@ def checked_directory(path):
     finally:
         os.close(root)
 
+def private_directory(fd):
+    info = os.fstat(fd)
+    if info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise ValueError('unsafe chat workspace')
+
+
+def scratch_directory(root, name, create=False):
+    if create:
+        try:
+            os.mkdir(name, 0o700, dir_fd=root)
+        except FileExistsError:
+            pass
+    fd = os.open(name, DIRECTORY_FLAGS, dir_fd=root)
+    try:
+        private_directory(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def delete_scratch(root, name, confirmed):
+    try:
+        fd = scratch_directory(root, name)
+    except FileNotFoundError:
+        return b'deleted\n'
+    try:
+        try:
+            os.rmdir(name, dir_fd=root)
+        except OSError as error:
+            if error.errno not in (errno.ENOTEMPTY, errno.EEXIST):
+                raise
+            if not confirmed:
+                return b'has_files\n'
+            if not shutil.rmtree.avoids_symlink_attacks:
+                raise ValueError('safe directory removal is unavailable')
+            current = os.stat(name, dir_fd=root, follow_symlinks=False)
+            if not os.path.samestat(current, os.fstat(fd)):
+                raise ValueError('the chat workspace changed')
+            shutil.rmtree(name, dir_fd=root)
+        return b'deleted\n'
+    finally:
+        os.close(fd)
+
+
 def handle(conn):
     proc = None
     fd = None
     sel = None
     workspace = None
+    scratch_root = None
+    locked_id = None
     try:
         header = b''
         while not header.endswith(b'\n') and len(header) < 4096:
@@ -61,13 +114,34 @@ def handle(conn):
             if not part: return
             header += part
         msg = json.loads(header)
-        if not isinstance(msg, dict) or not re.fullmatch(r'holt-[0-9a-f]{8}', str(msg.get('session_id', ''))):
+        if not isinstance(msg, dict) or not isinstance(msg.get('session_id'), str) or not re.fullmatch(r'holt-[0-9a-f]{8}', msg['session_id']):
             raise ValueError('bad session')
         if set(msg) == {'session_id', 'arena'} and msg['arena'] is True:
             if arena is None:
                 raise ValueError('Arena is unavailable')
             arena.handle(conn, msg['session_id'])
             return
+        name = msg['session_id']
+        scratch = set(msg) == {'session_id', 'scratch'} and msg['scratch'] is True
+        removing = set(msg) == {'session_id', 'delete_scratch'} and type(msg['delete_scratch']) is bool
+        if scratch or removing:
+            with scratch_lock:
+                if removing and name in scratch_busy:
+                    conn.sendall(b'busy\n')
+                    return
+                # The relay of the previous Holt process can close just before
+                # recovery tries to start. Let the old runner exit first.
+                if scratch and not scratch_lock.wait_for(lambda: name not in scratch_busy, timeout=2):
+                    return
+                scratch_busy.add(name)
+                locked_id = name
+            scratch_root = os.open(SCRATCH_ROOT, DIRECTORY_FLAGS)
+            private_directory(scratch_root)
+            if removing:
+                conn.sendall(delete_scratch(scratch_root, name, msg['delete_scratch']))
+                return
+        elif set(msg) != {'session_id', 'dir'}:
+            raise ValueError('bad request')
         private = 'dir' in msg and msg['dir'] is None
         runner = DOCUMENT_RUNNER if private else RUNNER
         needed = [runner]
@@ -83,9 +157,11 @@ def handle(conn):
             workspace = tempfile.TemporaryDirectory(prefix='session-', dir=WORKSPACES)
             cwd, fds = workspace.name, ()
         else:
-            fd = checked_directory(msg.get('dir'))
+            fd = scratch_directory(scratch_root, name, create=True) if scratch else checked_directory(msg.get('dir'))
             cwd, fds = f'/proc/self/fd/{fd}', (fd,)
         env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'DISABLE_AUTOUPDATER': '1', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
+        if scratch:
+            env['HOLT_GENERAL_CHAT'] = '1'
         proc = subprocess.Popen([NODE, '--experimental-detect-module', runner], cwd=cwd, pass_fds=fds, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         sel = selectors.DefaultSelector()
         sel.register(conn, selectors.EVENT_READ, 'socket')
@@ -107,7 +183,7 @@ def handle(conn):
         pass
     finally:
         if sel is not None: sel.close()
-        if workspace is None: conn.close()
+        if workspace is None and locked_id is None: conn.close()
         if fd is not None: os.close(fd)
         if proc is not None:
             for stream in (proc.stdin, proc.stdout):
@@ -122,6 +198,12 @@ def handle(conn):
                 try: os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError: pass
             proc.wait()
+        if locked_id is not None:
+            if scratch_root is not None: os.close(scratch_root)
+            with scratch_lock:
+                scratch_busy.remove(locked_id)
+                scratch_lock.notify_all()
+            conn.close()
         if workspace is not None:
             # The acknowledgement says the process group has ended and the folder is gone.
             try:

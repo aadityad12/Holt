@@ -362,8 +362,9 @@ describe("migrations", () => {
         "0018_usage_push.sql",
         "0019_arena.sql",
         "0020_experiments.sql",
+        "0021_general_chat.sql",
       ]);
-      expect(result.version).toBe(20);
+      expect(result.version).toBe(21);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -430,11 +431,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(20);
+      expect(migrate(db).applied).toHaveLength(21);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(20);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 20 });
+      expect(second.version).toBe(21);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 21 });
     } finally {
       db.close();
     }
@@ -589,4 +590,86 @@ describe("migrations", () => {
     writeFileSync(join(dup, "0001_b.sql"), "SELECT 1;");
     expect(() => loadMigrations(dup)).toThrow(/share version 1/);
   });
+});
+
+it("keeps populated session data and foreign keys when enabling general chats", () => {
+  const migrations = join(makeTempDir(), "migrations");
+  mkdirSync(migrations);
+  const shipped = loadMigrations();
+  for (const migration of shipped.filter(({ version }) => version < 21)) {
+    writeFileSync(join(migrations, migration.name), migration.sql);
+  }
+  const db = openDatabase(makeTempDir());
+  try {
+    expect(migrate(db, migrations).version).toBe(20);
+    db.exec(`
+      INSERT INTO agent_sessions (
+        id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir,
+        started_at, started_by, kind, model, effort, initial_prompt_sent, task_kind
+      ) VALUES ('holt-00000001','a/b#1','a__b__1','a/b','draft','claude','holt-00000001',
+        'running','/clone','/briefing','2026-01-01','owner','chat','sonnet','high',1,'bug');
+      INSERT INTO session_history (session_id,key,repo,mode,provider,started_at,outcome_note,created_at)
+        VALUES ('holt-00000001','a/b#1','a/b','draft','claude','2026-01-01','done','2026-01-02');
+      INSERT INTO session_tokens VALUES ('holt-00000001', hex(zeroblob(32)), '2026-01-01', NULL);
+      INSERT INTO agent_events (session_id,event,received_at) VALUES ('holt-00000001','Stop','2026-01-01');
+      INSERT INTO chat_events VALUES ('holt-00000001',1,'2026-01-01','note','{"type":"note","text":"Start"}');
+      INSERT INTO approvals (id,session_id,request_id,source,tool,summary,input_hash,status,created_at,expires_at)
+        VALUES ('apr_000000000000000000000001','holt-00000001','1','chat','Edit','one file',
+          'hash','pending','2026-01-01','2026-01-02');
+      INSERT INTO usage_events (ts,provider,model,session_id,native_session_id,dedupe_id,input_tokens)
+        VALUES (1,'claude','sonnet','holt-00000001','native','dedupe',3);
+      INSERT INTO usage_cursors (session_id,updated_at) VALUES ('holt-00000001','2026-01-01');
+      INSERT INTO session_outcomes (session_id,key,mode,context_mode,tests_result,pr_opened,pr_status)
+        VALUES ('holt-00000001','a/b#1','draft','off','passed','no','unknown');
+      INSERT INTO experiments VALUES (1,'Model comparison','model','bug',42,'running','2026-01-01',NULL);
+      INSERT INTO experiment_arms VALUES (1,1,0,'claude','sonnet');
+      INSERT INTO experiment_assignments VALUES (
+        'holt-00000001',1,1,0,'claude','sonnet','high',0,'2026-01-01');
+    `);
+    const tables = [
+      "agent_sessions",
+      "session_history",
+      "session_tokens",
+      "agent_events",
+      "chat_events",
+      "approvals",
+      "usage_events",
+      "usage_cursors",
+      "session_outcomes",
+      "experiments",
+      "experiment_arms",
+      "experiment_assignments",
+    ];
+    const before = tables.map((table) => db.prepare(`SELECT * FROM ${table}`).get());
+    expect(migrate(db).applied).toEqual(["0021_general_chat.sql"]);
+    expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    for (const [index, table] of tables.entries()) {
+      const original = before[index];
+      if (original === undefined || original === null || typeof original !== "object") {
+        throw new Error(`missing fixture for ${table}`);
+      }
+      expect(db.prepare(`SELECT * FROM ${table}`).get()).toMatchObject(original);
+    }
+    expect(() => db.exec("DELETE FROM agent_sessions WHERE id = 'holt-00000001'")).toThrow(
+      /FOREIGN KEY/,
+    );
+    expect(() => db.exec("UPDATE agent_sessions SET key = NULL")).toThrow(/CHECK/);
+    const addChat = db.prepare(`
+      INSERT INTO agent_sessions (
+        id,title,start_request_id,mode,kind,provider,tmux_name,status,dir,started_at,started_by
+      ) VALUES (?, 'General chat', ?, 'draft', 'chat', 'codex', ?, 'running',
+        '/scratch', '2026-01-01', 'owner')
+    `);
+    for (const id of ["holt-00000002", "holt-00000003"]) addChat.run(id, id, id);
+    expect(() =>
+      db.exec(`
+      UPDATE agent_sessions SET title = NULL, start_request_id = NULL, key = 'A/B#2',
+        slug = 'A__B__2', repo = 'A/B', briefing_dir = '/briefing'
+        WHERE id = 'holt-00000002'
+    `),
+    ).toThrow(/UNIQUE/);
+  } finally {
+    db.close();
+  }
 });

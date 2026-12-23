@@ -151,7 +151,7 @@ interface Live {
   streamSent: string;
   streamTimer: ReturnType<typeof setTimeout> | undefined;
   /** The prompt that opens the session, until it has been sent. */
-  opening: { provider: string; prompt: string; label: string } | undefined;
+  opening: { provider: string; prompt: string; label: string | undefined } | undefined;
   /** The owner pressed Stop on this turn. */
   stopRequested: boolean;
 }
@@ -262,7 +262,8 @@ export class ChatService implements ChatBackend {
           : {
               provider,
               prompt: request.initialPrompt,
-              label: request.initialPromptLabel ?? "Started",
+              label:
+                request.general === true ? undefined : (request.initialPromptLabel ?? "Started"),
             },
       stopRequested: false,
     };
@@ -337,11 +338,26 @@ export class ChatService implements ChatBackend {
         : live.openingFor?.(live.choice.provider)) ?? opening.prompt;
     const claimed = this.options.db
       .prepare(
-        "UPDATE agent_sessions SET initial_prompt_sent = 1 WHERE id = ? AND initial_prompt_sent = 0",
+        "UPDATE agent_sessions SET initial_prompt_sent = 1, pending_message = NULL WHERE id = ? AND initial_prompt_sent = 0",
       )
       .run(live.id);
     if (claimed.changes !== 1) {
       this.advance(live);
+      return;
+    }
+    if (opening.label === undefined) {
+      // A switch during startup may see the recorded first message in its handoff.
+      // The opening itself supplies that text.
+      live.handoff = null;
+      if (!this.send(live, prompt)) {
+        // A synchronous refusal means nothing was queued on the pipe.
+        this.options.db
+          .prepare(
+            "UPDATE agent_sessions SET initial_prompt_sent = 0, pending_message = ? WHERE id = ?",
+          )
+          .run(opening.prompt, live.id);
+        throw new Error("the runner could not accept the first message");
+      }
       return;
     }
     this.record(live, { type: "note", text: opening.label });
@@ -754,12 +770,13 @@ export class ChatService implements ChatBackend {
     return text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
   }
 
-  private send(live: Live, text: string): void {
+  private send(live: Live, text: string): boolean {
     live.working = true;
     live.state = "working";
     live.stopRequested = false;
-    live.proc.write({ type: "user_message", text: this.withHandoff(live, text) });
+    const sent = live.proc.write({ type: "user_message", text: this.withHandoff(live, text) });
     this.broadcastStatus(live);
+    return sent;
   }
 
   private exited(live: Live, code: number | null): void {

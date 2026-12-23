@@ -16,6 +16,7 @@ const session = (id: string) => ({
   repo: "o/r",
   mode: "draft",
   provider: "claude",
+  title: null,
   tmux_name: id,
   status: "ended",
   started_at: "2026-12-01T00:00:00.000Z",
@@ -106,6 +107,7 @@ describe("work page clean up", () => {
         history: {
           id: 1,
           session_id: FIRST,
+          title: null,
           key: "o/r#7",
           repo: "o/r",
           mode: "draft",
@@ -141,6 +143,7 @@ describe("work sessions list (/work)", () => {
     mode: "draft" as const,
     kind: "terminal" as const,
     provider: "claude",
+    title: null,
     tmux_name: FIRST,
     status: "running" as const,
     started_at: "2026-12-01T00:00:00.000Z",

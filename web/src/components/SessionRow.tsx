@@ -30,11 +30,11 @@ export function SessionRow({
       <div className="session-row-main">
         <h3 className="feed-card-title">
           <Link to={sessionWorkPath(session)} className="session-row-link">
-            {title ?? session.key}
+            {session.title ?? title ?? session.key ?? "Chat"}
           </Link>
         </h3>
         <p className="feed-meta">
-          {title === undefined ? null : `${session.key} · `}
+          {title === undefined || session.key === null ? null : `${session.key} · `}
           {session.provider} · {session.mode === "draft" ? null : `${session.mode} · `}
           {session.kind === "chat" ? null : "terminal · "}
           <SessionRuntime session={session} />

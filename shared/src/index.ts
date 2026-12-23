@@ -94,11 +94,14 @@ export {
   SESSION_KINDS,
   SESSION_MODES,
   SESSION_STATUSES,
+  SESSION_TITLE_LIMIT,
   cleanupRequestSchema,
   cleanupResponseSchema,
   historyEntrySchema,
   historyResponseSchema,
+  renameSessionRequestSchema,
   sessionErrorSchema,
+  sessionTitleSchema,
   sessionKindSchema,
   sessionModeSchema,
   sessionProviderSchema,
@@ -122,6 +125,7 @@ export {
   type SessionsResponse,
   type SessionStatus,
   type StartSessionRequest,
+  type StartGeneralChatRequest,
   type TranscriptResponse,
 } from "./sessions.js";
 export {

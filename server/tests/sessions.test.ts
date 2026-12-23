@@ -1366,6 +1366,7 @@ describe("the session API", () => {
         expect.arrayContaining([
           "GET /api/sessions",
           "GET /api/sessions/:id",
+          "PATCH /api/sessions/:id",
           "POST /api/sessions",
           "POST /api/sessions/:id/stop",
         ]),

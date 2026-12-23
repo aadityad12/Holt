@@ -153,6 +153,7 @@ export interface StoredUsageEventRow {
   parser_version: number;
   session_key: string | null;
   session_repo: string | null;
+  session_title: string | null;
   session_status: string | null;
   session_started_at: string | null;
   session_ended_at: string | null;
@@ -277,7 +278,7 @@ function queryEventRows(db: Db, filter: UsageQueryFilter = {}): StoredUsageEvent
   const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
   return db
     .prepare(
-      "SELECT e.*, s.key AS session_key, s.repo AS session_repo, s.status AS session_status, " +
+      "SELECT e.*, s.key AS session_key, s.repo AS session_repo, s.title AS session_title, s.status AS session_status, " +
         "s.started_at AS session_started_at, s.ended_at AS session_ended_at " +
         "FROM usage_events e " +
         "LEFT JOIN agent_sessions s ON s.id = e.session_id " +
@@ -327,6 +328,7 @@ export function queryUsageSummary(
       repo: string | null;
       source: string;
       provider: string;
+      title: string | null;
       status: string | null;
       started_at: string | null;
       ended_at: string | null;
@@ -360,6 +362,7 @@ export function queryUsageSummary(
         repo: row.session_repo,
         source: row.source,
         provider: row.provider,
+        title: row.session_title,
         status: row.session_status,
         started_at: row.session_started_at,
         ended_at: row.session_ended_at,
@@ -419,7 +422,8 @@ export function queryUsageSummary(
     addEvent(monthAcc, row, priced.costUsd, priced.priceStatus);
 
     // An app's own usage (no session) is filed under the app, as the CSV export does.
-    const project = row.session_repo ?? row.app ?? OTHER_DEVICES_LABEL;
+    const general = row.session_title === null ? null : "General chats";
+    const project = row.session_repo ?? general ?? row.app ?? OTHER_DEVICES_LABEL;
     let projectAcc = byProject.get(project);
     if (projectAcc === undefined) {
       projectAcc = emptyAcc();
@@ -427,13 +431,15 @@ export function queryUsageSummary(
     }
     addEvent(projectAcc, row, priced.costUsd, priced.priceStatus);
 
-    const keyLabel = row.session_key ?? row.app ?? OTHER_DEVICES_LABEL;
+    const keyLabel = row.session_key ?? general ?? row.app ?? OTHER_DEVICES_LABEL;
     const keyMapId =
       row.session_key !== null
         ? `k:${row.session_key}`
-        : row.app !== null
-          ? `app:${row.app}`
-          : "__other_devices__";
+        : general !== null
+          ? "general"
+          : row.app !== null
+            ? `app:${row.app}`
+            : "__other_devices__";
     let keyEntry = byKey.get(keyMapId);
     if (keyEntry === undefined) {
       keyEntry = { key: row.session_key, label: keyLabel, acc: emptyAcc() };
@@ -451,6 +457,7 @@ export function queryUsageSummary(
       repo: entry.repo,
       source: entry.source,
       provider: entry.provider,
+      ...(entry.title === null ? {} : { title: entry.title }),
       status: entry.status,
       started_at: entry.started_at,
       ended_at: entry.ended_at,

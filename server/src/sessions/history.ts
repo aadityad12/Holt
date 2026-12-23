@@ -9,8 +9,9 @@ import { archiveExists, readTranscriptArchive } from "./archive.js";
 interface HistoryRow {
   id: number;
   session_id: string;
-  key: string;
-  repo: string;
+  key: string | null;
+  repo: string | null;
+  title: string | null;
   mode: HistoryEntryDto["mode"];
   provider: string;
   started_at: string;
@@ -22,15 +23,16 @@ interface HistoryRow {
 }
 
 const COLUMNS =
-  "id, session_id, key, repo, mode, provider, started_at, ended_at, exit_code, " +
+  "id, session_id, key, repo, title, mode, provider, started_at, ended_at, exit_code, " +
   "archive_path, outcome_note, created_at";
 
 const MAX_LISTED = 200;
 
 export interface HistoryInsert {
   sessionId: string;
-  key: string;
-  repo: string;
+  title?: string;
+  key: string | null;
+  repo: string | null;
   mode: HistoryEntryDto["mode"];
   provider: string;
   startedAt: string;
@@ -62,15 +64,16 @@ export class HistoryStore {
     const inserted = this.db
       .prepare(
         "INSERT INTO session_history " +
-          "(session_id, key, repo, mode, provider, started_at, ended_at, exit_code, " +
+          "(session_id, key, repo, title, mode, provider, started_at, ended_at, exit_code, " +
           "archive_path, outcome_note, created_at, tests_result, task_kind) " +
-          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING " +
           COLUMNS,
       )
       .get(
         row.sessionId,
         row.key,
         row.repo,
+        row.title ?? null,
         row.mode,
         row.provider,
         row.startedAt,
@@ -118,6 +121,7 @@ export class HistoryStore {
       session_id: row.session_id,
       key: row.key,
       repo: row.repo,
+      title: row.title,
       mode: row.mode,
       provider: row.provider,
       started_at: row.started_at,

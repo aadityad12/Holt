@@ -4,11 +4,12 @@
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { workspaceStatusSchema, type WorkspaceStatus } from "@holt/shared";
+import { isSessionId, workspaceStatusSchema, type WorkspaceStatus } from "@holt/shared";
 import { redactText } from "../redact.js";
 import { isWorkspaceRepo } from "./repo.js";
 
 export const SUDO_PATH = "/usr/bin/sudo";
+export const CHAT_SCRATCH_ROOT = "/srv/agent/chat-workspaces";
 export const AGENTCTL_PATH = "/usr/local/libexec/holt/agentctl";
 /** Longer than agentctl's own limits, so it stops git itself first. */
 export const CLONE_TIMEOUT_MS = 900_000;
@@ -24,6 +25,7 @@ export type CloneResult = "cloned" | "exists";
 
 /** What the workspaces code needs from `agentctl`. Tests inject a fake. */
 export interface AgentctlRunner {
+  deleteScratch?(id: string, confirmed: boolean): Promise<"deleted" | "has_files" | "busy">;
   clone(repo: string): Promise<CloneResult>;
   workspaceStatus(repo: string): Promise<WorkspaceStatus & { dirty_paths?: readonly string[] }>;
   /** `git switch` to the clone's default branch. Refuses a dirty tree. */
@@ -104,6 +106,21 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
   }
 
   return {
+    async deleteScratch(id, confirmed) {
+      if (!isSessionId(id)) throw new AgentctlError("bad session id");
+      const args = ["-n", "-u", "agent", AGENTCTL_PATH, "chat-cleanup", id];
+      if (confirmed) args.push("--delete-files");
+      const { stdout } = await exec(SUDO_PATH, args, {
+        timeout: 30_000,
+        maxBuffer: 1024,
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      const result = stdout.trim();
+      if (result !== "deleted" && result !== "has_files" && result !== "busy") {
+        throw new AgentctlError("the chat workspace could not be removed");
+      }
+      return result;
+    },
     async clone(repo) {
       const printed = (await run("clone", repo, CLONE_TIMEOUT_MS)).trim();
       if (printed !== "cloned" && printed !== "exists") {

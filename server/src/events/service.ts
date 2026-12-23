@@ -66,7 +66,7 @@ export type EventOutcome =
   { ok: true; status: string; changed: boolean } | { ok: false; reason: "inactive" };
 
 interface SessionState {
-  key: string;
+  key: string | null;
   status: string;
 }
 
@@ -162,7 +162,7 @@ export class AgentEventService {
             this.lastAudited.set(auditKey, nowMs);
           }
         }
-        key = session.key;
+        key = session.key ?? undefined;
         return { ok: true, status: effect.status, changed };
       })
       .immediate();

@@ -52,6 +52,11 @@ export function refusal(config) {
   if (choiceWhy !== undefined) return choiceWhy;
   // A provider may have any name, but never the other CLI's.
   if (config.provider === (kind === "claude" ? "codex" : "claude")) return "unknown provider";
+  if (
+    config.general === true &&
+    (config.mode !== "draft" || Object.keys(config.env ?? {}).some((key) => key.startsWith("OSS_")))
+  )
+    return "general chats use draft mode and session variables only";
   for (const [key, value] of Object.entries(config.env ?? {})) {
     if (!ENV_KEY.test(key) || typeof value !== "string" || value.length > 4096)
       return `the variable ${key.slice(0, 40)} is not allowed`;
@@ -124,6 +129,7 @@ function main() {
   const switchProvider = async (msg) => {
     const next = {
       mode: config.mode,
+      general: config.general,
       env: config.env,
       provider: msg.provider,
       command: msg.launch?.command,
@@ -208,6 +214,9 @@ function main() {
     if (config !== undefined) {
       handle(msg);
       return;
+    }
+    if (msg !== null && typeof msg === "object") {
+      msg.general = process.env.HOLT_GENERAL_CHAT === "1";
     }
     const why = refusal(msg);
     if (why !== undefined) die(why);

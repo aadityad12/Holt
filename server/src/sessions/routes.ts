@@ -4,6 +4,8 @@ import {
   historyResponseSchema,
   isSessionId,
   sessionResponseSchema,
+  renameSessionRequestSchema,
+  CHAT_MAX_USER_MESSAGE_BYTES,
   sessionsResponseSchema,
   startSessionRequestSchema,
   transcriptResponseSchema,
@@ -23,7 +25,15 @@ import type { SessionContext, SessionManager, SessionOutcome } from "./manager.j
 export interface SessionServices {
   manager: Pick<
     SessionManager,
-    "start" | "stop" | "list" | "get" | "providers" | "maxSessions" | "refuse"
+    | "start"
+    | "startGeneral"
+    | "rename"
+    | "stop"
+    | "list"
+    | "get"
+    | "providers"
+    | "maxSessions"
+    | "refuse"
   >;
   cleanup: Pick<SessionCleanup, "run" | "refuseRequest">;
   history: Pick<HistoryStore, "list" | "transcript">;
@@ -40,7 +50,7 @@ export interface SessionApiDependencies extends SessionServices {
   publicOrigin?: string;
 }
 
-const START_BODY_LIMIT = 1024;
+const START_BODY_LIMIT = CHAT_MAX_USER_MESSAGE_BYTES * 6 + 1024;
 const STOP_BODY_LIMIT = 1024;
 const CLEANUP_BODY_LIMIT = 1024;
 const NOT_JSON = Symbol("not JSON");
@@ -188,7 +198,7 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
     const refuseNonInteractive = (
       request: FastifyRequest,
       reply: FastifyReply,
-      action: "started" | "stopped" | "cleaned up",
+      action: "started" | "stopped" | "renamed",
     ) => {
       if (isAgentRequest(request)) {
         return answer(
@@ -234,6 +244,18 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         if (request.body === NOT_JSON) {
           return answer(reply, deps.manager.refuse(400, "bad JSON", context));
         }
+        const general =
+          typeof request.body === "object" &&
+          request.body !== null &&
+          "source" in request.body &&
+          request.body.source === "general";
+        if (
+          !general &&
+          (Number(request.headers["content-length"]) > 1024 ||
+            Buffer.byteLength(JSON.stringify(request.body ?? null)) > 1024)
+        ) {
+          return answer(reply, deps.manager.refuse(413, "request too large", context));
+        }
         const parsed = startSessionRequestSchema.safeParse(request.body);
         if (!parsed.success) {
           const hasArm =
@@ -245,14 +267,36 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
             reply,
             deps.manager.refuse(
               400,
-              hasArm
-                ? "experiment arm is assigned by the server"
-                : "bad request: key, provider, kind, model, effort, task_kind and skip_experiment only",
+              hasArm ? "experiment arm is assigned by the server" : "invalid session start request",
               context,
             ),
           );
         }
+        if (parsed.data.source === "general") {
+          return answer(reply, await deps.manager.startGeneral(parsed.data, context), true);
+        }
         return answer(reply, await deps.manager.start(parsed.data, context), true);
+      },
+    );
+
+    scope.patch<{ Params: { id: string } }>(
+      "/sessions/:id",
+      { bodyLimit: 1024, onRequest },
+      async (request, reply) => {
+        const refused = refuseNonInteractive(request, reply, "renamed");
+        if (refused !== undefined) return refused;
+        const parsed = renameSessionRequestSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return answer(reply, {
+            ok: false,
+            status: 400,
+            error: "enter a title up to 120 characters",
+          });
+        }
+        return answer(
+          reply,
+          deps.manager.rename(request.params.id, parsed.data.title, contextOf(request)),
+        );
       },
     );
 

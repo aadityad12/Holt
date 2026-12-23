@@ -44,7 +44,8 @@ export function WorkSessionsList({ sessions, sessionsError, titles }: WorkSessio
         <div className="card">
           <h2>No sessions yet</h2>
           <p className="page-lead">
-            Start a session from <Link to="/picks">Picks</Link> and it shows up here.
+            Start a <Link to="/new">new chat</Link> or pick an issue from{" "}
+            <Link to="/picks">Picks</Link>.
           </p>
         </div>
       ) : (
@@ -56,7 +57,7 @@ export function WorkSessionsList({ sessions, sessionsError, titles }: WorkSessio
             {active.length === 0 ? (
               <div className="card">
                 <p className="page-lead work-sessions-empty">
-                  No active sessions right now. Start one from <Link to="/picks">Picks</Link>.
+                  No active sessions right now. Start a <Link to="/new">new chat</Link>.
                 </p>
               </div>
             ) : (
@@ -65,7 +66,9 @@ export function WorkSessionsList({ sessions, sessionsError, titles }: WorkSessio
                   <SessionRow
                     key={session.id}
                     session={session}
-                    title={titles.get(canonicalItemKey(session.key))}
+                    title={
+                      session.key === null ? undefined : titles.get(canonicalItemKey(session.key))
+                    }
                   />
                 ))}
               </div>
@@ -82,7 +85,9 @@ export function WorkSessionsList({ sessions, sessionsError, titles }: WorkSessio
                   <SessionRow
                     key={session.id}
                     session={session}
-                    title={titles.get(canonicalItemKey(session.key))}
+                    title={
+                      session.key === null ? undefined : titles.get(canonicalItemKey(session.key))
+                    }
                   />
                 ))}
               </div>

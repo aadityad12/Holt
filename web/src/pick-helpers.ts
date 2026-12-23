@@ -288,8 +288,8 @@ export function activeSessionForKey(
       continue;
     }
     if (
-      (targetKey !== "" && canonicalItemKey(session.key) === targetKey) ||
-      (targetSlug !== "" && session.slug.toLowerCase() === targetSlug)
+      (targetKey !== "" && session.key !== null && canonicalItemKey(session.key) === targetKey) ||
+      (targetSlug !== "" && session.slug?.toLowerCase() === targetSlug)
     ) {
       return session;
     }

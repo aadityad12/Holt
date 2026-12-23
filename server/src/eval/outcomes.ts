@@ -167,11 +167,11 @@ export function rebuildOutcomes(
       .prepare(
         `
       SELECT h.session_id, h.key, h.mode, h.provider, h.started_at, h.ended_at, h.tests_result, h.task_kind
-      FROM session_history h
+      FROM session_history h WHERE h.key IS NOT NULL
       UNION ALL
       SELECT s.id, s.key, s.mode, s.provider, s.started_at, s.ended_at, 'unknown', s.task_kind
       FROM agent_sessions s
-      WHERE s.status IN ('ended', 'exited')
+      WHERE s.key IS NOT NULL AND s.status IN ('ended', 'exited')
         AND NOT EXISTS (SELECT 1 FROM session_history h WHERE h.session_id = s.id)
     `,
       )
