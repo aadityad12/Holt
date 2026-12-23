@@ -212,7 +212,7 @@ describe("the session cookie", () => {
     await withSignIn(async (s) => {
       const response = await s.pair({ code: s.newCode(), device_label: "phone" });
       expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ paired: true });
+      expect(response.json()).toEqual({ paired: true, scope: "full" });
       const header = String(response.headers["set-cookie"]);
       const [pair, ...attributes] = header.split(";").map((part) => part.trim());
       expect(pair).toMatch(new RegExp(`^${SESSION_COOKIE}=[A-Za-z0-9_-]{43}$`));
@@ -410,6 +410,8 @@ describe("pairing", () => {
         { code: "x", device_label: "a\u0007b" },
         { code: "x", device_label: "a‮b" },
         { code: "x", device_label: "x".repeat(65) },
+        { code: "x", scope: "admin" },
+        { code: "x", scope: 1 },
         [],
         "text",
       ]) {
@@ -509,6 +511,7 @@ describe("pairing", () => {
       expect(JSON.parse(rows[2]?.detail ?? "")).toEqual({
         session_id: 1,
         device_label: "phone",
+        scope: "full",
       });
       const text = JSON.stringify(rows);
       expect(text).not.toContain(code.replace(/-/g, ""));
@@ -575,6 +578,7 @@ describe("pairing without leaking a code", () => {
       expect(JSON.parse(okRow?.detail ?? "")).toEqual({
         session_id: 1,
         device_label: "unnamed device",
+        scope: "full",
       });
     });
   });

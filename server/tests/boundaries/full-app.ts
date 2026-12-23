@@ -87,6 +87,11 @@ export interface FullApp {
   /** Pairs the owner's phone and returns its `Cookie` header value. */
   pair: () => Promise<{ cookie: string; response: LightMyRequestResponse }>;
   /**
+   * Pairs a laptop with a `usage:push` session, as `holt-admin pair --scope
+   * usage:push --label <label>` and `holt usage pair` do, and returns its cookie.
+   */
+  pushPair: (label?: string) => Promise<{ cookie: string; response: LightMyRequestResponse }>;
+  /**
    * A request from the owner's phone. Headers given here replace the usual
    * ones, and a header given as `undefined` is left off the request, so
    * `{ origin: undefined }` sends no `Origin` at all.
@@ -283,6 +288,22 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
         url: "/api/pair",
         headers: { "content-type": "application/json" },
         payload: JSON.stringify({ code: pairingCode(), device_label: "phone" }),
+      });
+      const cookie = String(response.headers["set-cookie"]).split(";")[0] ?? "";
+      return { cookie, response };
+    },
+    pushPair: async (label = "laptop") => {
+      const code = formatPairingCode(
+        createPairingCode(server.db, audit, "admin:test", {}, Date.now(), {
+          scope: "usage:push",
+          deviceLabel: label,
+        }).code,
+      );
+      const response = await inject({
+        method: "POST",
+        url: "/api/pair",
+        headers: { "content-type": "application/json" },
+        payload: JSON.stringify({ code, scope: "usage:push" }),
       });
       const cookie = String(response.headers["set-cookie"]).split(";")[0] ?? "";
       return { cookie, response };

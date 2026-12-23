@@ -19,6 +19,7 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
 - **Malicious upstream build or test script**: arbitrary code executed inside an agent clone during build or test runs, including `.git` hooks and config traps planted in shared clones (mitigated by the workspace audit and `deploy/bin/holtgit`; `server/tests/workspace-audit.test.ts`).
 - **Another device on the tailnet**: any tailnet peer that fails either the owner Tailscale login check or pairing-cookie auth (`server/tests/boundaries/auth.test.ts`).
 - **Local process on the mini PC**: an unprivileged local process attempting to reach Holt's sockets, loopback, or tailnet IP (`deploy/verify-boundary.sh`, `server/tests/boundaries/auth.test.ts`).
+- **Stolen laptop that pushes usage** (#36): the laptop holds a `usage:push` session secret (macOS keychain, or `~/.holt/usage-session` mode `0600`). It is accepted on `POST /api/usage/ingest` alone; every other route, WebSocket and unknown path answers `403` to it, checked centrally so a later route is closed too (`server/src/auth/rules.ts`, `server/tests/boundaries/auth.test.ts`, `server/tests/usage-push.test.ts`).
 - **Stolen phone or browser cookie**: a lost paired device holding a `__Host-holt_session` cookie (mitigated by `holt-admin revoke` and the 12-hour fresh-cookie gate for the owner shell; `server/tests/sign-in.test.ts`, `server/tests/owner-shell.test.ts`).
 - **Malicious issue rendered in the web app (XSS / terminal escapes)**: script injection in issue text or OSC 52 clipboard escapes in terminal output (mitigated by `SafeMarkdown`, a strict CSP and OSC 52 blocking; `web/e2e/boundaries.spec.ts`, `web/tests/SafeMarkdown.test.tsx`).
 
@@ -49,6 +50,21 @@ keeps the app tag, provider session ID, and model counters
 (`server/tests/applier.test.ts`, `deploy/tests/test_applier.py`). The usage APIs
 and CSV require the same owner sign-in as other protected routes (`deploy/tests/test_usage_extract.py`,
 `server/tests/usage.test.ts`, `server/tests/boundaries/auth.test.ts`).
+
+Usage from other devices (#36) crosses a separate boundary. The owner's laptop
+runs `deploy/usage-push/holt_usage.py`, which imports the same
+`deploy/agentctl/usage_extract.py`, rebuilds every record from a fixed field
+list and drops Codex credits, so prompts, paths, branches and titles never
+leave the laptop (`deploy/tests/test_usage_push.py`, with a canary in every text
+field of its fixture logs). It sends them over Tailscale to
+`POST /api/usage/ingest` with a `usage:push` session made by
+`holt-admin pair --scope usage:push --label <name>`. That session passes the
+identity, Origin and JSON rules like any other and is refused on every other
+route. The server rejects unknown fields, caps each request at 500 records, 100
+readings and 256 KiB and each device at 60 requests an hour, takes `source` from
+the session's label, and audits counts only (`server/tests/usage-push.test.ts`,
+`server/tests/usage-push-client.test.ts`). The session secret is never on a
+command line, in the state file or in output (`deploy/tests/test_usage_push.py`).
 
 Subscription limits use the same broker and owner API boundary. Manual readings,
 plan prices and threshold edits are audited. Limits are reported without access
@@ -103,6 +119,7 @@ Enforcement is **never a prompt** — two mechanical barriers stop an agent sess
 - **Unrestricted outbound network from agent sessions**: a prompt-injected agent can still exfiltrate anything it can read (cloned code, exported briefings, its model login) to any host reachable over outbound network (accepted; the Podman runtime planned in #29 keeps default outbound access and no allow-list proxy is planned).
 - **Applier sends private inputs to the selected model provider**. Provider-side retention follows the owner's account terms. The local runner turns off CLI session persistence and prompt history and discards diagnostics, and writes no document to disk (`deploy/tests/test_applier.py`). Chat sessions in `holt-chat.service` run as the same `agent` UID with Bash and network. While a draft runs (up to 5 minutes) such a session, if prompt-injected, could open the runner's or the CLI's pipes through `/proc/<pid>/fd`, which the kernel allows a process of the same UID, and race the reader for the text. Yama's default `ptrace_scope=1` blocks reading their memory. `holt-chat.service` sets `LimitCORE=0`, a hard limit the same UID cannot raise, so such a session cannot crash the runner or the CLI to get their memory written out as a core dump (`deploy/systemd/holt-chat.service`, `deploy/verify-boundary.sh`). Only a separate UID for document runs closes this (`docs/decisions/app-boundary-gaps.md`).
 - **Transcripts may contain private text**: live terminal output and raw transcripts in `/srv/holt/transcripts/<id>.raw` (mode `0700`, owned by `agent` until archival; not under `/home/agent`, because `holt.service` sets `ProtectHome=yes`) can capture private text or secrets, can be read or altered by later `agent` sessions before cleanup, and archival redaction may miss novel patterns (the audit log is the tamper-evident record). The kept copy is `/var/lib/holt/archive/<yyyy>/<id>.log.gz`, mode `0600`, owned by `holt`.
+- **A paired usage device can write usage numbers**: a stolen laptop token, until `holt-admin revoke`, can add made-up usage rows and Codex readings under its own label, which skews the totals, estimates and limit alerts. It cannot read anything, start anything or overwrite rows the box logged (a repeat is a duplicate; only a Claude message with more output tokens replaces a stored one). Message ids it sends could link a row to a provider session for someone who also has the provider's logs; they are stored only in Holt's database. Logs from another account on the laptop are kept out only by the owner's `exclude_path_globs`.
 - **Holt shows GitHub's and the scout's text as written**: Holt removes credentials from its errors, logs, audit rows and kept transcripts, but the titles of workflow runs and the text of scout items are relayed unchanged. Holt never writes its own tokens there; a token someone else put into that text would be shown to the signed-in owner.
 
 ## 7. Out-of-scope threats

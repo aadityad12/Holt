@@ -23,6 +23,7 @@ import {
   statusResponseSchema,
   transcriptResponseSchema,
   usageByKeyResponseSchema,
+  usageDevicesResponseSchema,
   usageResponseSchema,
   usageSessionResponseSchema,
   type ActionDispatchResponse,
@@ -55,6 +56,7 @@ import {
   type StatusResponse,
   type TranscriptResponse,
   type UsageByKeyResponse,
+  type UsageDevicesResponse,
   type UsageResponse,
   type UsageSessionResponse,
 } from "@holt/shared";
@@ -489,6 +491,12 @@ export async function fetchUsageByKey(
     schema: usageByKeyResponseSchema,
     ...options,
   });
+}
+
+export async function fetchUsageDevices(
+  options: FetchStatusOptions = {},
+): Promise<UsageDevicesResponse> {
+  return apiRequest("/api/usage/devices", { schema: usageDevicesResponseSchema, ...options });
 }
 
 export async function fetchLimits(options: FetchStatusOptions = {}): Promise<LimitsResponse> {

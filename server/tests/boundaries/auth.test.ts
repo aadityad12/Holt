@@ -9,7 +9,7 @@
  */
 import { statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { SESSION_COOKIE } from "../../src/auth/sessions.js";
+import { revokeSession, SESSION_COOKIE } from "../../src/auth/sessions.js";
 import {
   BOX_PEER,
   ORIGIN,
@@ -55,6 +55,7 @@ const ROUTES = [
   "GET /api/usage",
   "GET /api/usage.csv",
   "GET /api/usage/by-key",
+  "GET /api/usage/devices",
   "GET /api/usage/limits",
   "GET /api/usage/session/:id",
   "GET /api/workspaces",
@@ -83,6 +84,7 @@ const ROUTES = [
   "POST /api/sessions/:id/cleanup",
   "POST /api/sessions/:id/stop",
   "POST /api/sync",
+  "POST /api/usage/ingest",
   "POST /api/usage/limits/snapshots",
   "PUT /api/chat/preferences",
   "PUT /api/usage/limits/alerts",
@@ -230,6 +232,7 @@ describe("the Origin rule", () => {
       "/api/usage",
       "/api/usage.csv",
       "/api/usage/by-key",
+      "/api/usage/devices",
       "/api/usage/limits",
       "/api/usage/session/:id",
       "/api/workspaces",
@@ -307,6 +310,103 @@ describe("the session cookie", () => {
     for (const bad of [forged, `${cookie}; ${cookie}`, `${SESSION_COOKIE}=`]) {
       expect(await call(app, "GET", "/api/status", {}, bad), bad).toBe(401);
     }
+  });
+});
+
+describe("a usage:push session", () => {
+  const INGEST = "POST /api/usage/ingest";
+  const EMPTY_BATCH = JSON.stringify({ records: [], limits: [] });
+
+  it("is refused on every route but the ingest route, unknown paths included", async () => {
+    const app = await startFullApp();
+    const { cookie, response } = await app.pushPair("laptop");
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ paired: true, scope: "usage:push" });
+    const accepted: string[] = [];
+    const urls = [
+      ...app.routes.map((route) => ({ method: route.method, url: route.url })),
+      ...["/api/nothing", "/nothing", "/assets/app.js", "/ws/nothing"].map((url) => ({
+        method: "GET",
+        url,
+      })),
+    ];
+    for (const { method, url } of urls) {
+      // The pairing routes and /healthz read no cookie at all.
+      if (NO_COOKIE_NEEDED.has(url) || `${method} ${url}` === INGEST) {
+        continue;
+      }
+      const status = await call(app, method, url, {}, cookie);
+      if (status !== 403) {
+        accepted.push(`${method} ${url} answered ${status}`);
+      }
+    }
+    expect(accepted).toEqual([]);
+    expect(app.github).not.toHaveBeenCalled();
+    expect(app.runner.starts).toEqual([]);
+    expect(app.publishRuns).toEqual({ inspected: [], owner: [] });
+    const reasons = app
+      .audit()
+      .filter((row) => row.action === "request.refused")
+      .map((row) => (JSON.parse(row.detail ?? "{}") as { reason: string }).reason);
+    expect(reasons).toContain("scope_denied");
+  });
+
+  it("is refused on every WebSocket", async () => {
+    const app = await startFullApp();
+    const { cookie } = await app.pushPair();
+    const sockets = app.routes.filter((route) => route.method === "GET" && isSocket(route.url));
+    expect(sockets.length).toBeGreaterThan(0);
+    for (const { url } of sockets) {
+      const answer = await overSocket(app.webSocket, "GET", concrete(url), {
+        ...UPGRADE_HEADERS,
+        "x-forwarded-for": PHONE,
+        origin: ORIGIN,
+        cookie,
+      });
+      expect(answer.status, url).toBe(403);
+    }
+  });
+
+  it("may push, a full session may not, and a revoked one is signed out", async () => {
+    const app = await startFullApp();
+    const push = await app.pushPair("laptop");
+    const owner = await app.pair();
+    const ingest = (cookie: string, headers: Record<string, string | undefined> = {}) =>
+      app.inject(
+        {
+          method: "POST",
+          url: "/api/usage/ingest",
+          headers: { "content-type": "application/json", ...headers },
+          payload: EMPTY_BATCH,
+        },
+        cookie,
+      );
+    const ok = await ingest(push.cookie);
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json()).toEqual({ inserted: 0, updated: 0, duplicate: 0, rejected: 0 });
+    expect((await ingest(owner.cookie)).statusCode).toBe(403);
+    expect((await ingest(push.cookie, { origin: EVIL })).statusCode).toBe(403);
+    expect((await ingest(push.cookie, { origin: undefined })).statusCode).toBe(403);
+    expect((await ingest(push.cookie, { "x-forwarded-for": STRANGER })).statusCode).toBe(403);
+    expect((await ingest(push.cookie, { "content-type": "text/plain" })).statusCode).toBe(415);
+    const id = app.server.db
+      .prepare("SELECT id FROM sessions WHERE scope = 'usage:push'")
+      .pluck()
+      .get() as number;
+    expect(revokeSession(app.server.db, id, Date.now())).toBe(true);
+    expect((await ingest(push.cookie)).statusCode).toBe(401);
+    // The owner's phone is unaffected and sees the device.
+    const devices = await app.inject({ url: "/api/usage/devices" }, owner.cookie);
+    expect(devices.statusCode).toBe(200);
+    expect(devices.json()).toMatchObject({
+      devices: [{ label: "laptop", paired: false, pushes: 1 }],
+    });
+  });
+
+  it("is never made by the default pairing flow", async () => {
+    const app = await startFullApp();
+    await app.pair();
+    expect(app.server.db.prepare("SELECT scope FROM sessions").pluck().all()).toEqual(["full"]);
   });
 });
 

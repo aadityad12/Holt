@@ -1,0 +1,18 @@
+#!/bin/sh
+# holt: the laptop command that sends usage counts to Holt (docs/usage-import.md).
+# Usage: holt usage pair <pairing-url> [<code>] | holt usage push [--dry-run] ...
+set -eu
+
+# Follow symlinks, so a link in ~/bin finds holt_usage.py next to the real file.
+self=$0
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in
+    /*) self=$target ;;
+    *) self=$(dirname "$self")/$target ;;
+  esac
+done
+here=$(cd "$(dirname "$self")" && pwd -P)
+
+# -I: ignore PYTHON* variables and the user's site packages.
+exec python3 -I "$here/holt_usage.py" "$@"
