@@ -9,11 +9,7 @@ import { activeSessionsFirstWaiting } from "../src/components/SessionRow.js";
 function renderNav(path: string, apps: readonly string[] = []): void {
   render(
     <MemoryRouter initialEntries={[path]}>
-      <PrimaryNav
-        apps={apps}
-        activeSessions={0}
-        themeSwitch={<button type="button">Dark</button>}
-      />
+      <PrimaryNav apps={apps} sessions={[]} themeSwitch={<button type="button">Dark</button>} />
     </MemoryRouter>,
   );
 }

@@ -266,6 +266,63 @@ describe("work sessions list (/work)", () => {
     expect(screen.getByLabelText("1 active, 1 waiting for you")).toBeTruthy();
   });
 
+  it("names sessions after the scout's headlines, in the list and under Work in the rail", async () => {
+    const scout = {
+      generated_at: "2026-12-03T00:00:00Z",
+      to_do: 1,
+      note: "",
+      login: "owner",
+      submit_url: "https://me.example.com",
+      snooze_days: 3,
+      enabled_actions: [],
+      limits: { featured: 3, summary: 200 },
+      inbox: [
+        {
+          id: "pairing",
+          label: "Pairing",
+          items: [{ key: "O/R#7", slug: "o__r__7", headline: "Fix the crash", repo: "o/r" }],
+        },
+      ],
+      in_flight: [],
+      portfolio: {
+        merged_prs: 0,
+        open_prs: 0,
+        projects_with_merged_pr: 0,
+        total_projects: 0,
+      },
+      log: { actions: [], runs: [] },
+      sync: { last_ok_at: null, last_error: null, commit: null, schema: "ok" as const },
+    };
+    render(
+      <App
+        initialEntries={["/work"]}
+        loadStatus={never}
+        loadScout={async () => scout}
+        loadSessions={async () => ({
+          sessions: [
+            makeSession({ kind: "chat", status: "waiting" }),
+            makeSession({ id: "holt-2222bbbb", key: "x/y#1", slug: "x__y__1" }),
+          ],
+          providers: [],
+          max_sessions: 3,
+        })}
+      />,
+    );
+    const list = screen.getByRole("main");
+    const row = await within(list).findByRole("link", { name: "Fix the crash" });
+    expect(row.getAttribute("href")).toBe(`/work/${FIRST}/chat`);
+    expect(list.textContent).toContain("o/r#7 · claude");
+    const rail = screen.getByRole("list", { name: "Active sessions" });
+    expect(
+      within(rail)
+        .getAllByRole("link")
+        .map((link) => [link.textContent, link.getAttribute("href")]),
+    ).toEqual([
+      ["Fix the crash, waiting for you", `/work/${FIRST}/chat`],
+      ["x/y#1", "/work/holt-2222bbbb"],
+    ]);
+  });
+
   it("shows a clear empty state only when there are no sessions at all", async () => {
     render(
       <App
@@ -318,7 +375,7 @@ describe("work sessions list (/work)", () => {
         loadSessions={async () => ({ sessions: [active], providers: [], max_sessions: 2 })}
       />,
     );
-    fireEvent.click(await screen.findByRole("link", { name: "o/r#7" }));
+    fireEvent.click(await within(screen.getByRole("main")).findByRole("link", { name: "o/r#7" }));
     expect(await screen.findByRole("heading", { name: `Work · ${FIRST}` })).toBeTruthy();
   });
 });

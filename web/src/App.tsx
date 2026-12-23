@@ -54,7 +54,12 @@ import { UsagePage } from "./components/UsagePage.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkSessionsList } from "./components/WorkSessionsList.js";
 import { WorkView } from "./components/WorkView.js";
-import { activeSessionForKey, sessionWorkPath } from "./pick-helpers.js";
+import {
+  activeSessionForKey,
+  canonicalItemKey,
+  headlinesByKey,
+  sessionWorkPath,
+} from "./pick-helpers.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -140,6 +145,7 @@ function DashboardPage({
   hash,
   pendingKeys,
   sessions,
+  titles,
   onUnauthorized,
   onDispatched,
 }: {
@@ -152,6 +158,7 @@ function DashboardPage({
   hash: string;
   pendingKeys?: ReadonlySet<string> | undefined;
   sessions: SessionsResponse | null;
+  titles: ReadonlyMap<string, string>;
   onUnauthorized: () => void;
   onDispatched: () => Promise<void>;
 }) {
@@ -178,13 +185,15 @@ function DashboardPage({
           </h2>
           <div className="feed-list">
             {working.map((session) => (
-              <SessionRow key={session.id} session={session} />
+              <SessionRow
+                key={session.id}
+                session={session}
+                title={titles.get(canonicalItemKey(session.key))}
+              />
             ))}
           </div>
         </section>
       ) : null}
-
-      <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
 
       {scout !== null ? (
         <>
@@ -268,6 +277,8 @@ function DashboardPage({
           <p className="page-lead">Loading activity feed…</p>
         </div>
       )}
+
+      <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
 
       <div className="card">
         <h2>Server status</h2>
@@ -367,12 +378,14 @@ function PicksPage({
 function WorkPage({
   sessions,
   sessionsError,
+  titles,
   handleUnauthorized,
   ownerShellEnabled,
   chat = false,
 }: {
   sessions: SessionsResponse | null;
   sessionsError: boolean;
+  titles: ReadonlyMap<string, string>;
   handleUnauthorized: () => void;
   ownerShellEnabled?: boolean | undefined;
   /** `/work/:id/chat`: renders the full-height chat page. */
@@ -426,7 +439,7 @@ function WorkPage({
           </p>
         </div>
       ) : (
-        <WorkSessionsList sessions={sessions} sessionsError={sessionsError} />
+        <WorkSessionsList sessions={sessions} sessionsError={sessionsError} titles={titles} />
       )}
     </section>
   );
@@ -554,6 +567,7 @@ function AppShell({
   const wasActiveRef = useRef({ nightly: false, pending: false });
   // Aborted on unmount and on a 401; every request's signal follows it.
   const lifetimeRef = useRef(new AbortController());
+  const scoutLoadedRef = useRef(false);
   const requestController = useCallback(() => linkedController(lifetimeRef.current.signal), []);
 
   // Declared first, so the effects below find a live signal.
@@ -587,6 +601,7 @@ function AppShell({
       return runner(signal).then(
         (nextScout) => {
           if (!signal.aborted && !unauthorizedRef.current) {
+            scoutLoadedRef.current = true;
             setScout(nextScout);
             setScoutError(false);
           }
@@ -737,10 +752,10 @@ function AppShell({
       return undefined;
     }
     const controller = requestController();
-    if (pathname === "/" || pathname === "/picks") {
-      void refreshScout(controller.signal);
-      void refreshPending(controller.signal);
-    }
+    const showsScout = pathname === "/" || pathname === "/picks";
+    // Once on the other pages too: sessions are named after the scout's headlines.
+    if (showsScout || !scoutLoadedRef.current) void refreshScout(controller.signal);
+    if (showsScout) void refreshPending(controller.signal);
     if (pathname === "/picks") {
       void fetchChatModels({ signal: controller.signal }).then(
         (catalog) => {
@@ -770,8 +785,17 @@ function AppShell({
     [sessions],
   );
 
-  const waitingSessionCount =
-    sessions?.sessions.filter((session) => needsOwner(session.status)).length ?? 0;
+  const titles = useMemo(() => headlinesByKey(scout?.inbox ?? []), [scout]);
+  const navSessions = useMemo(
+    () =>
+      activeSessionsFirstWaiting(sessions?.sessions ?? []).map((session) => ({
+        id: session.id,
+        to: sessionWorkPath(session),
+        title: titles.get(canonicalItemKey(session.key)) ?? session.key,
+        waiting: needsOwner(session.status),
+      })),
+    [sessions, titles],
+  );
 
   // A run or an action that just ended changed the scout data.
   useEffect(() => {
@@ -926,12 +950,7 @@ function AppShell({
       ) : null}
 
       <div className="shell-body">
-        <PrimaryNav
-          apps={status?.apps ?? []}
-          activeSessions={activeSessionCount}
-          waitingSessions={waitingSessionCount}
-          themeSwitch={themeSwitch}
-        />
+        <PrimaryNav apps={status?.apps ?? []} sessions={navSessions} themeSwitch={themeSwitch} />
 
         <main className={isChatRoute ? "main-content main-content--chat" : "main-content"}>
           <Routes>
@@ -948,6 +967,7 @@ function AppShell({
                   hash={hash}
                   pendingKeys={effectivePendingKeys}
                   sessions={sessions}
+                  titles={titles}
                   onUnauthorized={handleUnauthorized}
                   onDispatched={refreshAfterDispatch}
                 />
@@ -977,6 +997,7 @@ function AppShell({
                 <WorkPage
                   sessions={sessions}
                   sessionsError={sessionsError}
+                  titles={titles}
                   handleUnauthorized={handleUnauthorized}
                   ownerShellEnabled={status?.owner_shell_enabled}
                 />
@@ -988,6 +1009,7 @@ function AppShell({
                 <WorkPage
                   sessions={sessions}
                   sessionsError={sessionsError}
+                  titles={titles}
                   handleUnauthorized={handleUnauthorized}
                   ownerShellEnabled={status?.owner_shell_enabled}
                 />
@@ -999,6 +1021,7 @@ function AppShell({
                 <WorkPage
                   sessions={sessions}
                   sessionsError={sessionsError}
+                  titles={titles}
                   handleUnauthorized={handleUnauthorized}
                   ownerShellEnabled={status?.owner_shell_enabled}
                   chat
