@@ -3373,7 +3373,7 @@ sudo() {
           ;;
       esac
       case "$*" in
-        *"workspace-status holt-verify/not-cloned") printf '%s\n' "$SANDBOX_STATUS" ;;
+        *"workspace-status holt-verify/not-cloned" | *"workspace-status copy-00000000") printf '%s\n' "$SANDBOX_STATUS" ;;
         *) printf '%s\n' "$SANDBOX_SEEN" ;;
       esac
       ;;
@@ -3547,6 +3547,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
                 "PASS  in the service sandbox holt can list /nonexistent-holt",
                 "PASS  in the service sandbox holt cannot create files in /nonexistent-holt",
                 "PASS  in the service sandbox agentctl works",
+                "PASS  in the service sandbox agentctl reads separate copies",
                 "PASS  in a sandbox like the service's agent can create files in /nonexistent-holt",
                 "PASS  folders agent makes in /nonexistent-holt inherit the ACL for holt and contrib",
                 "PASS  files agent makes in /nonexistent-holt inherit read-only for holt and read-write for contrib",
@@ -3697,7 +3698,13 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
         self.assertEqual(self.failed(SANDBOX_SEEN="refused"), [listing])
         # A sandbox that did not start passes nothing.
         self.assertEqual(self.failed(SANDBOX_SEEN=""), [listing, writing])
-        self.assertEqual(self.failed(SANDBOX_STATUS=""), ["in the service sandbox agentctl works"])
+        self.assertEqual(
+            self.failed(SANDBOX_STATUS=""),
+            [
+                "in the service sandbox agentctl works",
+                "in the service sandbox agentctl reads separate copies (run provision.sh again)",
+            ],
+        )
         self.assertEqual(self.failed(HOLT_LS="2"), ["holt can list /nonexistent-holt"])
 
     def test_fails_on_a_wrong_wrapper_or_git_config(self) -> None:
@@ -3726,7 +3733,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             )
             lines = run_workspace_checks(clones)
             self.assertEqual(lines[-1], f"PASS  git works for you in {clones}/o__r")
-            self.assertEqual(len(lines), 21, lines)
+            self.assertEqual(len(lines), 22, lines)
             refused = run_workspace_checks(
                 clones, GIT_REFUSAL="fatal: detected dubious ownership in repository"
             )
