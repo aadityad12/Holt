@@ -189,6 +189,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "dispatch.nightly": ["dispatch_id", "run_id", "status", "reason"],
   "dispatch.nightly_matched": ["dispatch_id", "run_id", "status", "reason"],
   "dispatch.nightly_finished": ["dispatch_id", "run_id", "status", "reason"],
+  "evaluations.export": ["row_count"],
   "usage.export": ["row_count", "from", "to"],
   "usage.limit_snapshot": ["window", "saved"],
   "usage.limit_plan": ["effective_date"],

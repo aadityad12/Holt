@@ -142,6 +142,7 @@ export function ChatPage({
   const navigate = useNavigate();
   const { hash } = useLocation();
   const [session, setSession] = useState<SessionDto | null>(null);
+  const [taskKinds, setTaskKinds] = useState<readonly string[]>([]);
   const [ownerShellFromSession, setOwnerShellFromSession] = useState<boolean | undefined>(
     undefined,
   );
@@ -180,6 +181,7 @@ export function ChatPage({
       (body) => {
         if (signal.aborted) return;
         setSession(body.session);
+        setTaskKinds(body.evaluation_task_kinds ?? []);
         setOwnerShellFromSession(body.owner_shell_enabled);
         setLoadError("");
       },
@@ -592,6 +594,7 @@ export function ChatPage({
           <CleanupConfirm
             key={session.id}
             itemKey={session.key}
+            taskKinds={taskKinds}
             busy={busy}
             error={cleanupError}
             onCleanup={(body) => {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isValidScoutSlug } from "./dashboard.js";
+import { EVALUATION_NAME_RE, testsResultSchema } from "./evaluations.js";
 import { chatEffortSchema, isSafeModelName } from "./events.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
@@ -178,6 +179,7 @@ export const sessionResponseSchema = z.object({
   session: sessionSchema,
   /** Whether the owner shell is enabled on this server. Absent in answers from older servers. */
   owner_shell_enabled: z.boolean().optional(),
+  evaluation_task_kinds: z.array(z.string().regex(EVALUATION_NAME_RE)).optional(),
 });
 
 /** `POST /api/sessions/:id/cleanup`. Every field is optional; `force` needs `confirmKey`. */
@@ -185,6 +187,8 @@ export const cleanupRequestSchema = z.strictObject({
   stopFirst: z.boolean().optional(),
   force: z.boolean().optional(),
   confirmKey: z.string().max(300).optional(),
+  tests_result: testsResultSchema.optional(),
+  task_kind: z.string().regex(EVALUATION_NAME_RE).optional(),
 });
 
 /** One cleaned-up session, as `GET /api/history` lists it. */
