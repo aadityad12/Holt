@@ -34,6 +34,14 @@ export function isExcludedAssetPath(pathname: string): boolean {
   return matchesExcludedPrefix(pathname) || matchesExcludedPrefix(safeDecode(pathname));
 }
 
+/**
+ * pdf.js is large and only the PDF view of the Applier needs it, so the service worker does not
+ * fetch it for every device ahead of time. The browser loads it when a PDF is first shown.
+ */
+export function isLoadedOnDemand(pathname: string): boolean {
+  return /^\/assets\/pdf[.-]/.test(pathname);
+}
+
 function collectStaticAssets(outDir: string): string[] {
   const paths: string[] = [];
   const walk = (dir: string): void => {
@@ -48,7 +56,7 @@ function collectStaticAssets(outDir: string): string[] {
         continue;
       }
       const assetPath = `/${rel}`;
-      if (isExcludedAssetPath(assetPath)) {
+      if (isExcludedAssetPath(assetPath) || isLoadedOnDemand(assetPath)) {
         continue;
       }
       paths.push(assetPath);

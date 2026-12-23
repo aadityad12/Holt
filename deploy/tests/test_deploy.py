@@ -1195,7 +1195,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             stripped = line.strip()
             if stripped.startswith("#"):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-usage|-owner-shell|-oss-scout-update)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-usage|-owner-shell|-oss-scout-update|-latex\.socket)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()

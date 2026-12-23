@@ -136,6 +136,15 @@ installs `gh`, `/opt/oss-scout` (with a weekly update timer),
 `GH_CONFIG_DIR=/srv/holt/owner-gh gh auth login --insecure-storage`. See
 [docs/operations.md](../docs/operations.md), "Publish".
 
+## LaTeX compiler
+
+`provision.sh` installs pdfLaTeX (about 580 MB from Ubuntu's TeX Live) and
+`holt-latex.socket`. Each document is compiled in a sandbox of its own, with no
+network, no files of this machine and hard limits. Only `holt` can use it. See
+[docs/operations.md](../docs/operations.md), "LaTeX", for the limits and how to check a
+file of yours, and [docs/threat-model.md](../docs/threat-model.md), "Compiling LaTeX",
+for the design.
+
 ## Before you start
 
 1. Make sure you can reach the box over Tailscale (for example

@@ -302,6 +302,54 @@ expect_fail "the Codex guard refuses a push" codex_guard "git push"
 expect_ok "agent can make a sandbox with bwrap (Codex chats need it)" \
   as_agent /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true
 
+# begin check_latex
+# The LaTeX compiler, with documents such as a job posting could make a model write. An
+# answer of "unavailable" proves nothing, so it never passes.
+LATEX_CHECK=/usr/local/bin/holt-latex-check
+latex_answer() { # BODY: what the compiler says of a document with it
+  printf '%s\n' '\documentclass{article}\begin{document}' "$1" '\end{document}' |
+    as_holt "$LATEX_CHECK" 2>/dev/null
+}
+check_latex() {
+  local name answer file
+  if ! sudo systemctl is-active --quiet holt-latex.socket; then
+    fail "the LaTeX compiler's socket is active"
+    return
+  fi
+  pass "the LaTeX compiler's socket is active"
+  if [[ $(sudo stat -c '%a %U:%G' /run/holt-latex/sock 2>/dev/null) == "600 holt:holt" ]]; then
+    pass "only holt can open the LaTeX compiler's socket"
+  else
+    fail "only holt can open the LaTeX compiler's socket"
+  fi
+  expect_fail "agent cannot open the LaTeX compiler's socket" as_agent_test -w /run/holt-latex/sock
+  for file in /usr/local/libexec/holt/holt-latex-compile "$LATEX_CHECK"; do
+    if [[ $(sudo stat -c '%F %a %U:%G' "$file" 2>/dev/null) == "regular file 755 root:root" ]]; then
+      pass "${file##*/} is a regular file, 0755 root:root"
+    else
+      fail "${file##*/} is a regular file, 0755 root:root"
+    fi
+  done
+  answer=$(latex_answer 'Hello')
+  if [[ $answer == "pass pages=1" ]]; then
+    pass "a LaTeX document compiles"
+  else
+    fail "a LaTeX document compiles (${answer:-no answer})"
+  fi
+  name="a LaTeX document cannot read a file outside its folder"
+  answer=$(latex_answer '\input{/etc/passwd}')
+  if [[ $answer == "fail line="* ]]; then pass "$name"; else fail "$name (${answer:-no answer})"; fi
+  name="a LaTeX document cannot run a command"
+  answer=$(latex_answer '\immediate\write18{touch x.txt}\IfFileExists{x.txt}{}{\errmessage{blocked}}')
+  if [[ $answer == "fail line="* ]]; then pass "$name"; else fail "$name (${answer:-no answer})"; fi
+  # Not a document but a program in its place: what one that broke TeX could do.
+  name="the LaTeX sandbox reaches no network, no file outside and no other program"
+  answer=$(as_holt "$LATEX_CHECK" --probe 2>/dev/null)
+  if [[ $answer == pass ]]; then pass "$name"; else fail "$name (${answer:-no answer})"; fi
+}
+# end check_latex
+check_latex
+
 arena=/opt/holt/app/arena
 if [[ $(stat -c '%U:%G:%a' "$arena" 2>/dev/null) == root:holt:750 && ! -L $arena ]] &&
   arena_unsafe=$(sudo find "$arena" \( ! -user root -o ! -group holt -o -perm /027 -o ! \( -type d -o -type f \) -o -type f -links +1 \) -print -quit) &&

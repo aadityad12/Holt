@@ -37,7 +37,7 @@ jobs:
         run: pnpm -r test
 
       - name: Shellcheck shell scripts
-        run: shellcheck deploy/*.sh deploy/bin/holtgit deploy/usage-push/holt scripts/check-contract.sh scripts/check-threat-model-links.sh
+        run: shellcheck deploy/*.sh deploy/tests/install-latex.sh deploy/bin/holtgit deploy/usage-push/holt scripts/check-contract.sh scripts/check-threat-model-links.sh
 
       - name: Check the vendored act.yml contract
         run: ./scripts/check-contract.sh
@@ -47,6 +47,44 @@ jobs:
 
       - name: Build
         run: pnpm -r build
+
+  latex:
+    name: LaTeX compiler in its sandbox
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install the compiler as provision.sh does
+        run: sudo deploy/tests/install-latex.sh
+
+      # As holt, the only user that may open the socket. The copy is one it can read.
+      - name: Hostile documents against the real compiler
+        run: |
+          cp -r deploy /tmp/holt-deploy
+          chmod -R a+rX /tmp/holt-deploy
+          cd /tmp/holt-deploy/tests
+          sudo -u holt env PYTHONDONTWRITEBYTECODE=1 HOLT_LATEX_SOCKET=/run/holt-latex/sock \
+            python3 -m unittest test_latex.LatexServiceTest -v
+
+      - name: Holt's side against the real compiler
+        run: |
+          pnpm --filter @holt/shared build
+          sudo chmod 666 /run/holt-latex/sock
+          cd server
+          HOLT_LATEX_SOCKET=/run/holt-latex/sock pnpm exec vitest run tests/latex-compiler.test.ts
 
   audit:
     name: Dependency audit

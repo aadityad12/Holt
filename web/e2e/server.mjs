@@ -1,7 +1,9 @@
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { preview } from "vite";
+import react from "@vitejs/plugin-react";
+import { build, preview } from "vite";
 import { hostileBodies } from "./hostile.mjs";
 
 const webDir = fileURLToPath(new URL("..", import.meta.url));
@@ -131,6 +133,37 @@ function auditPage() {
   );
 }
 
+// The page that shows the LaTeX components on their own (web/e2e/latex). It is not in dist.
+const latexDir = mkdtempSync(join(tmpdir(), "holt-latex-harness-"));
+process.on("exit", () => rmSync(latexDir, { recursive: true, force: true }));
+for (const signal of ["SIGINT", "SIGTERM"]) process.on(signal, () => process.exit(0));
+await build({
+  root: join(webDir, "e2e", "latex"),
+  base: "/latex-harness/",
+  configFile: false,
+  logLevel: "error",
+  plugins: [react()],
+  resolve: { conditions: ["development"] },
+  build: { outDir: latexDir, emptyOutDir: true, chunkSizeWarningLimit: 2000 },
+});
+const latexTypes = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".pdf": "application/pdf",
+};
+
+function answerLatexHarness(res, pathname) {
+  const name = pathname.slice("/latex-harness/".length) || "index.html";
+  const file = join(latexDir, name);
+  if (!/^[\w./-]+$/.test(name) || name.includes("..") || !existsSync(file)) {
+    answer(res, 404, "text/plain", "not found");
+    return;
+  }
+  answer(res, 200, latexTypes[extname(name)] ?? "application/octet-stream", readFileSync(file));
+}
+
 await preview({
   root: webDir,
   configFile: false,
@@ -154,6 +187,10 @@ await preview({
               pairingPage(pathname).then(([type, body]) => answer(res, 200, type, body), next);
               return;
             }
+          }
+          if (pathname.startsWith("/latex-harness/")) {
+            answerLatexHarness(res, pathname);
+            return;
           }
           if (pathname === "/audit") {
             // Both policies are sent, as by the server; a browser enforces each.

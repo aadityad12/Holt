@@ -1,0 +1,81 @@
+#!/usr/bin/python3 -I
+"""Compile a LaTeX file from standard input in Holt's sandbox and say only how it went.
+
+    sudo -u holt holt-latex-check < resume.tex
+
+prints one line, and nothing of the document:
+
+    pass pages=1
+    fail line=12          (line=unknown when LaTeX names none)
+    unavailable           (no compiler, or its sandbox is not complete; nothing was compiled)
+
+`holt-latex-check --probe` compiles nothing: it asks what a hostile program in the sandbox
+could reach, and prints `pass` when that is nothing (deploy/verify-boundary.sh).
+The exit status is 0 for pass, 1 for fail and 2 for unavailable.
+"""
+
+import json
+import socket
+import sys
+
+SOCKET = "/run/holt-latex/sock"
+MAX_SOURCE = 512 * 1024
+TIMEOUT_SECONDS = 60
+
+
+def ask(request: bytes) -> dict[str, object]:
+    """The first line of the compiler's answer."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(TIMEOUT_SECONDS)
+        connection.connect(SOCKET)
+        connection.sendall(request)
+        line = b""
+        while not line.endswith(b"\n") and len(line) < 8192:
+            byte = connection.recv(1)
+            if not byte:
+                break
+            line += byte
+        answer = json.loads(line)
+        if not isinstance(answer, dict):
+            raise ValueError("not an object")
+        # Take the rest, so the compiler ends normally.
+        left = sum(int(answer.get(name, 0)) for name in ("pdf_bytes", "synctex_bytes"))
+        while left > 0:
+            chunk = connection.recv(65536)
+            if not chunk:
+                raise ValueError("cut short")
+            left -= len(chunk)
+        return answer
+
+
+def main(arguments: list[str]) -> int:
+    if arguments not in ([], ["--probe"]):
+        print("usage: holt-latex-check [--probe] < document.tex", file=sys.stderr)
+        return 64
+    if arguments:
+        request = b'{"v": 1, "probe": true}\n'
+    else:
+        source = sys.stdin.buffer.read(MAX_SOURCE + 1)
+        header = {"v": 1, "bytes": len(source), "synctex": False}
+        request = json.dumps(header).encode("ascii") + b"\n" + source
+    try:
+        answer = ask(request)
+    except (OSError, ValueError, TypeError):
+        print("unavailable")
+        return 2
+    if arguments and answer.get("ok") is True:
+        reached = answer.get("probe")
+        print("pass" if reached == [] else f"fail reached={json.dumps(reached)}")
+        return 0 if reached == [] else 1
+    if answer.get("ok") is True:
+        print(f"pass pages={answer.get('pages')}")
+        return 0
+    if answer.get("code") in ("sandbox", "request"):
+        print("unavailable")
+        return 2
+    print(f"fail line={answer.get('line') or 'unknown'}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,249 @@
+import type { LatexError } from "@holt/shared";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { LatexEditor, type LatexEditorHandle } from "./LatexEditor.js";
+import { PdfView } from "./PdfView.js";
+import "./latex.css";
+
+export interface CompiledPdf {
+  pdf: Uint8Array;
+  pages: number;
+}
+
+export type LatexOutcome = ({ ok: true } & CompiledPdf) | { ok: false; error: LatexError };
+
+export interface LatexDocumentProps {
+  /** What the document is, such as "Resume". */
+  title: string;
+  /** The source to start from. Give another `key` to start again from another version. */
+  source: string;
+  /** The PDF of the last compile that worked, if there is one. It may be of an older source. */
+  compiled: CompiledPdf | null;
+  /** Whether `compiled` was made from `source`. */
+  isCurrent?: boolean;
+  /** The name of the downloaded file, such as "resume.pdf". */
+  fileName: string;
+  /** Compiles and answers with a PDF or an error. A rejection means Holt was not reached. */
+  compile: (source: string, signal: AbortSignal) => Promise<LatexOutcome>;
+  /** Warn when the PDF is longer than this. Null for no warning. */
+  maxPages?: number | null;
+  readOnly?: boolean;
+  /** Every edit, so that the page can keep it or ask before it is lost. */
+  onEdit?: (source: string) => void;
+}
+
+const VIEWS = ["pdf", "latex"] as const;
+type View = (typeof VIEWS)[number];
+const VIEW_NAMES: Record<View, string> = { pdf: "PDF", latex: "LaTeX" };
+
+/** One LaTeX document: its PDF or its source, Compile and Download. */
+export function LatexDocument({
+  title,
+  source,
+  compiled,
+  isCurrent = true,
+  fileName,
+  compile,
+  maxPages = 1,
+  readOnly = false,
+  onEdit,
+}: LatexDocumentProps) {
+  const id = useId();
+  const [view, setView] = useState<View>(compiled === null ? "latex" : "pdf");
+  const [pdfWasShown, setPdfWasShown] = useState(compiled !== null);
+  const [draft, setDraft] = useState(source);
+  const [shown, setShown] = useState(compiled);
+  /** The source `shown` was made from. Null when that is not known. */
+  const [shownSource, setShownSource] = useState(isCurrent ? source : null);
+  const [error, setError] = useState<LatexError | null>(null);
+  const [isCompiling, setIsCompiling] = useState(false);
+  const running = useRef<AbortController>(null);
+  const editor = useRef<LatexEditorHandle>(null);
+  const tabs = useRef<HTMLDivElement>(null);
+  const wantedLine = useRef<number>(null);
+
+  useEffect(() => () => running.current?.abort(), []);
+
+  // The editor can only take the focus once its panel is there.
+  useEffect(() => {
+    if (view !== "latex" || wantedLine.current === null) return;
+    editor.current?.goToLine(wantedLine.current);
+    wantedLine.current = null;
+  });
+
+  const show = (next: View, focus = false): void => {
+    setView(next);
+    if (next === "pdf") setPdfWasShown(true);
+    if (focus) tabs.current?.querySelector<HTMLElement>(`[data-view="${next}"]`)?.focus();
+  };
+
+  const run = async (): Promise<void> => {
+    if (isCompiling) return;
+    const controller = new AbortController();
+    running.current = controller;
+    setIsCompiling(true);
+    let outcome: LatexOutcome;
+    try {
+      outcome = await compile(draft, controller.signal);
+    } catch {
+      const message = "Holt could not be reached, so nothing was compiled. Try again.";
+      outcome = { ok: false, error: { code: "unavailable", message, line: null } };
+    }
+    if (controller.signal.aborted) return;
+    setIsCompiling(false);
+    if (!outcome.ok) {
+      setError(outcome.error);
+      return;
+    }
+    setError(null);
+    setShown({ pdf: outcome.pdf, pages: outcome.pages });
+    setShownSource(draft);
+    // The editor is about to be hidden, and the focus with it.
+    const wasEditing = document.activeElement instanceof HTMLTextAreaElement;
+    show("pdf", wasEditing);
+  };
+
+  const changeTab = (event: KeyboardEvent): void => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    show(view === "pdf" ? "latex" : "pdf", true);
+  };
+
+  const goToLine = (line: number): void => {
+    if (view === "latex") {
+      editor.current?.goToLine(line);
+      return;
+    }
+    wantedLine.current = line;
+    show("latex");
+  };
+
+  const isStale = shown !== null && draft !== shownSource;
+  const isTooLong = shown !== null && maxPages !== null && shown.pages > maxPages;
+  const name = title.toLowerCase();
+  return (
+    <section className="latex-document" aria-label={title}>
+      <div className="latex-bar">
+        <div className="latex-tabs" role="tablist" aria-label={`View of the ${name}`} ref={tabs}>
+          {VIEWS.map((entry) => (
+            <button
+              key={entry}
+              type="button"
+              role="tab"
+              id={`${id}-${entry}-tab`}
+              data-view={entry}
+              aria-selected={view === entry}
+              aria-controls={`${id}-${entry}`}
+              tabIndex={view === entry ? 0 : -1}
+              onClick={() => show(entry)}
+              onKeyDown={changeTab}
+            >
+              {VIEW_NAMES[entry]}
+            </button>
+          ))}
+        </div>
+        <div className="latex-actions">
+          {!readOnly && (
+            <button
+              type="button"
+              className="btn-primary"
+              aria-disabled={isCompiling}
+              aria-keyshortcuts="Control+Enter Meta+Enter"
+              onClick={() => void run()}
+            >
+              {isCompiling ? "Compiling…" : "Compile"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={shown === null}
+            onClick={() => shown !== null && download(shown.pdf, fileName)}
+          >
+            Download PDF
+          </button>
+        </div>
+      </div>
+
+      {error !== null && (
+        <div className="latex-note latex-note--error" role="alert">
+          <p>
+            <strong>
+              {error.code === "tex" ? "This does not compile" : "Not compiled"}
+              {error.line === null ? "." : ` (line ${String(error.line)}).`}
+            </strong>{" "}
+            <span className="latex-message">{error.message}</span>
+          </p>
+          {error.line !== null && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => goToLine(error.line ?? 1)}
+            >
+              Go to line {error.line}
+            </button>
+          )}
+        </div>
+      )}
+      <div role="status">
+        {isTooLong && (
+          <p className="latex-note latex-note--warn">
+            This {name} is {shown.pages} pages long. Keep it to{" "}
+            {maxPages === 1 ? "one page" : `${String(maxPages)} pages`}.
+          </p>
+        )}
+        {isStale && (
+          <p className="latex-note latex-note--info">
+            {error === null
+              ? "The PDF does not have your latest changes. Compile to update it."
+              : "The PDF is from the last version that compiled."}
+          </p>
+        )}
+      </div>
+
+      <div
+        role="tabpanel"
+        id={`${id}-pdf`}
+        aria-labelledby={`${id}-pdf-tab`}
+        hidden={view !== "pdf"}
+      >
+        {shown === null ? (
+          <p className="latex-empty">There is no PDF yet. Compile the document to see it.</p>
+        ) : (
+          pdfWasShown && <PdfView data={shown.pdf} label={title} />
+        )}
+      </div>
+      <div
+        role="tabpanel"
+        id={`${id}-latex`}
+        aria-labelledby={`${id}-latex-tab`}
+        hidden={view !== "latex"}
+      >
+        <LatexEditor
+          ref={editor}
+          label={`LaTeX source of the ${name}`}
+          value={draft}
+          readOnly={readOnly}
+          errorLine={error?.line ?? null}
+          onChange={(next) => {
+            setDraft(next);
+            onEdit?.(next);
+          }}
+          onCompile={() => void run()}
+        />
+      </div>
+    </section>
+  );
+}
+
+function download(pdf: Uint8Array, fileName: string): void {
+  const address = URL.createObjectURL(new Blob([pdf.slice()], { type: "application/pdf" }));
+  const link = document.createElement("a");
+  link.href = address;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  // Some browsers read the address only after the click has been handled.
+  setTimeout(() => URL.revokeObjectURL(address), 60_000);
+}

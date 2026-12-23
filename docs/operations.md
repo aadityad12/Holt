@@ -44,6 +44,11 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/usr/local/libexec/holt/agent-usage-broker` | `root`       | `0755` | private usage log reader broker (`holt-usage.service`, no network)                                        |
 | `/etc/systemd/system/holt-usage.service`     | `root`       | `0644` | isolated usage broker service                                                                             |
 | `/srv/holt/usage/`                           | `agent`      | `0700` | private usage broker socket and per-session cursor state directory                                        |
+| `/usr/local/libexec/holt/holt-latex-compile` | `root`       | `0755` | compiles one LaTeX document inside its sandbox, see [LaTeX](#latex)                                       |
+| `/usr/local/bin/holt-latex-check`            | `root`       | `0755` | compiles a file and prints only pass or fail                                                              |
+| `/usr/local/lib/holt/latex-root/`            | `root`       | `0755` | the empty root folder of that sandbox                                                                     |
+| `/etc/systemd/system/holt-latex.socket`      | `root`       | `0644` | the compiler's socket, with `holt-latex@.service` for each document                                       |
+| `/run/holt-latex/sock`                       | `holt`       | `0600` | that socket                                                                                               |
 | `/usr/local/libexec/holt/ownerctl`           | `root`       | `0755` | attaches to the owner shell and publishes, see [Owner shell](#owner-shell), [Publish](#publish)           |
 
 With the [owner shell](#owner-shell) turned on, `provision.sh` also installs
@@ -2849,6 +2854,59 @@ Edits save as a new version, and **Compare versions** shows what changed. PDF an
 Markdown downloads use the chosen version. PDF export covers Latin scripts,
 including Latin Extended. Other scripts, such as Vietnamese, Greek and Cyrillic,
 print as missing-glyph boxes.
+
+### LaTeX
+
+`provision.sh` installs a compiler for LaTeX resumes and cover letters: pdfLaTeX from
+Ubuntu's TeX Live, and a service that runs it in a sandbox. The packages are
+`texlive-latex-extra`, `texlive-fonts-recommended` and `cm-super`, without the
+recommended extras. With what they depend on they take about 580 MB of disk and a download
+of about 160 MB; the first run takes a few minutes. `cm-super` holds the fonts for
+signs such as a bullet, `°` and `€` at every size.
+
+There is nothing to start. `holt-latex.socket` listens, and systemd starts one
+`holt-latex@.service` for each document. How the sandbox is made is in the
+[threat model](threat-model.md#compiling-latex).
+
+To see whether a file of yours compiles, without showing or keeping any of it:
+
+```bash
+sudo -u holt holt-latex-check < resume.tex
+```
+
+It prints one line: `pass pages=1`, `fail line=12` (`line=unknown` when LaTeX names no
+line), or `unavailable` when there is no compiler or its sandbox is not complete.
+
+| Limit                    | Value                               |
+| ------------------------ | ----------------------------------- |
+| Source                   | 512 KiB, one file                   |
+| Time                     | 20 seconds for up to 3 passes       |
+| Memory and scratch space | 512 MiB and 64 MiB                  |
+| PDF                      | 10 MiB                              |
+| Documents at a time      | 1, and Holt holds at most 8 at once |
+
+A document is one file. It can use every package that is installed, and cannot
+include a picture or a second file. The compiler is pdfLaTeX, so a document that needs XeLaTeX or
+LuaLaTeX (`fontspec`) does not compile.
+
+If Holt says the compiler is not available:
+
+```bash
+systemctl status holt-latex.socket
+sudo -u holt holt-latex-check --probe
+journalctl -u 'holt-latex@*' -n 20
+```
+
+`--probe` prints `pass` when a program inside the sandbox can reach nothing.
+`unavailable` while the socket is active means the program found a wall of its sandbox
+missing and refused to work, for example after a change to the unit. Run
+`sudo deploy/provision.sh` again to put the unit back. The journal never holds text of a
+document. `deploy/verify-boundary.sh` runs these checks too.
+
+The PDF is drawn in the page by pdf.js. The `Content-Security-Policy` is the same as
+before: pdf.js and its worker come from Holt itself, and no frame, `blob:` address or
+WebAssembly is needed. The browser loads it (about 1.8 MB before compression) when a PDF is
+first shown.
 
 ### Real-provider check
 

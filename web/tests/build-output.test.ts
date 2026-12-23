@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { isExcludedAssetPath } from "../vite.config.js";
+import { isExcludedAssetPath, isLoadedOnDemand } from "../vite.config.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -118,5 +118,25 @@ describe("Vite build output (CSP and PWA assets)", () => {
     }
     expect(isExcludedAssetPath("/assets/index-123.js")).toBe(false);
     expect(isExcludedAssetPath("/manifest.webmanifest")).toBe(false);
+  });
+
+  it("leaves pdf.js out of the precache, under the names the build gives it", async () => {
+    const result = await build({
+      root: resolve(WEB_DIR, "e2e/latex"),
+      configFile: false,
+      logLevel: "silent",
+      resolve: { conditions: ["development"] },
+      build: { write: false },
+    });
+    const { output } = [result].flat()[0] as { output: { fileName: string }[] };
+    const names = output.map((file) => `/${file.fileName}`);
+    const pdfjs = names.filter((name) => name.includes("pdf") && name.startsWith("/assets/"));
+    expect(pdfjs.filter((name) => name.endsWith(".mjs"))).toHaveLength(1);
+    expect(pdfjs.length).toBeGreaterThan(1);
+    for (const name of pdfjs) expect(isLoadedOnDemand(name), name).toBe(true);
+    for (const name of names.filter((entry) => !pdfjs.includes(entry))) {
+      expect(isLoadedOnDemand(name), name).toBe(false);
+    }
+    expect(isLoadedOnDemand("/assets/index-123.js")).toBe(false);
   });
 });

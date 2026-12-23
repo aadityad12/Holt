@@ -68,6 +68,7 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
 
 - **Prompt-injected agent session**: issue text, comments, and briefings come from strangers and are treated as untrusted data, never instructions. What a session may do is narrowed by the project's mode (`server/tests/boundaries/modes.test.ts`).
 - **Prompt injection in a job posting**. Applier sends the pasted posting to the selected provider as data, in a file of its own that the instructions call untrusted. Its one-turn CLI exposes no tools or MCP servers and uses the existing `agent` account, which has no GitHub write credentials (`deploy/tests/test_applier.py`, `deploy/verify-boundary.sh`). Holt checks what comes back: replies must fit strict schemas, a dealbreaker must quote the posting, a met requirement must quote the profile, the score is Holt's own sum, and names in a document that the profile does not have are flagged (`server/tests/applier-tracker.test.ts`). The page shows a posting as plain characters and never opens its link (`web/e2e/applier.spec.ts`). What remains: a posting can still talk a model into a wrong mark or a poor text, and the flags compare words, not meaning. Nothing is sent anywhere, so the owner reads it first.
+- **Hostile LaTeX document**. A model writes the LaTeX of a resume or cover letter after reading text off the internet, and LaTeX is a programming language that can open files, run commands and never end. Every document is compiled as if it were an attack, see "Compiling LaTeX" in section 3 (`deploy/tests/test_latex.py`, `deploy/verify-boundary.sh`).
 - **Malicious upstream build or test script**: arbitrary code executed inside an agent clone during build or test runs, including `.git` hooks and config traps planted in shared clones (mitigated by the workspace audit and `deploy/bin/holtgit`; `server/tests/workspace-audit.test.ts`).
 - **Another device on the tailnet**: any tailnet peer that fails either the owner Tailscale login check or pairing-cookie auth (`server/tests/boundaries/auth.test.ts`).
 - **Local process on the mini PC**: an unprivileged local process attempting to reach Holt's sockets, loopback, or tailnet IP (`deploy/verify-boundary.sh`, `server/tests/boundaries/auth.test.ts`).
@@ -88,6 +89,7 @@ flowchart TD
   Agent -->|"usage-read /srv/holt/usage/sock (0600)"| Usage["holt-usage.service (agent user, allowlist extractor)"]
   Agent -.->|"outbound network (unrestricted; §6)"| Internet["Internet"]
   Holt -->|"sudo ownerctl (owner shell, opt-in; Publish, #23)"| Owner["owner user (owner shell, gh login)"]
+  Holt -->|"/run/holt-latex/sock (0600), one document"| Latex["holt-latex@.service (user of its own, no network, no files; pdfLaTeX)"]
   Holt -->|"github-dispatch"| Act["act.yml (Holt dispatch target; SUBMIT_TOKEN in Actions secrets)"]
 ```
 
@@ -123,6 +125,72 @@ Subscription limits use the same broker and owner API boundary. Manual readings,
 plan prices and threshold edits are audited. Limits are reported without access
 to the provider login. Phone alerts send the provider, window, percentage and
 UTC reset time through their own ntfy budget (`server/tests/limits.test.ts`).
+
+### Compiling LaTeX
+
+A document is compiled by pdfLaTeX in a sandbox made for that one document. Holt
+connects to `/run/holt-latex/sock` (`0600 holt:holt`), systemd starts one
+`holt-latex@.service` for the connection, and that service is gone when the answer
+is sent (`deploy/systemd/holt-latex@.service`, `deploy/systemd/holt-latex.socket`,
+`deploy/files/holt-latex-compile`). Holt has no other way to compile: without the
+service the answer is "not available" and nothing runs
+(`server/tests/latex-compiler.test.ts`).
+
+What a document that took over pdfLaTeX, or the program that starts it, would find:
+
+- **A user of its own.** `DynamicUser=` makes a user for the run. It is not `holt`,
+  `agent` or the owner, owns nothing, and has no capabilities or way to gain any.
+- **Almost no files.** Its root is an empty folder. Python, the pdfTeX program, the
+  system libraries and the TeX files are bound into it read-only. There is no shell,
+  `/etc/passwd`, `/home`, `/srv`, `/opt`, `/var/lib/holt`, `/etc/holt` or `/run/holt`,
+  so an absolute path, a `../` path or a symbolic link has nothing to lead to.
+- **One folder to write in.** `/work` is 64 MiB of memory, empty at the start and
+  gone at the end. Nothing in it can be run.
+- **No network.** An empty network namespace, and no socket of any family can be made.
+- **Limits.** 20 seconds for all passes, then 45 seconds from systemd behind that; 512 MiB
+  of memory, 8 processes, one processor, 32 MiB for a file and 10 MiB for the PDF.
+  Stopping kills the whole control group. Holt sends one document at a time.
+
+TeX's own rules are on as well (`-no-shell-escape`, and `openin_any` and
+`openout_any` set to `p`), but nothing rests on them.
+
+**It refuses rather than run with less.** systemd leaves some of these walls out
+without an error when the kernel or the service manager cannot make them. So before
+it reads a byte, the program checks that it is not root and has no capabilities, that
+system calls are filtered, that there is no network, that no file of the machine is
+visible, that it can write in `/work` only, and that file size and processor time are
+limited. If one of these is missing it answers `sandbox` and compiles nothing.
+`deploy/tests/test_latex.py` covers each check. The program does not check the memory
+limit, the number of processes, the socket filter or which user it is: those rest on
+the unit, whose settings the same tests pin.
+
+The tests also send hostile documents to the real service in CI: `\write18`, reading by
+absolute and `../` paths, writing outside, endless loops, and memory and output bombs.
+A probe built into the program tries the same things without TeX in the way, as a
+program that broke out of TeX would, and also tries to open sockets and to start many
+processes. `deploy/verify-boundary.sh` runs that probe on the installed box.
+
+**Why a systemd service.** Holt runs as `holt` in a unit that already hides most of
+the machine, and an unprivileged sandbox tool started from there would need user
+namespaces, which Ubuntu restricts, or a setuid program. A sudo rule would give `holt`
+one more thing to run as another user. A socket gives it neither: `holt` can hand
+over bytes and nothing else, not an option, a path or a file name.
+
+**A model may not change the layout.** The sandbox makes a hostile document harmless
+to the machine; it does not make the document right. Text from a model is therefore checked
+before it is compiled. Everything before `\begin{document}` is the owner's, byte for
+byte, whatever the model sent. After it, only text commands, the owner's own macros and
+the layout pieces the owner's document already has are accepted. This is a list of
+what is allowed, so a command nobody thought of is refused
+(`server/tests/latex-template.test.ts`).
+
+**The PDF is hostile too.** Holt never opens it on the box. The browser draws it with
+pdf.js, from Holt's own origin, onto a canvas: no script, form or link in the PDF
+becomes part of the page, and no frame or plug-in is used. The
+Content-Security-Policy did not have to change for it, which
+`web/e2e/latex.spec.ts` checks under the real headers. LaTeX's error messages can
+contain what the document wants them to; they are cut to one line and shown as text
+(`web/tests/LatexDocument.test.tsx`). Nothing of a document is logged.
 
 ## 4. Who may do what
 
@@ -196,6 +264,7 @@ Enforcement is **never a prompt** — two mechanical barriers stop an agent sess
 - **Hook tokens are readable by every session of the agent user** (#18, #14): each `HOLT_SESSION_TOKEN` is in its session's environment, and concurrent host sessions share the `agent` UID, so one can read another's and post events (waiting, finished, activity) in its name, until Podman isolation (planned, #29). Events only move a session between `running` and `waiting` and can send the owner the fixed notification texts, rate limited to 1 per session and kind a minute and 30 an hour; they carry no briefing text and start nothing.
 - **Unrestricted outbound network from agent sessions**: a prompt-injected agent can still exfiltrate anything it can read (cloned code, exported briefings, its model login) to any host reachable over outbound network (accepted; the Podman runtime planned in #29 keeps default outbound access and no allow-list proxy is planned).
 - **Applier sends private inputs to the selected model provider**. Provider-side retention follows the owner's account terms. The local runner turns off CLI session persistence and prompt history and discards diagnostics, and writes no document to disk (`deploy/tests/test_applier.py`). Chat sessions in `holt-chat.service` run as the same `agent` UID with Bash and network. While a request runs (up to 5 minutes each, up to three for one Prepare) such a session, if prompt-injected, could open the runner's or the CLI's pipes through `/proc/<pid>/fd`, which the kernel allows a process of the same UID, and race the reader for the text. Yama's default `ptrace_scope=1` blocks reading their memory. `holt-chat.service` sets `LimitCORE=0`, a hard limit the same UID cannot raise, so such a session cannot crash the runner or the CLI to get their memory written out as a core dump (`deploy/systemd/holt-chat.service`, `deploy/verify-boundary.sh`). Only a separate UID for document runs closes this (`docs/decisions/app-boundary-gaps.md`).
+- **A flaw in the kernel is not covered by the LaTeX sandbox**. The compiler shares the machine's kernel. A document that used a flaw in pdfTeX and then one in the kernel, through the system calls the filter leaves open, could get out. The kernel and Python get Ubuntu's security updates. TeX Live is in Ubuntu's `universe`, where fixes come late or not at all, so the sandbox assumes that pdfTeX can be taken over.
 - **Transcripts may contain private text**: live terminal output and raw transcripts in `/srv/holt/transcripts/<id>.raw` (mode `0700`, owned by `agent` until archival; not under `/home/agent`, because `holt.service` sets `ProtectHome=yes`) can capture private text or secrets, can be read or altered by later `agent` sessions before cleanup, and archival redaction may miss novel patterns (the audit log is the tamper-evident record). The kept copy is `/var/lib/holt/archive/<yyyy>/<id>.log.gz`, mode `0600`, owned by `holt`.
 - **A paired usage device can write usage numbers**: a stolen laptop token, until `holt-admin revoke`, can add made-up usage rows and Codex readings under its own label, which skews the totals, estimates and limit alerts. It cannot read anything, start anything or overwrite rows the box logged (a repeat is a duplicate; only a Claude message with more output tokens replaces a stored one). Message ids it sends could link a row to a provider session for someone who also has the provider's logs; they are stored only in Holt's database. Logs from another account on the laptop are kept out only by the owner's `exclude_path_globs`.
 - **Holt shows GitHub's and the scout's text as written**: Holt removes credentials from its errors, logs, audit rows and kept transcripts, but the titles of workflow runs and the text of scout items are relayed unchanged. Holt never writes its own tokens there; a token someone else put into that text would be shown to the signed-in owner.

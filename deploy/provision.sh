@@ -90,6 +90,14 @@ USAGE_BROKER_CHANGED=0
 USAGE_BROKER_INSTALLED=/usr/local/libexec/holt/agent-usage-broker
 USAGE_EXTRACT_INSTALLED=/usr/local/libexec/holt/usage_extract.py
 USAGE_UNIT=/etc/systemd/system/holt-usage.service
+# The LaTeX compiler (#121): its units, its programs and the packages it needs. They compile
+# Jake Gutierrez's resume template and take about 580 MB, without the packages they recommend.
+# cm-super has the outlines of signs such as a bullet or a degree sign, which TeX would
+# otherwise draw with programs that the sandbox does not have.
+LATEX_UNIT_DIR=/etc/systemd/system
+LATEX_PROGRAM=/usr/local/libexec/holt/holt-latex-compile
+LATEX_CHECK=/usr/local/bin/holt-latex-check
+LATEX_PACKAGES=(texlive-latex-extra texlive-fonts-recommended cm-super)
 # Set by step_tmux when /etc/holt/tmux.conf changed: running tmux servers only
 # read it at start, so holt-tmux and holt-owner-shell keep the old file until restarted.
 TMUX_CONF_CHANGED=0
@@ -794,6 +802,43 @@ step_holt_service() {
   ensure_file "$SCRIPT_DIR/bin/holt-askpass" /usr/local/libexec/holt/holt-askpass root holt 0750
 }
 
+# The compiler for LaTeX documents, which are hostile (docs/threat-model.md, "Compiling
+# LaTeX"). holt.service has no TeX: it connects to a socket that starts one short-lived,
+# closed-off service for each document. Nothing runs while there is nothing to compile.
+step_latex() {
+  local missing=() pkg name reload=0 restart=0
+  for pkg in "${LATEX_PACKAGES[@]}"; do
+    is_installed "$pkg" || missing+=("$pkg")
+  done
+  if ((${#missing[@]})); then
+    NEED_APT_UPDATE=1
+    apt_update_if_needed
+    apt_get_install --no-install-recommends "${missing[@]}"
+    changed
+  fi
+  # The root folder of the service. systemd makes its empty mount points in it.
+  ensure_dir /usr/local/lib/holt root root 755
+  ensure_dir /usr/local/lib/holt/latex-root root root 755
+  ensure_dir /usr/local/libexec/holt root root 755
+  ensure_file "$FILES_DIR/holt-latex-compile" "$LATEX_PROGRAM" root root 0755
+  ensure_file "$FILES_DIR/holt-latex-check" "$LATEX_CHECK" root root 0755
+  for name in holt-latex@.service holt-latex.socket; do
+    refuse_symlink "$LATEX_UNIT_DIR/$name"
+    if ! cmp -s "$SYSTEMD_FILES_DIR/$name" "$LATEX_UNIT_DIR/$name"; then
+      reload=1
+      [[ $name != *.socket ]] || restart=1
+    fi
+    ensure_file "$SYSTEMD_FILES_DIR/$name" "$LATEX_UNIT_DIR/$name" root root 0644
+  done
+  ((reload == 0)) || systemctl daemon-reload
+  if ! systemctl is-enabled --quiet holt-latex.socket || ! systemctl is-active --quiet holt-latex.socket; then
+    systemctl enable --now holt-latex.socket >/dev/null 2>&1
+    changed
+  elif ((restart)); then
+    systemctl restart holt-latex.socket
+  fi
+}
+
 step_guard() {
   ensure_dir /usr/local/lib/holt root root 755
   ensure_dir "$GUARD_DIR" root root 755
@@ -1384,6 +1429,7 @@ step agentctl-bridge step_bridge
 step codex-chat step_codex_chat
 step workspaces step_workspaces
 step holt-service step_holt_service
+step latex step_latex
 step guard step_guard
 step claude-settings step_claude_settings
 step agent-clis step_agent_clis
