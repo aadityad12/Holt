@@ -396,9 +396,12 @@ describe("limits and concurrency", () => {
         s.manager.start({ key: KEY, provider: "claude" }, OWNER),
         s.manager.start({ key: "o/r#8", provider: "claude" }, OWNER),
       ]);
+      // Which one gets the main folder depends on whose briefing is read first.
+      const copies = outcomes.map((outcome) => outcome.ok && outcome.session.separate_copy);
+      expect(copies.sort()).toEqual([false, true]);
       expect(outcomes).toMatchObject([
-        { ok: true, session: { separate_copy: false, project: { repo: "o/r" } } },
-        { ok: true, session: { separate_copy: true, project: { repo: "o/r" } } },
+        { ok: true, session: { project: { repo: "o/r" } } },
+        { ok: true, session: { project: { repo: "o/r" } } },
       ]);
       expect(new Set(s.runner.starts.map((start) => start.dir)).size).toBe(2);
     });
