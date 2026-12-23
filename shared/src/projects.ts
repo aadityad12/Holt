@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { chatPermissionSchema } from "./permissions.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 // Set here too, so importing only this module is safe. It must run before any schema is built.
@@ -45,6 +46,10 @@ export const projectRefSchema = z.object({
 export const projectSchema = projectRefSchema.extend({
   dir: z.string(),
   created_at: z.string(),
+  /** The mode its chats run in; null while the Scout data does not say. */
+  chat_mode: z.enum(["draft", "pair", "own"]).nullable().optional(),
+  /** The permission level a new chat starts at. */
+  default_permission: chatPermissionSchema.optional(),
 });
 
 /** `POST /api/projects`: a public GitHub repository, or an empty folder with a name. */

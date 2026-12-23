@@ -9,12 +9,14 @@ import {
   removeProjectRequestSchema,
   renameProjectRequestSchema,
   type ProjectCopiesResponse,
+  type ProjectDto,
   type ProjectsResponse,
 } from "@holt/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import { isAgentSocketRequest } from "../sessions/channel.js";
 import type { SessionContext } from "../sessions/manager.js";
+import type { ProjectRow } from "./store.js";
 import type { ProjectOutcome, ProjectRefusal, ProjectService } from "./service.js";
 
 export interface ProjectServices {
@@ -22,6 +24,8 @@ export interface ProjectServices {
     ProjectService,
     "list" | "create" | "rename" | "remove" | "copies" | "deleteCopy" | "refuse"
   >;
+  /** What a chat in a project may be given, by its repository. */
+  chatRules?: (repo: string | null) => Pick<ProjectDto, "chat_mode" | "default_permission">;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
@@ -43,17 +47,19 @@ function refused(reply: FastifyReply, { status, error, unsaved }: ProjectRefusal
   return reply.code(status).send({ error, ...(unsaved === undefined ? {} : { unsaved }) });
 }
 
-function answer(reply: FastifyReply, outcome: ProjectOutcome, code = 200) {
-  return outcome.ok
-    ? reply.code(code).send(projectResponseSchema.parse({ project: outcome.project }))
-    : refused(reply, outcome);
-}
-
 /** The project routes, under /api. The plugin's hooks require sign-in. */
 export function registerProjectApi(api: FastifyInstance, deps: ProjectApiDependencies): void {
   const { service } = deps;
   const isAgentRequest = deps.isAgentRequest ?? isAgentSocketRequest;
   const sameOrigin = refuseForeignOrigin(deps.publicOrigin);
+  const withRules = (project: ProjectRow): ProjectDto => ({
+    ...project,
+    ...deps.chatRules?.(project.repo),
+  });
+  const answer = (reply: FastifyReply, outcome: ProjectOutcome, code = 200) =>
+    outcome.ok
+      ? reply.code(code).send(projectResponseSchema.parse({ project: withRules(outcome.project) }))
+      : refused(reply, outcome);
   /** Only the owner in a signed-in browser: never what runs as `agent`. */
   const ownerOnly = async (request: FastifyRequest, reply: FastifyReply) => {
     reply.header("cache-control", "no-store");
@@ -71,7 +77,7 @@ export function registerProjectApi(api: FastifyInstance, deps: ProjectApiDepende
     refused(reply, service.refuse(400, error, contextOf(request)));
 
   api.get("/projects", read, async (): Promise<ProjectsResponse> => {
-    return projectsResponseSchema.parse({ projects: service.list() });
+    return projectsResponseSchema.parse({ projects: service.list().map(withRules) });
   });
 
   api.post("/projects", write, async (request, reply) => {

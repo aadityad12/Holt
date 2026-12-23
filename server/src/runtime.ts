@@ -576,6 +576,7 @@ export async function startServer(
       registry: activeWork,
       agentctl: clones,
       items: scoutSync,
+      ownerLogin: () => scoutSync.summary().login,
       exporter,
       audit,
       config: config.sessions,
@@ -755,6 +756,7 @@ export async function startServer(
       workspaces: { manager: workspaces },
       projects: {
         service: new ProjectService({ workspaces, agentctl: clones, db, audit, logger }),
+        chatRules: (repo) => sessions.chatRules(repo),
       },
       sessions: {
         manager: sessions,

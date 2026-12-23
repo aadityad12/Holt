@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { approvalSchema } from "./approvals.js";
+import { chatPermissionStateSchema } from "./permissions.js";
 import {
   CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE,
   chatAttachmentSchema,
@@ -231,6 +232,7 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
       .optional(),
     /** Active/pending model choice and available chat providers. */
     model_state: chatModelStateSchema.optional(),
+    permission: chatPermissionStateSchema.optional(),
   }),
   z.strictObject({ type: z.literal("event"), event: storedChatEventSchema }),
   /** Ephemeral partial assistant text as it arrives; never stored. */
@@ -246,6 +248,8 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     pending: chatModelChoiceSchema.nullable().optional(),
     providers: z.array(chatProviderModelsSchema),
   }),
+  /** The owner changed the permission level, or a change that waited is in force. */
+  z.strictObject({ type: z.literal("permission"), state: chatPermissionStateSchema }),
   /** A request was made, answered or expired. */
   z.strictObject({ type: z.literal("approval"), approval: approvalSchema }),
   z.strictObject({

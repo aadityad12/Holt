@@ -27,6 +27,8 @@ export interface RunnerConfig {
   env: Readonly<Record<string, string>>;
   model?: string | null;
   effort?: string | null;
+  /** The permission level of a chat. The runner holds the strictest one without it. */
+  permission?: string;
 }
 
 export interface ChatProcess {

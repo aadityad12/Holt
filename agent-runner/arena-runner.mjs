@@ -18,6 +18,7 @@ export async function runArena(request, cli = CLI) {
   const config = {
     command: join(cli, request.tool),
     mode: "draft",
+    permission: "edit",
     args:
       request.tool === "claude"
         ? [

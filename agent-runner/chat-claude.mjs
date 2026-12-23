@@ -4,16 +4,28 @@
  *
  * A model or effort change is asked of the running CLI (`set_model`, `apply_flag_settings`). Only
  * a CLI that cannot do that is restarted with `--resume`, between turns, to keep the conversation.
+ *
+ * The permission level is held in three places, so no single one has to be right: the CLI's own
+ * permission mode (`set_permission_mode`, in force from the next tool call), a PreToolUse hook of
+ * the control protocol, through which this driver sees every call before it runs, also one a rule
+ * or a sub-agent of the repository would allow, and its answer to every request to approve.
  */
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import {
+  askGuard,
+  askReason,
   cap,
   compactTail,
+  effectiveLevel,
   EFFORTS,
   GRACE_MS,
+  GUARD,
   MODEL_RE,
+  mustAsk,
   plain,
+  READ_ONLY,
+  readOnlyRefusal,
   RESUME_ID_RE,
   stderrTail,
   validateChoice,
@@ -44,10 +56,17 @@ function withoutFlag(args, flag) {
   return out;
 }
 
+/** Every tool call is put to the driver before it runs; `matcher` left out means all of them. */
+const HOOKS = { PreToolUse: [{ hookCallbackIds: ["holt-level"], timeout: 60 }] };
+
+/** The CLI's own mode. Never `bypassPermissions`, `auto` or `dontAsk`: every ask must reach Holt. */
+export const permissionModeOf = (mode, level) =>
+  mode === "draft" && level !== "read" ? "acceptEdits" : "manual";
+
 /**
- * The claude arguments of a mode. Every mode asks the host (Holt, and through it the owner's
- * phone) for what its permission mode does not already allow, and nothing is ever answered
- * on the owner's behalf.
+ * The claude arguments of a mode and a permission level. All of them ask the host (Holt, and
+ * through it the owner's phone) for what the permission mode does not already allow. Only Full
+ * access has the driver say yes by itself, and only to an ordinary command (`askReason`).
  *
  * `run.model` and `run.effort` default to the config's. Undefined keeps what the provider's
  * arguments say, null passes no flag at all, and a value replaces the provider's.
@@ -62,7 +81,7 @@ export function buildArgs(config, run = {}) {
     "--verbose",
     "--include-partial-messages",
     "--permission-mode",
-    config.mode === "draft" ? "acceptEdits" : "manual",
+    permissionModeOf(config.mode, effectiveLevel(config.permission, config)),
     "--permission-prompts",
     "host",
     "--permission-prompt-tool",
@@ -324,10 +343,16 @@ export function toClaude(msg, pending, count) {
  * answered, and rejects with why it could not.
  * @param {any} config
  * @param {{ emit: (event: any) => void; gone: (end: { code?: number | null; message?: string }) => void; brokered: boolean; arena?: { answer: string; questions: (count: number) => void; stopped: () => void } }} host
+ * @param {{ guard?: string }} [paths] Tests only.
  */
-export function createClaudeDriver(config, host) {
+export function createClaudeDriver(config, host, paths = {}) {
   const { brokered } = host;
   const pending = new Map();
+  /** The CLI's requests that wait for the owner or for the guard, by id. */
+  const requests = new Map();
+  let level = effectiveLevel(config.permission, config);
+  /** Whether the CLI puts every tool call to this driver; undefined until it has said so. */
+  let hooked;
   /** @type {{ currentModel?: string; resumeId?: string; interrupted?: boolean }} */
   const cli = {};
   /** The CLI's control requests still unanswered, by request id. */
@@ -396,6 +421,70 @@ export function createClaudeDriver(config, host) {
     controls.clear();
   };
 
+  const reply = (id, response = {}) =>
+    write({
+      type: "control_response",
+      response: { subtype: "success", request_id: id, response },
+    });
+  const refuse = (id, message) => reply(id, { behavior: "deny", message });
+
+  /** Without the hook nothing proves that a Read only chat stays one, so it ends. */
+  const checkHook = () => {
+    if (level !== "read" || hooked !== false || host.arena !== undefined) return;
+    const message = "Claude did not take Holt's Read only checks, so the chat was refused.";
+    if (starting === undefined) return void host.gone({ message });
+    starting.reject(new Error(message));
+    starting = undefined;
+  };
+
+  /** Whether the owner is asked about a request at the level in force. */
+  const asksOwner = (request) => {
+    if (level !== "read") return true;
+    const dir = validAttachmentsDir(config.attachmentsDir);
+    const file = request.input?.file_path;
+    // The owner's own attachments, where the mode asks before it reads them.
+    return (
+      request.tool_name === "Read" &&
+      dir !== undefined &&
+      typeof file === "string" &&
+      file.startsWith(`${dir}/`) &&
+      !file.split("/").includes("..")
+    );
+  };
+
+  /** Puts a request of the CLI to the owner, or answers it when the level already does. */
+  const decide = async (out) => {
+    const { request, request_id: id } = out;
+    requests.set(id, request);
+    if (
+      level === "full" &&
+      request.tool_name === "Bash" &&
+      // Claude names a path it holds back on: outside the folder, or one it protects.
+      request.blocked_path === undefined &&
+      askReason(request.input?.command, process.cwd()) === undefined
+    ) {
+      const { ok } = await askGuard(paths.guard ?? GUARD, {
+        hook_event_name: "PreToolUse",
+        tool_name: "Bash",
+        tool_input: request.input,
+        cwd: process.cwd(),
+      });
+      // Withdrawn, stopped or already refused while the guard looked.
+      if (requests.get(id) !== request) return;
+      if (ok && level === "full") {
+        requests.delete(id);
+        reply(id, { behavior: "allow", updatedInput: request.input });
+        return;
+      }
+    }
+    if (!asksOwner(request)) {
+      requests.delete(id);
+      refuse(id, READ_ONLY);
+      return;
+    }
+    mapLine(out, pending, cli)?.forEach(emit);
+  };
+
   /** The change is over: `ok` when the CLI now runs `next`, else it still runs `previous`. */
   const changed = (ok, why) => {
     if (change === undefined) return;
@@ -409,7 +498,10 @@ export function createClaudeDriver(config, host) {
       effort: applied.effort ?? null,
       ...(ok ? {} : { message: compactTail(why || "the CLI refused it").slice(0, 300) }),
     });
-    while (change === undefined && held.length > 0) handle(held.shift());
+    releaseHeld();
+  };
+  const releaseHeld = () => {
+    for (const msg of held.splice(0)) handle(msg);
   };
 
   /** Restarts the CLI for the change, once no turn is on and nothing waits for the owner. */
@@ -463,7 +555,7 @@ export function createClaudeDriver(config, host) {
       ...config.env,
     };
     const run = cli.resumeId === undefined ? choice : { ...choice, resume: cli.resumeId };
-    const next = spawn(config.command, buildArgs(config, run), {
+    const next = spawn(config.command, buildArgs({ ...config, permission: level }, run), {
       cwd: process.cwd(),
       env,
       detached: !brokered,
@@ -479,7 +571,15 @@ export function createClaudeDriver(config, host) {
     });
     const tail = stderrTail(next.stderr);
     next.stdin.on("error", () => undefined);
-    // Written first, so it is in force before the first message.
+    // Written first, so both are in force before the first message.
+    if (host.arena === undefined) {
+      hooked = undefined;
+      ask({ subtype: "initialize", hooks: HOOKS }, (ready) => {
+        hooked = ready.subtype === "success";
+        checkHook();
+        if (level !== "read" || hooked) releaseHeld();
+      });
+    }
     if (choice.model === "default") ask({ subtype: "set_model", model: "default" }, () => {});
     next.once("spawn", () => {
       if (again) {
@@ -513,6 +613,23 @@ export function createClaudeDriver(config, host) {
       }
       if (out?.type === "control_response" && answered(out.response?.request_id, out.response))
         return;
+      if (out?.type === "control_request" && out.request?.subtype === "hook_callback") {
+        const { tool_name: tool, tool_input: input } = out.request.input ?? {};
+        const why = level === "read" ? readOnlyRefusal(tool, input) : undefined;
+        const asks = level === "full" && mustAsk(tool, input, process.cwd());
+        // No decision leaves the call to the CLI's own rules, as it was without this hook.
+        const decision =
+          why !== undefined
+            ? { permissionDecision: "deny", permissionDecisionReason: why }
+            : asks
+              ? { permissionDecision: "ask", permissionDecisionReason: "Holt asks the owner" }
+              : undefined;
+        reply(
+          out.request_id,
+          decision && { hookSpecificOutput: { hookEventName: "PreToolUse", ...decision } },
+        );
+        return;
+      }
       if (
         host.arena &&
         out?.type === "control_request" &&
@@ -545,6 +662,12 @@ export function createClaudeDriver(config, host) {
       ) {
         host.arena.stopped();
       }
+      if (out?.type === "control_request" && out.request?.subtype === "can_use_tool") {
+        void decide(out);
+        return;
+      }
+      if (out?.type === "control_cancel_request") requests.delete(out.request_id);
+      if (out?.type === "result") requests.clear();
       // Every turn begins with this, also one the CLI starts by itself.
       if (out?.type === "system" && out.subtype === "init") turn = true;
       const events = mapLine(out, pending, cli);
@@ -599,7 +722,11 @@ export function createClaudeDriver(config, host) {
     }
     // A message sent during a change waits, so it runs with what the owner chose. Answers
     // and Stop never wait: a turn may be asking for them.
-    if (change !== undefined && msg?.type === "user_message") {
+    // A Read only chat takes no message before its hook is in force.
+    if (
+      msg?.type === "user_message" &&
+      (change !== undefined || (level === "read" && hooked === undefined && !host.arena))
+    ) {
       held.push(msg);
       return;
     }
@@ -613,7 +740,11 @@ export function createClaudeDriver(config, host) {
     sent += 1;
     const out = toClaude(msg, pending, sent);
     if (out === undefined || child === undefined) return;
-    if (msg.type === "cancel") cli.interrupted = turn;
+    if (msg.type === "permission_response") requests.delete(msg.id);
+    if (msg.type === "cancel") {
+      cli.interrupted = turn;
+      requests.clear();
+    }
     write(out);
     if (out.type === "control_request") return;
     if (msg.type === "user_message") turn = true;
@@ -621,9 +752,43 @@ export function createClaudeDriver(config, host) {
     else workingBeforeSpawn = true;
   };
 
+  /**
+   * Changes the level, also in the middle of a turn: this driver's own answers change at once,
+   * the CLI's mode with its next tool call. A request the new level does not allow is refused;
+   * one that waits stays with the owner, so going up never answers it.
+   * @param {string} next
+   */
+  const setPermission = (next) => {
+    const before = permissionModeOf(config.mode, level);
+    level = effectiveLevel(next, config);
+    const mode = permissionModeOf(config.mode, level);
+    for (const [id, request] of requests) {
+      if (!pending.has(id) || asksOwner(request)) continue;
+      requests.delete(id);
+      pending.delete(id);
+      refuse(id, READ_ONLY);
+      emit({ type: "permission_cancelled", id });
+      if (pending.size === 0) emit({ type: "status", state: "working" });
+    }
+    checkHook();
+    if (mode !== before && child !== undefined)
+      ask({ subtype: "set_permission_mode", mode }, (answer) => {
+        // Down needs no yes of the CLI: the hook already holds. Up without it only asks more.
+        if (answer.subtype !== "success" && mode === "acceptEdits" && level !== "read")
+          emit({
+            type: "error",
+            message:
+              "Claude did not take the new level for edits, so it still asks before each one.",
+          });
+      });
+    restartWhenFree();
+    return { level, queued: false };
+  };
+
   return {
     kind: /** @type {const} */ ("claude"),
     handle,
+    setPermission,
     get resumeId() {
       return cli.resumeId;
     },

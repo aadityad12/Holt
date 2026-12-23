@@ -82,6 +82,8 @@ export class FakeChatLauncher implements ChatLauncher {
   failWith: Error | undefined;
   /** Whether a new runner says it is idle at once, as the real one does. */
   autoIdle = true;
+  /** A runner from before permission levels: it never says which one it holds. */
+  knowsPermissions = true;
 
   launch(request: Parameters<ChatLauncher["launch"]>[0]): FakeChatProcess {
     const process = new FakeChatProcess(
@@ -94,8 +96,15 @@ export class FakeChatLauncher implements ChatLauncher {
       process.stderr = this.failStart ?? "";
       process.ready = Promise.reject(this.failWith ?? new Error("failed"));
       process.ready.catch(() => undefined);
-    } else if (this.autoIdle) {
+    } else {
       queueMicrotask(() => {
+        if (this.knowsPermissions)
+          process.say({
+            type: "permission_applied",
+            level: request.config.permission ?? "read",
+            queued: false,
+          });
+        if (!this.autoIdle) return;
         process.say({ type: "status", state: "idle" });
       });
     }

@@ -13,10 +13,12 @@ import {
   CHAT_TEXT_MAX_BYTES,
   chatEventSchema,
   chatModelOptionSchema,
+  chatPermissionSchema,
   permissionCancelledSchema,
   truncateUtf8,
   type ChatEvent,
   type ChatModelOption,
+  type ChatPermission,
 } from "@holt/shared";
 import { z } from "zod";
 import { redact, redactText, REDACTED } from "../redact.js";
@@ -194,9 +196,16 @@ const modelAppliedSchema = z.object({
   /** After a change of provider: whether its earlier conversation was picked up. */
   resumed: z.boolean().optional(),
 });
+/** The level the runner now holds. `queued`: the turn that runs keeps its earlier sandbox. */
+const permissionAppliedSchema = z.object({
+  type: z.literal("permission_applied"),
+  level: chatPermissionSchema,
+  queued: z.boolean(),
+});
 const modelRejectedSchema = z.object({ type: z.literal("model_rejected"), message: z.string() });
 
 export type RunnerLine =
+  | { kind: "permission_applied"; level: ChatPermission; queued: boolean }
   | { kind: "event"; event: ChatEvent }
   /** Ephemeral partial assistant text; broadcast live, never stored. */
   | { kind: "delta"; text: string }
@@ -252,6 +261,12 @@ export function parseRunnerLine(line: string): RunnerLine {
     const applied = modelAppliedSchema.safeParse(value);
     return applied.success
       ? { kind: "model_applied", resumed: applied.data.resumed === true }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "permission_applied") {
+    const applied = permissionAppliedSchema.safeParse(value);
+    return applied.success
+      ? { kind: "permission_applied", level: applied.data.level, queued: applied.data.queued }
       : { kind: "unknown", type: shown };
   }
   if (name === "model_rejected") {

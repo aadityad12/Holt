@@ -13,7 +13,10 @@ import { createHash } from "node:crypto";
 import {
   CHAT_MAX_QUEUED_MESSAGES,
   CHAT_MAX_USER_MESSAGE_BYTES,
+  CHAT_PERMISSION_NAMES,
   CHAT_TEXT_MAX_BYTES,
+  fullAccessProblem,
+  isLooser,
   isSessionId,
   TERMINAL_CLOSE_SESSION_ENDED,
   TERMINAL_CLOSE_SHUTDOWN,
@@ -23,6 +26,8 @@ import {
   type ChatEvent,
   type ChatModelChoice,
   type ChatModelState,
+  type ChatPermission,
+  type ChatPermissionState,
   type ChatServerMessage,
   type SessionDto,
   type SessionMode,
@@ -58,6 +63,10 @@ const DEAD_KEEP_MS = 60_000;
 export const CHAT_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
 /** Longer than the runner takes to change or restart, so a silent one is out of date or hung. */
 const SWITCH_TIMEOUT_MS = 90_000;
+/** The runner changes the level as soon as it reads the line: longer means that it cannot. */
+const PERMISSION_TIMEOUT_MS = 10_000;
+const OLD_RUNNER =
+  "The chat runner installed on this server does not know permission levels. Run deploy/provision.sh, then start the chat again.";
 /** Partial text is sent at most this often, always as the whole text so far. */
 const STREAM_FLUSH_MS = 100;
 const CLOSE_NOT_FOUND = 4404;
@@ -87,6 +96,8 @@ export interface ChatServiceOptions {
   now?: () => number;
   /** Tests only: a shorter wait for the runner to finish a model change. */
   switchTimeoutMs?: number;
+  /** Tests only: a shorter wait for the runner to take a permission level. */
+  permissionTimeoutMs?: number;
   /** Tests only: fewer stored events than the real limit. */
   maxEvents?: number;
   /** Called when a mid-chat provider, model or effort change succeeds. */
@@ -131,6 +142,9 @@ export type SendMessageOutcome =
   | { ok: true; queued: boolean }
   | { ok: false; status: 400 | 404 | 409 | 413 | 429 | 502 | 503; error: string };
 
+export type SetPermissionOutcome =
+  { ok: true; state: ChatPermissionState } | { ok: false; status: 404 | 409; error: string };
+
 interface Live {
   id: string;
   proc: ChatProcess;
@@ -162,6 +176,14 @@ interface Live {
   /** While the runner switches: what it ran before, to go back to if it refuses. */
   switchingFrom: ActiveChoice | null;
   switchTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The level the owner chose, in force in Holt at once. */
+  permission: ChatPermission;
+  /** The level the runner said it holds; undefined for a runner that knows no levels. */
+  heldPermission: ChatPermission | undefined;
+  /** The turn that runs began with other limits, and its provider cannot change them. */
+  permissionNextTurn: boolean;
+  /** A change the runner has not confirmed: what the level was, to go back up to nothing looser. */
+  permissionChange: { from: ChatPermission; timer: ReturnType<typeof setTimeout> } | undefined;
   /** The assistant's text so far, as it came and as the viewers were last sent it. */
   streamRaw: string;
   streamSent: string;
@@ -187,6 +209,9 @@ const RESUME_EVENTS: ReadonlySet<ChatEvent["type"]> = new Set([
   "assistant_thinking_summary",
   "result",
 ]);
+
+/** At Read only the owner is asked about one thing: reading their own attachments. */
+const allowedAtReadOnly = (tool: string): boolean => tool === "Read";
 
 const sameChoice = (a: ActiveChoice, b: ActiveChoice): boolean =>
   a.provider === b.provider && a.model === b.model && a.effort === b.effort;
@@ -258,6 +283,7 @@ export class ChatService implements ChatBackend {
         env: request.env,
         ...(request.model === undefined ? {} : { model: request.model }),
         ...(request.effort === undefined ? {} : { effort: request.effort }),
+        permission: request.permission,
       },
     });
     const live: Live = {
@@ -282,6 +308,10 @@ export class ChatService implements ChatBackend {
       pendingChoice: null,
       switchingFrom: null,
       switchTimer: undefined,
+      permission: request.permission,
+      heldPermission: undefined,
+      permissionNextTurn: false,
+      permissionChange: undefined,
       streamRaw: "",
       streamSent: "",
       streamTimer: undefined,
@@ -313,6 +343,13 @@ export class ChatService implements ChatBackend {
     });
     try {
       await proc.ready;
+      // An older runner does what Can edit does, so only that level may run without its word.
+      const changing = live.permissionChange !== undefined;
+      if (live.heldPermission === undefined && (live.permission !== "edit" || changing))
+        throw new RunnerError(OLD_RUNNER);
+      // A change made during the start is confirmed on its own (permissionUnanswered).
+      if (live.heldPermission && !changing && isLooser(live.heldPermission, live.permission))
+        throw new RunnerError("the chat runner did not take the permission level");
     } catch (error) {
       this.live.delete(id);
       await proc.stop().catch(() => undefined);
@@ -424,6 +461,7 @@ export class ChatService implements ChatBackend {
     for (const live of this.live.values()) {
       this.clearStreaming(live);
       clearTimeout(live.switchTimer);
+      clearTimeout(live.permissionChange?.timer);
       for (const sink of live.sinks.values()) sink.close(TERMINAL_CLOSE_SHUTDOWN, "shutdown");
       live.sinks.clear();
       void live.proc.stop().catch(() => undefined);
@@ -461,6 +499,11 @@ export class ChatService implements ChatBackend {
         this.handleDelta(live, parsed.text);
         return;
       }
+      if (parsed.kind === "permission_applied") {
+        type = parsed.kind;
+        this.permissionApplied(live, parsed.level, parsed.queued);
+        return;
+      }
       if (parsed.kind === "models") {
         type = "models";
         if (this.options.models?.updateCliModels(parsed.provider, parsed.models) === true) {
@@ -485,6 +528,138 @@ export class ChatService implements ChatBackend {
     } catch (error) {
       this.fault(live, "ingest", type, error);
     }
+  }
+
+  // --- the permission level ---------------------------------------------------
+
+  /**
+   * Changes what the agent of a chat may do without asking. Only a signed-in browser gets here
+   * (routes.ts). Holt's own rules change at once and the runner is told; going down also closes
+   * the requests that wait and that the new level does not allow, and they are never a yes.
+   */
+  setPermission(
+    sessionId: string,
+    level: ChatPermission,
+    by: { actor: string; peer: string },
+  ): SetPermissionOutcome {
+    const session = isSessionId(sessionId) ? this.options.sessions.get(sessionId) : undefined;
+    if (session?.kind !== "chat") return { ok: false, status: 404, error: "no such chat" };
+    const from = session.permission ?? "read";
+    const answer = (outcome: SetPermissionOutcome): SetPermissionOutcome => {
+      this.options.audit({
+        ...by,
+        action: "chat.permission_change",
+        target: sessionId,
+        result: outcome.ok ? "ok" : "refused",
+        detail: {
+          session_id: sessionId,
+          from,
+          to: level,
+          ...(outcome.ok ? {} : { status: outcome.status, reason: plain(outcome.error, 140) }),
+        },
+      });
+      return outcome;
+    };
+    if (session.status === "ended" || session.status === "exited") {
+      return answer({ ok: false, status: 409, error: "the chat has ended" });
+    }
+    const problem = level === "full" ? fullAccessProblem(session) : undefined;
+    if (problem !== undefined) return answer({ ok: false, status: 409, error: problem });
+    const live = this.live.get(sessionId);
+    if (live === undefined) {
+      // Not started yet: its runner starts with what is kept here.
+      this.keepPermission(sessionId, level);
+      return answer({ ok: true, state: { permission: level, next_turn: false } });
+    }
+    if (live.dead || live.stopping) {
+      return answer({ ok: false, status: 409, error: "the chat has ended" });
+    }
+    if (level === live.permission) {
+      return { ok: true, state: this.permissionStateOf(live) };
+    }
+    if (live.started && live.heldPermission === undefined) {
+      return answer({ ok: false, status: 409, error: OLD_RUNNER });
+    }
+    // Kept before the runner hears of it: a crash in between comes back with the owner's choice.
+    this.keepPermission(sessionId, level);
+    const before = live.permissionChange?.from ?? live.permission;
+    clearTimeout(live.permissionChange?.timer);
+    live.permission = level;
+    live.permissionNextTurn = false;
+    const timer = setTimeout(() => {
+      try {
+        this.permissionUnanswered(live);
+      } catch (error) {
+        this.fault(live, "permission", "permission_timeout", error);
+      }
+    }, this.options.permissionTimeoutMs ?? PERMISSION_TIMEOUT_MS);
+    timer.unref();
+    live.permissionChange = { from: before, timer };
+    if (level === "read") {
+      this.options.approvals?.expireSession(
+        sessionId,
+        "The chat was switched to Read only",
+        (tool) => !allowedAtReadOnly(tool),
+      );
+    }
+    live.proc.write({ type: "set_permission", level });
+    this.broadcastPermission(live);
+    return answer({ ok: true, state: this.permissionStateOf(live) });
+  }
+
+  private keepPermission(sessionId: string, level: ChatPermission): void {
+    this.options.db
+      .prepare("UPDATE agent_sessions SET permission = ? WHERE id = ?")
+      .run(level, sessionId);
+  }
+
+  private permissionStateOf(live: Live): ChatPermissionState {
+    return { permission: live.permission, next_turn: live.permissionNextTurn };
+  }
+
+  private broadcastPermission(live: Live): void {
+    this.broadcast(live, { type: "permission", state: this.permissionStateOf(live) });
+  }
+
+  /** The runner holds a level now. An answer to an earlier change than the last says nothing. */
+  private permissionApplied(live: Live, level: ChatPermission, queued: boolean): void {
+    live.heldPermission = level;
+    if (level !== live.permission) return;
+    live.permissionNextTurn = queued;
+    if (live.permissionChange !== undefined) {
+      clearTimeout(live.permissionChange.timer);
+      live.permissionChange = undefined;
+      this.record(live, {
+        type: "note",
+        text: `Permission: ${CHAT_PERMISSION_NAMES[level]}${queued ? ", from the next reply" : ""}`,
+      });
+    }
+    this.broadcastPermission(live);
+  }
+
+  /** The runner never said it took the change: a chat is not left with more than it shows. */
+  private permissionUnanswered(live: Live): void {
+    const change = live.permissionChange;
+    if (change === undefined || live.dead) return;
+    live.permissionChange = undefined;
+    if (isLooser(change.from, live.permission)) {
+      this.record(live, {
+        type: "error",
+        message: `The agent did not confirm ${CHAT_PERMISSION_NAMES[live.permission]}, so Holt ended the chat.`,
+      });
+      void live.proc.stop().catch(() => undefined);
+      return;
+    }
+    const wanted = live.permission;
+    live.permission = change.from;
+    this.keepPermission(live.id, change.from);
+    // The runner may still take the first line late: it is told what holds.
+    live.proc.write({ type: "set_permission", level: change.from });
+    this.record(live, {
+      type: "error",
+      message: `The agent did not confirm ${CHAT_PERMISSION_NAMES[wanted]}. The chat stays at ${CHAT_PERMISSION_NAMES[change.from]}.`,
+    });
+    this.broadcastPermission(live);
   }
 
   /** Keeps a choice for the session and as the default for new chats. */
@@ -715,6 +890,16 @@ export class ChatService implements ChatBackend {
   ): ChatEvent | undefined {
     const approvals = this.options.approvals;
     if (approvals === undefined || raw.type !== "permission_request") return undefined;
+    if (live.permission === "read" && !allowedAtReadOnly(raw.tool)) {
+      // Asked before the runner read the new level, or by one that does not hold it.
+      live.proc.write({
+        type: "permission_response",
+        id: raw.id,
+        allow: false,
+        message: "This chat is Read only",
+      });
+      return undefined;
+    }
     const display = {
       ...(event.command === undefined ? {} : { command: event.command }),
       ...(event.file_path === undefined ? {} : { file_path: event.file_path }),
@@ -761,6 +946,9 @@ export class ChatService implements ChatBackend {
   respondPermission(approval: ApprovalRecord, answer: ApprovalAnswer): boolean {
     const live = this.live.get(approval.session_id);
     if (live === undefined || live.dead || live.stopping) return false;
+    // Whatever closed late: at Read only, nothing but the owner's own attachments is a yes.
+    if (answer.allow && live.permission === "read" && !allowedAtReadOnly(approval.tool))
+      return false;
     return live.proc.write({
       type: "permission_response",
       id: approval.request_id,
@@ -945,6 +1133,9 @@ export class ChatService implements ChatBackend {
     live.exitCode = code;
     live.queue.length = 0;
     clearTimeout(live.switchTimer);
+    clearTimeout(live.permissionChange?.timer);
+    live.permissionChange = undefined;
+    live.permissionNextTurn = false;
     live.switchingFrom = null;
     live.pendingChoice = null;
     this.clearStreaming(live);
@@ -1052,6 +1243,13 @@ export class ChatService implements ChatBackend {
       live !== undefined && live.streamSent !== ""
         ? { text: live.streamSent, model: live.choice.model }
         : undefined;
+    const kept = this.options.sessions.get(sessionId)?.permission;
+    const permission =
+      live !== undefined
+        ? this.permissionStateOf(live)
+        : kept === undefined
+          ? undefined
+          : { permission: kept, next_turn: false };
     const message: ChatServerMessage = {
       type: "replay",
       session_id: sessionId,
@@ -1064,6 +1262,7 @@ export class ChatService implements ChatBackend {
         : { approvals: this.options.approvals.list(sessionId) }),
       ...(streaming === undefined ? {} : { streaming }),
       ...(modelState === undefined ? {} : { model_state: modelState }),
+      ...(permission === undefined ? {} : { permission }),
     };
     sink.sendText(JSON.stringify(message));
   }

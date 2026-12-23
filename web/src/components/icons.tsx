@@ -69,6 +69,23 @@ export const CrossIcon = () => (
     <path d="M18 6L6 18M6 6l12 12" />
   </Icon>
 );
+export const EyeIcon = () => (
+  <Icon size={14}>
+    <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" />
+    <circle cx="12" cy="12" r="3" />
+  </Icon>
+);
+export const PencilIcon = () => (
+  <Icon size={14}>
+    <path d="M4 20h4L20 8l-4-4L4 16z" />
+  </Icon>
+);
+export const UnlockIcon = () => (
+  <Icon size={14}>
+    <rect x="4" y="11" width="16" height="10" rx="2" />
+    <path d="M8 11V7a4 4 0 0 1 7.7-1.5" />
+  </Icon>
+);
 export const DashboardIcon = () => (
   <Icon size={20}>
     <path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z" />
