@@ -160,7 +160,7 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
           setData(body);
           setBusy(false);
           setUpdated(rebuild);
-          if (rebuild && experiments !== null) loadExperiments();
+          if (rebuild) loadExperiments();
         },
         (err: unknown) => {
           if (controller.signal.aborted) return;
@@ -171,7 +171,7 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
         },
       );
     },
-    [experiments, loadExperiments, onUnauthorized],
+    [loadExperiments, onUnauthorized],
   );
 
   useEffect(() => {

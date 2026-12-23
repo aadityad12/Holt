@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { EvaluationsPage } from "../src/components/EvaluationsPage.js";
@@ -52,7 +52,7 @@ it("switches the grouping, rebuilds through the owner API, and links to the CSV"
 
   fireEvent.click(screen.getByRole("button", { name: "Rebuild outcomes" }));
   expect(await screen.findByText("Outcomes rebuilt.")).toBeDefined();
-  expect(fetch).toHaveBeenLastCalledWith(
+  expect(fetch).toHaveBeenCalledWith(
     "/api/evaluations/rebuild",
     expect.objectContaining({ method: "POST" }),
   );
@@ -173,6 +173,10 @@ it("lists, creates, stops experiments and links to private and public reports", 
   );
 
   expect(await screen.findByText("Sonnet vs Opus on docs")).toBeDefined();
+  // The list reads itself once: its own answer must not start the next request.
+  await act(() => new Promise((done) => setTimeout(done, 50)));
+  expect(calls.filter((c) => c.url === "/api/evaluations/experiments")).toHaveLength(1);
+  expect(calls.filter((c) => c.url === "/api/evaluations")).toHaveLength(1);
   expect(screen.getByText(/1 excluded/)).toBeDefined();
   expect(screen.getByText(/1 skipped/)).toBeDefined();
   expect(screen.getByRole("link", { name: "Download report" }).getAttribute("href")).toBe(
