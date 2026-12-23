@@ -28,9 +28,9 @@ describe("PrimaryNav", () => {
       within(sheet)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["History", "Audit"]);
+    ).toEqual(["Arena", "History", "Audit"]);
     expect(within(sheet).getByRole("button", { name: "Dark" })).toBeTruthy();
-    expect(document.activeElement?.textContent).toBe("History");
+    expect(document.activeElement?.textContent).toBe("Arena");
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("group", { name: "More pages" })).toBeNull();

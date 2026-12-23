@@ -94,6 +94,11 @@ export const ApplierIcon = () => (
     <path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6" />
   </Icon>
 );
+export const ArenaIcon = () => (
+  <Icon size={20}>
+    <path d="M8 4h8v5a4 4 0 0 1-8 0zM8 6H4v1a4 4 0 0 0 4 4M16 6h4v1a4 4 0 0 1-4 4M12 13v4M8 20h8" />
+  </Icon>
+);
 export const HistoryIcon = () => (
   <Icon size={20}>
     <path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4M12 8v4l3 2" />

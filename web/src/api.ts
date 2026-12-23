@@ -1,4 +1,13 @@
 import {
+  arenaCreateMatchRequestSchema,
+  arenaEstimateRequestSchema,
+  arenaEstimateResponseSchema,
+  arenaMatchResponseSchema,
+  arenaMatchesResponseSchema,
+  arenaRecipeMutationResponseSchema,
+  arenaRecipesResponseSchema,
+  arenaResultsResponseSchema,
+  arenaTasksResponseSchema,
   actionDispatchResponseSchema,
   approvalResponseSchema,
   approvalsResponseSchema,
@@ -29,6 +38,16 @@ import {
   usageResponseSchema,
   usageSessionResponseSchema,
   type ActionDispatchResponse,
+  type ArenaCreateMatchRequest,
+  type ArenaEstimateRequest,
+  type ArenaEstimateResponse,
+  type ArenaMatchResponse,
+  type ArenaMatchesResponse,
+  type ArenaRecipeDto,
+  type ArenaRecipeMutationResponse,
+  type ArenaRecipesResponse,
+  type ArenaResultsResponse,
+  type ArenaTasksResponse,
   type ApprovalResponse,
   type ApprovalsResponse,
   type ChatEffort,
@@ -81,13 +100,21 @@ export class ApiResponseError extends Error {
   readonly detail: string | undefined;
   /** What a refusal listed, such as the problems of a text check. */
   readonly problems: readonly string[];
+  /** The refusal's parsed JSON body, unchecked, for routes that send more than a code. */
+  readonly body: unknown;
 
-  constructor(status: number, detail?: string, problems: readonly string[] = []) {
+  constructor(
+    status: number,
+    detail?: string,
+    problems: readonly string[] = [],
+    body: unknown = undefined,
+  ) {
     super(`API request failed with status ${status}`);
     this.name = "ApiResponseError";
     this.status = status;
     this.detail = detail;
     this.problems = problems;
+    this.body = body;
   }
 }
 
@@ -141,8 +168,9 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions<T>)
   if (!response.ok) {
     let detail: string | undefined;
     let problems: string[] = [];
+    let errorBody: unknown;
     try {
-      const errorBody: unknown = await response.json();
+      errorBody = await response.json();
       if (typeof errorBody === "object" && errorBody !== null) {
         const { error, reason, problems: listed } = errorBody as Record<string, unknown>;
         // Publish says `reason`, and may list `problems`; every other route says `error`.
@@ -155,7 +183,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions<T>)
     } catch {
       // Ignore non-JSON error responses.
     }
-    throw new ApiResponseError(response.status, detail, problems);
+    throw new ApiResponseError(response.status, detail, problems, errorBody);
   }
 
   const data: unknown = await response.json();
@@ -557,3 +585,121 @@ export type LimitChange =
   | { path: "snapshots"; input: ManualLimitRequest }
   | { path: "plan"; input: LimitPlanRequest }
   | { path: "alerts"; input: LimitAlertRequest };
+
+/** A setup recipe as it is created or saved: what the owner writes, without what the server adds. */
+export type ArenaRecipeInput = Omit<
+  ArenaRecipeDto,
+  "schema_version" | "id" | "version" | "created_at" | "content_hash"
+>;
+
+export function fetchArenaTasks(options: FetchStatusOptions = {}): Promise<ArenaTasksResponse> {
+  return apiRequest("/api/arena/tasks", { schema: arenaTasksResponseSchema, ...options });
+}
+
+export function fetchArenaRecipes(options: FetchStatusOptions = {}): Promise<ArenaRecipesResponse> {
+  return apiRequest("/api/arena/recipes", { schema: arenaRecipesResponseSchema, ...options });
+}
+
+/** Creates a setup at version 1. */
+export function createArenaRecipe(
+  id: string,
+  input: ArenaRecipeInput,
+  options: FetchStatusOptions = {},
+): Promise<ArenaRecipeMutationResponse> {
+  return apiRequest("/api/arena/recipes", {
+    ...options,
+    method: "POST",
+    json: { id, ...input },
+    schema: arenaRecipeMutationResponseSchema,
+  });
+}
+
+export function estimateArenaMatch(
+  request: ArenaEstimateRequest,
+  options: FetchStatusOptions = {},
+): Promise<ArenaEstimateResponse> {
+  return apiRequest("/api/arena/estimate", {
+    ...options,
+    method: "POST",
+    json: arenaEstimateRequestSchema.parse(request),
+    schema: arenaEstimateResponseSchema,
+  });
+}
+
+export function startArenaMatch(
+  request: ArenaCreateMatchRequest,
+  options: FetchStatusOptions = {},
+): Promise<ArenaMatchResponse> {
+  return apiRequest("/api/arena/matches", {
+    ...options,
+    method: "POST",
+    json: arenaCreateMatchRequestSchema.parse(request),
+    schema: arenaMatchResponseSchema,
+  });
+}
+
+export function fetchArenaMatches(options: FetchStatusOptions = {}): Promise<ArenaMatchesResponse> {
+  return apiRequest("/api/arena/matches", { schema: arenaMatchesResponseSchema, ...options });
+}
+
+export function fetchArenaMatch(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaMatchResponse> {
+  return apiRequest(`/api/arena/matches/${encodeURIComponent(id)}`, {
+    schema: arenaMatchResponseSchema,
+    ...options,
+  });
+}
+
+export function cancelArenaMatch(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaMatchResponse> {
+  return apiRequest(`/api/arena/matches/${encodeURIComponent(id)}/cancel`, {
+    ...options,
+    method: "POST",
+    json: {},
+    schema: arenaMatchResponseSchema,
+  });
+}
+
+/** Every task's results, or those of one task version. */
+export function fetchArenaResults({
+  task,
+  ...options
+}: FetchStatusOptions & {
+  task?: { id: string; version: string };
+} = {}): Promise<ArenaResultsResponse> {
+  const query =
+    task === undefined
+      ? ""
+      : `?${new URLSearchParams({ task_id: task.id, task_version: task.version }).toString()}`;
+  return apiRequest(`/api/arena/results${query}`, {
+    schema: arenaResultsResponseSchema,
+    ...options,
+  });
+}
+
+/** What an Arena refusal said: its code, the server's message, and a new estimate if it sent one. */
+export interface ArenaRefusal {
+  status: number;
+  error: string | undefined;
+  message: string | undefined;
+  estimate: ArenaEstimateResponse | undefined;
+}
+
+export function arenaRefusal(failure: unknown): ArenaRefusal | undefined {
+  if (!(failure instanceof ApiResponseError)) return undefined;
+  const body =
+    typeof failure.body === "object" && failure.body !== null
+      ? (failure.body as Record<string, unknown>)
+      : {};
+  const estimate = arenaEstimateResponseSchema.safeParse(body.estimate);
+  return {
+    status: failure.status,
+    error: failure.detail,
+    message: typeof body.message === "string" && body.message !== "" ? body.message : undefined,
+    estimate: estimate.success ? estimate.data : undefined,
+  };
+}
