@@ -65,9 +65,6 @@ function makeRuns(
   };
 }
 
-const items = (n: number) =>
-  Array.from({ length: n }, (_, i) => ({ key: `o/r#${i}`, slug: `o__r__${i}` }));
-
 function show(
   props: Partial<Parameters<typeof DashboardHeader>[0]> = {},
 ): ReturnType<typeof render> {
@@ -94,21 +91,6 @@ afterEach(() => {
 });
 
 describe("DashboardHeader contents", () => {
-  it("counts what needs the owner: 2 waiting, 1 ready, 1 pairing, 3 briefings", () => {
-    const group = (id: string, n: number) => ({ id, label: id, items: items(n) });
-    show({
-      scout: makeScout({
-        to_do: 7,
-        inbox: [group("waiting", 2), group("ready", 1), group("pairing", 1), group("briefings", 3)],
-      }),
-    });
-    expect(screen.getByTestId("needs-you-total").textContent).toBe("7");
-    const rows = within(card("Needs you"))
-      .getAllByRole("listitem")
-      .map((row) => row.textContent);
-    expect(rows).toEqual(["2 waiting", "1 ready", "1 pairing", "3 briefings"]);
-  });
-
   it("shows the contribution stats", () => {
     show({
       scout: makeScout({
@@ -123,7 +105,6 @@ describe("DashboardHeader contents", () => {
 
   it("shows dashes, not zeros, before anything has loaded", () => {
     show({ scout: null, runs: null });
-    expect(screen.getByTestId("needs-you-total").textContent).toBe("—");
     expect(screen.getByText("No scout data synced yet")).toBeTruthy();
     expect(screen.getByText("No scan recorded yet")).toBeTruthy();
     expect(screen.getAllByText("Checking workflow runs…")).toHaveLength(2);
@@ -144,7 +125,7 @@ describe("DashboardHeader contents", () => {
       ),
     );
     expect(time.getAttribute("title")).toMatch(/^Pacific: Dec 2, 2026.*9:30\sPM PST$/);
-    expect(screen.getByText("raw: 120 · eligible: 14 · candidates: 5")).toBeTruthy();
+    expect(screen.getByText("Checked 120 issues, 14 fit, 5 shortlisted")).toBeTruthy();
   });
 
   it("shows a scan time it cannot read as it is, and ignores odd records", () => {
@@ -182,10 +163,10 @@ describe("DashboardHeader contents", () => {
   });
 
   it.each([
-    [30_000, "scout data from just now"],
-    [12 * MINUTE, "scout data from 12 minutes ago"],
-    [HOUR, "scout data from 1 hour ago"],
-    [72 * HOUR, "scout data from 3 days ago"],
+    [30_000, "Updated just now"],
+    [12 * MINUTE, "Updated 12 minutes ago"],
+    [HOUR, "Updated 1 hour ago"],
+    [72 * HOUR, "Updated 3 days ago"],
   ])("says how old the data is (%d ms)", (age, text) => {
     show({ scout: makeScout({ generated_at: ago(age) }) });
     expect(screen.getByText(text)).toBeTruthy();

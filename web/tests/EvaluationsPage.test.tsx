@@ -189,12 +189,12 @@ it("lists, creates, stops experiments and links to private and public reports", 
   await act(() => new Promise((done) => setTimeout(done, 50)));
   expect(calls.filter((c) => c.url === "/api/evaluations/experiments")).toHaveLength(1);
   expect(calls.filter((c) => c.url === "/api/evaluations")).toHaveLength(1);
-  expect(screen.getByText(/1 excluded/)).toBeDefined();
-  expect(screen.getByText(/1 skipped/)).toBeDefined();
+  expect(screen.getByText(/1 session not counted/)).toBeDefined();
+  expect(screen.getByText(/1 session left out by you/)).toBeDefined();
   expect(screen.getByRole("link", { name: "Download report" }).getAttribute("href")).toBe(
     "/api/evaluations/report.md?experiment=3",
   );
-  expect(screen.getByRole("link", { name: "Public report" }).getAttribute("href")).toBe(
+  expect(screen.getByRole("link", { name: "Version to share" }).getAttribute("href")).toBe(
     "/api/evaluations/report.md?experiment=3&public=1",
   );
 
@@ -208,6 +208,6 @@ it("lists, creates, stops experiments and links to private and public reports", 
 
   const stopButtons = screen.getAllByRole("button", { name: "Stop" });
   fireEvent.click(stopButtons[stopButtons.length - 1]!);
-  await screen.findByText("Stopped");
+  await screen.findByText(/^Stopped/);
   expect(calls.some((c) => c.url === "/api/evaluations/experiments/3/stop")).toBe(true);
 });

@@ -1,5 +1,6 @@
 import {
   isActiveSessionStatus,
+  type ActionDispatchResponse,
   isSessionId,
   type ChatModelChoice,
   type ChatModelsResponse,
@@ -40,7 +41,7 @@ import {
   UnauthorizedError,
   type UsageFilterParams,
 } from "./api.js";
-import { ActivityFeed } from "./components/ActivityFeed.js";
+import { ActivityFeed, ActivityLog } from "./components/ActivityFeed.js";
 import { ChatPage } from "./components/ChatPage.js";
 import { EvaluationsPage } from "./components/EvaluationsPage.js";
 import { HistoryPage } from "./components/HistoryPage.js";
@@ -172,19 +173,31 @@ function DashboardPage({
     chatProvider ?? sessions?.providers.find((provider) => provider.problems.length === 0);
   const working = activeSessionsFirstWaiting(sessions?.sessions ?? []);
   const startKind = chatProvider !== undefined ? "chat" : undefined;
+  const newPicks = scout?.inbox.find((group) => group.id === "briefings")?.items.length ?? 0;
+  const send = async (
+    body: Parameters<typeof postAction>[0],
+    signal: AbortSignal,
+  ): Promise<ActionDispatchResponse> => {
+    const outcome = await postAction(body, { signal, onUnauthorized });
+    if (outcome.ok) {
+      await onDispatched().catch(() => undefined);
+    }
+    return outcome;
+  };
   return (
     <section aria-labelledby="dashboard-heading">
       <h1 id="dashboard-heading" className="page-title">
         Dashboard
       </h1>
-      <p className="page-lead">What needs you, and what is running.</p>
-
       {working.length > 0 ? (
         <section className="feed-section working-now" aria-labelledby="working-heading">
-          <h2 id="working-heading" className="feed-section-title">
-            Working now
-          </h2>
-          <div className="feed-list">
+          <div className="feed-section-head">
+            <h2 id="working-heading" className="feed-section-title">
+              Working now
+            </h2>
+            <span className="feed-section-count">{working.length}</span>
+          </div>
+          <div className="row-list">
             {working.map((session) => (
               <SessionRow
                 key={session.id}
@@ -207,13 +220,7 @@ function DashboardPage({
             scout={scout}
             hash={hash}
             onUnauthorized={onUnauthorized}
-            onSend={async (body, signal) => {
-              const outcome = await postAction(body, { signal, onUnauthorized });
-              if (outcome.ok) {
-                await onDispatched().catch(() => undefined);
-              }
-              return outcome;
-            }}
+            onSend={send}
             {...(pendingKeys !== undefined ? { pendingKeys } : {})}
             {...(workProvider !== undefined
               ? {
@@ -268,6 +275,14 @@ function DashboardPage({
               {workError}
             </p>
           ) : null}
+          {newPicks > 0 ? (
+            <Link to="/picks" className="card new-picks">
+              <strong>
+                {newPicks === 1 ? "1 new pick to look at" : `${newPicks} new picks to look at`}
+              </strong>
+              <span>Review picks</span>
+            </Link>
+          ) : null}
         </>
       ) : scoutError ? (
         <div className="card">
@@ -281,8 +296,19 @@ function DashboardPage({
 
       <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
 
-      <div className="card">
-        <h2>Server status</h2>
+      {scout !== null ? (
+        <ActivityLog
+          scout={scout}
+          onSend={send}
+          onUnauthorized={onUnauthorized}
+          {...(pendingKeys !== undefined ? { pendingKeys } : {})}
+        />
+      ) : null}
+
+      <details className="card disclosure">
+        <summary>
+          <h2 className="feed-section-title">System</h2>
+        </summary>
         {status !== null ? (
           <dl className="status-grid">
             <div className="status-item">
@@ -307,7 +333,7 @@ function DashboardPage({
         ) : (
           <p className="page-lead">Checking server status…</p>
         )}
-      </div>
+      </details>
     </section>
   );
 }
@@ -342,7 +368,6 @@ function PicksPage({
       <h1 id="picks-heading" className="page-title">
         Picks
       </h1>
-      <p className="page-lead">Scout suggestions you can snooze, skip, or start working on.</p>
       {scout !== null ? (
         <>
           {scoutError ? (

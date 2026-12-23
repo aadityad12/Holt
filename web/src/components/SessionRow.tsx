@@ -35,7 +35,8 @@ export function SessionRow({
         </h3>
         <p className="feed-meta">
           {title === undefined ? null : `${session.key} · `}
-          {session.provider} · {session.mode} · {session.kind === "chat" ? "chat" : "terminal"} ·{" "}
+          {session.provider} · {session.mode === "draft" ? null : `${session.mode} · `}
+          {session.kind === "chat" ? null : "terminal · "}
           <SessionRuntime session={session} />
         </p>
       </div>

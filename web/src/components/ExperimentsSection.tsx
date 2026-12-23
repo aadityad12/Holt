@@ -6,19 +6,38 @@ import type {
 } from "@holt/shared";
 import { useId, useState, type FormEvent } from "react";
 import { ApiResponseError, postExperiment, postStopExperiment, UnauthorizedError } from "../api.js";
+import { providerName } from "./UsagePage.js";
 
 const MIN_COMPARE = 10;
 const MIN_DIFF = 30;
 
-function armLabel(arm: ExperimentDto["arms"][number]): string {
-  return arm.model === null ? arm.provider : `${arm.provider} / ${arm.model}`;
+function sideName(arm: ExperimentDto["arms"][number]): string {
+  return arm.model === null
+    ? providerName(arm.provider)
+    : `${arm.model} (${providerName(arm.provider)})`;
 }
 
-function sampleStatus(experiment: ExperimentDto): string {
+const sessions = (count: number) => `${count} ${count === 1 ? "session" : "sessions"}`;
+
+/** Whether there is enough to compare yet, and what is missing. */
+function progress(experiment: ExperimentDto): string {
   const smallest = Math.min(experiment.arms[0].included, experiment.arms[1].included);
-  if (smallest < MIN_COMPARE) return "too few to compare";
-  if (smallest < MIN_DIFF) return "inconclusive";
-  return "30+ per arm";
+  if (smallest < MIN_COMPARE) {
+    return `Too few to compare. Each side needs at least ${MIN_COMPARE} counted sessions.`;
+  }
+  if (smallest < MIN_DIFF) {
+    return `An early comparison is in the report. ${MIN_DIFF} on each side make it firmer.`;
+  }
+  return "Ready to compare. The result is in the report.";
+}
+
+function leftOut(experiment: ExperimentDto): string | null {
+  const excluded = experiment.arms[0].excluded + experiment.arms[1].excluded;
+  const parts = [
+    ...(excluded > 0 ? [`${sessions(excluded)} not counted`] : []),
+    ...(experiment.skipped > 0 ? [`${sessions(experiment.skipped)} left out by you`] : []),
+  ];
+  return parts.length === 0 ? null : `${parts.join(", ")}.`;
 }
 
 export interface ExperimentsSectionProps {
@@ -37,14 +56,6 @@ export function ExperimentsSection({
   onUnauthorized,
 }: ExperimentsSectionProps) {
   const headingId = useId();
-  const nameId = useId();
-  const taskKindId = useId();
-  const variableId = useId();
-  const providerId = useId();
-  const armAModelId = useId();
-  const armBModelId = useId();
-  const armAProviderId = useId();
-  const armBProviderId = useId();
 
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -141,29 +152,27 @@ export function ExperimentsSection({
   };
 
   return (
-    <div className="card experiments-card" aria-labelledby={headingId}>
-      <div className="usage-toolbar">
-        <div>
-          <h2 id={headingId}>Experiments</h2>
-          <p className="evaluation-sample">
-            Server-assigned A/B tests (permuted blocks of 4) on one task kind.
-          </p>
-        </div>
-        {canCreate && (
+    <section className="card" aria-labelledby={headingId}>
+      <h2 id={headingId}>Experiments</h2>
+      <p className="usage-note">
+        For one kind of task, Holt gives half of your new chats to each of two models or providers,
+        so the comparison is fair.
+      </p>
+      {canCreate && !creating && (
+        <div className="usage-actions">
           <button
             type="button"
             className="btn-secondary"
-            aria-expanded={creating}
             disabled={busy}
             onClick={() => {
               setError("");
-              setCreating((open) => !open);
+              setCreating(true);
             }}
           >
-            {creating ? "Close form" : "New experiment"}
+            New experiment
           </button>
-        )}
-      </div>
+        </div>
+      )}
 
       {error !== "" && (
         <p className="error-text" role="alert">
@@ -172,25 +181,23 @@ export function ExperimentsSection({
       )}
 
       {creating && canCreate && (
-        <form className="experiment-form" onSubmit={(event) => void submit(event)}>
-          <div className="experiment-form-grid">
-            <label className="experiment-field" htmlFor={nameId}>
-              <span>Name</span>
+        <form onSubmit={(event) => void submit(event)}>
+          <div className="usage-fields">
+            <label className="usage-field">
+              Name
               <input
-                id={nameId}
                 type="text"
                 maxLength={120}
                 required
-                placeholder="e.g. Sonnet vs Opus on docs"
+                placeholder="Sonnet or Opus for docs"
                 value={name}
                 disabled={busy}
                 onChange={(event) => setName(event.target.value)}
               />
             </label>
-            <label className="experiment-field" htmlFor={taskKindId}>
-              <span>Task kind</span>
+            <label className="usage-field">
+              Kind of task
               <select
-                id={taskKindId}
                 value={activeTaskKind}
                 disabled={busy}
                 onChange={(event) => setTaskKind(event.target.value)}
@@ -202,26 +209,24 @@ export function ExperimentsSection({
                 ))}
               </select>
             </label>
-            <label className="experiment-field" htmlFor={variableId}>
-              <span>Variable</span>
+            <label className="usage-field">
+              Compare
               <select
-                id={variableId}
                 value={variable}
                 disabled={busy}
                 onChange={(event) => setVariable(event.target.value as ExperimentVariable)}
               >
-                <option value="model">Model</option>
+                <option value="model">Two models</option>
                 <option value="provider" disabled={providers.length < 2}>
-                  Provider
+                  Two providers
                 </option>
               </select>
             </label>
             {variable === "model" ? (
               <>
-                <label className="experiment-field" htmlFor={providerId}>
-                  <span>Provider</span>
+                <label className="usage-field">
+                  Provider
                   <select
-                    id={providerId}
                     value={effectiveModelProvider?.provider ?? ""}
                     disabled={busy}
                     onChange={(event) => setModelProvider(event.target.value)}
@@ -233,32 +238,30 @@ export function ExperimentsSection({
                     ))}
                   </select>
                 </label>
-                <label className="experiment-field" htmlFor={armAModelId}>
-                  <span>Arm A model</span>
+                <label className="usage-field">
+                  First model
                   <select
-                    id={armAModelId}
                     value={effectiveArmAModel}
                     disabled={busy}
                     onChange={(event) => setArmAModel(event.target.value)}
                   >
                     {providerModels.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.display_name} ({m.id})
+                        {m.display_name}
                       </option>
                     ))}
                   </select>
                 </label>
-                <label className="experiment-field" htmlFor={armBModelId}>
-                  <span>Arm B model</span>
+                <label className="usage-field">
+                  Second model
                   <select
-                    id={armBModelId}
                     value={effectiveArmBModel}
                     disabled={busy}
                     onChange={(event) => setArmBModel(event.target.value)}
                   >
                     {providerModels.map((m) => (
                       <option key={m.id} value={m.id}>
-                        {m.display_name} ({m.id})
+                        {m.display_name}
                       </option>
                     ))}
                   </select>
@@ -266,10 +269,9 @@ export function ExperimentsSection({
               </>
             ) : (
               <>
-                <label className="experiment-field" htmlFor={armAProviderId}>
-                  <span>Arm A provider</span>
+                <label className="usage-field">
+                  First provider
                   <select
-                    id={armAProviderId}
                     value={effectiveArmAProvider}
                     disabled={busy}
                     onChange={(event) => setArmAProvider(event.target.value)}
@@ -281,10 +283,9 @@ export function ExperimentsSection({
                     ))}
                   </select>
                 </label>
-                <label className="experiment-field" htmlFor={armBProviderId}>
-                  <span>Arm B provider</span>
+                <label className="usage-field">
+                  Second provider
                   <select
-                    id={armBProviderId}
                     value={effectiveArmBProvider}
                     disabled={busy}
                     onChange={(event) => setArmBProvider(event.target.value)}
@@ -299,7 +300,7 @@ export function ExperimentsSection({
               </>
             )}
           </div>
-          <div className="evaluation-actions">
+          <div className="usage-actions">
             <button type="submit" className="btn-primary" disabled={busy || name.trim() === ""}>
               Start experiment
             </button>
@@ -315,32 +316,28 @@ export function ExperimentsSection({
         </form>
       )}
 
-      {experiments.length === 0 ? (
-        <p className="page-lead">No experiments yet.</p>
-      ) : (
-        <ul className="experiments-list">
+      {experiments.length > 0 && (
+        <ul className="experiments">
           {experiments.map((experiment) => {
-            const excluded = experiment.arms[0].excluded + experiment.arms[1].excluded;
+            const note = leftOut(experiment);
             return (
-              <li key={experiment.id} className="experiment-item">
-                <div className="experiment-item-head">
-                  <strong className="experiment-item-name">{experiment.name}</strong>
-                  <div className="feed-badges">
-                    <span className="badge">
-                      {experiment.status === "running" ? "Running" : "Stopped"}
-                    </span>
-                    <span className="badge">{experiment.task_kind}</span>
-                    <span className="badge">{sampleStatus(experiment)}</span>
-                  </div>
-                </div>
-                <p className="evaluation-sample">
-                  Arm A: {armLabel(experiment.arms[0])} (included {experiment.arms[0].included} of{" "}
-                  {experiment.arms[0].assigned}) · Arm B: {armLabel(experiment.arms[1])} (included{" "}
-                  {experiment.arms[1].included} of {experiment.arms[1].assigned})
-                  {excluded > 0 ? ` · ${excluded} excluded` : ""}
-                  {experiment.skipped > 0 ? ` · ${experiment.skipped} skipped` : ""}
+              <li key={experiment.id}>
+                <h3>{experiment.name}</h3>
+                <p className="usage-note">
+                  {experiment.status === "running" ? "Running" : "Stopped"} · {experiment.task_kind}{" "}
+                  tasks
                 </p>
-                <div className="evaluation-actions">
+                <dl className="usage-detail">
+                  {experiment.arms.map((arm) => (
+                    <div key={arm.id}>
+                      <dt>{sideName(arm)}</dt>
+                      <dd>{sessions(arm.included)}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p>{progress(experiment)}</p>
+                {note !== null && <p className="usage-note">{note}</p>}
+                <div className="usage-actions">
                   <a
                     className="btn-secondary"
                     href={`/api/evaluations/report.md?experiment=${experiment.id}`}
@@ -349,16 +346,16 @@ export function ExperimentsSection({
                     Download report
                   </a>
                   <a
-                    className="btn-secondary"
+                    className="btn-quiet"
                     href={`/api/evaluations/report.md?experiment=${experiment.id}&public=1`}
                     download
                   >
-                    Public report
+                    Version to share
                   </a>
                   {experiment.status === "running" && (
                     <button
                       type="button"
-                      className="btn-secondary"
+                      className="btn-quiet"
                       disabled={busy}
                       onClick={() => void stop(experiment.id)}
                     >
@@ -371,6 +368,6 @@ export function ExperimentsSection({
           })}
         </ul>
       )}
-    </div>
+    </section>
   );
 }
