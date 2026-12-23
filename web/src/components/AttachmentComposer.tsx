@@ -314,7 +314,7 @@ export function AttachButton({
         ref={picker}
         type="file"
         multiple
-        className="visually-hidden"
+        className="chat-attach-input"
         tabIndex={-1}
         aria-hidden="true"
         disabled={disabled}
@@ -355,11 +355,7 @@ export function AttachmentList({
       {items.length > 0 ? (
         <ul className="chat-attachments" aria-label="Attached files">
           {items.map((item) => (
-            <li
-              key={item.localId}
-              className="chat-attachment-chip"
-              data-state={item.state}
-            >
+            <li key={item.localId} className="chat-attachment-chip" data-state={item.state}>
               <span className="chat-attachment-icon" aria-hidden="true">
                 {item.state === "uploading" ? (
                   <span className="chat-attachment-spinner" />
@@ -424,12 +420,7 @@ export function MessageAttachments({
           <li key={att.id} className="chat-msg-attachment-item">
             <a className="chat-msg-attachment" href={href} download={att.name}>
               {showThumb ? (
-                <img
-                  className="chat-msg-attachment-thumb"
-                  src={href}
-                  alt=""
-                  loading="lazy"
-                />
+                <img className="chat-msg-attachment-thumb" src={href} alt="" loading="lazy" />
               ) : (
                 <span className="chat-msg-attachment-icon" aria-hidden="true">
                   <FileIcon />

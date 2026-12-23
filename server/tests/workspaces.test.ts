@@ -1069,7 +1069,7 @@ describe("the agentctl runner", () => {
 
   it("uses execFile and no shell when nothing is injected", () => {
     const source = readFileSync(new URL("../src/workspaces/agentctl.ts", import.meta.url), "utf8");
-    expect(source).toContain('import { execFile } from "node:child_process"');
+    expect(source).toMatch(/import \{[^}]*\bexecFile\b[^}]*\} from "node:child_process"/);
     expect(source).not.toMatch(/\bexec\(["'`]|shell:|execSync|spawnSync/);
   });
 

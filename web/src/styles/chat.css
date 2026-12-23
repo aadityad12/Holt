@@ -857,9 +857,20 @@ a.chat-key:hover {
   cursor: pointer;
 }
 
+.chat-attach-input {
+  display: none;
+}
+
 .chat-attach-btn:hover:not(:disabled) {
   background: var(--surface-alt);
   color: var(--ink);
+}
+
+.chat-attach-btn:focus-visible,
+.chat-attachment-remove:focus-visible,
+.chat-msg-attachment:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
 }
 
 .chat-attach-btn:disabled {
@@ -897,8 +908,17 @@ a.chat-key:hover {
 }
 
 .chat-attachment-chip[data-state="failed"] {
+  align-items: flex-start;
   border-color: var(--red);
   background: var(--red-bg);
+}
+
+.chat-attachment-chip[data-state="failed"] .chat-attachment-icon {
+  margin-top: 0.125rem;
+}
+
+.chat-attachment-chip[data-state="failed"] .chat-attachment-meta {
+  max-width: 18rem;
 }
 
 .chat-attachment-icon {

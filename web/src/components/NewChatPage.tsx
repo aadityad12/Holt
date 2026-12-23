@@ -164,11 +164,7 @@ export function NewChatPage({
                 }}
               />
             )}
-            <button
-              className="btn-primary new-chat-send"
-              type="submit"
-              disabled={!canSubmit}
-            >
+            <button className="btn-primary new-chat-send" type="submit" disabled={!canSubmit}>
               {busy ? (attachments.hasUploading ? "Uploading…" : "Starting…") : "Send"}
             </button>
           </div>

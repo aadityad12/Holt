@@ -114,7 +114,10 @@ export const chatEventSchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("user_message"),
     text: z.string(),
-    attachments: z.array(chatAttachmentSchema).max(CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE).optional(),
+    attachments: z
+      .array(chatAttachmentSchema)
+      .max(CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE)
+      .optional(),
   }),
   z.strictObject({
     type: z.literal("assistant_text"),

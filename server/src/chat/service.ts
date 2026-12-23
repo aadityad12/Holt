@@ -815,18 +815,15 @@ export class ChatService implements ChatBackend {
       returning: handoff.after > 0,
       mode: live.mode,
       about: launch?.ok === true ? live.about?.(launch.kind) : undefined,
-      attachmentPath: (attachmentId) => this.options.attachments?.storedPathOf(live.id, attachmentId),
+      attachmentPath: (attachmentId) =>
+        this.options.attachments?.storedPathOf(live.id, attachmentId),
     });
     if (record === undefined) return text;
     // A slash command must still begin the message.
     return text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
   }
 
-  private send(
-    live: Live,
-    text: string,
-    attachments?: readonly StoredAttachmentRecord[],
-  ): boolean {
+  private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {
     live.working = true;
     live.state = "working";
     live.stopRequested = false;
@@ -901,7 +898,11 @@ export class ChatService implements ChatBackend {
       live.opening !== undefined ||
       live.queue.length > 0;
     if (waiting && live.queue.length >= CHAT_MAX_QUEUED_MESSAGES) {
-      return { ok: false, status: 429, error: "Too many messages are waiting. Wait for the agent." };
+      return {
+        ok: false,
+        status: 429,
+        error: "Too many messages are waiting. Wait for the agent.",
+      };
     }
     const attachmentBytes = attachments.reduce((sum, att) => sum + att.size_bytes, 0);
     this.options.audit({

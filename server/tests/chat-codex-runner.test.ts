@@ -417,4 +417,36 @@ describe("the runner switching between the CLIs", () => {
     expect(r.answers()).toEqual(["claude resumed=false", "claude resumed=false"]);
     expect(r.of("error")).toEqual([]);
   });
+
+  it("passes only validated raster images inside attachmentsDir as Codex localImage inputs", async () => {
+    const dir = makeTempDir();
+    vi.stubEnv("HOME", dir);
+    const guard = fakeGuard(dir);
+    const command = fakeCodex(dir, "the-hook");
+    const attDir = "/srv/agent/chat-attachments/holt-abcdef12";
+    const goodPng = `${attDir}/att_0123456789abcdef01234567.png`;
+    const otherChat = "/srv/agent/chat-attachments/holt-99999999/att_0123456789abcdef01234567.png";
+    const pdfFile = `${attDir}/att_0123456789abcdef01234567.pdf`;
+    const said: Line[] = [];
+    const made = codex.createCodexDriver(
+      { mode: "draft", provider: "codex", command, args: [], env: {}, attachmentsDir: attDir },
+      { brokered: false, emit: (event: Line) => said.push(event), gone: () => undefined },
+      { guard, hookCommand: "the-hook" },
+    );
+    running.push(made);
+    await made.start();
+    made.handle({
+      type: "user_message",
+      text: "Check the figure",
+      images: [goodPng, otherChat, pdfFile],
+    });
+    await until(() => said.some((e) => e["type"] === "result"));
+    const turn = received(dir).find((m) => m["method"] === "turn/start") as {
+      params: { input: unknown[] };
+    };
+    expect(turn.params.input).toEqual([
+      { type: "text", text: "Check the figure", text_elements: [] },
+      { type: "localImage", path: goodPng },
+    ]);
+  });
 });

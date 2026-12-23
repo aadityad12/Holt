@@ -6,10 +6,7 @@ import {
   sessionExperimentSchema,
   testsResultSchema,
 } from "./evaluations.js";
-import {
-  CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE,
-  isAttachmentId,
-} from "./attachments.js";
+import { CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE, isAttachmentId } from "./attachments.js";
 import { CHAT_MAX_USER_MESSAGE_BYTES, chatEffortSchema, isSafeModelName } from "./events.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
@@ -158,10 +155,9 @@ export const startGeneralChatRequestSchema = z
       new Set(data.attachment_ids).size === data.attachment_ids.length,
     { error: "duplicate attachment id" },
   )
-  .refine(
-    (data) => data.message.trim() !== "" || (data.attachment_ids?.length ?? 0) > 0,
-    { error: "message or attachment is required" },
-  );
+  .refine((data) => data.message.trim() !== "" || (data.attachment_ids?.length ?? 0) > 0, {
+    error: "message or attachment is required",
+  });
 
 export const startSessionRequestSchema = z.discriminatedUnion("source", [
   startPickSessionRequestSchema,

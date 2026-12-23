@@ -127,8 +127,7 @@ export type UploadOutcome =
   | { ok: false; status: 400 | 404 | 409 | 413; error: string };
 
 export type DeleteAttachmentOutcome =
-  | { ok: true }
-  | { ok: false; status: 400 | 404 | 409; error: string };
+  { ok: true } | { ok: false; status: 400 | 404 | 409; error: string };
 
 export type CommitAttachmentsOutcome =
   | { ok: true; attachments: StoredAttachmentRecord[] }
@@ -154,7 +153,7 @@ export function cleanOriginalName(rawHeader: string | undefined): string {
   if (typeof rawHeader !== "string" || rawHeader.trim() === "") {
     return "attachment";
   }
-  let decoded = rawHeader;
+  let decoded: string;
   try {
     decoded = decodeURIComponent(rawHeader);
   } catch {
@@ -167,7 +166,9 @@ export function cleanOriginalName(rawHeader: string | undefined): string {
   if (cleaned === "" || cleaned === "." || cleaned === "..") {
     return "attachment";
   }
-  return Array.from(cleaned).slice(0, CHAT_ATTACHMENT_MAX_NAME_CHARS).join("").trim() || "attachment";
+  return (
+    Array.from(cleaned).slice(0, CHAT_ATTACHMENT_MAX_NAME_CHARS).join("").trim() || "attachment"
+  );
 }
 
 function extensionOf(name: string): string {
@@ -223,10 +224,7 @@ export function classifyAttachment(
   }
   // PDF: %PDF- at start (or within the first 1024 bytes when the extension is .pdf)
   const pdfSig = Buffer.from("%PDF-", "ascii");
-  if (
-    head.subarray(0, 5).equals(pdfSig) ||
-    (claimed === "pdf" && head.indexOf(pdfSig) >= 0)
-  ) {
+  if (head.subarray(0, 5).equals(pdfSig) || (claimed === "pdf" && head.indexOf(pdfSig) >= 0)) {
     return { ok: true, ext: "pdf", mediaType: "application/pdf", kind: "pdf" };
   }
   if (BINARY_CLAIMED_EXTENSIONS.has(claimed)) {
@@ -287,7 +285,9 @@ export function formatAttachmentsForAgent(
   ].join("\n");
 }
 
-function toDto(row: Pick<AttachmentRow, "id" | "original_name" | "size_bytes" | "media_type" | "kind">): ChatAttachmentDto {
+function toDto(
+  row: Pick<AttachmentRow, "id" | "original_name" | "size_bytes" | "media_type" | "kind">,
+): ChatAttachmentDto {
   return {
     id: row.id,
     name: row.original_name,
@@ -432,7 +432,10 @@ export class ChatAttachmentService {
           stream.destroy();
           break;
         }
-        if (sessionId !== undefined && chatUsedBefore + totalBytes > CHAT_ATTACHMENT_MAX_CHAT_BYTES) {
+        if (
+          sessionId !== undefined &&
+          chatUsedBefore + totalBytes > CHAT_ATTACHMENT_MAX_CHAT_BYTES
+        ) {
           overflowReason = "Chat attachment limit (100 MB) exceeded.";
           stream.destroy();
           break;
@@ -575,9 +578,8 @@ export class ChatAttachmentService {
     if (!isAttachmentId(id)) {
       return { ok: false, status: 400, error: "bad attachment id" };
     }
-    const row = this.options.db
-      .prepare("SELECT * FROM chat_attachments WHERE id = ?")
-      .get(id) as AttachmentRow | undefined;
+    const row = this.options.db.prepare("SELECT * FROM chat_attachments WHERE id = ?").get(id) as
+      AttachmentRow | undefined;
     if (row === undefined) {
       return { ok: false, status: 404, error: "no such attachment" };
     }
@@ -608,9 +610,8 @@ export class ChatAttachmentService {
   /** Opens a download stream for a staged or stored attachment. Undefined if missing. */
   async openDownload(id: string): Promise<DownloadAttachmentResult | undefined> {
     if (!isAttachmentId(id)) return undefined;
-    const row = this.options.db
-      .prepare("SELECT * FROM chat_attachments WHERE id = ?")
-      .get(id) as AttachmentRow | undefined;
+    const row = this.options.db.prepare("SELECT * FROM chat_attachments WHERE id = ?").get(id) as
+      AttachmentRow | undefined;
     if (row === undefined || !STORED_NAME_RE.test(row.stored_name)) return undefined;
     let stream: Readable | undefined;
     if (row.status === "stored") {
@@ -655,9 +656,8 @@ export class ChatAttachmentService {
       if (!isAttachmentId(id)) {
         throw new AttachmentBindingError(400, "bad attachment id");
       }
-      const row = this.options.db
-        .prepare("SELECT * FROM chat_attachments WHERE id = ?")
-        .get(id) as AttachmentRow | undefined;
+      const row = this.options.db.prepare("SELECT * FROM chat_attachments WHERE id = ?").get(id) as
+        AttachmentRow | undefined;
       if (row === undefined || row.status !== "staged" || row.session_id !== null) {
         throw new AttachmentBindingError(
           409,
@@ -751,7 +751,8 @@ export class ChatAttachmentService {
               return {
                 ok: false,
                 status: 409,
-                error: "One or more attached files expired or were removed. Re-attach and try again.",
+                error:
+                  "One or more attached files expired or were removed. Re-attach and try again.",
               };
             }
             const isAvailableStaged =
@@ -838,7 +839,9 @@ export class ChatAttachmentService {
 
   /** Records which message seq (or -1 while queued) claimed these stored attachments. */
   markMessageSeq(attachmentIds: readonly string[], seq: number): void {
-    const update = this.options.db.prepare("UPDATE chat_attachments SET message_seq = ? WHERE id = ?");
+    const update = this.options.db.prepare(
+      "UPDATE chat_attachments SET message_seq = ? WHERE id = ?",
+    );
     for (const id of attachmentIds) {
       update.run(seq, id);
     }

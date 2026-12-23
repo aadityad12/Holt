@@ -227,7 +227,8 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
         });
         child.on("error", (error) => {
           clearTimeout(timer);
-          if (!settled) finish(new AgentctlError(`agentctl chat-attachment get failed: ${reason(error)}`));
+          if (!settled)
+            finish(new AgentctlError(`agentctl chat-attachment get failed: ${reason(error)}`));
           else stream.destroy(error);
         });
         child.on("close", (code) => {
@@ -239,7 +240,9 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
               stream.end();
               finish(undefined, stream);
             } else {
-              finish(new AgentctlError(`agentctl chat-attachment get failed: ${reason({ stderr })}`));
+              finish(
+                new AgentctlError(`agentctl chat-attachment get failed: ${reason({ stderr })}`),
+              );
             }
             return;
           }

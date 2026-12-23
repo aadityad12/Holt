@@ -1104,7 +1104,9 @@ export class SessionManager {
                   : {
                       initialPrompt: row.pending_message,
                       ...(this.options.attachments
-                        ? { initialAttachments: this.options.attachments.listOpeningAttachments(id) }
+                        ? {
+                            initialAttachments: this.options.attachments.listOpeningAttachments(id),
+                          }
                         : {}),
                     }),
               }
@@ -1381,7 +1383,10 @@ export class SessionManager {
       await this.expireUnattended();
       await this.pollStatuses();
       await this.checkOwnClones();
-      if (this.options.attachments !== undefined && this.now() - this.lastAttachmentSweep >= 900_000) {
+      if (
+        this.options.attachments !== undefined &&
+        this.now() - this.lastAttachmentSweep >= 900_000
+      ) {
         this.lastAttachmentSweep = this.now();
         await this.options.attachments.sweepExpiredStaged().catch((error: unknown) => {
           this.options.logger?.warn({ err: error }, "expired staged uploads were not removed");

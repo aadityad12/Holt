@@ -18,6 +18,27 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
   policy and managed guards with no Scout prompt or `OSS_*` variables. The
   opening message travels over the chat pipe, and only session IDs are used to
   identify general chat starts and title changes in the audit.
+- **Chat attachments**. Owner uploads (`POST /api/chat/attachments`, behind
+  tailnet identity, pairing cookie, full scope, exact `Origin`, and
+  `application/octet-stream`) stream to `/var/lib/holt/uploads` (`0700` `holt`,
+  25 MiB/file, 10 files/message, 100 MiB/chat, unsent uploads swept after 24
+  hours) and are moved across the broker (`agentctl chat-attachment put`) into
+  `/srv/agent/chat-attachments/<session-id>` (`0700` `agent`, files `0400`,
+  generated safe name `att_<id>.<ext>`, no symlinks followed, never
+  overwritten), outside the working tree so repositories stay clean. Original
+  names and contents are untrusted data: names are rendered as text only, never
+  placed in `argv`, logs, or audit records (which store ids, counts, kinds and
+  sizes only). In `draft` mode Claude Code gets a narrow read-only rule
+  (`Read(//srv/agent/chat-attachments/<session-id>/**)`) without `--add-dir`;
+  Codex reads the directory under its read-only sandbox and receives only
+  validated raster images in that chat's folder via `localImage`. Downloads
+  (`GET /api/chat/attachments/:id`) always serve a checked safe media type with
+  `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and
+  `Content-Security-Policy: default-src 'none'; sandbox` so uploaded files
+  never render as active documents in Holt's origin. Cleanup and Archive delete
+  the attachment folder through the broker after confirmation
+  (`server/tests/chat-attachments.test.ts`, `deploy/tests/test_chat_attachments.py`,
+  `web/e2e/chat-attachments.spec.ts`, `deploy/verify-boundary.sh`).
 - **Applier context library and drafts**. Personal Markdown documents live under `<data_dir>/applier-context` (directory `0700`, files `0600`, owned by `holt`). Postings, drafts and citations live in Holt's private SQLite database. The documents and the posting never touch the agent side's disk: for a draft, Holt sends them over the chat broker's socket to the root-owned document runner, which passes them to the CLI on standard input only, never in an argument or environment variable. The CLI runs in an empty temporary folder in `holt-chat.service`'s private `/tmp`, which the broker removes when the turn ends or the relay disconnects. Audit targets are application and run IDs, or filename HMACs keyed by a per-box secret (`<data_dir>/applier-audit.key`, `0600`). Context text, posting text and output stay out of Holt logs, chat history, ntfy and metrics; a failed run keeps only a fixed reason code (`server/tests/applier.test.ts`, `deploy/tests/test_applier.py`, `deploy/verify-boundary.sh`).
 - **SQLite database and audit log**: `/var/lib/holt/holt.db` (`0600`) and its append-only, hash-chained `audit` table (`server/src/audit.ts`, `server/tests/audit.test.ts`).
 
