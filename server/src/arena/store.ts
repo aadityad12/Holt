@@ -324,11 +324,11 @@ function hasOtherActivityOnProvider(
     if (accounts.some((account) => limitProviderOf(account) === provider)) return true;
   }
 
-  // 4. Any Applier run on the same provider active or started during the span.
+  // 4. Any Applier run on the same provider that was active during the span.
   const applierRuns = db
     .prepare(
       "SELECT provider FROM applier_runs WHERE state = 'running' " +
-        "OR (started_at > ? AND started_at <= ?)",
+        "OR (COALESCE(ended_at, started_at) > ? AND started_at <= ?)",
     )
     .all(new Date(beforeObservedAtMs).toISOString(), endIso) as { provider: string }[];
   if (applierRuns.some((row) => limitProviderOf(row.provider) === provider)) return true;

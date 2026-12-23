@@ -10,11 +10,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import {
-  APPLIER_DOCUMENT_BYTES,
+  APPLIER_PROFILE_FILE_BYTES,
   applierApplicationSchema,
   applierContextSchema,
   applierIndexSchema,
-  applierRunSchema,
   usageResponseSchema,
   type ApplierDraft,
 } from "@holt/shared";
@@ -46,6 +45,11 @@ const API = "/api/applier";
 const DOCUMENT = {
   name: "glass orchard.md",
   text: "# Glass orchard\nBuilt a wind-powered seed sorter.",
+  use: "about" as const,
+};
+const CHOICE = { provider: "orchard", model: "fictional-model", effort: null };
+const SCORE = {
+  requirements: [{ text: "Seed sorting", kind: "must", mark: "met", proof: "seed sorter" }],
 };
 const APPLICATION = {
   company: "Brindle Comet Cartography",
@@ -105,10 +109,21 @@ checked = "2026-12-17"
   const initial = applierApplicationSchema.parse(created.json());
   const path = `/applications/${initial.id}`;
   const detail = async () => applierApplicationSchema.parse((await inject("GET", path)).json());
+  /** Starts a run, answers its scoring step and leaves it waiting for the draft. */
   const start = async () => {
-    const response = await inject("POST", `${path}/runs`, { provider: "orchard" });
+    const before = app.chat.processes.length;
+    const waitFor = (count: number) =>
+      vi.waitFor(() => {
+        expect(app.chat.processes).toHaveLength(before + count);
+        expect(app.chat.last.sent("document_request")).toHaveLength(1);
+      });
+    const response = await inject("POST", `${path}/runs`, { choice: CHOICE, anyway: true });
     expect(response.statusCode).toBe(202);
-    return applierRunSchema.parse(response.json());
+    await waitFor(1);
+    app.chat.last.say({ type: "document_result", text: JSON.stringify(SCORE) });
+    app.chat.last.say({ type: "document_cleaned" });
+    app.chat.last.exit(0);
+    await waitFor(2);
   };
   const finish = async (
     draft: ApplierDraft | string,
@@ -311,11 +326,12 @@ it("runs the selected fake provider on pasted text and context and stores all th
   const { app, cookie, inject, initial, path, start, finish } = await fixture();
   expect(initial.versions).toEqual([]);
   const list = applierIndexSchema.parse((await inject("GET", "")).json());
-  expect(list.providers).toContain("orchard");
-  expect(list.providers).not.toContain("unsafe-profile");
+  const providers = list.models.map(({ provider }) => provider);
+  expect(providers).toContain("orchard");
+  expect(providers).not.toContain("unsafe-profile");
 
   await start();
-  expect((await inject("POST", `${path}/runs`, { provider: "orchard" })).statusCode).toBe(409);
+  expect((await inject("POST", `${path}/runs`, { choice: CHOICE })).statusCode).toBe(409);
   expect(app.chat.last.config).toMatchObject({
     mode: "document",
     args: ["--model", "fictional-model"],
@@ -325,7 +341,9 @@ it("runs the selected fake provider on pasted text and context and stores all th
     expect.objectContaining({
       files: [
         { name: "posting.md", text: expect.stringContaining(APPLICATION.posting) },
-        { name: `context/${DOCUMENT.name}`, text: DOCUMENT.text },
+        { name: "exact-facts.md", text: expect.stringContaining("Degree: not given") },
+        { name: `about/${DOCUMENT.name}`, text: DOCUMENT.text },
+        { name: "requirements.md", text: "- Seed sorting (must have: met)" },
       ],
       output_schema: expect.objectContaining({ type: "object" }),
     }),
@@ -389,7 +407,13 @@ it("flags citations outside the run snapshot and citations to a file removed fro
   });
   expect(application.versions[0]?.missing_documents).toEqual([missing]);
   expect(
-    (await inject("PUT", "/context", { name: missing, text: "Added after the draft." })).statusCode,
+    (
+      await inject("PUT", "/context", {
+        name: missing,
+        text: "Added after the draft.",
+        use: "about",
+      })
+    ).statusCode,
   ).toBe(200);
   expect((await inject("DELETE", "/context", { name: DOCUMENT.name })).statusCode).toBe(200);
   expect((await detail()).versions[0]?.missing_documents).toEqual([DOCUMENT.name, missing]);
@@ -411,12 +435,6 @@ it("appends an owner edit as version 2, keeps version 1, and exports each artifa
     { version: 1, source: "agent" },
   ]);
   expect(edited.versions[1]?.resume).toBe(DRAFT.resume);
-  expect((await inject("PATCH", path, { status: "sent" })).json()).toMatchObject({
-    status: "sent",
-  });
-  expect((await inject("PATCH", path, { status: "closed" })).json()).toMatchObject({
-    status: "closed",
-  });
 
   const md = await inject("GET", `${path}/versions/1/resume/md`);
   expect(md.body).toBe(DRAFT.resume);
@@ -476,25 +494,27 @@ it("finds outermost JSON objects in a reply without evaluating anything", () => 
 
 it("flags unusable library files one by one, lets the owner remove them, and refuses drafts until then", async () => {
   const { inject, path, start, library } = await fixture();
-  writeFileSync(join(library, "huge.md"), "a".repeat(APPLIER_DOCUMENT_BYTES + 1), { mode: 0o600 });
+  writeFileSync(join(library, "huge.md"), "a".repeat(APPLIER_PROFILE_FILE_BYTES + 1), {
+    mode: 0o600,
+  });
   writeFileSync(join(library, "latin1.md"), Buffer.from([0x63, 0x61, 0x66, 0xe9]), { mode: 0o600 });
   writeFileSync(join(library, "linked.md"), "Shared fictional notes.", { mode: 0o600 });
   linkSync(join(library, "linked.md"), join(makeTempDir(), "second-name"));
   const context = async () => applierContextSchema.parse((await inject("GET", "/context")).json());
   expect((await context()).documents).toEqual([
-    { name: DOCUMENT.name, text: DOCUMENT.text },
-    { name: "huge.md", error: "too_large" },
-    { name: "latin1.md", error: "not_utf8" },
-    { name: "linked.md", error: "unsafe" },
+    DOCUMENT,
+    { name: "huge.md", error: "too_large", use: "about" },
+    { name: "latin1.md", error: "not_utf8", use: "about" },
+    { name: "linked.md", error: "unsafe", use: "about" },
   ]);
-  const refused = await inject("POST", `${path}/runs`, { provider: "orchard" });
+  const refused = await inject("POST", `${path}/runs`, { choice: CHOICE });
   expect(refused.statusCode).toBe(409);
   expect(refused.json()).toEqual({ error: "context_invalid" });
 
   for (const name of ["huge.md", "latin1.md", "linked.md"]) {
     expect((await inject("DELETE", "/context", { name })).statusCode).toBe(200);
   }
-  expect((await context()).documents).toEqual([{ name: DOCUMENT.name, text: DOCUMENT.text }]);
+  expect((await context()).documents).toEqual([DOCUMENT]);
   await start();
 });
 
@@ -525,7 +545,7 @@ it("refuses a library too large for one draft and reports its size", async () =>
   expect(context.documents.every((entry) => "text" in entry)).toBe(true);
   expect(context.size.limit).toBe(DOCUMENT_REQUEST_LIMIT);
   expect(context.size.bytes).toBeGreaterThan(context.size.limit);
-  const refused = await inject("POST", `${path}/runs`, { provider: "orchard" });
+  const refused = await inject("POST", `${path}/runs`, { choice: CHOICE });
   expect(refused.statusCode).toBe(409);
   expect(refused.json()).toEqual({ error: "context_too_large" });
 });
@@ -546,15 +566,19 @@ it("records a run that Holt's shutdown ends as interrupted", async () => {
   const applier = Applier.open({ dataDir, db, sessions, audit: () => ({ ok: false }) });
   if (applier === undefined) throw new Error("Applier is migrated");
   expect(applier.saveContext(DOCUMENT, "test")).toBe(true);
-  const { id } = applier.create(APPLICATION, "test");
-  expect(applier.start(id, "orchard", "test")).toMatchObject({ run: { state: "running" } });
+  const created = applier.create({ ...APPLICATION, link: null, allow_duplicate: false }, "test");
+  if (!("id" in created)) throw new Error("the role is new");
+  const { id } = created;
+  // No catalog here, so the model is the one the CLI is set to.
+  const choice = { provider: "orchard", model: "default", effort: null };
+  expect(applier.prepare(id, choice, false, "test")).toBeUndefined();
   await vi.waitFor(() => expect(launcher.last.sent("document_request")).toHaveLength(1));
   expect(sessions.activeCount()).toBe(1);
   await sessions.close();
   await applier.drain();
-  expect(applier.get(id)?.latest_run).toMatchObject({
-    state: "interrupted",
-    reason: "interrupted",
+  expect(applier.get(id)).toMatchObject({
+    status: "queued",
+    latest_run: { state: "interrupted", reason: "interrupted" },
   });
   db.close();
 });
@@ -613,7 +637,8 @@ it("sets Latin Extended names in the PDF with glyphs from the latin-ext subset",
 it("keeps an owner-only on-disk library and refuses to read links and non-library files", () => {
   const dir = join(makeTempDir(), "applier-context");
   const library = new ContextLibrary(dir);
-  expect(library.save(DOCUMENT)).toBe(true);
+  const file = { name: DOCUMENT.name, text: DOCUMENT.text };
+  expect(library.save(file)).toBe(true);
   expect(statSync(dir).mode & 0o777).toBe(0o700);
   expect(statSync(join(dir, DOCUMENT.name)).mode & 0o777).toBe(0o600);
   const offline = join(dir, "field-notes.md");
@@ -623,7 +648,7 @@ it("keeps an owner-only on-disk library and refuses to read links and non-librar
   writeFileSync(join(dir, "private.txt"), "Not Markdown.");
   expect(library.read()).toEqual([
     { name: "field-notes.md", text: "Tested the cloud seed sorter." },
-    DOCUMENT,
+    file,
   ]);
   expect(statSync(offline).mode & 0o777).toBe(0o600);
   expect(() => library.save({ name: "../outside.md", text: "No." })).toThrow();

@@ -532,6 +532,7 @@ export async function startServer(
           logger.warn({}, "could not record private document usage");
         }
       },
+      () => chatModels.providers(),
     );
     const applier = Applier.open({ dataDir, db, sessions: documentSessions, audit });
     const inbox = InboxService.open({ db, sessions: documentSessions, audit });

@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { ChatEffort, ChatProviderModelsDto } from "@holt/shared";
 import { type ChatLauncher } from "../chat/process.js";
 import { chatLaunch, type Providers } from "./providers.js";
 
@@ -31,10 +32,20 @@ export function documentRequestBytes(input: DocumentInput): number {
 export interface DocumentRunOptions {
   /** Override the default deadline (clamped to 1..DEADLINE_MS). */
   timeoutMs?: number;
+  /**
+   * The model and effort of this run, in place of what the provider's own arguments say.
+   * "default" is the model the CLI is set to. Without `model`, `effort` is not read.
+   */
+  model?: string;
+  effort?: ChatEffort | null;
+  /** Ends the run, with the reason `interrupted`. */
+  signal?: AbortSignal;
 }
 
 export interface DocumentSessions {
   providers(): string[];
+  /** The models a run may name, for each of `providers()`. */
+  models(): ChatProviderModelsDto[];
   hasCapacity(): boolean;
   run(
     provider: string,
@@ -43,6 +54,9 @@ export interface DocumentSessions {
     options?: DocumentRunOptions,
   ): Promise<string>;
 }
+
+/** A value the document runner takes for a flag; `[1m]` names a long-context model. */
+const ARGUMENT_VALUE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}(?:\[1m\])?$/;
 
 /** Some chat CLI arguments can re-enable tools or write diagnostic files. */
 function documentArgs(args: readonly string[]): string[] | undefined {
@@ -55,15 +69,17 @@ function documentArgs(args: readonly string[]): string[] | undefined {
     const name = equals === -1 ? argument : argument.slice(0, equals);
     const inline = equals === -1 ? undefined : argument.slice(equals + 1);
     const value = inline ?? args[++index];
-    if (
-      !flags.delete(name) ||
-      value === undefined ||
-      !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(value)
-    )
-      return undefined;
+    if (!flags.delete(name) || value === undefined || !ARGUMENT_VALUE.test(value)) return undefined;
     result.push(name, value);
   }
   return result;
+}
+
+function choiceArgs(model: string, effort: ChatEffort | null | undefined): string[] | undefined {
+  return documentArgs([
+    ...(model === "default" ? [] : ["--model", model]),
+    ...(effort ? ["--effort", effort] : []),
+  ]);
 }
 
 export class PrivateDocumentSessions implements DocumentSessions {
@@ -76,6 +92,8 @@ export class PrivateDocumentSessions implements DocumentSessions {
     providers: Providers,
     private readonly atCapacity: () => boolean,
     private readonly recordUsage: (app: string, usage: unknown) => void,
+    /** What each chat provider offers. */
+    private readonly catalog: () => readonly ChatProviderModelsDto[] = () => [],
   ) {
     for (const [name, provider] of providers) {
       const launch = chatLaunch(provider);
@@ -88,6 +106,26 @@ export class PrivateDocumentSessions implements DocumentSessions {
 
   providers(): string[] {
     return [...this.launches.keys()];
+  }
+
+  models(): ChatProviderModelsDto[] {
+    const catalog = this.catalog();
+    return this.providers().map((provider) => {
+      const known = catalog.find((entry) => entry.provider === provider);
+      const models = (known?.models ?? []).filter(({ id }) => ARGUMENT_VALUE.test(id));
+      return {
+        label: provider,
+        source: "default",
+        default_effort: null,
+        ...known,
+        provider,
+        models,
+        default_model:
+          known !== undefined && ARGUMENT_VALUE.test(known.default_model)
+            ? known.default_model
+            : (models[0]?.id ?? "default"),
+      };
+    });
   }
 
   activeCount(): number {
@@ -111,11 +149,16 @@ export class PrivateDocumentSessions implements DocumentSessions {
   ): Promise<string> {
     const launch = this.launches.get(provider);
     const request = { type: "document_request", ...input };
-    if (this.closed) throw new DocumentRunError("interrupted");
+    const signal = options?.signal;
+    if (this.closed || signal?.aborted) throw new DocumentRunError("interrupted");
     if (documentRequestBytes(input) >= DOCUMENT_REQUEST_LIMIT) {
       throw new DocumentRunError("too_large");
     }
-    if (launch === undefined || !this.hasCapacity()) throw new DocumentRunError("provider");
+    const args =
+      options?.model === undefined ? launch?.args : choiceArgs(options.model, options.effort);
+    if (launch === undefined || args === undefined || !this.hasCapacity()) {
+      throw new DocumentRunError("provider");
+    }
 
     const timeoutMs =
       options?.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)
@@ -125,7 +168,7 @@ export class PrivateDocumentSessions implements DocumentSessions {
     const process = this.launcher.launch({
       id,
       dir: null,
-      config: { mode: "document", ...launch, env: {} },
+      config: { mode: "document", command: launch.command, args, env: {} },
     });
     let interruption: DocumentFailure | undefined;
     let interrupt!: () => void;
@@ -142,6 +185,8 @@ export class PrivateDocumentSessions implements DocumentSessions {
       stopWith("interrupted");
       await stop();
     });
+    const cancel = () => stopWith("interrupted");
+    signal?.addEventListener("abort", cancel, { once: true });
     const deadline = setTimeout(() => stopWith("timeout"), timeoutMs);
     deadline.unref();
     let result: string | undefined;
@@ -185,6 +230,7 @@ export class PrivateDocumentSessions implements DocumentSessions {
       return result;
     } finally {
       clearTimeout(deadline);
+      signal?.removeEventListener("abort", cancel);
       try {
         await stop();
       } finally {
