@@ -6,6 +6,7 @@ import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNo
 import { NavLink, useLocation } from "react-router-dom";
 import {
   ApplierIcon,
+  ArenaIcon,
   AuditIcon,
   DashboardIcon,
   HistoryIcon,
@@ -35,6 +36,7 @@ function navPages(apps: readonly string[]): NavPage[] {
     { to: "/picks", label: "Picks", Icon: PicksIcon, daily: true },
     { to: "/work", label: "Work", Icon: WorkIcon, daily: true },
     { to: "/usage", label: "Usage", Icon: UsageIcon, daily: true, also: "/evaluations" },
+    { to: "/arena", label: "Arena", Icon: ArenaIcon },
     // Listed in /api/status only once Applier's migration has run.
     ...(apps.includes("applier") ? [{ to: "/applier", label: "Applier", Icon: ApplierIcon }] : []),
     { to: "/history", label: "History", Icon: HistoryIcon },

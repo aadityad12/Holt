@@ -246,3 +246,10 @@ All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and ag
 - `GET /api/arena/matches/:id` — get one match and all of its runs with measurements.
 - `POST /api/arena/matches/:id/cancel` — cancel a running match.
 - `GET /api/arena/results` — get grouped results and comparisons (optional `task_id` and `task_version` query filters).
+
+## Web pages (`web/src/arena/`)
+
+- `/arena` shows what the results say about one task, a chart, and the matches with the running one first. It names a winner only where the server's comparison does (`better_setup` on the pass rate, from 30 runs of each setup). Below that it says how many runs are missing.
+- `/arena/:id` shows one match: each setup's hidden-test results, cost, time and runs. It asks for new data while the match runs, and a running match can be cancelled.
+- `/arena/new` chooses the task, the setups and the runs for each, then shows the server's estimate. The match starts only from that second step, with the estimate's `estimate_hash`.
+- `/arena/setups/new` adds a setup: a model, its effort and extra instructions. Skill files, helper agents and new versions of a setup go through the API.

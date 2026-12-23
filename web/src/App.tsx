@@ -46,6 +46,7 @@ import { ChatPage } from "./components/ChatPage.js";
 import { EvaluationsPage } from "./components/EvaluationsPage.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
+import { ArenaPage } from "./arena/ArenaPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PrimaryNav } from "./components/PrimaryNav.js";
 import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./components/SessionRow.js";
@@ -1089,6 +1090,7 @@ function AppShell({
               path="/applier/*"
               element={<ApplierPage onUnauthorized={handleUnauthorized} />}
             />
+            <Route path="/arena/*" element={<ArenaPage onUnauthorized={handleUnauthorized} />} />
             <Route
               path="/usage"
               element={
