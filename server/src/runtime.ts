@@ -42,6 +42,7 @@ import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
 import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
 import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
+import { ChatAttachmentService } from "./chat/attachments.js";
 import { ChatModelRegistry } from "./chat/models.js";
 import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
@@ -532,12 +533,20 @@ export async function startServer(
     );
     const applier = Applier.open({ dataDir, db, sessions: documentSessions, audit });
     const chatModels = new ChatModelRegistry(db, providers);
+    const chatAttachments = new ChatAttachmentService({
+      db,
+      uploadsDir: join(dataDir, "uploads"),
+      agentctl: clones,
+      audit,
+      logger,
+    });
     const chat = new ChatService({
       db,
       launcher: chatLauncher,
       audit,
       approvals,
       models: chatModels,
+      attachments: chatAttachments,
       onModelChange: (sessionId) => {
         markExperimentSettingChanged(usageDb, sessionId);
       },
@@ -555,6 +564,7 @@ export async function startServer(
       runner: sessionRunner,
       chat,
       chatModels,
+      attachments: chatAttachments,
       taskKinds: config.evaluations.task_kinds,
       documentRunCount: () => documentSessions.activeCount(),
       arenaRunCount: () => arena?.activeRunCount() ?? 0,
@@ -592,6 +602,7 @@ export async function startServer(
       history,
       manager: sessions,
       agentctl: clones,
+      attachments: chatAttachments,
       runner: sessionRunner,
       pending: pendingStore,
       scout: scoutSync,

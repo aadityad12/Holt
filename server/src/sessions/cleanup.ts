@@ -17,6 +17,7 @@ import { rm } from "node:fs/promises";
 import {
   ACTIVE_SESSION_STATUSES,
   DEFAULT_TASK_KINDS,
+  formatAttachmentSize,
   type CleanupRequest,
   isActiveSessionStatus,
   slugOfKey,
@@ -25,6 +26,7 @@ import {
   type WorkspaceStatus,
 } from "@holt/shared";
 import type { AuditFn } from "../audit.js";
+import type { ChatAttachmentService } from "../chat/attachments.js";
 import { ChatStore } from "../chat/store.js";
 import type { Db } from "../db.js";
 import type { ActionDispatcher } from "../dispatch/dispatcher.js";
@@ -95,6 +97,7 @@ type StatusReport = WorkspaceStatus & { dirty_paths?: readonly string[] };
 
 interface PerformOptions {
   force: boolean;
+  deleteFiles: boolean;
   testsResult: CleanupRequest["tests_result"];
   taskKind: CleanupRequest["task_kind"];
   /** Another active session holds the project: leave the clone and the item alone. */
@@ -108,7 +111,11 @@ export interface SessionCleanupOptions {
   db: Db;
   history: HistoryStore;
   manager: Pick<SessionManager, "stop" | "holdRepo">;
-  agentctl: Pick<AgentctlRunner, "workspaceStatus" | "switchDefault" | "deleteScratch">;
+  agentctl: Pick<
+    AgentctlRunner,
+    "workspaceStatus" | "switchDefault" | "deleteScratch" | "deleteAttachments"
+  >;
+  attachments?: Pick<ChatAttachmentService, "deleteSessionAttachments" | "hasSessionAttachments">;
   runner: Pick<SessionRunner, "exportTranscript" | "deleteTranscript" | "stop">;
   pending: { hasUnfinished(key: string): boolean };
   scout: {
@@ -265,8 +272,8 @@ export class SessionCleanup {
   ): Promise<CleanupOutcome> {
     const id = row.id;
     const force = request.force === true;
-    if (request.deleteFiles === true) {
-      return this.refuse(row, context, 400, "file deletion applies only to general chats");
+    if (request.deleteFiles === true && row.kind !== "chat") {
+      return this.refuse(row, context, 400, "file deletion applies only to chats");
     }
     if (this.options.history.has(id)) {
       return this.refuse(row, context, 409, "this session was cleaned up already", force);
@@ -344,6 +351,7 @@ export class SessionCleanup {
 
       return await this.perform(current, status, context, {
         force,
+        deleteFiles: request.deleteFiles === true,
         shared,
         testsResult: request.tests_result,
         taskKind,
@@ -391,11 +399,16 @@ export class SessionCleanup {
     const events = new ChatStore(this.options.db).listTail(row.id, 16 * 1024 * 1024).events;
     const transcript = events
       .flatMap(({ event }) => {
-        if (event.type === "user_message")
-          return [
-            `You
-${event.text}`,
-          ];
+        if (event.type === "user_message") {
+          const files =
+            event.attachments !== undefined && event.attachments.length > 0
+              ? `\nAttachments: ${event.attachments
+                  .map((att) => `${att.name} (${formatAttachmentSize(att.size_bytes)})`)
+                  .join(", ")}`
+              : "";
+          const body = event.text !== "" ? `\n${event.text}` : "";
+          return [`You${files}${body}`];
+        }
         if (event.type === "assistant_text")
           return [
             `Assistant
@@ -431,6 +444,24 @@ ${event.text}`,
         return this.refuse(row, context, 409, "the chat runner is still shutting down");
       }
       if (result !== "deleted") throw new Error("chat cleanup is unavailable");
+      if (this.options.agentctl.deleteAttachments !== undefined) {
+        const attResult = await this.options.agentctl.deleteAttachments(
+          row.id,
+          request.deleteFiles === true,
+        );
+        if (attResult === "has_files") {
+          return this.refuse(
+            row,
+            context,
+            409,
+            "confirm deletion of the files in this chat's workspace",
+          );
+        }
+        if (attResult === "busy") {
+          return this.refuse(row, context, 409, "the chat runner is still shutting down");
+        }
+        if (attResult !== "deleted") throw new Error("chat attachment cleanup is unavailable");
+      }
       const history = this.options.db.transaction(() => {
         const latest = this.row(row.id);
         const entry = this.options.history.insert({
@@ -450,6 +481,8 @@ ${event.text}`,
         this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
         return entry;
       })();
+      await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
+      this.options.db.prepare("DELETE FROM chat_attachments WHERE session_id = ?").run(row.id);
       committed = true;
       this.options.audit({
         actor: context.actor,
@@ -637,6 +670,34 @@ ${event.text}`,
         }
       }
 
+      // Clean up any chat attachments through the broker before committing history.
+      if (row.kind === "chat" && this.options.agentctl.deleteAttachments !== undefined) {
+        try {
+          const attResult = await this.options.agentctl.deleteAttachments(
+            row.id,
+            options.deleteFiles || force,
+          );
+          if (attResult === "has_files") {
+            return this.refuse(
+              row,
+              context,
+              409,
+              "confirm deletion of the attached files for this chat",
+              force,
+            );
+          }
+          if (attResult === "busy") {
+            if (!force) {
+              return this.refuse(row, context, 409, "the chat runner is still shutting down");
+            }
+            warnings.push("chat attachments could not be removed while busy");
+          }
+        } catch (error) {
+          if (!force) return this.refuse(row, context, 502, messageOf(error));
+          warnings.push(warning("chat attachments not removed", error));
+        }
+      }
+
       const note = outcomeNote(force, archived !== null, switched, unpaired, warnings);
       const history = this.options.history.insert({
         sessionId: row.id,
@@ -656,6 +717,8 @@ ${event.text}`,
       // The chat events of the session (already cleaned of credentials) go with its clone.
       this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
       this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
+      await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
+      this.options.db.prepare("DELETE FROM chat_attachments WHERE session_id = ?").run(row.id);
       if (!keepRaw && row.kind !== "chat") {
         await this.options.runner.deleteTranscript(row.id).catch(() => undefined);
       }

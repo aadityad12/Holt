@@ -238,6 +238,24 @@ else
   fail "the chat broker may write general chat workspaces"
 fi
 expect_fail "holt cannot list general chat workspaces" as_holt ls "$CHAT_SCRATCH"
+CHAT_ATTACHMENTS=/srv/agent/chat-attachments
+if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_ATTACHMENTS" 2>/dev/null) == "directory 700 agent:agent" ]]; then
+  pass "chat attachments root is private"
+else
+  fail "chat attachments root is private"
+fi
+if [[ $(sudo systemctl show -p ReadWritePaths --value holt-chat) == *"$CHAT_ATTACHMENTS"* ]]; then
+  pass "the chat broker may write chat attachments"
+else
+  fail "the chat broker may write chat attachments"
+fi
+expect_fail "holt cannot list chat attachments" as_holt ls "$CHAT_ATTACHMENTS"
+if [[ $(sudo stat -c '%F %a %U:%G' /var/lib/holt/uploads 2>/dev/null) == "directory 700 holt:holt" ]]; then
+  pass "staged uploads folder is private"
+else
+  fail "staged uploads folder is private"
+fi
+expect_fail "agent cannot list staged uploads" as_agent ls /var/lib/holt/uploads
 expect_fail "holt cannot list the chat socket directory" as_holt ls /srv/holt/chat
 if sudo systemctl is-active --quiet holt-chat && [[ $(sudo systemctl show -p User --value holt-chat) == "agent" ]] && [[ $(sudo systemctl show -p ControlGroup --value holt-chat) != "$(sudo systemctl show -p ControlGroup --value holt)" ]]; then
   pass "chat broker is active in its own cgroup"

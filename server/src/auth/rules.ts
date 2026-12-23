@@ -50,6 +50,8 @@ declare module "fastify" {
     auditRefusals?: boolean;
     /** The session scopes this route accepts. The default is `["full"]`. */
     scopes?: readonly SessionScope[];
+    /** Accept `application/octet-stream` instead of `application/json` (file upload route only). */
+    acceptBinaryUpload?: boolean;
   }
 }
 
@@ -236,6 +238,11 @@ export function isBrowserDocumentNavigation(request: FastifyRequest): boolean {
 /** True when the Content-Type's media type is application/json (parameters such as charset allowed). */
 export function isJsonContentType(header: string | undefined): boolean {
   return header?.split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+
+/** True when the Content-Type's media type is application/octet-stream (raw file upload). */
+export function isOctetStreamContentType(header: string | undefined): boolean {
+  return header?.split(";")[0]?.trim().toLowerCase() === "application/octet-stream";
 }
 
 /** Refuses every request with 401. The default gate when no rules are configured. */
@@ -443,11 +450,11 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
 
   /** Step 4. Returns false when it answered the request. */
   const jsonBody = async (request: FastifyRequest, reply: FastifyReply): Promise<boolean> => {
-    if (
-      !isSafeMethod(request.method) &&
-      isApiRoute(request) &&
-      !isJsonContentType(request.headers["content-type"])
-    ) {
+    const acceptBinary = request.routeOptions.config?.acceptBinaryUpload === true;
+    const validType = acceptBinary
+      ? isOctetStreamContentType(request.headers["content-type"])
+      : isJsonContentType(request.headers["content-type"]);
+    if (!isSafeMethod(request.method) && isApiRoute(request) && !validType) {
       recordRouteRefusal(request, "content_type", "not_json");
       await reply.code(415).send({ error: "unsupported_media_type" });
       return false;

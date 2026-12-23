@@ -1,5 +1,10 @@
 import { z } from "zod";
 import { approvalSchema } from "./approvals.js";
+import {
+  CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE,
+  chatAttachmentSchema,
+  isAttachmentId,
+} from "./attachments.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 z.config({ jitless: true });
@@ -106,7 +111,11 @@ export const chatModelsResponseSchema = z.object({
 export type ChatModelsResponse = z.infer<typeof chatModelsResponseSchema>;
 
 export const chatEventSchema = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("user_message"), text: z.string() }),
+  z.strictObject({
+    type: z.literal("user_message"),
+    text: z.string(),
+    attachments: z.array(chatAttachmentSchema).max(CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE).optional(),
+  }),
   z.strictObject({
     type: z.literal("assistant_text"),
     text: z.string(),
@@ -257,6 +266,22 @@ export const chatClientMessageSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type ChatClientMessage = z.infer<typeof chatClientMessageSchema>;
+
+/** `POST /api/sessions/:id/messages`. */
+export const sendChatMessageRequestSchema = z
+  .strictObject({
+    text: z.string().max(CHAT_MAX_USER_MESSAGE_BYTES),
+    attachment_ids: z
+      .array(z.string().refine(isAttachmentId, { error: "must be a valid attachment id" }))
+      .max(CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE),
+  })
+  .refine((data) => new Set(data.attachment_ids).size === data.attachment_ids.length, {
+    error: "duplicate attachment id",
+  })
+  .refine((data) => data.text.trim() !== "" || data.attachment_ids.length > 0, {
+    error: "message text or at least one attachment is required",
+  });
+export type SendChatMessageRequest = z.infer<typeof sendChatMessageRequestSchema>;
 
 /** The path of a chat session's socket. */
 export function chatPath(sessionId: string): string {

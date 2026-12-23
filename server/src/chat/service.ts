@@ -38,6 +38,11 @@ import type { TmuxSessionInfo } from "../sessions/runner.js";
 import type { ViewerSink } from "../terminal/shared-terminal.js";
 import { ViewerRegistry, type ViewerHost, type ViewerLease } from "../terminal/viewers.js";
 import { redactText } from "../redact.js";
+import {
+  formatAttachmentsForAgent,
+  type ChatAttachmentService,
+  type StoredAttachmentRecord,
+} from "./attachments.js";
 import { buildHandoff } from "./handoff.js";
 import type { ChatModelRegistry } from "./models.js";
 import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
@@ -68,6 +73,8 @@ export interface ChatServiceOptions {
   sessions: ViewerHost & { get(id: string): SessionDto | undefined };
   /** Provider-neutral model catalog and preference store. */
   models?: ChatModelRegistry;
+  /** Staged and broker-stored file attachments for chat messages. */
+  attachments?: ChatAttachmentService;
   /**
    * Where a runner's request for permission is kept and answered (the owner's phone).
    * Without it a request is shown and nobody can answer it: the runner waits.
@@ -115,6 +122,15 @@ interface ActiveChoice {
   effort: ChatEffort | null;
 }
 
+interface QueuedMessage {
+  text: string;
+  attachments?: readonly StoredAttachmentRecord[];
+}
+
+export type SendMessageOutcome =
+  | { ok: true; queued: boolean }
+  | { ok: false; status: 400 | 404 | 409 | 413 | 429 | 502 | 503; error: string };
+
 interface Live {
   id: string;
   proc: ChatProcess;
@@ -129,7 +145,7 @@ interface Live {
   stopping: boolean;
   exitCode: number | null;
   turns: number;
-  queue: string[];
+  queue: QueuedMessage[];
   sinks: Map<string, ViewerSink>;
   mode: SessionMode;
   /** What the app of the session says of it, for an agent that joins later. */
@@ -151,7 +167,14 @@ interface Live {
   streamSent: string;
   streamTimer: ReturnType<typeof setTimeout> | undefined;
   /** The prompt that opens the session, until it has been sent. */
-  opening: { provider: string; prompt: string; label: string | undefined } | undefined;
+  opening:
+    | {
+        provider: string;
+        prompt: string;
+        label: string | undefined;
+        attachments?: readonly StoredAttachmentRecord[];
+      }
+    | undefined;
   /** The owner pressed Stop on this turn. */
   stopRequested: boolean;
 }
@@ -186,6 +209,11 @@ export class ChatService implements ChatBackend {
   /** The provider-neutral model registry, when configured. */
   get models(): ChatModelRegistry | undefined {
     return this.options.models;
+  }
+
+  /** The attachment service, when configured. */
+  get attachments(): ChatAttachmentService | undefined {
+    return this.options.attachments;
   }
 
   /** Sets the model and effort new chats start with. */
@@ -264,6 +292,9 @@ export class ChatService implements ChatBackend {
               prompt: request.initialPrompt,
               label:
                 request.general === true ? undefined : (request.initialPromptLabel ?? "Started"),
+              ...(request.initialAttachments !== undefined && request.initialAttachments.length > 0
+                ? { attachments: request.initialAttachments }
+                : {}),
             },
       stopRequested: false,
     };
@@ -349,7 +380,7 @@ export class ChatService implements ChatBackend {
       // A switch during startup may see the recorded first message in its handoff.
       // The opening itself supplies that text.
       live.handoff = null;
-      if (!this.send(live, prompt)) {
+      if (!this.send(live, prompt, opening.attachments)) {
         // A synchronous refusal means nothing was queued on the pipe.
         this.options.db
           .prepare(
@@ -361,7 +392,7 @@ export class ChatService implements ChatBackend {
       return;
     }
     this.record(live, { type: "note", text: opening.label });
-    this.send(live, prompt);
+    this.send(live, prompt, opening.attachments);
   }
 
   async stop(id: string): Promise<void> {
@@ -590,7 +621,7 @@ export class ChatService implements ChatBackend {
   }
 
   /** Cleans an event, stores it, sends it to the viewers and acts on what it means. */
-  private record(live: Live, raw: ChatEvent): void {
+  private record(live: Live, raw: ChatEvent): number | undefined {
     let enriched: ChatEvent = raw;
     if (raw.type === "assistant_text" || raw.type === "result" || raw.type === "error") {
       this.clearStreaming(live);
@@ -611,15 +642,17 @@ export class ChatService implements ChatBackend {
     let event = sanitizeEvent(enriched);
     if (event.type === "permission_request" && this.options.approvals !== undefined) {
       const named = this.request(live, raw, event);
-      if (named === undefined) return;
+      if (named === undefined) return undefined;
       event = named;
     }
     if (event.type === "result" && live.stopRequested) {
       live.stopRequested = false;
       this.record(live, { type: "note", text: "Stopped" });
     }
+    let storedSeq: number | undefined;
     try {
       const stored = this.store.append(live.id, event);
+      storedSeq = stored.seq;
       this.broadcast(live, { type: "event", event: stored });
     } catch (error) {
       // The event is lost to the history, but what it means still counts: a
@@ -666,6 +699,7 @@ export class ChatService implements ChatBackend {
       default:
         break;
     }
+    return storedSeq;
   }
 
   /**
@@ -746,9 +780,26 @@ export class ChatService implements ChatBackend {
     if (live !== undefined) this.broadcast(live, { type: "approval", approval: toDto(approval) });
   }
 
-  private dispatch(live: Live, text: string): void {
-    this.record(live, { type: "user_message", text });
-    this.send(live, text);
+  private dispatch(live: Live, item: QueuedMessage): void {
+    const dtos = item.attachments?.map((att) => ({
+      id: att.id,
+      name: att.name,
+      size_bytes: att.size_bytes,
+      media_type: att.media_type,
+      kind: att.kind,
+    }));
+    const seq = this.record(live, {
+      type: "user_message",
+      text: item.text,
+      ...(dtos !== undefined && dtos.length > 0 ? { attachments: dtos } : {}),
+    });
+    if (seq !== undefined && item.attachments !== undefined && item.attachments.length > 0) {
+      this.options.attachments?.markMessageSeq(
+        item.attachments.map((att) => att.id),
+        seq,
+      );
+    }
+    this.send(live, item.text, item.attachments);
   }
 
   /** `text` with the record a newly switched-to agent needs, if it needs one. */
@@ -764,19 +815,126 @@ export class ChatService implements ChatBackend {
       returning: handoff.after > 0,
       mode: live.mode,
       about: launch?.ok === true ? live.about?.(launch.kind) : undefined,
+      attachmentPath: (attachmentId) => this.options.attachments?.storedPathOf(live.id, attachmentId),
     });
     if (record === undefined) return text;
     // A slash command must still begin the message.
     return text.startsWith("/") ? `${text}\n\n${record}` : `${record}\n\n${text}`;
   }
 
-  private send(live: Live, text: string): boolean {
+  private send(
+    live: Live,
+    text: string,
+    attachments?: readonly StoredAttachmentRecord[],
+  ): boolean {
     live.working = true;
     live.state = "working";
     live.stopRequested = false;
-    const sent = live.proc.write({ type: "user_message", text: this.withHandoff(live, text) });
+    const body =
+      attachments !== undefined && attachments.length > 0
+        ? [formatAttachmentsForAgent(attachments), text].filter((part) => part !== "").join("\n\n")
+        : text;
+    const images = (attachments ?? [])
+      .filter((att) => att.kind === "image")
+      .map((att) => att.stored_path);
+    const sent = live.proc.write({
+      type: "user_message",
+      text: this.withHandoff(live, body),
+      ...(images.length > 0 ? { images } : {}),
+    });
     this.broadcastStatus(live);
     return sent;
+  }
+
+  /**
+   * Sends (or queues) a message with attached files in a running chat.
+   * Commits all files through the broker before sending so a message is never sent without its files.
+   */
+  async sendMessageWithAttachments(
+    sessionId: string,
+    text: string,
+    attachmentIds: readonly string[],
+    by: { actor: string; peer?: string | undefined },
+  ): Promise<SendMessageOutcome> {
+    if (!isSessionId(sessionId)) {
+      return { ok: false, status: 400, error: "bad session id" };
+    }
+    const bytes = Buffer.byteLength(text, "utf8");
+    if (bytes > CHAT_MAX_USER_MESSAGE_BYTES) {
+      return { ok: false, status: 413, error: "message is too large" };
+    }
+    if (text.trim() === "" && attachmentIds.length === 0) {
+      return { ok: false, status: 400, error: "message or attachment is required" };
+    }
+    const initial = this.live.get(sessionId);
+    if (initial === undefined) {
+      const session = this.options.sessions.get(sessionId);
+      if (session?.kind !== "chat") {
+        return { ok: false, status: 404, error: "no such chat session" };
+      }
+      return { ok: false, status: 409, error: "the chat is not running" };
+    }
+    if (initial.dead || initial.stopping) {
+      return { ok: false, status: 409, error: "the chat has ended" };
+    }
+
+    let attachments: StoredAttachmentRecord[] = [];
+    if (attachmentIds.length > 0) {
+      if (this.options.attachments === undefined) {
+        return { ok: false, status: 503, error: "attachments are not available" };
+      }
+      const committed = await this.options.attachments.commitForMessage(sessionId, attachmentIds);
+      if (!committed.ok) {
+        return committed;
+      }
+      attachments = committed.attachments;
+    }
+
+    const live = this.live.get(sessionId);
+    if (live === undefined || live.dead || live.stopping) {
+      return { ok: false, status: 409, error: "the chat has ended" };
+    }
+    const waiting =
+      live.working ||
+      live.switchingFrom !== null ||
+      !live.ready ||
+      live.opening !== undefined ||
+      live.queue.length > 0;
+    if (waiting && live.queue.length >= CHAT_MAX_QUEUED_MESSAGES) {
+      return { ok: false, status: 429, error: "Too many messages are waiting. Wait for the agent." };
+    }
+    const attachmentBytes = attachments.reduce((sum, att) => sum + att.size_bytes, 0);
+    this.options.audit({
+      actor: by.actor,
+      ...(by.peer === undefined ? {} : { peer: by.peer }),
+      action: "chat.message",
+      target: live.id,
+      result: "ok",
+      detail: {
+        session_id: live.id,
+        length: bytes,
+        ...(attachments.length > 0
+          ? { attachment_count: attachments.length, attachment_bytes: attachmentBytes }
+          : {}),
+      },
+    });
+    const item: QueuedMessage = {
+      text,
+      ...(attachments.length > 0 ? { attachments } : {}),
+    };
+    if (waiting) {
+      if (attachments.length > 0) {
+        this.options.attachments?.markMessageSeq(
+          attachments.map((att) => att.id),
+          -1,
+        );
+      }
+      live.queue.push(item);
+      this.broadcastStatus(live);
+      return { ok: true, queued: true };
+    }
+    this.dispatch(live, item);
+    return { ok: true, queued: false };
   }
 
   private exited(live: Live, code: number | null): void {
@@ -1034,10 +1192,10 @@ export class ChatService implements ChatBackend {
       detail: { session_id: live.id, length: bytes },
     });
     if (waiting) {
-      live.queue.push(message.text);
+      live.queue.push({ text: message.text });
       this.broadcastStatus(live);
     } else {
-      this.dispatch(live, message.text);
+      this.dispatch(live, { text: message.text });
     }
   }
 

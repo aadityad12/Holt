@@ -37,6 +37,7 @@ import {
 } from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
 import { sanitizeEvent, scrub } from "../chat/sanitize.js";
+import { AttachmentBindingError, type ChatAttachmentService } from "../chat/attachments.js";
 import { ChatStore } from "../chat/store.js";
 import type { ChatModelRegistry } from "../chat/models.js";
 import type { HoltConfig } from "../config.js";
@@ -133,6 +134,8 @@ export interface SessionManagerOptions {
   chat?: ChatBackend;
   /** Provider-neutral model catalog and preference store for chat sessions. */
   chatModels?: ChatModelRegistry;
+  /** Staged and broker-stored file attachments for chat sessions. */
+  attachments?: ChatAttachmentService;
   /** Configured evaluation task kinds for starting sessions. */
   taskKinds?: readonly string[];
   /** Prepares the clone and the `pair` dispatch (`WorkspaceManager.startWork`). */
@@ -315,6 +318,7 @@ export class SessionManager {
   private readonly tokens: SessionTokens;
   private ticking = false;
   private timer: NodeJS.Timeout | undefined;
+  private lastAttachmentSweep = 0;
 
   constructor(private readonly options: SessionManagerOptions) {
     this.contribDir = options.contribDir ?? DEFAULT_CONTRIB_DIR;
@@ -476,55 +480,80 @@ export class SessionManager {
     const resolved = models.resolveStartChoice(provider.name, request);
     if (!resolved.ok) return this.refuse(400, resolved.error, context);
 
+    const attachmentIds = request.attachment_ids ?? [];
+    if (attachmentIds.length > 0 && this.options.attachments === undefined) {
+      return this.refuse(503, "attachments are not available", context);
+    }
     const id = row?.id ?? this.newId();
     if (row !== undefined && row.pending_message === null) {
       return { ok: true, session: this.toDto(row) };
     }
     const db = this.options.db;
-    const reserved = db
-      .transaction(() => {
-        if (this.atCapacity()) return false;
-        models.saveLastChoice(resolved.choice);
-        if (row !== undefined) {
-          return (
-            db
-              .prepare(
-                "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
-                  "provider = ?, model = ?, effort = ? " +
-                  "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
-                  "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
-              )
-              .run(provider.name, resolved.choice.model, resolved.choice.effort, id, id).changes ===
-            1
+    let reserved: boolean;
+    try {
+      reserved = db
+        .transaction(() => {
+          if (this.atCapacity()) return false;
+          models.saveLastChoice(resolved.choice);
+          if (row !== undefined) {
+            return (
+              db
+                .prepare(
+                  "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
+                    "provider = ?, model = ?, effort = ? " +
+                    "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
+                    "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
+                )
+                .run(provider.name, resolved.choice.model, resolved.choice.effort, id, id)
+                .changes === 1
+            );
+          }
+          const line = request.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "";
+          const at = new Date(this.now()).toISOString();
+          db.prepare(
+            "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
+              "provider, model, effort, tmux_name, status, dir, started_at, started_by) " +
+              "VALUES (?, ?, ?, ?, 'draft', 'chat', ?, ?, ?, ?, 'starting', ?, ?, ?)",
+          ).run(
+            id,
+            storedTitle(line),
+            request.request_id,
+            request.message,
+            provider.name,
+            resolved.choice.model,
+            resolved.choice.effort,
+            id,
+            `${CHAT_SCRATCH_ROOT}/${id}`,
+            at,
+            context.actor,
           );
-        }
-        const line = request.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "";
-        const title = storedTitle(line);
-        const at = new Date(this.now()).toISOString();
-        db.prepare(
-          "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
-            "provider, model, effort, tmux_name, status, dir, started_at, started_by) " +
-            "VALUES (?, ?, ?, ?, 'draft', 'chat', ?, ?, ?, ?, 'starting', ?, ?, ?)",
-        ).run(
-          id,
-          title,
-          request.request_id,
-          request.message,
-          provider.name,
-          resolved.choice.model,
-          resolved.choice.effort,
-          id,
-          `${CHAT_SCRATCH_ROOT}/${id}`,
-          at,
-          context.actor,
-        );
-        new ChatStore(db, this.now).append(
-          id,
-          sanitizeEvent({ type: "user_message", text: request.message }),
-        );
-        return true;
-      })
-      .immediate();
+          const attached =
+            attachmentIds.length > 0
+              ? this.options.attachments!.bindToNewSessionInTx(id, attachmentIds)
+              : [];
+          if (line.trim() === "" && attached[0] !== undefined) {
+            db.prepare("UPDATE agent_sessions SET title = ? WHERE id = ?").run(
+              storedTitle(attached[0].name),
+              id,
+            );
+          }
+          new ChatStore(db, this.now).append(
+            id,
+            sanitizeEvent({
+              type: "user_message",
+              text: request.message,
+              ...(attached.length > 0 ? { attachments: attached } : {}),
+            }),
+          );
+          return true;
+        })
+        .immediate();
+    } catch (error) {
+      if (error instanceof AttachmentBindingError) {
+        return this.refuse(error.status, error.message, context);
+      }
+      throw error;
+    }
     if (!reserved) {
       return this.atCapacity()
         ? this.refuse(429, "the session limit has been reached", context)
@@ -540,6 +569,8 @@ export class SessionManager {
 
   private async startReservedGeneral(id: string, context: SessionContext): Promise<SessionOutcome> {
     try {
+      // Store all opening attachments through the broker before launching the runner.
+      await this.options.attachments?.storePendingForSession(id);
       await this.launch(id);
     } catch (error) {
       this.finish(id, "ended", "start_failed", null);
@@ -1068,7 +1099,14 @@ export class SessionManager {
           ...(pick === undefined
             ? {
                 general: true,
-                ...(row.pending_message === null ? {} : { initialPrompt: row.pending_message }),
+                ...(row.pending_message === null
+                  ? {}
+                  : {
+                      initialPrompt: row.pending_message,
+                      ...(this.options.attachments
+                        ? { initialAttachments: this.options.attachments.listOpeningAttachments(id) }
+                        : {}),
+                    }),
               }
             : {
                 ...(initialPrompt === undefined
@@ -1343,6 +1381,12 @@ export class SessionManager {
       await this.expireUnattended();
       await this.pollStatuses();
       await this.checkOwnClones();
+      if (this.options.attachments !== undefined && this.now() - this.lastAttachmentSweep >= 900_000) {
+        this.lastAttachmentSweep = this.now();
+        await this.options.attachments.sweepExpiredStaged().catch((error: unknown) => {
+          this.options.logger?.warn({ err: error }, "expired staged uploads were not removed");
+        });
+      }
     } finally {
       this.ticking = false;
     }
@@ -1557,6 +1601,9 @@ export class SessionManager {
     // Staging folders of an export an earlier run did not finish.
     await this.options.exporter.cleanup().catch((error: unknown) => {
       this.options.logger?.warn({ err: error }, "stale briefing staging folders were not removed");
+    });
+    await this.options.attachments?.sweepExpiredStaged().catch((error: unknown) => {
+      this.options.logger?.warn({ err: error }, "expired staged uploads were not removed");
     });
     const live = new Map((await this.options.runner.list()).map((info) => [info.name, info]));
     const known = new Set<string>();

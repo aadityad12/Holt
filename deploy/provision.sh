@@ -539,6 +539,7 @@ ensure_shared_clones() {
 step_folders() {
   ensure_dir /var/lib/holt holt holt 700
   ensure_dir /var/lib/holt/applier-context holt holt 700
+  ensure_dir /var/lib/holt/uploads holt holt 700
   ensure_dir /etc/holt root holt 750
   # agent may pass through /etc/holt, and never list it, to read tmux.conf. What
   # else is in it (the config, the credentials) is closed to agent by its own mode.
@@ -574,6 +575,7 @@ step_folders() {
   ensure_dir /srv/holt/tmux agent agent 700
   ensure_dir /srv/holt/chat agent agent 700
   ensure_dir /srv/agent/chat-workspaces agent agent 700
+  ensure_dir /srv/agent/chat-attachments agent agent 700
   ensure_dir /srv/holt/usage agent agent 700
   ensure_dir /srv/holt/arena-input holt agent 2750
   ensure_dir /srv/holt/arena-logs agent agent 700

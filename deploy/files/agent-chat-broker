@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import selectors
 import shutil
 import signal
@@ -18,9 +19,14 @@ import time
 
 ROOT = '/srv/agent/oss-contrib'
 SCRATCH_ROOT = '/srv/agent/chat-workspaces'
+ATTACHMENTS_ROOT = '/srv/agent/chat-attachments'
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+ATTACHMENT_NAME = re.compile(r'att_[0-9a-f]{24}\.[a-z0-9]{1,10}')
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 scratch_lock = threading.Condition()
 scratch_busy = set()
+att_busy = {}
+att_deleting = set()
 SOCKET_DIR = '/srv/holt/chat'
 NODE = '/usr/bin/node'
 RUNNER = '/usr/local/libexec/holt/agent-chat-runner'
@@ -100,6 +106,87 @@ def delete_scratch(root, name, confirmed):
         os.close(fd)
 
 
+def put_attachment(conn, root, name, filename, size):
+    if not isinstance(filename, str) or not ATTACHMENT_NAME.fullmatch(filename):
+        raise ValueError('bad attachment name')
+    if type(size) is not int or size < 1 or size > MAX_ATTACHMENT_BYTES:
+        raise ValueError('bad attachment size')
+    chat_fd = scratch_directory(root, name, create=True)
+    tmp_name = f'.tmp-{secrets.token_hex(8)}'
+    file_fd = None
+    try:
+        try:
+            os.stat(filename, dir_fd=chat_fd, follow_symlinks=False)
+            conn.sendall(b'exists\n')
+            return
+        except FileNotFoundError:
+            pass
+        file_fd = os.open(
+            tmp_name,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+            dir_fd=chat_fd,
+        )
+        conn.settimeout(60)
+        remaining = size
+        while remaining > 0:
+            chunk = conn.recv(min(65536, remaining))
+            if not chunk:
+                raise ValueError('truncated attachment')
+            view = memoryview(chunk)
+            while view:
+                view = view[os.write(file_fd, view):]
+            remaining -= len(chunk)
+        os.fchmod(file_fd, 0o400)
+        os.close(file_fd)
+        file_fd = None
+        try:
+            os.link(tmp_name, filename, src_dir_fd=chat_fd, dst_dir_fd=chat_fd)
+        except FileExistsError:
+            conn.sendall(b'exists\n')
+            return
+        conn.sendall(b'stored\n')
+    finally:
+        if file_fd is not None:
+            try: os.close(file_fd)
+            except OSError: pass
+        try: os.unlink(tmp_name, dir_fd=chat_fd)
+        except OSError: pass
+        os.close(chat_fd)
+
+
+def get_attachment(conn, root, name, filename):
+    if not isinstance(filename, str) or not ATTACHMENT_NAME.fullmatch(filename):
+        raise ValueError('bad attachment name')
+    try:
+        chat_fd = scratch_directory(root, name, create=False)
+    except FileNotFoundError:
+        conn.sendall(b'{"ok":false,"error":"not_found"}\n')
+        return
+    file_fd = None
+    try:
+        try:
+            file_fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=chat_fd)
+        except FileNotFoundError:
+            conn.sendall(b'{"ok":false,"error":"not_found"}\n')
+            return
+        info = os.fstat(file_fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_size < 1 or info.st_size > MAX_ATTACHMENT_BYTES:
+            raise ValueError('unsafe attachment file')
+        conn.sendall((json.dumps({'ok': True, 'size': info.st_size}) + '\n').encode())
+        remaining = info.st_size
+        while remaining > 0:
+            chunk = os.read(file_fd, min(65536, remaining))
+            if not chunk:
+                raise ValueError('short attachment read')
+            conn.sendall(chunk)
+            remaining -= len(chunk)
+    finally:
+        if file_fd is not None:
+            os.close(file_fd)
+        os.close(chat_fd)
+
+
 def handle(conn):
     proc = None
     fd = None
@@ -107,6 +194,7 @@ def handle(conn):
     workspace = None
     scratch_root = None
     locked_id = None
+    att_locked_id = None
     try:
         header = b''
         while not header.endswith(b'\n') and len(header) < 4096:
@@ -122,6 +210,46 @@ def handle(conn):
             arena.handle(conn, msg['session_id'])
             return
         name = msg['session_id']
+        if set(msg) == {'session_id', 'put_attachment', 'size'}:
+            with scratch_lock:
+                if name in att_deleting:
+                    return
+                att_busy[name] = att_busy.get(name, 0) + 1
+                att_locked_id = name
+            att_root = os.open(ATTACHMENTS_ROOT, DIRECTORY_FLAGS)
+            try:
+                private_directory(att_root)
+                put_attachment(conn, att_root, name, msg['put_attachment'], msg['size'])
+            finally:
+                os.close(att_root)
+            return
+        if set(msg) == {'session_id', 'get_attachment'}:
+            att_root = os.open(ATTACHMENTS_ROOT, DIRECTORY_FLAGS)
+            try:
+                private_directory(att_root)
+                get_attachment(conn, att_root, name, msg['get_attachment'])
+            finally:
+                os.close(att_root)
+            return
+        if set(msg) == {'session_id', 'delete_attachments'} and type(msg['delete_attachments']) is bool:
+            with scratch_lock:
+                if name in scratch_busy or att_busy.get(name, 0) > 0 or name in att_deleting:
+                    conn.sendall(b'busy\n')
+                    return
+                att_deleting.add(name)
+                scratch_busy.add(name)
+                locked_id = name
+            try:
+                att_root = os.open(ATTACHMENTS_ROOT, DIRECTORY_FLAGS)
+                try:
+                    private_directory(att_root)
+                    conn.sendall(delete_scratch(att_root, name, msg['delete_attachments']))
+                finally:
+                    os.close(att_root)
+            finally:
+                with scratch_lock:
+                    att_deleting.discard(name)
+            return
         scratch = set(msg) == {'session_id', 'scratch'} and msg['scratch'] is True
         removing = set(msg) == {'session_id', 'delete_scratch'} and type(msg['delete_scratch']) is bool
         if scratch or removing:
@@ -143,6 +271,12 @@ def handle(conn):
         elif set(msg) != {'session_id', 'dir'}:
             raise ValueError('bad request')
         private = 'dir' in msg and msg['dir'] is None
+        if not private and locked_id is None:
+            with scratch_lock:
+                if not scratch_lock.wait_for(lambda: name not in scratch_busy, timeout=2):
+                    return
+                scratch_busy.add(name)
+                locked_id = name
         runner = DOCUMENT_RUNNER if private else RUNNER
         needed = [runner]
         if not private:
@@ -160,6 +294,8 @@ def handle(conn):
             fd = scratch_directory(scratch_root, name, create=True) if scratch else checked_directory(msg.get('dir'))
             cwd, fds = f'/proc/self/fd/{fd}', (fd,)
         env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'DISABLE_AUTOUPDATER': '1', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
+        if not private:
+            env['HOLT_ATTACHMENTS_DIR'] = f'{ATTACHMENTS_ROOT}/{name}'
         if scratch:
             env['HOLT_GENERAL_CHAT'] = '1'
         proc = subprocess.Popen([NODE, '--experimental-detect-module', runner], cwd=cwd, pass_fds=fds, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -198,6 +334,14 @@ def handle(conn):
                 try: os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError: pass
             proc.wait()
+        if att_locked_id is not None:
+            with scratch_lock:
+                left = att_busy.get(att_locked_id, 1) - 1
+                if left > 0:
+                    att_busy[att_locked_id] = left
+                else:
+                    att_busy.pop(att_locked_id, None)
+                scratch_lock.notify_all()
         if locked_id is not None:
             if scratch_root is not None: os.close(scratch_root)
             with scratch_lock:

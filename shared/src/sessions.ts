@@ -6,6 +6,10 @@ import {
   sessionExperimentSchema,
   testsResultSchema,
 } from "./evaluations.js";
+import {
+  CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE,
+  isAttachmentId,
+} from "./attachments.js";
 import { CHAT_MAX_USER_MESSAGE_BYTES, chatEffortSchema, isSafeModelName } from "./events.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
@@ -135,17 +139,29 @@ export const startPickSessionRequestSchema = z.strictObject({
 export const SESSION_TITLE_LIMIT = 120;
 export const sessionTitleSchema = z.string().trim().min(1).max(SESSION_TITLE_LIMIT);
 
-export const startGeneralChatRequestSchema = z.strictObject({
-  source: z.literal("general"),
-  request_id: z.uuid(),
-  provider: z.string().refine(isProviderName),
-  model: z.string().refine(isSafeModelName),
-  effort: chatEffortSchema.nullable(),
-  message: z
-    .string()
-    .max(CHAT_MAX_USER_MESSAGE_BYTES)
-    .refine((text) => text.trim() !== ""),
-});
+export const startGeneralChatRequestSchema = z
+  .strictObject({
+    source: z.literal("general"),
+    request_id: z.uuid(),
+    provider: z.string().refine(isProviderName),
+    model: z.string().refine(isSafeModelName),
+    effort: chatEffortSchema.nullable(),
+    message: z.string().max(CHAT_MAX_USER_MESSAGE_BYTES),
+    attachment_ids: z
+      .array(z.string().refine(isAttachmentId, { error: "must be a valid attachment id" }))
+      .max(CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE)
+      .optional(),
+  })
+  .refine(
+    (data) =>
+      data.attachment_ids === undefined ||
+      new Set(data.attachment_ids).size === data.attachment_ids.length,
+    { error: "duplicate attachment id" },
+  )
+  .refine(
+    (data) => data.message.trim() !== "" || (data.attachment_ids?.length ?? 0) > 0,
+    { error: "message or attachment is required" },
+  );
 
 export const startSessionRequestSchema = z.discriminatedUnion("source", [
   startPickSessionRequestSchema,

@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionDto, WorkspaceStatus } from "@holt/shared";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
+import { Readable } from "node:stream";
 import { vi } from "vitest";
 import type { AuditRow } from "../src/audit.js";
 import type { HoltConfig } from "../src/config.js";
@@ -126,8 +127,32 @@ export const CLEAN: WorkspaceStatus = {
 export function fakeClones(initial: Partial<WorkspaceStatus> & { dirty_paths?: string[] } = {}) {
   const state = { status: { ...CLEAN, ...initial } };
   const commands: string[][] = [];
+  const attachments = new Map<string, Buffer>();
   const runner = {
     deleteScratch: vi.fn<NonNullable<AgentctlRunner["deleteScratch"]>>(async () => "deleted"),
+    putAttachment: vi.fn<NonNullable<AgentctlRunner["putAttachment"]>>(
+      async (sessionId, storedName, sourcePath) => {
+        const key = `${sessionId}/${storedName}`;
+        if (attachments.has(key)) return "exists";
+        attachments.set(key, readFileSync(sourcePath));
+        return "stored";
+      },
+    ),
+    getAttachment: vi.fn<NonNullable<AgentctlRunner["getAttachment"]>>(
+      async (sessionId, storedName) => {
+        const data = attachments.get(`${sessionId}/${storedName}`);
+        return data === undefined ? undefined : Readable.from([data]);
+      },
+    ),
+    deleteAttachments: vi.fn<NonNullable<AgentctlRunner["deleteAttachments"]>>(
+      async (sessionId, confirmed) => {
+        const keys = [...attachments.keys()].filter((k) => k.startsWith(`${sessionId}/`));
+        if (keys.length === 0) return "deleted";
+        if (!confirmed) return "has_files";
+        for (const key of keys) attachments.delete(key);
+        return "deleted";
+      },
+    ),
     clone: vi.fn<AgentctlRunner["clone"]>(async () => "cloned"),
     workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) => {
       commands.push(["workspace-status", repo]);
@@ -140,6 +165,7 @@ export function fakeClones(initial: Partial<WorkspaceStatus> & { dirty_paths?: s
       commands.push(["switch-default", dir]);
     }),
     commands,
+    attachments,
   };
   return { runner, state };
 }

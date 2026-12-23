@@ -24,6 +24,7 @@ import {
   GRACE_MS,
   MODEL_RE,
   plain,
+  safeImagePaths,
   stderrTail,
   validateChoice,
 } from "./chat-common.mjs";
@@ -416,17 +417,22 @@ export function createCodexDriver(config, host, paths = {}) {
       .then(endCommands);
   };
 
+  const buildInput = (text, images) => [
+    { type: "text", text, text_elements: [] },
+    ...safeImagePaths(images, config.attachmentsDir).map((path) => ({ type: "localImage", path })),
+  ];
+
   /** Tells the agent something in the middle of its turn: why it was refused. */
-  const steer = (text) => {
+  const steer = (text, images) => {
     if (turn?.id === undefined) return;
     rpc("turn/steer", {
       threadId,
       expectedTurnId: turn.id,
-      input: [{ type: "text", text, text_elements: [] }],
+      input: buildInput(text, images),
     }).catch(() => undefined);
   };
 
-  const startTurn = (text) => {
+  const startTurn = (text, images) => {
     const active = { started: Date.now() };
     turn = active;
     emit({ type: "status", state: "working" });
@@ -434,7 +440,7 @@ export function createCodexDriver(config, host, paths = {}) {
     const effort = currentEffort();
     rpc("turn/start", {
       threadId,
-      input: [{ type: "text", text, text_elements: [] }],
+      input: buildInput(text, images),
       cwd,
       approvalPolicy: approvalPolicyOf(config.mode),
       approvalsReviewer: "user",
@@ -886,8 +892,8 @@ export function createCodexDriver(config, host, paths = {}) {
     }
     if (msg?.type === "user_message" && typeof msg.text === "string") {
       if (!ready) early.push(msg);
-      else if (turn === undefined) startTurn(msg.text);
-      else steer(msg.text);
+      else if (turn === undefined) startTurn(msg.text, msg.images);
+      else steer(msg.text, msg.images);
       return;
     }
     if (msg?.type === "cancel") {

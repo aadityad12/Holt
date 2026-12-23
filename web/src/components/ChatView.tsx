@@ -29,9 +29,16 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { ApiResponseError, postChatMessage, UnauthorizedError } from "../api.js";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
 import { ApprovalCard } from "./ApprovalCard.js";
+import {
+  AttachButton,
+  AttachmentList,
+  MessageAttachments,
+  useAttachments,
+} from "./AttachmentComposer.js";
 import { DiffView } from "./DiffView.js";
 import {
   CheckIcon,
@@ -269,7 +276,10 @@ function EventRow({
     case "user_message":
       return (
         <div className="chat-row-user">
-          <div className="chat-bubble-user">{event.text}</div>
+          <div className="chat-bubble-user">
+            <MessageAttachments attachments={event.attachments} />
+            {event.text !== "" ? <div className="chat-bubble-text">{event.text}</div> : null}
+          </div>
         </div>
       );
     case "assistant_text":
@@ -370,6 +380,7 @@ export function ChatView({
   const [shown, setShown] = useState<Shown>("connecting");
   const [retryIn, setRetryIn] = useState<number | undefined>(undefined);
   const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState("");
   const [away, setAway] = useState(false);
   const connection = useRef<ChatConnection | undefined>(undefined);
@@ -380,6 +391,14 @@ export function ChatView({
   // The latest callbacks, so the socket is made once.
   const callbacks = useRef({ onStatus, onUnauthorized, onLiveState });
   callbacks.current = { onStatus, onUnauthorized, onLiveState };
+  const unauthorized = useCallback(() => callbacks.current.onUnauthorized?.(), []);
+  const connected = shown === "connected";
+  const ended = shown === "disconnected" || agent === "ended" || agent === "error";
+  const attachments = useAttachments({
+    sessionId,
+    disabled: !connected || ended || sending,
+    onUnauthorized: unauthorized,
+  });
 
   useEffect(() => {
     callbacks.current.onLiveState?.({ agent, connection: shown });
@@ -504,7 +523,6 @@ export function ChatView({
   const blocks = useMemo(() => toBlocks(toItems(events)), [events]);
   const modelState = liveModelState ?? initialModelState;
   const providers = useMemo(() => modelState?.providers ?? [], [modelState]);
-  const unauthorized = useCallback(() => callbacks.current.onUnauthorized?.(), []);
   const approvalProps = useMemo<Approvals>(
     () => ({
       byId: approvals,
@@ -515,8 +533,6 @@ export function ChatView({
     [approvals, unauthorized],
   );
   // True once the history has arrived: the server takes nothing before that.
-  const connected = shown === "connected";
-  const ended = shown === "disconnected" || agent === "ended" || agent === "error";
   const working = agent === "working" || agent === "waiting";
   const tooBig = textBytes(draft) > CHAT_MAX_USER_MESSAGE_BYTES;
   const choice = modelState?.pending ?? modelState?.active;
@@ -526,17 +542,66 @@ export function ChatView({
     providers,
     modelState?.active.provider,
   );
+  const canSend =
+    connected &&
+    !ended &&
+    !sending &&
+    !tooBig &&
+    !attachments.hasFailed &&
+    (draft.trim() !== "" || attachments.items.length > 0);
 
   const send = (event?: FormEvent): void => {
     event?.preventDefault();
     const text = draft.trim();
-    if (text === "" || tooBig || !connected || ended) return;
-    if (connection.current?.send({ type: "user_message", text }) === true) {
-      setDraft("");
-      setProblem("");
-      follow.current = true;
-      setAway(false);
+    if (!canSend) return;
+    if (attachments.items.length === 0) {
+      if (text === "") return;
+      if (connection.current?.send({ type: "user_message", text }) === true) {
+        setDraft("");
+        setProblem("");
+        follow.current = true;
+        setAway(false);
+      }
+      return;
     }
+    setSending(true);
+    setProblem("");
+    void (async () => {
+      const uploaded = await attachments.waitForUploads();
+      if (!uploaded.ok) {
+        setSending(false);
+        setProblem(uploaded.reason);
+        return;
+      }
+      if (text === "" && uploaded.ids.length === 0) {
+        setSending(false);
+        return;
+      }
+      try {
+        await postChatMessage(
+          sessionId,
+          { text, attachment_ids: uploaded.ids },
+          { onUnauthorized: unauthorized },
+        );
+        setDraft("");
+        attachments.clear();
+        setProblem("");
+        setSending(false);
+        follow.current = true;
+        setAway(false);
+      } catch (failure: unknown) {
+        if (failure instanceof UnauthorizedError) {
+          unauthorized();
+          return;
+        }
+        setSending(false);
+        setProblem(
+          failure instanceof ApiResponseError && failure.detail
+            ? failure.detail
+            : "That message could not be sent.",
+        );
+      }
+    })();
   };
 
   const select = (next: ChatModelChoice): void => {
@@ -680,18 +745,34 @@ export function ChatView({
               This chat has ended.
             </p>
           ) : (
-            <div className="chat-composer-box">
+            <div
+              className="chat-composer-box"
+              data-drag-over={attachments.dragOver ? "true" : undefined}
+              onDragEnter={attachments.onDragEnter}
+              onDragOver={attachments.onDragOver}
+              onDragLeave={attachments.onDragLeave}
+              onDrop={attachments.onDrop}
+            >
+              <AttachmentList
+                items={attachments.items}
+                limitNote={attachments.limitNote}
+                disabled={sending}
+                onRemove={attachments.remove}
+              />
               <textarea
                 ref={input}
                 className="chat-input"
                 aria-label="Message"
                 rows={1}
                 value={draft}
+                readOnly={sending}
                 placeholder={working ? "Queue a message…" : "Message the agent…"}
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={onKeyDown}
+                onPaste={attachments.onPaste}
               />
               <div className="chat-composer-bar">
+                <AttachButton disabled={!connected || sending} onFiles={attachments.addFiles} />
                 {modelState !== null && choice !== undefined ? (
                   <ModelPicker
                     providers={providers}
@@ -720,9 +801,9 @@ export function ChatView({
                   <button
                     type="submit"
                     className="chat-round chat-send"
-                    aria-label={working ? "Queue" : "Send"}
-                    title={working ? "Queue for the next turn" : "Send"}
-                    disabled={!connected || draft.trim() === "" || tooBig}
+                    aria-label={sending ? "Sending" : working ? "Queue" : "Send"}
+                    title={sending ? "Sending…" : working ? "Queue for the next turn" : "Send"}
+                    disabled={!canSend}
                   >
                     <SendIcon />
                   </button>

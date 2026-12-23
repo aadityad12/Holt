@@ -15,6 +15,39 @@ export const CAP = 65536;
 export const GRACE_MS = 500;
 export const STDERR_KEEP = 1024;
 
+const ATTACHMENTS_DIR_RE = /^\/[A-Za-z0-9_./-]{1,255}\/holt-[0-9a-f]{8}$/;
+const RASTER_ATTACHMENT_RE = /^att_[0-9a-f]{24}\.(?:png|jpg|gif|webp)$/;
+
+/**
+ * Checks the broker-supplied per-chat attachments folder path. No `..`, no glob characters,
+ * and it must end in the session's id when one is given.
+ * @param {unknown} dir @param {unknown} [sessionId] @returns {string | undefined}
+ */
+export function validAttachmentsDir(dir, sessionId) {
+  if (typeof dir !== "string" || !ATTACHMENTS_DIR_RE.test(dir) || dir.split("/").includes(".."))
+    return undefined;
+  if (typeof sessionId === "string" && sessionId !== "" && !dir.endsWith(`/${sessionId}`))
+    return undefined;
+  return dir;
+}
+
+/**
+ * Filters native image paths to checked raster attachments inside this chat's folder.
+ * @param {unknown} images @param {unknown} attachmentsDir @returns {string[]}
+ */
+export function safeImagePaths(images, attachmentsDir) {
+  if (!Array.isArray(images) || validAttachmentsDir(attachmentsDir) === undefined) return [];
+  const prefix = `${/** @type {string} */ (attachmentsDir)}/`;
+  /** @type {string[]} */
+  const out = [];
+  for (const path of images.slice(0, 10)) {
+    if (typeof path !== "string" || !path.startsWith(prefix)) continue;
+    const base = path.slice(prefix.length);
+    if (RASTER_ATTACHMENT_RE.test(base)) out.push(path);
+  }
+  return out;
+}
+
 /**
  * Which CLI a command is, or undefined. The command's own name decides, never
  * anything else the config says.

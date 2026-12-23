@@ -834,6 +834,235 @@ a.chat-key:hover {
   border-color: var(--blue);
 }
 
+.chat-composer-box[data-drag-over="true"] {
+  border-color: var(--blue);
+  border-style: dashed;
+  background: var(--surface-alt);
+}
+
+/* Attachments in composer and messages ------------------------------------- */
+
+.chat-attach-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.625rem;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chat-attach-btn:hover:not(:disabled) {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.chat-attach-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-attachments-wrap {
+  margin-bottom: 0.375rem;
+  padding: 0 0.25rem;
+}
+
+.chat-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.3125rem 0.375rem 0.3125rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.625rem;
+  background: var(--surface-alt);
+  color: var(--ink);
+  font-size: 0.75rem;
+  line-height: 1.3;
+}
+
+.chat-attachment-chip[data-state="failed"] {
+  border-color: var(--red);
+  background: var(--red-bg);
+}
+
+.chat-attachment-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  color: var(--muted);
+}
+
+.chat-attachment-chip[data-state="failed"] .chat-attachment-icon {
+  color: var(--red);
+}
+
+.chat-attachment-spinner {
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--line);
+  border-top-color: var(--blue);
+  border-radius: 999px;
+  animation: chat-spin 0.8s linear infinite;
+}
+
+.chat-attachment-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 14rem;
+}
+
+.chat-attachment-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-attachment-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.375rem;
+  color: var(--muted);
+  font-size: 0.6875rem;
+}
+
+.chat-attachment-status {
+  color: var(--blue);
+}
+
+.chat-attachment-error {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+.chat-attachment-remove {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chat-attachment-remove:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.chat-attachment-remove:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-attachment-note {
+  margin: 0.25rem 0 0;
+  color: var(--red);
+  font-size: 0.75rem;
+}
+
+.chat-msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0 0 0.375rem;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-msg-attachments:last-child {
+  margin-bottom: 0;
+}
+
+.chat-msg-attachment-item {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.chat-msg-attachment {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.625rem;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.8125rem;
+  line-height: 1.3;
+  text-decoration: none;
+}
+
+.chat-msg-attachment:hover {
+  border-color: var(--blue);
+}
+
+.chat-msg-attachment-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.chat-msg-attachment-thumb {
+  flex: none;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 0.375rem;
+  object-fit: cover;
+  background: var(--surface-alt);
+}
+
+.chat-msg-attachment-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chat-msg-attachment-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-msg-attachment-size {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.chat-bubble-text {
+  white-space: pre-wrap;
+}
+
 .chat-composer .chat-input,
 .new-chat-composer .chat-input {
   display: block;

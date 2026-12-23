@@ -17,13 +17,14 @@ import {
   RESUME_ID_RE,
   stderrTail,
   validateChoice,
+  validAttachmentsDir,
 } from "./chat-common.mjs";
 
 /** A control request the CLI has not answered by then counts as one it cannot do. */
 const CONTROL_TIMEOUT_MS = 20_000;
 // Flags that decide permissions, session identity or the I/O format: only this file may set them.
 export const OWNED =
-  /^(?:-p|-r|-c|--print|--resume|--continue|--fork-session|--session-id|--include-partial-messages|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--settings|--bare|--setting-sources)(?:=|$)/;
+  /^(?:-p|-r|-c|--print|--resume|--continue|--fork-session|--session-id|--include-partial-messages|--input-format|--output-format|--permission-mode|--permission-prompts|--permission-prompt-tool|--dangerously-skip-permissions|--allow-dangerously-skip-permissions|--allowed-?[tT]ools|--disallowed-?[tT]ools|--tools|--add-dir|--settings|--bare|--setting-sources)(?:=|$)/;
 
 /** Why the arguments of `[providers.<name>]` may not go to claude, or undefined. */
 export function argsProblem(args) {
@@ -69,6 +70,13 @@ export function buildArgs(config, run = {}) {
   ];
   if (config.general === true) args.push("--disable-slash-commands");
   if (config.mode === "own") args.push("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit");
+  const attachmentsDir = validAttachmentsDir(config.attachmentsDir);
+  if (config.mode === "draft" && attachmentsDir !== undefined) {
+    // Narrow read-only permission for this chat's private attachments folder only.
+    // Double leading slash (`//`) is Claude Code's root-anchored absolute path pattern;
+    // unlike `--add-dir`, it grants no write or edit access under `acceptEdits`.
+    args.push("--allowedTools", `Read(/${attachmentsDir}/**)`);
+  }
   const model = "model" in run ? run.model : config.model;
   const effort = "effort" in run ? run.effort : config.effort;
   let extra = config.args ?? [];
