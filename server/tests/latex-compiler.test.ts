@@ -175,7 +175,10 @@ describe.skipIf(live === undefined)("the real compiler", () => {
       `\\section{Test}\n\\cvItemsStart\n\\cvItem{${escapeLatex(text)}}\n\\cvItemsEnd`,
     );
     expect(built).toMatchObject({ ok: true });
-    expect(built.ok && (await compiler.compile(built.source))).toMatchObject({ ok: true, pages: 1 });
+    expect(built.ok && (await compiler.compile(built.source))).toMatchObject({
+      ok: true,
+      pages: 1,
+    });
   }, 60_000);
 
   it("names the line of an error", async () => {

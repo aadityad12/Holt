@@ -134,11 +134,13 @@ const SETS_LAYOUT =
 /** Commands a bare length may follow, as in `\\vskip 5pt` or `\\parindent=0pt`. */
 const TAKES_LENGTH =
   /^(?:[vh]skip|m?kern|raise|lower|move(?:left|right)|[vh]size|[a-z]+(?:skip|indent|width|height|margin|sep|depth|offset))$/;
-const LENGTH = /^\s*=?\s*-?(?:\d+\.?\d*|\.\d+)\s*(?:pt|em|ex|in|cm|mm|bp|pc|sp|fill?l?)(?![A-Za-z])/;
+const LENGTH =
+  /^\s*=?\s*-?(?:\d+\.?\d*|\.\d+)\s*(?:pt|em|ex|in|cm|mm|bp|pc|sp|fill?l?)(?![A-Za-z])/;
 
 function lineAt(text: string, index: number): number {
   let line = 1;
-  for (let at = text.indexOf("\n"); at >= 0 && at < index; at = text.indexOf("\n", at + 1)) line += 1;
+  for (let at = text.indexOf("\n"); at >= 0 && at < index; at = text.indexOf("\n", at + 1))
+    line += 1;
   return line;
 }
 
@@ -159,7 +161,7 @@ function next(text: string, index: number): number {
 /** `text` with every comment blanked out, so that positions stay the same. */
 function withoutComments(text: string): string {
   let out = "";
-  for (let at = 0; at < text.length; ) {
+  for (let at = 0; at < text.length;) {
     const end = next(text, at);
     out += text[at] === "%" ? " ".repeat(end - at) : text.slice(at, end);
     at = end;
@@ -244,7 +246,8 @@ export function templateCommands(layout: string): TemplateCommand[] {
 }
 
 function templateEnvironments(layout: string): Set<string> {
-  const pattern = /\\(?:(?:re)?newenvironment|(?:New|Renew)DocumentEnvironment)\s*\*?\s*\{([A-Za-z]+\*?)\}/g;
+  const pattern =
+    /\\(?:(?:re)?newenvironment|(?:New|Renew)DocumentEnvironment)\s*\*?\s*\{([A-Za-z]+\*?)\}/g;
   return new Set([...withoutComments(layout).matchAll(pattern)].map(([, name]) => name ?? ""));
 }
 
@@ -252,9 +255,7 @@ function templateEnvironments(layout: string): Set<string> {
 export function checkTemplate(source: string): TemplateProblem[] {
   const parts = splitDocument(source);
   if (parts === undefined) {
-    return [
-      { line: null, message: "The document needs \\begin{document} and \\end{document}." },
-    ];
+    return [{ line: null, message: "The document needs \\begin{document} and \\end{document}." }];
   }
   if (!/\\documentclass(?![A-Za-z])/.test(withoutComments(parts.layout))) {
     return [{ line: null, message: "The document needs a \\documentclass line." }];
@@ -305,7 +306,12 @@ function layoutUses(content: string): Map<string, number> {
   for (let at = 0; at < text.length; at = next(text, at)) {
     if (text[at] !== "\\") continue;
     const name = text.slice(at + 1, next(text, at));
-    const { key } = layoutUse(text, at, name, name === "begin" ? environmentName(text, at) : undefined);
+    const { key } = layoutUse(
+      text,
+      at,
+      name,
+      name === "begin" ? environmentName(text, at) : undefined,
+    );
     uses.set(key, (uses.get(key) ?? 0) + 1);
   }
   return uses;
@@ -424,7 +430,7 @@ function checkContent(
     else open.push({ kind: "$", name: "$", index });
   };
 
-  for (let at = 0; at < text.length && problems.length < MAX_PROBLEMS; ) {
+  for (let at = 0; at < text.length && problems.length < MAX_PROBLEMS;) {
     const char = text[at] ?? "";
     const end = next(text, at);
     if (open.length > MAX_DEPTH) {
@@ -522,7 +528,10 @@ function checkContent(
       else checkLink(start, close);
     } else if (name === "(" || name === ")") {
       toggleMath(at);
-    } else if (!TEXT_COMMANDS.has(name) || (name === "\\" && /^\s*[*[]/.test(text.slice(end, end + 20)))) {
+    } else if (
+      !TEXT_COMMANDS.has(name) ||
+      (name === "\\" && /^\s*[*[]/.test(text.slice(end, end + 20)))
+    ) {
       at = useLayout(at, name);
       continue;
     }
@@ -531,7 +540,12 @@ function checkContent(
 
   for (const { kind, name, index } of open) {
     if (problems.length >= MAX_PROBLEMS) break;
-    report(index, kind === "env" ? `\\begin{${name.slice(0, 40)}} is never ended.` : `This ${name} is never closed.`);
+    report(
+      index,
+      kind === "env"
+        ? `\\begin{${name.slice(0, 40)}} is never ended.`
+        : `This ${name} is never closed.`,
+    );
   }
   if (text.trim() === "") problems.push({ line: null, message: "There is no content." });
   return { problems, warnings };
@@ -566,7 +580,12 @@ const ESCAPES: Readonly<Record<string, string>> = {
   "\u2265": "$\\geq$",
 };
 
-const ESCAPED = new RegExp(`[${Object.keys(ESCAPES).join("").replace(/[\\\]^[]/g, "\\$&")}]`, "g");
+const ESCAPED = new RegExp(
+  `[${Object.keys(ESCAPES)
+    .join("")
+    .replace(/[\\\]^[]/g, "\\$&")}]`,
+  "g",
+);
 
 /**
  * Plain text as LaTeX that prints it: every character with a meaning in LaTeX is escaped, and

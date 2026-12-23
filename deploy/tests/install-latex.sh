@@ -15,7 +15,10 @@ sed '/^# --- main -/,$d' "$here/provision.sh" >"$steps"
 # shellcheck disable=SC1090
 . "$steps"
 rm -f "$steps"
+# Used by step_latex.
+# shellcheck disable=SC2034
 FILES_DIR=$here/files
+# shellcheck disable=SC2034
 SYSTEMD_FILES_DIR=$here/systemd
 
 id holt >/dev/null 2>&1 || useradd --system --user-group --no-create-home --shell /usr/sbin/nologin holt

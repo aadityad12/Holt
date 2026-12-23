@@ -7,3 +7,7 @@ packages:
 
 onlyBuiltDependencies:
   - node-pty
+
+# pdf.js draws on a canvas of Node.js with it. Holt uses pdf.js in the browser only.
+ignoredOptionalDependencies:
+  - "@napi-rs/canvas"

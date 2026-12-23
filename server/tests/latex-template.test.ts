@@ -260,7 +260,9 @@ describe("a model's content", () => {
       ],
     });
     expect(contentProblems("R&D, C#, a_b, x^2")).toHaveLength(4);
-    expect(contentProblems("\\projHead{a}{b}{c}")).toEqual(["\\projHead needs 5 {…} parts and has 3."]);
+    expect(contentProblems("\\projHead{a}{b}{c}")).toEqual([
+      "\\projHead needs 5 {…} parts and has 3.",
+    ]);
     expect(contentProblems("\\note\n\n{x}")).toEqual(["\\note needs 1 {…} part and has 0."]);
     expect(contentProblems("\\textbf{open")).toEqual(["This { is never closed."]);
     expect(contentProblems("closed}")).toEqual(["This } closes nothing."]);
