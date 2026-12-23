@@ -99,7 +99,16 @@ test("recovers from a torn trailing WAL line and rejects mid-log corruption", ()
 test("computeRecordHash and formatWalLine follow exact hash specification", () => {
   const rec = { seq: 1, op: "set", key: "hello", value: [1, 2], expires_at: null };
   const hash = computeRecordHash(rec);
-  assert.match(hash, /^[0-9a-f]{16}$/);
+  // Fixed values worked out from the specification, not by the code under test.
+  assert.equal(hash, "f607a4c586dd4162");
+  assert.equal(
+    computeRecordHash({ seq: 2, op: "del", key: "hello", value: null, expires_at: null }),
+    "3d2373095a5fcc28",
+  );
+  assert.equal(
+    computeRecordHash({ seq: 3, op: "set", key: "é", value: { a: 1 }, expires_at: 1500 }),
+    "516f30d7179a4e37",
+  );
   const line = formatWalLine(rec);
   assert.ok(line.endsWith("\n"));
   const parsed = JSON.parse(line);

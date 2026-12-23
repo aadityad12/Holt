@@ -57,14 +57,14 @@ Aggregation rules:
 
 ### `formatMarkdown(report)`
 
-Formats the return value of `aggregateLogs` as a Markdown table with header:
+Formats the return value of `aggregateLogs` as a Markdown table. The first two lines are exactly:
 
-```markdown
+```text
 | Route | Count | Errors | Error Rate | p50 (ms) | p95 (ms) | p99 (ms) | Bytes |
-| ----- | ----: | -----: | ---------: | -------: | -------: | -------: | ----: |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 ```
 
-followed by one row per route (with `Error Rate` formatted to 2 decimal percent places, e.g. `0.125` -> `12.50%`), ending with a newline. If `report.routes` is empty, return the header and separator lines followed by a newline.
+followed by one row per route (cells separated by `|` with no padding, and `Error Rate` as a percentage with 2 decimals, e.g. `0.125` -> `12.50%`), ending with a newline. If `report.routes` is empty, return the header and separator lines followed by a newline.
 
 ## CLI in `src/cli.mjs`
 
