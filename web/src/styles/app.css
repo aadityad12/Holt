@@ -296,6 +296,11 @@ a {
   line-height: 1;
 }
 
+.nav-badge[data-waiting="true"] {
+  background: var(--amber);
+  color: var(--surface);
+}
+
 .main-content {
   flex: 1;
   min-width: 0;

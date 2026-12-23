@@ -1,15 +1,18 @@
-import { isActiveSessionStatus, type SessionDto } from "@holt/shared";
+import { isActiveSessionStatus, type SessionDto, type SessionStatus } from "@holt/shared";
 import { Link } from "react-router-dom";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { formatSessionEndDetail, SESSION_STATUS_LABELS, SessionRuntime } from "./session-status.js";
 
+/** The agent does nothing more until the owner opens or answers it. */
+export function needsOwner(status: SessionStatus): boolean {
+  return status === "waiting" || status === "pending_attach";
+}
+
 /** Active sessions, those waiting for the owner first. */
 export function activeSessionsFirstWaiting(sessions: readonly SessionDto[]): SessionDto[] {
-  const needsOwner = (session: SessionDto): number =>
-    session.status === "waiting" || session.status === "pending_attach" ? 0 : 1;
   return sessions
     .filter((session) => isActiveSessionStatus(session.status))
-    .sort((a, b) => needsOwner(a) - needsOwner(b));
+    .sort((a, b) => Number(needsOwner(b.status)) - Number(needsOwner(a.status)));
 }
 
 /** One session on one line; the whole row opens it. */
