@@ -300,7 +300,7 @@ describe("clean up: another active session", () => {
 
       const refused = await s.cleanup(id);
       expect(refused.statusCode).toBe(409);
-      expect(errorOf(refused)).toBe("another session for this repository is active");
+      expect(errorOf(refused)).toBe("another session in this folder or for this item is active");
       expect(s.runner.commands).toEqual([]);
 
       const forced = await s.cleanup(id, TOGETHER);
@@ -314,7 +314,7 @@ describe("clean up: another active session", () => {
     });
   });
 
-  it("counts a session of another item in the same repository", async () => {
+  it("counts a session of another item in the same folder", async () => {
     await withSessions(async (s) => {
       const { id } = await stopped(s);
       s.addItem("o/r#8");

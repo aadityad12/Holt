@@ -1,12 +1,18 @@
 /**
- * Holt's two calls into the clones, both through the one sudo rule that lets
+ * Holt's calls into the clones and project folders, all through the one sudo rule that lets
  * `holt` run `agentctl` as `agent`. No shell is involved.
  */
 import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants, createReadStream, openSync } from "node:fs";
 import { PassThrough, type Readable } from "node:stream";
 import { promisify } from "node:util";
-import { isSessionId, workspaceStatusSchema, type WorkspaceStatus } from "@holt/shared";
+import {
+  isCopyId,
+  isProjectId,
+  isSessionId,
+  workspaceStatusSchema,
+  type WorkspaceStatus,
+} from "@holt/shared";
 import { redactText } from "../redact.js";
 import { isWorkspaceRepo } from "./repo.js";
 
@@ -27,6 +33,7 @@ export class AgentctlError extends Error {
 }
 
 export type CloneResult = "cloned" | "exists";
+export type RemoveResult = "deleted" | "has_work" | "busy";
 
 /** What the workspaces code needs from `agentctl`. Tests inject a fake. */
 export interface AgentctlRunner {
@@ -40,7 +47,17 @@ export interface AgentctlRunner {
   getAttachment?(sessionId: string, storedName: string): Promise<Readable | undefined>;
   deleteAttachments?(id: string, confirmed: boolean): Promise<"deleted" | "has_files" | "busy">;
   clone(repo: string): Promise<CloneResult>;
-  workspaceStatus(repo: string): Promise<WorkspaceStatus & { dirty_paths?: readonly string[] }>;
+  /** A separate clone of `repo` in the folder `copyId`, on a new branch. */
+  cloneCopy(repo: string, copyId: string): Promise<CloneResult>;
+  /** The empty folder of a project with no repository. Fine when it is there. */
+  createFolder(projectId: string): Promise<void>;
+  /**
+   * Deletes a clone (`owner/repo`), a copy or a project's folder. Without
+   * `confirmed`, only when nothing in it would be lost. Gone already is `deleted`.
+   */
+  removeFolder(target: string, confirmed: boolean): Promise<RemoveResult>;
+  /** The state of a project's clone (`owner/repo`) or of a copy, by its id. */
+  workspaceStatus(target: string): Promise<WorkspaceStatus & { dirty_paths?: readonly string[] }>;
   /** `git switch` to the clone's default branch. Refuses a dirty tree. */
   switchDefault(dir: string): Promise<void>;
 }
@@ -100,14 +117,12 @@ function reason(error: unknown): string {
 export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): AgentctlRunner {
   const exec = options.execFile ?? runFile;
 
-  async function run(subcommand: string, repo: string, timeout: number): Promise<string> {
-    if (!isWorkspaceRepo(repo)) {
-      throw new AgentctlError("bad repository name");
-    }
+  /** Every argument is a name checked by the caller: nothing the owner typed gets here. */
+  async function run(subcommand: string, args: readonly string[], timeout: number) {
     try {
       const { stdout } = await exec(
         SUDO_PATH,
-        ["-n", "-u", "agent", AGENTCTL_PATH, subcommand, repo],
+        ["-n", "-u", "agent", AGENTCTL_PATH, subcommand, ...args],
         { timeout, maxBuffer: MAX_OUTPUT_BYTES, env: { PATH: "/usr/bin:/bin" } },
       );
       return stdout;
@@ -116,6 +131,18 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
         cause: error,
       });
     }
+  }
+
+  function checkRepo(repo: string): void {
+    if (!isWorkspaceRepo(repo)) throw new AgentctlError("bad repository name");
+  }
+
+  function cloneResult(subcommand: string, stdout: string): CloneResult {
+    const printed = stdout.trim();
+    if (printed !== "cloned" && printed !== "exists") {
+      throw new AgentctlError(`agentctl ${subcommand} printed something else than cloned or exists`);
+    }
+    return printed;
   }
 
   return {
@@ -267,14 +294,33 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
       return result;
     },
     async clone(repo) {
-      const printed = (await run("clone", repo, CLONE_TIMEOUT_MS)).trim();
-      if (printed !== "cloned" && printed !== "exists") {
-        throw new AgentctlError("agentctl clone printed something else than cloned or exists");
+      checkRepo(repo);
+      return cloneResult("clone", await run("clone", [repo], CLONE_TIMEOUT_MS));
+    },
+    async cloneCopy(repo, copyId) {
+      checkRepo(repo);
+      if (!isCopyId(copyId)) throw new AgentctlError("bad copy id");
+      return cloneResult("clone-copy", await run("clone-copy", [repo, copyId], CLONE_TIMEOUT_MS));
+    },
+    async createFolder(projectId) {
+      if (!isProjectId(projectId)) throw new AgentctlError("bad project id");
+      const printed = (await run("project-create", [projectId], 30_000)).trim();
+      if (printed !== "created" && printed !== "exists") {
+        throw new AgentctlError("the project folder could not be made");
+      }
+    },
+    async removeFolder(target, confirmed) {
+      if (!isCopyId(target) && !isProjectId(target)) checkRepo(target);
+      const args = confirmed ? [target, "--delete-files"] : [target];
+      const printed = (await run("folder-remove", args, STATUS_TIMEOUT_MS)).trim();
+      if (printed !== "deleted" && printed !== "has_work" && printed !== "busy") {
+        throw new AgentctlError("the folder could not be removed");
       }
       return printed;
     },
-    async workspaceStatus(repo) {
-      const printed = await run("workspace-status", repo, STATUS_TIMEOUT_MS);
+    async workspaceStatus(target) {
+      if (!isCopyId(target)) checkRepo(target);
+      const printed = await run("workspace-status", [target], STATUS_TIMEOUT_MS);
       let json: unknown;
       try {
         json = JSON.parse(printed);

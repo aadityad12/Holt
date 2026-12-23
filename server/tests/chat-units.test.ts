@@ -145,8 +145,8 @@ describe("the store", () => {
     migrate(db);
     for (const id of ["holt-00000001", "holt-00000002"]) {
       db.prepare(
-        "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, started_by) VALUES (?, 'o/r#1', 's', ?, 'draft', 'p', ?, 'running', '/d', '/b', 't', 'o')",
-      ).run(id, `o/${id}`, id);
+        "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, started_by) VALUES (?, 'o/r#1', 's', ?, 'draft', 'p', ?, 'running', ?, '/b', 't', 'o')",
+      ).run(id, `o/${id}`, id, `/d/${id}`);
     }
     const store = new ChatStore(db, () => 0);
     for (let n = 0; n < CHAT_MAX_STORED_EVENTS + 7; n += 1) {

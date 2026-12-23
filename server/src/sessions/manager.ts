@@ -59,7 +59,9 @@ import { SessionTokens } from "../events/tokens.js";
 import { redactText } from "../redact.js";
 import type { SessionRegistry } from "../workspaces/active-work.js";
 import { CHAT_SCRATCH_ROOT, type AgentctlRunner } from "../workspaces/agentctl.js";
-import type { StartWorkOutcome, StartWorkRequest } from "../workspaces/manager.js";
+import { copyIdOf } from "../projects/store.js";
+import { canonicalItemKey } from "../dispatch/contract.js";
+import { WorkspaceError, type FolderLock, type WorkspaceManager } from "../workspaces/manager.js";
 import { DEFAULT_CONTRIB_DIR } from "../workspaces/repo.js";
 import { BriefingError, type BriefingBundle, type BriefingExporter } from "./briefing.js";
 import type { ChatBackend } from "./chat-backend.js";
@@ -93,6 +95,7 @@ interface SessionRow {
   repo: string | null;
   title: string | null;
   pending_message: string | null;
+  start_request_id: string | null;
   mode: SessionMode;
   kind: SessionKind;
   provider: string;
@@ -114,6 +117,10 @@ interface SessionRow {
   own_changed: number;
   own_changed_at: string | null;
   initial_workspace_status: string | null;
+  /** The project whose folder it works in; its name and repository are joined in. */
+  project_id: string | null;
+  project_name: string | null;
+  project_repo: string | null;
 }
 
 /** What an `own` session compares the clone's state with. */
@@ -138,14 +145,21 @@ export interface SessionManagerOptions {
   attachments?: ChatAttachmentService;
   /** Configured evaluation task kinds for starting sessions. */
   taskKinds?: readonly string[];
-  /** Prepares the clone and the `pair` dispatch (`WorkspaceManager.startWork`). */
-  workspaces: { startWork(request: StartWorkRequest): Promise<StartWorkOutcome> };
-  /** Where the work of a project is held. Released when the session ends. */
+  /** Chooses and prepares the folder, and sends the `pair` dispatch. */
+  workspaces: Pick<
+    WorkspaceManager,
+    "startWork" | "chooseFolder" | "prepareFolder" | "discardCopy" | "hold" | "projects"
+  >;
+  /** Where the work on items is held. Released when the session ends. */
   registry: SessionRegistry;
   /** The state of a clone, for `own` sessions. */
   agentctl: Pick<AgentctlRunner, "workspaceStatus">;
   /** The synced scout item, by slug. */
-  items: { item(slug: string): Record<string, unknown> | undefined };
+  items: {
+    item(slug: string): Record<string, unknown> | undefined;
+    /** Every mode the data gives a repository; undefined until there is data. */
+    repoModes(repo: string): readonly unknown[] | undefined;
+  };
   exporter: BriefingExporter;
   audit: AuditFn;
   config: HoltConfig["sessions"];
@@ -184,6 +198,10 @@ export interface SessionManagerOptions {
 
 // `waiting` is set by the agent's hook events (events/service.ts).
 const ACTIVE = "('pending_attach', 'starting', 'running', 'waiting')";
+const SELECT_ROW =
+  "SELECT s.*, p.name AS project_name, p.repo AS project_repo " +
+  "FROM agent_sessions s LEFT JOIN projects p ON p.id = s.project_id";
+const MODES: readonly SessionMode[] = ["draft", "pair", "own"];
 const MAX_AUDIT_TEXT_CHARS = 140;
 const MAX_LISTED_SESSIONS = 200;
 const MAX_REASON_CHARS = 300;
@@ -239,6 +257,15 @@ function modeConflict(item: Record<string, unknown>, mode: SessionMode): string 
     return `the scout data says this project is ${seen.mode} but its briefing says ${mode}; sync and try again`;
   }
   return undefined;
+}
+
+/** What `agentctl workspace-status` calls the folder of a session; undefined when it is no clone. */
+export function statusTarget(row: {
+  dir: string;
+  repo: string | null;
+  project_repo: string | null;
+}): string | undefined {
+  return copyIdOf(row.dir) ?? row.repo ?? row.project_repo ?? undefined;
 }
 
 function sortedHeads(heads: Record<string, string>): Record<string, string> {
@@ -297,10 +324,12 @@ export class SessionManager {
   private readonly now: () => number;
   /** Viewers attached to each session, by session id. */
   private readonly viewers = new Map<string, Set<string>>();
-  /** Projects with a start still running, by lower-case name. */
+  /** Items with a start still running, by their key. */
   private readonly starting = new Set<string>();
-  /** Projects being cleaned up, with how many clean ups hold each. */
+  /** Items being cleaned up, with how many clean ups hold each. */
   private readonly held = new Map<string, number>();
+  /** Chats whose folder or files are still being made ready: no runner to look for yet. */
+  private readonly preparing = new Set<string>();
   /** Agent starts still running, so an attach and a stop wait for them. */
   private readonly launching = new Map<string, Promise<void>>();
   private readonly generalStarts = new Map<string, Promise<SessionOutcome>>();
@@ -331,7 +360,7 @@ export class SessionManager {
   list(): SessionDto[] {
     const rows = this.options.db
       .prepare(
-        `SELECT * FROM agent_sessions ORDER BY (status IN ${ACTIVE}) DESC, started_at DESC, id LIMIT ?`,
+        `${SELECT_ROW} ORDER BY (s.status IN ${ACTIVE}) DESC, s.started_at DESC, s.id LIMIT ?`,
       )
       .all(MAX_LISTED_SESSIONS) as SessionRow[];
     const experiments = getSessionExperiments(
@@ -377,6 +406,20 @@ export class SessionManager {
         };
   }
 
+  /**
+   * The folder of a session, for the owner shell: undefined for one that has no
+   * project. A folder with no repository goes by its project's id.
+   */
+  folder(id: string): { repo: string; dir: string; plain?: true } | undefined {
+    const row = this.row(id);
+    if (row === undefined) return undefined;
+    const repo = row.repo ?? row.project_repo;
+    if (repo !== null) return { repo, dir: row.dir };
+    return row.project_id === null
+      ? undefined
+      : { repo: row.project_id, dir: row.dir, plain: true };
+  }
+
   providers(): SessionProviderDto[] {
     return [...this.options.providers.values()].map(describeProvider);
   }
@@ -385,7 +428,7 @@ export class SessionManager {
     return this.options.config.max_sessions;
   }
 
-  /** Sessions that hold a project now, counting starts still running. */
+  /** Sessions that hold a folder now, counting starts still running. */
   activeCount(): number {
     const row = this.options.db
       .prepare(`SELECT COUNT(*) AS n FROM agent_sessions WHERE status IN ${ACTIVE}`)
@@ -461,7 +504,7 @@ export class SessionManager {
     if (existing !== undefined) return existing;
 
     const row = this.options.db
-      .prepare("SELECT * FROM agent_sessions WHERE start_request_id = ?")
+      .prepare(`${SELECT_ROW} WHERE s.start_request_id = ?`)
       .get(request.request_id) as SessionRow | undefined;
     if (row !== undefined && row.end_reason !== "start_failed") {
       return { ok: true, session: this.toDto(row) };
@@ -475,8 +518,18 @@ export class SessionManager {
     const models = this.options.chatModels;
     const provider = this.options.providers.get(request.provider);
     if (provider === undefined) return this.refuse(400, "unknown provider", context);
-    const problem = chatModeProblem(provider, "draft");
-    if (problem !== undefined) return this.refuse(400, problem, context);
+    // A retry stays in the project it was first sent to.
+    const projectId = row === undefined ? request.project_id : (row.project_id ?? undefined);
+    const project =
+      projectId === undefined ? undefined : this.options.workspaces.projects.get(projectId);
+    if (projectId !== undefined && project === undefined) {
+      return this.refuse(404, "no such project", context);
+    }
+    const rules = this.projectMode(project?.repo ?? null);
+    if (!rules.ok) return this.refuse(rules.status, rules.error, context);
+    const { mode } = rules;
+    const problem = chatModeProblem(provider, mode);
+    if (problem !== undefined) return this.refuse(400, problem, context, { mode });
     const resolved = models.resolveStartChoice(provider.name, request);
     if (!resolved.ok) return this.refuse(400, resolved.error, context);
 
@@ -495,37 +548,51 @@ export class SessionManager {
         .transaction(() => {
           if (this.atCapacity()) return false;
           models.saveLastChoice(resolved.choice);
+          // Chosen and claimed by the row in one transaction, so no two chats share a folder.
+          const dir =
+            project === undefined
+              ? `${CHAT_SCRATCH_ROOT}/${id}`
+              : this.options.workspaces.chooseFolder(project);
           if (row !== undefined) {
             return (
               db
                 .prepare(
                   "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
-                    "provider = ?, model = ?, effort = ? " +
+                    "provider = ?, model = ?, effort = ?, mode = ?, dir = ? " +
                     "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
                     "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
                 )
-                .run(provider.name, resolved.choice.model, resolved.choice.effort, id, id)
-                .changes === 1
+                .run(
+                  provider.name,
+                  resolved.choice.model,
+                  resolved.choice.effort,
+                  mode,
+                  dir,
+                  id,
+                  id,
+                ).changes === 1
             );
           }
           const line = request.message.split(/[\r\n\u2028\u2029]/, 1)[0] ?? "";
           const at = new Date(this.now()).toISOString();
           db.prepare(
             "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
-              "provider, model, effort, tmux_name, status, dir, started_at, started_by) " +
-              "VALUES (?, ?, ?, ?, 'draft', 'chat', ?, ?, ?, ?, 'starting', ?, ?, ?)",
+              "provider, model, effort, tmux_name, status, dir, started_at, started_by, project_id) " +
+              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, 'starting', ?, ?, ?, ?)",
           ).run(
             id,
             storedTitle(line),
             request.request_id,
             request.message,
+            mode,
             provider.name,
             resolved.choice.model,
             resolved.choice.effort,
             id,
-            `${CHAT_SCRATCH_ROOT}/${id}`,
+            dir,
             at,
             context.actor,
+            project?.id ?? null,
           );
           const attached =
             attachmentIds.length > 0
@@ -549,7 +616,7 @@ export class SessionManager {
         })
         .immediate();
     } catch (error) {
-      if (error instanceof AttachmentBindingError) {
+      if (error instanceof AttachmentBindingError || error instanceof WorkspaceError) {
         return this.refuse(error.status, error.message, context);
       }
       throw error;
@@ -560,30 +627,93 @@ export class SessionManager {
         : this.refuse(409, "the chat cannot be restarted", context);
     }
 
-    const work = this.startReservedGeneral(id, context).finally(() => {
-      this.generalStarts.delete(request.request_id);
-    });
-    this.generalStarts.set(request.request_id, work);
-    return work;
+    return this.continueStart(request.request_id, this.startReservedGeneral(id, context));
+  }
+
+  /**
+   * The mode of a chat in a project: the strictest the scout data gives its
+   * repository, so that such a chat is no way around `pair` or `own`.
+   */
+  private projectMode(
+    repo: string | null,
+  ): { ok: true; mode: SessionMode } | { ok: false; status: 409 | 503; error: string } {
+    if (repo === null) return { ok: true, mode: "draft" };
+    const raw = this.options.items.repoModes(repo);
+    if (raw === undefined) {
+      return {
+        ok: false,
+        status: 503,
+        error:
+          "The scout data has not been synced yet, so this project's rules are not known. Sync and try again.",
+      };
+    }
+    let strictest = 0;
+    for (const value of raw) {
+      const seen = resolveProjectMode(value);
+      if (!seen.ok) {
+        return {
+          ok: false,
+          status: 409,
+          error: `the scout data's mode for this project is not usable (${seen.reason})`,
+        };
+      }
+      strictest = Math.max(strictest, MODES.indexOf(seen.mode));
+    }
+    return { ok: true, mode: MODES[strictest]! };
   }
 
   private async startReservedGeneral(id: string, context: SessionContext): Promise<SessionOutcome> {
+    this.preparing.add(id);
     try {
+      const row = this.row(id)!;
+      if (row.project_id !== null) await this.prepareProjectChat(row);
       // Store all opening attachments through the broker before launching the runner.
       await this.options.attachments?.storePendingForSession(id);
-      await this.launch(id);
+      if (row.mode === "draft") {
+        await this.launch(id);
+      } else {
+        await this.awaitViewer(id);
+      }
     } catch (error) {
       this.finish(id, "ended", "start_failed", null);
+      const dir = this.row(id)?.dir;
+      if (dir !== undefined) await this.options.workspaces.discardCopy(dir);
       this.record("chat.start", context, "error", id, { session_id: id });
+      const refused = error instanceof WorkspaceError;
       return {
         ok: false,
-        status: 502,
-        error: `the agent could not be started: ${plainReason(error)}`,
+        status: refused ? error.status : 502,
+        error: refused ? error.message : `the agent could not be started: ${plainReason(error)}`,
       };
+    } finally {
+      this.preparing.delete(id);
     }
     this.record("session.start", context, "ok", id, { session_id: id });
     this.record("chat.start", context, "ok", id, { session_id: id });
     return { ok: true, session: this.get(id)! };
+  }
+
+  /** The folder of a chat in a project, cloned if need be. */
+  private async prepareProjectChat(row: SessionRow): Promise<void> {
+    const project = this.options.workspaces.projects.get(row.project_id!);
+    if (project === undefined) throw new WorkspaceError(409, "the project was removed");
+    const dir = await this.options.workspaces.prepareFolder(project, row.dir, row.id);
+    // Stopped meanwhile: `launch` says so, and nothing is changed here.
+    this.options.db
+      .prepare("UPDATE agent_sessions SET dir = ? WHERE id = ? AND status = 'starting'")
+      .run(dir, row.id);
+  }
+
+  /** `pair` and `own` run only while they are watched: the first viewer starts the agent. */
+  private async awaitViewer(id: string): Promise<void> {
+    const waiting = this.options.db
+      .prepare(
+        "UPDATE agent_sessions SET status = 'pending_attach', started_at = ? " +
+          "WHERE id = ? AND status = 'starting'",
+      )
+      .run(new Date(this.now()).toISOString(), id);
+    if (waiting.changes !== 1) throw new Error("the session is no longer starting");
+    if (this.viewerCount(id) > 0) await this.launch(id);
   }
 
   rename(id: string, title: string, context: SessionContext): SessionOutcome {
@@ -733,17 +863,15 @@ export class SessionManager {
       }
     }
     const repo = key.slice(0, key.indexOf("#"));
-    const slot = repo.toLowerCase();
+    const slot = canonicalItemKey(key);
     let detail = { key, mode, provider: provider.name };
-    const active = this.options.db
-      .prepare(`SELECT id FROM agent_sessions WHERE repo = ? AND status IN ${ACTIVE}`)
-      .get(repo) as { id: string } | undefined;
+    const active = this.activeOn(key, slug);
     if (active !== undefined || this.starting.has(slot)) {
-      const held = active === undefined ? "a session is starting" : `session ${active.id}`;
-      return this.refuse(409, `${repo} already has an active session: ${held}`, context, detail);
+      const held = active === undefined ? "it is starting" : active;
+      return this.refuse(409, `${key} already has an active session: ${held}`, context, detail);
     }
     if (this.held.has(slot)) {
-      return this.refuse(409, `${repo} is being cleaned up; try again shortly`, context, detail);
+      return this.refuse(409, `${key} is being cleaned up; try again shortly`, context, detail);
     }
     if (this.atCapacity()) {
       const documents = this.options.documentRunCount?.() ?? 0;
@@ -848,8 +976,9 @@ export class SessionManager {
             this.options.db
               .prepare(
                 "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, " +
-                  "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort, task_kind) " +
-                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort, task_kind, project_id) " +
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, " +
+                  "(SELECT id FROM projects WHERE repo = ?))",
               )
               .run(
                 id,
@@ -870,23 +999,27 @@ export class SessionManager {
                 finalModel,
                 finalEffort,
                 taskKind,
+                repo,
               );
             return { ok: true as const, finalProvider, assigned };
           })
           .immediate();
         if (!insertResult.ok) {
-          this.options.registry.release(key, id);
-          await this.discardBriefing(slug);
+          await this.undoStart(key, id, slug, started.workspace.dir);
           return this.refuse(400, insertResult.error, context, detail);
         }
         effectiveProvider = insertResult.finalProvider;
         assignedExperiment = insertResult.assigned;
         detail = { key, mode, provider: effectiveProvider };
       } catch (error) {
-        this.options.registry.release(key, id);
-        await this.discardBriefing(slug);
+        await this.undoStart(key, id, slug, started.workspace.dir);
         if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
-          return this.refuse(409, `${repo} already has an active session`, context, detail);
+          return this.refuse(
+            409,
+            `another session is active in the folder of ${repo}`,
+            context,
+            detail,
+          );
         }
         throw error;
       }
@@ -909,7 +1042,7 @@ export class SessionManager {
           const reason = `the agent could not be started: ${plainReason(error)}`;
           this.finish(id, "ended", "start_failed", null);
           // As the other ways a start ends without a session: nothing of it stays.
-          await this.discardBriefing(slug);
+          await this.undoStart(key, id, slug, this.row(id)!.dir);
           return this.refuse(502, reason, context, detail);
         }
       }
@@ -994,6 +1127,24 @@ export class SessionManager {
     return { ok: true, choices };
   }
 
+  /** The active session on an item, if there is one. */
+  private activeOn(key: string, slug: string): string | undefined {
+    const row = this.options.db
+      .prepare(
+        "SELECT id FROM agent_sessions WHERE (lower(key) = lower(?) OR lower(slug) = lower(?)) " +
+          `AND status IN ${ACTIVE}`,
+      )
+      .get(key, slug) as { id: string } | undefined;
+    return row?.id;
+  }
+
+  /** Takes back what a start on an item had claimed and made. */
+  private async undoStart(key: string, id: string, slug: string, dir: string): Promise<void> {
+    this.options.registry.release(key, id);
+    await this.options.workspaces.discardCopy(dir);
+    await this.discardBriefing(slug);
+  }
+
   /** Removes the exported briefing of a start that did not go on. Best effort. */
   private async discardBriefing(slug: string): Promise<void> {
     try {
@@ -1050,12 +1201,14 @@ export class SessionManager {
     }
     const argv =
       chat === undefined && row.key !== null ? buildArgv(provider, row.mode, row.key) : [];
-    if (row.mode === "own" && row.repo !== null) {
+    if (row.mode === "own") {
       // What the clone looks like as the agent starts is what changes are measured
       // from: without it, nothing could be told, so the agent does not start.
       let current: WorkspaceStatus;
       try {
-        current = await this.options.agentctl.workspaceStatus(row.repo);
+        const target = statusTarget(row);
+        if (target === undefined) throw new Error("the session has no clone");
+        current = await this.options.agentctl.workspaceStatus(target);
       } catch (error) {
         throw new Error(`the clone could not be checked: ${plainReason(error)}`, { cause: error });
       }
@@ -1099,6 +1252,7 @@ export class SessionManager {
           ...(pick === undefined
             ? {
                 general: true,
+                ...(row.project_id === null ? {} : { project: true }),
                 ...(row.pending_message === null
                   ? {}
                   : {
@@ -1266,20 +1420,22 @@ export class SessionManager {
   }
 
   /**
-   * Refuses new sessions of `repo` until `release` is called, for a clean up
-   * that changes its clone. `starting` says one is on its way already.
+   * Refuses new sessions on an item and in a folder until `release` is called,
+   * for a clean up that changes them. `starting` says one is on its way already.
    */
-  holdRepo(repo: string): { starting: boolean; release: () => void } {
-    const slot = repo.toLowerCase();
+  hold(work: { key: string; dir: string }): FolderLock {
+    const slot = canonicalItemKey(work.key);
+    const folder = this.options.workspaces.hold(work.dir);
     this.held.set(slot, (this.held.get(slot) ?? 0) + 1);
     let released = false;
     return {
-      starting: this.starting.has(slot),
+      starting: folder.starting || this.starting.has(slot),
       release: () => {
         if (released) {
           return;
         }
         released = true;
+        folder.release();
         const left = (this.held.get(slot) ?? 1) - 1;
         if (left > 0) {
           this.held.set(slot, left);
@@ -1400,7 +1556,7 @@ export class SessionManager {
   private activeRows(...statuses: SessionStatus[]): SessionRow[] {
     const marks = statuses.map(() => "?").join(", ");
     return this.options.db
-      .prepare(`SELECT * FROM agent_sessions WHERE status IN (${marks}) ORDER BY started_at, id`)
+      .prepare(`${SELECT_ROW} WHERE s.status IN (${marks}) ORDER BY s.started_at, s.id`)
       .all(...statuses) as SessionRow[];
   }
 
@@ -1464,7 +1620,11 @@ export class SessionManager {
 
   private async pollStatuses(): Promise<void> {
     for (const row of this.activeRows("starting", "running", "waiting")) {
-      if (this.launching.has(row.id) || this.stopping.has(row.id)) {
+      if (
+        this.launching.has(row.id) ||
+        this.preparing.has(row.id) ||
+        this.stopping.has(row.id)
+      ) {
         continue;
       }
       try {
@@ -1539,10 +1699,11 @@ export class SessionManager {
   }
 
   private async checkOwn(row: SessionRow): Promise<void> {
-    if (row.repo === null) return;
+    const target = statusTarget(row);
+    if (target === undefined) return;
     let current: WorkspaceStatus;
     try {
-      current = await this.options.agentctl.workspaceStatus(row.repo);
+      current = await this.options.agentctl.workspaceStatus(target);
     } catch (error) {
       this.options.logger?.warn({ err: error }, "the state of an own clone could not be read");
       return;
@@ -1625,7 +1786,10 @@ export class SessionManager {
         this.options.db
           .prepare("UPDATE agent_sessions SET status = 'starting' WHERE id = ?")
           .run(row.id);
-        await this.startReservedGeneral(row.id, { actor: "system" });
+        const work = this.startReservedGeneral(row.id, { actor: "system" });
+        // Its folder may have to be cloned first, which must not hold up Holt's own start.
+        if (row.project_id === null) await work;
+        else void this.continueStart(row.start_request_id!, work);
         continue;
       }
       // A chat's runner is a child of the process that has gone: it is not in tmux.
@@ -1646,10 +1810,19 @@ export class SessionManager {
     }
   }
 
-  /** Holds the project of a session again, in case the registry lost it. */
+  /** A start that goes on by itself; the same request sent again waits for it. */
+  private continueStart(requestId: string, work: Promise<SessionOutcome>): Promise<SessionOutcome> {
+    const tracked = work.finally(() => {
+      this.generalStarts.delete(requestId);
+    });
+    this.generalStarts.set(requestId, tracked);
+    return tracked;
+  }
+
+  /** Holds the folder of a session again, in case the registry lost it. */
   private keepReserved(row: SessionRow): void {
     if (row.key === null || row.repo === null) return;
-    const work = { id: row.id, key: row.key, repo: row.repo };
+    const work = { id: row.id, key: row.key, repo: row.repo, dir: row.dir };
     if (this.options.registry.findById(row.id) === undefined) {
       this.options.registry.register(work);
     }
@@ -1728,7 +1901,7 @@ export class SessionManager {
   // --- rows ----------------------------------------------------------------
 
   private row(id: string): SessionRow | undefined {
-    return this.options.db.prepare("SELECT * FROM agent_sessions WHERE id = ?").get(id) as
+    return this.options.db.prepare(`${SELECT_ROW} WHERE s.id = ?`).get(id) as
       SessionRow | undefined;
   }
 
@@ -1743,7 +1916,7 @@ export class SessionManager {
   }
 
   /**
-   * Ends a session that was active, once: the project is free again and nobody
+   * Ends a session that was active, once: its folder is free again and nobody
    * is attached. Undefined when it had ended already.
    */
   private finish(
@@ -1752,16 +1925,16 @@ export class SessionManager {
     reason: string,
     exitCode: number | null,
   ): SessionRow | undefined {
-    const row = this.options.db
+    const ended = this.options.db
       .prepare(
         "UPDATE agent_sessions SET status = ?, ended_at = ?, end_reason = ?, exit_code = ?, " +
-          `unattended_since = NULL WHERE id = ? AND status IN ${ACTIVE} RETURNING *`,
+          `unattended_since = NULL WHERE id = ? AND status IN ${ACTIVE}`,
       )
-      .get(status, new Date(this.now()).toISOString(), reason, exitCode, id) as
-      SessionRow | undefined;
-    if (row === undefined) {
+      .run(status, new Date(this.now()).toISOString(), reason, exitCode, id);
+    if (ended.changes !== 1) {
       return undefined;
     }
+    const row = this.row(id)!;
     if (reason === "start_failed") {
       releaseExperimentAssignment(this.options.db, id);
     }
@@ -1793,6 +1966,11 @@ export class SessionManager {
       slug: row.slug,
       repo: row.repo,
       title: row.title,
+      project:
+        row.project_id === null
+          ? null
+          : { id: row.project_id, name: row.project_name!, repo: row.project_repo },
+      separate_copy: copyIdOf(row.dir) !== undefined,
       mode: row.mode,
       kind: row.kind,
       provider: row.provider,

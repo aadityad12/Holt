@@ -2,7 +2,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type { AuditFinding } from "@holt/shared";
+import { isProjectId, type AuditFinding } from "@holt/shared";
 import { auditClone, cleanAuditText } from "./audit-clone.js";
 
 /** What git looks for in a folder to take it for a repository with no `.git`. */
@@ -59,7 +59,8 @@ export async function auditWorkspaces(dir: string): Promise<CloneReport[]> {
       } else if (!stats.isDirectory() && BARE_REPOSITORY_FILES.has(name)) {
         report("git_dir", "could make git take the folder of the clones for a bare repository");
       } else if (stats.isDirectory()) {
-        const { findings } = await auditClone(path, { openAt: at });
+        // The folder of a project with no repository, named by its id.
+        const { findings } = await auditClone(path, { openAt: at, plain: isProjectId(name) });
         reports.push({ name: cleanAuditText(name), findings });
       }
     }

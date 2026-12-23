@@ -128,6 +128,8 @@ export function fakeClones(initial: Partial<WorkspaceStatus> & { dirty_paths?: s
   const state = { status: { ...CLEAN, ...initial } };
   const commands: string[][] = [];
   const attachments = new Map<string, Buffer>();
+  /** The separate copies that are there, with their repository. */
+  const copies = new Map<string, string>();
   const runner = {
     deleteScratch: vi.fn<NonNullable<AgentctlRunner["deleteScratch"]>>(async () => "deleted"),
     putAttachment: vi.fn<NonNullable<AgentctlRunner["putAttachment"]>>(
@@ -156,10 +158,26 @@ export function fakeClones(initial: Partial<WorkspaceStatus> & { dirty_paths?: s
     clone: vi.fn<AgentctlRunner["clone"]>(async () => "cloned"),
     workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) => {
       commands.push(["workspace-status", repo]);
+      if (repo.startsWith("copy-") && !copies.has(repo)) {
+        return { ...CLEAN, exists: false, origin_url: null, branch: null };
+      }
       return {
         ...state.status,
-        origin_url: `https://github.com/${repo}`,
+        origin_url: `https://github.com/${copies.get(repo) ?? repo}`,
       };
+    }),
+    cloneCopy: vi.fn<AgentctlRunner["cloneCopy"]>(async (repo, copyId) => {
+      copies.set(copyId, repo);
+      return "cloned";
+    }),
+    createFolder: vi.fn<AgentctlRunner["createFolder"]>(async () => undefined),
+    removeFolder: vi.fn<AgentctlRunner["removeFolder"]>(async (target, confirmed) => {
+      commands.push(["folder-remove", target, ...(confirmed ? ["--delete-files"] : [])]);
+      const { dirty, unpushed_branches, stashed } = state.status;
+      const work = dirty || unpushed_branches.length > 0 || stashed === true;
+      if (work && !confirmed) return "has_work";
+      copies.delete(target);
+      return "deleted";
     }),
     switchDefault: vi.fn<AgentctlRunner["switchDefault"]>(async (dir) => {
       commands.push(["switch-default", dir]);
@@ -167,7 +185,7 @@ export function fakeClones(initial: Partial<WorkspaceStatus> & { dirty_paths?: s
     commands,
     attachments,
   };
-  return { runner, state };
+  return { runner, state, copies };
 }
 
 export const PROVIDERS: HoltConfig["providers"] = {
@@ -221,7 +239,8 @@ export interface SessionSetup {
   archiveDir: string;
   pullRequests: ScoutPullRequest[];
   /** `synced: false` is a scout with no snapshot; `inFlight` maps a slug to its row's status. */
-  scout: { synced: boolean; inFlight: Map<string, string> };
+  scout: { synced: boolean; inFlight: Map<string, string>; modes: Map<string, unknown[]> };
+  workspaces: WorkspaceManager;
   /** `POST /api/sessions/:id/cleanup` as the signed-in owner. */
   cleanup: (id: string, body?: unknown) => Promise<LightMyRequestResponse>;
   /** Starts a session through the manager as the owner and returns its id. */
@@ -269,7 +288,11 @@ export async function withSessions(
   runner.transcriptDir = join(makeTempDir(), "transcripts");
   mkdirSync(runner.transcriptDir, { recursive: true });
   const pullRequests: ScoutPullRequest[] = [];
-  const scout = { synced: true, inFlight: new Map<string, string>() };
+  const scout = {
+    synced: true,
+    inFlight: new Map<string, string>(),
+    modes: new Map<string, unknown[]>(),
+  };
   const contribDir = makeTempDir();
   const sourceDir = join(makeTempDir(), "briefings");
   mkdirSync(sourceDir);
@@ -278,6 +301,7 @@ export async function withSessions(
   const items = new Map<string, Record<string, unknown>>();
   const unattended: SessionDto[] = [];
   let manager: SessionManager | undefined;
+  let workspaces: WorkspaceManager | undefined;
   let build: ((overrides?: Partial<SessionManagerOptions>) => SessionManager) | undefined;
   await withActions(
     async (h) => {
@@ -352,6 +376,7 @@ export async function withSessions(
         archiveDir,
         pullRequests,
         scout,
+        workspaces: workspaces!,
         cleanup: (id, body = {}) =>
           request({
             method: "POST",
@@ -375,7 +400,7 @@ export async function withSessions(
           providers: options.providers ?? PROVIDERS,
         });
         const registry = new ActiveWorkStore(db, now);
-        const workspaces = new WorkspaceManager({
+        const folders = new WorkspaceManager({
           db,
           runner: fake.runner,
           dispatcher,
@@ -384,15 +409,20 @@ export async function withSessions(
           contribDir,
           now,
         });
+        workspaces = folders;
         const exporter = createBriefingExporter({ sourceRoot: sourceDir, destRoot: briefingsDir });
         build = (overrides = {}) =>
           new SessionManager({
             db,
             runner,
-            workspaces,
+            workspaces: folders,
             registry,
             agentctl: fake.runner,
-            items: { item: (slug) => items.get(slug) },
+            items: {
+              item: (slug) => items.get(slug),
+              repoModes: (repo) =>
+                scout.synced ? (scout.modes.get(repo.toLowerCase()) ?? []) : undefined,
+            },
             exporter,
             audit,
             config: config.sessions,
@@ -411,6 +441,7 @@ export async function withSessions(
           db,
           history,
           manager,
+          workspaces: folders,
           agentctl: fake.runner,
           runner,
           pending: new PendingStore(db, now),

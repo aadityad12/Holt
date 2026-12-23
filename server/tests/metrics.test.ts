@@ -23,7 +23,7 @@ import { SessionManager } from "../src/sessions/manager.js";
 import { loadProviders } from "../src/sessions/providers.js";
 import { TerminalHub } from "../src/terminal/hub.js";
 import { ActiveWorkStore } from "../src/workspaces/active-work.js";
-import { WorkspaceManager } from "../src/workspaces/manager.js";
+import { WorkspaceManager, type StartWorkRequest } from "../src/workspaces/manager.js";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SharedTerminal } from "../src/terminal/shared-terminal.js";
@@ -313,7 +313,7 @@ async function setupFullMetricsApp(options: { webDistDir?: string } = {}): Promi
     workspaces,
     registry: activeWork,
     agentctl: clones.runner,
-    items: { item: (slug) => items.get(slug) },
+    items: { item: (slug) => items.get(slug), repoModes: () => [] },
     exporter: createBriefingExporter({ sourceRoot: sourceDir, destRoot: briefingsDir }),
     audit,
     config: config.sessions,
@@ -346,6 +346,7 @@ async function setupFullMetricsApp(options: { webDistDir?: string } = {}): Promi
     db,
     history,
     manager: sessions,
+    workspaces,
     agentctl: clones.runner,
     runner,
     pending: pendingStore,
@@ -906,17 +907,17 @@ describe("pendingFirstOutput TTL, error cleanup, and SharedTerminal teardown gua
     const manager = new SessionManager({
       db,
       runner,
-      workspaces: {
-        startWork: async (req) => {
+      workspaces: Object.assign(Object.create(workspaces) as WorkspaceManager, {
+        startWork: async (req: StartWorkRequest) => {
           if (shouldThrowStartWork) {
             throw new Error("boom in startWork");
           }
           return workspaces.startWork(req);
         },
-      },
+      }),
       registry: activeWork,
       agentctl: clones.runner,
-      items: { item: (slug) => items.get(slug) },
+      items: { item: (slug) => items.get(slug), repoModes: () => [] },
       exporter: createBriefingExporter({ sourceRoot: sourceDir, destRoot: briefingsDir }),
       audit,
       config: config.sessions,

@@ -25,6 +25,8 @@ export interface ChatStartRequest {
   initialAttachments?: readonly StoredAttachmentRecord[];
   /** The opening is a user message already recorded in this general chat. */
   general?: true;
+  /** A general chat that works in a project's folder, not in a private one. */
+  project?: true;
   /** Short note shown in the log for the automatic start turn. */
   initialPromptLabel?: string;
   /** The opening prompt of another provider, for a chat switched before it went out. */

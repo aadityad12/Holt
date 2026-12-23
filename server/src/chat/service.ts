@@ -249,6 +249,7 @@ export class ChatService implements ChatBackend {
     const proc = this.options.launcher.launch({
       id,
       dir: request.dir,
+      ...(request.project === true ? { general: true } : {}),
       config: {
         mode: request.mode,
         provider,

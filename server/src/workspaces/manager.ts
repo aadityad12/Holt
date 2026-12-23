@@ -2,8 +2,12 @@
  * One reusable clone per project under `OSS_CONTRIB_DIR`, by the rules of the
  * `/contribute` skill, and the start and drop of work on an item. Holt never
  * writes inside a clone: `agentctl` makes it, as `agent`.
+ *
+ * A folder holds one piece of work at a time. When a project's main folder is
+ * busy, the next one gets a separate copy: an ordinary clone of its own.
  */
 import { randomBytes } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
@@ -16,9 +20,10 @@ import type { AuditFn, AuditResult } from "../audit.js";
 import type { Db } from "../db.js";
 import { canonicalItemKey, isActKey } from "../dispatch/contract.js";
 import type { ActionDispatcher, DispatchContext } from "../dispatch/dispatcher.js";
+import { copyIdOf, ProjectStore, type ProjectRow } from "../projects/store.js";
 import { redactText } from "../redact.js";
 import type { ActiveWork, SessionRegistry } from "./active-work.js";
-import { AgentctlError, type AgentctlRunner } from "./agentctl.js";
+import { AgentctlError, type AgentctlRunner, type RemoveResult } from "./agentctl.js";
 import { auditClone } from "./audit-clone.js";
 import { cloneFolderName, DEFAULT_CONTRIB_DIR, isCloneOf, isWorkspaceRepo } from "./repo.js";
 
@@ -66,6 +71,16 @@ function spelledOnDisk(status: WorkspaceStatus, folder: string): string | undefi
   return name !== undefined && asciiLower(name) === asciiLower(folder) ? name : undefined;
 }
 
+/** Something is there, or that cannot be told. */
+function mayBe(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
 /** The skill's "stop and ask" rule. */
 export class WorkspaceDirtyError extends WorkspaceError {
   override readonly name = "WorkspaceDirtyError";
@@ -106,9 +121,29 @@ export interface StartWorkRequest extends WorkRequest {
   sessionId?: string;
 }
 
+/** Something that has a folder while it starts. A chat without an item has no key. */
+interface FolderHold {
+  id: string;
+  key: string | null;
+}
+
+/** Keeps new work out of a folder until `release` is called. */
+export interface FolderLock {
+  /** Work is on its way into the folder already. */
+  starting: boolean;
+  release: () => void;
+}
+
+/** What the owner shell checks. `plain`: a folder that need not be a clone. */
+export interface CheckedFolder {
+  repo: string;
+  dir: string;
+  plain?: true;
+}
+
 export type StartWorkOutcome =
   | ({ ok: true; session: ActiveWork; pair_dispatched: boolean } & Workspace)
-  | { ok: false; status: WorkspaceErrorStatus; error: string; session?: ActiveWork };
+  | { ok: false; status: WorkspaceErrorStatus; error: string; session?: FolderHold };
 
 export type DropWorkOutcome =
   | { ok: true; released: ActiveWork | undefined }
@@ -146,15 +181,151 @@ function shortText(text: string): string {
 export class WorkspaceManager {
   private readonly contribDir: string;
   private readonly now: () => number;
-  /** Starts still running, so a second one cannot slip in before the first is registered. */
-  private readonly starting = new Map<string, ActiveWork>();
-  /** The end of each clone folder's queue, by its name in lower case. */
+  readonly projects: ProjectStore;
+  /** Starts still running, by folder, so a second one cannot slip in before the first is registered. */
+  private readonly starting = new Map<string, FolderHold>();
+  /** Folders being cleaned up or removed, with how many hold each. */
+  private readonly held = new Map<string, number>();
+  /** The end of each folder's queue, by its path in lower case. */
   private readonly queues = new Map<string, Promise<void>>();
   private listing: Promise<WorkspaceSummary[]> | undefined;
 
   constructor(private readonly options: WorkspaceManagerOptions) {
     this.contribDir = options.contribDir ?? DEFAULT_CONTRIB_DIR;
     this.now = options.now ?? Date.now;
+    this.projects = new ProjectStore(options.db, this.contribDir, this.now);
+  }
+
+  /** The main folder of a repository, where it is or where it will be. */
+  private mainFolder(repo: string): string {
+    // GitHub ignores case in names: another spelling must not make a second clone.
+    return this.clone(repo)?.dir ?? join(this.contribDir, cloneFolderName(repo));
+  }
+
+  /** Work is active in the folder, or on its way into it. */
+  isBusy(dir: string): boolean {
+    return (
+      this.starting.has(asciiLower(dir)) ||
+      this.options.sessions.findByDir(dir) !== undefined ||
+      this.projects.hasActiveSession(dir)
+    );
+  }
+
+  /**
+   * The folder for new work: the project's main folder, or a new separate copy
+   * when that is busy. It answers at once and must be claimed before anything is
+   * awaited: by the caller's session row, in the same transaction, or by `starting`.
+   */
+  chooseFolder(project: Pick<ProjectRow, "repo" | "dir">): string {
+    const { repo } = project;
+    const main = repo === null ? project.dir : this.mainFolder(repo);
+    if (this.held.has(asciiLower(main))) {
+      throw new WorkspaceError(
+        409,
+        `${repo ?? "this project"} is being cleaned up; try again shortly`,
+      );
+    }
+    if (!this.isBusy(main)) return main;
+    if (repo === null) {
+      throw new WorkspaceError(
+        409,
+        "A chat is already running in this project. A project without a repository holds one running chat at a time.",
+      );
+    }
+    return this.projects.copyDir(this.projects.addCopy(this.enlist(repo, main).id));
+  }
+
+  /** The project of a repository, on the list. Two repositories may share a folder name. */
+  private enlist(repo: string, dir: string): ProjectRow {
+    try {
+      return this.projects.ensure(repo, dir);
+    } catch (error) {
+      if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE") {
+        throw folderTaken(repo);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Makes the folder chosen for a chat ready: cloned, and the right repository.
+   * Unlike work on an item, a chat may start among uncommitted changes. Returns
+   * the folder as it is spelled on disk.
+   */
+  async prepareFolder(project: ProjectRow, dir: string, sessionId: string): Promise<string> {
+    const { repo } = project;
+    return this.whileStarting(dir, { id: sessionId, key: null }, () =>
+      this.inTurn(dir, async () => {
+        if (repo !== null) return (await this.prepare(repo, dir, { anyState: true })).workspace.dir;
+        await this.agentctl(() => this.options.runner.createFolder(project.id));
+        return dir;
+      }),
+    );
+  }
+
+  private async whileStarting<T>(
+    dir: string,
+    hold: FolderHold,
+    task: () => Promise<T>,
+  ): Promise<T> {
+    const slot = asciiLower(dir);
+    this.starting.set(slot, hold);
+    try {
+      return await task();
+    } finally {
+      if (this.starting.get(slot) === hold) this.starting.delete(slot);
+    }
+  }
+
+  /** Refuses new work in a folder until `release` is called, for what changes or deletes it. */
+  hold(dir: string): FolderLock {
+    const slot = asciiLower(dir);
+    this.held.set(slot, (this.held.get(slot) ?? 0) + 1);
+    let released = false;
+    return {
+      starting: this.starting.has(slot),
+      release: () => {
+        if (released) return;
+        released = true;
+        const left = (this.held.get(slot) ?? 1) - 1;
+        if (left > 0) this.held.set(slot, left);
+        else this.held.delete(slot);
+      },
+    };
+  }
+
+  /**
+   * Deletes a separate copy, and forgets it once it is gone. Without `confirmed`
+   * only when it holds no uncommitted and no unpushed work.
+   */
+  async removeCopy(copyId: string, confirmed = false): Promise<RemoveResult> {
+    return this.inTurn(this.projects.copyDir(copyId), async () => {
+      const result = await this.agentctl(() => this.options.runner.removeFolder(copyId, confirmed));
+      if (result === "deleted") this.projects.dropCopy(copyId);
+      return result;
+    });
+  }
+
+  /** After a start that failed: its separate copy goes, unless there is work in it. */
+  async discardCopy(dir: string): Promise<void> {
+    const copyId = copyIdOf(dir);
+    if (copyId === undefined) return;
+    try {
+      await this.removeCopy(copyId);
+    } catch (error) {
+      this.options.logger?.warn({ err: error }, "an unused copy could not be removed");
+    }
+  }
+
+  /** Calls `agentctl`, with its failures as refusals. */
+  private async agentctl<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (error) {
+      if (!(error instanceof AgentctlError)) throw error;
+      this.options.logger?.warn({ reason: error.message }, "agentctl failed");
+      throw new WorkspaceError(502, error.message);
+    }
   }
 
   /**
@@ -166,18 +337,52 @@ export class WorkspaceManager {
     if (!isWorkspaceRepo(requested)) {
       throw new WorkspaceError(400, "bad repository name");
     }
-    return this.inTurn(requested, () => this.prepare(requested, expectedBranch));
+    const dir = this.mainFolder(requested);
+    return this.inTurn(dir, () => this.prepare(requested, dir, { expectedBranch }));
   }
 
-  /** `ensureWorkspace`, for a caller that already has the project's turn. */
-  private async prepare(requested: string, expectedBranch?: string): Promise<Workspace> {
-    // GitHub ignores case in names: another spelling must not make a second clone.
+  /** Clones a repository, if it is not yet, and puts it on the list of projects. */
+  async addRepository(repo: string): Promise<ProjectRow> {
+    if (!isWorkspaceRepo(repo)) {
+      throw new WorkspaceError(400, "bad repository name");
+    }
+    const dir = this.mainFolder(repo);
+    if (this.held.has(asciiLower(dir))) {
+      throw new WorkspaceError(409, `${repo} is being cleaned up; try again shortly`);
+    }
+    return this.inTurn(dir, async () => {
+      const { workspace } = await this.prepare(repo, dir, { anyState: true });
+      return this.enlist(workspace.repo, workspace.dir);
+    });
+  }
+
+  /**
+   * Makes `target` a clone of the project, for a caller that already has its
+   * turn: its main folder or a separate copy. `anyState` accepts a main folder
+   * that is not free for work on an item.
+   */
+  private async prepare(
+    requested: string,
+    target: string,
+    { expectedBranch, anyState = false }: { expectedBranch?: string | undefined; anyState?: boolean },
+  ): Promise<Workspace> {
     const known = this.options.db
       .prepare("SELECT repo FROM workspaces WHERE repo = ? COLLATE NOCASE")
       .get(requested) as { repo: string } | undefined;
     const repo = known?.repo ?? requested;
     const folder = cloneFolderName(repo);
     const dir = join(this.contribDir, folder);
+    const copyId = copyIdOf(target);
+    if (copyId !== undefined) {
+      const status = await this.cloned(repo, copyId, () =>
+        this.options.runner.cloneCopy(repo, copyId),
+      );
+      const at = new Date(this.now()).toISOString();
+      return {
+        workspace: { repo, dir: target, created_at: at, last_used_at: at },
+        status: sanitizeWorkspaceStatus(status),
+      };
+    }
     // `a__b/c` and `a/b__c` would share a folder.
     if (
       this.options.db
@@ -186,17 +391,30 @@ export class WorkspaceManager {
     ) {
       throw folderTaken(repo);
     }
-    let status: WorkspaceStatus;
-    try {
-      await this.options.runner.clone(repo);
-      status = await this.options.runner.workspaceStatus(repo);
-    } catch (error) {
-      if (!(error instanceof AgentctlError)) {
-        throw error;
-      }
-      this.options.logger?.warn({ reason: error.message }, "agentctl failed");
-      throw new WorkspaceError(502, error.message);
+    const status = await this.cloned(repo, repo, () => this.options.runner.clone(repo));
+    // A folder made by hand may be spelled in another case.
+    const name = spelledOnDisk(status, folder);
+    // Listed from now on, but not "used" when it is not free to work in.
+    this.remember(repo, dir, name === undefined ? undefined : join(this.contribDir, name));
+    if (
+      !anyState &&
+      (status.dirty || status.unpushed_branches.some((branch) => branch !== expectedBranch))
+    ) {
+      throw new WorkspaceDirtyError(repo);
     }
+    return { workspace: this.touch(repo), status: sanitizeWorkspaceStatus(status) };
+  }
+
+  /** Clones and reads the state of what is there then, which must be this project. */
+  private async cloned(
+    repo: string,
+    target: string,
+    clone: () => Promise<unknown>,
+  ): Promise<WorkspaceStatus> {
+    const status = await this.agentctl(async () => {
+      await clone();
+      return this.options.runner.workspaceStatus(target);
+    });
     if (!status.exists) {
       throw new WorkspaceError(502, `the clone for ${repo} is missing`);
     }
@@ -206,21 +424,14 @@ export class WorkspaceManager {
     if (!isCloneOf(status.origin_url, repo)) {
       throw notThisProject(repo);
     }
-    // A folder made by hand may be spelled in another case.
-    const name = spelledOnDisk(status, folder);
-    // Listed from now on, but not "used" when it is not free to work in.
-    this.remember(repo, dir, name === undefined ? undefined : join(this.contribDir, name));
-    if (status.dirty || status.unpushed_branches.some((branch) => branch !== expectedBranch)) {
-      throw new WorkspaceDirtyError(repo);
-    }
-    return { workspace: this.touch(repo), status: sanitizeWorkspaceStatus(status) };
+    return status;
   }
 
   /**
-   * Prepares the clone, reserves the project, tells the scout (`pair`, for a
+   * Prepares a folder, reserves it, tells the scout (`pair`, for a
    * status it accepts) and then marks the work active. When any step is refused,
    * nothing stays reserved or active. The one exception is a `pair` GitHub did
-   * not confirm: the project stays reserved, as `session` in the outcome says,
+   * not confirm: the folder stays reserved, as `session` in the outcome says,
    * until that pending action fails or times out, or the item is dropped.
    */
   async startWork(request: StartWorkRequest): Promise<StartWorkOutcome> {
@@ -231,8 +442,7 @@ export class WorkspaceManager {
     if (!isWorkspaceRepo(repo) || repoOfKey(key) !== repo) {
       return this.refuseStart(request, 400, "the key is not an item of that repository");
     }
-    const slot = repo.toLowerCase();
-    const held = this.starting.get(slot) ?? this.options.sessions.find(repo);
+    const held = this.startingOf(key) ?? this.options.sessions.findByKey(key);
     if (held !== undefined) {
       return this.refuseActive(request, held);
     }
@@ -247,37 +457,55 @@ export class WorkspaceManager {
     ) {
       return this.refuseStart(request, 409, `session id ${id} is already in use`);
     }
-    const session: ActiveWork = { id, key, repo };
-    this.starting.set(slot, session);
+    let dir: string;
     try {
-      return await this.inTurn(repo, () => this.begin(request, session));
-    } finally {
-      this.starting.delete(slot);
+      dir = this.chooseFolder({ repo, dir: "" });
+    } catch (error) {
+      if (!(error instanceof WorkspaceError)) throw error;
+      return this.refuseStart(request, error.status, error.message);
     }
+    return this.whileStarting(dir, { id, key }, async () => {
+      try {
+        return await this.inTurn(dir, () => this.begin(request, { id, key, repo, dir }));
+      } finally {
+        // Not when the work goes on, or its `pair` is still unconfirmed.
+        if (this.options.sessions.findById(id) === undefined) await this.discardCopy(dir);
+      }
+    });
   }
 
-  private async begin(request: StartWorkRequest, session: ActiveWork): Promise<StartWorkOutcome> {
+  /** The start still running for an item, however its key is spelled. */
+  private startingOf(key: string): FolderHold | undefined {
+    const wanted = canonicalItemKey(key);
+    return [...this.starting.values()].find(
+      (hold) => hold.key !== null && canonicalItemKey(hold.key) === wanted,
+    );
+  }
+
+  private async begin(request: StartWorkRequest, chosen: ActiveWork): Promise<StartWorkOutcome> {
     const { key, repo, suggestionStatus, expectedBranch } = request;
     let prepared: Workspace;
     try {
-      prepared = await this.prepare(repo, expectedBranch);
+      prepared = await this.prepare(repo, chosen.dir, { expectedBranch });
     } catch (error) {
       if (!(error instanceof WorkspaceError)) {
         throw error;
       }
       return this.refuseStart(request, error.status, error.message);
     }
+    const session: ActiveWork = { ...chosen, dir: prepared.workspace.dir };
     const pair = PAIRABLE_STATUSES.has(suggestionStatus);
     // Held before `pair` is sent: other code can register work meanwhile, and a
-    // crash after the scout was told must not leave the project looking free.
+    // crash after the scout was told must not leave the folder looking free.
     if (!this.options.sessions.reserve(session)) {
-      const taken = this.options.sessions.find(repo);
+      const { sessions } = this.options;
+      const taken = sessions.findByKey(key) ?? sessions.findByDir(session.dir);
       if (taken !== undefined) {
         return this.refuseActive(request, taken);
       }
       const error =
-        this.options.sessions.findById(session.id) === undefined
-          ? "this item is already active"
+        sessions.findById(session.id) === undefined
+          ? `another session is active in the folder of ${repo}`
           : `session id ${session.id} is already in use`;
       return this.refuseStart(request, 409, error);
     }
@@ -297,7 +525,7 @@ export class WorkspaceManager {
           },
         );
         if (!sent.ok) {
-          // GitHub may be running an unconfirmed `pair`: the project stays held.
+          // GitHub may be running an unconfirmed `pair`: the folder stays held.
           if (sent.pendingId !== undefined) {
             held = this.options.sessions.holdUnconfirmed(session, sent.pendingId);
           }
@@ -332,21 +560,19 @@ export class WorkspaceManager {
       this.record("workspace.drop", request, "refused", { reason: "bad key" });
       return { ok: false, status: 400, error: "bad key" };
     }
-    const repo = repoOfKey(key);
-    if (this.starting.has(repo.toLowerCase())) {
-      const error = `work is still starting in ${repo}; try again in a moment`;
+    if (this.startingOf(key) !== undefined) {
+      const error = `work is still starting on ${key}; try again in a moment`;
       this.record("workspace.drop", request, "refused", { reason: shortText(error) });
       return { ok: false, status: 409, error };
     }
-    return this.inTurn(repo, () => this.end(request, repo));
+    const dir = this.options.sessions.findByKey(key)?.dir ?? this.mainFolder(repoOfKey(key));
+    return this.inTurn(dir, () => this.end(request));
   }
 
-  private async end(request: WorkRequest, repo: string): Promise<DropWorkOutcome> {
+  private async end(request: WorkRequest): Promise<DropWorkOutcome> {
     const { key } = request;
     // Read before the dispatch: work registered while it runs is not this drop's to end.
-    const held = this.options.sessions.find(repo);
-    const dropped =
-      held !== undefined && canonicalItemKey(held.key) === canonicalItemKey(key) ? held : undefined;
+    const dropped = this.options.sessions.findByKey(key);
     // The key is sent as the work was started with it, however it is spelled now.
     const sent = await this.options.dispatcher.dispatchAction(
       { key: dropped?.key ?? key, action: "unpair" },
@@ -374,11 +600,24 @@ export class WorkspaceManager {
       .get(repo) as WorkspaceRecord | undefined;
   }
 
-  /** Every recorded clone, without reading any of them. */
-  clones(): WorkspaceRecord[] {
-    return this.options.db
-      .prepare("SELECT repo, dir, created_at, last_used_at FROM workspaces ORDER BY repo")
-      .all() as WorkspaceRecord[];
+  /**
+   * Every folder an agent may have worked in: the recorded clones, and the
+   * copies and plain project folders that are there now.
+   */
+  clones(): CheckedFolder[] {
+    const main = this.options.db
+      .prepare("SELECT repo, dir FROM workspaces ORDER BY repo")
+      .all() as CheckedFolder[];
+    // Named by its id: the owner's name for it is not a repository.
+    const plain = this.projects
+      .plainFolders()
+      .map(({ id, dir }): CheckedFolder => ({ repo: id, dir, plain: true }));
+    return [...main, ...[...this.projects.allCopies(), ...plain].filter(({ dir }) => mayBe(dir))];
+  }
+
+  /** After its folder is gone. */
+  forgetClone(repo: string): void {
+    this.options.db.prepare("DELETE FROM workspaces WHERE repo = ? COLLATE NOCASE").run(repo);
   }
 
   /**
@@ -411,7 +650,7 @@ export class WorkspaceManager {
       if (dir !== row.dir) {
         await this.respell(row.repo, dir);
       }
-      const active = this.options.sessions.find(row.repo);
+      const active = this.options.sessions.findByDir(dir);
       summaries.push({
         ...row,
         dir,
@@ -429,9 +668,12 @@ export class WorkspaceManager {
    * start already running in that folder, which may take minutes.
    */
   private async respell(repo: string, dir: string): Promise<void> {
-    const busy = this.queues.has(cloneFolderName(repo).toLowerCase());
-    const done = this.inTurn(repo, async () => {
-      this.options.db.prepare("UPDATE workspaces SET dir = ? WHERE repo = ?").run(dir, repo);
+    const busy = this.queues.has(asciiLower(dir));
+    const done = this.inTurn(dir, async () => {
+      this.options.db.transaction(() => {
+        this.options.db.prepare("UPDATE workspaces SET dir = ? WHERE repo = ?").run(dir, repo);
+        this.options.db.prepare("UPDATE projects SET dir = ? WHERE repo = ?").run(dir, repo);
+      })();
     }).catch((error: unknown) => {
       this.options.logger?.warn({ err: error }, "a workspace folder could not be recorded");
     });
@@ -454,11 +696,11 @@ export class WorkspaceManager {
   }
 
   /**
-   * Runs `task` after everything queued before it for the same clone folder, so
-   * two never work on one clone or one reservation at once.
+   * Runs `task` after everything queued before it for the same folder, so two
+   * never work on one clone or one reservation at once.
    */
-  private async inTurn<T>(repo: string, task: () => Promise<T>): Promise<T> {
-    const slot = cloneFolderName(repo).toLowerCase();
+  async inTurn<T>(dir: string, task: () => Promise<T>): Promise<T> {
+    const slot = asciiLower(dir);
     const run = (this.queues.get(slot) ?? Promise.resolve()).then(task);
     const tail = run.then(
       () => undefined,
@@ -473,19 +715,22 @@ export class WorkspaceManager {
   }
 
   /**
-   * Records a project once. Its folder changes after that only to `onDisk`, the
+   * Records a clone once, and puts its project on the list. Its folder changes after that only to `onDisk`, the
    * spelling agentctl found.
    */
   private remember(repo: string, dir: string, onDisk: string | undefined): void {
     const at = new Date(this.now()).toISOString();
     const again = onDisk === undefined ? "DO NOTHING" : "DO UPDATE SET dir = excluded.dir";
     try {
-      this.options.db
-        .prepare(
-          "INSERT INTO workspaces (repo, dir, created_at, last_used_at) VALUES (?, ?, ?, ?) " +
-            `ON CONFLICT (repo) ${again}`,
-        )
-        .run(repo, onDisk ?? dir, at, at);
+      this.options.db.transaction(() => {
+        this.options.db
+          .prepare(
+            "INSERT INTO workspaces (repo, dir, created_at, last_used_at) VALUES (?, ?, ?, ?) " +
+              `ON CONFLICT (repo) ${again}`,
+          )
+          .run(repo, onDisk ?? dir, at, at);
+        this.enlist(repo, this.mainFolder(repo));
+      })();
     } catch (error) {
       if ((error as { code?: unknown }).code !== "SQLITE_CONSTRAINT_UNIQUE") {
         throw error;
@@ -503,8 +748,8 @@ export class WorkspaceManager {
       .get(new Date(this.now()).toISOString(), repo) as WorkspaceRecord;
   }
 
-  private refuseActive(request: StartWorkRequest, held: ActiveWork): StartWorkOutcome {
-    const error = `${held.repo} already has an active session: ${held.id} (${held.key})`;
+  private refuseActive(request: StartWorkRequest, held: FolderHold): StartWorkOutcome {
+    const error = `${held.key} already has an active session: ${held.id}`;
     return { ...this.refuseStart(request, 409, error), session: held };
   }
 

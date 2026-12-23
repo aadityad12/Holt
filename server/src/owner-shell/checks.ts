@@ -20,8 +20,11 @@ const CLOCK_SKEW_MS = 60_000;
 const MAX_LISTED_FINDINGS = 20;
 
 export interface CloneRecord {
+  /** The repository, or the project's id for a folder that has none. */
   repo: string;
   dir: string;
+  /** A project's folder with no repository: it need not be a clone. */
+  plain?: true;
 }
 
 /** The clones Holt recorded. `WorkspaceManager` is one. */
@@ -33,10 +36,10 @@ export interface CloneDirectory {
 export interface OwnerShellChecksOptions {
   config: HoltConfig["owner_shell"];
   clones: CloneDirectory;
-  /** The project of an agent session, or undefined when there is no such session. */
-  sessionRepo: (sessionId: string) => string | undefined;
+  /** The folder an agent session works in, or undefined when it has none to open. */
+  sessionFolder: (sessionId: string) => CloneRecord | undefined;
   /** Scans one clone for git traps. Defaults to `auditClone`; tests may replace it. */
-  audit?: (dir: string, repo: string) => Promise<CloneAudit>;
+  audit?: (dir: string, repo: string, plain: boolean) => Promise<CloneAudit>;
   now?: () => number;
   logger?: { warn: (fields: object, message: string) => void };
 }
@@ -69,11 +72,12 @@ function refused(
 
 export class OwnerShellChecks {
   private readonly now: () => number;
-  private readonly audit: (dir: string, repo: string) => Promise<CloneAudit>;
+  private readonly audit: NonNullable<OwnerShellChecksOptions["audit"]>;
 
   constructor(private readonly options: OwnerShellChecksOptions) {
     this.now = options.now ?? Date.now;
-    this.audit = options.audit ?? ((dir, repo) => auditClone(dir, { expectedRepo: repo }));
+    this.audit = options.audit ??
+      ((dir, repo, plain) => auditClone(dir, plain ? { plain } : { expectedRepo: repo }));
   }
 
   get enabled(): boolean {
@@ -113,8 +117,8 @@ export class OwnerShellChecks {
     const bad: NonNullable<OwnerShellRefusal["clones"]> = [];
     const clean: OwnerShellClone[] = [];
     // One at a time: each walks a whole clone.
-    for (const { repo, dir } of found.clones) {
-      const findings = await this.findings(dir, repo);
+    for (const { repo, dir, plain } of found.clones) {
+      const findings = await this.findings(dir, repo, plain === true);
       if (findings.length === 0) {
         clean.push({ repo, path: dir });
       } else {
@@ -151,27 +155,25 @@ export class OwnerShellChecks {
     if (sessionId !== undefined && repo !== undefined) {
       return refused(400, "bad_request", "name a session or a repository, not both");
     }
-    let name: string;
+    let clone: CloneRecord | undefined;
     if (sessionId !== undefined) {
       if (!isSessionId(sessionId)) {
         return refused(400, "bad_request", "bad session id");
       }
-      const of = this.options.sessionRepo(sessionId);
-      if (of === undefined) {
-        return refused(404, "not_found", "no such session");
+      clone = this.options.sessionFolder(sessionId);
+      if (clone === undefined) {
+        return refused(404, "not_found", "no such session, or it has no project folder");
       }
-      name = of;
     } else if (repo !== undefined) {
       if (!isWorkspaceRepo(repo)) {
         return refused(400, "bad_request", "bad repository name");
       }
-      name = repo;
+      clone = this.options.clones.clone(repo);
+      if (clone === undefined) {
+        return refused(404, "not_found", "there is no clone of that project");
+      }
     } else {
       return { ok: true, clones: this.options.clones.clones(), repo: null, sessionId: null };
-    }
-    const clone = this.options.clones.clone(name);
-    if (clone === undefined) {
-      return refused(404, "not_found", "there is no clone of that project");
     }
     return {
       ok: true,
@@ -182,9 +184,9 @@ export class OwnerShellChecks {
   }
 
   /** A clone that cannot be checked counts as one with a finding. */
-  private async findings(dir: string, repo: string): Promise<AuditFinding[]> {
+  private async findings(dir: string, repo: string, plain: boolean): Promise<AuditFinding[]> {
     try {
-      return (await this.audit(dir, repo)).findings;
+      return (await this.audit(dir, repo, plain)).findings;
     } catch (error) {
       this.options.logger?.warn({ err: error }, "a clone could not be audited");
       return [{ kind: "unreadable", path: dir, detail: "could not be checked" }];

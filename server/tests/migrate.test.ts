@@ -364,9 +364,9 @@ describe("migrations", () => {
         "0020_experiments.sql",
         "0021_general_chat.sql",
         "0022_chat_attachments.sql",
-        "0023_projects.sql",
+        "0024_projects.sql",
       ]);
-      expect(result.version).toBe(23);
+      expect(result.version).toBe(24);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -439,7 +439,7 @@ describe("migrations", () => {
       expect(migrate(db).applied).toHaveLength(23);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(23);
+      expect(second.version).toBe(24);
       expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 23 });
     } finally {
       db.close();
@@ -649,7 +649,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
     expect(migrate(db).applied).toEqual([
       "0021_general_chat.sql",
       "0022_chat_attachments.sql",
-      "0023_projects.sql",
+      "0024_projects.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -677,11 +677,11 @@ it("keeps populated session data and foreign keys when enabling general chats", 
 });
 
 describe("the projects migration", () => {
-  /** A database as 0022 leaves it, holding `sql`, migrated to 0023. */
+  /** A database as 0022 leaves it, holding `sql`, migrated to 0024. */
   function upgraded(sql: string, test: (db: Db, before: Map<string, unknown[]>) => void) {
     const migrations = join(makeTempDir(), "migrations");
     mkdirSync(migrations);
-    for (const migration of loadMigrations().filter(({ version }) => version < 23)) {
+    for (const migration of loadMigrations().filter(({ version }) => version < 24)) {
       writeFileSync(join(migrations, migration.name), migration.sql);
     }
     const db = openDatabase(makeTempDir());
@@ -697,7 +697,7 @@ describe("the projects migration", () => {
           .filter((table) => table !== "schema_migrations")
           .map((table) => [table, db.prepare(`SELECT * FROM ${table}`).all()]),
       );
-      expect(migrate(db).applied).toEqual(["0023_projects.sql"]);
+      expect(migrate(db).applied).toEqual(["0024_projects.sql"]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       test(db, before);
