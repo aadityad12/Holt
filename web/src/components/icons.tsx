@@ -1,4 +1,4 @@
-/** The line icons of the chat, inline so the strict CSP needs no exception. */
+/** The line icons of the app, inline so the strict CSP needs no exception. */
 import type { ReactNode } from "react";
 
 function Icon({ children, size = 18 }: { children: ReactNode; size?: number }) {
@@ -67,5 +67,40 @@ export const CheckIcon = () => (
 export const CrossIcon = () => (
   <Icon size={14}>
     <path d="M18 6L6 18M6 6l12 12" />
+  </Icon>
+);
+export const DashboardIcon = () => (
+  <Icon size={20}>
+    <path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z" />
+  </Icon>
+);
+export const PicksIcon = () => (
+  <Icon size={20}>
+    <path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />
+  </Icon>
+);
+export const WorkIcon = () => (
+  <Icon size={20}>
+    <path d="M21 12a8 8 0 0 1-8 8H4l2-3.5A8 8 0 1 1 21 12z" />
+  </Icon>
+);
+export const UsageIcon = () => (
+  <Icon size={20}>
+    <path d="M5 20v-7M12 20V4M19 20v-11" />
+  </Icon>
+);
+export const ApplierIcon = () => (
+  <Icon size={20}>
+    <path d="M6 3h8l4 4v14H6zM9 12h6M9 16h6" />
+  </Icon>
+);
+export const HistoryIcon = () => (
+  <Icon size={20}>
+    <path d="M4 12a8 8 0 1 0 2.5-5.8M4 4v4h4M12 8v4l3 2" />
+  </Icon>
+);
+export const AuditIcon = () => (
+  <Icon size={20}>
+    <path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4" />
   </Icon>
 );

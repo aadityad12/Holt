@@ -12,7 +12,6 @@ import {
   type LimitWindowView,
 } from "@holt/shared";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link } from "react-router-dom";
 import {
   ApiResponseError,
   fetchLimits,
@@ -21,6 +20,7 @@ import {
   type LimitChange,
 } from "../api.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
+import { UsageNav } from "./UsageNav.js";
 
 type UsageUnit = "dollars" | "tokens";
 const formatPercent = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
@@ -576,7 +576,7 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       <h1 id="limits-heading" className="page-title">
         Subscription limits
       </h1>
-      <Link to="/usage">Usage &amp; cost</Link>
+      <UsageNav />
       <p className="page-lead">
         Provider readings cover the subscription across devices. Holt’s usage and dollar estimates
         are mini PC only.

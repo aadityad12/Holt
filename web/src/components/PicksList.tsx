@@ -27,6 +27,7 @@ import {
   canonicalItemKey,
   claimedSessionNote,
   collectPickGroups,
+  githubIssueUrl,
   itemHeadline,
   itemRepo,
   itemStatus,
@@ -199,6 +200,7 @@ function PickCard({
   const mode = modeFromItem(item);
   const headline = itemHeadline(item);
   const repo = itemRepo(item);
+  const issueUrl = githubIssueUrl(item.key);
   const { label: fieldLabel, why: fieldWhy } = fieldTag(item);
   const difficulty = difficultyLabel(item);
   const estimate = timeEstimate(item);
@@ -407,7 +409,18 @@ function PickCard({
           <h3 id={titleId} className="feed-card-title">
             {headline}
           </h3>
-          {repo !== undefined ? <span className="feed-meta">{repo}</span> : null}
+          {issueUrl !== null ? (
+            <a
+              href={issueUrl}
+              className="feed-meta pick-issue"
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+            >
+              {item.key}
+            </a>
+          ) : repo !== undefined ? (
+            <span className="feed-meta">{repo}</span>
+          ) : null}
           {fieldLabel !== undefined ? (
             <p className="pick-field-tag">
               <span className="badge">{fieldLabel}</span>
@@ -419,7 +432,7 @@ function PickCard({
           {mode !== undefined ? <span className="badge">{modeBadgeLabel(mode)}</span> : null}
           {difficulty !== undefined ? <span className="badge">{difficulty}</span> : null}
           {estimate !== undefined ? <span className="badge">{estimate}</span> : null}
-          {status !== "" ? <span className="badge">{status}</span> : null}
+          {status !== "" && status !== groupId ? <span className="badge">{status}</span> : null}
           {(groupId === "snoozed" || status === "snoozed") && snoozedUntil !== undefined ? (
             <span className="badge">{snoozedUntilLabel(snoozedUntil)}</span>
           ) : null}
@@ -524,14 +537,24 @@ function PickCard({
 
       <div className="feed-actions pick-actions">
         {activeSession !== undefined ? (
-          <Link to={sessionWorkPath(activeSession)} className="btn-primary btn-link feed-link">
+          <Link to={sessionWorkPath(activeSession)} className="btn-primary">
             {activeSession.kind === "chat" ? "Open chat" : "Open work view"}
           </Link>
+        ) : null}
+        {showWork && mode !== undefined ? (
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={buttonsLocked || (chatProvider ?? provider) === undefined}
+            onClick={() => void startWork(chatProvider !== undefined ? "chat" : "terminal")}
+          >
+            {workButtonLabel(mode)}
+          </button>
         ) : null}
         {submitUrl !== null ? (
           <a
             href={submitUrl}
-            className="feed-link"
+            className="btn-secondary"
             target="_blank"
             rel="noopener noreferrer nofollow"
           >
@@ -595,32 +618,13 @@ function PickCard({
           )
         ) : null}
         {showWork && mode !== undefined && chatProvider !== undefined ? (
-          <>
-            <button
-              type="button"
-              className="btn-primary"
-              disabled={buttonsLocked}
-              onClick={() => void startWork("chat")}
-            >
-              {workButtonLabel(mode)}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={buttonsLocked || provider === undefined}
-              onClick={() => void startWork("terminal")}
-            >
-              Open in terminal
-            </button>
-          </>
-        ) : showWork && mode !== undefined ? (
           <button
             type="button"
-            className="btn-primary"
+            className="btn-quiet"
             disabled={buttonsLocked || provider === undefined}
             onClick={() => void startWork("terminal")}
           >
-            {workButtonLabel(mode)}
+            Open in terminal
           </button>
         ) : null}
       </div>
