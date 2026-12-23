@@ -65,6 +65,7 @@ describe("holt-admin check", () => {
       "PASS config",
       "PASS data_dir",
       "PASS database",
+      "SKIP scout",
       "PASS web_socket",
       "PASS agent_socket",
     ]);

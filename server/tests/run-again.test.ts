@@ -405,7 +405,7 @@ describe("POST /api/run-again dispatch", () => {
     expect(h.github).toHaveBeenCalledOnce();
     const [url, init] = h.github.mock.calls[0]!;
     expect(url).toBe(
-      "https://api.github.com/repos/aadityad12/oss-scout/actions/workflows/nightly.yml/dispatches",
+      "https://api.github.com/repos/someone/oss-scout/actions/workflows/nightly.yml/dispatches",
     );
     expect(init).toMatchObject({ method: "POST", redirect: "error", body: '{"ref":"main"}' });
     expect(init.signal).toBeInstanceOf(AbortSignal);
@@ -414,7 +414,7 @@ describe("POST /api/run-again dispatch", () => {
       "Content-Type": "application/json",
     });
     expect(h.rows("dispatch.nightly_start")).toMatchObject([
-      { result: "ok", actor: "owner:phone", target: "aadityad12/oss-scout" },
+      { result: "ok", actor: "owner:phone", target: "someone/oss-scout" },
     ]);
     expect(h.rows()).toMatchObject([{ result: "ok", actor: "owner:phone" }]);
     expect(h.details()).toEqual([{ run_id: null, dispatch_id: 1, status: "dispatched" }]);
@@ -1205,8 +1205,8 @@ describe("the gate's refusal reason", () => {
       ]);
     }
     expect(actions.detailCalls()).toEqual([
-      "https://api.github.com/repos/aadityad12/oss-scout/actions/runs/500/attempts/1/jobs?per_page=10",
-      "https://api.github.com/repos/aadityad12/oss-scout/check-runs/9001/annotations?per_page=10",
+      "https://api.github.com/repos/someone/oss-scout/actions/runs/500/attempts/1/jobs?per_page=10",
+      "https://api.github.com/repos/someone/oss-scout/check-runs/9001/annotations?per_page=10",
     ]);
     for (const [url, init] of actions.fetchFn.mock.calls) {
       expect(init, url).toMatchObject({ method: "GET", redirect: "error" });

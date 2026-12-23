@@ -52,7 +52,7 @@ describe("worker parity actions", () => {
         expect(inputs["key"], action).toBe(key);
         expect(inputs["dry_run"], action).toBe("false");
         expect(sentUrl(h), action).toBe(
-          "https://api.github.com/repos/aadityad12/oss-scout-data/actions/workflows/act.yml/dispatches",
+          "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/act.yml/dispatches",
         );
         expect(sentUrl(h), action).not.toMatch(/\/(issues|pulls|contents)\b/);
       }

@@ -2,7 +2,7 @@ import type { ActionDispatchResponse, InboxItem, ScoutSummaryResponse } from "@h
 import { isValidScoutSlug } from "@holt/shared";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { checkActionText, fetchScoutItem, postAction, UnauthorizedError } from "../api.js";
-import { buildSubmitItemUrl } from "../pick-helpers.js";
+import { buildSubmitItemUrl, linkHost } from "../pick-helpers.js";
 import { relativeTime } from "../relative-time.js";
 import { ItemRow } from "./ItemRow.js";
 import { classifyHref, SafeMarkdown } from "./SafeMarkdown.js";
@@ -754,7 +754,7 @@ export function ActivityFeed({
                     </>
                   )}
                   {workerUrl !== null ? (
-                    <ExternalLink href={workerUrl}>Open in Worker</ExternalLink>
+                    <ExternalLink href={workerUrl}>Open on {linkHost(workerUrl)}</ExternalLink>
                   ) : null}
                 </ItemRow>
               );
@@ -854,7 +854,7 @@ export function ActivityFeed({
                     ? null
                     : composer(item)}
                   {workerUrl !== null ? (
-                    <ExternalLink href={workerUrl}>Submit on Worker</ExternalLink>
+                    <ExternalLink href={workerUrl}>Submit on {linkHost(workerUrl)}</ExternalLink>
                   ) : null}
                 </ItemRow>
               );

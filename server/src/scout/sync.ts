@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { lstat, mkdir, readdir, rename, rm, unlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
@@ -8,14 +9,20 @@ import {
   type ScoutSummaryResponse,
   type ScoutSyncStatus,
 } from "@holt/shared";
-import type { HoltConfig } from "../config.js";
+import type { ScoutSource } from "../config.js";
 import { canonicalItemKey } from "../dispatch/contract.js";
 import { scoutEvaluationSnapshot, type EvaluationScoutSnapshot } from "../eval/scout.js";
 import { redactText } from "../redact.js";
 import { MAX_DASHBOARD_BYTES, readBoundedFile, readDashboardFile } from "./dashboard-file.js";
 import { runGit, type GitRunner } from "./git.js";
 import { readBriefingExtras, type BriefingExtras } from "./item-extras.js";
-import { readLastGood, writeLastGood, type AcceptedFile, type LastGood } from "./last-good.js";
+import {
+  LAST_GOOD_FILE,
+  readLastGood,
+  writeLastGood,
+  type AcceptedFile,
+  type LastGood,
+} from "./last-good.js";
 import { scheduleTimer, type Schedule } from "./schedule.js";
 import {
   buildSummary,
@@ -64,8 +71,14 @@ const GIT_SETTINGS = [
 /** With the GitHub URL, git may use https and nothing else. */
 const HTTPS_ONLY = ["protocol.allow=never", "protocol.https.allow=always"];
 
+/** True when a sync of this or an earlier run left scout data under `data_dir`. */
+export function hasScoutData(dataDir: string): boolean {
+  return [LAST_GOOD_FILE, DATA_REPO_DIR, OLD_DIR].some((name) => existsSync(join(dataDir, name)));
+}
+
 export interface ScoutSyncOptions {
-  config: HoltConfig["scout"];
+  /** From `scoutSource`. Undefined: nothing is synced, and what is on disk is only served. */
+  config: ScoutSource | undefined;
   dataDir: string;
   /** Only `PATH` and `CREDENTIALS_DIRECTORY` are passed on to git. */
   env?: NodeJS.ProcessEnv;
@@ -345,7 +358,7 @@ export class ScoutSync {
     this.gitDir = join(this.dir, ".git");
     this.stagingDir = resolve(options.dataDir, STAGING_DIR);
     this.oldDir = resolve(options.dataDir, OLD_DIR);
-    this.url = options.remoteUrl ?? `https://github.com/${options.config.data_repo}.git`;
+    this.url = options.remoteUrl ?? `https://github.com/${options.config?.data_repo ?? ""}.git`;
     this.settings =
       options.remoteUrl === undefined ? [...GIT_SETTINGS, ...HTTPS_ONLY] : GIT_SETTINGS;
     this.gitEnv = {
@@ -365,9 +378,9 @@ export class ScoutSync {
     this.schedule = options.schedule ?? scheduleTimer;
   }
 
-  /** Syncs now, in the background, and then periodically until `stop()`. */
+  /** Syncs now, in the background, and then periodically until `stop()`. Not without Scout. */
   start(): void {
-    if (this.periodic || this.abort.signal.aborted) {
+    if (this.periodic || this.abort.signal.aborted || this.options.config === undefined) {
       return;
     }
     this.periodic = true;
@@ -411,7 +424,7 @@ export class ScoutSync {
 
   /** How long after a sync ends the next periodic one starts. */
   nextDelayMs(): number {
-    const interval = this.options.config.sync_interval_seconds * 1000;
+    const interval = (this.options.config?.sync_interval_seconds ?? 0) * 1000;
     return this.failures >= BACKOFF_AFTER_FAILURES ? Math.max(interval, BACKOFF_MS) : interval;
   }
 
@@ -423,13 +436,14 @@ export class ScoutSync {
     if (this.inflight !== undefined) {
       return this.inflight;
     }
-    if (this.abort.signal.aborted) {
+    const { config } = this.options;
+    if (this.abort.signal.aborted || config === undefined) {
       return Promise.resolve(this.status());
     }
     this.cancelTimer?.();
     this.cancelTimer = undefined;
     this.lastStartedAt = this.now();
-    this.inflight = this.perform()
+    this.inflight = this.perform(config)
       .then(() => this.status())
       .finally(() => {
         this.inflight = undefined;
@@ -547,11 +561,17 @@ export class ScoutSync {
     return this.snapshot?.pullRequests;
   }
 
-  /** The modes the data gives a repository; undefined until a dashboard has been read. */
+  /**
+   * The modes the data gives a repository; undefined until a dashboard has been
+   * read. Without Scout, and with no data left from before, there are none.
+   */
   repoModes(repo: string): readonly unknown[] | undefined {
-    return this.snapshot === undefined
-      ? undefined
-      : (this.snapshot.modes.get(repo.toLowerCase()) ?? []);
+    if (this.snapshot === undefined) {
+      return this.options.config === undefined && !hasScoutData(this.options.dataDir)
+        ? []
+        : undefined;
+    }
+    return this.snapshot.modes.get(repo.toLowerCase()) ?? [];
   }
 
   /** The status of the item's own `in_flight` row, such as `submitting`. */
@@ -605,11 +625,11 @@ export class ScoutSync {
     }
   }
 
-  private async perform(): Promise<void> {
+  private async perform(config: ScoutSource): Promise<void> {
     try {
       // Before any network access, so a restart serves data at once.
       await this.loadCached();
-      await this.refreshCopy();
+      await this.refreshCopy(config.data_branch);
       const commit = await this.head();
       const error = await this.load(commit);
       if (error === null) {
@@ -778,7 +798,7 @@ export class ScoutSync {
   }
 
   /** Fetches the data branch, and only a branch, into FETCH_HEAD. */
-  private async fetchBranch(directory: string): Promise<void> {
+  private async fetchBranch(directory: string, branch: string): Promise<void> {
     await this.run([
       ...this.at(directory),
       "fetch",
@@ -788,7 +808,7 @@ export class ScoutSync {
       "--",
       "origin",
       // The full ref, so a tag of the same name cannot stand in for the branch.
-      `refs/heads/${this.options.config.data_branch}`,
+      `refs/heads/${branch}`,
     ]);
   }
 
@@ -807,8 +827,7 @@ export class ScoutSync {
    * Not `git clone --branch`, which takes a tag of that name when there is no
    * such branch.
    */
-  private async clone(): Promise<void> {
-    const branch = this.options.config.data_branch;
+  private async clone(branch: string): Promise<void> {
     await mkdir(resolve(this.options.dataDir), { recursive: true });
     // rm does not follow symlinks: a link here is removed, not its target.
     await rm(this.stagingDir, { recursive: true, force: true });
@@ -821,7 +840,7 @@ export class ScoutSync {
         this.run([...this.at(this.stagingDir), "config", "--local", key, value]);
       await set(`branch.${branch}.remote`, "origin");
       await set(`branch.${branch}.merge`, `refs/heads/${branch}`);
-      await this.fetchBranch(this.stagingDir);
+      await this.fetchBranch(this.stagingDir, branch);
       await this.run([...this.at(this.stagingDir), "reset", "--hard", "FETCH_HEAD"]);
       await this.swapIn();
     } catch (error) {
@@ -865,9 +884,9 @@ export class ScoutSync {
     }
   }
 
-  private async refreshCopy(): Promise<void> {
+  private async refreshCopy(branch: string): Promise<void> {
     if (!(await this.hasCopy())) {
-      await this.clone();
+      await this.clone(branch);
       return;
     }
     try {
@@ -878,11 +897,11 @@ export class ScoutSync {
         throw error;
       }
       // No network is involved, so the copy itself is at fault.
-      await this.clone();
+      await this.clone(branch);
       return;
     }
     try {
-      await this.fetchBranch(this.dir);
+      await this.fetchBranch(this.dir, branch);
     } catch (error) {
       if (this.abort.signal.aborted) {
         throw error;
@@ -893,7 +912,7 @@ export class ScoutSync {
       if (this.failures < RECLONE_AFTER_FAILURES && (await this.isIntact())) {
         throw error;
       }
-      await this.clone();
+      await this.clone(branch);
       return;
     }
     try {

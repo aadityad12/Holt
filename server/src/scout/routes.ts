@@ -1,7 +1,8 @@
-import { isValidScoutSlug, type NightlyDispatchDto } from "@holt/shared";
+import { isValidScoutSlug, type NightlyDispatchDto, type ScoutNotConnected } from "@holt/shared";
 import type { FastifyInstance } from "fastify";
 import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
+import { SCOUT_NOT_CONNECTED_ERROR } from "../config.js";
 import { mergeScoutItem } from "./item-extras.js";
 import type { RunsPoller } from "./runs.js";
 import type { ScoutSync } from "./sync.js";
@@ -44,6 +45,8 @@ export interface ScoutServices {
   runs: RunsService;
   /** `scout.data_repo`, the target of audit rows. */
   dataRepo: string;
+  /** Set when Holt runs without Scout. */
+  notConnected?: ScoutNotConnected | undefined;
   /** `submit_url` from the config. */
   submitUrl?: string;
   /** Contract and config for the Picks screen. */
@@ -89,6 +92,7 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
       ...(deps.act === undefined
         ? {}
         : { snooze_days: deps.act.snoozeDays, enabled_actions: [...deps.act.enabledActions] }),
+      ...(deps.notConnected === undefined ? {} : { not_connected: deps.notConnected }),
     };
   });
 
@@ -141,6 +145,9 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
       reply.header("cache-control", "no-store");
       if (!isEmptyBody(request.body)) {
         return reply.code(400).send({ error: "invalid_body" });
+      }
+      if (deps.notConnected !== undefined) {
+        return reply.code(409).send({ error: SCOUT_NOT_CONNECTED_ERROR });
       }
       const outcome = await deps.sync.syncFromApi();
       const { sync } = outcome;

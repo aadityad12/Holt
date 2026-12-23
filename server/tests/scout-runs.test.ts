@@ -86,9 +86,9 @@ describe("RunsPoller requests", () => {
     await poller.pollNow();
 
     expect(hub.calls.map((call) => call.url)).toEqual([
-      "https://api.github.com/repos/aadityad12/oss-scout-data/actions/workflows/act.yml/runs?per_page=10",
-      "https://api.github.com/repos/aadityad12/oss-scout/actions/workflows/nightly.yml/runs?per_page=10",
-      "https://api.github.com/repos/aadityad12/oss-scout-data/actions/workflows/track.yml/runs?per_page=10",
+      "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/act.yml/runs?per_page=10",
+      "https://api.github.com/repos/someone/oss-scout/actions/workflows/nightly.yml/runs?per_page=10",
+      "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/track.yml/runs?per_page=10",
     ]);
     for (const [index, call] of hub.calls.entries()) {
       expect(call.init).toMatchObject({ method: "GET", redirect: "error" });

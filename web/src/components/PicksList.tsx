@@ -22,6 +22,7 @@ import {
   activeSessionForKey,
   briefingSections,
   buildSubmitItemUrl,
+  linkHost,
   canLaterOrSkip,
   canStartWork,
   canonicalItemKey,
@@ -51,6 +52,7 @@ import { ItemRow } from "./ItemRow.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
+import { ScoutNotConnected } from "./ScoutNotConnected.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
 export interface PicksListProps {
@@ -525,7 +527,7 @@ function PickCard({
               target="_blank"
               rel="noopener noreferrer nofollow"
             >
-              Submit on me.aadityad.dev
+              Submit on {linkHost(submitUrl)}
             </a>
           ) : null}
           {showLater ? (
@@ -725,6 +727,10 @@ export function PicksList({
           effort: firstChatProvider.default_effort,
         });
 
+  if (scout.not_connected !== undefined && groups.length === 0) {
+    return <ScoutNotConnected {...scout.not_connected} />;
+  }
+
   if (groups.length === 0) {
     let emptyTitle = "No picks right now";
     let emptyLead =
@@ -754,7 +760,11 @@ export function PicksList({
 
   return (
     <div className="pick-list">
-      <SyncNotice sync={scout.sync} hasData={hasData} />
+      {scout.not_connected !== undefined ? (
+        <ScoutNotConnected {...scout.not_connected} />
+      ) : (
+        <SyncNotice sync={scout.sync} hasData={hasData} />
+      )}
       {chatModels !== null &&
       chatModels.providers.length > 0 &&
       defaultChatChoice !== null &&

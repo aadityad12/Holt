@@ -6,10 +6,12 @@ import {
   ConfigError,
   DEFAULT_CONFIG_PATH,
   loadConfig,
+  missingScoutKeys,
   parseConfig,
   publishMaxSessionAgeHours,
   publishOwnerUser,
   resolveConfigPath,
+  scoutSource,
 } from "../src/config.js";
 import { MAX_SOCKET_PATH_BYTES, maxSocketPathBytes } from "../src/socket-path.js";
 import { makeTempDir } from "./helpers.js";
@@ -50,7 +52,7 @@ describe("config parsing", () => {
     const config = parseConfig(VALID, {});
     expect(config).toEqual({
       public_origin: "https://holt.example.ts.net",
-      submit_url: "https://me.aadityad.dev",
+      submit_url: "",
       data_dir: "/var/lib/holt",
       log_level: "info",
       listen: {
@@ -61,9 +63,9 @@ describe("config parsing", () => {
       owner: { tailscale_login: "" },
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "" },
       scout: {
-        data_repo: "aadityad12/oss-scout-data",
-        data_branch: "claude/scout-data",
-        tool_repo: "aadityad12/oss-scout",
+        data_repo: "",
+        data_branch: "",
+        tool_repo: "",
         sync_interval_seconds: 120,
       },
       actions: {
@@ -131,7 +133,7 @@ describe("config parsing", () => {
 
   it("fills defaults when only public_origin is given", () => {
     const config = parseConfig('public_origin = "https://holt.example.ts.net"', {});
-    expect(config.submit_url).toBe("https://me.aadityad.dev");
+    expect(config.submit_url).toBe("");
     expect(config.data_dir).toBe("/var/lib/holt");
     expect(config.log_level).toBe("info");
     expect(config.listen.web_socket).toBe("/run/holt/web.sock");
@@ -144,7 +146,7 @@ describe("config parsing", () => {
     const text = readFileSync(new URL("../config.example.toml", import.meta.url), "utf8");
     const parsed = parseConfig(text, {});
     expect(parsed.public_origin).toBe("https://holt.example.ts.net");
-    expect(parsed.submit_url).toBe("https://me.aadityad.dev");
+    expect(parsed.submit_url).toBe("");
   });
 
   it("accepts a custom exact https origin for submit_url", () => {
@@ -155,17 +157,16 @@ describe("config parsing", () => {
   });
 
   it.each([
-    "http://me.aadityad.dev",
+    "http://scout.example.com",
     "http://localhost:5173",
-    "https://me.aadityad.dev/",
-    "https://me.aadityad.dev/path",
-    "https://me.aadityad.dev?a=1",
-    "https://me.aadityad.dev#frag",
-    "https://user:pass@me.aadityad.dev",
-    "https://ME.AADITYAD.DEV",
-    "https://me.aadityad.dev:443",
+    "https://scout.example.com/",
+    "https://scout.example.com/path",
+    "https://scout.example.com?a=1",
+    "https://scout.example.com#frag",
+    "https://user:pass@scout.example.com",
+    "https://SCOUT.EXAMPLE.COM",
+    "https://scout.example.com:443",
     "javascript:alert(1)",
-    "",
   ])("rejects invalid submit_url %j", (url) => {
     const problems = problemsOf(
       `public_origin = "https://holt.example.ts.net"\nsubmit_url = "${url}"`,
@@ -425,11 +426,11 @@ describe("[scout]", () => {
   const BASE_SCOUT = 'public_origin = "https://holt.example.ts.net"';
   const scout = (line: string) => parseConfig(`${BASE_SCOUT}\n[scout]\n${line}\n`, {}).scout;
 
-  it("has defaults, with or without the section", () => {
+  it("names no repository by default, with or without the section", () => {
     const defaults = {
-      data_repo: "aadityad12/oss-scout-data",
-      data_branch: "claude/scout-data",
-      tool_repo: "aadityad12/oss-scout",
+      data_repo: "",
+      data_branch: "",
+      tool_repo: "",
       sync_interval_seconds: 120,
     };
     expect(parseConfig(BASE_SCOUT, {}).scout).toEqual(defaults);
@@ -439,7 +440,7 @@ describe("[scout]", () => {
   it("takes valid values", () => {
     expect(scout('data_repo = "A-1/b_.c-d"').data_repo).toBe("A-1/b_.c-d");
     expect(scout('tool_repo = "o/r"').tool_repo).toBe("o/r");
-    for (const branch of ["main", "claude/scout-data", "v1.2", "a-b_c/d", "x.locked"]) {
+    for (const branch of ["main", "scout/data", "v1.2", "a-b_c/d", "x.locked"]) {
       expect(scout(`data_branch = "${branch}"`).data_branch).toBe(branch);
     }
     expect(scout("sync_interval_seconds = 10").sync_interval_seconds).toBe(10);
@@ -448,7 +449,6 @@ describe("[scout]", () => {
 
   it.each(["data_repo", "tool_repo"])("refuses a bad %s", (key) => {
     for (const value of [
-      "",
       "owner",
       "o/r/s",
       "o/",
@@ -473,7 +473,6 @@ describe("[scout]", () => {
 
   it("refuses a branch name that is unsafe to pass to git", () => {
     for (const value of [
-      "",
       "-x",
       "--upload-pack=x",
       "+main",
@@ -515,6 +514,22 @@ describe("[scout]", () => {
       );
     },
   );
+
+  it("is a source only when all three keys are set", () => {
+    const keys = ["data_repo", "data_branch", "tool_repo"] as const;
+    const lines = ['data_repo = "o/data"', 'data_branch = "main"', 'tool_repo = "o/tool"'];
+    const whole = scout(lines.join("\n"));
+    expect(scoutSource(whole)).toEqual(whole);
+    expect(missingScoutKeys(whole)).toEqual([]);
+
+    expect(scoutSource(scout(""))).toBeUndefined();
+    expect(missingScoutKeys(scout(""))).toEqual(keys);
+    for (const [index, key] of keys.entries()) {
+      const partial = scout(lines.with(index, `${key} = ""`).join("\n"));
+      expect(scoutSource(partial), key).toBeUndefined();
+      expect(missingScoutKeys(partial)).toEqual([key]);
+    }
+  });
 
   it("refuses an unknown key", () => {
     expect(() => scout('token = "x"')).toThrow("scout.token: unknown key");

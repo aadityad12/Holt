@@ -5,6 +5,7 @@
  */
 import type { NightlyDispatchDto, RunsResponse, WorkflowName, WorkflowRun } from "@holt/shared";
 import type { AuditFn, AuditResult } from "../audit.js";
+import { SCOUT_NOT_CONNECTED_ERROR } from "../config.js";
 import { bearerAuthorization, type FetchLike, type Secret } from "../credentials.js";
 import type { Db } from "../db.js";
 import { redactText } from "../redact.js";
@@ -290,7 +291,12 @@ export type RunAgainOutcome =
   | { ok: true; status: 200; dispatch: NightlyDispatchDto }
   | { ok: false; status: 400 | 409 | 413 | 502 | 503; error: string };
 
-export interface RunAgainDispatcherOptions extends Omit<NightlySendOptions, "credential"> {
+export interface RunAgainDispatcherOptions extends Omit<
+  NightlySendOptions,
+  "credential" | "toolRepo"
+> {
+  /** `scout.tool_repo`, or undefined without Scout: then a run is refused. */
+  toolRepo: string | undefined;
   store: NightlyDispatchStore;
   audit: AuditFn;
   credential: Secret | undefined;
@@ -308,7 +314,10 @@ export class RunAgainDispatcher {
   }
 
   async dispatch(context: RunAgainContext): Promise<RunAgainOutcome> {
-    const { credential, store } = this.options;
+    const { credential, store, toolRepo } = this.options;
+    if (toolRepo === undefined) {
+      return this.fail(context, "refused", 503, SCOUT_NOT_CONNECTED_ERROR);
+    }
     if (credential === undefined) {
       return this.fail(context, "error", 503, NO_CREDENTIAL_ERROR);
     }
@@ -333,7 +342,7 @@ export class RunAgainDispatcher {
     }
 
     const { id } = started;
-    const sent = await sendNightlyDispatch({ ...this.options, credential });
+    const sent = await sendNightlyDispatch({ ...this.options, toolRepo, credential });
     if (!sent.ok) {
       this.options.logger?.warn({ reason: sent.error }, "nightly dispatch failed");
       if (sent.kind === "refused") {
@@ -368,7 +377,7 @@ export class RunAgainDispatcher {
       actor: context.actor,
       ...(context.peer === undefined ? {} : { peer: context.peer }),
       action: "dispatch.nightly_start",
-      target: this.options.toolRepo,
+      target: this.options.toolRepo ?? "",
       result: "ok",
       detail: { dispatch_id: dispatchId },
     }).ok;
@@ -385,7 +394,7 @@ export class RunAgainDispatcher {
       actor: context.actor,
       ...(context.peer === undefined ? {} : { peer: context.peer }),
       action: "dispatch.nightly",
-      target: this.options.toolRepo,
+      target: this.options.toolRepo ?? "",
       result,
       detail: {
         run_id: null,

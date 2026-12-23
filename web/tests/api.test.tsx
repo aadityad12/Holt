@@ -167,7 +167,7 @@ describe("API client", () => {
       to_do: 1,
       note: "",
       login: "owner",
-      submit_url: "https://me.aadityad.dev",
+      submit_url: "https://scout.example.com",
       inbox: [],
       in_flight: [],
       limits: { featured: 3, summary: 200 },

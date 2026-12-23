@@ -19,6 +19,8 @@ export interface WorkSessionsListProps {
   titles: ReadonlyMap<string, string>;
   /** null while they are not known. */
   projects?: readonly ProjectDto[] | null;
+  /** Whether there can be picks to start from. */
+  picks?: boolean;
 }
 
 /** Running sessions by project, by name; those without a project last. */
@@ -68,6 +70,7 @@ export function WorkSessionsList({
   sessionsError,
   titles,
   projects = null,
+  picks = true,
 }: WorkSessionsListProps) {
   if (sessions === null) {
     if (sessionsError) {
@@ -102,8 +105,14 @@ export function WorkSessionsList({
         <div className="card">
           <h2>No sessions yet</h2>
           <p className="page-lead">
-            Start a <Link to="/new">new chat</Link> or pick an issue from{" "}
-            <Link to="/picks">Picks</Link>.
+            Start a <Link to="/new">new chat</Link>
+            {picks ? (
+              <>
+                {" "}
+                or pick an issue from <Link to="/picks">Picks</Link>
+              </>
+            ) : null}
+            .
           </p>
         </div>
       ) : active.length === 0 ? (

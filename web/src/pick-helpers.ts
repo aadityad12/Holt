@@ -180,6 +180,11 @@ export function buildSubmitItemUrl(submitUrl: unknown, slug: string): string | n
   }
 }
 
+/** The host a link from `buildSubmitItemUrl` leads to, to name it by. */
+export function linkHost(url: string): string {
+  return new URL(url).host;
+}
+
 export function safeGithubRunUrl(raw: unknown): string | null {
   if (typeof raw !== "string") {
     return null;

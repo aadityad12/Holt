@@ -56,6 +56,7 @@ import { LimitsPage } from "./components/LimitsPage.js";
 import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
 import { UsagePage } from "./components/UsagePage.js";
 import { NewChatPage } from "./components/NewChatPage.js";
+import { ScoutNotConnected } from "./components/ScoutNotConnected.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
 import { ProjectPage } from "./components/ProjectPage.js";
@@ -178,6 +179,9 @@ function DashboardPage({
     chatProvider ?? sessions?.providers.find((provider) => provider.problems.length === 0);
   const working = activeSessionsFirstWaiting(sessions?.sessions ?? []);
   const startKind = chatProvider !== undefined ? "chat" : undefined;
+  const notConnected = scout?.not_connected;
+  // Without Scout there is no feed: a page about it would say nothing.
+  const noFeed = notConnected !== undefined && scout?.generated_at === null;
   const newPicks = scout?.inbox.find((group) => group.id === "briefings")?.items.length ?? 0;
   const send = async (
     body: Parameters<typeof postAction>[0],
@@ -214,7 +218,17 @@ function DashboardPage({
         </section>
       ) : null}
 
-      {scout !== null ? (
+      {notConnected?.had_data === true ? <ScoutNotConnected {...notConnected} /> : null}
+
+      {noFeed ? (
+        working.length === 0 ? (
+          <div className="card">
+            <p className="feed-empty-text">
+              Nothing is running. Start a <Link to="/new">new chat</Link>.
+            </p>
+          </div>
+        ) : null
+      ) : scout !== null ? (
         <>
           {scoutError ? (
             <div className="feed-notice" role="status">
@@ -299,7 +313,9 @@ function DashboardPage({
         </div>
       )}
 
-      <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
+      {notConnected === undefined ? (
+        <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
+      ) : null}
 
       {scout !== null ? (
         <ActivityLog
@@ -427,6 +443,7 @@ function WorkPage({
   handleUnauthorized,
   ownerShellEnabled,
   onSessionsChanged,
+  picks = true,
   chat = false,
 }: {
   sessions: SessionsResponse | null;
@@ -435,6 +452,7 @@ function WorkPage({
   handleUnauthorized: () => void;
   ownerShellEnabled?: boolean | undefined;
   onSessionsChanged?: () => Promise<void>;
+  picks?: boolean;
   /** `/work/:id/chat`: renders the full-height chat page. */
   chat?: boolean;
 }) {
@@ -493,6 +511,7 @@ function WorkPage({
           sessions={sessions}
           sessionsError={sessionsError}
           titles={titles}
+          picks={picks}
           onUnauthorized={handleUnauthorized}
         />
       )}
@@ -987,6 +1006,8 @@ function AppShell({
       ))}
     </div>
   );
+  // Picks an earlier setup synced are still worth a look.
+  const picks = scout?.not_connected === undefined || scout.not_connected.had_data;
   const isChatRoute = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/.test(pathname);
 
   return (
@@ -1016,6 +1037,7 @@ function AppShell({
           apps={status?.apps ?? []}
           sessions={navSessions}
           inboxCount={inboxCount ?? status?.inbox_unhandled ?? 0}
+          picks={picks}
           themeSwitch={themeSwitch}
         />
 
@@ -1088,6 +1110,7 @@ function AppShell({
                   sessionsError={sessionsError}
                   titles={titles}
                   handleUnauthorized={handleUnauthorized}
+                  picks={picks}
                   ownerShellEnabled={status?.owner_shell_enabled}
                 />
               }

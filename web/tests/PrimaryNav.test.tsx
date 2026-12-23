@@ -46,6 +46,17 @@ describe("PrimaryNav", () => {
     expect(more().className).toContain("active");
   });
 
+  it("puts Picks behind More when there can be none", () => {
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <PrimaryNav apps={[]} sessions={[]} picks={false} themeSwitch={null} />
+      </MemoryRouter>,
+    );
+    fireEvent.click(more());
+    const sheet = screen.getByRole("group", { name: "More pages" });
+    expect(within(sheet).getByRole("link", { name: "Picks" })).toBeTruthy();
+  });
+
   it("marks Usage as current on the Evaluations page", () => {
     renderNav("/evaluations");
     expect(screen.getByRole("link", { name: "Usage" }).className).toContain("active");

@@ -51,7 +51,7 @@ async function withScout(test: (s: Scout) => Promise<void>): Promise<void> {
   const capture = createLogCapture();
   const logger = createLogger("info", capture.stream);
   const audit = createAudit({ db, logger });
-  const config = makeConfig(root);
+  const config = makeConfig(root, { submit_url: "https://scout.example.com" });
   const remote = makeRemote();
   const commit = remote.publish();
   let clock = Date.parse("2026-12-01T00:00:00Z");
@@ -255,7 +255,7 @@ describe("POST /api/sync and GET /api/scout", () => {
         to_do: 2,
         note: "a note",
         login: "someone",
-        submit_url: "https://me.aadityad.dev",
+        submit_url: "https://scout.example.com",
         in_flight: [{ key: "o/r#9" }],
         limits: { featured: 3, summary: 200 },
         run_again: { daily_cap: 1, cooldown_minutes: 60 },
@@ -296,7 +296,7 @@ describe("POST /api/sync and GET /api/scout", () => {
       });
 
       expect(s.rows()).toMatchObject([
-        { actor: "owner", result: "ok", target: "aadityad12/oss-scout-data" },
+        { actor: "owner", result: "ok", target: "someone/oss-scout-data" },
       ]);
       expect(JSON.parse(s.rows()[0]!.detail)).toEqual({ commit: s.commit, schema: "ok" });
     });

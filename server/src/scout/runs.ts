@@ -1,6 +1,6 @@
 import type { RunsResponse, WorkflowName, WorkflowRun } from "@holt/shared";
 import { z } from "zod";
-import type { HoltConfig } from "../config.js";
+import type { ScoutSource } from "../config.js";
 import { bearerAuthorization, type FetchLike, type Secret } from "../credentials.js";
 import { redactText } from "../redact.js";
 import { scheduleTimer, type Schedule } from "./schedule.js";
@@ -95,7 +95,8 @@ interface WorkflowState {
 }
 
 export interface RunsPollerOptions {
-  config: Pick<HoltConfig["scout"], "data_repo" | "tool_repo">;
+  /** From `scoutSource`. Undefined: nothing is polled, and there are no runs. */
+  config: Pick<ScoutSource, "data_repo" | "tool_repo"> | undefined;
   /** The `github-dispatch` credential, the only one this poller is given. */
   credential: Secret | undefined;
   githubApiBase?: string;
@@ -231,7 +232,6 @@ export class RunsPoller {
   private readonly details = new Map<string, RunDetail>();
 
   constructor(private readonly options: RunsPollerOptions) {
-    const { data_repo: data, tool_repo: tool } = options.config;
     const state = (name: WorkflowName, repo: string): WorkflowState => ({
       name,
       path: workflowPath(repo, `${name}.yml`),
@@ -239,12 +239,25 @@ export class RunsPoller {
       etag: undefined,
       error: undefined,
     });
-    this.workflows = [state("act", data), state("nightly", tool), state("track", data)];
+    this.workflows =
+      options.config === undefined
+        ? []
+        : [
+            state("act", options.config.data_repo),
+            state("nightly", options.config.tool_repo),
+            state("track", options.config.data_repo),
+          ];
   }
 
-  /** Polls now and then repeatedly until `stop()`. Does nothing without a credential. */
+  /** Polls now and then repeatedly until `stop()`. Does nothing without Scout or a credential. */
   start(): void {
-    if (this.periodic || this.abort.signal.aborted || this.options.credential === undefined) {
+    const { config, credential } = this.options;
+    if (
+      this.periodic ||
+      this.abort.signal.aborted ||
+      config === undefined ||
+      credential === undefined
+    ) {
       return;
     }
     this.periodic = true;
@@ -280,8 +293,8 @@ export class RunsPoller {
     if (this.inflight !== undefined) {
       return this.inflight;
     }
-    const credential = this.options.credential;
-    if (credential === undefined || this.abort.signal.aborted) {
+    const { config, credential } = this.options;
+    if (config === undefined || credential === undefined || this.abort.signal.aborted) {
       return Promise.resolve(this.getSnapshot());
     }
     this.cancelTimer?.();
@@ -298,9 +311,9 @@ export class RunsPoller {
   }
 
   getSnapshot(): RunsResponse {
-    const [act, nightly, track] = this.workflows.map((workflow) =>
+    const [act = [], nightly = [], track = []] = this.workflows.map((workflow) =>
       workflow.runs.map(publicRun),
-    ) as [WorkflowRun[], WorkflowRun[], WorkflowRun[]];
+    );
     const errors = this.workflows.flatMap((workflow) =>
       workflow.error === undefined ? [] : [`${workflow.name}: ${workflow.error}`],
     );
@@ -310,7 +323,7 @@ export class RunsPoller {
       polled_at: this.polledAt,
       poll_interval_seconds: this.intervalMs() / 1000,
       last_error:
-        this.options.credential === undefined
+        this.options.config !== undefined && this.options.credential === undefined
           ? NO_CREDENTIAL_ERROR
           : errors.length === 0
             ? null
@@ -472,7 +485,7 @@ export class RunsPoller {
     credential: Secret,
     schema: z.ZodType<T>,
   ): Promise<T | undefined> {
-    const repo = this.options.config.tool_repo.split("/").map(encodeURIComponent).join("/");
+    const repo = this.options.config!.tool_repo.split("/").map(encodeURIComponent).join("/");
     const base = this.options.githubApiBase ?? "https://api.github.com";
     try {
       const response = await (this.options.fetchFn ?? fetch)(`${base}/repos/${repo}${path}`, {

@@ -8,7 +8,13 @@ import { ArenaService } from "./arena/match.js";
 import { InboxService } from "./inbox/service.js";
 import type { ArenaRunner } from "./arena/runner.js";
 import { createAudit } from "./audit.js";
-import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
+import {
+  ConfigError,
+  devTcpProblems,
+  missingScoutKeys,
+  scoutSource,
+  type HoltConfig,
+} from "./config.js";
 import {
   createCredentialStatus,
   loadCredentials,
@@ -42,7 +48,8 @@ import { PublishService } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { RunsPoller } from "./scout/runs.js";
-import { DATA_REPO_DIR, ScoutSync } from "./scout/sync.js";
+import { scoutNotice } from "./scout/notice.js";
+import { DATA_REPO_DIR, hasScoutData, ScoutSync } from "./scout/sync.js";
 import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
 import { ChatAttachmentService } from "./chat/attachments.js";
 import { ChatModelRegistry } from "./chat/models.js";
@@ -129,7 +136,7 @@ export interface StartOptions {
   /** Runs systemd-notify once the server listens. Defaults to execFile; tests inject one. */
   notifyExec?: ExecFn;
   /**
-   * Reads the three credential files before anything else is created. The
+   * Reads the credential files before anything else is created. The
    * process entrypoint sets this. In-process tests leave it unset and pass no
    * credential directory, so they do not need the files.
    */
@@ -342,6 +349,7 @@ function assertDevTcpAllowed(config: HoltConfig, env: NodeJS.ProcessEnv): void {
 function resolveCredentials(
   env: NodeJS.ProcessEnv,
   options: StartOptions,
+  scoutConnected: boolean,
 ): Credentials | undefined {
   if (options.credentials !== undefined) {
     return options.credentials;
@@ -350,7 +358,7 @@ function resolveCredentials(
   if (options.requireCredentials !== true && env["NODE_ENV"] !== "production" && !dir?.trim()) {
     return undefined;
   }
-  return loadCredentials(env);
+  return loadCredentials(env, scoutConnected);
 }
 
 /**
@@ -374,8 +382,10 @@ export async function startServer(
   const env = options.env ?? process.env;
   assertDevTcpAllowed(config, env);
   assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
+  // What needs Scout is given this one value, and does nothing when it is undefined.
+  const scout = scoutSource(config.scout);
   // Before the lock or the database: a missing credential must not create either.
-  const credentials = resolveCredentials(env, options);
+  const credentials = resolveCredentials(env, options, scout !== undefined);
 
   const startedAtMs = Date.now();
   const logger = createLogger(config.log_level, options.logStream);
@@ -406,6 +416,15 @@ export async function startServer(
       logger.info({ applied: result.applied, version: result.version }, "applied migrations");
     }
 
+    const notConnected =
+      scout === undefined
+        ? { missing: missingScoutKeys(config.scout), had_data: hasScoutData(dataDir) }
+        : undefined;
+    if (notConnected !== undefined) {
+      const { fault, text } = scoutNotice(notConnected);
+      logger[fault ? "warn" : "info"](text);
+    }
+
     // After the migrations, so the audit table exists. A failed audit write is
     // logged and does not stop the server: start and stop are not actions
     // that need a record before they may happen.
@@ -415,6 +434,7 @@ export async function startServer(
       options.identity ?? createTailnetIdentity({ ownerLogin: config.owner.tailscale_login });
     const credentialStatus = createCredentialStatus({
       credentials,
+      scout,
       ntfy: config.ntfy,
       log: logger,
     });
@@ -424,7 +444,7 @@ export async function startServer(
     const scoutSync =
       options.scoutSync ??
       new ScoutSync({
-        config: config.scout,
+        config: scout,
         dataDir,
         env,
         logger,
@@ -440,7 +460,7 @@ export async function startServer(
     });
     const runsPoller =
       options.runsPoller ??
-      new RunsPoller({ config: config.scout, credential: credentials?.githubDispatch, logger });
+      new RunsPoller({ config: scout, credential: credentials?.githubDispatch, logger });
     const pendingStore = new PendingStore(db);
     const pendingTracker = new PendingTracker({
       store: pendingStore,
@@ -457,7 +477,7 @@ export async function startServer(
       store: pendingStore,
       audit,
       allowed: effectiveActions(config.actions.enabled),
-      dataRepo: config.scout.data_repo,
+      dataRepo: scout?.data_repo,
       credential: credentials?.githubDispatch,
       textCheck,
       onDispatched: () => {
@@ -675,7 +695,7 @@ export async function startServer(
     const runAgainDispatcher = new RunAgainDispatcher({
       store: nightlyStore,
       audit,
-      toolRepo: config.scout.tool_repo,
+      toolRepo: scout?.tool_repo,
       credential: credentials?.githubDispatch,
       onDispatched: () => {
         runAgainTracker.expect();
@@ -744,10 +764,11 @@ export async function startServer(
         sync: scoutSync,
         runs: runsPoller,
         dataRepo: config.scout.data_repo,
-        submitUrl: config.submit_url,
+        notConnected,
+        ...(config.submit_url === "" ? {} : { submitUrl: config.submit_url }),
         act: {
           snoozeDays: ACT_CONTRACT.snooze_days,
-          enabledActions: [...effectiveActions(config.actions.enabled)],
+          enabledActions: scout === undefined ? [] : [...effectiveActions(config.actions.enabled)],
         },
         nightlyDispatch: () => nightlyStore.current(),
       },

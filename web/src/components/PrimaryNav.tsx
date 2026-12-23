@@ -30,12 +30,12 @@ interface NavPage {
   external?: boolean;
 }
 
-function navPages(apps: readonly string[]): NavPage[] {
+function navPages(apps: readonly string[], picks: boolean): NavPage[] {
   return [
     { to: "/new", label: "New chat", Icon: PlusIcon, daily: true },
     { to: "/inbox", label: "Inbox", Icon: InboxIcon, daily: true },
     { to: "/", label: "Dashboard", Icon: DashboardIcon, daily: true },
-    { to: "/picks", label: "Picks", Icon: PicksIcon, daily: true },
+    { to: "/picks", label: "Picks", Icon: PicksIcon, daily: picks },
     { to: "/work", label: "Work", Icon: WorkIcon, daily: true, also: "/projects" },
     { to: "/usage", label: "Usage", Icon: UsageIcon, also: "/evaluations" },
     { to: "/arena", label: "Arena", Icon: ArenaIcon },
@@ -93,11 +93,14 @@ export function PrimaryNav({
   apps,
   sessions,
   inboxCount = 0,
+  picks = true,
   themeSwitch,
 }: {
   apps: readonly string[];
   sessions: readonly NavSession[];
   inboxCount?: number;
+  /** Whether there can be picks. Without Scout the page is no daily one. */
+  picks?: boolean;
   themeSwitch: ReactNode;
 }) {
   const { pathname } = useLocation();
@@ -106,7 +109,7 @@ export function PrimaryNav({
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
-  const pages = navPages(apps);
+  const pages = navPages(apps, picks);
   const more = pages.filter((page) => page.daily !== true);
   const onMorePage = more.some(({ to }) => pathname === to || pathname.startsWith(`${to}/`));
 

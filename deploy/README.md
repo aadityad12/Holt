@@ -130,7 +130,8 @@ shell and that `holt` can run nothing else as you. Opening the shell needs a sig
 The Work page can push a branch to your fork and open the pull request. It needs
 your login user in `[publish]` or `[owner_shell]` (the owner shell itself can
 stay off), then `sudo HOLT_OWNER=<your login> deploy/provision.sh`, which
-installs `gh`, `/opt/oss-scout` (with a weekly update timer),
+installs `gh`, `/opt/oss-scout` (with a weekly update timer, when `[scout]` is
+set in the config),
 `/srv/holt/owner-gh` and `/etc/sudoers.d/holt-ownerctl-publish` (`holt` may run
 `ownerctl publish` as you and nothing else). Log in once as you:
 `GH_CONFIG_DIR=/srv/holt/owner-gh gh auth login --insecure-storage`. See
@@ -355,6 +356,34 @@ Over OpenSSH through Tailscale: `ssh <box>`, then `sudo -u agent tmux -S /srv/ho
 
 ntfy and tailscaled start by themselves. Run `deploy/verify-boundary.sh` again
 to confirm everything still passes.
+
+### Scout settings upgrade
+
+Holt has no Scout repositories of its own any more: they are only in your config.
+If `/etc/holt/config.toml` does not name them, add them **before** you install this
+version, or your picks stop updating (nothing is deleted, and Holt says so on the
+Picks page, in its log and in `holt-admin check`):
+
+```toml
+# At the top, above the first [section]. Leave out for no "Submit on ..." link.
+submit_url = "https://<your scout page>"
+
+# In the [scout] section, if there is one already.
+[scout]
+data_repo = "<you>/<your data repository>"
+data_branch = "<the branch your scout writes to>"
+tool_repo = "<you>/<your copy of oss-scout>"
+```
+
+The data repository and its branch are the ones of the copy Holt has made. The
+tool repository is the one whose nightly run "Run again" starts:
+
+```bash
+sudo -u holt git -C /var/lib/holt/data-repo config --get-regexp '^remote\.origin\.url|^branch\..*\.merge'
+```
+
+Then run provisioning, install the app, and check it with
+`sudo -u holt holt-admin check`: the `scout` line must name your data repository.
 
 ### Projects upgrade
 

@@ -407,7 +407,7 @@ describe("action services in startServer", () => {
       expect((await post("skip")).statusCode).toBe(200);
       expect(github).toHaveBeenCalledOnce();
       expect(github).toHaveBeenCalledWith(
-        expect.stringContaining("/repos/aadityad12/oss-scout-data/actions/workflows/act.yml/"),
+        expect.stringContaining("/repos/someone/oss-scout-data/actions/workflows/act.yml/"),
         expect.objectContaining({
           headers: expect.objectContaining({ Authorization: "Bearer e2e-dispatch-value" }),
         }),

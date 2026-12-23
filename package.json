@@ -14,7 +14,7 @@
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",
     "check:prices": "pnpm --filter @holt/server exec tsx ../scripts/check-prices.ts",
-    "test": "pnpm -r test && node --test scripts/tests/check-attribution.test.mjs scripts/tests/check-threat-model-links.test.mjs && python3 -m unittest discover -s deploy/tests",
+    "test": "pnpm -r test && node --test scripts/tests/check-attribution.test.mjs scripts/tests/check-no-owner-literals.test.mjs scripts/tests/check-threat-model-links.test.mjs && python3 -m unittest discover -s deploy/tests",
     "test:boundaries": "node scripts/run-boundaries.mjs"
   },
   "devDependencies": {

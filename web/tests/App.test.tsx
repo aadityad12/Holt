@@ -22,7 +22,7 @@ const okScout = async () => ({
   to_do: 0,
   note: "",
   login: "owner",
-  submit_url: "https://me.aadityad.dev",
+  submit_url: "https://scout.example.com",
   inbox: [],
   in_flight: [],
   limits: { featured: 3, summary: 200 },
@@ -39,6 +39,50 @@ const okScout = async () => ({
     commit: "abc123",
     schema: "ok" as const,
   },
+});
+
+describe("App without Scout", () => {
+  afterEach(cleanup);
+
+  const missing: ("data_repo" | "data_branch" | "tool_repo")[] = [
+    "data_repo",
+    "data_branch",
+    "tool_repo",
+  ];
+  const noSessions = async () => ({ max_sessions: 2, providers: [], sessions: [] });
+
+  it("has a dashboard with no Scout on it", async () => {
+    const loadScout = async () => ({
+      ...(await okScout()),
+      generated_at: null,
+      not_connected: { missing, had_data: false },
+    });
+    render(
+      <App
+        initialEntries={["/"]}
+        loadStatus={okStatus}
+        loadScout={loadScout}
+        loadSessions={noSessions}
+      />,
+    );
+    expect(await screen.findByText(/Nothing is running/)).toBeTruthy();
+    expect(screen.queryByText(/scout/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
+
+    fireEvent.click(screen.getByRole("link", { name: "Work" }));
+    expect((await screen.findByText(/^Start a/)).textContent).toBe("Start a new chat.");
+  });
+
+  it("says on the dashboard that the setting is gone, above the old feed", async () => {
+    const loadScout = async () => ({
+      ...(await okScout()),
+      not_connected: { missing, had_data: true },
+    });
+    render(<App initialEntries={["/"]} loadStatus={okStatus} loadScout={loadScout} />);
+    expect(await screen.findByRole("heading", { name: "Scout is not connected" })).toBeTruthy();
+    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
+  });
 });
 
 describe("App shell layout, routing, and styles", () => {

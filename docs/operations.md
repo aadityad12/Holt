@@ -18,7 +18,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/usr/local/bin/holt-admin`                  | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                                                   |
 | `/opt/holt/app/`                             | `root`       | `0755` | the built app. `holt` can read it but cannot change it                                                    |
 | `/etc/holt/config.toml`                      | `root:holt`  | `0640` | the config file                                                                                           |
-| `/etc/holt/credentials/`                     | `root:root`  | `0700` | directory for the three token files                                                                       |
+| `/etc/holt/credentials/`                     | `root:root`  | `0700` | directory for the token files                                                                             |
 | `/etc/holt/credentials/github-read`          | `root:root`  | `0600` | fine-grained token, Contents read on the data repo                                                        |
 | `/etc/holt/credentials/github-dispatch`      | `root:root`  | `0600` | fine-grained token, Actions read and write on two repos                                                   |
 | `/etc/holt/credentials/ntfy-token`           | `root:root`  | `0600` | write-only ntfy token for `holtpub`                                                                       |
@@ -111,9 +111,11 @@ Run these from a checkout of the repository on the mini PC.
    sudo rsync -a --delete --chown=root:holt --chmod='D750,Fu=rwX,Fg=rX,Fo=' arena/ /opt/holt/app/arena/
    ```
 
-4. Create the three credential files. The GitHub clicks, the file modes and
+4. Create the credential files. `deploy/provision.sh` made `ntfy-token`; the two
+   GitHub tokens are only for [OSS Scout](#scout-data), and Holt starts without
+   them when Scout is not in the config. The GitHub clicks, the file modes and
    how to rotate a token are in [Credentials](#credentials). The service
-   refuses to start until every file exists and is non-empty.
+   refuses to start until every file it needs exists and is non-empty.
 
 5. Check the setup, then start the service:
 
@@ -142,23 +144,31 @@ starting the server with `sudo -u holt holt-admin migrate`.
 
 ## Credentials
 
-Holt holds three tokens, and no others. They are fine-grained GitHub tokens and
-the ntfy write token. There is no classic GitHub token, no Contents write
+Holt holds at most three tokens, and no others: the ntfy write token and, when
+[Scout](#scout-data) is connected, two fine-grained GitHub tokens. Without Scout
+nothing uses the GitHub tokens: their files need not exist, and Holt does not
+open them if they do. There is no classic GitHub token, no Contents write
 permission, and no token for any other repository.
 
 | File                                    | What it may do                                                                                                      |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `/etc/holt/credentials/github-read`     | Contents: read-only, and only on `aadityad12/oss-scout-data`                                                        |
-| `/etc/holt/credentials/github-dispatch` | Actions: read and write, and only on `aadityad12/oss-scout-data` and `aadityad12/oss-scout`                         |
+| `/etc/holt/credentials/github-read`     | Contents: read-only, and only on `scout.data_repo`                                                                  |
+| `/etc/holt/credentials/github-dispatch` | Actions: read and write, and only on `scout.data_repo` and `scout.tool_repo`                                        |
 | `/etc/holt/credentials/ntfy-token`      | Publish to the Holt topic. Created by `deploy/provision.sh` for the `holtpub` user, which can write and cannot read |
 
 Each file is `root:root` mode `0600`. The directory is `root:root` mode `0700`.
 `holt` does not read those paths. systemd does, as root, and puts the bytes in
 `$CREDENTIALS_DIRECTORY` for the service only (`LoadCredential=` in
-`deploy/systemd/holt.service`). A value is never placed in an environment
+`deploy/systemd/holt.service`). For a GitHub file that is missing, systemd gives
+an empty line instead (`SetCredential=`), which Holt does not accept as a token
+when Scout is connected. A value is never placed in an environment
 variable, a command-line argument, a URL, the database, or a log line.
 
 ### Create the GitHub tokens
+
+Skip this without Scout. The repositories are the ones in your config:
+`scout.data_repo` is your data repository, and `scout.tool_repo` your copy of
+`oss-scout`.
 
 Do this twice, once for each token. Open
 [Fine-grained personal access tokens](https://github.com/settings/personal-access-tokens/new)
@@ -166,14 +176,14 @@ while logged in as the owner of both repositories. Do not use
 [Tokens (classic)](https://github.com/settings/tokens).
 
 1. Token name: `holt-github-read` or `holt-github-dispatch`.
-2. Resource owner: `aadityad12`.
+2. Resource owner: the GitHub account that owns both repositories.
 3. Expiration: pick a date. Holt warns when 14 days or fewer remain.
 4. Repository access: **Only select repositories**.
-5. For `holt-github-read`, select only `aadityad12/oss-scout-data`. Under
+5. For `holt-github-read`, select only the data repository. Under
    Repository permissions set **Contents** to **Read-only**. Every other
    permission stays **No access**, including Actions and every account permission.
-6. For `holt-github-dispatch`, select `aadityad12/oss-scout-data` and
-   `aadityad12/oss-scout`. Under Repository permissions set **Actions** to
+6. For `holt-github-dispatch`, select the data repository and the
+   tool repository. Under Repository permissions set **Actions** to
    **Read and write**. **Contents** stays **No access**. Every other permission
    stays **No access**.
 7. Generate the token and copy it. GitHub shows it once.
@@ -212,7 +222,8 @@ systemd loads the credentials as root and exposes them to `holt.service` at
 as `agent` (via unit mount permissions and ACLs). Because host-namespace access
 to `/run/credentials/holt.service` depends on the systemd version and mount
 settings, run the scope check in a transient unit that loads the same
-credentials:
+credentials. Without Scout, leave out the two `github-` lines, here and below: a
+`LoadCredential=` whose file is missing stops the unit with status 243.
 
 ```sh
 sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
@@ -222,12 +233,14 @@ sudo systemd-run --wait --pipe -p User=holt -p Group=holt \
   /usr/local/bin/holt-admin credentials check
 ```
 
-`github-read` must get 200 for `state.json` on `aadityad12/oss-scout-data` at
-`claude/scout-data` and 403 for that repo's Actions runs. These repositories
-are fixed in the program, not settings, so the check cannot be pointed at a
-different repository. `github-dispatch`
-must get 200 for Actions runs of `act.yml` on `aadityad12/oss-scout-data` and
-of `nightly.yml` on `aadityad12/oss-scout`, and 403 for the contents call. A
+`github-read` must get 200 for `state.json` on `scout.data_repo` at
+`scout.data_branch` and 403 for that repo's Actions runs. `github-dispatch`
+must get 200 for Actions runs of `act.yml` on `scout.data_repo` and
+of `nightly.yml` on `scout.tool_repo`, and 403 for the contents call. The probes
+have no setting of their own: they read the same three values as the sync and
+the dispatches, so they cannot pass for a repository Holt does not use, and each
+line names the repository it asked about. Without these values both lines are
+`SKIP … not set up`, never `PASS`. A
 403 here is the expected observation when a token is not allowed to do the other
 job. ntfy must answer `/v1/health`. The command prints `PASS`, `WARN`, `SKIP` or
 `FAIL` and exits `1` when something failed. A warning (14 days or fewer, or an
@@ -235,8 +248,8 @@ unreadable expiration header) does not by itself fail the command.
 
 The GET probes report observed HTTP status codes; a `200` or `403` does not
 prove the token's complete permissions (GitHub can also return `403` on rate
-limits, and `aadityad12/oss-scout` is public so `200` on `nightly.yml` runs is
-expected for any token). Confirm in GitHub token settings that the dispatch
+limits, and a public tool repository answers `200` on `nightly.yml` runs to
+any token). Confirm in GitHub token settings that the dispatch
 token has Actions write access on both named repositories and that neither
 GitHub token has Contents write access.
 
@@ -420,6 +433,28 @@ without a valid session. So does every other request whose path starts with
 
 ## Scout data
 
+[OSS Scout](https://github.com/aadityad12/oss-scout) is optional. It finds
+GitHub issues for you and writes them to a data repository of your own, and Holt
+shows them on the Picks page. To connect it, set all three of `data_repo`,
+`data_branch` (`claude/scout-data`, unless you changed it in your copy of the
+scout) and `tool_repo` under `[scout]`, create the
+[two GitHub tokens](#create-the-github-tokens), run `sudo deploy/provision.sh`
+again (it makes the checkout in `/opt/oss-scout` and links the `/contribute`
+skill) and restart Holt.
+
+With one of the three missing, Scout is not connected. Holt then never syncs,
+polls or asks GitHub anything, `POST /api/sync` answers `409`, `POST /api/actions`
+and `POST /api/run-again` answer `503`, the GitHub token checks say "not set up",
+and the Picks page says what to add. Chats, projects, the Inbox, Applier and usage
+do not need it.
+
+Holt never deletes synced data because a setting is missing. When the server has
+such data but the config does not say where it comes from, the old picks stay
+visible under a notice, and the server log, `holt-admin check` and
+`deploy/provision.sh` warn. If you gave Scout up on purpose, end the warning by
+stopping Holt and deleting `/var/lib/holt/data-repo` and
+`/var/lib/holt/dashboard-last-good.json`.
+
 Holt keeps a disposable copy of `scout.data_branch` of `scout.data_repo` in
 `/var/lib/holt/data-repo` (`<data_dir>/data-repo`) and reads only its
 `dashboard.json`. The scout's workflows are the only writers of that branch, so
@@ -452,8 +487,9 @@ GitHub over 2 MiB is refused and the cached runs stay. `GET /api/scout`,
 `GET /api/scout/item/:slug` and `GET /api/runs` answer `403` to a request whose
 `Origin` header is not `public_origin`.
 
-The dashboard feed links to the scout's web page for actions Holt does not do
-yet, as `<submit_url>/#<slug>`. `GET /api/scout` passes the configured
+The dashboard feed and the picks link to the scout's web page, as
+`<submit_url>/#<slug>`, under the name of its host. With `submit_url` empty the
+links are not shown. `GET /api/scout` passes the configured
 `submit_url` to the browser.
 
 Check the copy on the box. The first command must show no token and
@@ -1336,8 +1372,8 @@ ownerctl_path = "/usr/local/libexec/holt/ownerctl"
 Then:
 
 1. Run `sudo HOLT_OWNER=<your login> deploy/provision.sh`. It installs `gh`,
-   clones `oss-scout` to `/opt/oss-scout` (root's, read-only), enables a weekly
-   timer that updates it, creates `/srv/holt/owner-gh` (yours, `0700`) and
+   clones `oss-scout` to `/opt/oss-scout` (root's, read-only) and enables a weekly
+   timer that updates it (both only with `[scout]` set in the config), creates `/srv/holt/owner-gh` (yours, `0700`) and
    installs `/etc/sudoers.d/holt-ownerctl-publish`. None of this needs
    `[owner_shell] enabled = true`, and turning the owner shell off never removes
    the publish rule or the other way round.
@@ -1696,9 +1732,15 @@ permission.
 PASS config: /etc/holt/config.toml is valid
 PASS data_dir: /var/lib/holt is writable
 PASS database: holt.db opens, schema version 14, mode 600
+PASS scout: picks come from you/oss-scout-data
 PASS web_socket: a socket can be created in /run/holt
 PASS agent_socket: a socket can be created in /run/holt
 ```
+
+The `scout` line is `SKIP` on a Holt without Scout. It is `WARN` when only some of
+the `[scout]` names are set, or when the server has Scout data but the config does
+not say where it comes from (see [Scout data](#scout-data)). A `WARN` does not
+fail the check.
 
 The database check also applies pending migrations and runs
 `PRAGMA quick_check`. `check` writes no audit row of its own, so it stays a
@@ -1757,9 +1799,9 @@ preflight instead, in this order, and stops at the first problem:
 1. The config file is read and validated (exit `78` on any problem).
 2. The two sockets and their `.lock` files are distinct files, judged by the
    filesystem (exit `78`).
-3. The three credential files are read from `$CREDENTIALS_DIRECTORY` (exit `78`
-   when the directory is missing or unusable, or when any file is missing or
-   empty). The message names the file and never the value. This happens before
+3. The credential files are read from `$CREDENTIALS_DIRECTORY`, the two GitHub
+   ones only when Scout is connected (exit `78` when the directory is missing or
+   unusable, or when one of those files is missing or empty). The message names the file and never the value. This happens before
    the lock and the database, so a missing token creates neither.
 4. The server resolves `data_dir` with the filesystem and checks it can read,
    write and enter that directory. The CLI uses the same resolved path for its
@@ -2258,27 +2300,29 @@ See [measurements.md](measurements.md) for the latency and reconnect benchmark s
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                   | Notes                                                                                  |
-| ----------------------- | ------------------------- | -------------------------------------------------------------------------------------- |
-| `public_origin`         | required                  | exact origin browsers use: `https`, no path, no trailing slash                         |
-| `submit_url`            | `https://me.aadityad.dev` | exact `https` origin of the scout's web page, no path, no trailing slash               |
-| `data_dir`              | `/var/lib/holt`           | absolute path. Holds `holt.db`                                                         |
-| `log_level`             | `info`                    | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                   |
-| `listen.web_socket`     | `/run/holt/web.sock`      | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)                  |
-| `listen.agent_socket`   | `/run/holt/agent.sock`    | same limit. Must differ from `web_socket` and from its `.lock` file. `0660 holt:agent` |
-| `listen.dev_tcp`        | `""`                      | development only, see below                                                            |
-| `owner.tailscale_login` | `""`                      | the one Tailscale login allowed to sign in. Empty refuses every sign-in                |
-| `ntfy.base_url`         | `http://127.0.0.1:2586`   | loopback http, or an https origin. No path, user or query                              |
-| `ntfy.topic`            | `""`                      | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it        |
+| Key                     | Default                 | Notes                                                                                    |
+| ----------------------- | ----------------------- | ---------------------------------------------------------------------------------------- |
+| `public_origin`         | required                | exact origin browsers use: `https`, no path, no trailing slash                           |
+| `submit_url`            | `""`                    | exact `https` origin of the scout's web page, no path, no trailing slash. Empty: no link |
+| `data_dir`              | `/var/lib/holt`         | absolute path. Holds `holt.db`                                                           |
+| `log_level`             | `info`                  | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                     |
+| `listen.web_socket`     | `/run/holt/web.sock`    | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)                    |
+| `listen.agent_socket`   | `/run/holt/agent.sock`  | same limit. Must differ from `web_socket` and from its `.lock` file. `0660 holt:agent`   |
+| `listen.dev_tcp`        | `""`                    | development only, see below                                                              |
+| `owner.tailscale_login` | `""`                    | the one Tailscale login allowed to sign in. Empty refuses every sign-in                  |
+| `ntfy.base_url`         | `http://127.0.0.1:2586` | loopback http, or an https origin. No path, user or query                                |
+| `ntfy.topic`            | `""`                    | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it          |
 
 The `[scout]` section (see [Scout data](#scout-data)):
 
-| Key                           | Default                     | Notes                                                 |
-| ----------------------------- | --------------------------- | ----------------------------------------------------- |
-| `scout.data_repo`             | `aadityad12/oss-scout-data` | `owner/repo` of the private data                      |
-| `scout.data_branch`           | `claude/scout-data`         | the branch copied                                     |
-| `scout.tool_repo`             | `aadityad12/oss-scout`      | `owner/repo` whose `nightly.yml` is shown and started |
-| `scout.sync_interval_seconds` | `120`                       | whole seconds from 10 to 86400                        |
+| Key                           | Default | Notes                                                 |
+| ----------------------------- | ------- | ----------------------------------------------------- |
+| `scout.data_repo`             | `""`    | `owner/repo` of your private data                     |
+| `scout.data_branch`           | `""`    | the branch copied                                     |
+| `scout.tool_repo`             | `""`    | `owner/repo` whose `nightly.yml` is shown and started |
+| `scout.sync_interval_seconds` | `120`   | whole seconds from 10 to 86400                        |
+
+All three names are needed to connect Scout, and empty means not set.
 
 The `[actions]` section (see [Scout actions](#scout-actions)):
 
@@ -2355,22 +2399,21 @@ dev_tcp = "127.0.0.1:8787"
 topic = "holt-dev"
 EOF
 mkdir -p /tmp/holt-dev/credentials
-printf '%s\n' dev-github-read > /tmp/holt-dev/credentials/github-read
-printf '%s\n' dev-github-dispatch > /tmp/holt-dev/credentials/github-dispatch
 printf '%s\n' dev-ntfy-token > /tmp/holt-dev/credentials/ntfy-token
-HOLT_DEV=1 HOLT_SCOUT_BACKGROUND=0 HOLT_CONFIG=/tmp/holt-dev.toml \
+HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml \
   CREDENTIALS_DIRECTORY=/tmp/holt-dev/credentials \
   pnpm --filter @holt/server dev
 HOLT_DEV=1 HOLT_CONFIG=/tmp/holt-dev.toml pnpm --filter @holt/server admin check
 ```
 
-The server also syncs the scout data and polls GitHub in the background. Set
-`HOLT_SCOUT_BACKGROUND=0` to turn that off, as with the made-up tokens above.
+With `[scout]` in the config, the server needs the files `github-read` and
+`github-dispatch` too, syncs the scout data and polls GitHub in the background.
+Set `HOLT_SCOUT_BACKGROUND=0` to turn that off, for example with made-up tokens.
 It has no effect when `NODE_ENV=production`.
 
 `holt-admin check` does not read the tokens. `holt-admin credentials check` does,
-and needs `CREDENTIALS_DIRECTORY` pointing at a directory that holds the three
-files.
+and needs `CREDENTIALS_DIRECTORY` pointing at a directory that holds the
+credential files.
 
 ## systemd hardening
 
@@ -2378,7 +2421,7 @@ The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,
 `ProtectHome=yes`, `PrivateTmp=yes`, the default `KillMode`,
 `ProtectKernelTunables=yes`, `LockPersonality=yes` and
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, with
-`ReadWritePaths=/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts`. `LoadCredential=` mounts the three token
+`ReadWritePaths=/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts`. `LoadCredential=` mounts the token
 files into `$CREDENTIALS_DIRECTORY` for this service. They are not copied into
 `Environment=`.
 

@@ -36,6 +36,21 @@ export function makeTempDir(): string {
 }
 
 /** A valid config whose data directory and sockets live inside `root`. */
+/** Where Scout is in tests: a complete `[scout]`. */
+export const TEST_SCOUT = {
+  data_repo: "someone/oss-scout-data",
+  data_branch: "scout/data",
+  tool_repo: "someone/oss-scout",
+  sync_interval_seconds: 120,
+};
+
+/** `TEST_SCOUT` as a config file has it. */
+export const TEST_SCOUT_TOML = `[scout]
+data_repo = "${TEST_SCOUT.data_repo}"
+data_branch = "${TEST_SCOUT.data_branch}"
+tool_repo = "${TEST_SCOUT.tool_repo}"
+`;
+
 export function makeConfig(root: string, overrides: Record<string, unknown> = {}): HoltConfig {
   return configSchema.parse({
     public_origin: "https://holt.example.ts.net",
@@ -44,6 +59,7 @@ export function makeConfig(root: string, overrides: Record<string, unknown> = {}
       web_socket: join(root, "web.sock"),
       agent_socket: join(root, "agent.sock"),
     },
+    scout: TEST_SCOUT,
     ...overrides,
   });
 }
