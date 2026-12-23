@@ -1,5 +1,7 @@
 import type { RunsResponse, ScoutSummaryResponse, WorkflowRun } from "@holt/shared";
 import { useEffect, useId, useState } from "react";
+import { runText } from "./ActivityFeed.js";
+import { relativeTime } from "../relative-time.js";
 import { ApiResponseError, UnauthorizedError } from "../api.js";
 
 export const STALE_DATA_MS = 36 * 60 * 60 * 1000;
@@ -16,13 +18,6 @@ export const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
   "requested",
   "pending",
 ]);
-
-const INBOX_BREAKDOWN_GROUPS = [
-  { id: "waiting", label: "waiting" },
-  { id: "ready", label: "ready" },
-  { id: "pairing", label: "pairing" },
-  { id: "briefings", label: "briefings" },
-] as const;
 
 const pacificPartsFormatter = new Intl.DateTimeFormat("en-US", {
   timeZone: PACIFIC_TZ,
@@ -91,20 +86,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /** The newest scan record, `log.runs[0]`. */
-function newestScanRecord(scout: ScoutSummaryResponse | null): { at?: string; counts: string[] } {
+function newestScanRecord(scout: ScoutSummaryResponse | null): { at?: string; text?: string } {
   const first = scout?.log.runs[0];
   if (!isPlainRecord(first)) {
-    return { counts: [] };
-  }
-  const counts: string[] = [];
-  for (const key of ["raw", "eligible", "candidates"] as const) {
-    const value = first[key];
-    if (typeof value === "number" && Number.isFinite(value)) {
-      counts.push(`${key}: ${value}`);
-    }
+    return {};
   }
   const at = first["at"];
-  return typeof at === "string" && at !== "" ? { at, counts } : { counts };
+  return { text: runText(first), ...(typeof at === "string" && at !== "" ? { at } : {}) };
 }
 
 function sortRunsNewestFirst(runs: readonly WorkflowRun[]): WorkflowRun[] {
@@ -299,25 +287,9 @@ function formatRelativeAge(
   if (ms === undefined || generatedAt === null) {
     return { text: "No scout data synced yet", isStale: false, formatted: null };
   }
-  const diffMs = Math.max(0, now - ms);
   const isStale = now - ms > STALE_DATA_MS;
-  const minutes = Math.floor(diffMs / 60_000);
-  let relative: string;
-  if (minutes < 1) {
-    relative = "just now";
-  } else if (minutes < 60) {
-    relative = `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
-  } else {
-    const hours = Math.floor(minutes / 60);
-    if (hours < 48) {
-      relative = `${hours} hour${hours === 1 ? "" : "s"} ago`;
-    } else {
-      const days = Math.floor(hours / 24);
-      relative = `${days} day${days === 1 ? "" : "s"} ago`;
-    }
-  }
   return {
-    text: `scout data from ${relative}`,
+    text: `Updated ${relativeTime(generatedAt, now)}`,
     isStale,
     formatted: formatLocalAndPacific(generatedAt),
   };
@@ -331,10 +303,6 @@ function nightlyStatusLabel(run: WorkflowRun): "queued" | "running" | "done" | "
     return "running";
   }
   return "queued";
-}
-
-function groupCount(scout: ScoutSummaryResponse | null, id: string): number {
-  return scout?.inbox.find((group) => group.id === id)?.items.length ?? 0;
 }
 
 export interface DashboardHeaderProps {
@@ -418,7 +386,7 @@ export function DashboardHeader({ scout, runs, onRunAgain, now }: DashboardHeade
     <section className="card dashboard-header" aria-labelledby={headingId}>
       <div className="dashboard-header-top">
         <div>
-          <h2 id={headingId}>Overview</h2>
+          <h2 id={headingId}>Scout</h2>
           <p className="dashboard-freshness">
             {freshness.formatted !== null ? (
               <time
@@ -436,7 +404,7 @@ export function DashboardHeader({ scout, runs, onRunAgain, now }: DashboardHeade
         <div className="run-again-control">
           <button
             type="button"
-            className="btn-primary"
+            className="btn-secondary"
             disabled={submitting || limits.disabled}
             onClick={() => setConfirmOpen(true)}
           >
@@ -464,90 +432,76 @@ export function DashboardHeader({ scout, runs, onRunAgain, now }: DashboardHeade
         </div>
       ) : null}
 
-      <div className="dashboard-metrics">
-        <div className="dashboard-metric-card">
-          <h3>Last run</h3>
-          {scan.at !== undefined ? (
-            <p className="dashboard-metric-primary">
-              {scanTime !== null ? (
-                <time dateTime={scan.at} title={`Pacific: ${scanTime.pacific}`}>
-                  {scanTime.local}
-                </time>
-              ) : (
-                scan.at
-              )}
-            </p>
-          ) : (
-            <p className="dashboard-metric-muted">No scan recorded yet</p>
-          )}
-          {scan.counts.length > 0 ? (
-            <p className="dashboard-metric-sub">{scan.counts.join(" · ")}</p>
-          ) : null}
-          {latestNightly !== undefined && latestNightlyLabel !== null ? (
-            <div className="dashboard-nightly-status">
-              <span className={`badge badge--run-${latestNightlyLabel}`}>{latestNightlyLabel}</span>
-              {latestNightlyTime !== null ? (
-                <time
-                  className="dashboard-metric-sub"
-                  dateTime={latestNightly.created_at}
-                  title={`Pacific: ${latestNightlyTime.pacific}`}
-                >
-                  {latestNightlyTime.local}
-                </time>
-              ) : null}
-              {latestNightlyUrl !== null ? (
-                <a
-                  href={latestNightlyUrl}
-                  className="feed-link"
-                  target="_blank"
-                  rel="noopener noreferrer nofollow"
-                >
-                  View run
-                </a>
-              ) : null}
-            </div>
-          ) : (
-            <p className="dashboard-metric-sub">
-              {runs === null ? "Checking workflow runs…" : "No nightly runs recorded."}
-            </p>
-          )}
-        </div>
+      <details className="scout-details">
+        <summary>Last run and stats</summary>
+        <div className="dashboard-metrics">
+          <div className="dashboard-metric-card">
+            <h3>Last run</h3>
+            {scan.at !== undefined ? (
+              <p className="dashboard-metric-primary">
+                {scanTime !== null ? (
+                  <time dateTime={scan.at} title={`Pacific: ${scanTime.pacific}`}>
+                    {scanTime.local}
+                  </time>
+                ) : (
+                  scan.at
+                )}
+              </p>
+            ) : (
+              <p className="dashboard-metric-muted">No scan recorded yet</p>
+            )}
+            {scan.text !== undefined ? <p className="dashboard-metric-sub">{scan.text}</p> : null}
+            {latestNightly !== undefined && latestNightlyLabel !== null ? (
+              <div className="dashboard-nightly-status">
+                <span className={`badge badge--run-${latestNightlyLabel}`}>
+                  {latestNightlyLabel}
+                </span>
+                {latestNightlyTime !== null ? (
+                  <time
+                    className="dashboard-metric-sub"
+                    dateTime={latestNightly.created_at}
+                    title={`Pacific: ${latestNightlyTime.pacific}`}
+                  >
+                    {latestNightlyTime.local}
+                  </time>
+                ) : null}
+                {latestNightlyUrl !== null ? (
+                  <a
+                    href={latestNightlyUrl}
+                    className="feed-link"
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                  >
+                    View run
+                  </a>
+                ) : null}
+              </div>
+            ) : (
+              <p className="dashboard-metric-sub">
+                {runs === null ? "Checking workflow runs…" : "No nightly runs recorded."}
+              </p>
+            )}
+          </div>
 
-        <div className="dashboard-metric-card">
-          <h3>Needs you</h3>
-          <p className="dashboard-metric-primary" data-testid="needs-you-total">
-            {scout?.to_do ?? "—"}
-          </p>
-          <ul className="dashboard-breakdown">
-            {INBOX_BREAKDOWN_GROUPS.map((group) => (
-              <li key={group.id}>
-                <span className="dashboard-breakdown-count">
-                  {scout === null ? "—" : groupCount(scout, group.id)}
-                </span>{" "}
-                <span>{group.label}</span>
-              </li>
-            ))}
-          </ul>
+          <div className="dashboard-metric-card">
+            <h3>Contribution stats</h3>
+            <dl className="dashboard-stats-grid">
+              <div>
+                <dt>Merged PRs</dt>
+                <dd>{scout?.portfolio.merged_prs ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Open PRs</dt>
+                <dd>{scout?.portfolio.open_prs ?? "—"}</dd>
+              </div>
+              <div>
+                <dt>Projects with a merged PR</dt>
+                <dd>{scout?.portfolio.projects_with_merged_pr ?? "—"}</dd>
+              </div>
+            </dl>
+          </div>
         </div>
-
-        <div className="dashboard-metric-card">
-          <h3>Contribution stats</h3>
-          <dl className="dashboard-stats-grid">
-            <div>
-              <dt>Merged PRs</dt>
-              <dd>{scout?.portfolio.merged_prs ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>Open PRs</dt>
-              <dd>{scout?.portfolio.open_prs ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>Projects with a merged PR</dt>
-              <dd>{scout?.portfolio.projects_with_merged_pr ?? "—"}</dd>
-            </div>
-          </dl>
-        </div>
-      </div>
+      </details>
 
       {confirmOpen ? (
         <div className="modal-backdrop">

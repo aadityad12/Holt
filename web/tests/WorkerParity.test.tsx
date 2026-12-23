@@ -4,11 +4,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TEXT_TOO_LONG } from "../src/action-text.js";
 import { ApiResponseError } from "../src/api.js";
-import { ActivityFeed } from "../src/components/ActivityFeed.js";
+import { ActivityFeed, ActivityLog } from "../src/components/ActivityFeed.js";
 import { PicksList } from "../src/components/PicksList.js";
 import { PublicContributions, ScoutComposer } from "../src/components/ScoutComposer.js";
 import type { ScoutSummaryResponse, SessionsResponse } from "@holt/shared";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { openRows } from "./rows.js";
 
 const DISCLOSURE = "Assisted by a tool.";
 const PATCH = "+<script>alert(1)</script>";
@@ -385,7 +386,7 @@ describe("picks and activity use the same actions", () => {
         </Routes>
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Show briefing" }));
+    openRows();
     expect(await screen.findByRole("button", { name: "Submit PR" })).toBeTruthy();
     expect(screen.getByText(PATCH)).toBeTruthy();
   });
@@ -422,6 +423,7 @@ describe("picks and activity use the same actions", () => {
         onStartWork={onStartWork}
       />,
     );
+    openRows();
     expect(screen.getByRole("button", { name: "Refresh & send" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Take it to a work session" }));
     expect(onStartWork).toHaveBeenCalledWith("o/r#4");
@@ -459,13 +461,14 @@ describe("picks and activity use the same actions", () => {
         })}
       />,
     );
+    openRows();
     expect(await screen.findByRole("button", { name: "Push fix & reply" })).toBeTruthy();
     expect(document.querySelector("pre code")?.textContent).toBe(patch);
   });
 
   it("keeps feature controls when the inbox is empty", () => {
     render(
-      <ActivityFeed
+      <ActivityLog
         scout={scout([], {
           inbox: [],
           enabled_actions: ["feature", "summary"],
@@ -484,7 +487,6 @@ describe("picks and activity use the same actions", () => {
         })}
       />,
     );
-    expect(screen.getByText("Nothing needs you")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Feature this PR" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Feature this PR", hidden: true })).toBeTruthy();
   });
 });

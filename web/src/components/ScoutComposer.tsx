@@ -14,6 +14,8 @@ type CheckBody = SendBody & { disclosure?: string | null };
 type SendResult = { ok: boolean; error?: string };
 
 export interface ScoutComposerProps {
+  /** The briefing is on screen already: do not repeat its summary and risks. */
+  briefingShown?: boolean;
   item: InboxItem;
   login?: string;
   enabledActions?: readonly string[] | undefined;
@@ -79,6 +81,7 @@ export function ScoutComposer({
   onCheckText,
   onSend,
   onStartWork,
+  briefingShown = false,
 }: ScoutComposerProps) {
   const pr = record(item["pr"]);
   const followup = record(item["followup"]);
@@ -307,8 +310,8 @@ export function ScoutComposer({
           Requested for tonight. The next nightly run will try to prepare it.
         </p>
       ) : null}
-      {summary !== "" ? <p className="composer-summary">{summary}</p> : null}
-      {risks !== undefined ? (
+      {summary !== "" && !briefingShown ? <p className="composer-summary">{summary}</p> : null}
+      {risks !== undefined && !briefingShown ? (
         <p className="composer-risks">
           <strong>Main risk: </strong>
           {risks}
@@ -557,8 +560,10 @@ export function PublicContributions({
     return null;
   }
   return (
-    <section className="public-contributions" aria-labelledby="public-contributions-heading">
-      <h2 id="public-contributions-heading">Public page</h2>
+    <details className="card disclosure public-contributions">
+      <summary>
+        <h2 className="feed-section-title">Public page</h2>
+      </summary>
       <p className="page-lead">
         Featured {featuredCount}/{featuredLimit}. The public page itself stays on the Worker and
         updates nightly.
@@ -576,7 +581,7 @@ export function PublicContributions({
           />
         ))}
       </ul>
-    </section>
+    </details>
   );
 }
 

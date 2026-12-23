@@ -6,7 +6,7 @@ import type {
   ScoutSummaryResponse,
   SessionsResponse,
 } from "@holt/shared";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
@@ -32,7 +32,6 @@ import {
   itemRepo,
   itemStatus,
   laterButtonLabel,
-  modeBadgeLabel,
   modeFromItem,
   modeSessionNote,
   pendingStateForKey,
@@ -48,6 +47,7 @@ import {
   workButtonLabel,
   type PickGroupId,
 } from "../pick-helpers.js";
+import { ItemRow } from "./ItemRow.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
@@ -161,9 +161,7 @@ function PickCard({
   onActionDone: () => Promise<void>;
 }) {
   const navigate = useNavigate();
-  const titleId = useId();
-  const detailsId = useId();
-  const [expanded, setExpanded] = useState(false);
+  const [opened, setOpened] = useState(false);
   const [expandedState, setExpandedState] = useState<ExpandedState | null>(null);
   const [skipConfirm, setSkipConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -231,7 +229,7 @@ function PickCard({
   const claimedNote = claimedSessionNote(status);
 
   useEffect(() => {
-    if (!expanded) {
+    if (!opened) {
       return undefined;
     }
     const controller = new AbortController();
@@ -269,7 +267,7 @@ function PickCard({
     return () => {
       controller.abort();
     };
-  }, [expanded, item.slug, loadItem, onUnauthorized]);
+  }, [opened, item.slug, loadItem, onUnauthorized]);
 
   const runAction = useCallback(
     async (kind: "later" | "skip") => {
@@ -402,50 +400,41 @@ function PickCard({
   const failedRunUrl =
     pendingState?.kind === "failed" ? safeGithubRunUrl(pendingState.action.run_url) : null;
 
-  return (
-    <article className="card feed-card pick-card">
-      <div className="feed-card-header">
-        <div className="pick-card-heading">
-          <h3 id={titleId} className="feed-card-title">
-            {headline}
-          </h3>
-          {issueUrl !== null ? (
-            <a
-              href={issueUrl}
-              className="feed-meta pick-issue"
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-            >
-              {item.key}
-            </a>
-          ) : repo !== undefined ? (
-            <span className="feed-meta">{repo}</span>
-          ) : null}
-          {fieldLabel !== undefined ? (
-            <p className="pick-field-tag">
-              <span className="badge">{fieldLabel}</span>
-              {fieldWhy !== undefined ? <span className="pick-field-why">{fieldWhy}</span> : null}
-            </p>
-          ) : null}
-        </div>
-        <div className="feed-badges">
-          {mode !== undefined ? <span className="badge">{modeBadgeLabel(mode)}</span> : null}
-          {difficulty !== undefined ? <span className="badge">{difficulty}</span> : null}
-          {estimate !== undefined ? <span className="badge">{estimate}</span> : null}
-          {status !== "" && status !== groupId ? <span className="badge">{status}</span> : null}
-          {(groupId === "snoozed" || status === "snoozed") && snoozedUntil !== undefined ? (
-            <span className="badge">{snoozedUntilLabel(snoozedUntil)}</span>
-          ) : null}
-          {pendingState?.kind === "running" ? (
-            <span className="badge badge--pending">
-              {waitingForGithubLabel(pendingState.action)}
-            </span>
-          ) : null}
-        </div>
-      </div>
+  const meta: ReactNode[] = [];
+  if (pendingState?.kind === "running") {
+    meta.push(
+      <span className="badge badge--pending">{waitingForGithubLabel(pendingState.action)}</span>,
+    );
+  }
+  if ((groupId === "snoozed" || status === "snoozed") && snoozedUntil !== undefined) {
+    meta.push(snoozedUntilLabel(snoozedUntil));
+  }
+  if (difficulty !== undefined) meta.push(difficulty);
+  if (estimate !== undefined) meta.push(estimate);
+  if (fieldLabel !== undefined) meta.push(fieldLabel);
+  if (issueUrl !== null) {
+    meta.push(
+      <a href={issueUrl} className="pick-issue" target="_blank" rel="noopener noreferrer nofollow">
+        {item.key}
+      </a>,
+    );
+  } else if (repo !== undefined) {
+    meta.push(repo);
+  }
 
+  // Why the main button is missing or disabled: needed before the row is opened.
+  const workNote =
+    mode === undefined
+      ? "This item has an unrecognized project mode, so Work and Submit are unavailable."
+      : showWork
+        ? providerNote
+        : undefined;
+
+  const notice = (
+    <>
+      {workNote !== undefined ? <p className="item-row-notice">{workNote}</p> : null}
       {pendingState?.kind === "failed" ? (
-        <div className="pick-action-error" role="alert">
+        <div className="item-row-notice error-text" role="alert">
           <p>{pendingState.action.error ?? "The action failed."}</p>
           {failedRunUrl !== null ? (
             <a
@@ -459,176 +448,174 @@ function PickCard({
           ) : null}
         </div>
       ) : null}
-
-      {mode === undefined ? (
-        <p className="pick-note">
-          This item has an unrecognized project mode, so Work and Submit are unavailable.
+      {actionError !== null ? (
+        <p className="item-row-notice error-text" role="alert">
+          {actionError}
         </p>
       ) : null}
-      {modeNote !== undefined ? <p className="pick-note">{modeNote}</p> : null}
-      {claimedNote !== undefined ? <p className="pick-note">{claimedNote}</p> : null}
-      {showWork && providerNote !== undefined ? <p className="pick-note">{providerNote}</p> : null}
+    </>
+  );
 
+  const mainAction =
+    activeSession !== undefined ? (
+      <Link to={sessionWorkPath(activeSession)} className="btn-secondary">
+        {activeSession.kind === "chat" ? "Open chat" : "Open work view"}
+      </Link>
+    ) : showWork && mode !== undefined ? (
       <button
         type="button"
-        className="pick-expand"
-        aria-expanded={expanded}
-        aria-controls={detailsId}
-        aria-describedby={titleId}
-        onClick={() => {
-          setExpanded((value) => !value);
-          setSkipConfirm(false);
-        }}
+        className="btn-secondary"
+        disabled={buttonsLocked || (chatProvider ?? provider) === undefined}
+        onClick={() => void startWork(chatProvider !== undefined ? "chat" : "terminal")}
       >
-        {expanded ? "Hide briefing" : "Show briefing"}
+        {workButtonLabel(mode)}
       </button>
+    ) : null;
 
-      {expanded ? (
-        <div id={detailsId} className="pick-briefing">
-          {expandedState?.loading === true ? (
-            <p className="page-lead">Loading briefing…</p>
-          ) : expandedState?.error !== null && expandedState?.error !== undefined ? (
-            <p className="error-text">{expandedState.error}</p>
-          ) : expandedState?.sections.length === 0 ? (
-            <p className="page-lead">No briefing text for this item.</p>
-          ) : (
-            expandedState?.sections.map((section) => (
-              <section key={section.title} className="pick-briefing-section">
-                <h4 className="pick-briefing-title">{section.title}</h4>
-                <SafeMarkdown>{section.markdown}</SafeMarkdown>
-              </section>
-            ))
-          )}
-          {expandedState?.item !== null && expandedState?.item !== undefined ? (
-            <ScoutComposer
-              item={expandedState.item}
-              login={scout.login}
-              enabledActions={enabledActions}
-              pending={pendingState?.kind === "running" || busy}
-              onCheckText={(body, signal) =>
-                checkActionText(body, {
-                  signal,
-                  ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
-                })
-              }
-              onSend={async (body, signal) => {
-                const outcome = await postAction(body, {
-                  signal,
-                  ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
-                });
-                if (outcome.ok) {
-                  await onActionDone();
-                }
-                return outcome;
-              }}
-              onStartWork={() => {
-                void startWork(chatProvider !== undefined ? "chat" : "terminal");
-              }}
-            />
+  const showTerminal = showWork && mode !== undefined && chatProvider !== undefined;
+
+  return (
+    <ItemRow
+      title={headline}
+      meta={meta.map((part, index) => (
+        <span key={index} className="meta-part">
+          {part}
+        </span>
+      ))}
+      notice={notice}
+      action={mainAction}
+      onOpen={() => setOpened(true)}
+    >
+      {submitUrl !== null || showLater || showSkip || showTerminal ? (
+        <div className="pick-actions">
+          {submitUrl !== null ? (
+            <a
+              href={submitUrl}
+              className="btn-secondary"
+              target="_blank"
+              rel="noopener noreferrer nofollow"
+            >
+              Submit on me.aadityad.dev
+            </a>
+          ) : null}
+          {showLater ? (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={buttonsLocked}
+              onClick={() => void runAction("later")}
+            >
+              {laterButtonLabel(snoozeDays)}
+            </button>
+          ) : null}
+          {showSkip ? (
+            skipConfirm ? (
+              <div
+                className="pick-skip-confirm"
+                role="group"
+                aria-label="Confirm skip"
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") {
+                    event.preventDefault();
+                    cancelSkipConfirm();
+                  }
+                }}
+              >
+                <p>Skip turns it down for good.</p>
+                <div className="pick-skip-buttons">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={buttonsLocked}
+                    onClick={() => void runAction("skip")}
+                  >
+                    Skip
+                  </button>
+                  <button
+                    ref={skipCancelRef}
+                    type="button"
+                    className="btn-secondary"
+                    disabled={busy}
+                    onClick={cancelSkipConfirm}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                ref={skipTriggerRef}
+                type="button"
+                className="btn-secondary"
+                disabled={buttonsLocked}
+                onClick={() => setSkipConfirm(true)}
+              >
+                Skip
+              </button>
+            )
+          ) : null}
+          {showTerminal ? (
+            <button
+              type="button"
+              className="btn-quiet"
+              disabled={buttonsLocked || provider === undefined}
+              onClick={() => void startWork("terminal")}
+            >
+              Open in terminal
+            </button>
           ) : null}
         </div>
       ) : null}
 
-      {actionError !== null ? (
-        <p className="error-text" role="alert">
-          {actionError}
-        </p>
-      ) : null}
+      {modeNote !== undefined ? <p className="pick-note">{modeNote}</p> : null}
+      {claimedNote !== undefined ? <p className="pick-note">{claimedNote}</p> : null}
+      {fieldWhy !== undefined ? <p className="pick-note">{fieldWhy}</p> : null}
 
-      <div className="feed-actions pick-actions">
-        {activeSession !== undefined ? (
-          <Link to={sessionWorkPath(activeSession)} className="btn-primary">
-            {activeSession.kind === "chat" ? "Open chat" : "Open work view"}
-          </Link>
-        ) : null}
-        {showWork && mode !== undefined ? (
-          <button
-            type="button"
-            className="btn-primary"
-            disabled={buttonsLocked || (chatProvider ?? provider) === undefined}
-            onClick={() => void startWork(chatProvider !== undefined ? "chat" : "terminal")}
-          >
-            {workButtonLabel(mode)}
-          </button>
-        ) : null}
-        {submitUrl !== null ? (
-          <a
-            href={submitUrl}
-            className="btn-secondary"
-            target="_blank"
-            rel="noopener noreferrer nofollow"
-          >
-            Submit on me.aadityad.dev
-          </a>
-        ) : null}
-        {showLater ? (
-          <button
-            type="button"
-            className="btn-secondary"
-            disabled={buttonsLocked}
-            onClick={() => void runAction("later")}
-          >
-            {laterButtonLabel(snoozeDays)}
-          </button>
-        ) : null}
-        {showSkip ? (
-          skipConfirm ? (
-            <div
-              className="pick-skip-confirm"
-              role="group"
-              aria-label="Confirm skip"
-              onKeyDown={(event) => {
-                if (event.key === "Escape") {
-                  event.preventDefault();
-                  cancelSkipConfirm();
-                }
-              }}
-            >
-              <p>Skip turns it down for good.</p>
-              <div className="pick-skip-buttons">
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={buttonsLocked}
-                  onClick={() => void runAction("skip")}
-                >
-                  Skip
-                </button>
-                <button
-                  ref={skipCancelRef}
-                  type="button"
-                  className="btn-secondary"
-                  disabled={busy}
-                  onClick={cancelSkipConfirm}
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              ref={skipTriggerRef}
-              type="button"
-              className="btn-secondary"
-              disabled={buttonsLocked}
-              onClick={() => setSkipConfirm(true)}
-            >
-              Skip
-            </button>
-          )
-        ) : null}
-        {showWork && mode !== undefined && chatProvider !== undefined ? (
-          <button
-            type="button"
-            className="btn-quiet"
-            disabled={buttonsLocked || provider === undefined}
-            onClick={() => void startWork("terminal")}
-          >
-            Open in terminal
-          </button>
+      <div className="pick-briefing">
+        {expandedState?.loading === true ? (
+          <p className="page-lead">Loading briefing…</p>
+        ) : expandedState?.error !== null && expandedState?.error !== undefined ? (
+          <p className="error-text">{expandedState.error}</p>
+        ) : expandedState?.sections.length === 0 ? (
+          <p className="page-lead">No briefing text for this item.</p>
+        ) : (
+          expandedState?.sections.map((section) => (
+            <section key={section.title} className="pick-briefing-section">
+              <h4 className="pick-briefing-title">{section.title}</h4>
+              <SafeMarkdown>{section.markdown}</SafeMarkdown>
+            </section>
+          ))
+        )}
+        {expandedState?.item !== null && expandedState?.item !== undefined ? (
+          <ScoutComposer
+            item={expandedState.item}
+            briefingShown={expandedState.sections.length > 0}
+            login={scout.login}
+            enabledActions={enabledActions}
+            pending={pendingState?.kind === "running" || busy}
+            onCheckText={(body, signal) =>
+              checkActionText(body, {
+                signal,
+                ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+              })
+            }
+            onSend={async (body, signal) => {
+              const outcome = await postAction(body, {
+                signal,
+                ...(onUnauthorized !== undefined ? { onUnauthorized } : {}),
+              });
+              if (outcome.ok) {
+                await onActionDone();
+              }
+              return outcome;
+            }}
+            onStartWork={() => {
+              void startWork(chatProvider !== undefined ? "chat" : "terminal");
+            }}
+          />
         ) : null}
       </div>
-    </article>
+    </ItemRow>
   );
 }
 
@@ -716,10 +703,13 @@ export function PicksList({
         const groupHeadingId = `${listId}-${group.id}`;
         return (
           <section key={group.id} className="feed-section" aria-labelledby={groupHeadingId}>
-            <h2 id={groupHeadingId} className="feed-section-title">
-              {group.label}
-            </h2>
-            <div className="feed-list">
+            <div className="feed-section-head">
+              <h2 id={groupHeadingId} className="feed-section-title">
+                {group.label}
+              </h2>
+              <span className="feed-section-count">{group.items.length}</span>
+            </div>
+            <div className="row-list">
               {group.items.map((item, index) => (
                 <PickCard
                   key={
