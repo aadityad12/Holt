@@ -2164,7 +2164,7 @@ Access rules:
 | `holt_terminal_input_to_echo_seconds`        | `histogram` | —                  | Server-side time from writing an input chunk to the PTY to the next output chunk received from it                                                                                                                   |
 | `holt_ws_viewers`                            | `gauge`     | —                  | Current number of open terminal WebSocket viewers across all sessions                                                                                                                                               |
 | `holt_sessions_running`                      | `gauge`     | —                  | Current number of active sessions (`pending_attach`, `starting`, `running`, `waiting`)                                                                                                                              |
-| `holt_document_runs_running`                 | `gauge`     | —                  | Current number of private document runs (Applier drafts). They count toward `max_sessions` but do not appear in **Work**                                                                                            |
+| `holt_document_runs_running`                 | `gauge`     | —                  | Current number of private document runs (Applier drafts and Inbox summaries). They count toward `max_sessions` but do not appear in **Work**                                                                        |
 | `holt_dispatch_total`                        | `counter`   | `action`, `result` | Total action dispatches by contract action (or `unknown`) and result (`ok`, `refused`, `error`)                                                                                                                     |
 | `holt_sync_last_ok_timestamp_seconds`        | `gauge`     | —                  | Unix timestamp in seconds of the last successful scout sync (`0` if never synced)                                                                                                                                   |
 | `holt_audit_rows`                            | `gauge`     | —                  | Current row count in the `audit` SQLite table                                                                                                                                                                       |
@@ -2627,6 +2627,36 @@ So the permission hook is wired. `holt-hook PermissionRequest` first reports the
 
 `deploy/provision.sh` gives the `PermissionRequest` hook a `timeout` of 330 seconds and every other Holt hook 5. The hook still has no `onFailure: block`, and it never allows anything on its own: an error, a refusal or silence all end in the terminal's own prompt. While it waits the one tool call is held, as it would be at the terminal's prompt.
 
+## Inbox
+
+Open **Inbox** to save a thought, some text or a link, with an optional note. The
+item is saved at once. Holt then asks a Claude Code provider for a title, a
+summary of at most three sentences and one suggestion: chat, idea, apply, paper or
+skill. The suggestion only decides which button the row shows first. Nothing
+starts until you tap it:
+
+- **Start chat** opens **New chat** with the text filled in, for you to edit and
+  send. The item moves to **Done** once the chat has started.
+- **Open in Applier** opens Applier with the text as the posting.
+- **Keep** holds an item for good. Items left in the Inbox move to **Archived**
+  after 30 days; **Back to Inbox** starts the 30 days again. Holt never deletes one
+  by itself.
+
+Summaries use the same tool-free document run as Applier, one item at a time, with
+a limit of one minute. A run counts toward `max_sessions`, and its tokens appear
+under `inbox` in **Usage → Cost**. Holt does not open links: a summary covers only
+the text you shared. A failed summary leaves the item as it was, with **Try
+again**; Holt never retries by itself, and a restart marks an unfinished one as
+interrupted. Without a Claude Code provider, items are saved without a summary.
+
+On Android, install Holt from Chrome to get it in the **Share** menu for text and
+links. A share opens the Inbox with the box filled in, and is saved when you tap
+**Save**. An app installed before this version can take a day or so to appear
+there; installing it again is faster.
+
+Items are stored in Holt's database (migration 0023) with credentials it
+recognizes removed. The audit log records sizes and choices, never the text.
+
 ## Applier
 
 Open **Applier → Context library** to edit personal Markdown files. The same library
@@ -2660,7 +2690,7 @@ the CLI on standard input only. Nothing is written to disk on the agent side: th
 CLI runs in an empty temporary folder, which the broker removes on completion or
 disconnect. The model provider receives the context and posting. A draft counts
 toward `max_sessions` while it runs; it does not appear in **Work**, and a
-refused session start says how many Applier drafts are running. A Holt restart
+refused session start says how many document runs are active. A Holt restart
 or shutdown marks an unfinished draft as interrupted. Generate a new draft to
 retry. A failed draft shows one of these reasons, which is all Holt keeps of it:
 `timeout` (5 minutes), `cleanup_unconfirmed` (the broker did not confirm the

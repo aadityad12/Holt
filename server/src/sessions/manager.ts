@@ -749,7 +749,8 @@ export class SessionManager {
       const documents = this.options.documentRunCount?.() ?? 0;
       const arenaRuns = this.options.arenaRunCount?.() ?? 0;
       const extra: string[] = [];
-      if (documents > 0) extra.push(`${documents} Applier draft${documents === 1 ? "" : "s"}`);
+      if (documents > 0)
+        extra.push(`${documents} background document run${documents === 1 ? "" : "s"}`);
       if (arenaRuns > 0) extra.push(`${arenaRuns} Arena run${arenaRuns === 1 ? "" : "s"}`);
       const running =
         extra.length === 0 ? "" : ` (${this.activeCount()} in Work, ${extra.join(", ")})`;

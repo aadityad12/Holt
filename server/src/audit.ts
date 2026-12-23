@@ -111,6 +111,10 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "workspace.refused": ["key", "reason", "status"],
   "workspace.drop": ["key", "session_id", "reason"],
   "session.rename": ["session_id"],
+  // Sizes and choices only, never the text of an item.
+  "inbox.create": ["text_bytes", "note_bytes", "has_url"],
+  "inbox.update": ["status", "note_bytes", "has_chat_session"],
+  "inbox.summary": ["suggested_action", "reason"],
   "session.start": ["key", "mode", "provider", "session_id"],
   "session.refused": ["key", "reason", "status", "mode", "provider"],
   "session.stop": ["key", "session_id", "reason"],

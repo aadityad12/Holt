@@ -40,6 +40,18 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
   (`server/tests/chat-attachments.test.ts`, `deploy/tests/test_chat_attachments.py`,
   `web/e2e/chat-attachments.spec.ts`, `deploy/verify-boundary.sh`).
 - **Applier context library and drafts**. Personal Markdown documents live under `<data_dir>/applier-context` (directory `0700`, files `0600`, owned by `holt`). Postings, drafts and citations live in Holt's private SQLite database. The documents and the posting never touch the agent side's disk: for a draft, Holt sends them over the chat broker's socket to the root-owned document runner, which passes them to the CLI on standard input only, never in an argument or environment variable. The CLI runs in an empty temporary folder in `holt-chat.service`'s private `/tmp`, which the broker removes when the turn ends or the relay disconnects. Audit targets are application and run IDs, or filename HMACs keyed by a per-box secret (`<data_dir>/applier-audit.key`, `0600`). Context text, posting text and output stay out of Holt logs, chat history, ntfy and metrics; a failed run keeps only a fixed reason code (`server/tests/applier.test.ts`, `deploy/tests/test_applier.py`, `deploy/verify-boundary.sh`).
+- **Inbox items**. Text and links the owner saves live in Holt's SQLite database,
+  with recognized credentials removed, and only the signed-in browser can reach
+  them: the agent socket serves no Inbox route. Item text is untrusted. It reaches
+  the model only through the tool-free document run Applier uses, inside a random
+  boundary, and the reply must match a strict schema whose only choice is one of
+  five fixed suggestions. It cannot name a link, command or prompt for Holt to use,
+  and nothing starts without a tap. Holt never fetches a saved link. The Android
+  share target is a `GET` that only fills the box, so a link to `/inbox?text=…`
+  cannot save or send anything, and the exact-`Origin` rule for writes is
+  unchanged. The browser shows items as plain text and links only `http` and
+  `https` addresses without a user name, under their real host
+  (`server/tests/inbox.test.ts`, `web/e2e/inbox.spec.ts`).
 - **SQLite database and audit log**: `/var/lib/holt/holt.db` (`0600`) and its append-only, hash-chained `audit` table (`server/src/audit.ts`, `server/tests/audit.test.ts`).
 
 ## 2. Who or what could attack

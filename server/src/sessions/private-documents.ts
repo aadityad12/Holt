@@ -28,10 +28,20 @@ export function documentRequestBytes(input: DocumentInput): number {
   return Buffer.byteLength(JSON.stringify({ type: "document_request", ...input }));
 }
 
+export interface DocumentRunOptions {
+  /** Override the default deadline (clamped to 1..DEADLINE_MS). */
+  timeoutMs?: number;
+}
+
 export interface DocumentSessions {
   providers(): string[];
   hasCapacity(): boolean;
-  run(provider: string, input: DocumentInput, app: string): Promise<string>;
+  run(
+    provider: string,
+    input: DocumentInput,
+    app: string,
+    options?: DocumentRunOptions,
+  ): Promise<string>;
 }
 
 /** Some chat CLI arguments can re-enable tools or write diagnostic files. */
@@ -93,7 +103,12 @@ export class PrivateDocumentSessions implements DocumentSessions {
     await Promise.allSettled([...this.running.values()].map((stop) => stop()));
   }
 
-  async run(provider: string, input: DocumentInput, app: string): Promise<string> {
+  async run(
+    provider: string,
+    input: DocumentInput,
+    app: string,
+    options?: DocumentRunOptions,
+  ): Promise<string> {
     const launch = this.launches.get(provider);
     const request = { type: "document_request", ...input };
     if (this.closed) throw new DocumentRunError("interrupted");
@@ -102,6 +117,10 @@ export class PrivateDocumentSessions implements DocumentSessions {
     }
     if (launch === undefined || !this.hasCapacity()) throw new DocumentRunError("provider");
 
+    const timeoutMs =
+      options?.timeoutMs !== undefined && Number.isFinite(options.timeoutMs)
+        ? Math.max(1, Math.min(DEADLINE_MS, Math.floor(options.timeoutMs)))
+        : DEADLINE_MS;
     const id = `holt-${randomBytes(4).toString("hex")}`;
     const process = this.launcher.launch({
       id,
@@ -123,7 +142,7 @@ export class PrivateDocumentSessions implements DocumentSessions {
       stopWith("interrupted");
       await stop();
     });
-    const deadline = setTimeout(() => stopWith("timeout"), DEADLINE_MS);
+    const deadline = setTimeout(() => stopWith("timeout"), timeoutMs);
     deadline.unref();
     let result: string | undefined;
     let cleaned = false;

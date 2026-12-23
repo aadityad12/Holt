@@ -364,8 +364,9 @@ describe("migrations", () => {
         "0020_experiments.sql",
         "0021_general_chat.sql",
         "0022_chat_attachments.sql",
+        "0023_inbox.sql",
       ]);
-      expect(result.version).toBe(22);
+      expect(result.version).toBe(23);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -389,6 +390,7 @@ describe("migrations", () => {
         { name: "experiment_assignments" },
         { name: "experiment_skips" },
         { name: "experiments" },
+        { name: "inbox_items" },
         { name: "limit_alert_settings" },
         { name: "limit_alerts" },
         { name: "limit_snapshot_revisions" },
@@ -433,11 +435,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(22);
+      expect(migrate(db).applied).toHaveLength(23);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(22);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 22 });
+      expect(second.version).toBe(23);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 23 });
     } finally {
       db.close();
     }
@@ -643,7 +645,11 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "experiment_assignments",
     ];
     const before = tables.map((table) => db.prepare(`SELECT * FROM ${table}`).get());
-    expect(migrate(db).applied).toEqual(["0021_general_chat.sql", "0022_chat_attachments.sql"]);
+    expect(migrate(db).applied).toEqual([
+      "0021_general_chat.sql",
+      "0022_chat_attachments.sql",
+      "0023_inbox.sql",
+    ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     for (const [index, table] of tables.entries()) {

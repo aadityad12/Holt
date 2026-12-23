@@ -84,6 +84,12 @@ export const PlusIcon = () => (
     <path d="M12 5v14M5 12h14" />
   </Icon>
 );
+export const InboxIcon = () => (
+  <Icon size={20}>
+    <path d="M4 4h16v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z" />
+    <path d="M4 12h4l2 3h4l2-3h4" />
+  </Icon>
+);
 
 export const WorkIcon = () => (
   <Icon size={20}>
