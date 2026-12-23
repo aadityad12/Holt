@@ -50,6 +50,11 @@ describe("PrimaryNav", () => {
     expect(more().className).toContain("active");
   });
 
+  it("marks Usage as current on the Evaluations page", () => {
+    renderNav("/evaluations");
+    expect(screen.getByRole("link", { name: "Usage" }).className).toContain("active");
+  });
+
   it("lists Applier only when the server has it", () => {
     renderNav("/");
     expect(screen.queryByRole("link", { name: "Applier" })).toBeNull();
