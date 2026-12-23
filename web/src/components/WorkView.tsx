@@ -343,6 +343,7 @@ export function WorkView({
           key={session.id}
           itemKey={session.key}
           taskKinds={taskKinds}
+          initialTaskKind={session.task_kind ?? ""}
           busy={busy}
           error={cleanupError}
           onCleanup={(body) => {

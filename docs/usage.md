@@ -264,3 +264,13 @@ Owner changes are audited. The limit metrics on `/metrics` are
 `holt_limit_used_percent{provider,window}`,
 `holt_limit_snapshot_age_seconds{provider,window}`, and
 `holt_limit_alerts_total{provider,window}`.
+
+## Experiments
+
+The Evaluations page can run an experiment: two models of one provider, or two providers, on one kind of task. The kinds come from the evaluation settings.
+
+1. Start it with **New experiment**. Only one experiment can run for each kind of task.
+2. When you start a chat from a pick, open the pick and set **Kind of task**. If an experiment is running for that kind, Holt picks the side and shows it in the chat. You can leave a single chat out.
+3. Finish and clean up the sessions as usual. Changing the model, provider or effort during a chat takes that session out of the results, and the page shows how many were not counted.
+
+Below 10 counted sessions on each side the report says there are too few to compare. Below 30 it calls the result inconclusive. **Version to share** is the same report without issue keys, project names, session ids or the experiment's name.

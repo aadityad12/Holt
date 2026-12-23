@@ -82,6 +82,8 @@ export interface ChatServiceOptions {
   switchTimeoutMs?: number;
   /** Tests only: fewer stored events than the real limit. */
   maxEvents?: number;
+  /** Called when a mid-chat provider, model or effort change succeeds. */
+  onModelChange?: (sessionId: string) => void;
   logger?: { warn: (fields: object, message: string) => void };
 }
 
@@ -499,8 +501,13 @@ export class ChatService implements ChatBackend {
         ? (this.options.models?.nameOf(wanted.provider, wanted.model) ?? wanted.model)
         : wanted.model;
       this.record(live, { type: "error", message: `Could not switch to ${name}: ${refused}` });
-    } else if (moved) {
-      this.moved(live, previous.provider, wanted, resumed);
+    } else {
+      if (moved) {
+        this.moved(live, previous.provider, wanted, resumed);
+      }
+      if (!sameChoice(wanted, previous)) {
+        this.options.onModelChange?.(live.id);
+      }
     }
     this.broadcastModelState(live);
     this.advance(live);

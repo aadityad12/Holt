@@ -577,6 +577,34 @@ th > .usage-warning {
   text-align: right;
 }
 
+/* Evaluations: the experiments. */
+.experiments {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.experiments > li {
+  padding: 1rem 0 0.25rem;
+  border-top: 1px solid var(--line);
+}
+
+.experiments h3 {
+  margin: 0;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.experiments .usage-detail {
+  margin: 0.75rem 0;
+}
+
+.experiments a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
 /* A phone has no room for four columns: each row becomes a small list. */
 @media (max-width: 640px) {
   .usage-segments button {

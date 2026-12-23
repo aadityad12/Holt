@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { isValidScoutSlug } from "./dashboard.js";
-import { EVALUATION_NAME_RE, testsResultSchema } from "./evaluations.js";
+import {
+  EVALUATION_NAME_RE,
+  runningExperimentSummarySchema,
+  sessionExperimentSchema,
+  testsResultSchema,
+} from "./evaluations.js";
 import { chatEffortSchema, isSafeModelName } from "./events.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
@@ -122,6 +127,8 @@ export const startSessionRequestSchema = z.strictObject({
   kind: sessionKindSchema.optional(),
   model: z.string().refine(isSafeModelName, { error: "must be a safe model name" }).optional(),
   effort: chatEffortSchema.nullable().optional(),
+  task_kind: z.string().regex(EVALUATION_NAME_RE).optional(),
+  skip_experiment: z.boolean().optional(),
 });
 
 export const sessionSchema = z.object({
@@ -137,6 +144,10 @@ export const sessionSchema = z.object({
   model: z.string().nullable().optional(),
   /** Chosen effort level for a chat session; absent or null for default. */
   effort: chatEffortSchema.nullable().optional(),
+  /** Task kind chosen when starting the session, if any. */
+  task_kind: z.string().nullable().optional(),
+  /** Experiment arm assigned by the server, if any. */
+  experiment: sessionExperimentSchema.nullable().optional(),
   tmux_name: z.string(),
   status: sessionStatusSchema,
   started_at: z.string(),
@@ -172,6 +183,8 @@ export const sessionsResponseSchema = z.object({
   sessions: z.array(sessionSchema),
   providers: z.array(sessionProviderSchema),
   max_sessions: z.number().int().positive(),
+  evaluation_task_kinds: z.array(z.string().regex(EVALUATION_NAME_RE)).optional(),
+  running_experiments: z.array(runningExperimentSummarySchema).optional(),
 });
 
 /** `GET /api/sessions/:id`, `POST /api/sessions` and `POST /api/sessions/:id/stop`. */
@@ -188,7 +201,7 @@ export const cleanupRequestSchema = z.strictObject({
   force: z.boolean().optional(),
   confirmKey: z.string().max(300).optional(),
   tests_result: testsResultSchema.optional(),
-  task_kind: z.string().regex(EVALUATION_NAME_RE).optional(),
+  task_kind: z.string().regex(EVALUATION_NAME_RE).nullable().optional(),
 });
 
 /** One cleaned-up session, as `GET /api/history` lists it. */
