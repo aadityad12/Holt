@@ -1,0 +1,224 @@
+import {
+  applierFitLabel,
+  type ApplierApplicationSummary,
+  type ApplierContextIssue,
+  type ApplierRun,
+  type ApplierRunReason,
+  type ApplierStatus,
+  type ChatModelChoice,
+  type ChatProviderModelsDto,
+} from "@holt/shared";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { z } from "zod";
+import { ApiResponseError, apiRequest } from "../api.js";
+import { formatEffortLabel, formatModelLabel } from "../components/ModelPicker.js";
+
+export type AuthProps = { onUnauthorized: () => void };
+
+export const API = "/api/applier";
+export const roleApi = (id: string) => `${API}/applications/${encodeURIComponent(id)}`;
+
+export const STAGE_LABELS: Record<ApplierStatus, string> = {
+  queued: "Queued",
+  preparing: "Preparing",
+  ready: "Ready to review",
+  applied: "Applied",
+  assessment: "Assessment",
+  interview: "Interview",
+  offer: "Offer",
+  rejected: "Rejected",
+  withdrawn: "Withdrawn",
+  dealbreaker: "Dealbreaker",
+};
+
+const COLUMN_LABELS: Record<string, string> = {
+  company: "Company",
+  role: "Role",
+  status: "Status",
+  score: "Fit",
+  sent: "Resume sent",
+  source: "Source",
+  deadline: "Deadline",
+  location: "Location",
+  model: "Model used",
+};
+export const columnLabel = ({ id, label }: { id: string; label: string | null }): string =>
+  label ?? COLUMN_LABELS[id] ?? id;
+
+const ERRORS: Record<string, string> = {
+  invalid_document: "Use letters, numbers, spaces, dots or dashes in the file name.",
+  document_too_large:
+    "This file is larger than 256 KB, so it was not saved. Split it into two files or shorten it.",
+  body_too_large: "This text is too large to save. Nothing was changed.",
+  posting_too_large: "This posting is longer than 64 KB. Paste only the job description.",
+  invalid_application: "Something here could not be saved. Check that the link is a web address.",
+  invalid_profile: "Keep each field under 300 characters.",
+  invalid_draft: "Each document needs some text, up to 64 KB.",
+  invalid_question: "Ask a question of up to 4,000 characters.",
+  invalid_column: "Give the column a name of up to 40 characters.",
+  invalid_date: "The day it was sent cannot be in the future.",
+  column_limit: "You already have 20 columns of your own. Delete one first.",
+  unknown_column: "The columns changed in the meantime. Reload the page.",
+  library_limit: "My profile holds up to 32 files. Remove one first.",
+  empty_context: "Add something to About me in My profile first.",
+  context_invalid: "A file in My profile cannot be used. Open My profile to replace or remove it.",
+  context_too_large:
+    "My profile and this posting are too large to send together. Shorten one of them. Nothing was cut.",
+  busy: "Holt is already working on this role.",
+  no_documents: "This role has no prepared documents yet.",
+  sent_required: "Say which version you sent first.",
+  sent_recorded: "What you sent is already recorded and does not change.",
+  provider_unavailable: "That model is not available right now. Choose another one.",
+  not_found: "This could not be found. It may have been removed.",
+};
+
+export const ISSUES: Record<ApplierContextIssue, string> = {
+  too_large: "larger than 256 KB",
+  not_utf8: "not plain text",
+  unsafe: "not a private file Holt can read safely",
+  too_many: "over the 32-file limit",
+};
+
+export const RUN_FAILURES: Record<ApplierRunReason, string> = {
+  timeout: "The model did not finish within 5 minutes.",
+  cleanup_unconfirmed: "Holt could not confirm that the run was cleaned up, so it threw it away.",
+  parse: "The model's reply was not in a form Holt can use.",
+  provider: "The model could not be reached or stopped early. Its login may have run out.",
+  too_large: "My profile and the posting are too large to send together. Nothing was cut.",
+  interrupted: "Holt restarted while it was working.",
+  stopped: "You stopped it.",
+  context: "My profile is empty or has a file that cannot be used.",
+};
+
+export const STEPS = {
+  check: "Step 1 of 3: looking for dealbreakers",
+  score: "Step 2 of 3: comparing the posting with your profile",
+  draft: "Step 3 of 3: writing the resume and cover letter",
+};
+
+export function errorText(error: unknown): string {
+  return (
+    (error instanceof ApiResponseError && error.detail && ERRORS[error.detail]) ||
+    "Holt could not do that. Check your connection and try again."
+  );
+}
+
+const POLL_MS = 2000;
+
+/**
+ * Loads one Applier address, and loads it again every two seconds while `isLive` says that
+ * something is still running.
+ */
+export function useApplierData<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  onUnauthorized: () => void,
+  isLive: (data: T) => boolean = () => false,
+) {
+  const [data, setState] = useState<T>();
+  const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
+  // An answer that was asked for before the last change is older than what the page shows.
+  const revision = useRef(0);
+  const setData = useCallback((next: T | ((prior: T | undefined) => T | undefined)) => {
+    revision.current += 1;
+    setState(next as T | ((prior: T | undefined) => T | undefined));
+  }, []);
+  const live = data !== undefined && isLive(data);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = async () => {
+      const asked = revision.current;
+      try {
+        const next = await apiRequest(path, { schema, signal: controller.signal, onUnauthorized });
+        if (controller.signal.aborted) return;
+        setError("");
+        if (asked === revision.current) setState(next);
+      } catch (failure) {
+        if (!controller.signal.aborted) setError(errorText(failure));
+      }
+    };
+    if (!live) {
+      void load();
+      return () => controller.abort();
+    }
+    let timer = setTimeout(function poll() {
+      void load().then(() => {
+        if (!controller.signal.aborted) timer = setTimeout(poll, POLL_MS);
+      });
+    }, POLL_MS);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [path, schema, onUnauthorized, attempt, live]);
+
+  return { data, setData, error, reload: () => setAttempt((count) => count + 1) };
+}
+
+/** Whether the page is too narrow for a table or for two columns. */
+export function useNarrow(): boolean {
+  const query = "(max-width: 899px)";
+  const [narrow, setNarrow] = useState(
+    () => typeof window.matchMedia === "function" && window.matchMedia(query).matches,
+  );
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return undefined;
+    const media = window.matchMedia(query);
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+  return narrow;
+}
+
+export const isActive = (run: ApplierRun | null): boolean =>
+  run?.state === "queued" || run?.state === "running";
+
+export const today = (): string => new Date().toLocaleDateString("en-CA");
+
+/** Whole days from a calendar day to today, both on the owner's calendar. */
+export function daysSince(date: string, now = today()): number {
+  return Math.max(0, Math.round((Date.parse(now) - Date.parse(date)) / 86_400_000));
+}
+
+export function formatDay(date: string): string {
+  return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
+
+export function modelText(
+  {
+    provider,
+    model,
+    effort,
+  }: { provider: string; model: string | null; effort?: string | null | undefined },
+  models: readonly ChatProviderModelsDto[],
+): string {
+  if (model === null) return provider;
+  const name = formatModelLabel(model, models, provider) ?? model;
+  return effort ? `${name} · ${formatEffortLabel(effort as ChatModelChoice["effort"])}` : name;
+}
+
+export const roleTitle = ({ role }: { role: string }): string => role || "Role not named yet";
+
+export const scoreText = (score: number): string => `${score} · ${applierFitLabel(score)}`;
+
+/** A stage that says the application went out, seen from one that says it has not. */
+export function asksWhatWasSent(role: ApplierApplicationSummary, next: ApplierStatus): boolean {
+  const before = ["queued", "preparing", "ready", "dealbreaker", "withdrawn"];
+  const after = ["applied", "assessment", "interview", "offer", "rejected"];
+  return (
+    role.sent === null &&
+    after.includes(next) &&
+    (before.includes(role.status) || (next === "applied" && role.status !== "applied"))
+  );
+}
+
+export const formatKb = (bytes: number): string => `${Math.ceil(bytes / 1024)} KB`;
+export const byteLength = (text: string): number => new TextEncoder().encode(text).length;

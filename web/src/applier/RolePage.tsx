@@ -1,0 +1,349 @@
+import {
+  APPLIER_CELL_CHARS,
+  APPLIER_DOCUMENT_BYTES,
+  applierApplicationSchema,
+  applierIndexSchema,
+  type ApplierApplication,
+} from "@holt/shared";
+import {
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from "react";
+import { Link } from "react-router-dom";
+import {
+  API,
+  daysSince,
+  formatDay,
+  isActive,
+  roleApi,
+  roleTitle,
+  useApplierData,
+  useNarrow,
+  type AuthProps,
+} from "./data.js";
+import { DocumentsPanel } from "./DocumentsPanel.js";
+import { FitPanel } from "./FitPanel.js";
+import {
+  hasRoleNotes,
+  Loading,
+  ModelBar,
+  PrepareButton,
+  RoleNotes,
+  StageSelect,
+  useRoleActions,
+  type RoleActions,
+} from "./parts.js";
+import { QuestionsPanel } from "./QuestionsPanel.js";
+
+const TABS = { documents: "Documents", fit: "Fit", posting: "Posting", chat: "Chat" };
+type Tab = keyof typeof TABS;
+
+const isBusy = (role: ApplierApplication) =>
+  isActive(role.latest_run) || isActive(role.question_run);
+
+const DETAILS = [
+  ["role", "Role"],
+  ["company", "Company"],
+  ["link", "Link to the posting"],
+  ["source", "Source"],
+  ["location", "Location"],
+  ["deadline", "Deadline"],
+] as const;
+
+function DetailsForm({
+  role,
+  actions,
+  onClose,
+}: {
+  role: ApplierApplication;
+  actions: RoleActions;
+  onClose: () => void;
+}) {
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const text = (name: string) => String(form.get(name) ?? "").trim();
+    const isSaved = await actions.update({
+      role: text("role"),
+      company: text("company"),
+      link: text("link"),
+      source: text("source"),
+      location: text("location"),
+      deadline: text("deadline") || null,
+    });
+    if (isSaved) onClose();
+  }
+  return (
+    <form
+      className="applier-panel applier-stack"
+      aria-label="Details"
+      onSubmit={(event) => void save(event)}
+    >
+      <div className="applier-field-grid">
+        {DETAILS.map(([name, label]) => (
+          <label key={name} className="applier-field">
+            {label}
+            <input
+              className="text-field"
+              name={name}
+              type={name === "link" ? "url" : name === "deadline" ? "date" : "text"}
+              maxLength={name === "role" || name === "company" ? 160 : APPLIER_CELL_CHARS}
+              autoFocus={name === "role"}
+              defaultValue={role[name] ?? ""}
+            />
+          </label>
+        ))}
+      </div>
+      <div className="applier-actions">
+        <button className="btn-primary" disabled={actions.busy}>
+          Save details
+        </button>
+        <button type="button" className="btn-quiet" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+/** The posting is somebody else's text: always shown as plain characters. */
+function PostingPanel({ role, actions }: { role: ApplierApplication; actions: RoleActions }) {
+  const [draft, setDraft] = useState<string>();
+  const [error, setError] = useState("");
+  if (draft === undefined) {
+    return (
+      <div className="applier-stack">
+        <div className="applier-actions">
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => {
+              setError("");
+              setDraft(role.posting);
+            }}
+          >
+            Edit posting
+          </button>
+        </div>
+        <div className="applier-posting">{role.posting}</div>
+      </div>
+    );
+  }
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (draft === undefined) return;
+    if (draft.length > APPLIER_DOCUMENT_BYTES) {
+      setError("This posting is longer than 64 KB, so it was not saved.");
+      return;
+    }
+    if (await actions.update({ posting: draft })) setDraft(undefined);
+  }
+  return (
+    <form className="applier-stack" onSubmit={(event) => void save(event)}>
+      <label className="applier-field">
+        Text of the posting
+        <textarea
+          className="text-field"
+          rows={18}
+          required
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+      </label>
+      {(error || actions.error) && (
+        <p className="applier-error" role="alert">
+          {error || actions.error}
+        </p>
+      )}
+      <div className="applier-actions">
+        <button className="btn-primary" disabled={actions.busy}>
+          Save posting
+        </button>
+        <button type="button" className="btn-quiet" onClick={() => setDraft(undefined)}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Tabs({
+  tabs,
+  current,
+  onPick,
+}: {
+  tabs: readonly Tab[];
+  current: Tab;
+  onPick: (tab: Tab) => void;
+}) {
+  const bar = useRef<HTMLDivElement>(null);
+  function onKeyDown(event: ReactKeyboardEvent) {
+    if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+    event.preventDefault();
+    const step = event.key === "ArrowRight" ? 1 : -1;
+    const next = tabs[(tabs.indexOf(current) + step + tabs.length) % tabs.length]!;
+    onPick(next);
+    bar.current?.querySelector<HTMLElement>(`#role-tab-${next}`)?.focus();
+  }
+  return (
+    <div
+      ref={bar}
+      className="page-tabs applier-role-tabs"
+      role="tablist"
+      aria-label="About this role"
+      onKeyDown={onKeyDown}
+    >
+      {tabs.map((tab) => (
+        <button
+          key={tab}
+          id={`role-tab-${tab}`}
+          type="button"
+          role="tab"
+          className="page-tab"
+          aria-selected={tab === current}
+          aria-controls={`role-panel-${tab}`}
+          tabIndex={tab === current ? 0 : -1}
+          onClick={() => onPick(tab)}
+        >
+          {TABS[tab]}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function sentText(role: ApplierApplication): string | undefined {
+  if (role.sent === null) return undefined;
+  const { version, date } = role.sent;
+  const days = daysSince(date);
+  const what = version === null ? "a resume not made in Holt" : `version ${version}`;
+  const ago = days === 0 ? "today" : `${days} ${days === 1 ? "day" : "days"} ago`;
+  return `You sent ${what} on ${formatDay(date)}${role.status === "applied" ? `, ${ago}` : ""}.`;
+}
+
+export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
+  const page = useApplierData(roleApi(id), applierApplicationSchema, onUnauthorized, isBusy);
+  const tracker = useApplierData(API, applierIndexSchema, onUnauthorized);
+  const narrow = useNarrow();
+  const [picked, setPicked] = useState<Tab>("documents");
+  const [isEditing, setIsEditing] = useState(false);
+  const choice = tracker.data?.choice ?? null;
+  const role = page.data;
+  const actions = useRoleActions(role, choice, page.setData, onUnauthorized);
+  // Each has its own errors, shown where the owner is looking.
+  const documentActions = useRoleActions(role, choice, page.setData, onUnauthorized);
+  const postingActions = useRoleActions(role, choice, page.setData, onUnauthorized);
+  const questionActions = useRoleActions(role, choice, page.setData, onUnauthorized);
+
+  const back = (
+    <Link className="applier-back" to="/applier">
+      ← All roles
+    </Link>
+  );
+  if (role === undefined) {
+    return (
+      <div className="applier-stack">
+        {back}
+        <Loading error={page.error} retry={page.reload} />
+      </div>
+    );
+  }
+
+  const tab = !narrow && picked === "documents" ? "fit" : picked;
+  const models = tracker.data?.models ?? [];
+  const sent = sentText(role);
+  const panel = (name: Tab, children: ReactNode) => {
+    // On a wide page the documents stand beside the tabs. Panels only hide, so that
+    // nothing the owner has typed is lost by looking at another one.
+    const isBeside = name === "documents" && !narrow;
+    return (
+      <section
+        key={name}
+        id={`role-panel-${name}`}
+        className="applier-role-panel"
+        data-panel={name === "documents" ? "documents" : "side"}
+        {...(isBeside
+          ? { "aria-label": "Documents" }
+          : { role: "tabpanel", "aria-labelledby": `role-tab-${name}` })}
+        hidden={!isBeside && tab !== name}
+      >
+        {children}
+      </section>
+    );
+  };
+
+  return (
+    <div className="applier-stack">
+      {back}
+      <header className="applier-role-head">
+        <div>
+          <h1 className="page-title">{roleTitle(role)}</h1>
+          <p className="applier-role-line">
+            {[role.company || "Company not named yet", role.location].filter(Boolean).join(" · ")}
+            {role.deadline !== null && ` · Deadline ${formatDay(role.deadline)}`}
+          </p>
+          <div className="applier-actions">
+            {role.link !== null && (
+              <a href={role.link} target="_blank" rel="noopener noreferrer">
+                Open the posting&apos;s page
+              </a>
+            )}
+            {!isEditing && (
+              <button type="button" className="btn-quiet" onClick={() => setIsEditing(true)}>
+                Edit details
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="applier-role-controls">
+          <StageSelect role={role} actions={actions} />
+          <PrepareButton role={role} actions={actions} choice={choice} />
+          {role.status === "dealbreaker" && !isActive(role.latest_run) && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={actions.busy || choice === null}
+              onClick={() => void actions.prepare(true)}
+            >
+              Prepare anyway
+            </button>
+          )}
+          {tracker.data && (
+            <ModelBar
+              index={tracker.data}
+              onIndex={tracker.setData}
+              onUnauthorized={onUnauthorized}
+            />
+          )}
+        </div>
+      </header>
+      {sent && <p className="applier-meta">{sent}</p>}
+      {hasRoleNotes(role, actions) && <RoleNotes role={role} actions={actions} />}
+      {(page.error || tracker.error) && (
+        <p className="applier-error" role="alert">
+          {page.error || tracker.error}
+        </p>
+      )}
+      {isEditing && (
+        <DetailsForm role={role} actions={actions} onClose={() => setIsEditing(false)} />
+      )}
+      <div className="applier-role-body">
+        <Tabs
+          tabs={narrow ? ["documents", "fit", "posting", "chat"] : ["fit", "posting", "chat"]}
+          current={tab}
+          onPick={setPicked}
+        />
+        {panel(
+          "documents",
+          <DocumentsPanel role={role} models={models} actions={documentActions} />,
+        )}
+        {panel("fit", <FitPanel role={role} actions={actions} />)}
+        {panel("posting", <PostingPanel role={role} actions={postingActions} />)}
+        {panel("chat", <QuestionsPanel role={role} choice={choice} actions={questionActions} />)}
+      </div>
+    </div>
+  );
+}

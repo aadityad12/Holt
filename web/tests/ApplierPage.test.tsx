@@ -1,261 +1,390 @@
 // @vitest-environment jsdom
+import type { ApplierApplication, ApplierContext, ApplierIndex } from "@holt/shared";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import { ApplierPage } from "../src/applier/ApplierPage.js";
+import { daysSince } from "../src/applier/data.js";
+import {
+  dealbreakerRole,
+  HOSTILE,
+  index as indexOf,
+  preparedRole,
+  profile,
+  role,
+  roleId,
+  run,
+  version,
+} from "./fixtures/applier.js";
 
-const ID = "8e718c66-f784-4c6f-9906-0ec20c9e927f";
 const API = "/api/applier";
-const DETAIL = `${API}/applications/${ID}`;
-const V1 = {
-  version: 1,
-  source: "agent",
-  created_at: "2026-12-17T10:00:00.000Z",
-  resume: "# Quarry Finch\n\nCalibrated the wind gauge.",
-  cover_letter: "Hello Brindle Comet Cartography.",
-  choices: [
-    { document: "unknown-clouds.md", item: "Cloud mapping", reason: "The posting asks for it." },
-  ],
-  missing_documents: ["unknown-clouds.md"],
-};
+type Body = Record<string, unknown>;
+type Answer = unknown;
 
-function page(path: string) {
+/** Answers Applier's GETs, and hands every change to `onChange`. */
+function serve(
+  data: { index?: ApplierIndex; role?: ApplierApplication; context?: ApplierContext },
+  onChange: (method: string, path: string, body: Body) => Answer = () => ({}),
+) {
+  const sent: { method: string; path: string; body: Body }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string, options?: RequestInit) => {
+      const method = options?.method ?? "GET";
+      if (method !== "GET") {
+        const body = JSON.parse(String(options?.body)) as Body;
+        sent.push({ method, path: path.slice(API.length), body });
+        const answer = onChange(method, path.slice(API.length), body);
+        return answer instanceof Response ? answer : Response.json(answer);
+      }
+      if (path === `${API}/context`) return Response.json(data.context ?? profile());
+      if (path === API) return Response.json(data.index ?? indexOf([]));
+      return Response.json(data.role);
+    }),
+  );
+  return sent;
+}
+
+function page(path: string, state?: unknown) {
   render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={[{ pathname: path, state }]}>
       <Routes>
         <Route path="/applier/*" element={<ApplierPage onUnauthorized={vi.fn()} />} />
       </Routes>
     </MemoryRouter>,
   );
 }
+const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
-it("flags missing source documents alongside the pasted posting, without loading remote images", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (path: string) =>
-      Response.json(
-        path === DETAIL
-          ? {
-              id: ID,
-              date: "2026-12-17",
-              company: "Brindle Comet Cartography",
-              role: "Cloud Orchard Technician",
-              status: "drafting",
-              posting: "Maintain a floating orchard.",
-              latest_run: null,
-              versions: [
-                { ...V1, resume: V1.resume + "\n\n![Sky](https://orchard.invalid/pixel)" },
-              ],
-            }
-          : { applications: [], providers: ["orchard"] },
-      ),
-    ),
+it("runs Prepare with the model at the top, and a change counts for later runs only", async () => {
+  const roles = [role(1), role(2, { role: "Map Editor" })];
+  const index = indexOf(roles);
+  const sent = serve({ index }, (_method, path, body) => {
+    if (path === "/choice") return { ...index, choice: body };
+    const found = roles.find(({ id }) => path.includes(id))!;
+    const { choice } = body as { choice: { model: string; effort: string } };
+    return { ...found, status: "preparing", latest_run: run({ state: "queued", ...choice }) };
+  });
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "Prepare: Cloud Orchard Technician" }));
+  await screen.findByRole("button", { name: "Stop preparing Cloud Orchard Technician" });
+  click("Choose model: Sonnet");
+  fireEvent.click(screen.getByRole("option", { name: "Opus" }));
+  await screen.findByRole("button", { name: "Choose model: Opus" });
+  click("Prepare: Map Editor");
+  await screen.findByRole("button", { name: "Stop preparing Map Editor" });
+  expect(sent.map(({ body }) => (body["choice"] as { model: string } | undefined)?.model)).toEqual([
+    "sonnet",
+    undefined,
+    "opus",
+  ]);
+});
+
+it("says how many roles and which model before it prepares them all", async () => {
+  const index = indexOf([role(1), role(2), preparedRole(3), dealbreakerRole(4)]);
+  const sent = serve({ index }, () => index);
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "More for the tracker" }));
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Prepare all: 2 roles with Sonnet · High" }),
   );
-  page(`/applier/applications/${ID}`);
-  expect(await screen.findByText("Missing context document unknown-clouds.md")).toBeTruthy();
-  expect(screen.getByText("Maintain a floating orchard.")).toBeTruthy();
-  expect(screen.queryByRole("img")).toBeNull();
-  expect(screen.getByRole("link", { name: "Export resume as PDF" }).getAttribute("href")).toBe(
-    `${DETAIL}/versions/1/resume/pdf`,
+  expect(screen.getByRole("heading", { name: "Prepare 2 roles with Sonnet · High?" })).toBeTruthy();
+  expect(screen.getByText(/works on 2 at a time/)).toBeTruthy();
+  expect(sent).toEqual([]);
+  click("Prepare 2 roles");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]).toEqual({
+    method: "POST",
+    path: "/prepare",
+    body: { ids: [roleId(1), roleId(2)], choice: index.choice },
+  });
+});
+
+it("shows the posting's own line for a dealbreaker, and prepares anyway only when asked", async () => {
+  const sent = serve({ index: indexOf([dealbreakerRole(4)]) }, () => dealbreakerRole(4));
+  page("/applier");
+  expect(await screen.findByText(/Applicants must be citizens\. We cannot sponsor/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Prepare: Signal Engineer" })).toBeNull();
+  click("More for Signal Engineer");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Prepare anyway" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.path).toBe(`/applications/${roleId(4)}/runs`);
+  expect(sent[0]!.body["anyway"]).toBe(true);
+});
+
+it("explains in plain words why a run ended, and offers it again", async () => {
+  serve({
+    index: indexOf([
+      role(1, { latest_run: run({ state: "failed", reason: "timeout", check: null }) }),
+      role(2, { latest_run: run({ state: "interrupted", reason: "interrupted", check: null }) }),
+    ]),
+  });
+  page("/applier");
+  expect(await screen.findByText(/The model did not finish within 5 minutes\./)).toBeTruthy();
+  expect(screen.getByText(/Holt restarted while it was working\./)).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "Prepare: Cloud Orchard Technician" })).toHaveLength(
+    2,
   );
 });
 
-it("saves an edit as a new version and shows the diff in either direction", async () => {
-  const application = {
-    id: ID,
-    date: "2026-12-17",
-    company: "Brindle Comet Cartography",
-    role: "Cloud Orchard Technician",
-    status: "drafting",
-    posting: "Maintain a floating orchard.",
-    latest_run: null,
-    versions: [V1],
-  };
-  const fetch = vi.fn(async (path: string, options?: RequestInit) => {
-    if (path === `${DETAIL}/versions` && options?.method === "POST") {
-      const draft = JSON.parse(String(options.body)) as Pick<
-        typeof V1,
-        "resume" | "cover_letter" | "choices"
-      >;
-      return Response.json({
-        ...application,
-        versions: [{ ...V1, ...draft, version: 2, source: "owner" }, V1],
-      });
-    }
-    return Response.json(
-      path === DETAIL ? application : { applications: [], providers: ["orchard"] },
-    );
+it("asks which version was sent before a role moves to Applied", async () => {
+  const sent = serve({ index: indexOf([preparedRole(3, { latest_version: 3 })]) }, (_m, _p, body) =>
+    preparedRole(3, {
+      ...(body as Partial<ApplierApplication>),
+      latest_version: 3,
+      sent: { version: 2, date: "2026-12-01", recorded_at: "2026-12-01T10:00:00.000Z" },
+    }),
+  );
+  page("/applier");
+  fireEvent.change(await screen.findByLabelText("Status of Cloud Orchard Technician"), {
+    target: { value: "applied" },
   });
-  vi.stubGlobal("fetch", fetch);
-  page(`/applier/applications/${ID}`);
-  fireEvent.click(await screen.findByRole("button", { name: "Edit version" }));
-  fireEvent.change(screen.getByLabelText("Resume Markdown"), {
-    target: { value: "# Quarry Finch\n\nRebuilt the wind gauge." },
+  expect(sent).toEqual([]);
+  fireEvent.change(screen.getByLabelText("Which version did you send?"), {
+    target: { value: "2" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Save new version" }));
-
-  expect(await screen.findByRole("heading", { name: "Compare versions" })).toBeTruthy();
-  const diff = screen.getByLabelText("Diff");
-  expect(within(diff).getByText("-Calibrated the wind gauge.")).toBeTruthy();
-  expect(within(diff).getByText("+Rebuilt the wind gauge.")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Version"), { target: { value: "1" } });
-  expect(screen.getByText("Calibrated the wind gauge.", { exact: true })).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("From"), { target: { value: "2" } });
-  fireEvent.change(screen.getByLabelText("To"), { target: { value: "1" } });
-  expect(
-    within(screen.getByLabelText("Diff")).getByText("+Calibrated the wind gauge."),
-  ).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Sent on"), { target: { value: "2026-12-01" } });
+  click("Move to Applied");
+  expect(await screen.findByText(/days since sent/)).toBeTruthy();
+  expect(screen.getByText("Version 2")).toBeTruthy();
+  expect(sent[0]!.body).toEqual({ status: "applied", sent: { version: 2, date: "2026-12-01" } });
 });
 
-const APPLICATION = {
-  id: ID,
-  date: "2026-12-17",
-  company: "Brindle Comet Cartography",
-  role: "Cloud Orchard Technician",
-  status: "drafting",
-  posting: "Maintain a floating orchard.",
-  latest_run: null,
-  versions: [V1],
-};
-const LIMIT = 1024 * 1024;
-
-it("lists unusable library files with the reason and removes one after confirmation", async () => {
-  const documents = [
-    { name: "glass orchard.md", text: "Built a seed sorter." },
-    { name: "huge.md", error: "too_large" },
-    { name: "latin1.md", error: "not_utf8" },
-  ];
-  const fetch = vi.fn(async (_path: string, options?: RequestInit) => {
-    if (options?.method === "DELETE") {
-      const { name } = JSON.parse(String(options.body)) as { name: string };
-      return Response.json({
-        documents: documents.filter((entry) => entry.name !== name),
-        size: { bytes: 400, limit: LIMIT },
-      });
-    }
-    return Response.json({ documents, size: { bytes: 400, limit: LIMIT } });
-  });
-  vi.stubGlobal("fetch", fetch);
-  page("/applier/context");
-  expect(await screen.findByText("cannot be used: larger than 64 KiB.")).toBeTruthy();
-  expect(screen.getByText("cannot be used: not UTF-8 text.")).toBeTruthy();
-  // A flagged file is never opened in the editor.
-  expect(screen.queryByRole("button", { name: "huge.md" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Remove huge.md" }));
-  fireEvent.click(screen.getByRole("button", { name: "Remove file" }));
-  expect(await screen.findByText("Document removed.")).toBeTruthy();
-  expect(screen.queryByText("huge.md")).toBeNull();
-  expect(fetch).toHaveBeenLastCalledWith(
-    `${API}/context`,
-    expect.objectContaining({ method: "DELETE", body: JSON.stringify({ name: "huge.md" }) }),
-  );
+it("counts whole days since an application was sent", () => {
+  expect(daysSince("2026-12-11", "2026-12-23")).toBe(12);
+  expect(daysSince("2026-12-23", "2026-12-23")).toBe(0);
+  // Across a change of the clocks.
+  expect(daysSince("2026-03-28", "2026-03-30")).toBe(2);
 });
 
-it("warns as the library nears what one draft can carry, and alerts past it", async () => {
-  let bytes = Math.round(LIMIT * 0.85);
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      Response.json({
-        documents: [{ name: "log.md", text: "Fictional log." }],
-        size: { bytes, limit: LIMIT },
-      }),
-    ),
-  );
-  page("/applier/context");
-  expect(
-    await screen.findByText(
-      "The library uses 85% of what one draft can carry. A long posting may not fit.",
-    ),
-  ).toBeTruthy();
+it("keeps Holt's own score beside the owner's", async () => {
+  const own = preparedRole(3, { score: 82, score_override: 60 });
+  const sent = serve({ index: indexOf([own]), role: own }, () => ({ ...own, score_override: 40 }));
+  page("/applier");
+  expect(await screen.findByText("60 · Possible")).toBeTruthy();
+  expect(screen.getByText(/Holt's: 82/)).toBeTruthy();
   cleanup();
-  bytes = LIMIT + 1;
+  page(`/applier/roles/${own.id}`);
+  expect(await screen.findByText(/Holt's own is 82, Strong\./)).toBeTruthy();
+  click("Set your own score");
+  fireEvent.change(screen.getByLabelText("Your score, 0 to 100"), { target: { value: "40" } });
+  click("Save score");
+  expect(await screen.findByText("Long shot")).toBeTruthy();
+  expect(sent[0]!.body).toEqual({ score_override: 40 });
+});
+
+it("points out a likely duplicate and lets the owner decide", async () => {
+  const known = preparedRole(3);
+  const sent = serve({ index: indexOf([known]) }, (_method, _path, body) =>
+    body["allow_duplicate"] === true
+      ? Response.json(role(9, { role: "Second Look" }), { status: 201 })
+      : Response.json({ error: "duplicate", duplicate: known }, { status: 409 }),
+  );
+  page("/applier", { prefillPosting: `https://jobs.example/orchard\nA made-up posting.` });
+  expect(((await screen.findByLabelText("Link to the posting")) as HTMLInputElement).value).toBe(
+    "https://jobs.example/orchard",
+  );
+  fireEvent.submit(screen.getByRole("form", { name: "Add a role" }));
+  const warning = await screen.findByRole("alert");
+  expect(
+    within(warning)
+      .getByRole("link", { name: /Cloud Orchard Technician/ })
+      .getAttribute("href"),
+  ).toBe(`/applier/roles/${known.id}`);
+  click("Add it anyway");
+  expect(await screen.findByRole("link", { name: "Second Look" })).toBeTruthy();
+  expect(sent.map(({ body }) => body["allow_duplicate"])).toEqual([false, true]);
+});
+
+it("moves, hides and adds columns, and edits a cell in place", async () => {
+  const roles = [role(1, { cells: { "text-1": "Ada" } })];
+  const index = indexOf(roles);
+  index.columns.push({ id: "text-1", label: "Contact", shown: true });
+  const sent = serve({ index }, (method, path, body) =>
+    path.startsWith("/columns") ? index : { ...roles[0], ...(method === "PATCH" ? body : {}) },
+  );
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "Contact: Ada. Change" }));
+  const input = screen.getByRole("textbox", { name: "Contact" });
+  fireEvent.change(input, { target: { value: "Grace" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(await screen.findByText("Grace")).toBeTruthy();
+  expect(sent[0]!.body).toEqual({ cells: { "text-1": "Grace" } });
+
+  click("More for the tracker");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Change columns" }));
+  expect(screen.queryByRole("button", { name: "Hide the column Role" })).toBeNull();
+  click("Hide the column Fit");
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1]!.body).toEqual({ shown: ["company", "role", "status", "sent", "text-1"] });
+  await waitFor(() =>
+    expect(
+      (screen.getByRole("button", { name: "Move Contact earlier" }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+  click("Move Contact earlier");
+  await waitFor(() => expect(sent).toHaveLength(3));
+  expect(sent[2]!.body).toEqual({
+    shown: ["company", "role", "status", "score", "text-1", "sent"],
+  });
+});
+
+it("flags a claim that is not in the profile, and shows documents and posting as text", async () => {
+  const shown = preparedRole(3, { posting: HOSTILE });
+  shown.versions[0]!.resume += "\n\n![Sky](https://orchard.invalid/pixel)";
+  shown.versions[0]!.missing_documents = ["about-me.md"];
+  serve({ index: indexOf([shown]), role: shown });
+  page(`/applier/applications/${shown.id}`);
+  const flags = await screen.findByRole("region", { name: "Check these before you send it" });
+  expect(within(flags).getByText("Kubernetes")).toBeTruthy();
+  expect(screen.getByText("about-me.md is not in My profile.")).toBeTruthy();
+  expect(screen.getByText(HOSTILE)).toBeTruthy();
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(
+    screen.getByRole("link", { name: "Download the resume as PDF" }).getAttribute("href"),
+  ).toBe(`${API}/applications/${shown.id}/versions/1/resume/pdf`);
+  // The proof Holt could not find counts as missing, and the page says so.
+  expect(screen.getByText(/Holt could not find its proof/)).toBeTruthy();
+});
+
+it("shows a LaTeX version as its source and never as Markdown", async () => {
+  const shown = preparedRole(3, {
+    versions: [version({ format: "latex", resume: "\\section{Projects} # not a heading" })],
+  });
+  serve({ index: indexOf([shown]), role: shown });
+  page(`/applier/roles/${shown.id}`);
+  expect((await screen.findByLabelText("LaTeX source")).textContent).toContain("\\section");
+  expect(screen.getByRole("link", { name: "Download the resume as LaTeX" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Download the resume as PDF" })).toBeNull();
+});
+
+it("saves an edit as a new version and compares the two", async () => {
+  const shown = preparedRole(3);
+  const sent = serve({ index: indexOf([shown]), role: shown }, (_method, _path, body) => ({
+    ...shown,
+    latest_version: 2,
+    versions: [
+      version({ ...(body as object), version: 2, source: "owner", model: null }),
+      ...shown.versions,
+    ],
+  }));
+  page(`/applier/roles/${shown.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+  fireEvent.change(screen.getByLabelText("Resume (Markdown)"), {
+    target: { value: "# Quarry Finch\n\nRebuilt it." },
+  });
+  click("Cover letter");
+  fireEvent.change(screen.getByLabelText("Cover letter (Markdown)"), { target: { value: " " } });
+  click("Save as a new version");
+  expect(screen.getByRole("alert").textContent).toContain("The cover letter is empty");
+  expect(sent).toEqual([]);
+  fireEvent.change(screen.getByLabelText("Cover letter (Markdown)"), { target: { value: "Hi." } });
+  click("Save as a new version");
+  await screen.findByText("Compare versions");
+  expect(sent[0]!.body).toMatchObject({
+    resume: "# Quarry Finch\n\nRebuilt it.",
+    cover_letter: "Hi.",
+    format: "markdown",
+    choices: shown.versions[0]!.choices,
+  });
+  click("Resume");
+  expect(within(screen.getByLabelText("Diff")).getByText("+Rebuilt it.")).toBeTruthy();
+});
+
+it("asks about the role, and asks again after a failure without a second copy", async () => {
+  const shown = preparedRole(3);
+  const asked = {
+    ...shown,
+    messages: [
+      {
+        id: 1,
+        author: "owner" as const,
+        text: "Which project?",
+        created_at: "2026-12-17T10:00:00Z",
+      },
+    ],
+    question_run: run({ state: "failed" as const, reason: "provider" as const, check: null }),
+  };
+  const sent = serve({ index: indexOf([shown]), role: shown }, () => asked);
+  page(`/applier/roles/${shown.id}`);
+  fireEvent.click(await screen.findByRole("tab", { name: "Chat" }));
+  fireEvent.change(screen.getByLabelText("Ask about this role"), {
+    target: { value: "Which project?" },
+  });
+  await waitFor(() =>
+    expect((screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement).disabled).toBe(false),
+  );
+  click("Ask");
+  expect(
+    await screen.findByText(/There is no answer\. The model could not be reached/),
+  ).toBeTruthy();
+  click("Ask again");
+  await waitFor(() => expect(sent).toHaveLength(2));
+  const choice = { provider: "claude", model: "sonnet", effort: "high" };
+  expect(sent.map(({ body }) => body)).toEqual([{ choice, text: "Which project?" }, { choice }]);
+});
+
+it("keeps exact facts and files apart, and removes a file that cannot be used", async () => {
+  const context = profile();
+  context.documents.push({ name: "latin.md", error: "not_utf8", use: "about" });
+  const sent = serve({ context }, (method, _path, body) =>
+    method === "DELETE"
+      ? { ...context, documents: context.documents.filter(({ name }) => name !== body["name"]) }
+      : context,
+  );
   page("/applier/context");
-  expect((await screen.findByText(/larger than one draft can carry/)).getAttribute("role")).toBe(
+  const about = await screen.findByRole("region", { name: "About me" });
+  expect(within(about).queryByText("instructions.md")).toBeNull();
+  expect(within(about).getByText("Cannot be used: not plain text.")).toBeTruthy();
+  click("Remove latin.md");
+  click("Remove");
+  await waitFor(() => expect(screen.queryByText("latin.md")).toBeNull());
+  fireEvent.change(screen.getByLabelText("Degree"), { target: { value: "MSc in Physics" } });
+  click("Save facts");
+  expect(await screen.findByText("Saved.")).toBeTruthy();
+  expect(sent[1]).toEqual({
+    method: "PUT",
+    path: "/profile",
+    body: { ...context.facts, degree: "MSc in Physics" },
+  });
+});
+
+it("saves a long profile whole and refuses one that is too long, without cutting it", async () => {
+  const context = profile({ documents: [] });
+  const sent = serve({ context }, () => context);
+  page("/applier/profile");
+  fireEvent.click(await screen.findByRole("button", { name: "Write About me" }));
+  const text = "Built a made-up wind gauge.\n".repeat(6000);
+  const box = screen.getByLabelText("Text") as HTMLTextAreaElement;
+  // A limit on the field would cut a pasted text and not say so.
+  expect(box.maxLength).toBe(-1);
+  fireEvent.change(box, { target: { value: text + text } });
+  click("Save");
+  expect(screen.getByRole("alert").textContent).toContain("so it was not saved");
+  expect(sent).toEqual([]);
+  fireEvent.change(box, { target: { value: text } });
+  click("Save");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.body).toEqual({ name: "about-me.md", text, use: "about" });
+});
+
+it("warns as the profile nears what one request can carry, and says so past it", async () => {
+  const limit = 1024 * 1024;
+  serve({ context: profile({ size: { bytes: Math.round(limit * 0.85), limit } }) });
+  page("/applier/profile");
+  expect(await screen.findByText(/uses 85% of what one request can carry/)).toBeTruthy();
+  cleanup();
+  serve({ context: profile({ size: { bytes: limit + 1, limit } }) });
+  page("/applier/profile");
+  expect((await screen.findByText(/too large to send to a model/)).getAttribute("role")).toBe(
     "alert",
   );
-});
-
-it("explains why the last run failed from its reason code", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (path: string) =>
-      Response.json(
-        path === DETAIL
-          ? {
-              ...APPLICATION,
-              latest_run: {
-                id: "1c1a3e0f-6a51-4c55-9a39-0c7e2f6a9a10",
-                state: "failed",
-                provider: "orchard",
-                reason: "timeout",
-              },
-            }
-          : { applications: [], providers: ["orchard"] },
-      ),
-    ),
-  );
-  page(`/applier/applications/${ID}`);
-  expect(
-    await screen.findByText(
-      "The draft could not be saved. The provider did not finish within 5 minutes.",
-    ),
-  ).toBeTruthy();
-});
-
-it("shows the context_too_large refusal when a draft cannot fit", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (path: string, options?: RequestInit) => {
-      if (options?.method === "POST") {
-        return Response.json({ error: "context_too_large" }, { status: 409 });
-      }
-      return Response.json(
-        path === DETAIL ? APPLICATION : { applications: [], providers: ["orchard"] },
-      );
-    }),
-  );
-  page(`/applier/applications/${ID}`);
-  fireEvent.click(await screen.findByRole("button", { name: "Draft again" }));
-  expect(
-    await screen.findByText(
-      "The context library and posting are too large for one draft. Shorten or remove documents.",
-    ),
-  ).toBeTruthy();
-});
-
-it("resets the compared pair to the two latest versions when a new one is saved", async () => {
-  const v2 = { ...V1, version: 2, source: "owner", resume: "# Quarry Finch\n\nRebuilt it." };
-  let versions = [v2, V1];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (path: string, options?: RequestInit) => {
-      if (path === `${DETAIL}/versions` && options?.method === "POST") {
-        versions = [{ ...v2, version: 3, resume: "# Quarry Finch\n\nTuned it." }, ...versions];
-      }
-      return Response.json(
-        path.startsWith(DETAIL)
-          ? { ...APPLICATION, versions }
-          : { applications: [], providers: ["orchard"] },
-      );
-    }),
-  );
-  page(`/applier/applications/${ID}`);
-  const from = (await screen.findByLabelText("From")) as HTMLSelectElement;
-  fireEvent.change(from, { target: { value: "2" } });
-  fireEvent.change(screen.getByLabelText("To"), { target: { value: "1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Edit version" }));
-  fireEvent.click(screen.getByRole("button", { name: "Save new version" }));
-  await waitFor(() => {
-    expect((screen.getByLabelText("To") as HTMLSelectElement).value).toBe("3");
-  });
-  expect((screen.getByLabelText("From") as HTMLSelectElement).value).toBe("2");
 });
 
 it("shows the Applier link only when the server lists Applier in its status", async () => {
