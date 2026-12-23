@@ -8,6 +8,7 @@ import {
 } from "./evaluations.js";
 import { CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE, isAttachmentId } from "./attachments.js";
 import { CHAT_MAX_USER_MESSAGE_BYTES, chatEffortSchema, isSafeModelName } from "./events.js";
+import { isProjectId, projectRefSchema } from "./projects.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
 // Set here too, so importing only this module is safe. It must run before any schema is built.
@@ -148,6 +149,8 @@ export const startGeneralChatRequestSchema = z
       .array(z.string().refine(isAttachmentId, { error: "must be a valid attachment id" }))
       .max(CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE)
       .optional(),
+    /** The project to work in. Without it, the chat has a private folder of its own. */
+    project_id: z.string().refine(isProjectId, { error: "must be a project id" }).optional(),
   })
   .refine(
     (data) =>
@@ -173,6 +176,10 @@ export const sessionSchema = z.object({
   slug: z.string().nullable(),
   repo: z.string().nullable(),
   title: z.string().nullable(),
+  /** The project whose folder it works in; null or absent for a private folder. */
+  project: projectRefSchema.nullable().optional(),
+  /** It works in a separate copy of the project, not in its main folder. */
+  separate_copy: z.boolean().optional(),
   mode: sessionModeSchema,
   /** Absent in an answer of an older server: a `terminal` session. */
   kind: sessionKindSchema.optional(),

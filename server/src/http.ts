@@ -54,6 +54,7 @@ import {
   registerOwnerShellRoute,
   type OwnerShellServices,
 } from "./owner-shell/routes.js";
+import { registerProjectApi, type ProjectServices } from "./projects/routes.js";
 import { registerPublishApi, type PublishServices } from "./publish/routes.js";
 import { sanitizeUrlPath } from "./safe-url.js";
 import { registerEvaluationApi, type EvaluationServices } from "./eval/routes.js";
@@ -119,6 +120,7 @@ export interface AppDependencies {
   actions?: ActionServices;
   /** The project clones. Without them, no workspace route. */
   workspaces?: WorkspaceServices;
+  projects?: ProjectServices;
   /** The agent sessions. Without them, no session route. */
   sessions?: SessionServices;
   /** The `nightly.yml` run-again dispatcher and its store. Without it, no /api/run-again route. */
@@ -415,6 +417,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.workspaces !== undefined) {
         registerWorkspaceApi(api, {
           ...deps.workspaces,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.projects !== undefined) {
+        registerProjectApi(api, {
+          ...deps.projects,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

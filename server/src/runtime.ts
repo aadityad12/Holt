@@ -37,6 +37,7 @@ import { OwnerShellChecks } from "./owner-shell/checks.js";
 import { OwnerShellHub } from "./owner-shell/hub.js";
 import { createCloneInspector, type CloneInspector } from "./publish/inspect.js";
 import { createOwnerctlRunner, type OwnerctlRunner } from "./publish/runner.js";
+import { ProjectService } from "./projects/service.js";
 import { PublishService } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
@@ -603,6 +604,7 @@ export async function startServer(
       db,
       history,
       manager: sessions,
+      workspaces,
       agentctl: clones,
       attachments: chatAttachments,
       runner: sessionRunner,
@@ -636,7 +638,7 @@ export async function startServer(
       checks: new OwnerShellChecks({
         config: config.owner_shell,
         clones: workspaces,
-        sessionRepo: (id) => sessions.get(id)?.repo ?? undefined,
+        sessionFolder: (id) => sessions.folder(id),
         logger,
       }),
       hub: new OwnerShellHub({
@@ -751,6 +753,9 @@ export async function startServer(
       ...(inbox === undefined ? {} : { inbox }),
       actions: { dispatcher, store: pendingStore, textCheck },
       workspaces: { manager: workspaces },
+      projects: {
+        service: new ProjectService({ workspaces, agentctl: clones, db, audit, logger }),
+      },
       sessions: {
         manager: sessions,
         cleanup,

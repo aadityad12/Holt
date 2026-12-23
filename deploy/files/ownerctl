@@ -178,6 +178,7 @@ TITLE_CONTROL = re.compile("[\x00-\x1f\x7f\u0085\u2028\u2029]")
 # A folder is held open by these, so a symlink put in its place is not followed.
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 REF = re.compile(r"[A-Za-z0-9._/-]+")
+COPY_NAME = re.compile(r"copy-[0-9a-f]{8}")
 OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 GITHUB_URL = re.compile(
@@ -325,7 +326,10 @@ def read_request(stream) -> dict:
 def check_clone_path(path: str, repo: str, root: str) -> str:
     """The clone of `repo` directly inside `root`, with no symlink in its place."""
     name = os.path.basename(path)
-    if path != os.path.join(root, name) or name.lower() != repo.replace("/", "__").lower():
+    # A copy Holt made (`agentctl clone-copy`) is named by its id: its origin, checked
+    # with the rest of its config, says which repository it is a clone of.
+    named = name.lower() == repo.replace("/", "__").lower() or COPY_NAME.fullmatch(name)
+    if path != os.path.join(root, name) or not named:
         raise PublishFailure(f"clone_path must be the clone of {repo} inside {root}")
     try:
         info = os.lstat(path)

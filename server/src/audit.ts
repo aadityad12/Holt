@@ -110,6 +110,12 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "workspace.start": ["key", "session_id", "pair_dispatched"],
   "workspace.refused": ["key", "reason", "status"],
   "workspace.drop": ["key", "session_id", "reason"],
+  // Ids only: a project's name is the owner's own text.
+  "project.create": ["project_id"],
+  "project.rename": ["project_id"],
+  "project.remove": ["project_id", "deleted_files", "confirmed"],
+  "project.copy_delete": ["project_id", "copy_id", "confirmed"],
+  "project.refused": ["project_id", "copy_id", "status"],
   "session.rename": ["session_id"],
   // Sizes and choices only, never the text of an item.
   "inbox.create": ["text_bytes", "note_bytes", "has_url"],

@@ -99,6 +99,8 @@ interface Snapshot {
   summary: SummaryBody;
   items: ReadonlyMap<string, InboxItem>;
   pullRequests: readonly ScoutPullRequest[];
+  /** What the data says of the mode of each repository, by its name in lower case. */
+  modes: ReadonlyMap<string, readonly unknown[]>;
   /** Public-page rows by the act key and by its canonical spelling. */
   publicByKey: ReadonlyMap<string, PublicPr>;
 }
@@ -188,13 +190,37 @@ function publicIndex(portfolio: unknown): Map<string, PublicPr> {
   return index;
 }
 
+/**
+ * Every mode the data gives a repository: that of its own policy, and that of
+ * each item, from its briefing or else as it was when it was suggested.
+ */
+export function repoModesOf(data: {
+  projects?: { repos?: unknown[] | undefined } | undefined;
+  inbox: readonly { items: readonly InboxItem[] }[];
+}): Map<string, unknown[]> {
+  const modes = new Map<string, unknown[]>();
+  const add = (repo: string, mode: unknown): void => {
+    const name = repo.toLowerCase();
+    modes.set(name, [...(modes.get(name) ?? []), mode]);
+  };
+  for (const entry of data.projects?.repos ?? []) {
+    if (isRecord(entry) && typeof entry["repo"] === "string") add(entry["repo"], entry["ai_mode"]);
+  }
+  for (const item of data.inbox.flatMap((group) => group.items)) {
+    const briefing = item["briefing"];
+    const own = isRecord(briefing) ? briefing["mode"] : undefined;
+    add(item.key.slice(0, item.key.indexOf("#")), own ?? item["mode"]);
+  }
+  return modes;
+}
+
 function toSnapshot({ commit, data }: LastGood): Snapshot | undefined {
   const summary = buildSummary(data);
   const items = itemsBySlug(data);
   const pullRequests = pullRequestsOf(data);
   const publicByKey = publicIndex(data.portfolio);
   return canSerialize([summary]) && canSerialize(items.values())
-    ? { commit, summary, items, pullRequests, publicByKey }
+    ? { commit, summary, items, pullRequests, modes: repoModesOf(data), publicByKey }
     : undefined;
 }
 
@@ -519,6 +545,13 @@ export class ScoutSync {
   /** The synced pull requests; undefined until a dashboard has been read. */
   pullRequests(): readonly ScoutPullRequest[] | undefined {
     return this.snapshot?.pullRequests;
+  }
+
+  /** The modes the data gives a repository; undefined until a dashboard has been read. */
+  repoModes(repo: string): readonly unknown[] | undefined {
+    return this.snapshot === undefined
+      ? undefined
+      : (this.snapshot.modes.get(repo.toLowerCase()) ?? []);
   }
 
   /** The status of the item's own `in_flight` row, such as `submitting`. */

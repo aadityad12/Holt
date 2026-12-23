@@ -605,8 +605,10 @@ refusal with a status of `500` or above, look at GitHub before you try again.
 
 ## Workspaces
 
-Each project is cloned once, to `/srv/agent/oss-contrib/<owner>__<repo>`, and
-reused for every item, as the `/contribute` skill does. `origin` is the upstream
+Each repository is cloned to `/srv/agent/oss-contrib/<owner>__<repo>`, its
+project's main folder, and reused for every item, as the `/contribute` skill
+does. A chat that starts while that folder is in use works in a separate clone
+beside it (see [Projects](#projects)). `origin` is the upstream
 project. Holt creates no fork and no git worktree. [Publish](#publish) adds a
 `fork` remote, and only when you publish. `provision.sh` sets `OSS_CONTRIB_DIR` to this folder in the shell
 files of `agent` and of your own login user.
@@ -656,7 +658,15 @@ Holt never writes inside a clone. It asks `agentctl`, as `agent`:
   any case of its name. Otherwise it runs `git clone --filter=blob:none` over
   https with no credential and an empty `HOME`, so no `~/.netrc` is read, and
   prints `cloned`. Two folders that differ only in case are an error.
-- `agentctl workspace-status <owner/repo>` prints
+- `agentctl clone-copy <owner/repo> <copy-id>` makes a separate clone from GitHub
+  in `copy-<8 hex digits>`, on a new branch `holt/copy-<8 hex digits>` at the
+  default branch. `agentctl project-create <project-id>` makes the empty folder
+  `project-<8 hex digits>`.
+- `agentctl folder-remove <owner/repo | copy-id | project-id>` deletes one of those
+  folders, never following a symlink. It keeps the folder and prints `has_work`
+  when there is uncommitted, unpushed or stashed work, or when it cannot tell,
+  unless `--delete-files` is given, and prints `busy` while a chat runs there.
+- `agentctl workspace-status <owner/repo | copy-id>` prints
   `{exists, dir_name, origin_url, branch, dirty, unpushed_branches, default_branch, size_kb}`.
   `dir_name` is the folder as spelled on disk, left out when there is no clone,
   and is what Holt records. `origin_url` is the one `remote.origin.url` of the
@@ -664,7 +674,8 @@ Holt never writes inside a clone. It asks `agentctl`, as `agent`:
   `null` when it is missing, there are several (the same one twice included) or
   it is anything else, so no password in an address is printed. An unpushed
   branch is a local branch with a commit that no remote-tracking ref reaches.
-  Commits on a detached `HEAD` and stashes are not reported. `dirty` includes a
+  Commits on a detached `HEAD` that no ref reaches and stashes are reported as
+  `detached_unpushed` and `stashed`. `dirty` includes a
   submodule whose `HEAD` is not the commit the index records or cannot be found,
   one whose folder was removed, one in a merge conflict, and a submodule added,
   moved or removed in the index. Holt replaces control, bidirectional and other
@@ -719,7 +730,8 @@ stops in between; drop the item to release it. A start is refused when:
 - the tree is dirty, or a branch other than the item's own is unpushed: "The
   clone for `<repo>` has uncommitted changes or an unpushed branch. Open the
   owner shell to deal with it."
-- the project already has active work (`409`, naming it). One per project.
+- the same item already has active work (`409`, naming it). Another item of the
+  same repository starts in a separate copy instead.
 - GitHub refuses `pair`, or does not confirm it.
 
 A refused start leaves nothing reserved or active, with one exception. When
@@ -737,6 +749,53 @@ is refused the work stays active. That includes a drop made while the item's
 issue adds the buttons and routes that start and drop work. Starts and drops in
 one project take turns, and a drop ends only the work that was active when its
 turn came.
+
+### Projects
+
+A project is a folder that holds many chats: a public GitHub repository, or an
+empty folder with a name. Add one under **Project** on the **New chat** screen.
+Every repository that had a clone or a session before the upgrade is a project
+already; nothing was moved. A Scout pick opens a chat in its repository's project.
+
+One session works in a folder at a time, which the database enforces. The first
+chat of a project gets the main folder. One that starts while that folder is in use
+gets a **separate copy**: a fresh clone from GitHub at the default branch, on its own
+branch, labelled "Working in a separate copy". A copy does not contain:
+
+- uncommitted changes, or commits that were never pushed, of the main folder;
+- anything git ignores, such as installed dependencies.
+
+An empty folder cannot be copied, so such a project runs one chat at a time. Holt
+never merges a copy. It deletes one by itself only when its chat is cleaned up or
+archived and nothing in it is uncommitted, unpushed or stashed. The project's page
+lists the others, and asks before it deletes work that is not on GitHub.
+
+A chat started without a pick has the permissions of a general chat, unless the
+Scout data gives the repository the mode `pair` or `own`: then it has that mode's
+limits. Such a chat is refused (`503`) until the Scout data has been read once.
+Publishing still needs a pick.
+
+Removing a project takes it off the list and leaves its files, unless you choose to
+delete them too. It is refused while a chat runs in it. Adding the repository again
+brings the same project back.
+
+| Route                                      | Does                                                                                     |
+| ------------------------------------------ | ---------------------------------------------------------------------------------------- |
+| `GET /api/projects`                        | `{projects}`, by name                                                                    |
+| `POST /api/projects`                       | body `{"repo"}` or `{"name"}`; `201` and the project                                     |
+| `PATCH /api/projects/:id`                  | body `{"name"}`                                                                          |
+| `POST /api/projects/:id/remove`            | body `{"delete_files": true, "confirm_unsaved": true}`, both optional                    |
+| `GET /api/projects/:id/copies`             | the separate copies, each with `state`: `clean`, `unsaved` or `unknown`                  |
+| `POST /api/projects/:id/copies/:id/delete` | body `{"confirm_unsaved": true}`, optional; `409` with `"unsaved": true` when it matters |
+
+All need a signed-in browser of the same origin, and refuse the agent socket.
+
+**Upgrade.** Back up the database, end the running chats, install the new build,
+run `sudo deploy/provision.sh`, then restart `holt-chat.service` and
+`holt.service`: the new `agentctl`, broker and `ownerctl` must be in place before
+Holt starts. Holt applies migration 0024 on startup. An older build cannot open the
+migrated database, so going back means restoring the backup. Then run
+`deploy/verify-boundary.sh`.
 
 ### `GET /api/workspaces`
 
@@ -957,7 +1016,7 @@ in on the internal agent socket is refused with `403`, however it is signed, and
 so is one with no session behind it. The refusals are `400` (unknown mode,
 provider or key, a denylisted flag, an `own` provider with no read-only mode),
 `404` (the item is not in the scout data, or has no briefing), `409` (the
-project already has an active session, or its clone is not free, see
+item already has an active session, or the clone is not free, see
 [Workspaces](#workspaces)) and `429` (`max_sessions` are active). Each is
 recorded as `session.refused`.
 
@@ -1091,17 +1150,18 @@ server. `tmux.conf` sets safe defaults, but does not make them unchangeable.
 Filtering the terminal stream (OSC 52 and other control sequences) is left to
 the web terminal in #16.
 
-| Subcommand                      | Does                                                                          |
-| ------------------------------- | ----------------------------------------------------------------------------- |
-| `start <name> <dir> <provider>` | reads `{"argv": [...], "env": {...}}` from standard input; starts the session |
-| `stop <name>`                   | ends the session; fine when it is gone                                        |
-| `list`                          | `{"sessions": [{name, state, exit_code}]}` for the `holt-*` sessions          |
-| `status <name>`                 | one session; `state` is `running`, `dead` or `missing`                        |
-| `capture <name>`                | the pane's text with colors, up to 2000 lines back                            |
-| `attach <name>`                 | sets `no_new_privs`, then runs `tmux attach-session` in place of `agentctl`   |
-| `export-transcript <id8>`       | streams `<id8>.raw` to stdout; exit 3 when the file is absent                 |
-| `delete-transcript <id8>`       | unlinks `<id8>.raw` without following a symlink                               |
-| `switch-default <dir>`          | `git switch` to the clone's default branch, only when the tree is clean       |
+| Subcommand                                      | Does                                                                          |
+| ----------------------------------------------- | ----------------------------------------------------------------------------- |
+| `start <name> <dir> <provider>`                 | reads `{"argv": [...], "env": {...}}` from standard input; starts the session |
+| `stop <name>`                                   | ends the session; fine when it is gone                                        |
+| `list`                                          | `{"sessions": [{name, state, exit_code}]}` for the `holt-*` sessions          |
+| `status <name>`                                 | one session; `state` is `running`, `dead` or `missing`                        |
+| `capture <name>`                                | the pane's text with colors, up to 2000 lines back                            |
+| `attach <name>`                                 | sets `no_new_privs`, then runs `tmux attach-session` in place of `agentctl`   |
+| `export-transcript <id8>`                       | streams `<id8>.raw` to stdout; exit 3 when the file is absent                 |
+| `delete-transcript <id8>`                       | unlinks `<id8>.raw` without following a symlink                               |
+| `clone-copy`, `project-create`, `folder-remove` | the folders of [projects](#projects)                                          |
+| `switch-default <dir>`                          | `git switch` to the clone's default branch, only when the tree is clean       |
 
 `<name>` is `holt-` and 8 lower-case hex digits. `<dir>` must be a folder
 inside `/srv/agent/oss-contrib`, reached without a symlink. The variables of
@@ -1132,7 +1192,7 @@ check as the other session posts, and refuses the agent socket. The Work page
 asks for confirmation before it sends it. It refuses, with a plain reason, when:
 
 - the session is still running (unless the body has `"stopFirst": true`);
-- another session of the same repository or item is active;
+- another session in the same folder or of the same item is active;
 - the clone has uncommitted files (the names are in the reason), is on a
   detached HEAD, or has a local branch with commits that are not on a remote;
 - the scout data has not been synced yet, so pull requests cannot be checked;
@@ -1147,18 +1207,19 @@ scrollback as they are.
 writes `cleanup.forced` and goes on past a step that fails (the transcript,
 switching the clone, `unpair` and so on), naming each one in the history row and
 in the audit row's `warnings`. It does not switch a dirty tree or a detached
-HEAD, and it never deletes a branch or the clone. While another session holds
-the project, it leaves the clone, the briefing and the pairing alone.
+HEAD, and it never deletes a branch or the main clone. While another session holds
+the folder or the item, it leaves the clone, the briefing and the pairing alone.
 
 What a clean up does, in order: stop the session (when asked, or to end an
 exited pane), redact and gzip the transcript to
 `sessions.archive_dir/<year>/<id8>.log.gz` (mode `0600`), `git switch` the clone
-to its default branch only when the tree is clean, remove the exported
+to its default branch only when the tree is clean (a separate copy is deleted
+instead, only when it holds no work that is only there), remove the exported
 briefing, revoke the session's hook token when one is registered, dispatch
 `unpair` when the item is still paired and has no open pull request, write
 `session_history` and delete the raw file. It never runs `git push`,
-`git branch -D`, `git clean`, or `rm -r` on the clone. No session of the
-repository starts while it runs.
+`git branch -D`, `git clean`, or `rm -r` on the main clone. No session
+starts in that folder or on that item while it runs.
 
 `agentctl switch-default` also refuses a clone or a default branch with
 submodules, and one where git holds `index.lock` or `HEAD.lock`.
@@ -1225,7 +1286,8 @@ check, in order:
 | no such session or clone                                          | 404    | `not_found`      |
 | the [trap audit](#the-git-trap-audit) finds anything in the clone | 403    | `clone_findings` |
 
-With neither a session nor a repository named, every clone is audited. A clone
+With `sessionId`, the folder that session works in is checked, a separate copy
+included. With neither a session nor a repository named, every clone is audited. A clone
 that cannot be checked counts as one with a finding. The WebSocket repeats the
 checks before it opens the shell, and closes with `4403` if the answer changed.
 
@@ -1295,6 +1357,9 @@ already trust to choose the work. To pin it, remove the timer
 Origin, and refuse the agent socket. Publishing also needs a sign-in younger
 than `max_session_age_hours` (`403` otherwise: pair the browser again, as for the
 [owner shell](#owner-shell)).
+
+Everything below is about the folder the session works in, so it is the same for a
+separate copy as for the main clone.
 
 The preview reads the clone with `agentctl publish-preview`, which runs as
 `agent` against a git directory of its own, so no setting of the clone runs a
@@ -1995,11 +2060,15 @@ one per minute for each check, reason and peer and 20 per minute in all, and
 The `workspace.*` rows (see [Workspaces](#workspaces)) have the item's key as
 `target`, and the actor of the caller:
 
-| Action              | When                                                          | `detail` keys                          |
-| ------------------- | ------------------------------------------------------------- | -------------------------------------- |
-| `workspace.start`   | work on an item started                                       | `key`, `session_id`, `pair_dispatched` |
-| `workspace.refused` | a start was `refused`, or failed (`error`)                    | `key`, `reason`, `status`              |
-| `workspace.drop`    | an item was dropped (`ok`), or the drop was refused or failed | `key`, `session_id`, `reason`          |
+| Action                             | When                                                          | `detail` keys                              |
+| ---------------------------------- | ------------------------------------------------------------- | ------------------------------------------ |
+| `workspace.start`                  | work on an item started                                       | `key`, `session_id`, `pair_dispatched`     |
+| `workspace.refused`                | a start was `refused`, or failed (`error`)                    | `key`, `reason`, `status`                  |
+| `workspace.drop`                   | an item was dropped (`ok`), or the drop was refused or failed | `key`, `session_id`, `reason`              |
+| `project.create`, `project.rename` | a project was added or renamed                                | `project_id`                               |
+| `project.remove`                   | a project was taken off the list                              | `project_id`, `deleted_files`, `confirmed` |
+| `project.copy_delete`              | a separate copy was deleted from the project's page           | `project_id`, `copy_id`, `confirmed`       |
+| `project.refused`                  | a request about a project was refused or failed               | `project_id`, `copy_id`, `status`          |
 
 The `session.*` rows (see [Agent sessions](#agent-sessions)) have the session id
 as `target` (the item's key for a refusal) and the actor of the caller, or `system`
@@ -2475,6 +2544,9 @@ Choose **New chat** from the navigation, select Claude Code or Codex, and
 send a message. The chat starts immediately, uses the same approvals as a
 draft pick, and keeps running when the browser leaves. Its title starts with the
 first line of the message. Use **Rename** in the session menu to change it.
+
+Choose a **Project** above the message to work in a repository or a named folder;
+see [Projects](#projects). The rest of this section is about chats without one.
 
 A general chat has its own workspace under `/srv/agent/chat-workspaces/<session-id>`.
 The broker creates it as `agent` with mode `0700`. It has no Scout briefing,

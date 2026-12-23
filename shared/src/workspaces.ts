@@ -37,6 +37,8 @@ export const workspaceStatusSchema = z.object({
   unpushed_branches: z.array(z.string()),
   /** HEAD is detached at a commit that no remote-tracking ref reaches. */
   detached_unpushed: z.boolean().optional(),
+  /** There is stashed work. */
+  stashed: z.boolean().optional(),
   /** The commit HEAD is at; null for a clone with none. */
   head: z.string().nullable().optional(),
   /** Each local branch with the commit it is at. */
@@ -87,7 +89,7 @@ export const auditFindingSchema = z.object({
   detail: z.string(),
 });
 
-/** The one piece of work allowed per project at a time. */
+/** The one piece of work allowed per folder at a time. */
 export const activeSessionSchema = z.object({ id: z.string(), key: z.string() });
 
 export const workspaceSummarySchema = z.object({

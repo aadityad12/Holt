@@ -368,41 +368,51 @@ describe("the briefing of a session", () => {
 });
 
 describe("limits and concurrency", () => {
-  it("refuses a second session for the same repository with 409", async () => {
-    await withSessions(async (s) => {
-      s.addItem(KEY);
-      s.addItem("o/r#8");
-      const first = await s.startSession();
-      const second = await s.manager.start({ key: "o/r#8", provider: "claude" }, OWNER);
-      expect(second.ok).toBe(false);
-      expect(second).toMatchObject({ status: 409 });
-      expect((second as { error: string }).error).toContain(first.id);
-      expect(s.sessionRows()).toHaveLength(1);
-      expect(s.rows("session.refused").map(detailOf)).toMatchObject([
-        { key: "o/r#8", status: 409, mode: "draft", provider: "claude" },
-      ]);
-    });
-  });
-
-  it("counts a session waiting for its first viewer, and any spelling of the name", async () => {
+  it("refuses a second session for the same item with 409, however it is spelled", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY, { mode: "pair" });
-      s.addItem("O/R#9");
-      await s.startSession();
-      expect(await s.manager.start({ key: "O/R#9", provider: "claude" }, OWNER)).toMatchObject({
-        ok: false,
+      const first = await s.startSession();
+      for (const key of [KEY, "O/R#7"]) {
+        const second = await s.manager.start({ key, provider: "claude" }, OWNER);
+        expect(second.ok).toBe(false);
+      }
+      const again = await s.manager.start({ key: KEY, provider: "claude" }, OWNER);
+      expect((again as { error: string }).error).toContain(first.id);
+      expect(s.sessionRows()).toHaveLength(1);
+      expect(s.rows("session.refused").map(detailOf).at(-1)).toMatchObject({
+        key: KEY,
         status: 409,
+        mode: "pair",
+        provider: "claude",
       });
     });
   });
 
-  it("starts at most one session for a repository when two requests race", async () => {
+  it("gives a second item of the repository a separate copy", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY);
       s.addItem("o/r#8");
       const outcomes = await Promise.all([
         s.manager.start({ key: KEY, provider: "claude" }, OWNER),
         s.manager.start({ key: "o/r#8", provider: "claude" }, OWNER),
+      ]);
+      // Which one gets the main folder depends on whose briefing is read first.
+      const copies = outcomes.map((outcome) => outcome.ok && outcome.session.separate_copy);
+      expect(copies.sort()).toEqual([false, true]);
+      expect(outcomes).toMatchObject([
+        { ok: true, session: { project: { repo: "o/r" } } },
+        { ok: true, session: { project: { repo: "o/r" } } },
+      ]);
+      expect(new Set(s.runner.starts.map((start) => start.dir)).size).toBe(2);
+    });
+  });
+
+  it("starts one session for an item when two requests race", async () => {
+    await withSessions(async (s) => {
+      s.addItem(KEY);
+      const outcomes = await Promise.all([
+        s.manager.start({ key: KEY, provider: "claude" }, OWNER),
+        s.manager.start({ key: KEY, provider: "claude" }, OWNER),
       ]);
       expect(outcomes.map((outcome) => outcome.ok).sort()).toEqual([false, true]);
       expect(s.sessionRows()).toHaveLength(1);

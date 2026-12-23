@@ -1,0 +1,336 @@
+// @vitest-environment jsdom
+import type { ProjectDto, SessionDto } from "@holt/shared";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NewChatPage } from "../src/components/NewChatPage.js";
+import { repoFromText } from "../src/components/ProjectChoice.js";
+import { ProjectPage } from "../src/components/ProjectPage.js";
+import { WorkSessionsList } from "../src/components/WorkSessionsList.js";
+import { openRows } from "./rows.js";
+
+const ALPHA = "project-0123abcd";
+const EMPTY = "project-4567abcd";
+const COPY = "copy-89abcdef";
+const CREATED = "2026-12-01T00:00:00.000Z";
+
+const project = (id: string, name: string, repo: string | null = null): ProjectDto => ({
+  id,
+  name,
+  repo,
+  dir: `/srv/agent/oss-contrib/${id}`,
+  created_at: CREATED,
+});
+const PROJECTS = [project(ALPHA, "Alpha", "org/alpha"), project(EMPTY, "Notes")];
+
+const chat = (id: string, more: Partial<SessionDto> = {}): SessionDto => ({
+  id,
+  key: null,
+  slug: null,
+  repo: null,
+  title: `Chat ${id}`,
+  mode: "draft",
+  kind: "chat",
+  provider: "claude-chat",
+  tmux_name: id,
+  status: "running",
+  started_at: CREATED,
+  agent_started_at: CREATED,
+  ended_at: null,
+  exit_code: null,
+  end_reason: null,
+  started_by: "owner",
+  unattended_since: null,
+  own_changed: false,
+  own_changed_at: null,
+  own_banner: null,
+  viewers: 0,
+  ...more,
+});
+const inAlpha = { project: { id: ALPHA, name: "Alpha", repo: "org/alpha" } };
+
+const CATALOG = {
+  last_choice: { provider: "claude-chat" as const, model: "sonnet", effort: null },
+  providers: [
+    {
+      provider: "claude-chat" as const,
+      label: "Claude Code",
+      source: "config" as const,
+      default_model: "sonnet",
+      default_effort: null,
+      models: [{ id: "sonnet", display_name: "Sonnet", supported_efforts: [] }],
+    },
+  ],
+};
+
+type Answer = [status: number, body: unknown];
+
+/** Answers by "METHOD path"; what is not listed is a 404. Returns the posts. */
+function serve(answers: Record<string, Answer | (() => Answer)>) {
+  const posted: { path: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (method !== "GET") {
+      posted.push({ path: url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
+    }
+    const found = answers[`${method} ${url}`] ?? [404, { error: "not found" }];
+    const [status, body] = typeof found === "function" ? found() : found;
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  return posted;
+}
+
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("the project of a new chat", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  async function open(path = "/new", sessions: SessionDto[] = []) {
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <NewChatPage
+          catalog={CATALOG}
+          sessions={sessions}
+          onPreference={() => undefined}
+          onStarted={async () => undefined}
+          onUnauthorized={() => undefined}
+        />
+      </MemoryRouter>,
+    );
+    await settle();
+  }
+  const select = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Project" });
+  const send = async (message: string) => {
+    fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+      target: { value: message },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await settle();
+  };
+
+  it("is none by default, and the last one chosen after that", async () => {
+    const posted = serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    await open();
+    expect(select().selectedOptions[0]!.textContent).toBe("No project");
+    await send("Hello");
+    expect(posted[0]!.body).not.toHaveProperty("project_id");
+    fireEvent.change(select(), { target: { value: ALPHA } });
+    cleanup();
+    await open();
+    expect(select().value).toBe(ALPHA);
+    await send("Hello");
+    expect(posted[1]!.body["project_id"]).toBe(ALPHA);
+  });
+
+  it("asks for a new request id when only the project changed", async () => {
+    const posted = serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    await open();
+    await send("Hello");
+    await send("Hello");
+    fireEvent.change(select(), { target: { value: EMPTY } });
+    await send("Hello");
+    const ids = posted.map(({ body }) => body["request_id"]);
+    expect(ids[0]).toEqual(expect.any(String));
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("follows the address, and forgets a project that is gone", async () => {
+    serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    await open(`/new?project=${EMPTY}`);
+    expect(select().value).toBe(EMPTY);
+    cleanup();
+    await open("/new?project=project-ffffffff");
+    expect(select().value).toBe("");
+  });
+
+  it("says when the chat gets its own copy, and when a folder is taken", async () => {
+    serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    await open(`/new?project=${ALPHA}`, [chat("a", inAlpha)]);
+    expect(screen.getByText(/will work in a separate copy/)).toBeTruthy();
+    cleanup();
+    await open(`/new?project=${ALPHA}`, [chat("a", { ...inAlpha, separate_copy: true })]);
+    expect(screen.queryByText(/separate copy/)).toBeNull();
+    cleanup();
+    await open(`/new?project=${EMPTY}`, [
+      chat("a", { project: { id: EMPTY, name: "Notes", repo: null } }),
+    ]);
+    expect(screen.getByText(/Stop it before you start another/)).toBeTruthy();
+  });
+
+  it("adds a project in the same place and chooses it", async () => {
+    const added = project("project-aaaaaaaa", "org/beta", "org/beta");
+    const posted = serve({
+      "GET /api/projects": [200, { projects: PROJECTS }],
+      "POST /api/projects": [201, { project: added }],
+    });
+    await open();
+    fireEvent.change(select(), { target: { value: "new" } });
+    const repo = screen.getByRole("textbox", { name: "Repository" });
+    fireEvent.change(repo, { target: { value: "not a repository" } });
+    fireEvent.keyDown(repo, { key: "Enter" });
+    expect(screen.getByRole("alert").textContent).toContain("owner/name");
+    expect(posted).toEqual([]);
+    fireEvent.change(repo, { target: { value: "https://github.com/org/beta/issues/4" } });
+    fireEvent.keyDown(repo, { key: "Enter" });
+    await settle();
+    expect(posted).toEqual([{ path: "/api/projects", body: { repo: "org/beta" } }]);
+    expect(select().value).toBe(added.id);
+    expect(screen.queryByRole("group", { name: "New project" })).toBeNull();
+  });
+
+  it("still starts a chat when the projects cannot be loaded, and says without which", async () => {
+    window.localStorage.setItem("holt-last-project", ALPHA);
+    const posted = serve({ "GET /api/projects": [500, { error: "no" }] });
+    await open();
+    expect(screen.getByRole("alert").textContent).toContain("will start without one");
+    await send("Hello");
+    expect(posted[0]!.body).not.toHaveProperty("project_id");
+  });
+
+  it.each([
+    ["org/repo", "org/repo"],
+    [" https://github.com/org/repo.git ", "org/repo"],
+    ["github.com/org/repo/tree/main?x#y", "org/repo"],
+    ["org", null],
+    ["https://example.com/org/repo", null],
+    ["../repo", null],
+  ])("reads %j as %j", (text, repo) => expect(repoFromText(text)).toBe(repo));
+});
+
+describe("chats by project in Work", () => {
+  it("puts those waiting first, then each project, and those without one last", () => {
+    render(
+      <MemoryRouter>
+        <WorkSessionsList
+          sessions={{
+            sessions: [
+              chat("loose"),
+              chat("a", { ...inAlpha, separate_copy: true }),
+              chat("w", { ...inAlpha, status: "waiting" }),
+            ],
+            providers: [],
+            max_sessions: 3,
+          }}
+          sessionsError={false}
+          titles={new Map()}
+          projects={PROJECTS}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getAllByRole("heading", { level: 2 }).map((node) => node.textContent)).toEqual([
+      "Waiting for you",
+      "Alpha",
+      "No project",
+      "Projects",
+    ]);
+    expect(screen.getByRole("region", { name: "Waiting for you" }).textContent).toContain(
+      "Alpha · ",
+    );
+    const alpha = screen.getByRole("region", { name: "Alpha" });
+    expect(alpha.textContent).toContain("separate copy");
+    expect(within(alpha).getByRole("link", { name: "Alpha" }).getAttribute("href")).toBe(
+      `/projects/${ALPHA}`,
+    );
+    expect(screen.getByRole("region", { name: "Projects" }).textContent).toContain("2 running");
+  });
+});
+
+describe("a project's page", () => {
+  const copies = [
+    {
+      id: COPY,
+      created_at: CREATED,
+      state: "unsaved",
+      branch: "holt/x",
+      session_id: "e",
+      in_use: false,
+    },
+  ];
+  const removeUrl = `/api/projects/${ALPHA}/remove`;
+  const deleteUrl = `/api/projects/${ALPHA}/copies/${COPY}/delete`;
+  const refusal: Answer = [409, { error: "It holds uncommitted changes.", unsaved: true }];
+
+  async function open(sessions: SessionDto[]) {
+    render(
+      <MemoryRouter>
+        <ProjectPage
+          projectId={ALPHA}
+          sessions={{ sessions, providers: [], max_sessions: 3 }}
+          titles={new Map()}
+          onUnauthorized={() => undefined}
+        />
+      </MemoryRouter>,
+    );
+    await settle();
+    openRows();
+  }
+  const ended = chat("e", { ...inAlpha, status: "ended", ended_at: CREATED });
+
+  it("lists running chats first and leads to a new one", async () => {
+    serve({
+      "GET /api/projects": [200, { projects: PROJECTS }],
+      [`GET /api/projects/${ALPHA}/copies`]: [200, { copies: [] }],
+    });
+    await open([ended, chat("r", inAlpha), chat("other")]);
+    const rows = within(screen.getByRole("region", { name: "Chats" })).getAllByRole("heading", {
+      level: 3,
+    });
+    expect(rows.map((row) => row.textContent)).toEqual(["Chat r", "Chat e"]);
+    expect(screen.getByRole("link", { name: "New chat" }).getAttribute("href")).toBe(
+      `/new?project=${ALPHA}`,
+    );
+    expect(screen.queryByRole("region", { name: "Separate copies" })).toBeNull();
+    // A running chat keeps the project from being removed.
+    expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+  });
+
+  it("deletes a copy with unsaved work only after a second answer", async () => {
+    let deletes = 0;
+    const posted = serve({
+      "GET /api/projects": [200, { projects: PROJECTS }],
+      [`GET /api/projects/${ALPHA}/copies`]: () => [200, { copies: deletes < 2 ? copies : [] }],
+      [`POST ${deleteUrl}`]: () => (++deletes === 1 ? refusal : [200, { ok: true }]),
+    });
+    await open([ended]);
+    expect(screen.getByText("Has unsaved work")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Delete copy" }));
+    await settle();
+    expect(screen.getByRole("alert").textContent).toBe("It holds uncommitted changes.");
+    expect(posted.map(({ body }) => body)).toEqual([{}]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete it and the unsaved work" }));
+    await settle();
+    expect(posted[1]).toEqual({ path: deleteUrl, body: { confirm_unsaved: true } });
+    expect(screen.queryByRole("region", { name: "Separate copies" })).toBeNull();
+  });
+
+  it("keeps the files unless asked, and asks again about unsaved work", async () => {
+    const posted = serve({
+      "GET /api/projects": [200, { projects: PROJECTS }],
+      [`GET /api/projects/${ALPHA}/copies`]: [200, { copies: [] }],
+      [`POST ${removeUrl}`]: refusal,
+    });
+    await open([ended]);
+    fireEvent.click(screen.getByRole("button", { name: "Remove from the list" }));
+    await settle();
+    expect(posted[0]).toEqual({ path: removeUrl, body: {} });
+    fireEvent.click(screen.getByRole("button", { name: "Keep it" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Remove project and files" }));
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Remove it and delete the unsaved work" }));
+    await settle();
+    expect(posted.slice(1).map(({ body }) => body)).toEqual([
+      { delete_files: true },
+      { delete_files: true, confirm_unsaved: true },
+    ]);
+  });
+});

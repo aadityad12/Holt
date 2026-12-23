@@ -54,11 +54,14 @@ function fakeRunner(status: Partial<WorkspaceStatus> = {}) {
     clone: vi.fn<AgentctlRunner["clone"]>(async () => "cloned"),
     // A clone of the project asked about, unless the test says otherwise.
     workspaceStatus: vi.fn<AgentctlRunner["workspaceStatus"]>(async (repo) =>
-      pinned || state.status.origin_url !== CLEAN.origin_url
+      pinned || repo.startsWith("copy-") || state.status.origin_url !== CLEAN.origin_url
         ? state.status
         : { ...state.status, origin_url: `https://github.com/${repo}` },
     ),
     switchDefault: vi.fn<AgentctlRunner["switchDefault"]>(async () => undefined),
+    cloneCopy: vi.fn<AgentctlRunner["cloneCopy"]>(async () => "cloned"),
+    createFolder: vi.fn<AgentctlRunner["createFolder"]>(async () => undefined),
+    removeFolder: vi.fn<AgentctlRunner["removeFolder"]>(async () => "deleted"),
   };
   return { runner, state };
 }
@@ -506,17 +509,17 @@ describe("startWork", () => {
     });
   });
 
-  it("answers 409 to a second start in the project, naming the first session", async () => {
+  it("answers 409 to a second start of an item, naming the first session", async () => {
     await withWorkspaces(async ({ h, start, runner, activeRows }) => {
       const first = await start();
       const id = first.ok ? first.session.id : "";
       runner.clone.mockClear();
-      for (const overrides of [{}, { key: "o/r#8" }, { key: "O/R#9", repo: "O/R" }]) {
+      for (const overrides of [{}, { key: "O/R#07", repo: "O/R" }]) {
         const second = await start(overrides);
         expect(second).toMatchObject({
           ok: false,
           status: 409,
-          error: `o/r already has an active session: ${id} (o/r#7)`,
+          error: `o/r#7 already has an active session: ${id}`,
           session: { id, key: KEY },
         });
       }
@@ -527,13 +530,38 @@ describe("startWork", () => {
     });
   });
 
-  it("lets only one of two starts at once through", async () => {
-    await withWorkspaces(async ({ h, start, activeRows }) => {
+  it("gives another item of a busy project its own copy, also when both start at once", async () => {
+    await withWorkspaces(async ({ h, start, runner, activeRows, manager, contribDir }) => {
+      const main = join(contribDir, "o__r");
       const [first, second] = await Promise.all([start(), start({ key: "o/r#8" })]);
-      expect(first).toMatchObject({ ok: true });
-      expect(second).toMatchObject({ ok: false, status: 409, session: { key: KEY } });
-      expect(h.github).toHaveBeenCalledOnce();
-      expect(activeRows()).toHaveLength(1);
+      expect(first).toMatchObject({ ok: true, session: { dir: main }, workspace: { dir: main } });
+      const [copy] = manager.projects.allCopies();
+      expect(copy!.dir).toMatch(/\/copy-[0-9a-f]{8}$/);
+      expect(second).toMatchObject({ ok: true, session: { dir: copy!.dir }, workspace: copy });
+      expect(runner.clone).toHaveBeenCalledOnce();
+      expect(runner.cloneCopy).toHaveBeenCalledExactlyOnceWith(REPO, copy!.dir.split("/").at(-1));
+      // Another spelling of the name is the same project, and gets one more copy.
+      expect(await start({ key: "O/R#9", repo: "O/R" })).toMatchObject({ ok: true });
+      expect(manager.projects.allCopies()).toHaveLength(2);
+      expect(manager.projects.list()).toHaveLength(1);
+      expect(h.github).toHaveBeenCalledTimes(3);
+      expect(new Set(activeRows().map((row) => row["dir"])).size).toBe(3);
+    });
+  });
+
+  it("deletes the copy of a start that failed, and keeps one with work in it", async () => {
+    await withWorkspaces(async ({ start, runner, manager }) => {
+      await start();
+      runner.cloneCopy.mockRejectedValueOnce(new AgentctlError("no network"));
+      expect(await start({ key: "o/r#8" })).toMatchObject({ ok: false, status: 502 });
+      expect(runner.removeFolder).toHaveBeenCalledOnce();
+      expect(runner.removeFolder.mock.calls[0]![1]).toBe(false);
+      expect(manager.projects.allCopies()).toEqual([]);
+
+      runner.cloneCopy.mockRejectedValueOnce(new AgentctlError("no network"));
+      runner.removeFolder.mockResolvedValueOnce("has_work");
+      expect(await start({ key: "o/r#8" })).toMatchObject({ ok: false });
+      expect(manager.projects.allCopies()).toHaveLength(1);
     });
   });
 
@@ -597,12 +625,14 @@ describe("startWork", () => {
   });
 
   it("holds the project against work registered while pair is on its way", async () => {
-    await withWorkspaces(async ({ h, start, activeRows }) => {
+    await withWorkspaces(async ({ h, start, activeRows, contribDir }) => {
       const dispatch = holdDispatch(h);
       const starting = start({ sessionId: "first" });
       await dispatch.sent;
       const sessions = new ActiveWorkStore(h.db);
-      expect(sessions.register({ id: "second", key: "o/r#8", repo: "O/R" })).toBe(false);
+      expect(
+        sessions.register({ id: "second", key: "o/r#8", repo: "O/R", dir: `${contribDir}/O__R` }),
+      ).toBe(false);
       dispatch.letGo();
       expect(await starting).toMatchObject({ ok: true });
       expect(activeRows()).toMatchObject([{ session_id: "first", state: "active" }]);
@@ -610,9 +640,10 @@ describe("startWork", () => {
   });
 
   it("sends no pair when the project is taken while the clone is prepared", async () => {
-    await withWorkspaces(async ({ h, start, runner, activeRows }) => {
+    await withWorkspaces(async ({ h, start, runner, activeRows, contribDir }) => {
       runner.clone.mockImplementationOnce(async () => {
-        new ActiveWorkStore(h.db).register({ id: "other", key: "o/r#8", repo: REPO });
+        const dir = join(contribDir, "o__r");
+        new ActiveWorkStore(h.db).register({ id: "other", key: "o/r#8", repo: REPO, dir });
         return "exists";
       });
       expect(await start()).toMatchObject({ ok: false, status: 409, session: { id: "other" } });
@@ -652,29 +683,32 @@ describe("startWork", () => {
   it.each([
     ["no answer", () => Promise.reject(new Error("socket hang up"))],
     ["a server error", async () => new Response(null, { status: 502 })],
-  ])("holds the project after %s to pair, until the item is dropped", async (_label, reply) => {
-    await withWorkspaces(async ({ h, manager, start, activeRows, finishPending }) => {
-      h.answer(reply);
-      expect(await start({ sessionId: "first" })).toMatchObject({
-        ok: false,
-        status: 502,
-        session: { id: "first", key: KEY },
+  ])(
+    "holds the folder and the item after %s to pair, until the item is dropped",
+    async (_label, reply) => {
+      await withWorkspaces(async ({ h, manager, start, activeRows, finishPending }) => {
+        h.answer(reply);
+        expect(await start({ sessionId: "first" })).toMatchObject({
+          ok: false,
+          status: 502,
+          session: { id: "first", key: KEY },
+        });
+        expect(activeRows()).toMatchObject([{ state: "reserved", pending_id: "1" }]);
+        h.answer(async () => new Response(null, { status: 204 }));
+        expect(await start()).toMatchObject({ ok: false, status: 409 });
+        // Still pending: nothing more can be sent for the item yet.
+        expect(await manager.dropWork({ key: KEY, actor: "owner" })).toMatchObject({ status: 409 });
+        // Its run was found and succeeded, so the project stays held.
+        finishPending();
+        expect(await start()).toMatchObject({ ok: false, status: 409 });
+        expect(await manager.dropWork({ key: "o/r#007", actor: "owner" })).toMatchObject({
+          ok: true,
+          released: { id: "first", key: KEY },
+        });
+        expect(activeRows()).toEqual([]);
       });
-      expect(activeRows()).toMatchObject([{ state: "reserved", pending_id: "1" }]);
-      h.answer(async () => new Response(null, { status: 204 }));
-      expect(await start({ key: "o/r#8" })).toMatchObject({ ok: false, status: 409 });
-      // Still pending: nothing more can be sent for the item yet.
-      expect(await manager.dropWork({ key: KEY, actor: "owner" })).toMatchObject({ status: 409 });
-      // Its run was found and succeeded, so the project stays held.
-      finishPending();
-      expect(await start({ key: "o/r#8" })).toMatchObject({ ok: false, status: 409 });
-      expect(await manager.dropWork({ key: "o/r#007", actor: "owner" })).toMatchObject({
-        ok: true,
-        released: { id: "first", key: KEY },
-      });
-      expect(activeRows()).toEqual([]);
-    });
-  });
+    },
+  );
 
   it.each(["failed", "timed out"])(
     "frees the project when an unconfirmed pair has %s",
@@ -690,7 +724,7 @@ describe("startWork", () => {
           h.store.sweep();
         }
         const sessions = new ActiveWorkStore(h.db);
-        expect(sessions.find(REPO)).toBeUndefined();
+        expect(sessions.findByKey(KEY)).toBeUndefined();
         expect(activeRows()).toEqual([]);
         h.answer(async () => new Response(null, { status: 204 }));
         expect(await start({ key: "o/r#8" })).toMatchObject({ ok: true });
@@ -741,15 +775,21 @@ describe("startWork", () => {
   });
 
   it.each([
-    [{ id: "agent-1", key: "o/other#1", repo: "o/other" }, "session id agent-1 is already in use"],
-    [{ id: "other", key: KEY, repo: "o/other" }, "this item is already active"],
-  ])("says why %j stops the reservation", async (work, error) => {
+    [
+      { id: "agent-1", key: "o/other#1", repo: "o/other", dir: "/c/o__other" },
+      { ok: false, status: 409, error: "session id agent-1 is already in use" },
+    ],
+    [
+      { id: "other", key: KEY, repo: "o/other", dir: "/c/o__other" },
+      { ok: false, status: 409, error: `${KEY} already has an active session: other` },
+    ],
+  ])("says why %j stops the reservation", async (work, refusal) => {
     await withWorkspaces(async ({ h, start, runner }) => {
       runner.clone.mockImplementationOnce(async () => {
         new ActiveWorkStore(h.db).register(work);
         return "exists";
       });
-      expect(await start({ sessionId: "agent-1" })).toEqual({ ok: false, status: 409, error });
+      expect(await start({ sessionId: "agent-1" })).toMatchObject(refusal);
       expect(h.github).not.toHaveBeenCalled();
     });
   });
@@ -904,7 +944,7 @@ describe("dropWork", () => {
       // Replaced by other code, which does not wait its turn here.
       const sessions = new ActiveWorkStore(h.db);
       sessions.release(KEY, "first");
-      sessions.register({ id: "second", key: KEY, repo: REPO });
+      sessions.register({ id: "second", key: KEY, repo: REPO, dir: "/c/o__r" });
       dispatch.letGo();
       expect(await dropping).toEqual({ ok: true, released: undefined });
       expect(activeRows()).toMatchObject([{ session_id: "second" }]);
@@ -1031,6 +1071,41 @@ describe("the agentctl runner", () => {
     ).resolves.toEqual(CLEAN);
     expect(status.mock.calls[0]![1].slice(4)).toEqual(["workspace-status", "o/r"]);
     expect(status.mock.calls[0]![2].timeout).toBe(STATUS_TIMEOUT_MS);
+  });
+
+  it("names copies and project folders by their id alone", async () => {
+    const calls: string[][] = [];
+    const runner = (printed: string) =>
+      createAgentctlRunner({
+        execFile: async (_file, args) => {
+          calls.push(args.slice(4));
+          return { stdout: `${printed}\n` };
+        },
+      });
+    await runner("cloned").cloneCopy("o/r", "copy-0a1b2c3d");
+    await runner("created").createFolder("project-0a1b2c3d");
+    await runner(JSON.stringify(CLEAN)).workspaceStatus("copy-0a1b2c3d");
+    expect(await runner("has_work").removeFolder("copy-0a1b2c3d", false)).toBe("has_work");
+    expect(await runner("busy").removeFolder("project-0a1b2c3d", false)).toBe("busy");
+    expect(await runner("deleted").removeFolder("o/r", true)).toBe("deleted");
+    expect(calls).toEqual([
+      ["clone-copy", "o/r", "copy-0a1b2c3d"],
+      ["project-create", "project-0a1b2c3d"],
+      ["workspace-status", "copy-0a1b2c3d"],
+      ["folder-remove", "copy-0a1b2c3d"],
+      ["folder-remove", "project-0a1b2c3d"],
+      ["folder-remove", "o/r", "--delete-files"],
+    ]);
+    calls.length = 0;
+    const any = runner("deleted");
+    for (const bad of ["copy-0A1B2C3D", "copy-0a1b2c3", "../x", "--delete-files", ""]) {
+      await expect(any.cloneCopy("o/r", bad)).rejects.toBeInstanceOf(AgentctlError);
+      await expect(any.createFolder(bad)).rejects.toBeInstanceOf(AgentctlError);
+      await expect(any.removeFolder(bad, true)).rejects.toBeInstanceOf(AgentctlError);
+    }
+    expect(calls).toEqual([]);
+    await expect(runner("gone").removeFolder("o/r", false)).rejects.toBeInstanceOf(AgentctlError);
+    await expect(runner("x").createFolder("project-0a1b2c3d")).rejects.toThrow("could not be made");
   });
 
   it("runs nothing for a bad repository name", async () => {
@@ -1200,17 +1275,23 @@ describe("holt-admin workspaces audit", () => {
 });
 
 describe("the active work table", () => {
-  it("holds one row per project and per key", async () => {
+  it("holds one row per folder and per key", async () => {
     await withWorkspaces(async ({ h }) => {
       const store = new ActiveWorkStore(h.db);
-      expect(store.register({ id: "a", key: "o/r#1", repo: "o/r" })).toBe(true);
-      expect(store.register({ id: "b", key: "o/r#2", repo: "O/R" })).toBe(false);
-      expect(store.register({ id: "a", key: "p/q#1", repo: "p/q" })).toBe(false);
-      expect(store.find("O/r")).toEqual({ id: "a", key: "o/r#1", repo: "o/r" });
+      const work = { id: "a", key: "o/r#1", repo: "o/r", dir: "/c/o__r" };
+      expect(store.register(work)).toBe(true);
+      expect(store.register({ ...work, id: "b", key: "o/r#2", dir: "/c/O__R" })).toBe(false);
+      expect(store.register({ id: "a", key: "p/q#1", repo: "p/q", dir: "/c/p__q" })).toBe(false);
+      expect(store.findByDir("/c/O__r")).toEqual(work);
+      expect(store.findByKey("O/r#01")).toEqual(work);
+      // Another item of the same repository, in a copy.
+      expect(store.register({ id: "c", key: "o/r#2", repo: "o/r", dir: "/c/copy-00000001" })).toBe(
+        true,
+      );
       expect(store.release("o/r#2", "a")).toBeUndefined();
       expect(store.release("o/r#1", "b")).toBeUndefined();
       expect(store.release("O/R#1", "a")).toMatchObject({ id: "a" });
-      expect(store.find("o/r")).toBeUndefined();
+      expect(store.findByDir("/c/o__r")).toBeUndefined();
     });
   });
 
@@ -1242,7 +1323,7 @@ describe("the active work table", () => {
       h.db
         .prepare("UPDATE pending_actions SET status = 'timed_out' WHERE id = ?")
         .run(Number(rows[0]!.pending_id));
-      expect(new ActiveWorkStore(h.db).find(REPO)).toBeUndefined();
+      expect(new ActiveWorkStore(h.db).findByKey(KEY)).toBeUndefined();
 
       releaseFetch();
       await pending;

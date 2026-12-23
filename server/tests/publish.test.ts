@@ -76,6 +76,8 @@ interface Options {
   now?: () => number;
   auditFails?: boolean;
   recordFails?: boolean;
+  /** The session's folder, when it is not the project's main clone. */
+  dir?: string;
 }
 
 /** A service over fakes: nothing here runs git, sudo or gh. */
@@ -95,7 +97,7 @@ function build(options: Options = {}) {
     key: "octo/widgets#1",
     repo: "octo/widgets",
     mode,
-    dir: `${CONTRIB}/octo__widgets`,
+    dir: options.dir ?? `${CONTRIB}/octo__widgets`,
     briefingDir: "/nonexistent",
     status: "running",
   };
@@ -298,6 +300,24 @@ describe("checking text", () => {
 });
 
 describe("publishing", () => {
+  it("does all of it in the separate copy of a session that has one", async () => {
+    const dir = `${CONTRIB}/copy-0a1b2c3d`;
+    const t = build({ dir });
+    expect((await t.service.publish(request(), context())).ok).toBe(true);
+    expect(JSON.parse(t.calls[0]!.stdin)).toMatchObject({ clone_path: dir, repo: "octo/widgets" });
+    expect(new Set(t.inspected.map((seen) => seen.dir))).toEqual(new Set([dir]));
+    expect(t.recorded.map((seen) => seen.dir)).toEqual([dir]);
+    // The same checks stop it there as in the main clone.
+    for (const blocked of [
+      { clone: { dirty: true, dirty_paths: ["a"] } },
+      { findings: [{ kind: "hook" as const, path: `${dir}/.git/hooks/pre-push`, detail: "x" }] },
+    ]) {
+      const refused = build({ dir, ...blocked });
+      expect((await refused.service.publish(request(), context())).ok).toBe(false);
+      expect(refused.calls).toEqual([]);
+    }
+  });
+
   it("runs ownerctl once with the reviewed commit and audits lengths and hashes, not words", async () => {
     const t = build();
     const outcome = await t.service.publish(request(), context());

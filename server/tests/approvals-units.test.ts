@@ -386,7 +386,7 @@ describe("ApprovalService", () => {
       s.db
         .prepare(
           "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, started_by, kind) " +
-            `VALUES ('holt-bbbbbb${index.toString(16).padStart(2, "0")}', 'o/r#${index + 2}', 'o__r__${index + 2}', 'o/r${index + 2}', 'pair', 'p', 'holt-x${index}', 'running', '/w', '/b', '2026-12-17T00:00:00.000Z', 'owner', 'terminal')`,
+            `VALUES ('holt-bbbbbb${index.toString(16).padStart(2, "0")}', 'o/r#${index + 2}', 'o__r__${index + 2}', 'o/r${index + 2}', 'pair', 'p', 'holt-x${index}', 'running', '/w/${index}', '/b', '2026-12-17T00:00:00.000Z', 'owner', 'terminal')`,
         )
         .run();
     }

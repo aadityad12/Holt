@@ -18,6 +18,7 @@ export class FakeChatProcess implements ChatProcess {
     readonly id: string,
     readonly dir: string | null,
     readonly config: RunnerConfig,
+    readonly general = false,
   ) {}
 
   /** Tests only: the runner's input is broken (a closed pipe). */
@@ -82,8 +83,13 @@ export class FakeChatLauncher implements ChatLauncher {
   /** Whether a new runner says it is idle at once, as the real one does. */
   autoIdle = true;
 
-  launch(request: { id: string; dir: string | null; config: RunnerConfig }): FakeChatProcess {
-    const process = new FakeChatProcess(request.id, request.dir, request.config);
+  launch(request: Parameters<ChatLauncher["launch"]>[0]): FakeChatProcess {
+    const process = new FakeChatProcess(
+      request.id,
+      request.dir,
+      request.config,
+      request.general === true,
+    );
     if (this.failStart !== undefined || this.failWith !== undefined) {
       process.stderr = this.failStart ?? "";
       process.ready = Promise.reject(this.failWith ?? new Error("failed"));

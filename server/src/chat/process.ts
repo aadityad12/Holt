@@ -48,7 +48,13 @@ export interface ChatProcess {
 }
 
 export interface ChatLauncher {
-  launch(request: { id: string; dir: string | null; config: RunnerConfig }): ChatProcess;
+  /** `general`: a chat with no pick, in the folder of a project. */
+  launch(request: {
+    id: string;
+    dir: string | null;
+    general?: true;
+    config: RunnerConfig;
+  }): ChatProcess;
 }
 
 /** Why a runner could not start, in the runner's own words. */
@@ -130,7 +136,7 @@ export function createChatLauncher(
 ): ChatLauncher {
   const start = options.spawn ?? spawnRunner;
   return {
-    launch({ id, dir, config }) {
+    launch({ id, dir, general, config }) {
       const child = start(SUDO_PATH, [
         "-n",
         "-u",
@@ -139,6 +145,7 @@ export function createChatLauncher(
         "chat-start",
         id,
         dir ?? "--temporary",
+        ...(general === true ? ["--general"] : []),
       ]);
       const lineHandlers: ((line: string) => void)[] = [];
       const exitHandlers: ((info: { code: number | null; signal: string | null }) => void)[] = [];

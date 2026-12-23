@@ -4,8 +4,10 @@
  * its default branch, and leave every branch and the clone in place.
  *
  * Nothing here runs `git push`, `git branch -D`, `git clean`, or `rm -r` on a
- * clone. The only git command is `agentctl switch-default`, and only when the
- * tree is clean, HEAD is on a branch and no other session holds the project.
+ * project's main clone. The only git command is `agentctl switch-default`, and
+ * only when the tree is clean, HEAD is on a branch and no other session holds
+ * the folder. A separate copy is deleted instead, through `agentctl
+ * folder-remove`, which refuses while it holds uncommitted or unpushed work.
  *
  * A forced clean up goes on past a step that fails and records it, in the
  * history row and in `cleanup.forced`: what runs as `agent` cannot brick it.
@@ -32,12 +34,19 @@ import type { Db } from "../db.js";
 import type { ActionDispatcher } from "../dispatch/dispatcher.js";
 import { evaluationName } from "../eval/fields.js";
 import { redactText } from "../redact.js";
+import { copyIdOf } from "../projects/store.js";
 import type { AgentctlRunner } from "../workspaces/agentctl.js";
+import type { WorkspaceManager } from "../workspaces/manager.js";
 import { writeTranscriptArchive } from "./archive.js";
 import type { HistoryInsert, HistoryStore } from "./history.js";
 import { redactTranscript } from "./redact-transcript.js";
 import type { BriefingExporter } from "./briefing.js";
-import type { SessionContext, SessionErrorStatus, SessionManager } from "./manager.js";
+import {
+  statusTarget,
+  type SessionContext,
+  type SessionErrorStatus,
+  type SessionManager,
+} from "./manager.js";
 import type { SessionRunner } from "./runner.js";
 
 /** A pull request from the scout's synced data. */
@@ -82,6 +91,8 @@ interface SessionRow {
   exit_code: number | null;
   initial_workspace_status: string | null;
   task_kind: string | null;
+  project_id: string | null;
+  project_repo: string | null;
 }
 
 type CleanupRow =
@@ -100,7 +111,7 @@ interface PerformOptions {
   deleteFiles: boolean;
   testsResult: CleanupRequest["tests_result"];
   taskKind: CleanupRequest["task_kind"];
-  /** Another active session holds the project: leave the clone and the item alone. */
+  /** Another active session holds the folder or the item: leave both alone. */
   shared: boolean;
   /** The tmux session of an exited session may still hold a dead pane. */
   stopTmux: boolean;
@@ -110,7 +121,9 @@ interface PerformOptions {
 export interface SessionCleanupOptions {
   db: Db;
   history: HistoryStore;
-  manager: Pick<SessionManager, "stop" | "holdRepo">;
+  manager: Pick<SessionManager, "stop" | "hold">;
+  /** Deletes separate copies and forgets them. */
+  workspaces: Pick<WorkspaceManager, "removeCopy" | "hold">;
   agentctl: Pick<
     AgentctlRunner,
     "workspaceStatus" | "switchDefault" | "deleteScratch" | "deleteAttachments"
@@ -322,18 +335,23 @@ export class SessionCleanup {
       }
     }
 
-    // No session of this project starts while its clone is being cleaned up.
-    const hold = this.options.manager.holdRepo(current.repo);
+    // No session starts on this item or in this folder while it is being cleaned up.
+    const hold = this.options.manager.hold(current);
     try {
       const shared = hold.starting || this.otherSessionActive(current);
       if (shared && !force) {
-        return this.refuse(current, context, 409, "another session for this repository is active");
+        return this.refuse(
+          current,
+          context,
+          409,
+          "another session in this folder or for this item is active",
+        );
       }
 
       const warnings: string[] = [];
       let status: StatusReport;
       try {
-        status = await this.options.agentctl.workspaceStatus(current.repo);
+        status = await this.options.agentctl.workspaceStatus(statusTarget(current)!);
       } catch (error) {
         if (!force) {
           return this.refuse(current, context, 502, messageOf(error));
@@ -428,10 +446,11 @@ ${event.text}`,
           new Date(this.now()),
         );
       }
-      const result = await this.options.agentctl.deleteScratch?.(
-        row.id,
-        request.deleteFiles === true,
-      );
+      // Only a private folder goes with its chat; a project's folder is never touched here.
+      const result =
+        row.project_id !== null
+          ? "deleted"
+          : await this.options.agentctl.deleteScratch?.(row.id, request.deleteFiles === true);
       if (result === "has_files") {
         return this.refuse(
           row,
@@ -462,6 +481,10 @@ ${event.text}`,
         }
         if (attResult !== "deleted") throw new Error("chat attachment cleanup is unavailable");
       }
+      const kept = await this.dropCopyOf(row);
+      if (kept === "busy") {
+        return this.refuse(row, context, 409, "the chat runner is still shutting down");
+      }
       const history = this.options.db.transaction(() => {
         const latest = this.row(row.id);
         const entry = this.options.history.insert({
@@ -475,7 +498,10 @@ ${event.text}`,
           endedAt: ended.ended_at,
           exitCode: ended.exit_code,
           archivePath: archive,
-          outcomeNote: "Chat archived",
+          outcomeNote:
+            kept === "deleted"
+              ? "Chat archived"
+              : "Chat archived; its separate copy was kept, with the work in it",
         });
         this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
         this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
@@ -500,33 +526,57 @@ ${event.text}`,
     }
   }
 
-  /** Another active session on the same project or item. */
+  /**
+   * Deletes the separate copy of an archived chat when nothing in it would be
+   * lost. One that cannot be checked is kept, on its project's page.
+   */
+  private async dropCopyOf(row: CleanupRow): Promise<"deleted" | "has_work" | "busy"> {
+    const copyId = copyIdOf(row.dir);
+    if (copyId === undefined) return "deleted";
+    const hold = this.options.workspaces.hold(row.dir);
+    try {
+      return await this.options.workspaces.removeCopy(copyId);
+    } catch {
+      return "has_work";
+    } finally {
+      hold.release();
+    }
+  }
+
+  /** Another active session in the same folder or on the same item. */
   private otherSessionActive(row: SessionRow): boolean {
     const marks = ACTIVE_SESSION_STATUSES.map(() => "?").join(", ");
     return (
       this.options.db
         .prepare(
           `SELECT 1 FROM agent_sessions WHERE id <> ? AND status IN (${marks}) ` +
-            "AND (lower(repo) = lower(?) OR lower(key) = lower(?) OR lower(slug) = lower(?))",
+            "AND (dir = ? COLLATE NOCASE OR lower(key) = lower(?) OR lower(slug) = lower(?))",
         )
-        .get(row.id, ...ACTIVE_SESSION_STATUSES, row.repo, row.key, row.slug) !== undefined
+        .get(row.id, ...ACTIVE_SESSION_STATUSES, row.dir, row.key, row.slug) !== undefined
     );
   }
 
   private blockers(row: SessionRow, status: StatusReport): string | undefined {
-    if (!status.exists) {
+    const copy = copyIdOf(row.dir) !== undefined;
+    // A copy the owner deleted on the project's page leaves nothing to check.
+    const gone = copy && !status.exists;
+    if (!status.exists && !gone) {
       return `the clone for ${plain(row.repo)} is missing`;
     }
     if (status.dirty) {
       return dirtyReason(row.repo, status.dirty_paths ?? []);
     }
-    if (status.branch === null) {
+    if (status.branch === null && !gone) {
       return status.detached_unpushed === true
         ? "clone has a detached HEAD with commits not on a remote"
         : "clone is on a detached HEAD";
     }
     if (status.unpushed_branches.length > 0) {
       return `the clone for ${plain(row.repo)} has unpushed commits on ${status.unpushed_branches.map(plain).join(", ")}`;
+    }
+    // Deleting the copy would delete its stash too; a main clone is only switched.
+    if (copy && status.stashed === true) {
+      return `the separate copy of ${plain(row.repo)} has stashed work`;
     }
     const prs = this.options.scout.pullRequests();
     if (prs === undefined) {
@@ -607,8 +657,26 @@ ${event.text}`,
     let committed = false;
     try {
       let switched = false;
+      const copyId = copyIdOf(row.dir);
+      let copyDeleted = false;
       if (shared) {
         warnings.push("another session is active: clone, briefing and pairing left alone");
+      } else if (copyId !== undefined) {
+        try {
+          const result = await this.options.workspaces.removeCopy(copyId);
+          copyDeleted = result === "deleted";
+          if (!copyDeleted) {
+            const why =
+              result === "busy"
+                ? "the agent is still shutting down"
+                : "the separate copy holds work that is only there";
+            if (!force) return this.refuse(row, context, 409, why);
+            warnings.push(`separate copy kept: ${why}`);
+          }
+        } catch (error) {
+          if (!force) return this.refuse(row, context, 502, messageOf(error));
+          warnings.push(warning("separate copy kept", error));
+        }
       } else if (status.exists && !status.dirty) {
         if (status.branch === null) {
           warnings.push("clone left on its detached HEAD");
@@ -698,7 +766,16 @@ ${event.text}`,
         }
       }
 
-      const note = outcomeNote(force, archived !== null, switched, unpaired, warnings);
+      const note = outcomeNote(
+        force,
+        [
+          archived !== null && "transcript archived",
+          switched && "clone left on its default branch",
+          copyDeleted && "separate copy deleted",
+          unpaired && "unpair dispatched",
+        ],
+        warnings,
+      );
       const history = this.options.history.insert({
         sessionId: row.id,
         key: row.key,
@@ -795,8 +872,10 @@ ${event.text}`,
   private row(id: string): CleanupRow | undefined {
     return this.options.db
       .prepare(
-        "SELECT id, key, slug, repo, mode, provider, kind, status, dir, started_at, ended_at, exit_code, " +
-          "initial_workspace_status, task_kind, title FROM agent_sessions WHERE id = ?",
+        "SELECT s.id, s.key, s.slug, s.repo, s.mode, s.provider, s.kind, s.status, s.dir, " +
+          "s.started_at, s.ended_at, s.exit_code, s.initial_workspace_status, s.task_kind, " +
+          "s.title, s.project_id, p.repo AS project_repo " +
+          "FROM agent_sessions s LEFT JOIN projects p ON p.id = s.project_id WHERE s.id = ?",
       )
       .get(id) as CleanupRow | undefined;
   }
@@ -804,21 +883,13 @@ ${event.text}`,
 
 function outcomeNote(
   force: boolean,
-  archived: boolean,
-  switched: boolean,
-  unpaired: boolean,
+  done: readonly (string | false)[],
   warnings: readonly string[],
 ): string {
-  const parts = [force ? "forced clean up" : "cleaned up"];
-  if (archived) {
-    parts.push("transcript archived");
-  }
-  if (switched) {
-    parts.push("clone left on its default branch");
-  }
-  if (unpaired) {
-    parts.push("unpair dispatched");
-  }
+  const parts = [
+    force ? "forced clean up" : "cleaned up",
+    ...done.filter((part) => part !== false),
+  ];
   return [...parts, ...warnings].join("; ");
 }
 

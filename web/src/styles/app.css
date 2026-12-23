@@ -1685,6 +1685,123 @@ button.page-tab {
   margin: 0;
 }
 
+/* Projects: choosing one for a new chat, and the page of one. */
+.text-field {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+}
+
+.text-field:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+.field-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.project-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.project-choice-line {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.project-choice-line .text-field {
+  width: min(100%, 24rem);
+  text-overflow: ellipsis;
+}
+
+.new-project {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.new-project h2,
+.new-project .cleanup-actions,
+.new-project .error-text {
+  margin: 0;
+}
+
+.new-project-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.25rem;
+}
+
+.new-project-kinds label,
+.project-remove-files {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+}
+
+.project-heading a {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.project-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.project-head > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-head .page-title {
+  margin-bottom: 0.25rem;
+}
+
+.project-head .btn-primary {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  text-decoration: none;
+}
+
+.project-settings {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-settings h3 {
+  margin: 1.25rem 0 0;
+  font-size: 1rem;
+}
+
+.project-settings .btn-secondary {
+  margin-top: 0.5rem;
+}
+
+.project-rename {
+  max-width: 24rem;
+  margin-bottom: 1rem;
+}
+
 .working-now {
   margin-bottom: 1.25rem;
 }

@@ -145,8 +145,8 @@ describe("the store", () => {
     migrate(db);
     for (const id of ["holt-00000001", "holt-00000002"]) {
       db.prepare(
-        "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, started_by) VALUES (?, 'o/r#1', 's', ?, 'draft', 'p', ?, 'running', '/d', '/b', 't', 'o')",
-      ).run(id, `o/${id}`, id);
+        "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, briefing_dir, started_at, started_by) VALUES (?, 'o/r#1', 's', ?, 'draft', 'p', ?, 'running', ?, '/b', 't', 'o')",
+      ).run(id, `o/${id}`, id, `/d/${id}`);
     }
     const store = new ChatStore(db, () => 0);
     for (let n = 0; n < CHAT_MAX_STORED_EVENTS + 7; n += 1) {
@@ -372,6 +372,20 @@ it("starts a private document run with --temporary and keeps none of its output 
       "--temporary",
     ],
   ]);
+  // A chat with no pick in a project's folder says so to the broker.
+  const general = launcher.launch({
+    id: "holt-00000003",
+    dir: "/srv/agent/oss-contrib/copy-0a1b2c3d",
+    general: true,
+    config: { mode: "draft", command: "claude", args: [], env: {} },
+  });
+  expect(launched[1]!.slice(5)).toEqual([
+    "chat-start",
+    "holt-00000003",
+    "/srv/agent/oss-contrib/copy-0a1b2c3d",
+    "--general",
+  ]);
+  await general.stop();
   await expect(child.ready).rejects.toThrow(/^chat runner failed$/);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(child.stderrTail()).toBe("");

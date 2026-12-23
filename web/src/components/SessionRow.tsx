@@ -19,9 +19,12 @@ export function activeSessionsFirstWaiting(sessions: readonly SessionDto[]): Ses
 export function SessionRow({
   session,
   title,
+  showProject = true,
 }: {
   session: SessionDto;
   title?: string | undefined;
+  /** Not where the rows stand under their project's name already. */
+  showProject?: boolean;
 }) {
   const endDetail = isActiveSessionStatus(session.status) ? null : formatSessionEndDetail(session);
   const label = SESSION_STATUS_LABELS[session.status];
@@ -35,6 +38,10 @@ export function SessionRow({
         </h3>
         <p className="feed-meta">
           {title === undefined || session.key === null ? null : `${session.key} · `}
+          {!showProject || session.key !== null || session.project == null
+            ? null
+            : `${session.project.name} · `}
+          {session.separate_copy === true ? "separate copy · " : null}
           {session.provider} · {session.mode === "draft" ? null : `${session.mode} · `}
           {session.kind === "chat" ? null : "terminal · "}
           <SessionRuntime session={session} />

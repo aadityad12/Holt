@@ -10,7 +10,18 @@ Subcommands:
                                     (it should be "agent")
     clone <owner/repo>              clone the project once into the workspace
                                     folder; print "cloned" or "exists"
-    workspace-status <owner/repo>   print the state of that clone as JSON
+    clone-copy <owner/repo> <copy-id8>
+                                    clone the project again into a folder of its
+                                    own, on a new branch holt-<id8>; print
+                                    "cloned" or "exists"
+    project-create <project-id8>    make an empty project folder; print "created"
+                                    or "exists"
+    folder-remove <owner/repo|copy-id8|project-id8> [--delete-files]
+                                    remove one of those folders. Without
+                                    --delete-files only when nothing in it could
+                                    be lost; print "deleted", "has_work" or "busy"
+    workspace-status <owner/repo|copy-id8>
+                                    print the state of that clone as JSON
     start <name> <dir> <provider>   start an agent session in tmux, in a clone of
                                     the workspace folder. The command and its
                                     environment are JSON on standard input:
@@ -20,6 +31,9 @@ Subcommands:
                                     as agent in a clone of the workspace folder.
                                     The startup config is JSON on that input; no
                                     prompt is an argument
+    chat-start <name> <dir> --general
+                                    the same for a chat that is not about a Scout
+                                    pick
     chat-start <name> <scratch>    create/open the named chat's private workspace
     chat-cleanup <name> [--delete-files]
                                     remove that chat's workspace after it ends
@@ -67,6 +81,7 @@ import contextlib
 import ctypes
 import datetime
 import errno
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -76,6 +91,7 @@ import re
 import secrets
 import selectors
 import socket
+import shutil
 import signal
 import stat
 import subprocess
@@ -85,8 +101,10 @@ import time
 
 USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
-    "agentctl workspace-status <owner/repo> | "
-    "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> | "
+    "agentctl clone-copy <owner/repo> <copy-id8> | agentctl project-create <project-id8> | "
+    "agentctl folder-remove <owner/repo|copy-id8|project-id8> [--delete-files] | "
+    "agentctl workspace-status <owner/repo|copy-id8> | "
+    "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> [--general] | "
     "agentctl chat-cleanup <name> [--delete-files] | "
     "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
@@ -101,6 +119,9 @@ MAX_ARGS = 16
 WORKSPACE_ROOT = "/srv/agent/oss-contrib"
 CHAT_SCRATCH_ROOT = "/srv/agent/chat-workspaces"
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# Folders Holt names itself. A clone's folder always has "__", so none is one.
+COPY_NAME = re.compile(r"copy-[0-9a-f]{8}")
+PROJECT_NAME = re.compile(r"project-[0-9a-f]{8}")
 MAX_NAME_CHARS = 100
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -414,6 +435,27 @@ def cmd_ping(args: list[str], runner, root: str) -> int:
     return 0
 
 
+def git_clone(repo: str, folder: str, home: str, runner) -> None:
+    """Clones into `folder` of the working folder, which is the root held open."""
+    # The command of the /contribute skill: no fork and no extra remote.
+    result = runner(
+        [
+            GIT,
+            *CLONE_SETTINGS,
+            "clone",
+            "--filter=blob:none",
+            "--",
+            f"https://github.com/{repo}",
+            folder,
+        ],
+        timeout=CLONE_TIMEOUT_SECONDS,
+        home=home,
+    )
+    if result.returncode != 0:
+        sys.stderr.write(result.stderr or "")
+        raise Failure(f"git clone failed with status {result.returncode}")
+
+
 def cmd_clone(args: list[str], runner, root: str) -> int:
     if len(args) != 1:
         return fail("clone takes exactly one owner/repo")
@@ -437,25 +479,141 @@ def cmd_clone(args: list[str], runner, root: str) -> int:
             tempfile.TemporaryDirectory(prefix="agentctl-home-") as home,
             working_directory(root_fd),
         ):
-            # The command of the /contribute skill: no fork and no extra remote.
-            # The folder is named from inside the root that is held open.
-            result = runner(
-                [
-                    GIT,
-                    *CLONE_SETTINGS,
-                    "clone",
-                    "--filter=blob:none",
-                    "--",
-                    f"https://github.com/{repo}",
-                    folder,
-                ],
-                timeout=CLONE_TIMEOUT_SECONDS,
-                home=home,
-            )
-    if result.returncode != 0:
-        sys.stderr.write(result.stderr or "")
-        raise Failure(f"git clone failed with status {result.returncode}")
+            git_clone(repo, folder, home, runner)
     print("cloned")
+    return 0
+
+
+def cmd_clone_copy(args: list[str], runner, root: str) -> int:
+    """A second, ordinary clone from GitHub: never a worktree, and it shares no
+    objects with the first. It gets its name only once it is whole."""
+    if len(args) != 2:
+        return fail("clone-copy takes <owner/repo> <copy-id8>")
+    repo, name = args
+    if not is_repo(repo) or not COPY_NAME.fullmatch(name):
+        return fail("bad repository or copy name")
+    path = os.path.join(root, name)
+    with held_directory(root, root) as root_fd:
+        if root_fd is None:
+            raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+        with held_directory(path, name, root_fd) as copy_fd:
+            if copy_fd is not None:
+                print("exists")
+                return 0
+        os.umask(0o002)
+        part = f".{name}.{secrets.token_hex(4)}"
+        try:
+            with (
+                tempfile.TemporaryDirectory(prefix="agentctl-home-") as home,
+                working_directory(root_fd),
+            ):
+                git_clone(repo, part, home, runner)
+                with held_directory(part, part) as part_fd:
+                    if part_fd is None:
+                        raise Failure("git clone made no folder")
+                    with working_directory(part_fd):
+                        result = runner(
+                            [GIT, *SAFE_SETTINGS, "switch", "-c", f"holt-{name[5:]}"],
+                            timeout=GIT_TIMEOUT_SECONDS,
+                            home=home,
+                            offline=True,
+                        )
+                if result.returncode != 0:
+                    sys.stderr.write(result.stderr or "")
+                    raise Failure("the copy's branch could not be made")
+            os.rename(part, name, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+        except BaseException:
+            # Only the half-made folder of this very call.
+            shutil.rmtree(part, ignore_errors=True, dir_fd=root_fd)
+            raise
+    print("cloned")
+    return 0
+
+
+def cmd_project_create(args: list[str], runner, root: str) -> int:
+    if len(args) != 1 or not PROJECT_NAME.fullmatch(args[0]):
+        return fail("project-create takes <project-id8>")
+    name = args[0]
+    with held_directory(root, root) as root_fd:
+        if root_fd is None:
+            raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+        previous = os.umask(0o002)
+        try:
+            os.mkdir(name, 0o777, dir_fd=root_fd)
+            answer = "created"
+        except FileExistsError:
+            answer = "exists"
+        finally:
+            os.umask(previous)
+        # Anything but a real folder in its place is refused.
+        with held_directory(os.path.join(root, name), name, root_fd):
+            pass
+    print(answer)
+    return 0
+
+
+def has_work(path: str, name: str, folder_fd: int, runner) -> bool:
+    """Whether removing the folder could lose something. What cannot be told counts."""
+    if PROJECT_NAME.fullmatch(name):
+        return bool(os.listdir(folder_fd))
+    try:
+        git_fd = open_directory(path, ".git", folder_fd)
+    except Failure:
+        return True
+    if git_fd is None:
+        return True
+    try:
+        # A linked worktree keeps its commits and its files outside this folder's status.
+        with held_directory(f"{path}/.git/worktrees", "worktrees", git_fd) as trees_fd:
+            if trees_fd is not None and os.listdir(trees_fd):
+                return True
+        with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+            status = clone_status(path, folder_fd, git_fd, home, runner)
+    finally:
+        os.close(git_fd)
+    return bool(
+        status["dirty"]
+        or status["unpushed_branches"]
+        or status["detached_unpushed"]
+        or status["stashed"]
+    )
+
+
+def cmd_folder_remove(args: list[str], runner, root: str) -> int:
+    if len(args) not in (1, 2) or (len(args) == 2 and args[1] != "--delete-files"):
+        return fail("folder-remove takes <owner/repo|copy-id8|project-id8> [--delete-files]")
+    target = args[0]
+    named = COPY_NAME.fullmatch(target) or PROJECT_NAME.fullmatch(target)
+    if not named and not is_repo(target):
+        return fail("bad folder name")
+    with held_directory(root, root) as root_fd:
+        if root_fd is None:
+            raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+        name = target if named else find_clone(root, root_fd, target)
+        if name is None:
+            print("deleted")
+            return 0
+        path = os.path.join(root, name)
+        with held_directory(path, name, root_fd) as folder_fd:
+            if folder_fd is None:
+                print("deleted")
+                return 0
+            # The chat broker holds a shared lock on the folder of every chat it runs.
+            try:
+                fcntl.flock(folder_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("busy")
+                return 0
+            if len(args) == 1 and has_work(path, name, folder_fd, runner):
+                print("has_work")
+                return 0
+            if not shutil.rmtree.avoids_symlink_attacks:
+                raise Failure("safe folder removal is unavailable")
+            current = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
+            if not os.path.samestat(current, os.fstat(folder_fd)):
+                raise Failure("the folder changed while it was checked")
+            shutil.rmtree(name, dir_fd=root_fd)
+    print("deleted")
     return 0
 
 
@@ -887,6 +1045,10 @@ class Clone:
                 unpushed.append(ref.removeprefix("refs/heads/"))
         return unpushed
 
+    def stashed(self) -> bool:
+        found = self.run("show-ref", "--verify", "--quiet", "refs/stash", accept=(0, 1))
+        return found.returncode == 0
+
     def branch_heads(self) -> dict[str, str]:
         """Each local branch with the commit it is at, so a commit added to a branch
         that was already unpushed, an amend and a reset each change the answer."""
@@ -1091,6 +1253,7 @@ def clone_status(
             "dirty": dirty,
             "dirty_paths": clone.dirty_paths() if dirty else [],
             "unpushed_branches": clone.unpushed_branches(),
+            "stashed": clone.stashed(),
             # What an own session is compared by (see the sessions manager).
             "head": clone.head(),
             "branch_heads": clone.branch_heads(),
@@ -1102,8 +1265,9 @@ def clone_status(
 
 def cmd_workspace_status(args: list[str], runner, root: str) -> int:
     if len(args) != 1:
-        return fail("workspace-status takes exactly one owner/repo")
-    if not is_repo(args[0]):
+        return fail("workspace-status takes exactly one owner/repo or copy-id8")
+    copy = COPY_NAME.fullmatch(args[0])
+    if not copy and not is_repo(args[0]):
         return fail("bad repository name")
     status: dict[str, object] = {
         "exists": False,
@@ -1113,6 +1277,7 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         "dirty": False,
         "dirty_paths": [],
         "unpushed_branches": [],
+        "stashed": False,
         "head": None,
         "branch_heads": {},
         "porcelain_sha256": None,
@@ -1120,7 +1285,10 @@ def cmd_workspace_status(args: list[str], runner, root: str) -> int:
         "size_kb": 0,
     }
     with held_directory(root, root) as root_fd:
-        name = None if root_fd is None else find_clone(root, root_fd, args[0])
+        if root_fd is None:
+            name = None
+        else:
+            name = args[0] if copy else find_clone(root, root_fd, args[0])
         if name is not None:
             path = os.path.join(root, name)
             with held_directory(path, name, root_fd) as clone_fd:
@@ -1836,19 +2004,30 @@ def cmd_publish_record(args: list[str], runner, root: str) -> int:
         directory = session_directory(root, directory_arg)
     except ArgumentError as error:
         return fail(str(error))
-    if os.path.basename(directory).lower() != repo.replace("/", "__").lower():
+    folder = os.path.basename(directory)
+    copy = COPY_NAME.fullmatch(folder) is not None
+    if not copy and folder.lower() != repo.replace("/", "__").lower():
         return fail("the directory is not the clone of that repository")
     # Holt's service runs with umask 0077, which would keep group contrib out.
     previous = os.umask(0o002)
     try:
-        record_publish(directory, repo, login, branch, head, runner)
+        record_publish(directory, repo, login, branch, head, runner, check_origin=copy)
     finally:
         os.umask(previous)
     print("recorded")
     return 0
 
 
-def record_publish(directory: str, repo: str, login: str, branch: str, head: str, runner) -> None:
+def record_publish(
+    directory: str,
+    repo: str,
+    login: str,
+    branch: str,
+    head: str,
+    runner,
+    check_origin: bool = False,
+) -> None:
+    """`check_origin` is for a copy, whose folder name does not say its repository."""
     git_dir = os.path.join(directory, ".git")
     with held_directory(directory, directory) as clone_fd:
         if clone_fd is None:
@@ -1869,6 +2048,10 @@ def record_publish(directory: str, repo: str, login: str, branch: str, head: str
             url = f"https://github.com/{login}/{repo.split('/')[1]}"
             with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
                 settings = read_settings(git_fd, git_dir)
+                if check_origin:
+                    origin = (origin_url(settings) or "").lower().removesuffix(".git")
+                    if origin != f"https://github.com/{repo}".lower():
+                        raise Failure("the copy is not a clone of that repository")
 
                 def set_config(key: str, value: str) -> None:
                     # Only this file, with no include followed, through the folder
@@ -2049,7 +2232,14 @@ def chat_socket():
         os.close(fd)
 
 
-def exec_chat_runner(directory: str | None, name: str, *, arena: bool = False, scratch: bool = False) -> None:
+def exec_chat_runner(
+    directory: str | None,
+    name: str,
+    *,
+    arena: bool = False,
+    scratch: bool = False,
+    general: bool = False,
+) -> None:
     """Relay Holt's pipes to the chat broker, which starts the runner and ends its whole
     process group when this connection closes. Nothing is run here.
     """
@@ -2059,6 +2249,8 @@ def exec_chat_runner(directory: str | None, name: str, *, arena: bool = False, s
         header = {"session_id": name, "scratch": True}
     else:
         header = {"session_id": name, "dir": directory}
+        if general:
+            header["general"] = True
     with chat_socket() as sock:
         sock.sendall((json.dumps(header) + "\n").encode())
         with selectors.DefaultSelector() as sel:
@@ -2080,8 +2272,9 @@ def exec_chat_runner(directory: str | None, name: str, *, arena: bool = False, s
 
 
 def cmd_chat_start(args: list[str], runner, root: str) -> int:
-    if len(args) != 2:
-        return fail("chat-start takes <name> <dir|--temporary>")
+    general = len(args) == 3 and args[2] == "--general"
+    if len(args) != 2 and not general:
+        return fail("chat-start takes <name> <dir|--temporary> [--general]")
     try:
         name = session_name(args[0])
         scratch = args[1] == f"{CHAT_SCRATCH_ROOT}/{name}"
@@ -2090,6 +2283,8 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
         )
     except ArgumentError as error:
         return fail(str(error))
+    if general and (scratch or directory is None):
+        return fail("--general is for a chat in a project folder")
     check_chat_runner()
     if directory is not None and not scratch:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -2103,7 +2298,7 @@ def cmd_chat_start(args: list[str], runner, root: str) -> int:
     if scratch:
         exec_chat_runner(directory, name, scratch=True)
     else:
-        exec_chat_runner(directory, name)
+        exec_chat_runner(directory, name, general=general)
     return 0
 
 
@@ -2561,6 +2756,9 @@ def cmd_chat_attachment(args: list[str], runner, root: str) -> int:
 COMMANDS = {
     "ping": cmd_ping,
     "clone": cmd_clone,
+    "clone-copy": cmd_clone_copy,
+    "project-create": cmd_project_create,
+    "folder-remove": cmd_folder_remove,
     "workspace-status": cmd_workspace_status,
     "start": cmd_start,
     "chat-start": cmd_chat_start,

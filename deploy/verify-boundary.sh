@@ -610,6 +610,13 @@ check_workspaces() {
   else
     fail "in the service sandbox agentctl works"
   fi
+  # An id that exists nowhere: an agentctl from before projects refuses it.
+  answer=$(holt_sandbox "$clones" sudo -n -u agent "$AGENTCTL" workspace-status copy-00000000 2>/dev/null || true)
+  if [[ $(jq -r '.exists' <<<"$answer" 2>/dev/null) == false ]]; then
+    pass "in the service sandbox agentctl reads separate copies"
+  else
+    fail "in the service sandbox agentctl reads separate copies (run provision.sh again)"
+  fi
   check_agent_writes "$clones"
 
   if ls "$clones" >/dev/null 2>&1; then

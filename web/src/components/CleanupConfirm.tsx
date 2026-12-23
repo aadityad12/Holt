@@ -4,6 +4,8 @@ import { useId, useState } from "react";
 export interface CleanupConfirmProps {
   /** The session's item key. Force clean up requires this exact text. */
   itemKey: string;
+  /** The session worked in a separate copy, which goes with it. */
+  separateCopy?: boolean;
   busy?: boolean;
   error?: string;
   taskKinds?: readonly string[];
@@ -21,6 +23,7 @@ type Asked = "clean" | "stop";
  */
 export function CleanupConfirm({
   itemKey,
+  separateCopy = false,
   busy = false,
   error,
   taskKinds = [],
@@ -47,8 +50,9 @@ export function CleanupConfirm({
     <div className="card cleanup-card">
       <h2>Clean up</h2>
       <p className="page-lead">
-        Clean up stops a finished session, keeps a redacted transcript, and leaves the clone and its
-        branches in place.
+        {separateCopy
+          ? "Clean up stops a finished session, keeps a redacted transcript, and deletes its separate copy. A copy with work that is not on GitHub is kept."
+          : "Clean up stops a finished session, keeps a redacted transcript, and leaves the clone and its branches in place."}
       </p>
       <fieldset disabled={busy}>
         <legend>Test result</legend>

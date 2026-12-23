@@ -2199,6 +2199,7 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 "dirty": False,
                 "dirty_paths": [],
                 "unpushed_branches": [],
+                "stashed": False,
                 "head": None,
                 "branch_heads": {},
                 "porcelain_sha256": None,
@@ -2225,6 +2226,7 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 "dirty": False,
                 "dirty_paths": [],
                 "unpushed_branches": [],
+                "stashed": False,
                 "branch_heads": {"main": head},
                 "default_branch": "main",
             },
@@ -3371,7 +3373,7 @@ sudo() {
           ;;
       esac
       case "$*" in
-        *"workspace-status holt-verify/not-cloned") printf '%s\n' "$SANDBOX_STATUS" ;;
+        *"workspace-status holt-verify/not-cloned" | *"workspace-status copy-00000000") printf '%s\n' "$SANDBOX_STATUS" ;;
         *) printf '%s\n' "$SANDBOX_SEEN" ;;
       esac
       ;;
@@ -3545,6 +3547,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
                 "PASS  in the service sandbox holt can list /nonexistent-holt",
                 "PASS  in the service sandbox holt cannot create files in /nonexistent-holt",
                 "PASS  in the service sandbox agentctl works",
+                "PASS  in the service sandbox agentctl reads separate copies",
                 "PASS  in a sandbox like the service's agent can create files in /nonexistent-holt",
                 "PASS  folders agent makes in /nonexistent-holt inherit the ACL for holt and contrib",
                 "PASS  files agent makes in /nonexistent-holt inherit read-only for holt and read-write for contrib",
@@ -3695,7 +3698,13 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
         self.assertEqual(self.failed(SANDBOX_SEEN="refused"), [listing])
         # A sandbox that did not start passes nothing.
         self.assertEqual(self.failed(SANDBOX_SEEN=""), [listing, writing])
-        self.assertEqual(self.failed(SANDBOX_STATUS=""), ["in the service sandbox agentctl works"])
+        self.assertEqual(
+            self.failed(SANDBOX_STATUS=""),
+            [
+                "in the service sandbox agentctl works",
+                "in the service sandbox agentctl reads separate copies (run provision.sh again)",
+            ],
+        )
         self.assertEqual(self.failed(HOLT_LS="2"), ["holt can list /nonexistent-holt"])
 
     def test_fails_on_a_wrong_wrapper_or_git_config(self) -> None:
@@ -3724,7 +3733,7 @@ class VerifyBoundaryWorkspacesTest(unittest.TestCase):
             )
             lines = run_workspace_checks(clones)
             self.assertEqual(lines[-1], f"PASS  git works for you in {clones}/o__r")
-            self.assertEqual(len(lines), 21, lines)
+            self.assertEqual(len(lines), 22, lines)
             refused = run_workspace_checks(
                 clones, GIT_REFUSAL="fatal: detected dubious ownership in repository"
             )
@@ -7065,7 +7074,7 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         calls: list[tuple] = []
         with (
             mock.patch.object(agentctl, "set_no_new_privs", lambda: calls.append(("no_new_privs",))),
-            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n: calls.append(("exec", d, n))),
+            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n, general=False: calls.append(("exec", d, n) + (("general",) if general else ()))),
         ):
             result = self.call(
                 ["chat-start", *(argv if argv is not None else [SESSION, self.root + "/o__r"])],
@@ -7078,6 +7087,15 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         # exec replaces the process, so a return here is the (fake) failure to exec.
         self.assertEqual((code, out, err), (0, "", ""))
         self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION)])
+
+    def test_general_marks_a_chat_in_a_project_folder_that_is_not_about_a_pick(self) -> None:
+        (code, _, err), calls = self.chat_start([SESSION, self.root + "/o__r", "--general"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION, "general")])
+        scratch = f"{agentctl.CHAT_SCRATCH_ROOT}/{SESSION}"
+        for folder in ("--temporary", scratch):
+            (code, _, _), calls = self.chat_start([SESSION, folder, "--general"])
+            self.assertEqual((code, calls), (2, []))
 
     def test_temporary_starts_the_broker_without_a_folder_and_records_none(self) -> None:
         (code, out, err), calls = self.chat_start([SESSION, "--temporary"])

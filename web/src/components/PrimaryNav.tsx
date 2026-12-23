@@ -24,7 +24,7 @@ interface NavPage {
   Icon: ComponentType;
   /** Shown in a phone's bar; the others are behind "More". */
   daily?: boolean;
-  /** Another page of this entry whose path does not start with `to`. */
+  /** Where other pages of this entry are, when their path does not start with `to`. */
   also?: string;
   /** Rendered by the server, so it needs a full page load. */
   external?: boolean;
@@ -36,7 +36,7 @@ function navPages(apps: readonly string[]): NavPage[] {
     { to: "/inbox", label: "Inbox", Icon: InboxIcon, daily: true },
     { to: "/", label: "Dashboard", Icon: DashboardIcon, daily: true },
     { to: "/picks", label: "Picks", Icon: PicksIcon, daily: true },
-    { to: "/work", label: "Work", Icon: WorkIcon, daily: true },
+    { to: "/work", label: "Work", Icon: WorkIcon, daily: true, also: "/projects" },
     { to: "/usage", label: "Usage", Icon: UsageIcon, also: "/evaluations" },
     { to: "/arena", label: "Arena", Icon: ArenaIcon },
     // Listed in /api/status only once Applier's migration has run.
@@ -70,7 +70,9 @@ function NavEntry({
     <NavLink
       to={to}
       end={to === "/"}
-      className={({ isActive }) => `${base}${isActive || pathname === also ? " active" : ""}`}
+      className={({ isActive }) =>
+        `${base}${isActive || (also !== undefined && pathname.startsWith(also)) ? " active" : ""}`
+      }
     >
       <Icon />
       <span>{label}</span>

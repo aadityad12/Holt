@@ -3,9 +3,10 @@ import {
   isInboxId,
   type ChatModelChoice,
   type ChatModelsResponse,
+  type SessionDto,
 } from "@holt/shared";
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiResponseError,
   fetchChatModels,
@@ -16,14 +17,37 @@ import {
 import { sessionWorkPath } from "../pick-helpers.js";
 import { AttachButton, AttachmentList, useAttachments } from "./AttachmentComposer.js";
 import { ModelPicker } from "./ModelPicker.js";
+import { ProjectChoice } from "./ProjectChoice.js";
+import { useProjects } from "../use-projects.js";
+
+const LAST_PROJECT = "holt-last-project";
+
+function lastProject(): string | null {
+  try {
+    return window.localStorage.getItem(LAST_PROJECT);
+  } catch {
+    return null;
+  }
+}
+
+function rememberProject(id: string | null): void {
+  try {
+    if (id === null) window.localStorage.removeItem(LAST_PROJECT);
+    else window.localStorage.setItem(LAST_PROJECT, id);
+  } catch {
+    // Private browsing: it is only a convenience.
+  }
+}
 
 export function NewChatPage({
   catalog,
+  sessions = [],
   onPreference,
   onStarted,
   onUnauthorized,
 }: {
   catalog: ChatModelsResponse | null;
+  sessions?: readonly SessionDto[];
   onPreference: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
@@ -44,6 +68,11 @@ export function NewChatPage({
   const input = useRef<HTMLTextAreaElement>(null);
   const request = useRef<{ id: string; key: string } | null>(null);
   const navigate = useNavigate();
+  const [search] = useSearchParams();
+  const { projects, failed: projectsFailed, put } = useProjects(onUnauthorized);
+  const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
+  const [adding, setAdding] = useState(false);
+  const project = projects?.find(({ id }) => id === projectId);
   const attachments = useAttachments({ disabled: busy, onUnauthorized });
 
   useEffect(() => input.current?.focus(), []);
@@ -77,6 +106,9 @@ export function NewChatPage({
   const canSubmit =
     !busy &&
     choice != null &&
+    // Not before it is known whether the project last used is still there.
+    (projects !== null || projectsFailed) &&
+    !adding &&
     !attachments.hasFailed &&
     (message.trim() !== "" || attachments.items.length > 0);
 
@@ -106,7 +138,7 @@ export function NewChatPage({
               setBusy(false);
               return;
             }
-            const requestKey = `${message}\0${uploaded.ids.join(",")}`;
+            const requestKey = `${message}\0${uploaded.ids.join(",")}\0${project?.id ?? ""}`;
             if (request.current?.key !== requestKey) {
               request.current = { id: crypto.randomUUID(), key: requestKey };
             }
@@ -118,6 +150,7 @@ export function NewChatPage({
                 effort: choice.effort ?? null,
                 message,
                 ...(uploaded.ids.length > 0 ? { attachment_ids: uploaded.ids } : {}),
+                ...(project === undefined ? {} : { project_id: project.id }),
               });
               if (inboxItemId.current !== undefined) {
                 await patchInboxItem(
@@ -143,6 +176,26 @@ export function NewChatPage({
           })();
         }}
       >
+        <ProjectChoice
+          projects={projectsFailed ? (projects ?? []) : projects}
+          chosen={project}
+          sessions={sessions}
+          disabled={busy}
+          adding={adding}
+          onAdding={setAdding}
+          onChoose={(id) => {
+            setProjectId(id);
+            rememberProject(id);
+          }}
+          onAdded={(added) => {
+            put(added);
+            setProjectId(added.id);
+            rememberProject(added.id);
+            setAdding(false);
+            input.current?.focus();
+          }}
+          onUnauthorized={onUnauthorized}
+        />
         <div
           className="chat-composer-box new-chat-composer"
           data-drag-over={attachments.dragOver ? "true" : undefined}
@@ -190,13 +243,20 @@ export function NewChatPage({
             </button>
           </div>
         </div>
+        {busy && project !== undefined && !attachments.hasUploading ? (
+          <p className="field-hint" role="status">
+            Preparing the project folder. This can take a few minutes the first time.
+          </p>
+        ) : null}
         {available === null && modelsError === "" ? <p role="status">Loading models…</p> : null}
         {available !== null && first === undefined ? (
           <p role="status">No chat provider is available.</p>
         ) : null}
-        {error || modelsError ? (
+        {error || modelsError || projectsFailed ? (
           <p className="error-text" role="alert">
-            {error || modelsError}
+            {error ||
+              modelsError ||
+              "Unable to load your projects. This chat will start without one."}
           </p>
         ) : null}
       </form>

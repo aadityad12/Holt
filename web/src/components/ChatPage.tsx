@@ -25,6 +25,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
+import { projectPagePath } from "../use-projects.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.js";
@@ -346,9 +347,19 @@ export function ChatPage({
                 <span>{itemKey.slice(itemKey.indexOf("/") + 1)}</span>
               </a>
             )}
+            {itemKey !== null || session?.project == null ? null : (
+              <Link to={projectPagePath(session.project.id)} className="chat-key">
+                <span>{session.project.name}</span>
+              </Link>
+            )}
             {session === null || session.mode === "draft" ? null : (
               <span className="chat-mode-tag">{session.mode}</span>
             )}
+            {session?.separate_copy === true ? (
+              <span className="chat-copy-label" title="Working in a separate copy">
+                Working in a separate copy
+              </span>
+            ) : null}
             {session?.experiment == null ? null : (
               <span className="chat-mode-tag" title={session.experiment.experiment_name}>
                 Arm {session.experiment.arm_slot === 0 ? "A" : "B"}
@@ -361,7 +372,7 @@ export function ChatPage({
           </p>
         </div>
         <Link
-          to="/new"
+          to={session?.project == null ? "/new" : `/new?project=${session.project.id}`}
           className="chat-icon-btn chat-new-link"
           aria-label="New chat"
           title="New chat"
@@ -522,6 +533,14 @@ export function ChatPage({
                 <dd data-testid="runtime">
                   <SessionRuntime session={session} />
                 </dd>
+                {session.project == null ? null : (
+                  <>
+                    <dt>Project</dt>
+                    <dd>
+                      <Link to={projectPagePath(session.project.id)}>{session.project.name}</Link>
+                    </dd>
+                  </>
+                )}
                 {session.experiment == null ? null : (
                   <>
                     <dt>Experiment</dt>
@@ -648,11 +667,20 @@ export function ChatPage({
           {itemKey === null ? (
             <div className="card">
               <h2>Archive chat</h2>
-              <p>The transcript will be available in History.</p>
+              <p>
+                The transcript will be available in History.
+                {session.project == null
+                  ? null
+                  : session.separate_copy === true
+                    ? " Its separate copy is deleted, unless it holds work that is not on GitHub."
+                    : " The project's folder is left as it is."}
+              </p>
               {cleanupError === "" ? null : (
                 <p role="alert" className="error-text">
                   {confirmFiles
-                    ? "This workspace contains files. Archiving will permanently delete them."
+                    ? session.project == null
+                      ? "This workspace contains files. Archiving will permanently delete them."
+                      : "This chat has attached files. Archiving will permanently delete them."
                     : cleanupError}
                 </p>
               )}
@@ -689,6 +717,7 @@ export function ChatPage({
             <CleanupConfirm
               key={session.id}
               itemKey={itemKey}
+              separateCopy={session.separate_copy === true}
               taskKinds={taskKinds}
               initialTaskKind={session.task_kind ?? ""}
               busy={busy}

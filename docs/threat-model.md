@@ -18,6 +18,16 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
   policy and managed guards with no Scout prompt or `OSS_*` variables. The
   opening message travels over the chat pipe, and only session IDs are used to
   identify general chat starts and title changes in the audit.
+- **Project folders and separate copies**. `agentctl` makes and deletes them as the
+  agent user, only directly in `/srv/agent/oss-contrib`, by a checked repository name
+  or an id Holt made, without following symlinks. It refuses to delete a folder a
+  chat holds, and needs the owner's confirmation for one with work that is only
+  there or that it cannot read. The database allows one active session per folder.
+  A plain chat in a project gets at least the limits of the `pair` or `own` mode its
+  repository has in the Scout data, and is refused while that data is unknown.
+  Project names are the owner's text and never reach a command line, a log or the
+  audit. All agent processes share one Unix user, so separate copies keep chats out of
+  each other's way but are not a security boundary between them.
 - **Chat attachments**. Owner uploads (`POST /api/chat/attachments`, behind
   tailnet identity, pairing cookie, full scope, exact `Origin`, and
   `application/octet-stream`) stream to `/var/lib/holt/uploads` (`0700` `holt`,

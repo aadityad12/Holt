@@ -217,14 +217,14 @@ describe("work sessions list (/work)", () => {
     const workNav = within(nav).getByRole("link", { name: /Work/ });
     expect(within(workNav).getByLabelText("2 active, 1 waiting for you").textContent).toBe("2");
 
-    // Active sessions section lists both active sessions with key, mode, provider, state, runtime, and links.
+    // The one waiting for the owner stands first, the other below it.
+    const waitingSection = screen.getByRole("region", { name: "Waiting for you" });
     const activeSection = screen.getByRole("region", { name: "Active sessions" });
-    const alphaLink = within(activeSection).getByRole("link", { name: "org/alpha#12" });
+    const alphaLink = within(waitingSection).getByRole("link", { name: "org/alpha#12" });
     expect(alphaLink.getAttribute("href")).toBe("/work/holt-1111aaaa");
-    expect(activeSection.textContent).toContain("Waiting for you");
-    expect(activeSection.textContent).toContain("pair");
-    expect(activeSection.textContent).toContain("claude");
-    expect(activeSection.textContent).toContain("2m 05s");
+    expect(waitingSection.textContent).toContain("pair");
+    expect(waitingSection.textContent).toContain("claude");
+    expect(waitingSection.textContent).toContain("2m 05s");
 
     const betaLink = within(activeSection).getByRole("link", { name: "org/beta#34" });
     expect(betaLink.getAttribute("href")).toBe("/work/holt-2222bbbb/chat");

@@ -48,6 +48,11 @@ export interface AuditCloneOptions {
    */
   expectedRepo?: string;
   /**
+   * The folder of a project with no repository. It need not be a clone or have
+   * an `origin`; everything else is checked as in one.
+   */
+  plain?: boolean;
+  /**
    * The path to open the clone by, such as a name in a folder the caller holds
    * open. Findings still name `dir`.
    */
@@ -1220,14 +1225,14 @@ class CloneScan {
     }
   }
 
-  /** The clone's own `.git`, which must be a plain folder. */
-  async topGit(root: Folder): Promise<void> {
+  /** The clone's own `.git`, which must be a plain folder. A `plain` project folder may have none. */
+  async topGit(root: Folder, plain: boolean): Promise<void> {
     const path = join(root.path, ".git");
     const found = await root.look(".git");
     if (found.state === "directory") {
-      await this.enter(root, ".git", (git) => this.gitDir([root, git], true));
+      await this.enter(root, ".git", (git) => this.gitDir([root, git], !plain));
     } else if (found.state === "missing") {
-      this.add("git_dir", path, "there is no .git folder here");
+      if (!plain) this.add("git_dir", path, "there is no .git folder here");
     } else if (found.state === "error") {
       this.unreadable(path, found.code);
     } else if (found.state === "symlink") {
@@ -1275,7 +1280,7 @@ export async function auditClone(
     return { findings: scan.findings };
   }
   try {
-    await scan.topGit(folder);
+    await scan.topGit(folder, options.plain === true);
     await scan.workTree([folder]);
   } finally {
     await folder.close();

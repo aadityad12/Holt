@@ -120,7 +120,7 @@ async function rig(options: RigOptions = {}): Promise<Rig> {
       clone: (repo) => clones.find((c) => c.repo.toLowerCase() === repo.toLowerCase()),
       clones: () => clones,
     },
-    sessionRepo: (id) => (id === SESSION ? clones[0]?.repo : undefined),
+    sessionFolder: (id) => (id === SESSION ? clones[0] : undefined),
     ...(options.audit === undefined ? {} : { audit: options.audit }),
     ...(options.now === undefined ? {} : { now: options.now }),
   });
