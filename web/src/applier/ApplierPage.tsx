@@ -91,7 +91,7 @@ function Loading({ error, retry }: { error: string; retry: () => void }) {
   return error ? (
     <div>
       <p role="alert">{error}</p>
-      <button className="btn" onClick={retry}>
+      <button className="btn-secondary" onClick={retry}>
         Retry
       </button>
     </div>
@@ -180,7 +180,7 @@ function Applications({ onUnauthorized }: AuthProps) {
             />
           </label>
           {error && <p role="alert">{error}</p>}
-          <button className="btn" disabled={saving}>
+          <button className="btn-primary" disabled={saving}>
             Create application
           </button>
         </form>
@@ -293,14 +293,14 @@ function Context({ onUnauthorized }: AuthProps) {
                 {removing === doc.name ? (
                   <span className="applier-actions">
                     <button
-                      className="btn"
+                      className="btn-secondary"
                       disabled={saving}
                       onClick={() => void removeFlagged(doc.name)}
                     >
                       Remove file
                     </button>
                     <button
-                      className="btn"
+                      className="btn-secondary"
                       disabled={saving}
                       onClick={() => setRemoving(undefined)}
                     >
@@ -309,7 +309,7 @@ function Context({ onUnauthorized }: AuthProps) {
                   </span>
                 ) : (
                   <button
-                    className="btn"
+                    className="btn-secondary"
                     disabled={saving}
                     aria-label={`Remove ${doc.name}`}
                     onClick={() => setRemoving(doc.name)}
@@ -321,7 +321,7 @@ function Context({ onUnauthorized }: AuthProps) {
             ) : (
               <li key={doc.name}>
                 <button
-                  className="btn"
+                  className="btn-secondary"
                   disabled={saving}
                   aria-pressed={editor?.name === doc.name && !editor.isNew}
                   onClick={() => select({ ...doc, isNew: false })}
@@ -333,7 +333,7 @@ function Context({ onUnauthorized }: AuthProps) {
           )}
         </ul>
         <button
-          className="btn"
+          className="btn-secondary"
           disabled={saving}
           onClick={() => select({ name: "", text: "", isNew: true })}
         >
@@ -376,12 +376,12 @@ function Context({ onUnauthorized }: AuthProps) {
               />
             </label>
             <div className="applier-actions">
-              <button className="btn" disabled={saving}>
+              <button className="btn-primary" disabled={saving}>
                 Save document
               </button>
               {!editor.isNew && (
                 <button
-                  className="btn"
+                  className="btn-secondary"
                   type="button"
                   disabled={saving}
                   onClick={() => setConfirmDelete(true)}
@@ -394,7 +394,7 @@ function Context({ onUnauthorized }: AuthProps) {
               <div className="applier-actions">
                 <span>Remove this file from the library?</span>
                 <button
-                  className="btn"
+                  className="btn-secondary"
                   type="button"
                   disabled={saving}
                   onClick={() => void change("DELETE")}
@@ -402,7 +402,7 @@ function Context({ onUnauthorized }: AuthProps) {
                   Remove file
                 </button>
                 <button
-                  className="btn"
+                  className="btn-secondary"
                   type="button"
                   disabled={saving}
                   onClick={() => setConfirmDelete(false)}
@@ -479,7 +479,7 @@ function DraftEditor({
             </label>
           ))}
           <button
-            className="btn"
+            className="btn-secondary"
             type="button"
             onClick={() =>
               setDraft({
@@ -494,7 +494,7 @@ function DraftEditor({
       ))}
       <div className="applier-actions">
         <button
-          className="btn"
+          className="btn-secondary"
           type="button"
           disabled={draft.choices.length >= 20}
           onClick={() =>
@@ -506,10 +506,10 @@ function DraftEditor({
         >
           Add choice
         </button>
-        <button className="btn" disabled={disabled}>
+        <button className="btn-secondary" disabled={disabled}>
           Save new version
         </button>
-        <button className="btn" type="button" disabled={disabled} onClick={close}>
+        <button className="btn-secondary" type="button" disabled={disabled} onClick={close}>
           Cancel edit
         </button>
       </div>
@@ -523,14 +523,14 @@ function Document({ title, children, path }: { title: string; children: string; 
       <div className="applier-actions">
         <h3>{title}</h3>
         <a
-          className="btn-link"
+          className="page-tab"
           href={`${path}/pdf`}
           aria-label={`Export ${title.toLowerCase()} as PDF`}
         >
           PDF
         </a>
         <a
-          className="btn-link"
+          className="page-tab"
           href={`${path}/md`}
           aria-label={`Export ${title.toLowerCase()} as Markdown`}
         >
@@ -743,7 +743,7 @@ function Application({ id, onUnauthorized }: AuthProps & { id: string }) {
             </label>
           )}
           <button
-            className="btn"
+            className="btn-secondary"
             disabled={busy || isEditing || current === "" || latestRun?.state === "running"}
             onClick={start}
           >
@@ -793,7 +793,7 @@ function Application({ id, onUnauthorized }: AuthProps & { id: string }) {
                   </select>
                 </label>
                 {!isEditing && (
-                  <button className="btn" onClick={() => setIsEditing(true)}>
+                  <button className="btn-secondary" onClick={() => setIsEditing(true)}>
                     Edit version
                   </button>
                 )}
@@ -862,12 +862,12 @@ function ApplicationRoute(props: AuthProps) {
 export function ApplierPage(props: AuthProps): ReactNode {
   return (
     <div className="applier-page">
-      <h1>Applier</h1>
-      <nav className="applier-actions" aria-label="Applier">
-        <NavLink to="/applier" end className="btn-link">
+      <h1 className="page-title">Applier</h1>
+      <nav className="page-tabs" aria-label="Applier">
+        <NavLink to="/applier" end className="page-tab">
           Applications
         </NavLink>
-        <NavLink to="/applier/context" className="btn-link">
+        <NavLink to="/applier/context" className="page-tab">
           Context library
         </NavLink>
       </nav>

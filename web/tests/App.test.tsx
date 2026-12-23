@@ -55,7 +55,7 @@ describe("App shell layout, routing, and styles", () => {
     expect(html).toContain("Dashboard");
     expect(html).toContain("Picks");
     expect(html).toContain("Work");
-    expect(html).toContain('<a href="/audit" class="nav-item">Audit</a>');
+    expect(html).toMatch(/<a href="\/audit" class="nav-item[^"]*">.*?<span>Audit<\/span><\/a>/);
   });
 
   it("routes /, /picks, /work, /work/:id, and fallback * (no client /pair route)", async () => {
