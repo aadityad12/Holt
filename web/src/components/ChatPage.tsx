@@ -342,6 +342,11 @@ export function ChatPage({
             {session === null || session.mode === "draft" ? null : (
               <span className="chat-mode-tag">{session.mode}</span>
             )}
+            {session?.experiment == null ? null : (
+              <span className="chat-mode-tag" title={session.experiment.experiment_name}>
+                Arm {session.experiment.arm_slot === 0 ? "A" : "B"}
+              </span>
+            )}
             <span className="chat-state" data-kind={kind} role="status">
               <span className="chat-state-dot" aria-hidden="true" />
               {state}
@@ -482,6 +487,17 @@ export function ChatPage({
                 <dd data-testid="runtime">
                   <SessionRuntime session={session} />
                 </dd>
+                {session.experiment == null ? null : (
+                  <>
+                    <dt>Experiment</dt>
+                    <dd data-testid="session-experiment">
+                      {session.experiment.experiment_name} · Arm{" "}
+                      {session.experiment.arm_slot === 0 ? "A" : "B"} ({session.experiment.provider}
+                      {session.experiment.model === null ? "" : ` / ${session.experiment.model}`})
+                      {session.experiment.setting_changed ? " · excluded (settings changed)" : ""}
+                    </dd>
+                  </>
+                )}
                 {usage === null ? null : (
                   <>
                     <dt>Usage</dt>
@@ -595,6 +611,7 @@ export function ChatPage({
             key={session.id}
             itemKey={session.key}
             taskKinds={taskKinds}
+            initialTaskKind={session.task_kind ?? ""}
             busy={busy}
             error={cleanupError}
             onCleanup={(body) => {

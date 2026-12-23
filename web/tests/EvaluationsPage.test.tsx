@@ -57,3 +57,141 @@ it("switches the grouping, rebuilds through the owner API, and links to the CSV"
     expect.objectContaining({ method: "POST" }),
   );
 });
+
+it("lists, creates, stops experiments and links to private and public reports", async () => {
+  const experiment: {
+    id: number;
+    name: string;
+    variable: "model";
+    task_kind: string;
+    seed: number;
+    status: "running" | "stopped";
+    created_at: string;
+    stopped_at: string | null;
+    arms: readonly [
+      {
+        id: number;
+        slot: 0;
+        provider: string;
+        model: string;
+        assigned: number;
+        included: number;
+        excluded: number;
+      },
+      {
+        id: number;
+        slot: 1;
+        provider: string;
+        model: string;
+        assigned: number;
+        included: number;
+        excluded: number;
+      },
+    ];
+    skipped: number;
+  } = {
+    id: 3,
+    name: "Sonnet vs Opus on docs",
+    variable: "model",
+    task_kind: "docs",
+    seed: 1234,
+    status: "running",
+    created_at: "2026-12-20T00:00:00.000Z",
+    stopped_at: null,
+    arms: [
+      {
+        id: 10,
+        slot: 0,
+        provider: "claude",
+        model: "sonnet",
+        assigned: 4,
+        included: 4,
+        excluded: 0,
+      },
+      {
+        id: 11,
+        slot: 1,
+        provider: "claude",
+        model: "opus",
+        assigned: 4,
+        included: 3,
+        excluded: 1,
+      },
+    ],
+    skipped: 1,
+  };
+  const chatModels = {
+    providers: [
+      {
+        provider: "claude",
+        label: "Claude",
+        models: [
+          { id: "sonnet", display_name: "Sonnet", supported_efforts: ["low", "medium", "high"] },
+          { id: "opus", display_name: "Opus", supported_efforts: ["low", "medium", "high"] },
+        ],
+        default_model: "sonnet",
+        default_effort: null,
+        source: "default",
+      },
+    ],
+    last_choice: null,
+  };
+  let experimentsList = [experiment];
+  const calls: { url: string; method: string; body?: unknown }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string, init?: RequestInit) => {
+      const method = (init?.method ?? "GET").toUpperCase();
+      const body = init?.body ? (JSON.parse(String(init.body)) as unknown) : undefined;
+      calls.push({ url: input, method, body });
+      if (input === "/api/evaluations") return Response.json(EVALUATIONS);
+      if (input === "/api/chat/models") return Response.json(chatModels);
+      if (input === "/api/evaluations/experiments" && method === "GET") {
+        return Response.json({ experiments: experimentsList, task_kinds: ["docs", "bugfix"] });
+      }
+      if (input === "/api/evaluations/experiments" && method === "POST") {
+        const next = { ...experiment, id: 4, name: "New test" };
+        experimentsList = [next, ...experimentsList];
+        return Response.json({ experiment: next }, { status: 201 });
+      }
+      if (input === "/api/evaluations/experiments/3/stop" && method === "POST") {
+        experimentsList = experimentsList.map((e) =>
+          e.id === 3
+            ? { ...e, status: "stopped" as const, stopped_at: "2026-12-21T00:00:00.000Z" }
+            : e,
+        );
+        return Response.json({ experiment: experimentsList.find((e) => e.id === 3) });
+      }
+      return Response.json({ error: "not found" }, { status: 404 });
+    }),
+  );
+
+  render(
+    <MemoryRouter initialEntries={["/evaluations"]}>
+      <EvaluationsPage onUnauthorized={vi.fn()} />
+    </MemoryRouter>,
+  );
+
+  expect(await screen.findByText("Sonnet vs Opus on docs")).toBeDefined();
+  expect(screen.getByText(/1 excluded/)).toBeDefined();
+  expect(screen.getByText(/1 skipped/)).toBeDefined();
+  expect(screen.getByRole("link", { name: "Download report" }).getAttribute("href")).toBe(
+    "/api/evaluations/report.md?experiment=3",
+  );
+  expect(screen.getByRole("link", { name: "Public report" }).getAttribute("href")).toBe(
+    "/api/evaluations/report.md?experiment=3&public=1",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "New experiment" }));
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New test" } });
+  fireEvent.click(screen.getByRole("button", { name: "Start experiment" }));
+  expect(await screen.findByText("New test")).toBeDefined();
+  expect(calls.some((c) => c.url === "/api/evaluations/experiments" && c.method === "POST")).toBe(
+    true,
+  );
+
+  const stopButtons = screen.getAllByRole("button", { name: "Stop" });
+  fireEvent.click(stopButtons[stopButtons.length - 1]!);
+  await screen.findByText("Stopped");
+  expect(calls.some((c) => c.url === "/api/evaluations/experiments/3/stop")).toBe(true);
+});

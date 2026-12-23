@@ -169,13 +169,17 @@ export function rebuildOutcomes(
       SELECT h.session_id, h.key, h.mode, h.provider, h.started_at, h.ended_at, h.tests_result, h.task_kind
       FROM session_history h
       UNION ALL
-      SELECT s.id, s.key, s.mode, s.provider, s.started_at, s.ended_at, 'unknown', NULL
+      SELECT s.id, s.key, s.mode, s.provider, s.started_at, s.ended_at, 'unknown', s.task_kind
       FROM agent_sessions s
       WHERE s.status IN ('ended', 'exited')
         AND NOT EXISTS (SELECT 1 FROM session_history h WHERE h.session_id = s.id)
     `,
       )
       .all() as FinishedSession[];
+    const assignments = db
+      .prepare("SELECT session_id, experiment_id, arm_id FROM experiment_assignments")
+      .all() as { session_id: string; experiment_id: number; arm_id: number }[];
+    const assignmentBySession = new Map(assignments.map((row) => [row.session_id, row]));
 
     db.prepare("DELETE FROM session_outcomes").run();
     const insert = db.prepare(`
@@ -183,12 +187,12 @@ export function rebuildOutcomes(
         session_id, key, mode, provider, model, model_mixed, task_kind, context_mode, tests_result,
         input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, duration_seconds,
         waiting_minutes, approvals, denials, pr_key, pr_opened, pr_status, days_to_merge,
-        changes_requested, review_rounds
+        changes_requested, review_rounds, experiment_id, experiment_arm_id
       ) VALUES (
         @session_id, @key, @mode, @provider, @model, @model_mixed, @task_kind, @context_mode, @tests_result,
         @input_tokens, @output_tokens, @cache_read_tokens, @cache_write_tokens, @cost_usd, @duration_seconds,
         @waiting_minutes, @approvals, @denials, @pr_key, @pr_opened, @pr_status, @days_to_merge,
-        @changes_requested, @review_rounds
+        @changes_requested, @review_rounds, @experiment_id, @experiment_arm_id
       )
     `);
     for (const session of sessions) {
@@ -200,6 +204,7 @@ export function rebuildOutcomes(
           ? undefined
           : (reviews.get(link) as Pick<SessionOutcome, "review_rounds" | "changes_requested">);
       const decision = decisionsBySession.get(id);
+      const assignment = assignmentBySession.get(id);
       const mergeMs = pr?.status === "merged" ? elapsed(pr.createdAt, pr.mergedAt) : null;
       const durationMs = elapsed(session.started_at, session.ended_at);
       const parsed = sessionOutcome.safeParse({
@@ -220,6 +225,8 @@ export function rebuildOutcomes(
         days_to_merge: mergeMs === null ? null : mergeMs / 86_400_000,
         changes_requested: review?.changes_requested ?? null,
         review_rounds: review?.review_rounds ?? null,
+        experiment_id: assignment?.experiment_id ?? null,
+        experiment_arm_id: assignment?.arm_id ?? null,
       });
       if (parsed.success) insert.run(parsed.data);
     }

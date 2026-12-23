@@ -47,6 +47,7 @@ import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { PrivateDocumentSessions } from "./sessions/private-documents.js";
 import { describeProvider, loadProviders } from "./sessions/providers.js";
+import { listRunningExperiments, markExperimentSettingChanged } from "./eval/experiments.js";
 import { rebuildOutcomes } from "./eval/outcomes.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
 import { HistoryStore } from "./sessions/history.js";
@@ -527,6 +528,9 @@ export async function startServer(
       audit,
       approvals,
       models: chatModels,
+      onModelChange: (sessionId) => {
+        markExperimentSettingChanged(usageDb, sessionId);
+      },
       sessions: {
         get: (id) => sessions.get(id),
         attachViewer: (id, viewer) => sessions.attachViewer(id, viewer),
@@ -541,6 +545,7 @@ export async function startServer(
       runner: sessionRunner,
       chat,
       chatModels,
+      taskKinds: config.evaluations.task_kinds,
       documentRunCount: () => documentSessions.activeCount(),
       approvals,
       workspaces,
@@ -713,6 +718,7 @@ export async function startServer(
         cleanup,
         history,
         evaluationTaskKinds: config.evaluations.task_kinds,
+        runningExperiments: () => listRunningExperiments(usageDb),
       },
       chat: { service: chat },
       approvals: { service: approvals, sessionExists: (id) => sessions.get(id) !== undefined },
@@ -729,6 +735,9 @@ export async function startServer(
       evaluations: {
         db,
         audit,
+        catalog: priceCatalog,
+        chatModels,
+        taskKinds: config.evaluations.task_kinds,
         rebuild: () =>
           rebuildOutcomes(evaluationDb, priceCatalog, scoutSync.evaluationSnapshot?.()),
       },

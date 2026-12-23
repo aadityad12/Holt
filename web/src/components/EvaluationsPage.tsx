@@ -1,6 +1,18 @@
-import type { EvaluationGroup, EvaluationsResponse } from "@holt/shared";
+import type {
+  ChatProviderModelsDto,
+  EvaluationGroup,
+  EvaluationsResponse,
+  ExperimentsResponse,
+} from "@holt/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { fetchEvaluations, rebuildEvaluations, UnauthorizedError } from "../api.js";
+import {
+  fetchChatModels,
+  fetchEvaluations,
+  fetchExperiments,
+  rebuildEvaluations,
+  UnauthorizedError,
+} from "../api.js";
+import { ExperimentsSection } from "./ExperimentsSection.js";
 import { UsageNav } from "./UsageNav.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
 
@@ -112,11 +124,26 @@ function EvaluationRow({
 
 export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [data, setData] = useState<EvaluationsResponse | null>(null);
+  const [experiments, setExperiments] = useState<ExperimentsResponse | null>(null);
+  const [providers, setProviders] = useState<readonly ChatProviderModelsDto[]>([]);
   const [split, setSplit] = useState(false);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [updated, setUpdated] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
+  const experimentsRequest = useRef<AbortController | undefined>(undefined);
+
+  const loadExperiments = useCallback(() => {
+    experimentsRequest.current?.abort();
+    const controller = new AbortController();
+    experimentsRequest.current = controller;
+    void fetchExperiments({ signal: controller.signal, onUnauthorized }).then(
+      (body) => {
+        if (!controller.signal.aborted) setExperiments(body);
+      },
+      () => undefined,
+    );
+  }, [onUnauthorized]);
 
   const load = useCallback(
     (rebuild: boolean) => {
@@ -133,6 +160,7 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
           setData(body);
           setBusy(false);
           setUpdated(rebuild);
+          if (rebuild && experiments !== null) loadExperiments();
         },
         (err: unknown) => {
           if (controller.signal.aborted) return;
@@ -143,13 +171,25 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
         },
       );
     },
-    [onUnauthorized],
+    [experiments, loadExperiments, onUnauthorized],
   );
 
   useEffect(() => {
+    const modelsController = new AbortController();
     load(false);
-    return () => request.current?.abort();
-  }, [load]);
+    loadExperiments();
+    void fetchChatModels({ signal: modelsController.signal, onUnauthorized }).then(
+      (body) => {
+        if (!modelsController.signal.aborted) setProviders(body.providers);
+      },
+      () => undefined,
+    );
+    return () => {
+      request.current?.abort();
+      experimentsRequest.current?.abort();
+      modelsController.abort();
+    };
+  }, [load, loadExperiments, onUnauthorized]);
 
   const rows = split ? data?.by_mode_and_task_kind : data?.by_model;
   return (
@@ -266,6 +306,15 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
           </p>
         </div>
       </div>
+      {experiments !== null && (
+        <ExperimentsSection
+          experiments={experiments.experiments}
+          taskKinds={experiments.task_kinds}
+          providers={providers}
+          onChanged={loadExperiments}
+          onUnauthorized={onUnauthorized}
+        />
+      )}
     </section>
   );
 }

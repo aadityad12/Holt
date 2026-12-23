@@ -74,6 +74,7 @@ export interface PicksListProps {
     provider: string,
     signal: AbortSignal,
     kind?: "terminal" | "chat",
+    options?: { task_kind?: string; skip_experiment?: boolean },
   ) => ReturnType<typeof postSession>;
 }
 
@@ -163,9 +164,12 @@ function PickCard({
   const navigate = useNavigate();
   const titleId = useId();
   const detailsId = useId();
+  const taskKindId = useId();
   const [expanded, setExpanded] = useState(false);
   const [expandedState, setExpandedState] = useState<ExpandedState | null>(null);
   const [skipConfirm, setSkipConfirm] = useState(false);
+  const [taskKind, setTaskKind] = useState("");
+  const [skipExperiment, setSkipExperiment] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -219,6 +223,12 @@ function PickCard({
   const showLater = actionAllowed("later", enabledActions) && canLaterOrSkip(status);
   const showSkip = actionAllowed("skip", enabledActions) && canLaterOrSkip(status);
   const showWork = activeSession === undefined && canStartWork(status, mode, enabledActions);
+  const taskKinds = sessions?.evaluation_task_kinds ?? [];
+  const chosenTaskKind = taskKinds.includes(taskKind) ? taskKind : "";
+  const matchingExperiment =
+    chosenTaskKind === ""
+      ? undefined
+      : sessions?.running_experiments?.find((exp) => exp.task_kind === chosenTaskKind);
   const providerNote =
     mode !== undefined ? unavailableProviderNote(mode, sessions, sessionsError) : undefined;
 
@@ -330,19 +340,36 @@ function PickCard({
       setBusy(true);
       setActionError(null);
       try {
+        const extra =
+          chosenTaskKind === ""
+            ? undefined
+            : {
+                task_kind: chosenTaskKind,
+                ...(matchingExperiment !== undefined && skipExperiment
+                  ? { skip_experiment: true }
+                  : {}),
+              };
         const runner =
           onStartWork ??
-          ((key, prov, signal, startKind) =>
+          ((key, prov, signal, startKind, startExtra) =>
             postSession(
               startKind === "chat"
-                ? { key, provider: prov, kind: "chat" }
-                : { key, provider: prov },
+                ? { key, provider: prov, kind: "chat", ...startExtra }
+                : {
+                    key,
+                    provider: prov,
+                    ...(startExtra?.task_kind ? { task_kind: startExtra.task_kind } : {}),
+                  },
               { signal },
             ));
         const outcome =
           kind === "chat"
-            ? await runner(item.key, chosen.name, controller.signal, "chat")
-            : await runner(item.key, chosen.name, controller.signal);
+            ? extra === undefined
+              ? await runner(item.key, chosen.name, controller.signal, "chat")
+              : await runner(item.key, chosen.name, controller.signal, "chat", extra)
+            : extra === undefined
+              ? await runner(item.key, chosen.name, controller.signal)
+              : await runner(item.key, chosen.name, controller.signal, undefined, extra);
         if (controller.signal.aborted || !mountedRef.current) {
           return;
         }
@@ -385,13 +412,16 @@ function PickCard({
     [
       activeSession,
       chatProvider,
+      chosenTaskKind,
       item.key,
       item.slug,
+      matchingExperiment,
       mode,
       navigate,
       onStartWork,
       onUnauthorized,
       provider,
+      skipExperiment,
     ],
   );
 
@@ -533,6 +563,42 @@ function PickCard({
         <p className="error-text" role="alert">
           {actionError}
         </p>
+      ) : null}
+
+      {showWork && mode !== undefined && chatProvider !== undefined && taskKinds.length > 0 ? (
+        <div className="pick-task-kind">
+          <label className="pick-task-kind-label" htmlFor={taskKindId}>
+            Task kind
+          </label>
+          <select
+            id={taskKindId}
+            className="pick-task-kind-select"
+            value={chosenTaskKind}
+            disabled={buttonsLocked}
+            onChange={(event) => {
+              setTaskKind(event.target.value);
+              setSkipExperiment(false);
+            }}
+          >
+            <option value="">Optional</option>
+            {taskKinds.map((kind) => (
+              <option key={kind} value={kind}>
+                {kind}
+              </option>
+            ))}
+          </select>
+          {matchingExperiment !== undefined ? (
+            <label className="pick-experiment-skip">
+              <input
+                type="checkbox"
+                checked={skipExperiment}
+                disabled={buttonsLocked}
+                onChange={(event) => setSkipExperiment(event.target.checked)}
+              />
+              <span>Skip A/B ({matchingExperiment.name})</span>
+            </label>
+          ) : null}
+        </div>
       ) : null}
 
       <div className="feed-actions pick-actions">
