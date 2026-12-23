@@ -21,7 +21,8 @@ import {
 } from "../limits/store.js";
 import { redactText } from "../redact.js";
 import { isAgentSocketRequest } from "../sessions/channel.js";
-import { MAX_USAGE_TS_MS } from "./ingest.js";
+import { MAX_USAGE_TS_MS, type UsageIngestSummary } from "./ingest.js";
+import { registerUsagePushApi } from "./push.js";
 import { isValidIsoDate, type PriceCatalog } from "./prices.js";
 import {
   buildUsageCsv,
@@ -37,6 +38,8 @@ export interface UsageServices {
   audit: AuditFn;
   now?: () => number;
   onLimits?: (snapshots: readonly LimitSnapshot[]) => void;
+  /** Told about usage rows a paired device pushed (#36), for the metrics. */
+  onIngest?: (summary: UsageIngestSummary) => void;
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
 
@@ -147,6 +150,16 @@ export function registerUsageApi(api: FastifyInstance, options: UsageRouteOption
     return undefined;
   };
   const hooks = [refuseForeignOrigin(options.publicOrigin), refuseAgentRead];
+
+  registerUsagePushApi(api, {
+    db: options.db,
+    catalog: options.catalog,
+    audit: options.audit,
+    now,
+    ownerHooks: hooks,
+    ...(options.onLimits === undefined ? {} : { onLimits: options.onLimits }),
+    ...(options.onIngest === undefined ? {} : { onIngest: options.onIngest }),
+  });
 
   api.get("/usage/limits", { onRequest: hooks }, async (_request, reply) => {
     reply.header("cache-control", "no-store");

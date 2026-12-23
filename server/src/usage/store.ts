@@ -41,7 +41,7 @@ export function prepareUsageUpsert(db: Db, catalog: PriceCatalog) {
       "ts, provider, model, session_id, source, native_session_id, dedupe_id, service_tier, " +
       "input_tokens, cache_read_tokens, cache_write_5m_tokens, cache_write_1h_tokens, " +
       "output_tokens, reasoning_tokens, web_search_requests, cache_split_assumed, parser_version, app" +
-      ") VALUES (@ts, @provider, @model, @sessionId, 'box', @native_session_id, @dedupe_id, " +
+      ") VALUES (@ts, @provider, @model, @sessionId, @source, @native_session_id, @dedupe_id, " +
       "@service_tier, @input_tokens, @cache_read_tokens, @cache_write_5m_tokens, @cache_write_1h_tokens, " +
       "@output_tokens, @reasoning_tokens, @web_search_requests, @cache_split_assumed, @parser_version, @app) " +
       "ON CONFLICT (provider, dedupe_id) DO UPDATE SET " +
@@ -68,6 +68,8 @@ export function prepareUsageUpsert(db: Db, catalog: PriceCatalog) {
     rec: ExtractedUsageRecord,
     sessionId: string | null,
     app: string | null = null,
+    /** Who logged the usage: `box`, or a paired device's label. Kept from the first insert. */
+    source = "box",
   ): UsageIngestEventDelta | undefined => {
     const existing = selectExisting.get(rec.provider, rec.dedupe_id) as
       ExistingEventRow | undefined;
@@ -75,6 +77,7 @@ export function prepareUsageUpsert(db: Db, catalog: PriceCatalog) {
       ...rec,
       sessionId,
       app,
+      source,
       cache_split_assumed: Number(rec.cache_split_assumed),
     });
     if (result.changes === 0) {

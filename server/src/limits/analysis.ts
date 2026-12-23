@@ -15,6 +15,7 @@ import {
   type LimitWindowView,
 } from "@holt/shared";
 import type { Db } from "../db.js";
+import { listUsageDevices } from "../usage/push.js";
 import { priceForRecord, type PriceCatalog, type UsageCostInput } from "../usage/prices.js";
 import { utcMonthKey } from "../usage/store.js";
 import { latestLimit, limitSettings, type LimitSnapshot } from "./store.js";
@@ -467,6 +468,7 @@ function windowView(
   provider: LimitProvider,
   window: LimitWindow,
   now: number,
+  allDevicesRecent = false,
 ): LimitWindowView {
   const snapshot = latestLimit(db, provider, window);
   const reset = snapshot === undefined ? null : snapshot.resets_at * 1_000;
@@ -495,7 +497,7 @@ function windowView(
     cumulative_usage: end > start ? cumulative(rows, start, end) : [],
     usage: summarize(rows),
     runway_at: active ? projectRunway(readings, now, end) : null,
-    ...analyzeCompletedWindows(db, catalog, provider, window, now),
+    ...analyzeCompletedWindows(db, catalog, provider, window, now, allDevicesRecent),
   };
 }
 
@@ -565,11 +567,31 @@ export function queryMonthlyValue(
   };
 }
 
+/**
+ * The devices that push usage (#36), and whether every one of them pushed
+ * recently. A revoked device counts only while its last push is recent. With no such device Holt can't tell whether usage happened
+ * elsewhere, so the answer is false.
+ */
+function pushDevices(db: Db, now: number): NonNullable<LimitsResponse["devices"]> {
+  return listUsageDevices(db, now)
+    .devices.filter((device) => !(device.revoked && device.stale))
+    .map((device) => ({
+      label: device.label,
+      last_push_at: device.last_push_at,
+      recent: !device.stale,
+    }));
+}
+
 export function queryLimits(db: Db, catalog: PriceCatalog, now: number): LimitsResponse {
+  const devices = pushDevices(db, now);
+  const allDevicesRecent = devices.length > 0 && devices.every((device) => device.recent);
   return {
     windows: LIMIT_PROVIDERS.flatMap((provider) =>
-      LIMIT_WINDOWS.map((window) => windowView(db, catalog, provider, window, now)),
+      LIMIT_WINDOWS.map((window) =>
+        windowView(db, catalog, provider, window, now, allDevicesRecent),
+      ),
     ),
+    devices,
     settings: LIMIT_PROVIDERS.flatMap((provider) =>
       LIMIT_WINDOWS.map((window) => limitSettings(db, provider, window)),
     ),

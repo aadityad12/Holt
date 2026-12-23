@@ -113,17 +113,36 @@ function BurnChart({ view, unit }: { view: LimitWindowView; unit: UsageUnit }) {
   );
 }
 
-function OnePercentEstimate({ estimate }: { estimate: LimitEstimate }) {
+const MINI_PC_ONLY = "mini PC only";
+
+/**
+ * Whose logs Holt's usage numbers cover: the mini PC, and each device that
+ * pushed its usage recently (#36). "mini PC only" until one has.
+ */
+export function coverageLabel(devices: LimitsResponse["devices"]): string {
+  const recent = (devices ?? []).filter((device) => device.recent).map((device) => device.label);
+  return recent.length === 0 ? MINI_PC_ONLY : `mini PC and ${recent.join(", ")}`;
+}
+
+function OnePercentEstimate({
+  estimate,
+  coverage = MINI_PC_ONLY,
+}: {
+  estimate: LimitEstimate;
+  coverage?: string;
+}) {
   return (
     <section className="limit-subsection">
       <h4>Usage per 1% of the cap</h4>
       {estimate.tokens === null && estimate.dollars === null ? (
-        <p>Not enough data. {estimate.windows.length} qualifying windows · mini PC only</p>
+        <p>
+          Not enough data. {estimate.windows.length} qualifying windows · {coverage}
+        </p>
       ) : (
         <>
           <p>
-            {estimate.confidence} confidence · {estimate.windows.length} qualifying windows · mini
-            PC only
+            {estimate.confidence} confidence · {estimate.windows.length} qualifying windows ·{" "}
+            {coverage}
           </p>
           {estimate.tokens !== null && (
             <p>
@@ -172,10 +191,12 @@ export function LimitWindowCard({
   view,
   unit,
   children,
+  coverage = MINI_PC_ONLY,
 }: {
   view: LimitWindowView;
   unit: UsageUnit;
   children?: ReactNode;
+  coverage?: string;
 }) {
   const { latest, usage } = view;
   const heading = `limit-${view.provider}-${view.window}`;
@@ -214,15 +235,16 @@ export function LimitWindowCard({
         {" · "}
         {formatCostUsd(usage.cost_usd)} API-equivalent
         {usage.unpriced > 0 && ` · ${usage.unpriced} unpriced messages`}
-        {" · mini PC only"}
+        {` · ${coverage}`}
       </p>
       <BurnChart view={view} unit={unit} />
-      <OnePercentEstimate estimate={view.estimate} />
+      <OnePercentEstimate estimate={view.estimate} coverage={coverage} />
       <section className="limit-subsection">
         <h4>Which model goes furthest</h4>
         <p className="usage-section-note">
-          Mini PC only. Median usage scaled to 100% in windows where the model accounted for at
-          least {LIMIT_RULES.modelShare * 100}% of the API-equivalent dollars.
+          {coverage.charAt(0).toUpperCase() + coverage.slice(1)}. Median usage scaled to 100% in
+          windows where the model accounted for at least {LIMIT_RULES.modelShare * 100}% of the
+          API-equivalent dollars.
         </p>
         {view.models.length === 0 ? (
           <p>No models with logged usage.</p>
@@ -262,7 +284,13 @@ export function LimitWindowCard({
   );
 }
 
-function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
+function MonthlyValue({
+  monthly,
+  coverage,
+}: {
+  monthly: LimitsResponse["monthly"];
+  coverage: string;
+}) {
   const ratio = (value: number | null) =>
     value === null ? "—" : `${formatPercent.format(value)}×`;
   const cells = (value: LimitMonthlyValue) => (
@@ -281,7 +309,9 @@ function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
   return (
     <section className="limit-card">
       <h2>Subscription value</h2>
-      <p className="usage-meta">{monthly.month} · UTC calendar month · mini PC only</p>
+      <p className="usage-meta">
+        {monthly.month} · UTC calendar month · {coverage}
+      </p>
       <div className="usage-table-wrap">
         <table className="usage-table">
           <thead>
@@ -566,6 +596,7 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     };
   }, [onUnauthorized, revision]);
 
+  const coverage = coverageLabel(data?.devices);
   const save: Save = async (change) => {
     const result = await saveLimit(change, { onUnauthorized });
     setRevision((last) => last + 1);
@@ -579,7 +610,7 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       <UsageNav />
       <p className="page-lead">
         Provider readings cover the subscription across devices. Holt’s usage and dollar estimates
-        are mini PC only.
+        are {coverage}.
       </p>
       {error && <p role="alert">Unable to load subscription limits.</p>}
       {data === null && !error && <p role="status">Loading subscription limits…</p>}
@@ -615,13 +646,13 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                   (item) => item.provider === provider && item.window === view.window,
                 );
                 return (
-                  <LimitWindowCard key={view.window} view={view} unit={unit}>
+                  <LimitWindowCard key={view.window} view={view} unit={unit} coverage={coverage}>
                     {settings !== undefined && <AlertForm settings={settings} save={save} />}
                   </LimitWindowCard>
                 );
               })}
           </div>
-          <MonthlyValue monthly={data.monthly} />
+          <MonthlyValue monthly={data.monthly} coverage={coverage} />
           <SnapshotForm key={`${provider}-snapshot`} save={save} provider={provider} />
           <PlanForm key={`${provider}-plan`} save={save} provider={provider} />
         </>

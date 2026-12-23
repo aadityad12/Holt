@@ -743,7 +743,15 @@ export async function startServer(
       metrics: { registry: metrics.registry },
       ownerShell,
       publish,
-      usage: { db, catalog: priceCatalog, audit, onLimits: limitAlerts },
+      usage: {
+        db,
+        catalog: priceCatalog,
+        audit,
+        onLimits: limitAlerts,
+        onIngest: (summary) => {
+          metrics.recordUsageIngest(summary);
+        },
+      },
       ...(arena === undefined ? {} : { arena: { service: arena } }),
       evaluations: {
         db,

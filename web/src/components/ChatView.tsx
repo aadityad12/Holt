@@ -77,6 +77,13 @@ const INPUT_MAX_PX = 160;
 
 const textBytes = (text: string): number => new TextEncoder().encode(text).length;
 
+/** Put in the composer by a tap, to be read or changed before it is sent. */
+const STARTERS = [
+  "Read the issue and tell me your plan before you change anything.",
+  "Reproduce the problem and show me what happens.",
+  "Explain the code this issue is about.",
+];
+
 const isTouchDevice = (): boolean =>
   typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
 
@@ -570,9 +577,30 @@ export function ChatView({
           {truncated ? <p className="chat-hint">Older messages are not shown.</p> : null}
           {notice === undefined ? null : <p className="chat-hint">{notice}</p>}
           {blocks.length === 0 && streaming === null && !working ? (
-            <p className="chat-empty">
-              {connected ? "No messages yet. Ask the agent about this item." : "Opening the chat…"}
-            </p>
+            <div className="chat-empty">
+              <p>
+                {connected
+                  ? "No messages yet. Ask the agent about this item."
+                  : "Opening the chat…"}
+              </p>
+              {connected && !ended ? (
+                <div className="chat-starters" role="group" aria-label="Suggested messages">
+                  {STARTERS.map((text) => (
+                    <button
+                      key={text}
+                      type="button"
+                      className="chat-starter"
+                      onClick={() => {
+                        setDraft(text);
+                        input.current?.focus();
+                      }}
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           ) : null}
           {blocks.map((block) =>
             block.kind === "tools" ? (

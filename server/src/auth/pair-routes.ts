@@ -4,7 +4,7 @@ import type { Db } from "../db.js";
 import { markup } from "../html.js";
 import { PairingLimiter, redeemPairingCode, type RedeemResult } from "./pairing.js";
 import { peerOf } from "./rules.js";
-import { sessionCookie } from "./sessions.js";
+import { isSessionScope, sessionCookie, type SessionScope } from "./sessions.js";
 
 /**
  * The pairing routes. They pass the identity and Origin rules but need no
@@ -12,7 +12,11 @@ import { sessionCookie } from "./sessions.js";
  *
  *   GET  /pair      a small static page with one form
  *   GET  /pair.js   the page's only script, which posts the form as JSON
- *   POST /api/pair  {code, device_label} -> a session cookie
+ *   POST /api/pair  {code, device_label, scope?} -> a session cookie
+ *
+ * `scope` is what the device expects the code to grant. The laptop usage
+ * command sends "usage:push", so a full code typed into it fails like a wrong
+ * code and stays unused.
  *
  * Every refusal of POST /api/pair that is not a malformed request is the same
  * 401 (or 429 while locked out), so none tells whether a code was valid: a
@@ -160,20 +164,30 @@ export function registerPairPage(app: FastifyInstance, options: PairPageOptions 
   });
 }
 
-function pairBody(body: unknown): { code: string; label: string } | undefined {
+const PAIR_FIELDS: ReadonlySet<string> = new Set(["code", "device_label", "scope"]);
+
+function pairBody(
+  body: unknown,
+): { code: string; label: string; scope: SessionScope | undefined } | undefined {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return undefined;
   }
   const fields = body as Record<string, unknown>;
-  if (Object.keys(fields).some((key) => key !== "code" && key !== "device_label")) {
+  if (Object.keys(fields).some((key) => !PAIR_FIELDS.has(key))) {
     return undefined;
   }
   const code = fields["code"];
   const label = cleanDeviceLabel(fields["device_label"]);
-  if (typeof code !== "string" || code.length > 64 || label === undefined) {
+  const scope = fields["scope"];
+  if (
+    typeof code !== "string" ||
+    code.length > 64 ||
+    label === undefined ||
+    (scope !== undefined && !isSessionScope(scope))
+  ) {
     return undefined;
   }
-  return { code, label };
+  return { code, label, scope };
 }
 
 /** POST /api/pair, registered inside the /api plugin. */
@@ -233,15 +247,16 @@ export function registerPairApi(api: FastifyInstance, deps: PairingRouteDependen
           parsed.code,
           parsed.label,
           deps.now(),
-          (id, deviceLabel) =>
+          (id, deviceLabel, scope) =>
             deps.audit({
               actor: PAIRING_ACTOR,
               action: "pair.ok",
               result: "ok",
               peer,
               target: `session:${id}`,
-              detail: { session_id: id, device_label: deviceLabel },
+              detail: { session_id: id, device_label: deviceLabel, scope },
             }).ok,
+          parsed.scope,
         );
       } catch (error) {
         // The redemption was rolled back: the code is unused and there is no
@@ -262,7 +277,9 @@ export function registerPairApi(api: FastifyInstance, deps: PairingRouteDependen
         });
         return reply.code(401).send(PAIRING_FAILED);
       }
-      return reply.header("set-cookie", sessionCookie(result.secret)).send({ paired: true });
+      return reply
+        .header("set-cookie", sessionCookie(result.secret))
+        .send({ paired: true, scope: result.scope });
     },
   );
 }

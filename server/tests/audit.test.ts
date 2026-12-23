@@ -881,7 +881,7 @@ describe("holt-admin records its commands", () => {
       });
       expect(JSON.parse(first?.detail ?? "")).toEqual({
         command: "migrate",
-        applied: 18,
+        applied: 19,
         schema_version: 19,
         sudo_user: "aadi",
       });
@@ -906,7 +906,7 @@ describe("holt-admin records its commands", () => {
       expect(all).toHaveLength(1);
       expect(JSON.parse(all[0]?.detail ?? "")).toEqual({
         command: "check",
-        applied: 18,
+        applied: 19,
         schema_version: 19,
       });
     } finally {
@@ -1039,7 +1039,7 @@ describe("server start and stop", () => {
     expect(rowsAtReady.map((row) => row.action)).toEqual(["server.start"]);
     expect(JSON.parse(rowsAtReady[0]?.detail ?? "")).toMatchObject({
       schema_version: 19,
-      migrations_applied: 18,
+      migrations_applied: 19,
     });
     await server.close({ signal: "SIGTERM" });
 

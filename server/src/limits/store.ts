@@ -165,22 +165,53 @@ export function storeCodexLimits(
   records: readonly ExtractedLimit[],
   now: number,
 ): LimitSnapshot[] {
+  return storeCodexReadings(db, records, now, "codex_log").snapshots;
+}
+
+/** A Codex reading without credits, as a paired device sends it (#36). */
+export type PushedLimit = Omit<ExtractedLimit, "credits"> & { credits?: ExtractedLimit["credits"] };
+
+/**
+ * Stores Codex readings under `source` (`codex_log`, or a paired device's label).
+ * Returns the readings that became the latest of their window, and how many
+ * readings were stored, repeated a stored one, or were observed after `now`.
+ */
+export function storeCodexReadings(
+  db: Db,
+  records: readonly PushedLimit[],
+  now: number,
+  source: string,
+): { snapshots: LimitSnapshot[]; stored: number; duplicate: number; future: number } {
   const inserted = new Map<LimitWindow, number>();
+  let stored = 0;
+  let duplicate = 0;
+  let future = 0;
   for (const record of [...records].sort((a, b) => a.observed_at - b.observed_at)) {
-    if (record.observed_at > now) continue;
+    if (record.observed_at > now) {
+      future += 1;
+      continue;
+    }
+    const credits = record.credits ?? null;
     const id = insertSnapshot(db, {
       ...record,
       provider: "codex",
-      source: "codex_log",
-      credits: record.credits === null ? null : JSON.stringify(record.credits),
+      source,
+      plan_type: record.plan_type,
+      credits: credits === null ? null : JSON.stringify(credits),
       reset_inferred: 0,
     });
-    if (id !== undefined) inserted.set(record.window, id);
+    if (id === undefined) {
+      duplicate += 1;
+    } else {
+      stored += 1;
+      inserted.set(record.window, id);
+    }
   }
-  return [...inserted].flatMap(([window, id]) => {
+  const snapshots = [...inserted].flatMap(([window, id]) => {
     const latest = latestLimit(db, "codex", window);
     return latest?.id === id ? [latest] : [];
   });
+  return { snapshots, stored, duplicate, future };
 }
 
 export function storeManualLimit(
