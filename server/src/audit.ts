@@ -140,6 +140,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "terminal.open": ["session_id", "device_label"],
   "terminal.close": ["session_id", "device_label", "reason"],
   "chat.start": ["session_id", "key", "mode", "provider"],
+  // Levels only: `from` and `to`, and whether the turn that runs keeps its earlier limits.
+  "chat.permission_change": ["session_id", "from", "to", "status", "reason"],
   // Only how long the message was and attachment counts/sizes, never text or file names.
   "chat.message": ["session_id", "length", "attachment_count", "attachment_bytes"],
   "chat.attachment_upload": ["attachment_id", "session_id", "size_bytes", "kind"],

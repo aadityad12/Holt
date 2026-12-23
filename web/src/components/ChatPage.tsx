@@ -619,6 +619,7 @@ export function ChatPage({
         <ChatView
           sessionId={sessionId}
           initialModelState={initialModelState}
+          session={session}
           notice={
             session === null || session.mode === "draft"
               ? undefined

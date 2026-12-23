@@ -62,10 +62,11 @@ export function formatModelLabel(
 }
 
 /** A button and the list it opens. Arrow keys move in the list, Escape closes it. */
-function Menu({
+export function Menu({
   label,
   listLabel,
   text,
+  icon,
   open,
   onOpen,
   disabled,
@@ -75,6 +76,7 @@ function Menu({
   label: string;
   listLabel: string;
   text: string;
+  icon?: ReactNode;
   open: boolean;
   onOpen: (open: boolean) => void;
   disabled: boolean;
@@ -82,13 +84,25 @@ function Menu({
   children: ReactNode;
 }) {
   const id = useId();
+  const control = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
+  const latest = useRef(onOpen);
+  latest.current = onOpen;
 
   useEffect(() => {
     if (!open) return;
     const chosen = panel.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     (chosen ?? panel.current?.querySelector<HTMLElement>('[role="option"]:enabled'))?.focus();
+    const onPointerDown = (event: MouseEvent) => {
+      if (!control.current?.contains(event.target as Node)) latest.current(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      // The option that had the focus is gone with the list.
+      if (document.activeElement === document.body) trigger.current?.focus();
+    };
   }, [open]);
 
   const close = (): void => {
@@ -113,7 +127,7 @@ function Menu({
   };
 
   return (
-    <div className="model-picker-control">
+    <div className="model-picker-control" ref={control}>
       <button
         ref={trigger}
         type="button"
@@ -125,6 +139,7 @@ function Menu({
         aria-label={`${label}: ${text}`}
         onClick={() => onOpen(!open)}
       >
+        {icon}
         <span className="model-picker-trigger-text">{text}</span>
         <ChevronDownIcon />
       </button>
@@ -149,17 +164,23 @@ function Menu({
   );
 }
 
-function Option({
+export function Option({
   name,
   description,
+  level,
   selected,
   disabled = false,
+  unavailable = false,
   onPick,
 }: {
   name: string;
   description?: string | undefined;
+  /** The permission level it stands for, for its colour. */
+  level?: string;
   selected: boolean;
   disabled?: boolean;
+  /** Cannot be chosen, but can be reached, so that its description says why. */
+  unavailable?: boolean;
   onPick: () => void;
 }) {
   return (
@@ -167,9 +188,11 @@ function Option({
       type="button"
       role="option"
       aria-selected={selected}
+      aria-disabled={unavailable || undefined}
       className="model-picker-option"
+      data-level={level}
       disabled={disabled}
-      onClick={onPick}
+      onClick={unavailable ? undefined : onPick}
     >
       <span className="model-picker-option-main">
         <span className="model-picker-option-name">{name}</span>
@@ -201,16 +224,6 @@ export function ModelPicker({
 }: ModelPickerProps) {
   const [open, setOpen] = useState<"model" | "effort" | null>(null);
   const [showMore, setShowMore] = useState(false);
-  const container = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (open === null) return undefined;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!container.current?.contains(event.target as Node)) setOpen(null);
-    };
-    document.addEventListener("mousedown", onPointerDown);
-    return () => document.removeEventListener("mousedown", onPointerDown);
-  }, [open]);
 
   const group = providers.find((p) => p.provider === choice.provider);
   if (group === undefined) return null;
@@ -232,7 +245,7 @@ export function ModelPicker({
   };
 
   return (
-    <div className="model-picker" ref={container}>
+    <div className="model-picker">
       <Menu
         label="Choose model"
         listLabel="Model"

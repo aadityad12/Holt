@@ -22,11 +22,14 @@ import {
   isSessionId,
   sessionTitleSchema,
   type StartGeneralChatRequest,
+  isLooser,
   isSafeIssueKey,
+  limitPermission,
   OWN_CHANGED_BANNER,
   resolveProjectMode,
   slugOfKey,
   type ChatEffort,
+  type ChatPermission,
   type SessionDto,
   type SessionExperimentDto,
   type SessionKind,
@@ -101,6 +104,7 @@ interface SessionRow {
   provider: string;
   model: string | null;
   effort: ChatEffort | null;
+  permission: ChatPermission;
   task_kind: string | null;
   initial_prompt_sent: number;
   tmux_name: string;
@@ -160,6 +164,8 @@ export interface SessionManagerOptions {
     /** Every mode the data gives a repository; undefined until there is data. */
     repoModes(repo: string): readonly unknown[] | undefined;
   };
+  /** The owner's GitHub name from the synced data; undefined or empty until it is known. */
+  ownerLogin?: () => string | undefined;
   exporter: BriefingExporter;
   audit: AuditFn;
   config: HoltConfig["sessions"];
@@ -528,6 +534,12 @@ export class SessionManager {
     const rules = this.projectMode(project?.repo ?? null);
     if (!rules.ok) return this.refuse(rules.status, rules.error, context);
     const { mode } = rules;
+    // A retry keeps the level of the start that failed, or a stricter one asked for now.
+    const asked = request.permission ?? row?.permission ?? this.defaultPermission(project?.repo);
+    const permission = limitPermission(
+      row !== undefined && isLooser(asked, row.permission) ? row.permission : asked,
+      { mode },
+    );
     const problem = chatModeProblem(provider, mode);
     if (problem !== undefined) return this.refuse(400, problem, context, { mode });
     const resolved = models.resolveStartChoice(provider.name, request);
@@ -558,7 +570,7 @@ export class SessionManager {
               db
                 .prepare(
                   "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
-                    "provider = ?, model = ?, effort = ?, mode = ?, dir = ? " +
+                    "provider = ?, model = ?, effort = ?, mode = ?, permission = ?, dir = ? " +
                     "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
                     "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
                 )
@@ -567,6 +579,7 @@ export class SessionManager {
                   resolved.choice.model,
                   resolved.choice.effort,
                   mode,
+                  permission,
                   dir,
                   id,
                   id,
@@ -577,8 +590,8 @@ export class SessionManager {
           const at = new Date(this.now()).toISOString();
           db.prepare(
             "INSERT INTO agent_sessions (id, title, start_request_id, pending_message, mode, kind, " +
-              "provider, model, effort, tmux_name, status, dir, started_at, started_by, project_id) " +
-              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, 'starting', ?, ?, ?, ?)",
+              "provider, model, effort, permission, tmux_name, status, dir, started_at, started_by, project_id) " +
+              "VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?, ?, 'starting', ?, ?, ?, ?)",
           ).run(
             id,
             storedTitle(line),
@@ -588,6 +601,7 @@ export class SessionManager {
             provider.name,
             resolved.choice.model,
             resolved.choice.effort,
+            permission,
             id,
             dir,
             at,
@@ -660,6 +674,29 @@ export class SessionManager {
       strictest = Math.max(strictest, MODES.indexOf(seen.mode));
     }
     return { ok: true, mode: MODES[strictest]! };
+  }
+
+  /**
+   * The level a new chat starts at. A repository of somebody else starts at Read only, and so
+   * does one whose owner cannot be told: only the owner's name in the synced data counts.
+   */
+  private defaultPermission(repo: string | null | undefined): ChatPermission {
+    if (repo === null || repo === undefined) return "edit";
+    const login = this.options.ownerLogin?.() ?? "";
+    const owner = repo.slice(0, repo.indexOf("/"));
+    return login !== "" && owner.toLowerCase() === login.toLowerCase() ? "edit" : "read";
+  }
+
+  /** What a chat in a project may be given: its mode, null while unknown, and its first level. */
+  chatRules(repo: string | null): {
+    chat_mode: SessionMode | null;
+    default_permission: ChatPermission;
+  } {
+    const rules = this.projectMode(repo);
+    return {
+      chat_mode: rules.ok ? rules.mode : null,
+      default_permission: this.defaultPermission(repo),
+    };
   }
 
   private startReservedGeneral(id: string, context: SessionContext): Promise<SessionOutcome> {
@@ -982,8 +1019,8 @@ export class SessionManager {
             this.options.db
               .prepare(
                 "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, " +
-                  "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort, task_kind, project_id) " +
-                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, " +
+                  "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort, permission, task_kind, project_id) " +
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'edit', ?, " +
                   "(SELECT id FROM projects WHERE repo = ?))",
               )
               .run(
@@ -1255,6 +1292,8 @@ export class SessionManager {
           env: pick === undefined ? env : { ...env, ...this.pickEnv(pick.briefingDir) },
           ...(row.model !== null ? { model: row.model } : {}),
           ...(row.effort !== null ? { effort: row.effort } : {}),
+          // Read again: the owner may have changed it while the clone was looked at.
+          permission: limitPermission(this.row(id)?.permission ?? "read", row),
           ...(pick === undefined
             ? {
                 general: true,
@@ -1981,6 +2020,7 @@ export class SessionManager {
       provider: row.provider,
       model: row.model ?? null,
       effort: row.effort ?? null,
+      ...(row.kind === "chat" ? { permission: limitPermission(row.permission, row) } : {}),
       task_kind: row.task_kind ?? null,
       experiment,
       tmux_name: row.tmux_name,

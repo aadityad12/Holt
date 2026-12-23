@@ -549,9 +549,10 @@ export class ApprovalService {
   }
 
   /** The agent of a session is gone: what it asked can no longer be answered. */
-  expireSession(sessionId: string, note: string): void {
-    this.resuming.delete(sessionId);
-    for (const approval of this.store.pending(sessionId)) this.expireOne(approval, note, false);
+  expireSession(sessionId: string, note: string, only?: (tool: string) => boolean): void {
+    if (only === undefined) this.resuming.delete(sessionId);
+    for (const approval of this.store.pending(sessionId))
+      if (only === undefined || only(approval.tool)) this.expireOne(approval, note, false);
   }
 
   /**

@@ -9,14 +9,19 @@
 import {
   CHAT_MAX_STORED_EVENTS,
   CHAT_MAX_USER_MESSAGE_BYTES,
+  CHAT_PERMISSION_NAMES,
   chatPath,
+  fullAccessProblem,
   TERMINAL_CLOSE_SIGNED_OUT,
   type ApprovalDto,
   type ChatEvent,
   type ChatModelChoice,
   type ChatModelState,
+  type ChatPermission,
+  type ChatPermissionState,
   type ChatProviderModelsDto,
   type ChatServerMessage,
+  type SessionDto,
   type StoredChatEvent,
 } from "@holt/shared";
 import {
@@ -29,7 +34,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ApiResponseError, postChatMessage, UnauthorizedError } from "../api.js";
+import { ApiResponseError, postChatMessage, putChatPermission, UnauthorizedError } from "../api.js";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
 import { ApprovalCard } from "./ApprovalCard.js";
@@ -49,6 +54,7 @@ import {
   StopIcon,
 } from "./icons.js";
 import { formatEffortLabel, formatModelLabel, ModelPicker } from "./ModelPicker.js";
+import { PermissionPicker } from "./PermissionPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 
 export interface ChatLiveState {
@@ -67,6 +73,8 @@ export interface ChatViewProps {
   onLiveState?: (state: ChatLiveState) => void;
   /** The model controls to show before the history arrives. */
   initialModelState?: ChatModelState | null;
+  /** What the chat is about and its rules, which say what permission it may have. */
+  session?: Pick<SessionDto, "key" | "mode" | "permission"> | null;
   /** A line shown above the conversation, such as what the session's mode means. */
   notice?: string | undefined;
   /** The sign-in ended. */
@@ -363,6 +371,7 @@ export function ChatView({
   onStatus,
   onLiveState,
   initialModelState = null,
+  session = null,
   notice,
   onUnauthorized,
   socketFactory,
@@ -375,6 +384,7 @@ export function ChatView({
     null,
   );
   const [liveModelState, setModelState] = useState<ChatModelState | null>(null);
+  const [livePermission, setPermission] = useState<ChatPermissionState | null>(null);
   const [agent, setAgent] = useState("starting");
   const [queued, setQueued] = useState(0);
   const [shown, setShown] = useState<Shown>("connecting");
@@ -414,6 +424,7 @@ export function ChatView({
         setApprovals(new Map((message.approvals ?? []).map((approval) => [approval.id, approval])));
         setStreaming(message.streaming ?? null);
         setModelState(message.model_state ?? null);
+        setPermission(message.permission ?? null);
         setAgent(message.status);
         setQueued(message.queued_count);
         setProblem("");
@@ -439,6 +450,9 @@ export function ChatView({
           providers: message.providers,
         });
         break;
+      case "permission":
+        setPermission(message.state);
+        break;
       case "approval": {
         // The newest word on a request wins, whoever gave it.
         const { approval } = message;
@@ -461,6 +475,7 @@ export function ChatView({
     setApprovals(new Map());
     setStreaming(null);
     setModelState(null);
+    setPermission(null);
     lastSeq.current = 0;
     // A notification opens the chat at a request: that card is shown, not the newest line.
     follow.current = !window.location.hash.startsWith("#approval-");
@@ -537,11 +552,13 @@ export function ChatView({
   const tooBig = textBytes(draft) > CHAT_MAX_USER_MESSAGE_BYTES;
   const choice = modelState?.pending ?? modelState?.active;
   const pending = modelState?.pending ?? null;
+  const permission = livePermission?.permission ?? session?.permission;
   const answering = formatModelLabel(
     streaming?.model ?? modelState?.active.model,
     providers,
     modelState?.active.provider,
   );
+  const provider = providers.find((group) => group.provider === modelState?.active.provider)?.label;
   const canSend =
     connected &&
     !ended &&
@@ -612,6 +629,19 @@ export function ChatView({
       effort: next.effort ?? null,
     });
     if (sent === true) setProblem("");
+  };
+
+  // What is shown changes when the server says so, over the socket.
+  const selectPermission = (level: ChatPermission): void => {
+    setProblem("");
+    putChatPermission(sessionId, level).catch((failure: unknown) => {
+      if (failure instanceof UnauthorizedError) return unauthorized();
+      setProblem(
+        failure instanceof ApiResponseError && failure.detail
+          ? failure.detail
+          : "The permission could not be changed.",
+      );
+    });
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
@@ -740,6 +770,13 @@ export function ChatView({
               {formatEffortLabel(pending.effort)}
             </p>
           )}
+          {permission === undefined || livePermission?.next_turn !== true || ended ? null : (
+            <p className="chat-pending" role="status" data-testid="permission-pending-note">
+              {CHAT_PERMISSION_NAMES[permission]} starts with the next reply.{" "}
+              {provider ?? "The agent"} cannot change it during this one
+              {permission === "read" ? "; press Stop to end it now." : "."}
+            </p>
+          )}
           {ended ? (
             <p className="chat-ended" role="status">
               This chat has ended.
@@ -781,6 +818,15 @@ export function ChatView({
                     onSelect={select}
                   />
                 ) : null}
+                {session === null || permission === undefined ? null : (
+                  <PermissionPicker
+                    level={permission}
+                    mode={session.mode}
+                    fullProblem={fullAccessProblem(session)}
+                    disabled={!connected}
+                    onSelect={selectPermission}
+                  />
+                )}
                 <div className="chat-composer-actions">
                   {queued > 0 ? (
                     <span className="chat-queued" data-testid="queued">

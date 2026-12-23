@@ -1001,15 +1001,16 @@ any number of words, so it would otherwise swallow the prompt; Holt also puts
 
 All routes are behind sign-in and the Origin check, and none is cached.
 
-| Route                             | Does                                                                                                     |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `POST /api/sessions`              | body `{"key", "provider"}`; `201` and the session. Refusals: see below                                   |
-| `GET /api/sessions`               | `{sessions, providers, max_sessions}`                                                                    |
-| `GET /api/sessions/:id`           | `{session}`; `400` for a bad id, `404` for an unknown one                                                |
-| `POST /api/sessions/:id/stop`     | `{session}`; stopping a session that has ended changes nothing                                           |
-| `POST /api/sessions/:id/cleanup`  | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up) |
-| `GET /api/history`                | past sessions, newest first                                                                              |
-| `GET /api/history/:id/transcript` | the redacted transcript as JSON `{transcript}` or `text/plain`                                           |
+| Route                              | Does                                                                                                             |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `POST /api/sessions`               | body `{"key", "provider"}`; `201` and the session. Refusals: see below                                           |
+| `GET /api/sessions`                | `{sessions, providers, max_sessions}`                                                                            |
+| `GET /api/sessions/:id`            | `{session}`; `400` for a bad id, `404` for an unknown one                                                        |
+| `PUT /api/sessions/:id/permission` | the [permission](#chat-sessions) of a chat: `{"permission"}`; `409` when it has ended or may not have that level |
+| `POST /api/sessions/:id/stop`      | `{session}`; stopping a session that has ended changes nothing                                                   |
+| `POST /api/sessions/:id/cleanup`   | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up)         |
+| `GET /api/history`                 | past sessions, newest first                                                                                      |
+| `GET /api/history/:id/transcript`  | the redacted transcript as JSON `{transcript}` or `text/plain`                                                   |
 
 `POST /api/sessions` and `…/stop` need a signed-in browser. A request that came
 in on the internal agent socket is refused with `403`, however it is signed, and
@@ -2590,6 +2591,24 @@ A pick's main button opens a chat page (`/work/<id>/chat`); **Open in terminal**
 
 **Model and effort.** The composer, and the **New chats use** control on the picks page, choose a model and an effort level. The list comes from the CLI's own answer to `initialize` (kept in `chat_provider_models`); before a chat has ever started, the provider's `models` from the config or a built-in list of aliases stands in. Pinned `claude-…` ids are under **More models**, and only the efforts a model supports are offered. A choice made during a turn waits for the turn to end and the page says so; it applies before any queued message. The choice is kept on the session and becomes the default for new chats (`chat_preferences`). Each turn shows which model answered. **Default (recommended)** is the CLI's recommended model, which the runner sets on the running CLI: it can differ from the model the CLI starts with when given no `--model`.
 
+**Permission.** Beside the model and effort, on New chat and in a running chat, a third control says what the agent may do without asking:
+
+| Level           | Claude Code                                                                                                                                                                                            | Codex                                                                                                                                                                              |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Read only**   | reads and searches in its folder; every other tool and command is refused without asking. Only reading a file you attached may still ask                                                               | a read-only sandbox without network; every request to do more is refused without asking                                                                                            |
+| **Can edit**    | as chats always worked: edits in its folder run, most commands ask                                                                                                                                     | as chats always worked: works inside its sandbox, asks to leave it                                                                                                                 |
+| **Full access** | edits in its folder and ordinary commands run. Still asks for a path outside the folder, sending or publishing, secrets, web tools, a program Holt does not know, or a command it cannot read for sure | the same sandbox; an ordinary command may leave it without asking (`git commit`, `npm install`, tests that need the network). What Claude still asks about, Codex still asks about |
+
+No level allows a push, a GitHub write, `sudo`, Holt's own files or its sockets: the guard and the Unix user hold at every level. The provider's own "bypass" mode is never used.
+
+- **Where a chat starts.** With no project, in a project without a repository, and in a repository of your own: Can edit. In any other repository: Read only. Your own means that its owner is the GitHub login in the synced Scout data (`login` in `dashboard.json`); before the first sync, or without a login, every repository counts as somebody else's. A choice holds for that chat only. It never becomes a default.
+- **Switching.** At any time, also during a turn, with no confirmation. With Claude it applies from the next tool call. With Codex, Can edit and Full access switch at once, but its file access cannot change during a turn: a switch to Read only refuses new requests at once and closes the sandbox with the next reply, and a switch from Read only opens it with the next reply. The page says so, and Stop ends the turn. A command that already runs is not stopped by a switch.
+- **Going down** to Read only closes the requests that wait; they count as denied. Going up answers nothing: a request that waits still needs you.
+- **Fixed limits.** A Scout pick, and a chat in a project whose repository works in `pair` or `own` mode, can have Read only or Can edit, which is what that mode always allowed. The list says why Full access is missing.
+- **It stays with the chat** (`agent_sessions.permission`) over a provider or model switch, a retry of a failed start and a restart of Holt. Chats from before the upgrade are at Can edit.
+
+`PUT /api/sessions/:id/permission` with `{"permission": "read" | "edit" | "full"}` is the only way to change it, from a signed-in browser with the right `Origin`. If the runner does not confirm a stricter level within 10 seconds, Holt ends the chat; a looser one is taken back. An installed runner from before this feature runs Can edit chats only: run `sudo deploy/provision.sh` after the upgrade, or new Read only and Full access chats are refused with that advice.
+
 The runner changes a running CLI with the `set_model` and `apply_flag_settings` control requests; the only setting it ever sends is `effortLevel`. A model the CLI refuses leaves the chat on what it had, with the reason in the conversation. Only when the CLI cannot make the change does the runner restart it with `--resume`, between turns and with no request waiting, so the conversation is kept; a restart that does not come up goes back to the previous choice. A change the runner never answers is given up after 90 seconds: that is what an outdated installed runner looks like, and `sudo deploy/provision.sh` updates it. Provider settings for chats:
 
 | Key                               | Default | Notes                                                                                                  |
@@ -2602,7 +2621,7 @@ Only providers whose program is `claude` or `codex` can chat: a `claude` one wit
 
 The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay followed by live events and accepts messages, model changes and cancellation. `GET /api/chat/models` and `PUT /api/chat/preferences` read and set the default for new chats, behind the same sign-in and `Origin` rules as every route. Messages sent during a turn wait in a bounded queue. Reconnection replaces the view with stored history. The text of an answer still being written is sent to viewers as it arrives and is never stored; credentials are removed from it first, and its last word is held back until it can be checked. The `chat_events` table retains up to 5,000 events per session; older events are removed as new ones arrive. Event contents may include prompts, agent output, and tool summaries, so protect the database and backups accordingly.
 
-Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model_change`, `chat.preferences` and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
+Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model_change`, `chat.permission_change` (the session id and the two levels), `chat.preferences` and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
 
 **Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
 
@@ -2622,6 +2641,8 @@ sudo -u agent -H /opt/holt/agent-cli/bin/codex login --device-auth
 | ------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
 | `draft` | writes in the clone only, no network | when a command needs more than that (`on-request`), which includes `git commit` (`.git` is read-only in the sandbox) |
 | `pair`  | the same                             | for every command, even `ls`, and every edit (`untrusted`)                                                           |
+
+This is the **Can edit** level; see **Permission** above for the other two.
 
 **An approved command runs outside the sandbox**, as the agent user with the network, so read it before approving. Every command and edit, asked about or not, goes through the guard first; a refused one is shown as **Holt guard** and the agent is told. An answer allows that one call: never "for the session", never a rule. There is no `danger-full-access` and no bypass flag anywhere, and if the sandbox cannot start the chat is refused.
 

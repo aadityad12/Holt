@@ -1,8 +1,10 @@
 import {
   CHAT_MAX_USER_MESSAGE_BYTES,
+  fullAccessProblem,
   isInboxId,
   type ChatModelChoice,
   type ChatModelsResponse,
+  type ChatPermission,
   type SessionDto,
 } from "@holt/shared";
 import { useEffect, useRef, useState } from "react";
@@ -17,6 +19,7 @@ import {
 import { sessionWorkPath } from "../pick-helpers.js";
 import { AttachButton, AttachmentList, useAttachments } from "./AttachmentComposer.js";
 import { ModelPicker } from "./ModelPicker.js";
+import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
 import { useProjects } from "../use-projects.js";
 
@@ -73,6 +76,16 @@ export function NewChatPage({
   const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
   const [adding, setAdding] = useState(false);
   const project = projects?.find(({ id }) => id === projectId);
+  // The owner's choice holds for the project it was made in, and is not kept anywhere.
+  const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
+  const startsAt = project === undefined ? "edit" : (project.default_permission ?? "read");
+  const permission =
+    chosenLevel !== undefined && chosenLevel.in === project?.id ? chosenLevel.level : startsAt;
+  const mode = project === undefined ? "draft" : project.chat_mode;
+  const fullProblem =
+    mode == null
+      ? "Not available: Holt does not know the rules of this project yet."
+      : fullAccessProblem({ mode });
   const attachments = useAttachments({ disabled: busy, onUnauthorized });
 
   useEffect(() => input.current?.focus(), []);
@@ -138,7 +151,7 @@ export function NewChatPage({
               setBusy(false);
               return;
             }
-            const requestKey = `${message}\0${uploaded.ids.join(",")}\0${project?.id ?? ""}`;
+            const requestKey = `${message}\0${uploaded.ids.join(",")}\0${project?.id ?? ""}\0${permission}`;
             if (request.current?.key !== requestKey) {
               request.current = { id: crypto.randomUUID(), key: requestKey };
             }
@@ -149,6 +162,7 @@ export function NewChatPage({
                 ...choice,
                 effort: choice.effort ?? null,
                 message,
+                permission,
                 ...(uploaded.ids.length > 0 ? { attachment_ids: uploaded.ids } : {}),
                 ...(project === undefined ? {} : { project_id: project.id }),
               });
@@ -238,11 +252,28 @@ export function NewChatPage({
                 }}
               />
             )}
+            {projects === null && !projectsFailed ? null : (
+              <PermissionPicker
+                level={permission}
+                mode={mode ?? "draft"}
+                fullProblem={fullProblem}
+                disabled={busy}
+                placement="down"
+                onSelect={(level) =>
+                  setChosenLevel({ ...(project === undefined ? {} : { in: project.id }), level })
+                }
+              />
+            )}
             <button className="btn-primary new-chat-send" type="submit" disabled={!canSubmit}>
               {busy ? (attachments.hasUploading ? "Uploading…" : "Starting…") : "Send"}
             </button>
           </div>
         </div>
+        {project?.repo != null && startsAt === "read" && permission === "read" ? (
+          <p className="field-hint">
+            {project.repo} is not known to be your own repository, so its chats start at Read only.
+          </p>
+        ) : null}
         {busy && project !== undefined && !attachments.hasUploading ? (
           <p className="field-hint" role="status">
             Preparing the project folder. This can take a few minutes the first time.

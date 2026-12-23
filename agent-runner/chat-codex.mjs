@@ -10,7 +10,11 @@
  *  - root-managed requirements (deploy/files/codex-requirements.toml) run the
  *    guard before every tool call, and this driver refuses to start without them;
  *  - every command or edit Codex asks about goes to the same guard again and
- *    then to the owner, one request at a time, never for the whole session.
+ *    then to the owner, one request at a time, never for the whole session;
+ *  - the permission level picks the sandbox of a turn (read-only or the clone) and who
+ *    answers: nobody at Read only, the owner at Can edit, and at Full access this driver for
+ *    an ordinary command only. Codex cannot change the sandbox of a turn that runs, so a
+ *    change to or from Read only is done with the next one, and approvals change at once.
  * Anything this cannot be sure of ends in a refusal.
  */
 import { spawn } from "node:child_process";
@@ -19,23 +23,25 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import {
+  askGuard,
+  askReason,
   cap,
+  effectiveLevel,
   EFFORTS,
   GRACE_MS,
+  GUARD,
   MODEL_RE,
   plain,
+  READ_ONLY,
   safeImagePaths,
   stderrTail,
   validateChoice,
 } from "./chat-common.mjs";
 
-/** Where the guard of Codex chats is installed (deploy/provision.sh). */
-export const GUARD = "/usr/local/lib/holt/codex/run-guard";
 /** The hook command of the managed requirements: any failure of the guard blocks. */
 export const HOOK_COMMAND = `${GUARD} || { echo 'Holt guard: refused' >&2; exit 2; }`;
 
 const RPC_TIMEOUT_MS = 30_000;
-const GUARD_TIMEOUT_MS = 30_000;
 
 /** Features of Codex a chat has no use for: each is another way out of what holds it. */
 const FEATURES_OFF = [
@@ -100,6 +106,10 @@ export const sandboxPolicy = () => ({
   excludeTmpdirEnvVar: true,
   excludeSlashTmp: true,
 });
+
+/** The sandbox of a turn at a permission level. There is none without a sandbox. */
+export const sandboxOf = (level) =>
+  level === "read" ? { type: "readOnly", networkAccess: false } : sandboxPolicy();
 
 export const NOT_SIGNED_IN =
   "Codex is not signed in on this server. Sign in once as the agent user: `sudo -u agent -H /opt/holt/agent-cli/bin/codex login --device-auth`.";
@@ -201,32 +211,6 @@ export function requirementsProblem(requirements, hooks, hookCommand) {
   return guard === undefined ? "the guard hook is not in force" : undefined;
 }
 
-/** Whether the guard lets an event through. Anything but a clean yes is no. */
-function askGuard(guard, event) {
-  return new Promise((resolve) => {
-    let said = "";
-    let done = false;
-    const finish = (ok, why) => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve({ ok, why: why.replace(/\s+/g, " ").trim().slice(0, 600) });
-    };
-    const child = spawn(guard, [], { stdio: ["pipe", "ignore", "pipe"] });
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(false, "Holt guard: it did not answer");
-    }, GUARD_TIMEOUT_MS);
-    child.on("error", () => finish(false, "Holt guard: it could not be run"));
-    child.stderr.on("data", (chunk) => {
-      said = (said + chunk).slice(-2000);
-    });
-    child.stdin.on("error", () => undefined);
-    child.on("close", (code) => finish(code === 0, said || "Holt guard: refused"));
-    child.stdin.end(JSON.stringify(event));
-  });
-}
-
 /**
  * Kills what a command of this driver left running. Codex 0.172.0 does not end a sandboxed
  * command on an interrupt or as it exits: the command sits in a group and pid namespace of its
@@ -291,8 +275,11 @@ export function createCodexDriver(config, host, paths = {}) {
   let ready = false;
   let stopping = false;
   let threadId;
-  /** @type {{ id?: string; interrupt?: boolean; started: number } | undefined} */
+  /** @type {{ id?: string; interrupt?: boolean; started: number; level: string } | undefined} */
   let turn;
+  let level = effectiveLevel(config.permission, config);
+  /** A change Holt was told is for the next turn. */
+  let queued = false;
   let catalog = [];
   /** What the thread started with: what `default` means. */
   let base = { model: undefined, effort: undefined };
@@ -385,6 +372,8 @@ export function createCodexDriver(config, host, paths = {}) {
       turns: 1,
       ...(model && MODEL_RE.test(model) ? { model } : {}),
     });
+    if (queued) emit({ type: "permission_applied", level, queued: false });
+    queued = false;
   };
 
   /** The requests still waiting for the owner are over: none may be answered later. */
@@ -433,7 +422,7 @@ export function createCodexDriver(config, host, paths = {}) {
   };
 
   const startTurn = (text, images) => {
-    const active = { started: Date.now() };
+    const active = { started: Date.now(), level };
     turn = active;
     emit({ type: "status", state: "working" });
     const model = currentModel();
@@ -444,7 +433,7 @@ export function createCodexDriver(config, host, paths = {}) {
       cwd,
       approvalPolicy: approvalPolicyOf(config.mode),
       approvalsReviewer: "user",
-      sandboxPolicy: sandboxPolicy(),
+      sandboxPolicy: sandboxOf(level),
       summary: "auto",
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
@@ -583,8 +572,10 @@ export function createCodexDriver(config, host, paths = {}) {
   const approval = async (rpcId, method, params) => {
     const active = turn;
     if (active === undefined || params?.threadId !== threadId) return decline(rpcId);
+    if (level === "read") return decline(rpcId);
     let events;
     let request;
+    let ordinary = false;
     if (method === "item/commandExecution/requestApproval") {
       const command = params.command;
       // Writing to a running shell and network-only grants have nothing to show the owner.
@@ -601,6 +592,11 @@ export function createCodexDriver(config, host, paths = {}) {
         ),
         command: cap(text),
       };
+      ordinary =
+        (params.networkApprovalContext ?? null) === null &&
+        (params.additionalPermissions ?? null) === null &&
+        (relative(cwd, at) === "" || !/^\.\.(?:\/|$)/.test(relative(cwd, at))) &&
+        askReason(command, cwd) === undefined;
     } else {
       const item = items.get(params.itemId);
       const changes = Array.isArray(item?.changes) ? item.changes : [];
@@ -623,7 +619,7 @@ export function createCodexDriver(config, host, paths = {}) {
     for (const event of events) {
       const verdict = await askGuard(guard, { hook_event_name: "PreToolUse", ...event });
       // The turn may have been stopped while the guard looked.
-      if (turn !== active || active.interrupt) return decline(rpcId);
+      if (turn !== active || active.interrupt || level === "read") return decline(rpcId);
       if (!verdict.ok) {
         decline(rpcId);
         const id = `guard-${randomUUID()}`;
@@ -633,6 +629,8 @@ export function createCodexDriver(config, host, paths = {}) {
         return;
       }
     }
+    if (ordinary && level === "full")
+      return void send({ id: rpcId, result: { decision: "accept" } });
     const id = `codex-${randomUUID()}`;
     asked.set(id, { rpcId });
     emit({ type: "permission_request", id, ...request });
@@ -764,11 +762,12 @@ export function createCodexDriver(config, host, paths = {}) {
   };
 
   const open = async (resume) => {
+    const sandbox = sandboxOf(level).type;
     const params = {
       cwd,
       approvalPolicy: approvalPolicyOf(config.mode),
       approvalsReviewer: "user",
-      sandbox: "workspace-write",
+      sandbox: level === "read" ? "read-only" : "workspace-write",
       // The clone's own `.codex` (config, hooks, rules) is not read.
       config: { projects: { [cwd]: { trust_level: "untrusted" } } },
       ...(choice.model === "default" ? {} : { model: choice.model }),
@@ -788,7 +787,7 @@ export function createCodexDriver(config, host, paths = {}) {
       typeof result?.thread?.id !== "string" ||
       result.approvalPolicy !== params.approvalPolicy ||
       result.approvalsReviewer !== "user" ||
-      result.sandbox?.type !== "workspaceWrite" ||
+      result.sandbox?.type !== sandbox ||
       result.sandbox.networkAccess !== false
     )
       throw new Error(
@@ -919,9 +918,30 @@ export function createCodexDriver(config, host, paths = {}) {
     }
   };
 
+  /**
+   * Changes the level. Who answers an approval changes at once, and going down to Read only
+   * refuses what waits. The sandbox of a running turn stays as it began: `queued` says so.
+   * @param {string} next
+   */
+  const setPermission = (next) => {
+    level = effectiveLevel(next, config);
+    if (level === "read" && asked.size > 0) {
+      for (const [id, request] of asked) {
+        decline(request.rpcId);
+        emit({ type: "permission_cancelled", id });
+      }
+      asked.clear();
+      emit({ type: "status", state: "working" });
+    }
+    queued = turn !== undefined && sandboxOf(turn.level).type !== sandboxOf(level).type;
+    if (queued && level === "read") steer(READ_ONLY);
+    return { level, queued };
+  };
+
   return {
     kind: /** @type {const} */ ("codex"),
     handle,
+    setPermission,
     get resumeId() {
       return threadId;
     },
