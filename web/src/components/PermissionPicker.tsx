@@ -28,7 +28,7 @@ const descriptionOf = (level: ChatPermission, mode: SessionMode): string =>
   ({
     read: "Reads and searches in its folder. Changes nothing.",
     edit: EDIT[mode],
-    full: "Edits and runs ordinary commands without asking. Never pushes or posts to GitHub, and asks before it sends anything else.",
+    full: "Edits and runs ordinary commands and scripts without asking. A script can use the internet. Pushing and posting to GitHub stay blocked.",
   })[level];
 
 export function PermissionPicker({

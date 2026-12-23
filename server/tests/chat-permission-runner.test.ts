@@ -389,6 +389,10 @@ describe("what Full access may run without asking", () => {
     "bash -c 'npm publish'",
     "xargs -I {} ssh {}",
     "echo x > .git/hooks/pre-commit",
+    "printf x | tee .git/hooks/pre-commit",
+    "sed -i s/a/b/ .git/config",
+    "kill -9 1234",
+    `node -e "require('dns').lookup('a.example.com')"`,
     "echo '{}' > .claude/settings.local.json",
     "some-unknown-tool",
     "echo 'unfinished",
@@ -425,5 +429,32 @@ describe("what Full access may run without asking", () => {
       expect(refusal(command)).toEqual(expect.any(String));
     expect(common.readOnlyRefusal("Agent", { prompt: "x" })).toBeUndefined();
     expect(common.readOnlyRefusal("Agent", { isolation: "worktree" })).toEqual(expect.any(String));
+  });
+});
+
+describe("commands that only look, with arguments that do more", () => {
+  it.each([
+    "git grep -Osh x",
+    "git grep --open-files-in-pager=sh x",
+    "git log --ext-diff -p",
+    "git diff --output=f",
+    "sort -uof f",
+    "uniq a b",
+    "date -s tomorrow",
+    "file -C -m x",
+    "ls > f",
+  ])("refuses %s at Read only", (command) => {
+    expect(common.readOnlyRefusal("Bash", { command })).toEqual(expect.any(String));
+  });
+
+  it.each([
+    "git log --oneline -5",
+    "sort -u a",
+    "uniq -c a",
+    "date +%F",
+    "file a",
+    "grep -rn x src",
+  ])("leaves %s to Claude's own check", (command) => {
+    expect(common.readOnlyRefusal("Bash", { command })).toBeUndefined();
   });
 });

@@ -350,10 +350,22 @@ const LOOKS = list(
   "ls cat head tail grep egrep fgrep rg wc pwd echo printf which file stat du df diff cmp cut tr uniq nl basename dirname realpath readlink true false test [ sort find tree jq date column",
 );
 const LOOK_FLAGS_NOT =
-  /^(?:-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fprint0|fls|o.*)|--(?:output|pre|compress-program|files0-from).*)$/;
+  /^(?:-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fprint0|fls|o.*)|--(?:output|pre|compress-program|files0-from|ext-diff|textconv|open-files-in-pager|set|compile).*)$/;
 const GIT_LOOKS = list(
   "status log diff show blame grep ls-files ls-tree rev-parse rev-list describe shortlog cat-file show-ref merge-base",
 );
+
+/** Short flags and second files that make a command that only looks write or run something. */
+function writesByFlag(program, rest) {
+  const short = (letters) => rest.some((word) => new RegExp(`^-[A-Za-z]*[${letters}]`).test(word));
+  if (program === "git") return short("O");
+  if (program === "sort") return short("o");
+  if (program === "file") return short("C");
+  if (program === "date") return rest.some((word) => !word.startsWith("+") && word !== "-u");
+  // Its second file is the one it writes.
+  if (program === "uniq") return rest.filter((word) => !/^[-+]/.test(word)).length > 1;
+  return false;
+}
 
 /**
  * Why a command may not run in a Read only chat, or undefined. This never allows anything by
@@ -370,6 +382,7 @@ export function readOnlyProblem(command) {
     if (program === "cd" && rest.length === 1) continue;
     if (program === "git" ? !GIT_LOOKS.has(rest[0] ?? "") : !LOOKS.has(program)) return READ_ONLY;
     if (rest.some((word) => LOOK_FLAGS_NOT.test(word))) return READ_ONLY;
+    if (writesByFlag(program, rest)) return READ_ONLY;
   }
   return undefined;
 }
@@ -398,7 +411,7 @@ const ORDINARY = new Set([
   ...INTERPRETERS,
   ...PACKAGE_MANAGERS,
   ...list(
-    "cd git mkdir rmdir touch rm mv cp ln chmod sed awk gawk tee sleep wait kill exit return break continue unset ps seq yes tar gzip gunzip zip unzip patch curl wget",
+    "cd git mkdir rmdir touch rm mv cp ln chmod sed awk gawk tee sleep wait exit return break continue unset ps seq yes tar gzip gunzip zip unzip patch curl wget",
   ),
   ...list(
     "go gofmt rustc rustfmt make cmake ninja gcc g++ clang clang-format javac java mvn gradle dotnet swift sqlite3 ffmpeg convert pandoc",
@@ -418,7 +431,7 @@ const SENDS =
   /(?:^|[^a-z])(?:un)?(?:publish|deploy|deployment|release|upload|push|send|post|tweet|toot|announce|notify|submit|yank|login|logout|adduser|token|owner|access|deprecate|dist-tags?|mail|email|webhook)(?:$|[^a-z])/i;
 /** Code given in the command itself that talks to the network. */
 const NETWORK =
-  /https?:|\bfetch\b|\brequests?\b|axios|urllib|urlopen|http\.client|httpx|aiohttp|smtplib|nodemailer|socket|node:(?:http|https|net|tls|dgram)|require\(\s*["'](?:http|https|net|tls|dgram)|child_process|subprocess|os\.system|popen/i;
+  /https?:|\bfetch\b|\brequests?\b|axios|urllib|urlopen|http\.client|httpx|aiohttp|smtplib|nodemailer|socket|node:(?:http|https|http2|net|tls|dgram|dns)|require\(\s*["'](?:http|https|http2|net|tls|dgram|dns)|child_process|subprocess|os\.system|popen/i;
 const PRIVATE =
   /HOLT_|CLAUDE_|CODEX_|API_KEY|AUTH_TOKEN|OPENAI_|printenv|\/proc\/|\.ssh\b|\.aws\b|\.netrc|\.npmrc|\.pypirc|\.gnupg|\.config\/gh|credential|\.sock\b|\.claude\b|\.codex\b|\.mcp\.json/i;
 const HARMFUL_VARS =
@@ -587,6 +600,9 @@ export function askReason(command, cwd, nesting = 0) {
     if (["awk", "gawk", "sed"].includes(program) && /system|getline|\|/.test(args.join(" ")))
       return "it may run another command";
     if (LOOKS.has(program)) continue;
+    // A hook or a setting there runs with the next git command.
+    if (args.some((word) => /(?:^|[/=])\.git(?:\/|$)/.test(word)))
+      return "it changes git's own files";
     if (INTERPRETERS.has(program)) {
       const inline = args.findIndex((word) => /^(?:-l?c|-[ep]|-pe|--eval|--print|-r)$/.test(word));
       if (program === "bash" || program === "sh") {

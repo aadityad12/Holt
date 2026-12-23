@@ -70,7 +70,7 @@ describe("the control", () => {
     expect(options.map((option) => option.textContent)).toEqual([
       expect.stringMatching(/^Read only.*Changes nothing/),
       expect.stringMatching(/^Can edit.*Asks you/),
-      expect.stringMatching(/^Full access.*Never pushes or posts/),
+      expect.stringMatching(/^Full access.*Pushing and posting to GitHub stay blocked/),
     ]);
     expect(document.activeElement).toBe(options[1]);
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
