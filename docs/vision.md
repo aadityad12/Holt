@@ -54,20 +54,34 @@ Holt checks every app against its manifest. This is not because the owner is dis
 
 We say **app** for the things you use and write. Two smaller extension points exist inside the core, and each is named for what it does: **providers** (connections to model services) and **context transforms** (code that shortens a conversation before it is sent, see [#38](https://github.com/aadityad12/Holt/issues/38)). We avoid the word "plugin", because it suggests installing strangers' code, which Holt does not do.
 
+### What makes something an app
+
+If you could paste its instructions into a chat and lose nothing, it is a skill and not an app. An app has at least one of these: a better way to see the work, things it keeps over time, or actions a chat handles badly. Each app gets a screen made for its job. Every app also gets what the core gives: it runs on the box while you are away, and it can use any model you have.
+
+So the general chat stays plain and is not filled with buttons that only wrap a prompt. Some things are not apps either: the Inbox is a way in that hands items to the right place, and using up spare quota belongs to the core.
+
 ## The apps
 
-| App           | What it does                                                                                            | Status                                                                                                                                                                      |
-| ------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Chat**      | Talk to any model you have, through its official tool, for anything.                                    | Milestone 2 (the chat view)                                                                                                                                                 |
-| **OSS Scout** | Finds and prepares open source contributions each night. You tap to send.                               | In progress, milestone 1                                                                                                                                                    |
-| **Usage**     | Shows usage, cost and limits across all your subscriptions, and helps you plan around them.             | Milestone 2 ([#34](https://github.com/aadityad12/Holt/issues/34), [#35](https://github.com/aadityad12/Holt/issues/35), [#36](https://github.com/aadityad12/Holt/issues/36)) |
-| **Arena**     | Runs the same task on several agent setups and compares results, usage and cost, with optional tuning.  | Matches in milestone 3, tuning and more task kinds in milestone 4, the exchange later                                                                                       |
-| **Applier**   | Builds a resume and cover letter for each application from your own context documents and instructions. | Milestone 2                                                                                                                                                                 |
-| **Accordion** | Shows what an agent holds in context and folds old parts to keep sessions lean.                         | Milestone 4 ([#38](https://github.com/aadityad12/Holt/issues/38))                                                                                                           |
+| App              | What it does                                                                                  | Status                                                                                                                                                                   |
+| ---------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Chat**         | Talk to any model you have, through its official tool, for anything.                          | Built, being tried on a real box                                                                                                                                         |
+| **OSS Scout**    | Finds and prepares open source contributions each night. You tap to send.                     | Built. Following a sent pull request is next ([#127](https://github.com/aadityad12/Holt/issues/127))                                                                     |
+| **Usage**        | Shows usage, cost and limits across all your subscriptions, and helps you plan around them.   | Built                                                                                                                                                                    |
+| **Arena**        | Runs the same task on several agent setups and compares results, usage and cost.              | Matches built, being tried on a real box ([#66](https://github.com/aadityad12/Holt/issues/66)). Tuning and more task kinds later                                         |
+| **Applier**      | Tracks the roles you apply to and prepares a fit score, a resume and a cover letter for each. | Drafting built. The tracker and LaTeX resumes are in v0.1 ([#120](https://github.com/aadityad12/Holt/issues/120), [#121](https://github.com/aadityad12/Holt/issues/121)) |
+| **Accordion**    | Shows what an agent holds in context and folds old parts to keep sessions lean.               | Later ([#38](https://github.com/aadityad12/Holt/issues/38))                                                                                                              |
+| **Studio**       | Helps you write posts from your own work.                                                     | Later                                                                                                                                                                    |
+| **Paper Reader** | Shows a paper beside its explanation, with your notes.                                        | Later                                                                                                                                                                    |
 
 ### Chat
 
-The first thing a new owner tries. Pick a provider and a model and talk, with history kept on your box. Chat runs through the official tools like everything else. It never reads a login token to call a model directly.
+What Holt opens into. Pick a provider and a model and talk, with history kept on your box. There is one kind of chat, with three settings:
+
+- **Place:** a project folder, or an empty folder of its own.
+- **Started by:** you, or an app such as OSS Scout.
+- **Permission:** Read only, Can edit or Full access, switched beside the message box. Pushing, posting and publishing stay behind your tap at every level.
+
+A project can hold many chats. When one chat is already editing, the next one works in its own copy, and Holt never merges copies by itself. Chat runs through the official tools like everything else. It never reads a login token to call a model directly.
 
 ### OSS Scout
 
@@ -164,7 +178,13 @@ Arena and #30 answer the same question from two sides. Arena is the **lab test**
 
 ### Applier
 
-You keep your context documents in one place: your full history, projects, skills, and the instructions you want followed (tone, length, what to stress). For each job or internship you add the posting. Applier drafts a tailored resume and cover letter, explains what it chose to highlight and why, and keeps every version with the application it was for. Nothing is submitted anywhere. Applier prepares and you send.
+A tracker lists every role you want to apply to, with the columns you choose. Pick a model once at the top, then tap **Prepare** on a role.
+
+- **Dealbreakers first.** If the posting clearly rules you out on work authorization or degree, Holt stops there and spends nothing more.
+- **Fit score.** The role's requirements are checked against your profile one by one, with proof, and a fixed formula makes the score. It tells a good fit from a long shot. It does not predict your chance, and a low score never stops you.
+- **Resume and cover letter.** Built in LaTeX on your own template, from facts in your profile only. Read the PDF, edit the source, talk about the choices, and download the result.
+
+When you mark a role as applied, the tracker keeps the exact version you sent. Nothing is submitted anywhere. Applier prepares and you send. Your profile, template and documents stay in Holt's private data folder.
 
 Applier is also a test of the core. It is not coding work, so if it fits as an app without special cases, the app format is general.
 
@@ -179,7 +199,7 @@ Applier is also a test of the core. It is not coding work, so if it fits as an a
 - Holt loads only apps that the owner put in that folder. There is no app store and no one-click install of other people's apps. To use someone else's app, you copy it into your folder and read it first, like any other code you run.
 - The built-in apps follow the same format, so they double as examples.
 
-The app format does not exist yet. We will not design it in the abstract. OSS Scout and Usage are built first inside Holt, behind a clean boundary. Applier is built second, and because it is a different kind of work it will show what that boundary got wrong. The format is written down only after two apps need the same thing, which is planned for milestone 3. See the [roadmap](roadmap.md).
+The app format does not exist yet. We will not design it in the abstract. OSS Scout and Usage are built first inside Holt, behind a clean boundary. Applier is built second, and because it is a different kind of work it will show what that boundary got wrong. The format is written down only after two apps need the same thing, which comes after v0.1. See the [roadmap](roadmap.md).
 
 ## Principles
 
