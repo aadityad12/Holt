@@ -734,6 +734,33 @@ class AgentctlUsageReadTest(unittest.TestCase):
         self.assertIn("usage_extract.py", verify)
         self.assertIn("agent-usage-broker", verify)
 
+    def test_arena_usage_includes_helpers_only_from_the_requested_run(self) -> None:
+        agentctl.write_session_meta("holt-0a1b2c3d", "/workspace", "arena")
+        arena = self.base / "arena-logs"
+        timestamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        native = "11111111-1111-1111-1111-111111111111"
+        for project, messages in (
+            (arena / "holt-0a1b2c3d/projects/-workspace", ("primary", "helper")),
+            (arena / "holt-deadbeef/projects/-workspace", ("another", "another-helper")),
+            (self.claude_dir / "-workspace", ("normal", "normal-helper")),
+        ):
+            (project / native / "subagents").mkdir(parents=True)
+            for path, message in (
+                (project / f"{native}.jsonl", messages[0]),
+                (project / native / "subagents/agent-one.jsonl", messages[1]),
+            ):
+                path.write_text(json.dumps({
+                    "type": "assistant", "timestamp": timestamp, "sessionId": native,
+                    "message": {"id": message, "model": "test-claude",
+                                "usage": {"input_tokens": 3, "output_tokens": 4}},
+                }) + "\n")
+        with mock.patch.object(usage_extract, "ARENA_LOGS", str(arena)):
+            result = usage_extract.read_session_usage(
+                "0a1b2c3d", "", tmux_dir=str(self.tmux_dir), usage_state_dir=str(self.usage_state_dir),
+                claude_dir=str(self.claude_dir), hook_dir=str(self.hook_dir), codex_dir=str(self.codex_dir),
+            )
+        self.assertEqual({record["dedupe_id"] for record in result["records"]}, {"primary", "helper"})
+
     def test_multi_codex_concurrent_rollouts_long_model_and_25_claude_subagents(self) -> None:
         session_dir = "/srv/agent/oss-contrib/owner__multi"
         agentctl.write_session_meta("holt-0a1b2c3d", session_dir, "codex")

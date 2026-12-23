@@ -93,12 +93,15 @@ Run these from a checkout of the repository on the mini PC.
 3. Build the app and copy it into place. The copy belongs to root, so the
    `holt` user cannot modify its own code (`pnpm install` also compiles the
    native `node-pty` C++ addon, which needs `build-essential` and `python3` from
-   step 1):
+   step 1). Copy the Arena tree separately to keep hidden tests and reference
+   solutions readable only by root and group `holt`, including on upgrades.
 
    ```bash
    pnpm install --frozen-lockfile
    pnpm -r build
-   sudo rsync -a --delete --chown=root:root --exclude /.git ./ /opt/holt/app/
+   sudo install -d -o root -g holt -m 0750 /opt/holt/app/arena
+   sudo rsync -a --delete --chown=root:root --exclude /.git --exclude /arena/ ./ /opt/holt/app/
+   sudo rsync -a --delete --chown=root:holt --chmod='D750,Fu=rwX,Fg=rX,Fo=' arena/ /opt/holt/app/arena/
    ```
 
 4. Create the three credential files. The GitHub clicks, the file modes and

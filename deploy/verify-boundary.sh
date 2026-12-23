@@ -272,6 +272,20 @@ expect_fail "the Codex guard refuses a push" codex_guard "git push"
 expect_ok "agent can make a sandbox with bwrap (Codex chats need it)" \
   as_agent /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true
 
+arena=/opt/holt/app/arena
+if [[ $(stat -c '%U:%G:%a' "$arena" 2>/dev/null) == root:holt:750 && ! -L $arena ]] &&
+  arena_unsafe=$(sudo find "$arena" \( ! -user root -o ! -group holt -o -perm /027 -o ! \( -type d -o -type f \) -o -type f -links +1 \) -print -quit) &&
+  [[ -z $arena_unsafe ]]; then
+  pass "Arena task tree is private to root and Holt"
+else
+  fail "Arena task tree is private to root and Holt"
+fi
+expect_fail "agent cannot traverse the Arena task tree" as_agent_test -x "$arena"
+expect_fail "agent cannot list the Arena task tree" as_agent_test -r "$arena"
+expect_ok "agent can create the Arena grading namespaces" \
+  as_agent /usr/bin/bwrap --unshare-all --unshare-user --disable-userns --as-pid-1 --cap-drop ALL \
+    --ro-bind / / --proc /proc /bin/true
+
 # --- the guard hook and pinned CLIs -----------------------------------------
 if [[ $(/usr/bin/python3 -I "$GUARD" --version 2>/dev/null) == "guard 1" ]]; then
   pass "guard version is 1"
@@ -444,7 +458,7 @@ holt_sandbox() {
   sudo systemd-run --wait --pipe --collect --quiet --expand-environment=no \
     -p User=holt -p Group=holt -p UMask=0077 -p ProtectSystem=strict -p ProtectHome=yes \
     -p PrivateTmp=yes -p ProtectKernelTunables=yes \
-    -p "ReadWritePaths=/var/lib/holt $clones /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts" \
+    -p "ReadWritePaths=/var/lib/holt $clones /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts /srv/holt/arena-input" \
     -p "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6" -p LockPersonality=yes "$@"
 }
 # end holt_sandbox
