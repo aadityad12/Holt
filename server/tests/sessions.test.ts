@@ -457,7 +457,8 @@ describe("limits and concurrency", () => {
         expect(await manager.start({ key: "b/b#1", provider: "claude" }, OWNER)).toEqual({
           ok: false,
           status: 429,
-          error: "2 sessions are active already (1 in Work, 1 Applier draft); stop one first",
+          error:
+            "2 sessions are active already (1 in Work, 1 background document run); stop one first",
         });
         documents = 0;
         expect(manager.atCapacity()).toBe(false);

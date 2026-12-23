@@ -1335,9 +1335,22 @@ a {
   white-space: nowrap;
 }
 
-.page-tab[aria-current="page"] {
+.page-tab[aria-current="page"],
+.page-tab[aria-selected="true"] {
   border-bottom-color: var(--blue);
   color: var(--ink);
+}
+
+button.page-tab {
+  appearance: none;
+  border-top: 0;
+  border-left: 0;
+  border-right: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
 .history-list {
@@ -2344,4 +2357,97 @@ a {
 
 .applier-flagged {
   overflow-wrap: anywhere;
+}
+
+/* Inbox */
+.inbox-capture {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.inbox-capture-text,
+.inbox-capture-note {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 0.9375rem;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.inbox-capture-text {
+  resize: vertical;
+  min-height: 3.75rem;
+}
+
+.inbox-capture-text:focus-visible,
+.inbox-capture-note:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+  border-color: var(--blue);
+}
+
+.inbox-capture-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.inbox-capture-bar .inbox-capture-note {
+  flex: 1;
+}
+
+.inbox-save-btn {
+  flex: none;
+}
+
+.inbox-capture-error {
+  font-size: 0.875rem;
+}
+
+.inbox-tab-count {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.inbox-summary {
+  margin: 0 0 0.5rem;
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.inbox-raw-text {
+  margin: 0 0 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--surface-alt);
+  border: 1px solid var(--line);
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.inbox-summary-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.625rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.inbox-delete-confirm {
+  border-color: var(--red);
+  color: var(--red);
 }
