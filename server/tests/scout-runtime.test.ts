@@ -298,6 +298,31 @@ describe("who gets which credential", () => {
   });
 });
 
+describe("the Arena runner in startServer", () => {
+  it("is built once with the configured providers, and only under the start-up lock", async () => {
+    const { options } = fakes();
+    const config = makeConfig(makeTempDir());
+    const createArenaRunner = vi.fn<NonNullable<StartOptions["createArenaRunner"]>>(() => ({
+      unavailable: () => null,
+      run: vi.fn(),
+    }));
+    const server = await startServer(config, { ...options, createArenaRunner });
+    try {
+      expect(createArenaRunner).toHaveBeenCalledTimes(1);
+      expect([...createArenaRunner.mock.calls[0]![0].keys()]).toEqual(
+        Object.keys(config.providers),
+      );
+      // A second start must not clear the staging folder of the running one.
+      await expect(startServer(config, { ...options, createArenaRunner })).rejects.toThrow(
+        /already running/,
+      );
+      expect(createArenaRunner).toHaveBeenCalledTimes(1);
+    } finally {
+      await server.close();
+    }
+  });
+});
+
 describe("the entrypoint's start options", () => {
   it("requires credentials and starts the background work", () => {
     const env = { PATH: "/usr/bin" };
@@ -316,6 +341,13 @@ describe("the entrypoint's start options", () => {
   it("turns the background work off with HOLT_SCOUT_BACKGROUND=0 only", () => {
     expect(entrypointStartOptions({ HOLT_SCOUT_BACKGROUND: "0" }).startBackground).toBe(false);
     expect(entrypointStartOptions({ HOLT_SCOUT_BACKGROUND: "1" }).startBackground).toBe(true);
+  });
+
+  it("sets up the Arena runner in production only", () => {
+    expect(entrypointStartOptions({ NODE_ENV: "production" }).createArenaRunner).toBeTypeOf(
+      "function",
+    );
+    expect(entrypointStartOptions({}).createArenaRunner).toBeUndefined();
   });
 });
 
