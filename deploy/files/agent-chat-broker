@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Private per-connection chat process broker, run only by holt-chat.service."""
 import errno
+import fcntl
 import importlib.util
 import json
 import os
@@ -57,7 +58,18 @@ def checked_directory(path):
         raise ValueError('bad directory')
     root = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        try:
+            # Kept until the runner and all it started have closed the folder, so
+            # `agentctl folder-remove` answers "busy" and removes nothing under a chat.
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            current = os.stat(name, dir_fd=root, follow_symlinks=False)
+            if not os.path.samestat(current, os.fstat(fd)):
+                raise ValueError('the directory changed')
+        except BaseException:
+            os.close(fd)
+            raise
+        return fd
     finally:
         os.close(root)
 
@@ -277,7 +289,11 @@ def handle(conn):
             if removing:
                 conn.sendall(delete_scratch(scratch_root, name, msg['delete_scratch']))
                 return
-        elif set(msg) != {'session_id', 'dir'}:
+        elif set(msg) != {'session_id', 'dir'} and not (
+            set(msg) == {'session_id', 'dir', 'general'}
+            and msg['general'] is True
+            and msg['dir'] is not None
+        ):
             raise ValueError('bad request')
         private = 'dir' in msg and msg['dir'] is None
         if not private and locked_id is None:
@@ -305,7 +321,7 @@ def handle(conn):
         env = {'PATH': '/opt/holt/agent-cli/bin:/usr/local/bin:/usr/bin:/bin', 'HOME': '/home/agent', 'USER': 'agent', 'LOGNAME': 'agent', 'LANG': 'C.UTF-8', 'DISABLE_AUTOUPDATER': '1', 'HOLT_SESSION_ID': msg['session_id'], 'HOLT_CHAT_BROKER': '1'}
         if not private:
             env['HOLT_ATTACHMENTS_DIR'] = f'{ATTACHMENTS_ROOT}/{name}'
-        if scratch:
+        if scratch or 'general' in msg:
             env['HOLT_GENERAL_CHAT'] = '1'
         proc = subprocess.Popen([NODE, '--experimental-detect-module', runner], cwd=cwd, pass_fds=fds, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         sel = selectors.DefaultSelector()

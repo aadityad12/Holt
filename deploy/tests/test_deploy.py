@@ -2199,6 +2199,7 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 "dirty": False,
                 "dirty_paths": [],
                 "unpushed_branches": [],
+                "stashed": False,
                 "head": None,
                 "branch_heads": {},
                 "porcelain_sha256": None,
@@ -2225,6 +2226,7 @@ class AgentctlWorkspaceStatusTest(unittest.TestCase):
                 "dirty": False,
                 "dirty_paths": [],
                 "unpushed_branches": [],
+                "stashed": False,
                 "branch_heads": {"main": head},
                 "default_branch": "main",
             },
@@ -7065,7 +7067,7 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         calls: list[tuple] = []
         with (
             mock.patch.object(agentctl, "set_no_new_privs", lambda: calls.append(("no_new_privs",))),
-            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n: calls.append(("exec", d, n))),
+            mock.patch.object(agentctl, "exec_chat_runner", lambda d, n, general=False: calls.append(("exec", d, n) + (("general",) if general else ()))),
         ):
             result = self.call(
                 ["chat-start", *(argv if argv is not None else [SESSION, self.root + "/o__r"])],
@@ -7078,6 +7080,15 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         # exec replaces the process, so a return here is the (fake) failure to exec.
         self.assertEqual((code, out, err), (0, "", ""))
         self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION)])
+
+    def test_general_marks_a_chat_in_a_project_folder_that_is_not_about_a_pick(self) -> None:
+        (code, _, err), calls = self.chat_start([SESSION, self.root + "/o__r", "--general"])
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(calls, [("no_new_privs",), ("exec", self.root + "/o__r", SESSION, "general")])
+        scratch = f"{agentctl.CHAT_SCRATCH_ROOT}/{SESSION}"
+        for folder in ("--temporary", scratch):
+            (code, _, _), calls = self.chat_start([SESSION, folder, "--general"])
+            self.assertEqual((code, calls), (2, []))
 
     def test_temporary_starts_the_broker_without_a_folder_and_records_none(self) -> None:
         (code, out, err), calls = self.chat_start([SESSION, "--temporary"])

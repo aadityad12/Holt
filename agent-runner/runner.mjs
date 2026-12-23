@@ -52,11 +52,12 @@ export function refusal(config) {
   if (choiceWhy !== undefined) return choiceWhy;
   // A provider may have any name, but never the other CLI's.
   if (config.provider === (kind === "claude" ? "codex" : "claude")) return "unknown provider";
+  // A chat in a project's folder keeps the project's mode, so any mode may be general.
   if (
     config.general === true &&
-    (config.mode !== "draft" || Object.keys(config.env ?? {}).some((key) => key.startsWith("OSS_")))
+    Object.keys(config.env ?? {}).some((key) => key.startsWith("OSS_"))
   )
-    return "general chats use draft mode and session variables only";
+    return "general chats use session variables only";
   for (const [key, value] of Object.entries(config.env ?? {})) {
     if (!ENV_KEY.test(key) || typeof value !== "string" || value.length > 4096)
       return `the variable ${key.slice(0, 40)} is not allowed`;
