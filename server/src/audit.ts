@@ -190,6 +190,10 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "dispatch.nightly_matched": ["dispatch_id", "run_id", "status", "reason"],
   "dispatch.nightly_finished": ["dispatch_id", "run_id", "status", "reason"],
   "evaluations.export": ["row_count"],
+  "experiment.create": ["experiment_id"],
+  "experiment.stop": ["experiment_id"],
+  "experiment.assign": ["experiment_id", "arm_id", "session_id"],
+  "experiment.skipped": ["experiment_id", "session_id"],
   "usage.export": ["row_count", "from", "to"],
   // Counts only, never a record.
   "usage.ingest": ["device_label", "inserted", "updated", "duplicate", "rejected"],

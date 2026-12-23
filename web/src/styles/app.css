@@ -1272,15 +1272,6 @@ a {
     min-height: 2.75rem;
   }
 
-  .usage-filter-field {
-    flex: 1 1 8rem;
-    min-width: 0;
-  }
-
-  .usage-filter-field input {
-    width: 100%;
-  }
-
   .main-content {
     /* In a column, auto margins would let wide content stretch the page. */
     margin-inline: 0;
@@ -1318,8 +1309,7 @@ a {
 }
 
 /* The pages of one app. */
-.page-tabs,
-.work-tabs.usage-tabs {
+.page-tabs {
   display: flex;
   flex-wrap: nowrap;
   gap: 0.25rem;
@@ -1344,11 +1334,6 @@ a {
 .page-tab[aria-current="page"] {
   border-bottom-color: var(--blue);
   color: var(--ink);
-}
-
-.usage-tabs .work-tab {
-  flex: none;
-  white-space: nowrap;
 }
 
 .history-list {
@@ -1564,6 +1549,38 @@ a {
   margin: 0 0 0.75rem;
   font-size: 0.875rem;
   color: var(--muted);
+}
+
+.pick-task-kind {
+  display: grid;
+  justify-items: start;
+  gap: 0.375rem;
+  margin-bottom: 1rem;
+  font-size: 0.9375rem;
+}
+
+.pick-task-kind .pick-note {
+  margin: 0;
+}
+
+.pick-task-kind select {
+  min-width: min(100%, 14rem);
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+}
+
+.pick-experiment-skip {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
 }
 
 .pick-briefing {
@@ -2075,99 +2092,6 @@ a {
   color: var(--muted);
 }
 
-.usage-disclaimer,
-.usage-section-note {
-  font-size: 0.875rem;
-  color: var(--muted);
-}
-
-.usage-meta {
-  margin: 0 0 0.75rem;
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-
-.usage-banner {
-  padding: 0.65rem 0.9rem;
-  border-radius: 0.5rem;
-  margin-bottom: 0.75rem;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-.usage-banner-warn {
-  background: var(--amber-bg);
-  color: var(--amber);
-  border: 1px solid var(--line);
-}
-
-.usage-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 0.75rem;
-}
-
-.usage-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-.usage-filter-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-
-.usage-filter-field input {
-  font: inherit;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
-  padding: 0.35rem 0.55rem;
-}
-
-.usage-table-wrap {
-  overflow-x: auto;
-  margin-top: 0.75rem;
-}
-
-.usage-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.875rem;
-}
-
-.usage-table th,
-.usage-table td {
-  padding: 0.5rem 0.6rem;
-  border-bottom: 1px solid var(--line);
-  text-align: left;
-  white-space: nowrap;
-}
-
-.sort-btn {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font: inherit;
-  font-weight: 700;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.usage-unknown-note,
-.usage-cell-note {
-  font-size: 0.8125rem;
-  color: var(--amber);
-}
-
 /* A request for approval: the card the owner answers from the phone. */
 .approval-card {
   display: flex;
@@ -2272,127 +2196,6 @@ a {
   flex-direction: column;
   gap: 0.5rem;
   margin: 0 0 0.75rem;
-}
-
-.usage-filter-field select {
-  font: inherit;
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 0.4rem;
-  padding: 0.35rem 0.55rem;
-}
-
-.limit-toolbar,
-.limit-form,
-.limit-axis-times,
-.limit-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-}
-
-.limit-form {
-  border: 0;
-  padding: 0;
-  margin: 0.75rem 0 0;
-  align-items: end;
-}
-
-.limit-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 25rem), 1fr));
-  gap: 1rem;
-}
-
-.limit-card {
-  min-width: 0;
-  margin-top: 1rem;
-  padding: 1rem;
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
-  background: var(--surface);
-}
-
-.limit-card h2,
-.limit-card h3,
-.limit-card h4 {
-  margin: 0 0 0.5rem;
-}
-
-.limit-reading {
-  margin: 0 0 0.25rem;
-  font-size: 1.2rem;
-  font-weight: 650;
-}
-
-.limit-chart {
-  margin: 0.75rem 0;
-}
-
-.limit-chart svg {
-  width: 100%;
-  display: block;
-  font-size: 14px;
-}
-
-.limit-axis-times {
-  justify-content: space-between;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.limit-legend {
-  margin-top: 0.5rem;
-  font-size: 0.8125rem;
-}
-
-.limit-gridline {
-  stroke: var(--line);
-}
-
-.limit-usage-axis {
-  color: var(--green);
-  fill: var(--green);
-}
-
-.limit-percent-axis {
-  color: var(--blue);
-  fill: var(--blue);
-}
-
-.limit-percent-line,
-.limit-usage-line {
-  fill: none;
-  stroke-width: 2;
-}
-
-.limit-percent-line,
-.limit-manual-point {
-  stroke: var(--blue);
-}
-
-.limit-usage-line {
-  stroke: var(--green);
-}
-
-.limit-percent-point {
-  fill: var(--blue);
-}
-
-.limit-manual-point {
-  fill: var(--surface);
-  stroke-width: 2;
-}
-
-.limit-subsection {
-  border-top: 1px solid var(--line);
-  padding-top: 0.75rem;
-  margin-top: 1rem;
-}
-
-.limit-too-few {
-  color: var(--muted);
 }
 
 .applier-page,
@@ -2530,31 +2333,4 @@ a {
 
 .applier-flagged {
   overflow-wrap: anywhere;
-}
-
-.evaluations-page,
-.evaluations-page .card {
-  min-width: 0;
-}
-
-.evaluations-page .theme-switch,
-.evaluation-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
-.evaluations-page .usage-table th,
-.evaluations-page .usage-table td {
-  vertical-align: top;
-}
-
-.evaluation-sample,
-.evaluation-limits {
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-
-.evaluation-limits {
-  margin-top: 1rem;
 }

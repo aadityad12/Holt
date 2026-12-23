@@ -3,7 +3,14 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { LimitsResponse, LimitWindowView } from "@holt/shared";
 import { App } from "../src/App.js";
-import { coverageLabel, LimitWindowCard } from "../src/components/LimitsPage.js";
+import {
+  BurnChart,
+  coverageLabel,
+  duration,
+  LimitTile,
+  ModelComparison,
+  OnePercent,
+} from "../src/components/LimitsPage.js";
 
 const now = Date.parse("2026-12-17T10:00:00Z");
 const emptyEstimate = {
@@ -37,76 +44,155 @@ function windowView(overrides: Partial<LimitWindowView> = {}): LimitWindowView {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
-describe("subscription limits page", () => {
-  it("shows rolling Claude token usage for both windows and no percentage or invented estimate", () => {
+function tile(view: LimitWindowView | undefined, settings?: LimitsResponse["settings"][number]) {
+  const onAdd = vi.fn();
+  render(
+    <LimitTile
+      provider={view?.provider ?? "claude"}
+      window={view?.window ?? "5h"}
+      view={view}
+      settings={settings}
+      now={now}
+      onAdd={onAdd}
+    />,
+  );
+  return onAdd;
+}
+
+const reading = (used_percent: number, source = "codex_log") => ({
+  observed_at: now - 10 * 60_000,
+  used_percent,
+  source,
+});
+const settings = {
+  provider: "codex",
+  window: "5h",
+  threshold: 70,
+  second_threshold: 90,
+} as const;
+
+describe("limits page", () => {
+  it("formats lengths of time in two units", () => {
+    expect(duration(40 * 60_000)).toBe("40 min");
+    expect(duration(130 * 60_000)).toBe("2 h 10 min");
+    expect(duration(24 * 60 * 60_000)).toBe("1 day");
+    expect(duration(84 * 60 * 60_000)).toBe("3 days 12 h");
+  });
+
+  it("offers to add a reading when a window has none, and shows no percentage", () => {
+    const onAdd = tile(windowView());
+    expect(screen.getByText("No reading")).toBeTruthy();
+    expect(screen.queryByText(/%/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Add a reading" }));
+    expect(onAdd).toHaveBeenCalledOnce();
+  });
+
+  it("shows a reset without retaining the expired percentage", () => {
+    tile(windowView({ provider: "codex", last_reset_at: now / 1_000 - 3_600 }));
+    expect(screen.getByText(/Reset/).textContent).toBe("Reset 1 h ago, nothing read since.");
+    expect(screen.queryByText(/% used/)).toBeNull();
+  });
+
+  it.each([
+    [32, null],
+    [70, "Past your 70% alert"],
+    [92, "Past your 90% alert"],
+    [100, "Limit reached"],
+    [103, "Limit reached"],
+  ])("at %i%% used the status text is %s", (used, status) => {
+    tile(
+      windowView({ provider: "codex", latest: reading(used), end: now + 130 * 60_000 }),
+      settings,
+    );
+    expect(screen.getByText(`${used}% used`)).toBeTruthy();
+    expect(screen.getByText("Resets in 2 h 10 min").getAttribute("title")).toBeTruthy();
+    if (status === null) expect(screen.queryByText(/alert|reached/)).toBeNull();
+    else expect(screen.getByText(new RegExp(status))).toBeTruthy();
+    expect(screen.queryByText("over 100%, as reported") !== null).toBe(used > 100);
+  });
+
+  it("marks an estimated reset and a reading entered by hand, and shows when it runs out", () => {
+    tile(
+      windowView({
+        latest: reading(60, "manual"),
+        end: now + 60 * 60_000,
+        reset_inferred: true,
+        runway_at: now + 45 * 60_000,
+      }),
+    );
+    expect(screen.getByText("Resets in about 1 h (estimated)")).toBeTruthy();
+    expect(screen.getByText("Could run out in 45 min")).toBeTruthy();
+    expect(screen.getByText(/Read/).textContent).toBe("Read 10 min ago, by hand");
+  });
+
+  it("shows logged usage without an invented percentage or estimate", () => {
     render(
       <>
-        <LimitWindowCard view={windowView()} unit="dollars" />
-        <LimitWindowCard view={windowView({ window: "7d" })} unit="dollars" />
+        <BurnChart view={windowView()} unit="dollars" />
+        <OnePercent view={windowView()} />
       </>,
     );
-    expect(screen.getAllByText("No percentage available")).toHaveLength(2);
-    expect(screen.getByText(/Rolling 5h.*587 tokens.*5,000 cache reads/)).toBeTruthy();
-    expect(screen.getByText(/Rolling 7d.*587 tokens/)).toBeTruthy();
-    expect(screen.queryByText("100%")).toBeNull();
-    expect(screen.getAllByText(/Not enough data/)).toHaveLength(2);
+    expect(screen.getByText(/tokens logged/).textContent).toBe("$0.25, 587 tokens logged");
+    expect(screen.getByText("No readings in this window.")).toBeTruthy();
+    expect(screen.getByText(/Not enough data yet \(0 finished windows\)/)).toBeTruthy();
   });
 
-  it("shows a reset message without retaining the expired percentage", () => {
+  it("says when a window's cost is unknown instead of showing $0", () => {
+    const usage = { tokens: 587, cache_read_tokens: 0, cost_usd: null, unpriced: 2 };
     render(
-      <LimitWindowCard
-        view={windowView({ provider: "codex", last_reset_at: now / 1_000 })}
-        unit="tokens"
+      <BurnChart
+        view={windowView({ usage, cumulative_usage: [{ ts: now, ...usage }] })}
+        unit="dollars"
       />,
     );
-    expect(screen.getByText(/Window reset at .*no data since/)).toBeTruthy();
-    expect(screen.queryByText(/% used/)).toBeNull();
-    expect(screen.queryByText("100%")).toBeNull();
+    expect(screen.getByText(/tokens logged/).textContent).toBe(
+      "unknown, 587 tokens logged, 2 messages without a price",
+    );
+    expect(screen.queryByText(/\$0/)).toBeNull();
   });
 
-  it("labels rolling usage, usage per 1%, and model estimates as mini PC only", () => {
+  it("shows what 1% is worth and marks models with too few windows", () => {
     const range = { median: 100, q1: 80, q3: 120, spread: 0.4, samples: 3 };
+    const view = windowView({
+      estimate: { ...emptyEstimate, windows: [], tokens: range },
+      models: [
+        { model: "fictional-sonnet", windows: 3, tokens: 10_000, cost_usd: 4 },
+        { model: "fictional-haiku", windows: 1, tokens: null, cost_usd: null },
+      ],
+    });
     render(
-      <LimitWindowCard
-        view={windowView({
-          estimate: { ...emptyEstimate, windows: [], tokens: range },
-          models: [{ model: "fictional-sonnet", windows: 3, tokens: 10_000, cost_usd: 4 }],
-        })}
-        unit="tokens"
-      />,
+      <>
+        <OnePercent view={view} />
+        <ModelComparison view={view} />
+      </>,
     );
-    expect(screen.getByText(/Rolling 5h.*mini PC only/)).toBeTruthy();
-    const estimate = screen.getByRole("heading", { name: "Usage per 1% of the cap" });
-    expect(within(estimate.closest("section")!).getByText(/mini PC only/)).toBeTruthy();
-    const models = screen.getByRole("heading", { name: "Which model goes furthest" });
-    expect(within(models.closest("section")!).getByText(/Mini PC only\./)).toBeTruthy();
-    expect(
-      within(models.closest("section")!).getByRole("rowheader", { name: "fictional-sonnet" }),
-    ).toBeTruthy();
+    expect(screen.getByText("100 tokens")).toBeTruthy();
+    expect(screen.getByText("an unknown cost")).toBeTruthy();
+    expect(screen.getByText(/Mostly 80 to 120 tokens/)).toBeTruthy();
+    expect(screen.getByRole("row", { name: /fictional-sonnet.*\$4\.00 10K/ })).toBeTruthy();
+    expect(screen.getByRole("row", { name: /fictional-haiku.*1 window, too few/ })).toBeTruthy();
   });
 
-  it("drops the mini PC only notice for a device that pushed recently", () => {
+  it("names the devices the costs cover, and mini PC only until one pushed recently", () => {
     expect(coverageLabel(undefined)).toBe("mini PC only");
     expect(coverageLabel([{ label: "laptop", last_push_at: null, recent: false }])).toBe(
       "mini PC only",
     );
-    const devices = [
-      { label: "laptop", last_push_at: "2026-12-17T09:00:00.000Z", recent: true },
-      { label: "desk", last_push_at: "2026-12-10T09:00:00.000Z", recent: false },
-    ];
-    expect(coverageLabel(devices)).toBe("mini PC and laptop");
-    render(<LimitWindowCard view={windowView()} unit="tokens" coverage={coverageLabel(devices)} />);
-    expect(screen.queryByText(/mini PC only/i)).toBeNull();
-    expect(screen.getByText(/Rolling 5h.*mini PC and laptop/)).toBeTruthy();
-    const models = screen.getByRole("heading", { name: "Which model goes furthest" });
-    expect(within(models.closest("section")!).getByText(/Mini PC and laptop\./)).toBeTruthy();
+    expect(
+      coverageLabel([
+        { label: "laptop", last_push_at: "2026-12-17T09:00:00.000Z", recent: true },
+        { label: "desk", last_push_at: "2026-12-10T09:00:00.000Z", recent: false },
+      ]),
+    ).toBe("mini PC and laptop");
   });
 
   it.each([false, true])(
     "renders the Limits route with projection_deferred=%s",
     async (deferred) => {
+      vi.spyOn(Date, "now").mockReturnValue(now);
       const latest = { observed_at: now, used_percent: 32, source: "manual" };
       const view = windowView({
         provider: "codex",
@@ -159,24 +245,36 @@ describe("subscription limits page", () => {
           })}
         />,
       );
-      const card = await screen.findByRole("article", { name: "5-hour window" });
-      expect(within(card).getByText("32% used · manual")).toBeTruthy();
-      expect(within(card).getByText(/Projected cap at/)).toBeTruthy();
-      expect(within(card).getByRole("img", { name: /API-equivalent USD/ })).toBeTruthy();
-      fireEvent.change(screen.getByLabelText("Chart usage"), { target: { value: "tokens" } });
-      expect(within(card).getByRole("img", { name: /Tokens excluding cache reads/ })).toBeTruthy();
-      expect(screen.getByRole("link", { name: "Usage & cost" }).getAttribute("href")).toBe(
-        "/usage",
-      );
+      const card = await screen.findByRole("article", { name: "Codex 5 hours" });
+      expect(within(card).getByText("32% used")).toBeTruthy();
+      expect(within(card).getByText(/run out/)).toBeTruthy();
+      // All four limits are on the page at once, also the ones the server left out.
+      expect(screen.getAllByRole("article")).toHaveLength(4);
+      expect(screen.getByText(/Costs and tokens cover the mini PC only/)).toBeTruthy();
+
+      fireEvent.click(screen.getByText("Usage over time"));
+      expect(screen.getByRole("img", { name: /cost logged/ })).toBeTruthy();
+      fireEvent.change(screen.getByLabelText("Show"), { target: { value: "tokens" } });
+      expect(screen.getByRole("img", { name: /tokens logged/ })).toBeTruthy();
+
+      const claudeWeek = screen.getByRole("article", { name: "Claude 7 days" });
+      fireEvent.click(within(claudeWeek).getByRole("button", { name: "Add a reading" }));
+      const percent = screen.getByLabelText("Used %");
+      expect(percent.closest("details")!.open).toBe(true);
+      expect(document.activeElement).toBe(percent);
+      expect((screen.getByLabelText("Limit") as HTMLSelectElement).value).toBe("7d");
+
+      expect(screen.getByRole("link", { name: "Cost" }).getAttribute("href")).toBe("/usage");
       expect(screen.getAllByText("2×")).toHaveLength(2);
-      const projection = screen.queryByRole("columnheader", { name: "Month-end projection" });
-      const note = screen.queryByText(/Month-end projections appear after the first 24 hours/);
+      expect(screen.getAllByText("plus 1 message with unknown price")).toHaveLength(2);
+      const projection = screen.queryByRole("columnheader", { name: "By month end" });
+      const note = screen.queryByText(/month-end figure appears after the first 24 hours/);
       if (deferred) {
         expect(projection).toBeNull();
         expect(note).toBeTruthy();
       } else {
         expect(projection).toBeTruthy();
-        expect(screen.getAllByText("4×")).toHaveLength(2);
+        expect(screen.getAllByText("4× the price")).toHaveLength(2);
         expect(note).toBeNull();
       }
     },

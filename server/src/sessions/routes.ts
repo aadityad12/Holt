@@ -8,6 +8,7 @@ import {
   startSessionRequestSchema,
   transcriptResponseSchema,
   type HistoryResponse,
+  type RunningExperimentSummaryDto,
   type SessionResponse,
   type SessionsResponse,
   type TranscriptResponse,
@@ -29,6 +30,7 @@ export interface SessionServices {
   /** Whether the owner shell is enabled on this server. */
   ownerShellEnabled?: boolean;
   evaluationTaskKinds?: readonly string[];
+  runningExperiments?: () => RunningExperimentSummaryDto[];
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
@@ -88,6 +90,12 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
       sessions: deps.manager.list(),
       providers: deps.manager.providers(),
       max_sessions: deps.manager.maxSessions,
+      ...(deps.evaluationTaskKinds === undefined
+        ? {}
+        : { evaluation_task_kinds: deps.evaluationTaskKinds }),
+      ...(deps.runningExperiments === undefined
+        ? {}
+        : { running_experiments: deps.runningExperiments() }),
     });
   });
 
@@ -228,11 +236,18 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         }
         const parsed = startSessionRequestSchema.safeParse(request.body);
         if (!parsed.success) {
+          const hasArm =
+            typeof request.body === "object" &&
+            request.body !== null &&
+            !Array.isArray(request.body) &&
+            "arm" in request.body;
           return answer(
             reply,
             deps.manager.refuse(
               400,
-              "bad request: key, provider, kind, model and effort only",
+              hasArm
+                ? "experiment arm is assigned by the server"
+                : "bad request: key, provider, kind, model, effort, task_kind and skip_experiment only",
               context,
             ),
           );

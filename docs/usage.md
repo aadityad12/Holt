@@ -125,8 +125,8 @@ same `ON CONFLICT` rule, so it is not counted twice. A fresh provider session is
 a separate call.
 
 Rows from the log extractor, including those that existed before migration
-`0014`, have `app = NULL` and appear as **Untagged**. The Usage page's **Apps**
-tab shows each app's totals. CSV exports include an `app` column, and
+`0014`, have `app = NULL` and appear as **Not from an app** under **Usage → Cost → Apps**, which
+shows each app's totals. CSV exports include an `app` column, and
 `group=app` exports one row per app. Other grouped exports keep a separate row
 for each app within a group.
 
@@ -170,9 +170,24 @@ no-store`):
   - `holt_usage_skipped_lines_total{provider,reason}`
   - `holt_usage_last_ingest_timestamp_seconds`
 
+## The Cost page
+
+**Usage → Cost** (`/usage`) shows the cost and tokens of one period: 7 days, 30
+days, this month, all, or two dates. Periods are whole UTC days and include
+today. The chart has one bar for each day and leaves days without usage empty.
+Ranges over 92 days get one bar for each month. **What it went on** groups the
+same usage by session, model, project, day or app, highest cost first. A cost
+without a known price reads "unknown", never $0. The CSV download uses the period
+and grouping on screen; week and month groups are available from
+`GET /api/usage.csv?group=week` and `group=month`.
+
 ## Subscription limits
 
-Open **Usage & Cost → Subscription limits** (`/usage/limits`). Codex
+Open **Usage → Limits** (`/usage/limits`). The page starts with every provider
+and window: the percentage used, the time to the reset, when it was read, and
+when it runs out at the current pace. The mark on each bar is the first phone
+alert threshold. Charts, estimates, alerts, manual readings and plan prices are
+in the sections below. Codex
 `token_count` readings arrive through the usage broker even when the cumulative
 token counters are unchanged or `info` is null. The broker sends only the two
 recognized durations, timestamps, percentages, allowlisted plan types and
@@ -204,7 +219,8 @@ used for estimates. Enter plan prices separately. The comparison uses the
 latest plan effective as of today's UTC date for each provider and needs both
 prices for the combined value ratio.
 
-The burn-up chart uses the reported reset minus the window duration as its
+**Usage over time** has two charts on one time axis for each window: the
+percentage of the limit used, and the usage Holt logged. It uses the reported reset minus the window duration as its
 starting point. It defaults to API-equivalent USD and can show tokens excluding
 cache reads, which are counted separately. The runway projection extends the
 observed percentage slope in the current window after its last decrease and
@@ -248,3 +264,13 @@ Owner changes are audited. The limit metrics on `/metrics` are
 `holt_limit_used_percent{provider,window}`,
 `holt_limit_snapshot_age_seconds{provider,window}`, and
 `holt_limit_alerts_total{provider,window}`.
+
+## Experiments
+
+The Evaluations page can run an experiment: two models of one provider, or two providers, on one kind of task. The kinds come from the evaluation settings.
+
+1. Start it with **New experiment**. Only one experiment can run for each kind of task.
+2. When you start a chat from a pick, open the pick and set **Kind of task**. If an experiment is running for that kind, Holt picks the side and shows it in the chat. You can leave a single chat out.
+3. Finish and clean up the sessions as usual. Changing the model, provider or effort during a chat takes that session out of the results, and the page shows how many were not counted.
+
+Below 10 counted sessions on each side the report says there are too few to compare. Below 30 it calls the result inconclusive. **Version to share** is the same report without issue keys, project names, session ids or the experiment's name.

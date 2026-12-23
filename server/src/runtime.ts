@@ -48,7 +48,8 @@ import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { PrivateDocumentSessions } from "./sessions/private-documents.js";
-import { describeProvider, loadProviders } from "./sessions/providers.js";
+import { describeProvider, loadProviders, type Providers } from "./sessions/providers.js";
+import { listRunningExperiments, markExperimentSettingChanged } from "./eval/experiments.js";
 import { rebuildOutcomes } from "./eval/outcomes.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
 import { HistoryStore } from "./sessions/history.js";
@@ -169,8 +170,12 @@ export interface StartOptions {
   usageReader?: UsageReader;
   /** Replaces the pricing TOML catalog. Tests inject one. */
   priceCatalog?: PriceCatalog;
-  /** Optional runner for Arena matches. Without it, Arena reads work and match creation is refused. */
-  arenaRunner?: ArenaRunner;
+  /**
+   * Builds the runner for Arena matches. Called once, after the start-up lock is
+   * held, because the real one clears its staging folder. Without it, Arena reads
+   * work and match creation is refused. The entrypoint sets it in production only.
+   */
+  createArenaRunner?: (providers: Providers) => ArenaRunner;
   /** Where Arena task folders live. Defaults to the repo's `arena/tasks`. */
   arenaTasksDir?: string;
   /** Where the scout's briefings are read from. Defaults to `<data_dir>/data-repo/briefings`. */
@@ -533,6 +538,9 @@ export async function startServer(
       audit,
       approvals,
       models: chatModels,
+      onModelChange: (sessionId) => {
+        markExperimentSettingChanged(usageDb, sessionId);
+      },
       sessions: {
         get: (id) => sessions.get(id),
         attachViewer: (id, viewer) => sessions.attachViewer(id, viewer),
@@ -547,6 +555,7 @@ export async function startServer(
       runner: sessionRunner,
       chat,
       chatModels,
+      taskKinds: config.evaluations.task_kinds,
       documentRunCount: () => documentSessions.activeCount(),
       arenaRunCount: () => arena?.activeRunCount() ?? 0,
       approvals,
@@ -679,7 +688,9 @@ export async function startServer(
       audit,
       hasCapacity: () => sessions.hasCapacity(),
       logger,
-      ...(options.arenaRunner === undefined ? {} : { runner: options.arenaRunner }),
+      ...(options.createArenaRunner === undefined
+        ? {}
+        : { runner: options.createArenaRunner(providers) }),
       ...(options.arenaTasksDir === undefined ? {} : { tasksDir: options.arenaTasksDir }),
     });
     // What was asked before this start cannot be answered: the runners and the hooks that
@@ -731,6 +742,7 @@ export async function startServer(
         cleanup,
         history,
         evaluationTaskKinds: config.evaluations.task_kinds,
+        runningExperiments: () => listRunningExperiments(usageDb),
       },
       chat: { service: chat },
       approvals: { service: approvals, sessionExists: (id) => sessions.get(id) !== undefined },
@@ -756,6 +768,9 @@ export async function startServer(
       evaluations: {
         db,
         audit,
+        catalog: priceCatalog,
+        chatModels,
+        taskKinds: config.evaluations.task_kinds,
         rebuild: () =>
           rebuildOutcomes(evaluationDb, priceCatalog, scoutSync.evaluationSnapshot?.()),
       },

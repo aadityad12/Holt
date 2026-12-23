@@ -78,6 +78,7 @@ interface SessionRow {
   ended_at: string | null;
   exit_code: number | null;
   initial_workspace_status: string | null;
+  task_kind: string | null;
 }
 
 type StatusReport = WorkspaceStatus & { dirty_paths?: readonly string[] };
@@ -259,13 +260,19 @@ export class SessionCleanup {
       return this.refuse(row, context, 400, "type the item's exact key to force clean up", true);
     }
 
-    const taskKind = request.task_kind;
-    if (
-      taskKind !== undefined &&
-      (!evaluationName.safeParse(taskKind).success ||
-        !(this.options.taskKinds ?? DEFAULT_TASK_KINDS).includes(taskKind))
+    const rawTaskKind = request.task_kind;
+    let taskKind: string | undefined;
+    if (rawTaskKind === undefined) {
+      taskKind = row.task_kind ?? undefined;
+    } else if (rawTaskKind === null) {
+      taskKind = undefined;
+    } else if (
+      !evaluationName.safeParse(rawTaskKind).success ||
+      !(this.options.taskKinds ?? DEFAULT_TASK_KINDS).includes(rawTaskKind)
     ) {
       return this.refuse(row, context, 400, "choose a configured task kind", force);
+    } else {
+      taskKind = rawTaskKind;
     }
 
     let current = row;
@@ -517,7 +524,7 @@ export class SessionCleanup {
         archivePath: archived,
         outcomeNote: note,
         testsResult: options.testsResult,
-        taskKind: options.taskKind,
+        taskKind: options.taskKind ?? undefined,
       } satisfies HistoryInsert);
       committed = true;
       // The chat events of the session (already cleaned of credentials) go with its clone.
@@ -601,7 +608,7 @@ export class SessionCleanup {
     return this.options.db
       .prepare(
         "SELECT id, key, slug, repo, mode, provider, kind, status, dir, started_at, ended_at, exit_code, " +
-          "initial_workspace_status FROM agent_sessions WHERE id = ?",
+          "initial_workspace_status, task_kind FROM agent_sessions WHERE id = ?",
       )
       .get(id) as SessionRow | undefined;
   }

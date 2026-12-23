@@ -199,6 +199,43 @@ describe("ChatPage (/work/:id/chat)", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("shows the assigned experiment arm and prefills task_kind in Clean up", async () => {
+    stubServer({
+      over: {
+        task_kind: "docs",
+        experiment: {
+          experiment_id: 2,
+          experiment_name: "Sonnet vs Opus",
+          arm_id: 11,
+          arm_slot: 1,
+          variable: "model",
+          provider: "claude",
+          model: "opus",
+          setting_changed: false,
+        },
+      },
+    });
+    // Include evaluation_task_kinds in session response.
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const response = await originalFetch(url, init);
+      if (url === `/api/sessions/${ID}` && (init?.method ?? "GET") === "GET") {
+        const data = (await response.json()) as Record<string, unknown>;
+        return answer(200, { ...data, evaluation_task_kinds: ["docs", "bugfix"] });
+      }
+      return response;
+    });
+    render(<App initialEntries={[`/work/${ID}/chat`]} loadStatus={never} loadScout={never} />);
+    await screen.findByRole("heading", { name: "Fix empty list crash in loader" });
+    expect(screen.getByText("Arm B")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Session menu" }));
+    expect(screen.getByTestId("session-experiment").textContent).toContain("Sonnet vs Opus");
+    expect(screen.getByTestId("session-experiment").textContent).toContain("claude / opus");
+    fireEvent.click(screen.getByRole("menuitem", { name: "Clean up…" }));
+    const select = screen.getByLabelText("Task kind") as HTMLSelectElement;
+    expect(select.value).toBe("docs");
+  });
+
   it("sends a terminal session on to its terminal page", async () => {
     stubServer({ over: { kind: "terminal" } });
     render(<App initialEntries={[`/work/${ID}/chat`]} loadStatus={never} loadScout={never} />);

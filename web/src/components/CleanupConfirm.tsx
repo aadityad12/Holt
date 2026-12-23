@@ -7,6 +7,8 @@ export interface CleanupConfirmProps {
   busy?: boolean;
   error?: string;
   taskKinds?: readonly string[];
+  /** Task kind chosen when the session started, prefilled unless changed. */
+  initialTaskKind?: string;
   onCleanup: (body: CleanupRequest) => void;
 }
 
@@ -22,14 +24,19 @@ export function CleanupConfirm({
   busy = false,
   error,
   taskKinds = [],
+  initialTaskKind = "",
   onCleanup,
 }: CleanupConfirmProps) {
   const taskKindId = useId();
   const [testsResult, setTestsResult] = useState<TestsResult>("unknown");
-  const [taskKind, setTaskKind] = useState("");
+  const [taskKind, setTaskKind] = useState(initialTaskKind);
   const annotations: CleanupRequest = {
     ...(testsResult === "unknown" ? {} : { tests_result: testsResult }),
-    ...(taskKinds.includes(taskKind) ? { task_kind: taskKind } : {}),
+    ...(taskKinds.includes(taskKind)
+      ? { task_kind: taskKind }
+      : initialTaskKind !== "" && taskKind === ""
+        ? { task_kind: null }
+        : {}),
   };
   const [confirmKey, setConfirmKey] = useState("");
   const [asked, setAsked] = useState<Asked | null>(null);

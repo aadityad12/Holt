@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   bootstrapMedianDifference,
+  COMPARISON_VERDICT_LABELS,
+  comparisonVerdict,
+  intervalExcludesZero,
   MIN_COMPARISON_SAMPLES,
   MIN_DIFFERENCE_SAMPLES,
+  multipleComparisonsNote,
+  newcombeInterval,
   wilsonInterval,
 } from "../src/eval/stats.js";
 
@@ -28,5 +33,42 @@ describe("evaluation statistics", () => {
     expect(bootstrapMedianDifference([], right, 42)).toBeNull();
     expect(MIN_COMPARISON_SAMPLES).toBe(10);
     expect(MIN_DIFFERENCE_SAMPLES).toBe(30);
+  });
+
+  it("computes 95% Newcombe intervals for differences between two rates", () => {
+    const clear = newcombeInterval(2, 30, 28, 30)!;
+    expect(clear.lower).toBeGreaterThan(0.6);
+    expect(clear.upper).toBeLessThanOrEqual(1);
+    expect(intervalExcludesZero(clear)).toBe(true);
+
+    const equal = newcombeInterval(15, 30, 15, 30)!;
+    expect(equal.lower).toBeLessThan(0);
+    expect(equal.upper).toBeGreaterThan(0);
+    expect(equal.lower).toBeCloseTo(-equal.upper, 10);
+    expect(intervalExcludesZero(equal)).toBe(false);
+
+    const flipped = newcombeInterval(28, 30, 2, 30)!;
+    expect(flipped.lower).toBeCloseTo(-clear.upper, 10);
+    expect(flipped.upper).toBeCloseTo(-clear.lower, 10);
+    expect(newcombeInterval(0, 0, 5, 10)).toBeNull();
+  });
+
+  it("gates verdicts by per-arm thresholds 10 and 30 without forbidden words", () => {
+    const nonzero = { lower: 0.2, upper: 0.5 };
+    const zeroCrossing = { lower: -0.1, upper: 0.2 };
+    expect(comparisonVerdict(9, 30, nonzero)).toBe("too_few");
+    expect(comparisonVerdict(10, 29, nonzero)).toBe("inconclusive");
+    expect(comparisonVerdict(20, 20, nonzero)).toBe("inconclusive");
+    expect(comparisonVerdict(30, 30, nonzero)).toBe("difference_found");
+    expect(comparisonVerdict(30, 30, zeroCrossing)).toBe("no_difference");
+    expect(COMPARISON_VERDICT_LABELS.too_few).toBe("too few to compare");
+    expect(COMPARISON_VERDICT_LABELS.inconclusive).toBe("inconclusive");
+    expect(COMPARISON_VERDICT_LABELS.difference_found).toBe("difference found in this sample");
+    expect(multipleComparisonsNote(10)).toBe(
+      "We compared 10 metrics; at 95 percent about 1 in 20 can look different by chance.",
+    );
+    for (const label of Object.values(COMPARISON_VERDICT_LABELS)) {
+      expect(label).not.toMatch(/significant|proves/i);
+    }
   });
 });

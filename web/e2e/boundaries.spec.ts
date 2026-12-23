@@ -190,13 +190,12 @@ test("subscription burn-up charts render under Holt's CSP with no foreign reques
     });
   });
   await page.goto("/usage");
-  await page.getByRole("link", { name: "Subscription limits" }).click();
-  await expect(page.getByRole("img", { name: /burn-up in API-equivalent USD/ })).toBeVisible();
-  await expect(page.getByText("52% used · manual")).toBeVisible();
-  await page.getByLabel("Chart usage").selectOption("tokens");
-  await expect(
-    page.getByRole("img", { name: /burn-up in Tokens excluding cache reads/ }),
-  ).toBeVisible();
+  await page.getByRole("link", { name: "Limits" }).click();
+  await expect(page.getByText("52% used")).toBeVisible();
+  await page.getByText("Usage over time").click();
+  await expect(page.getByRole("img", { name: /Codex 5 hours: cost logged/ })).toBeVisible();
+  await page.getByRole("combobox", { name: "Show" }).selectOption("tokens");
+  await expect(page.getByRole("img", { name: /Codex 5 hours: tokens logged/ })).toBeVisible();
   expectQuiet(seen);
 });
 

@@ -1059,6 +1059,39 @@ describe("PicksList", () => {
     expect(document.querySelector("script")).toBeNull();
   });
 
+  it("sends optional task_kind and skip_experiment when starting a chat", async () => {
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(sessionJson("holt-abcdef12", "chat"), {
+          status: 201,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const sessions: SessionsResponse = {
+      ...chatSessionsFixture(),
+      evaluation_task_kinds: ["docs", "bugfix"],
+      running_experiments: [{ id: 2, name: "Docs A/B", variable: "model", task_kind: "docs" }],
+    };
+    renderPicks({ sessions });
+    openRows();
+    const select = screen.getByLabelText(/Kind of task/);
+    fireEvent.change(select, { target: { value: "docs" } });
+    const skipBox = screen.getByLabelText(/out of the experiment/);
+    expect(screen.getByText(/Holt picks the model for the experiment “Docs A\/B”/)).toBeTruthy();
+    fireEvent.click(skipBox);
+    fireEvent.click(screen.getByRole("button", { name: /work/i }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const init = fetchMock.mock.calls[0]?.[1];
+    expect(JSON.parse(String(init?.body))).toEqual({
+      key: "o/r#1",
+      provider: "claude",
+      kind: "chat",
+      task_kind: "docs",
+      skip_experiment: true,
+    });
+  });
+
   it("never includes 60 days anywhere under web/src/", () => {
     const files = listFilesRecursive(resolve(WEB_DIR, "src"));
     expect(files.length).toBeGreaterThan(0);

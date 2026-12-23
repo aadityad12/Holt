@@ -16,12 +16,14 @@
  */
 import { randomBytes } from "node:crypto";
 import {
+  DEFAULT_TASK_KINDS,
   isSafeIssueKey,
   OWN_CHANGED_BANNER,
   resolveProjectMode,
   slugOfKey,
   type ChatEffort,
   type SessionDto,
+  type SessionExperimentDto,
   type SessionKind,
   type SessionMode,
   type SessionProviderDto,
@@ -32,6 +34,19 @@ import type { AuditFn, AuditResult } from "../audit.js";
 import type { ChatModelRegistry } from "../chat/models.js";
 import type { HoltConfig } from "../config.js";
 import type { Db } from "../db.js";
+import {
+  armSlotForSequence,
+  findRunningExperiment,
+  getSessionExperiment,
+  getSessionExperiments,
+  insertExperimentAssignment,
+  nextAssignmentSequence,
+  recordExperimentSkip,
+  releaseExperimentAssignment,
+  type ExperimentArmRow,
+  type ExperimentWithArms,
+} from "../eval/experiments.js";
+import { evaluationName } from "../eval/fields.js";
 import { SessionTokens } from "../events/tokens.js";
 import { redactText } from "../redact.js";
 import type { SessionRegistry } from "../workspaces/active-work.js";
@@ -73,6 +88,7 @@ interface SessionRow {
   provider: string;
   model: string | null;
   effort: ChatEffort | null;
+  task_kind: string | null;
   initial_prompt_sent: number;
   tmux_name: string;
   status: SessionStatus;
@@ -108,6 +124,8 @@ export interface SessionManagerOptions {
   chat?: ChatBackend;
   /** Provider-neutral model catalog and preference store for chat sessions. */
   chatModels?: ChatModelRegistry;
+  /** Configured evaluation task kinds for starting sessions. */
+  taskKinds?: readonly string[];
   /** Prepares the clone and the `pair` dispatch (`WorkspaceManager.startWork`). */
   workspaces: { startWork(request: StartWorkRequest): Promise<StartWorkOutcome> };
   /** Where the work of a project is held. Released when the session ends. */
@@ -296,12 +314,18 @@ export class SessionManager {
         `SELECT * FROM agent_sessions ORDER BY (status IN ${ACTIVE}) DESC, started_at DESC, id LIMIT ?`,
       )
       .all(MAX_LISTED_SESSIONS) as SessionRow[];
-    return rows.map((row) => this.toDto(row));
+    const experiments = getSessionExperiments(
+      this.options.db,
+      rows.map((row) => row.id),
+    );
+    return rows.map((row) => this.toDto(row, experiments.get(row.id) ?? null));
   }
 
   get(id: string): SessionDto | undefined {
     const row = this.row(id);
-    return row === undefined ? undefined : this.toDto(row);
+    return row === undefined
+      ? undefined
+      : this.toDto(row, getSessionExperiment(this.options.db, row.id));
   }
 
   /**
@@ -420,15 +444,36 @@ export class SessionManager {
       kind?: unknown;
       model?: unknown;
       effort?: unknown;
+      task_kind?: unknown;
+      skip_experiment?: unknown;
+      arm?: unknown;
     },
     context: SessionContext,
   ): Promise<SessionOutcome> {
+    if ("arm" in request && request.arm !== undefined) {
+      return this.refuse(400, "experiment arm is assigned by the server", context, {
+        key: typeof request.key === "string" ? request.key : "",
+      });
+    }
     const { key, provider: providerName } = request;
     const kind = request.kind ?? "terminal";
     if (!isSafeIssueKey(key) || typeof providerName !== "string" || !isSessionKind(kind)) {
       return this.refuse(400, "bad key or provider", context, {
         key: typeof key === "string" ? key : "",
       });
+    }
+    if (request.skip_experiment !== undefined && typeof request.skip_experiment !== "boolean") {
+      return this.refuse(400, "bad skip_experiment flag", context, { key });
+    }
+    const skipExperiment = request.skip_experiment === true;
+    let taskKind: string | null = null;
+    if (request.task_kind !== undefined) {
+      const checkedKind = evaluationName.safeParse(request.task_kind);
+      const allowedKinds = this.options.taskKinds ?? DEFAULT_TASK_KINDS;
+      if (!checkedKind.success || !allowedKinds.includes(checkedKind.data)) {
+        return this.refuse(400, "choose a configured task kind", context, { key });
+      }
+      taskKind = checkedKind.data;
     }
     const slug = slugOfKey(key);
     const item = slug === undefined ? undefined : this.options.items.item(slug);
@@ -459,34 +504,64 @@ export class SessionManager {
     if (provider === undefined) {
       return this.refuse(400, "unknown provider", context, { key, mode });
     }
-    const problem = kind === "chat" ? chatModeProblem(provider, mode) : modeProblem(provider, mode);
-    if (problem !== undefined) {
-      return this.refuse(400, problem, context, { key, mode, provider: provider.name });
-    }
+    const matchingExperiment: ExperimentWithArms | undefined =
+      kind === "chat" && taskKind !== null
+        ? findRunningExperiment(this.options.db, taskKind)
+        : undefined;
+    const useExperiment = matchingExperiment !== undefined && !skipExperiment;
+
+    let armChoices:
+      | ReadonlyMap<number, { provider: string; model: string; effort: ChatEffort | null }>
+      | undefined;
     let chosenModel: string | null = null;
     let chosenEffort: ChatEffort | null = null;
-    if (kind === "chat") {
-      if (this.options.chat === undefined) {
+
+    if (useExperiment) {
+      if (this.options.chat === undefined || this.options.chatModels === undefined) {
         return this.refuse(503, "chat sessions are not available", context, { key, mode });
       }
-      if (this.options.chatModels !== undefined) {
-        const resolved = this.options.chatModels.resolveStartChoice(provider.name, {
-          ...(request.model !== undefined ? { model: request.model } : {}),
-          ...(request.effort !== undefined ? { effort: request.effort } : {}),
+      const resolvedArms = this.resolveExperimentArms(matchingExperiment, mode);
+      if (!resolvedArms.ok) {
+        return this.refuse(400, resolvedArms.error, context, {
+          key,
+          mode,
+          provider: resolvedArms.provider,
         });
-        if (!resolved.ok) {
-          return this.refuse(400, resolved.error, context, { key, mode, provider: provider.name });
+      }
+      armChoices = resolvedArms.choices;
+    } else {
+      const problem =
+        kind === "chat" ? chatModeProblem(provider, mode) : modeProblem(provider, mode);
+      if (problem !== undefined) {
+        return this.refuse(400, problem, context, { key, mode, provider: provider.name });
+      }
+      if (kind === "chat") {
+        if (this.options.chat === undefined) {
+          return this.refuse(503, "chat sessions are not available", context, { key, mode });
         }
-        chosenModel = resolved.choice.model;
-        chosenEffort = resolved.choice.effort;
-        if (request.model !== undefined || request.effort !== undefined) {
-          this.options.chatModels.saveLastChoice(resolved.choice);
+        if (this.options.chatModels !== undefined) {
+          const resolved = this.options.chatModels.resolveStartChoice(provider.name, {
+            ...(request.model !== undefined ? { model: request.model } : {}),
+            ...(request.effort !== undefined ? { effort: request.effort } : {}),
+          });
+          if (!resolved.ok) {
+            return this.refuse(400, resolved.error, context, {
+              key,
+              mode,
+              provider: provider.name,
+            });
+          }
+          chosenModel = resolved.choice.model;
+          chosenEffort = resolved.choice.effort;
+          if (request.model !== undefined || request.effort !== undefined) {
+            this.options.chatModels.saveLastChoice(resolved.choice);
+          }
         }
       }
     }
     const repo = key.slice(0, key.indexOf("#"));
     const slot = repo.toLowerCase();
-    const detail = { key, mode, provider: provider.name };
+    let detail = { key, mode, provider: provider.name };
     const active = this.options.db
       .prepare(`SELECT id FROM agent_sessions WHERE repo = ? AND status IN ${ACTIVE}`)
       .get(repo) as { id: string } | undefined;
@@ -518,6 +593,9 @@ export class SessionManager {
     const id = this.newId();
     this.starting.add(slot);
     let briefingDir: string;
+    let effectiveProvider: string;
+    let assignedExperiment: { experimentId: number; armId: number } | undefined;
+    let at = "";
     try {
       // The briefing goes out before the clone is made or `pair` is sent to
       // GitHub, so a briefing that cannot be exported leaves nothing behind.
@@ -542,33 +620,95 @@ export class SessionManager {
         await this.discardBriefing(slug);
         return this.refuse(started.status, started.error, context, detail);
       }
-      const at = new Date(this.now()).toISOString();
+      at = new Date(this.now()).toISOString();
       try {
-        this.options.db
-          .prepare(
-            "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, " +
-              "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort) " +
-              "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-          )
-          .run(
-            id,
-            key,
-            slug,
-            repo,
-            mode,
-            provider.name,
-            id,
-            mode === "draft" ? "starting" : "pending_attach",
-            started.workspace.dir,
-            briefingDir,
-            at,
-            context.actor,
-            // Taken as the agent starts (launchNow), from the clone itself.
-            null,
-            kind,
-            chosenModel,
-            chosenEffort,
-          );
+        // Assign the experiment slot and insert the session row in one immediate
+        // transaction so two simultaneous starts never claim the same slot.
+        const insertResult = this.options.db
+          .transaction(() => {
+            let finalProvider = provider.name;
+            let finalModel = chosenModel;
+            let finalEffort = chosenEffort;
+            let assigned: { experimentId: number; armId: number } | undefined;
+            if (useExperiment && matchingExperiment !== undefined && armChoices !== undefined) {
+              const liveExp = findRunningExperiment(this.options.db, taskKind!);
+              if (liveExp !== undefined && liveExp.id === matchingExperiment.id) {
+                const sequence = nextAssignmentSequence(this.options.db, liveExp.id);
+                const armSlot = armSlotForSequence(liveExp.seed, sequence);
+                const arm = liveExp.arms[armSlot];
+                const armChoice = armChoices.get(arm.id);
+                if (armChoice === undefined) {
+                  throw new Error("experiment arm choice missing");
+                }
+                finalProvider = armChoice.provider;
+                finalModel = armChoice.model;
+                finalEffort = armChoice.effort;
+                insertExperimentAssignment(this.options.db, {
+                  sessionId: id,
+                  experimentId: liveExp.id,
+                  armId: arm.id,
+                  sequence,
+                  provider: finalProvider,
+                  model: finalModel,
+                  effort: finalEffort,
+                  assignedAt: at,
+                });
+                assigned = { experimentId: liveExp.id, armId: arm.id };
+              } else {
+                const fallbackProblem = chatModeProblem(provider, mode);
+                if (fallbackProblem !== undefined) {
+                  return { ok: false as const, error: fallbackProblem };
+                }
+                if (this.options.chatModels !== undefined) {
+                  const fallback = this.options.chatModels.resolveStartChoice(provider.name, {
+                    ...(request.model !== undefined ? { model: request.model } : {}),
+                    ...(request.effort !== undefined ? { effort: request.effort } : {}),
+                  });
+                  if (!fallback.ok) {
+                    return { ok: false as const, error: fallback.error };
+                  }
+                  finalModel = fallback.choice.model;
+                  finalEffort = fallback.choice.effort;
+                }
+              }
+            }
+            this.options.db
+              .prepare(
+                "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, " +
+                  "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort, task_kind) " +
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+              )
+              .run(
+                id,
+                key,
+                slug,
+                repo,
+                mode,
+                finalProvider,
+                id,
+                mode === "draft" ? "starting" : "pending_attach",
+                started.workspace.dir,
+                briefingDir,
+                at,
+                context.actor,
+                // Taken as the agent starts (launchNow), from the clone itself.
+                null,
+                kind,
+                finalModel,
+                finalEffort,
+                taskKind,
+              );
+            return { ok: true as const, finalProvider, assigned };
+          })
+          .immediate();
+        if (!insertResult.ok) {
+          this.options.registry.release(key, id);
+          await this.discardBriefing(slug);
+          return this.refuse(400, insertResult.error, context, detail);
+        }
+        effectiveProvider = insertResult.finalProvider;
+        assignedExperiment = insertResult.assigned;
+        detail = { key, mode, provider: effectiveProvider };
       } catch (error) {
         this.options.registry.release(key, id);
         await this.discardBriefing(slug);
@@ -584,7 +724,7 @@ export class SessionManager {
     this.pendingFirstOutput.set(id, {
       startedAtNs,
       startedAtMs,
-      provider: provider.name,
+      provider: effectiveProvider,
       mode,
     });
     let keepPending = false;
@@ -601,11 +741,25 @@ export class SessionManager {
         }
       }
       if (this.stopping.has(id) || this.row(id)?.status === "ended") {
+        releaseExperimentAssignment(this.options.db, id);
         return this.refuse(409, "the session stopped while starting", context, detail);
       }
       this.record("session.start", context, "ok", id, { ...detail, session_id: id });
       if (kind === "chat") {
         this.record("chat.start", context, "ok", id, { ...detail, session_id: id });
+      }
+      if (assignedExperiment !== undefined) {
+        this.record("experiment.assign", context, "ok", id, {
+          experiment_id: assignedExperiment.experimentId,
+          arm_id: assignedExperiment.armId,
+          session_id: id,
+        });
+      } else if (matchingExperiment !== undefined && skipExperiment) {
+        recordExperimentSkip(this.options.db, matchingExperiment.id, id, at);
+        this.record("experiment.skipped", context, "ok", id, {
+          experiment_id: matchingExperiment.id,
+          session_id: id,
+        });
       }
       keepPending = true;
       return { ok: true, session: this.get(id)! };
@@ -614,6 +768,57 @@ export class SessionManager {
         this.pendingFirstOutput.delete(id);
       }
     }
+  }
+
+  private resolveExperimentArms(
+    experiment: ExperimentWithArms,
+    mode: SessionMode,
+  ):
+    | {
+        ok: true;
+        choices: ReadonlyMap<
+          number,
+          { provider: string; model: string; effort: ChatEffort | null }
+        >;
+      }
+    | { ok: false; error: string; provider: string } {
+    const chatModels = this.options.chatModels!;
+    const catalog = new Map(chatModels.providers().map((entry) => [entry.provider, entry]));
+    const choices = new Map<
+      number,
+      { provider: string; model: string; effort: ChatEffort | null }
+    >();
+    for (const arm of experiment.arms as readonly ExperimentArmRow[]) {
+      const armProvider = this.options.providers.get(arm.provider);
+      if (armProvider === undefined) {
+        return {
+          ok: false,
+          error: `experiment provider ${arm.provider} is not configured`,
+          provider: arm.provider,
+        };
+      }
+      const modeErr = chatModeProblem(armProvider, mode);
+      if (modeErr !== undefined) {
+        return { ok: false, error: modeErr, provider: arm.provider };
+      }
+      const described = catalog.get(arm.provider);
+      if (described === undefined) {
+        return { ok: false, error: "provider is not available for chat", provider: arm.provider };
+      }
+      const model = arm.model ?? described.default_model;
+      const known = chatModels.findModel(arm.provider, model);
+      const effort =
+        described.default_effort !== null &&
+        (known === undefined || known.supported_efforts.includes(described.default_effort))
+          ? described.default_effort
+          : null;
+      const checked = chatModels.validateChoice({ provider: arm.provider, model, effort });
+      if (!checked.ok) {
+        return { ok: false, error: checked.error, provider: arm.provider };
+      }
+      choices.set(arm.id, checked.choice);
+    }
+    return { ok: true, choices };
   }
 
   /** Removes the exported briefing of a start that did not go on. Best effort. */
@@ -1258,7 +1463,13 @@ export class SessionManager {
 
   private record(
     action:
-      "session.start" | "session.stop" | "session.exit" | "session.own_changed" | "chat.start",
+      | "session.start"
+      | "session.stop"
+      | "session.exit"
+      | "session.own_changed"
+      | "chat.start"
+      | "experiment.assign"
+      | "experiment.skipped",
     context: SessionContext,
     result: AuditResult,
     id: string,
@@ -1330,6 +1541,9 @@ export class SessionManager {
     if (row === undefined) {
       return undefined;
     }
+    if (reason === "start_failed") {
+      releaseExperimentAssignment(this.options.db, id);
+    }
     this.options.registry.release(row.key, row.id);
     // The agent's hook token stops working with its session.
     this.tokens.revoke(id);
@@ -1350,7 +1564,7 @@ export class SessionManager {
     return row;
   }
 
-  private toDto(row: SessionRow): SessionDto {
+  private toDto(row: SessionRow, experiment: SessionExperimentDto | null = null): SessionDto {
     const changed = row.own_changed === 1;
     return {
       id: row.id,
@@ -1362,6 +1576,8 @@ export class SessionManager {
       provider: row.provider,
       model: row.model ?? null,
       effort: row.effort ?? null,
+      task_kind: row.task_kind ?? null,
+      experiment,
       tmux_name: row.tmux_name,
       status: row.status,
       started_at: row.started_at,

@@ -38,7 +38,23 @@ function totalTokens(row: SessionOutcome): number | null {
 
 type GroupKeys = Pick<EvaluationGroup, "provider" | "model" | "mode" | "task_kind">;
 
-function comparisonRow(keys: GroupKeys, rows: readonly SessionOutcome[]): EvaluationGroup {
+export interface OutcomeMetricSamples {
+  group: EvaluationGroup;
+  reviewRounds: number[];
+  costs: number[];
+  tokens: number[];
+  durationMinutes: number[];
+  daysToMerge: number[];
+}
+
+function nonNull(values: readonly (number | null)[]): number[] {
+  return values.filter((value): value is number => value !== null);
+}
+
+export function summarizeOutcomes(
+  keys: GroupKeys,
+  rows: readonly SessionOutcome[],
+): OutcomeMetricSamples {
   const opened = new Map<string, boolean>();
   const prs = new Map<string, SessionOutcome>();
   const mergedCosts = new Map<string, number | null>();
@@ -59,34 +75,50 @@ function comparisonRow(keys: GroupKeys, rows: readonly SessionOutcome[]): Evalua
   const statuses = prRows.map((row) => row.pr_status).filter((status) => status !== "unknown");
   const knownCosts = [...mergedCosts.values()].filter((cost) => cost !== null);
   const tests = rows.filter((row) => row.tests_result !== "unknown");
-  const cost = median(rows.map((row) => row.cost_usd));
+  const reviewRounds = nonNull(prRows.map((row) => row.review_rounds));
+  const costs = nonNull(rows.map((row) => row.cost_usd));
+  const tokens = nonNull(rows.map(totalTokens));
+  const durations = nonNull(rows.map((row) => row.duration_seconds));
+  const daysToMerge = nonNull(prRows.map((row) => row.days_to_merge));
+  const cost = median(costs);
   return {
-    ...keys,
-    sessions: rows.length,
-    tests_passed: rate(tests.map((row) => row.tests_result === "passed")),
-    pr_opened: rate([...opened.values()]),
-    pr_merged: rate(statuses.map((status) => status === "merged")),
-    pr_closed: rate(statuses.map((status) => status === "closed")),
-    changes_requested: rate(
-      prRows
-        .filter((row) => row.changes_requested !== null)
-        .map((row) => row.changes_requested === 1),
-    ),
-    review_rounds: median(prRows.map((row) => row.review_rounds)),
-    cost,
-    unknown_cost: rows.length - cost.n,
-    tokens: median(rows.map(totalTokens)),
-    duration_seconds: median(rows.map((row) => row.duration_seconds)),
-    days_to_merge: median(prRows.map((row) => row.days_to_merge)),
-    cost_per_merge: {
-      n: knownCosts.length,
-      value:
-        knownCosts.length === 0
-          ? null
-          : knownCosts.reduce((sum, cost) => sum + cost, 0) / knownCosts.length,
-      excluded: mergedCosts.size - knownCosts.length,
+    group: {
+      ...keys,
+      sessions: rows.length,
+      tests_passed: rate(tests.map((row) => row.tests_result === "passed")),
+      pr_opened: rate([...opened.values()]),
+      pr_merged: rate(statuses.map((status) => status === "merged")),
+      pr_closed: rate(statuses.map((status) => status === "closed")),
+      changes_requested: rate(
+        prRows
+          .filter((row) => row.changes_requested !== null)
+          .map((row) => row.changes_requested === 1),
+      ),
+      review_rounds: median(reviewRounds),
+      cost,
+      unknown_cost: rows.length - cost.n,
+      tokens: median(tokens),
+      duration_seconds: median(durations),
+      days_to_merge: median(daysToMerge),
+      cost_per_merge: {
+        n: knownCosts.length,
+        value:
+          knownCosts.length === 0
+            ? null
+            : knownCosts.reduce((sum, cost) => sum + cost, 0) / knownCosts.length,
+        excluded: mergedCosts.size - knownCosts.length,
+      },
     },
+    reviewRounds,
+    costs,
+    tokens,
+    durationMinutes: durations.map((seconds) => seconds / 60),
+    daysToMerge,
   };
+}
+
+function comparisonRow(keys: GroupKeys, rows: readonly SessionOutcome[]): EvaluationGroup {
+  return summarizeOutcomes(keys, rows).group;
 }
 
 function group(rows: readonly SessionOutcome[], split: boolean): EvaluationGroup[] {
