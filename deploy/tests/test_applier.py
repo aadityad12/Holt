@@ -57,6 +57,7 @@ check(os.environ['CLAUDE_CODE_SKIP_PROMPT_HISTORY'] == '1', 'no prompt history')
 check(os.listdir('.') == [], 'the working folder is empty')
 prompt = sys.stdin.read()
 check(POSTING in prompt and CONTEXT in prompt, 'the documents arrive on standard input')
+(CONTROL / 'files.json').write_text(prompt.split('Input files (JSON):\\n', 1)[1])
 for pid in ('self', str(os.getppid())):
     for name in ('cmdline', 'environ'):
         text = proc_text(pid, name)
@@ -66,6 +67,7 @@ if '--json-schema' in sys.argv:
     schema = json.loads(sys.argv[sys.argv.index('--json-schema') + 1])
     check(schema['type'] == 'object', 'schema')
     structured = {'resume': 'Fictional structured output'}
+(CONTROL / 'args.json').write_text(json.dumps(sys.argv[-4:]))
 (CONTROL / 'provider-ready').touch()
 while not (CONTROL / 'release-provider').exists():
     time.sleep(0.02)
@@ -78,10 +80,10 @@ print(json.dumps({
     **({} if structured is None else {'structured_output': structured}),
     'session_id': '12345678-1234-4000-8000-123456789abc',
     'usage': {
-        'service_tier': 'standard', 'input_tokens': 3000, 'debug_text': prompt,
+        'service_tier': 'standard', 'input_tokens': 3000, 'debug_text': prompt[:4000],
         'cache_creation': {
             'ephemeral_5m_input_tokens': 200, 'ephemeral_1h_input_tokens': 100,
-            'debug_text': prompt,
+            'debug_text': prompt[:4000],
         },
     },
     'modelUsage': {'fictional-model': {
@@ -141,6 +143,7 @@ class DocumentWorkspaceTest(unittest.TestCase):
         # Everything seen under the broker's /tmp while the session lives.
         self.seen = set()
         self.scanning = threading.Event()
+        self.launch_args = []
 
     def scan(self):
         while not self.scanning.is_set():
@@ -162,7 +165,7 @@ class DocumentWorkspaceTest(unittest.TestCase):
         self.lines = client.makefile("rb")
         self.addCleanup(self.lines.close)
         self.send({"dir": None, "session_id": "holt-0a1b2c3d"})
-        self.send({"mode": "document", "command": str(self.provider), "args": [], "env": {}})
+        self.send({"mode": "document", "command": str(self.provider), "args": self.launch_args, "env": {}})
         self.assertEqual(json.loads(self.lines.readline()), {"type": "status", "state": "idle"})
         return next(self.workspaces.iterdir())
 
@@ -240,6 +243,30 @@ class DocumentWorkspaceTest(unittest.TestCase):
         self.assertEqual(json.loads(self.lines.readline()), {"type": "document_cleaned"})
         self.thread.join(timeout=3)
         self.assert_nothing_written()
+
+    def test_a_large_profile_and_a_long_posting_arrive_whole(self):
+        files = [
+            {"name": "posting.md", "text": POSTING + "\n" + "Fictional duty, \"quoted\".\n" * 2_300},
+            {"name": "about/owner.md", "text": CONTEXT + "\n" + "Made-up history é.\n" * 700},
+            {"name": "about/projects.md", "text": "Made-up project log line.\n" * 7_800 + "The end."},
+            {"name": "instructions/tone.md", "text": "Be brief."},
+        ]
+        self.assertGreater(sum(len(file["text"]) for file in files), 270_000)
+        self.start_turn(files=files, output_schema=SCHEMA)
+        self.assertEqual(json.loads((self.control / "files.json").read_text()), files)
+        (self.control / "release-provider").touch()
+        self.assertEqual(json.loads(self.lines.readline())["type"], "document_usage")
+        self.assertEqual(json.loads(self.lines.readline())["type"], "document_result")
+        self.assertEqual(json.loads(self.lines.readline()), {"type": "document_cleaned"})
+        self.thread.join(timeout=3)
+        self.assert_nothing_written()
+
+    def test_the_run_names_its_model_and_effort(self):
+        self.launch_args = ["--model", "opus[1m]", "--effort", "high"]
+        self.start_turn()
+        self.assertEqual((self.control / "args.json").read_text(), json.dumps(self.launch_args))
+        (self.control / "release-provider").touch()
+        self.thread.join(timeout=3)
 
     def test_disconnect_ends_the_process_group_and_removes_the_folder(self):
         workspace = self.start_turn()

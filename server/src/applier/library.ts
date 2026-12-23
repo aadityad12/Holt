@@ -18,12 +18,16 @@ import {
 import { join } from "node:path";
 import {
   APPLIER_CONTEXT_LIMIT,
-  APPLIER_DOCUMENT_BYTES,
+  APPLIER_PROFILE_FILE_BYTES,
   applierDocumentNameSchema,
   type ApplierContextDocument,
-  type ApplierContextEntry,
+  type ApplierContextFlagged,
   type ApplierContextIssue,
 } from "@holt/shared";
+
+/** A file as it is on disk; the store knows what it is used for. */
+export type LibraryDocument = Omit<ApplierContextDocument, "use">;
+export type LibraryEntry = LibraryDocument | Omit<ApplierContextFlagged, "use">;
 
 class FlaggedDocument extends Error {
   constructor(readonly issue: ApplierContextIssue) {
@@ -54,8 +58,8 @@ export class ContextLibrary {
    * Every library file, each checked on its own: a file that cannot be used is returned
    * flagged with the reason, so one bad file never hides the rest of the library.
    */
-  read(): ApplierContextEntry[] {
-    return this.names().flatMap((name, index): ApplierContextEntry[] => {
+  read(): LibraryEntry[] {
+    return this.names().flatMap((name, index): LibraryEntry[] => {
       if (index >= APPLIER_CONTEXT_LIMIT) return [{ name, error: "too_many" }];
       try {
         const text = this.readOne(name);
@@ -71,14 +75,14 @@ export class ContextLibrary {
     const fd = this.open(name);
     if (fd === undefined) return undefined;
     try {
-      const bytes = Buffer.alloc(APPLIER_DOCUMENT_BYTES + 1);
+      const bytes = Buffer.alloc(APPLIER_PROFILE_FILE_BYTES + 1);
       let length = 0;
       while (length < bytes.length) {
         const count = readSync(fd, bytes, length, bytes.length - length, null);
         if (count === 0) break;
         length += count;
       }
-      if (length > APPLIER_DOCUMENT_BYTES) throw new FlaggedDocument("too_large");
+      if (length > APPLIER_PROFILE_FILE_BYTES) throw new FlaggedDocument("too_large");
       try {
         return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length));
       } catch {
@@ -118,11 +122,11 @@ export class ContextLibrary {
     }
   }
 
-  save(document: ApplierContextDocument): boolean {
+  save(document: LibraryDocument): boolean {
     applierDocumentNameSchema.parse(document.name);
     const names = this.names();
     if (
-      Buffer.byteLength(document.text) > APPLIER_DOCUMENT_BYTES ||
+      Buffer.byteLength(document.text) > APPLIER_PROFILE_FILE_BYTES ||
       (!names.includes(document.name) && names.length >= APPLIER_CONTEXT_LIMIT)
     )
       return false;

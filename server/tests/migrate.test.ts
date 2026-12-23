@@ -367,8 +367,9 @@ describe("migrations", () => {
         "0023_inbox.sql",
         "0024_projects.sql",
         "0025_chat_permission.sql",
+        "0026_applier_tracker.sql",
       ]);
-      expect(result.version).toBe(25);
+      expect(result.version).toBe(26);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -378,7 +379,15 @@ describe("migrations", () => {
         { name: "agent_events" },
         { name: "agent_sessions" },
         { name: "applier_applications" },
+        { name: "applier_cells" },
+        { name: "applier_choice" },
+        { name: "applier_columns" },
+        { name: "applier_fit" },
+        { name: "applier_instruction_files" },
+        { name: "applier_messages" },
+        { name: "applier_profile" },
         { name: "applier_runs" },
+        { name: "applier_sent" },
         { name: "applier_versions" },
         { name: "approvals" },
         { name: "arena_matches" },
@@ -439,11 +448,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(25);
+      expect(migrate(db).applied).toHaveLength(26);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(25);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 25 });
+      expect(second.version).toBe(26);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 26 });
     } finally {
       db.close();
     }
@@ -655,6 +664,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0023_inbox.sql",
       "0024_projects.sql",
       "0025_chat_permission.sql",
+      "0026_applier_tracker.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -702,7 +712,11 @@ describe("the projects migration", () => {
           .filter((table) => table !== "schema_migrations")
           .map((table) => [table, db.prepare(`SELECT * FROM ${table}`).all()]),
       );
-      expect(migrate(db).applied).toEqual(["0024_projects.sql", "0025_chat_permission.sql"]);
+      expect(migrate(db).applied).toEqual([
+        "0024_projects.sql",
+        "0025_chat_permission.sql",
+        "0026_applier_tracker.sql",
+      ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
       test(db, before);

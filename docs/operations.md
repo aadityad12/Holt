@@ -2731,7 +2731,7 @@ starts until you tap it:
 
 - **Start chat** opens **New chat** with the text filled in, for you to edit and
   send. The item moves to **Done** once the chat has started.
-- **Open in Applier** opens Applier with the text as the posting.
+- **Open in Applier** opens Applier's **Add role** form with the text as the posting.
 - **Keep** holds an item for good. Items left in the Inbox move to **Archived**
   after 30 days; **Back to Inbox** starts the 30 days again. Holt never deletes one
   by itself.
@@ -2753,66 +2753,116 @@ recognizes removed. The audit log records sizes and choices, never the text.
 
 ## Applier
 
-Open **Applier → Context library** to edit personal Markdown files. The same library
-lives at `<data_dir>/applier-context`, normally `/var/lib/holt/applier-context`.
-When editing on disk as `holt`, use `umask 077` and keep the directory at `0700`
-and files at `0600`. Use up to 32 files, each up to 64 KiB, with a filename
-ending in `.md`. A single run can send up to 1 MiB including the JSON framing,
-the posting and the instructions. The library page warns at 80% of that, and a
-draft that would not fit is refused with "too large for one draft".
-Each file is checked on its own. A file over 64 KiB, one that is not UTF-8, one
+Applier has three screens: **Roles** (the tracker), a page for each role, and
+**My profile**. It never submits an application, signs in to a job site or opens
+a link.
+
+### My profile
+
+- **Exact facts:** work authorization, degree and graduation month.
+- **About me:** your facts in one or more Markdown files. Prepare may only claim
+  what is written here.
+- **Instructions:** how to write. Never used as a fact about you.
+
+The files live at `<data_dir>/applier-context`, normally
+`/var/lib/holt/applier-context`; which of them are instructions is in Holt's
+database. When editing on disk as `holt`, use `umask 077` and keep the directory
+at `0700` and files at `0600`. Use up to 32 files, each up to 256 KiB, with a
+filename ending in `.md`. A posting can be up to 64 KiB. One request to a model
+can carry up to 1 MiB, with the files, the posting and the JSON framing. My
+profile warns at 80% of that. Holt refuses a file or a request that is too large
+and says so; it never cuts one.
+
+Each file is checked on its own. A file over 256 KiB, one that is not UTF-8, one
 that is not a private regular file of `holt`'s (another owner, or a second hard
 link), and every file past the 32nd is listed with the reason and a **Remove**
-button. Drafting is refused until the flagged files are removed or replaced.
-Symbolic links in the library folder are ignored: they are never read, listed
-or removed from the panel. Remove them on disk.
-Protect the data directory and its backups. It holds the library, pasted
-postings, source citations, every draft version, and `applier-audit.key`, the
+button. Prepare is refused until the flagged files are removed or replaced.
+Symbolic links in the folder are ignored: they are never read, listed or removed
+from the panel. Remove them on disk.
+
+Protect the data directory and its backups. It holds the profile, pasted
+postings, every prepared version, your questions, and `applier-audit.key`, the
 per-box secret that keys the filename digests in the audit log. If the key is
 lost, Holt creates a new one on the next start, and earlier audit digests can no
 longer be matched to filenames. A crash while the key is first created can leave
 a `.applier-audit.key.<random>` file behind; it is safe to delete.
-PDF export covers Latin scripts, including Latin Extended. Other scripts, such as
-Vietnamese, Greek and Cyrillic, print as missing-glyph boxes.
 
-Create an application by pasting the posting and adding the company, role and
-date. Choose a configured Claude Code provider and generate a draft. Applier
-supports the provider's `--model` and `--effort` options; providers with other
-flags, and Codex providers, are not offered. The chat broker runs one tool-free
-turn using the agent's existing provider login. The context and posting go to
-the CLI on standard input only. Nothing is written to disk on the agent side: the
-CLI runs in an empty temporary folder, which the broker removes on completion or
-disconnect. The model provider receives the context and posting. A draft counts
-toward `max_sessions` while it runs; it does not appear in **Work**, and a
-refused session start says how many document runs are active. A Holt restart
-or shutdown marks an unfinished draft as interrupted. Generate a new draft to
-retry. A failed draft shows one of these reasons, which is all Holt keeps of it:
-`timeout` (5 minutes), `cleanup_unconfirmed` (the broker did not confirm the
-folder was removed), `parse` (the reply held no valid draft), `provider` (the
-CLI failed), `too_large`, or `interrupted`. The broker logs a folder it could not
-remove with the error number only. The provider's final token counts appear
-under `applier` in **Usage → Cost**, in both the **Apps** and the **Projects**
-groups.
+### Roles
 
-A saved draft has a resume, cover letter and a note citing the context documents.
-Applier flags a citation when the file was absent from the run's inputs or has
-since been removed. Edits save as a new version. Select any two versions under
-**Compare versions** to inspect changes. PDF and Markdown exports use the chosen
-version. Update the application status when you send it yourself.
+Add a role with its link and the pasted text of the posting. If the link, the
+text, or the company and title match a role you have, Holt shows it and you
+decide. Change a role's status in its row. **⋯ → Change columns** hides, shows
+and reorders columns and adds text columns of your own.
+
+A move to **Applied** asks which version you sent and on what day. That record
+cannot be changed later, and neither can a saved version. Roles that were already
+sent before migration 0026 are in **Applied** and show **Not recorded**. The same
+migration turns the old **Drafting** into **Ready to review** (or **Queued** when
+nothing was drafted) and **Closed** into **Withdrawn**.
+
+### Prepare
+
+**Model**, above the tracker, sets the model and effort for every later run. Each
+run keeps the model it started with. Only configured Claude Code providers that
+take `--model` and `--effort` are offered. **Prepare** works on one role;
+**⋯ → Prepare all** says how many queued roles and which model before it starts.
+Two roles run at a time, and a role waits when Holt is at `max_sessions`. One role
+takes up to three requests:
+
+1. **Dealbreakers.** The chosen model, at its lowest effort, compares the posting
+   with the exact facts. It does not get your files. A dealbreaker counts only if
+   the line it quotes is in the posting; Prepare then stops, and **⋯ → Prepare
+   anyway** goes on. Anything unclear is flagged and goes on.
+2. **Fit score.** The model lists the requirements and marks each as met, partly
+   met or missing, with a quote from your profile. A mark whose quote is not in
+   the profile counts as missing. Holt computes the score: a must-have weighs 3
+   and a nice-to-have 1; met counts 1, partly met 0.5 and missing 0; the score is
+   the weighted share times 100, rounded. **Strong** is 75 or more, **Possible** 50
+   to 74, **Long shot** below 50. You can set your own score; Holt's stays beside it.
+3. **Resume and cover letter.** Written from About me. Holt then flags names and
+   numbers in them that your profile does not have. It does not check links, and it checks
+   words, not their meaning: read the text before you send it.
+
+**Chat** on a role's page answers questions about it in the same private way, one
+request per question.
+
+The chat broker runs each request as one tool-free turn with the agent's existing
+provider login. The text goes to the CLI on standard input only. Nothing is
+written to disk on the agent side: the CLI runs in an empty temporary folder,
+which the broker removes on completion or disconnect. The model provider receives
+the text. A request counts toward `max_sessions` while it runs; it does not appear
+in **Work**, and a refused session start says how many document runs are active.
+A restart ends unfinished runs as interrupted and puts their roles back; start
+them again. A run that did not finish keeps only one of these reasons: `timeout`
+(5 minutes for one request), `cleanup_unconfirmed` (the broker did not confirm the
+folder was removed), `parse` (the reply was not in the expected form), `provider`
+(the CLI failed), `too_large`, `context` (My profile is empty or has a flagged
+file), `interrupted`, or `stopped` (you stopped it). Trying again starts from the
+first step. The broker logs a folder it could not remove with the error number
+only. The provider's token counts appear under `applier` in **Usage → Cost**, in
+both the **Apps** and the **Projects** groups.
+
+Models whose name ends in `[1m]` need the document runner of this version; run
+`deploy/provision.sh` again when you update.
+
+Edits save as a new version, and **Compare versions** shows what changed. PDF and
+Markdown downloads use the chosen version. PDF export covers Latin scripts,
+including Latin Extended. Other scripts, such as Vietnamese, Greek and Cyrillic,
+print as missing-glyph boxes.
 
 ### Real-provider check
 
 Apply any `holt-chat` restart requested by provisioning before the check.
-On a provisioned box with a signed-in Claude Code provider, add your Markdown
-context and paste a real posting. Select the provider, generate a draft, and
-check the resume, cover letter, and citations against those inputs. Export the
-resume PDF and open it locally. Check the characters, page breaks, headings,
-and bullets. Save an edit and compare the two versions. Run
-`deploy/verify-boundary.sh` after installing to verify the library permissions,
-broker isolation, and root-owned document runner.
+On a provisioned box with a signed-in Claude Code provider, fill in My profile
+and add a role with a real posting. Pick a model, run **Prepare**, and check the
+fit, the resume, the cover letter and the flagged claims against those inputs.
+Download the resume PDF and open it locally. Check the characters, page breaks,
+headings, and bullets. Save an edit and compare the two versions. Ask a question
+in **Chat**. Run `deploy/verify-boundary.sh` after installing to verify the
+library permissions, broker isolation, and root-owned document runner.
 
-Then check that the draft left no copy behind. Put a made-up marker in one context
-document (for example `holt-marker-7f3a91`), generate a draft, and after it ends
+Then check that the run left no copy behind. Put a made-up marker in one file of
+About me (for example `holt-marker-7f3a91`), run **Prepare**, and after it ends
 search the agent's home and the broker's private `/tmp`:
 
 ```sh

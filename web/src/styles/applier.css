@@ -1,0 +1,860 @@
+/* Applier: the tracker, a role's page and My profile. */
+.main-content:has(.applier-page) {
+  width: 100%;
+  max-width: 92rem;
+}
+
+.applier-page,
+.applier-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.applier-page {
+  gap: 0;
+}
+
+.applier-page h2,
+.applier-page h3,
+.applier-page p {
+  margin: 0;
+}
+
+.applier-page h2 {
+  font-size: 1.125rem;
+}
+
+.applier-page h3 {
+  font-size: 1rem;
+}
+
+.applier-page .page-title {
+  margin-bottom: 0.75rem;
+}
+
+.applier-meta {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.applier-page p.applier-error {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+.applier-danger,
+.applier-danger:hover:not(:disabled) {
+  color: var(--red);
+}
+
+.applier-actions,
+.applier-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.applier-panel {
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.applier-empty {
+  display: grid;
+  gap: 0.5rem;
+  padding: 2rem 1rem;
+  border: 1px dashed var(--line);
+  border-radius: 0.75rem;
+  text-align: center;
+}
+
+.applier-empty p {
+  max-width: 34rem;
+  margin-inline: auto;
+  color: var(--muted);
+}
+
+/* Fields */
+.applier-field {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.applier-field .text-field,
+.applier-sent-form .text-field {
+  font-weight: 400;
+}
+
+.applier-field textarea {
+  padding-block: 0.625rem;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.applier-field-row,
+.applier-field-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.applier-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.applier-inline-form .applier-field {
+  flex: 0 1 18rem;
+}
+
+.applier-use {
+  max-width: 18rem;
+}
+
+.applier-page textarea.applier-editor {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9375rem;
+}
+
+@media (min-width: 641px) {
+  .applier-field-row,
+  .applier-field-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+/* The bar above the tracker, and its menus */
+.applier-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.applier-toolbar-actions,
+.applier-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.applier-model {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  min-width: 0;
+  padding: 0.125rem 0.25rem 0.125rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.625rem;
+  background: var(--surface);
+}
+
+.applier-model-label {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.applier-model .model-picker-trigger {
+  color: var(--ink);
+  font-size: 0.875rem;
+}
+
+.applier-menu-trigger,
+.applier-icon-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.applier-toolbar .applier-menu-trigger,
+.applier-icon-btn {
+  border-color: var(--line);
+  background: var(--surface);
+}
+
+.applier-menu-trigger:hover,
+.applier-menu-trigger[aria-expanded="true"],
+.applier-icon-btn:hover:not(:disabled) {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.applier-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.applier-menu {
+  position: fixed;
+  z-index: 50;
+  display: grid;
+  min-width: 12rem;
+  max-width: calc(100vw - 1rem);
+  padding: 0.375rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 18%);
+}
+
+.applier-menu button {
+  min-height: 2.5rem;
+  padding: 0.375rem 0.75rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.9375rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.applier-menu button:hover:enabled,
+.applier-menu button:focus-visible {
+  background: var(--surface-alt);
+}
+
+.applier-menu button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.applier-menu button:focus-visible,
+.applier-menu-trigger:focus-visible,
+.applier-icon-btn:focus-visible,
+.applier-cell:focus-visible,
+.applier-stage:focus-visible,
+.applier-switch button:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 1px;
+}
+
+/* The tracker as a table. With many columns it scrolls in its own frame. */
+.applier-table-frame {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.applier-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.applier-table th,
+.applier-table td {
+  min-width: 6.5rem;
+  max-width: 18rem;
+  padding: 0.75rem;
+  text-align: left;
+  vertical-align: baseline;
+  overflow-wrap: anywhere;
+}
+
+.applier-table thead th {
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.applier-table tbody {
+  border-top: 1px solid var(--line);
+}
+
+.applier-table tbody th {
+  min-width: 11rem;
+  font-weight: 600;
+}
+
+.applier-table td.applier-actions-cell {
+  width: 1%;
+  min-width: 0;
+  padding-block: 0.5rem;
+}
+
+.applier-actions-cell .applier-row-actions {
+  justify-content: flex-end;
+}
+
+.applier-row-actions button {
+  white-space: nowrap;
+}
+
+.applier-table .applier-notes-row td {
+  max-width: none;
+  padding-top: 0;
+}
+
+.applier-role-link {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration-color: var(--line);
+  text-underline-offset: 0.2em;
+}
+
+.applier-role-link:hover {
+  color: var(--blue);
+}
+
+.applier-score {
+  display: grid;
+  gap: 0.125rem;
+  justify-items: start;
+}
+
+/* Text the owner can change in place */
+.applier-cell {
+  max-width: 100%;
+  margin: -0.25rem -0.5rem;
+  padding: 0.25rem 0.5rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.applier-cell[data-empty="true"] {
+  color: var(--muted);
+}
+
+.applier-cell:hover:enabled {
+  background: var(--surface-alt);
+}
+
+.applier-cell-input {
+  min-width: 8rem;
+  min-height: 2.25rem;
+}
+
+/* The stage of a role */
+.applier-stage {
+  max-width: 100%;
+  min-height: 2.25rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface-alt);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.applier-stage:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.applier-stage[data-stage="preparing"],
+.applier-stage[data-stage="ready"] {
+  background: var(--blue-bg);
+  color: var(--blue);
+}
+
+.applier-stage[data-stage="applied"],
+.applier-stage[data-stage="assessment"],
+.applier-stage[data-stage="interview"],
+.applier-stage[data-stage="offer"] {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.applier-stage[data-stage="dealbreaker"] {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.applier-stage option {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+/* What stands in the way, and what to look at */
+.applier-notes {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.applier-verdict {
+  display: grid;
+  gap: 0.375rem;
+  padding: 0.625rem 0.875rem;
+  border-left: 3px solid var(--amber);
+  border-radius: 0.25rem 0.5rem 0.5rem 0.25rem;
+  background: var(--amber-bg);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.applier-verdict[data-verdict="dealbreaker"] {
+  border-color: var(--red);
+  background: var(--red-bg);
+}
+
+p.applier-verdict {
+  display: block;
+}
+
+.applier-verdict ul {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.applier-page blockquote {
+  margin: 0;
+  padding-left: 0.75rem;
+  border-left: 2px solid var(--line);
+  color: var(--ink);
+  font-size: 0.9375rem;
+  overflow-wrap: anywhere;
+}
+
+.applier-verdict blockquote {
+  border-color: currentcolor;
+}
+
+.applier-claim-line {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.applier-sent-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--blue);
+  border-radius: 0.75rem;
+  background: var(--surface);
+}
+
+.applier-sent-form label {
+  display: grid;
+  flex: 0 1 16rem;
+  gap: 0.375rem;
+  min-width: 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.applier-sent-form .field-hint {
+  flex-basis: 100%;
+}
+
+/* The tracker as a list, on a narrow page */
+.applier-cards {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.applier-card {
+  display: grid;
+  gap: 0.875rem;
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.applier-card h2 {
+  font-size: 1.0625rem;
+}
+
+.applier-card dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem 1rem;
+  margin: 0;
+  font-size: 0.9375rem;
+}
+
+.applier-card dt {
+  margin-bottom: 0.125rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.applier-card dd {
+  min-width: 0;
+  margin: 0;
+}
+
+.applier-card .applier-menu-trigger {
+  margin-left: auto;
+}
+
+/* Columns and files */
+.applier-column-list,
+.applier-files {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.applier-column-list li,
+.applier-files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.applier-column-list li:first-child,
+.applier-files li:first-child {
+  border-top: 0;
+}
+
+.applier-column-name,
+.applier-files li > div {
+  flex: 1 1 8rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The page of a role */
+.applier-back {
+  align-self: flex-start;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  text-decoration: none;
+}
+
+.applier-back:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.applier-role-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.applier-role-head > div:first-child {
+  flex: 1 1 18rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.applier-role-head .page-title {
+  margin-bottom: 0.25rem;
+}
+
+.applier-role-line {
+  color: var(--muted);
+}
+
+.applier-role-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.applier-role-body {
+  display: grid;
+  gap: 0 2rem;
+  min-width: 0;
+}
+
+.applier-role-panel {
+  min-width: 0;
+}
+
+.applier-role-panel[hidden] {
+  display: none;
+}
+
+@media (min-width: 900px) {
+  .applier-role-body {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    grid-template-rows: auto 1fr;
+    align-items: start;
+  }
+
+  .applier-role-tabs {
+    grid-area: 1 / 2;
+  }
+
+  .applier-role-panel[data-panel="documents"] {
+    grid-area: 1 / 1 / span 2;
+  }
+
+  .applier-role-panel[data-panel="side"] {
+    grid-area: 2 / 2;
+  }
+
+  .applier-profile {
+    max-width: 52rem;
+  }
+}
+
+.applier-document-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.applier-switch {
+  display: inline-flex;
+  padding: 0.1875rem;
+  border: 1px solid var(--line);
+  border-radius: 0.625rem;
+  background: var(--surface-alt);
+}
+
+.applier-switch button {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.875rem;
+  border: 0;
+  border-radius: 0.4375rem;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.applier-switch button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 15%);
+}
+
+.applier-version {
+  flex: 1 1 14rem;
+  max-width: 22rem;
+}
+
+.applier-paper,
+.applier-source {
+  margin: 0;
+  padding: 1.5rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.applier-source {
+  max-height: 40rem;
+  overflow: auto;
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+}
+
+.applier-paper h1 {
+  margin: 0;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+.applier-paper p,
+.applier-messages p {
+  margin: 0.5rem 0;
+}
+
+.applier-paper h2,
+.applier-paper h3 {
+  margin: 1.25rem 0 0.25rem;
+}
+
+.applier-paper ul,
+.applier-messages ul {
+  padding-left: 1.25rem;
+}
+
+.applier-details {
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.applier-details summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.applier-details[open] summary {
+  margin-bottom: 0.75rem;
+}
+
+.applier-details ul {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.applier-details .chat-diff {
+  margin-top: 0.75rem;
+}
+
+.applier-posting,
+.applier-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.applier-page .applier-big-score {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 1.125rem;
+  font-weight: 600;
+}
+
+.applier-big-score > strong {
+  font-size: 2.5rem;
+  line-height: 1;
+}
+
+.applier-big-score .applier-meta {
+  display: block;
+  font-weight: 400;
+}
+
+.applier-requirements {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.applier-requirements li {
+  display: grid;
+  grid-template-columns: 5.75rem minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.applier-requirements li:last-child {
+  border-bottom: 0;
+}
+
+.applier-requirements li > div {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.applier-mark {
+  color: var(--green);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+[data-mark="partly"] .applier-mark {
+  color: var(--amber);
+}
+
+[data-mark="missing"] .applier-mark {
+  color: var(--red);
+}
+
+.applier-messages {
+  display: grid;
+  gap: 0.75rem;
+  max-height: 32rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+
+.applier-messages li {
+  min-width: 0;
+}
+
+.applier-messages li[data-author="owner"] {
+  justify-self: end;
+  max-width: 90%;
+  padding: 0.125rem 0.875rem;
+  border-radius: 0.875rem;
+  background: var(--blue-bg);
+}
+
+@media (max-width: 640px) {
+  .applier-menu-trigger,
+  .applier-icon-btn {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .applier-stage,
+  .applier-menu button,
+  .applier-switch button,
+  .applier-model .model-picker-trigger {
+    min-height: 2.75rem;
+  }
+
+  .applier-panel,
+  .applier-paper {
+    padding: 1rem;
+  }
+
+  .applier-toolbar {
+    align-items: stretch;
+  }
+
+  .applier-toolbar-actions {
+    flex: 1;
+    justify-content: space-between;
+  }
+
+  .applier-sent-form label {
+    flex-basis: 100%;
+  }
+}
+
+.applier-page a.btn-quiet {
+  display: inline-flex;
+  align-items: center;
+}

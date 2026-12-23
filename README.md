@@ -11,7 +11,7 @@ The first use is open source work: Holt takes a pick from [oss-scout](https://gi
 - **OSS Scout.** The picks, their briefings and the activity feed, with buttons to snooze, skip or start work.
 - **Publish.** Pushes a reviewed branch to your fork and opens the pull request, after checks and your confirmation.
 - **Usage and limits.** Tokens, the cost at API prices, and how full each subscription window is ([docs/usage.md](docs/usage.md)). Claude Code's limit readings are entered by hand.
-- **Applier.** Drafts a resume and cover letter for a job posting from your own documents. Claude Code only.
+- **Applier.** Tracks the roles you apply for, scores how well you fit, and drafts a resume and cover letter from your own profile. Claude Code only.
 - **Inbox.** Save a thought or a link, get a short summary and a suggestion, and start a chat from it with one tap.
 - **Audit log.** Every decision, append-only.
 
