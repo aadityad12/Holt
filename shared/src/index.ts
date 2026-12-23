@@ -289,3 +289,5 @@ export {
 } from "./limits.js";
 
 export * from "./applier.js";
+
+export * from "./evaluations.js";

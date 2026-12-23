@@ -74,7 +74,7 @@ describe("usage devices page", () => {
         loadStatus={async () => ({
           version: "0.1.0",
           uptime_seconds: 10,
-          database: { state: "ok", schema_version: 17 },
+          database: { state: "ok", schema_version: 18 },
         })}
       />,
     );

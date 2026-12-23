@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "s-env-template",
+  "title": "Env file parser and schema validator CLI",
+  "tier": "S",
+  "kind": "bulk-implementation",
+  "time_limit_seconds": 300,
+  "starting_point": "starting-point",
+  "instructions": "instructions.md",
+  "hidden_tests": "hidden-tests",
+  "check_command": ["node", "--test", "test/hidden/check.test.mjs"]
+}

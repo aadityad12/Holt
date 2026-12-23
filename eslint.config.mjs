@@ -177,6 +177,7 @@ export default tseslint.config(
   {
     files: [
       "agent-runner/**/*.mjs",
+      "arena/**/*.mjs",
       "web/e2e/**/*.mjs",
       "web/playwright.config.ts",
       "server/**/*.ts",

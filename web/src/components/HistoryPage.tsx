@@ -2,7 +2,8 @@ import type { HistoryEntryDto } from "@holt/shared";
 import { useState } from "react";
 
 export interface HistoryPageProps {
-  entries: readonly HistoryEntryDto[];
+  /** Null until they are loaded. */
+  entries: readonly HistoryEntryDto[] | null;
   /** The transcript currently shown, as plain text. */
   transcript?: string | null;
   error?: string;
@@ -14,7 +15,7 @@ function formatWhen(iso: string): string {
   if (Number.isNaN(date.getTime())) {
     return iso;
   }
-  return date.toLocaleString();
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 }
 
 function formatDuration(seconds: number | null): string {
@@ -35,7 +36,7 @@ function formatDuration(seconds: number | null): string {
  * Past sessions and one transcript. The transcript is a text child of `<pre>`,
  * so the browser escapes it. Nothing here parses the transcript as HTML.
  */
-export function HistoryPage({ entries, transcript = null, error, onView }: HistoryPageProps) {
+export function HistoryPage({ entries, transcript = null, error = "", onView }: HistoryPageProps) {
   const [openId, setOpenId] = useState<number | null>(null);
 
   return (
@@ -44,44 +45,68 @@ export function HistoryPage({ entries, transcript = null, error, onView }: Histo
         History
       </h1>
       <p className="page-lead">Past sessions and their redacted transcripts.</p>
-      {entries.length === 0 ? (
+      {error !== "" && openId === null ? (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      ) : null}
+      {entries === null ? (
+        error === "" ? (
+          <div className="card">
+            <p className="page-lead">Loading history…</p>
+          </div>
+        ) : null
+      ) : entries.length === 0 ? (
         <div className="card">
           <h2>No history yet</h2>
           <p className="page-lead">Cleaned-up sessions will be listed here.</p>
         </div>
       ) : (
         <ul className="history-list">
-          {entries.map((entry) => (
-            <li key={entry.id} className="card history-item">
-              <p>
-                <span className="history-when">{formatWhen(entry.created_at)}</span>
-                <span className="history-key">{entry.key}</span>
-              </p>
-              <p className="page-lead">
-                {entry.mode} · {formatDuration(entry.duration_seconds)} · {entry.outcome_note}
-              </p>
-              {entry.transcript_available ? (
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  onClick={() => {
-                    setOpenId(entry.id);
-                    onView(entry.id);
-                  }}
-                >
-                  View transcript
-                </button>
-              ) : (
-                <p className="page-lead">No transcript</p>
-              )}
-              {openId === entry.id && transcript !== null ? (
-                <pre className="transcript">{transcript}</pre>
-              ) : null}
-            </li>
-          ))}
+          {entries.map((entry) => {
+            const open = openId === entry.id;
+            return (
+              <li key={entry.id} className="card history-item">
+                <h2 className="feed-card-title">{entry.key}</h2>
+                <p className="feed-meta">
+                  <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
+                  {entry.provider} · {entry.mode} · {formatDuration(entry.duration_seconds)}
+                  {entry.transcript_available ? "" : " · no transcript"}
+                </p>
+                <p className="history-note">{entry.outcome_note}</p>
+                {entry.transcript_available ? (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    aria-expanded={open}
+                    onClick={() => {
+                      if (open) {
+                        setOpenId(null);
+                        return;
+                      }
+                      setOpenId(entry.id);
+                      onView(entry.id);
+                    }}
+                  >
+                    {open ? "Hide transcript" : "View transcript"}
+                  </button>
+                ) : null}
+                {!open ? null : transcript !== null ? (
+                  <pre className="transcript">{transcript}</pre>
+                ) : error !== "" ? (
+                  <p className="error-text" role="alert">
+                    {error}
+                  </p>
+                ) : (
+                  <p className="feed-meta" role="status">
+                    Loading transcript…
+                  </p>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
-      {error !== undefined && error !== "" ? <p className="error-text">{error}</p> : null}
     </section>
   );
 }

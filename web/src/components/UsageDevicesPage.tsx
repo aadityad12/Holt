@@ -1,7 +1,7 @@
 import type { UsageDevice, UsageDevicesResponse } from "@holt/shared";
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { fetchUsageDevices, UnauthorizedError } from "../api.js";
+import { UsageNav } from "./UsageNav.js";
 import { formatTokens } from "./UsagePage.js";
 
 const DEVICES_POLL_MS = 60_000;
@@ -80,7 +80,7 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       <h1 id="usage-devices-heading" className="page-title">
         Usage devices
       </h1>
-      <Link to="/usage">Usage &amp; cost</Link>
+      <UsageNav />
       <p className="page-lead">
         Other devices send only usage counts and Codex limit readings, never prompts, paths or
         project names. Their rows appear under other devices.

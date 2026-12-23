@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "m-task-dag",
+  "title": "Task dependency DAG planner and concurrent scheduler CLI",
+  "tier": "M",
+  "kind": "bulk-implementation",
+  "time_limit_seconds": 900,
+  "starting_point": "starting-point",
+  "instructions": "instructions.md",
+  "hidden_tests": "hidden-tests",
+  "check_command": ["node", "--test", "test/hidden/check.test.mjs"]
+}

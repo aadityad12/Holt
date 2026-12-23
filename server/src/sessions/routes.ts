@@ -28,6 +28,7 @@ export interface SessionServices {
   history: Pick<HistoryStore, "list" | "transcript">;
   /** Whether the owner shell is enabled on this server. */
   ownerShellEnabled?: boolean;
+  evaluationTaskKinds?: readonly string[];
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
@@ -108,6 +109,9 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         ...(deps.ownerShellEnabled === undefined
           ? {}
           : { owner_shell_enabled: deps.ownerShellEnabled }),
+        ...(deps.evaluationTaskKinds === undefined
+          ? {}
+          : { evaluation_task_kinds: deps.evaluationTaskKinds }),
       });
     },
   );

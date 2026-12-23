@@ -1,63 +1,12 @@
-import { isActiveSessionStatus, type SessionDto, type SessionsResponse } from "@holt/shared";
+import { isActiveSessionStatus, type SessionsResponse } from "@holt/shared";
 import { Link } from "react-router-dom";
-import { sessionWorkPath } from "../pick-helpers.js";
-import { formatSessionEndDetail, SESSION_STATUS_LABELS, SessionRuntime } from "./session-status.js";
+import { activeSessionsFirstWaiting, SessionRow } from "./SessionRow.js";
 
 const RECENT_ENDED_LIMIT = 5;
 
 export interface WorkSessionsListProps {
   sessions: SessionsResponse | null;
   sessionsError: boolean;
-}
-
-function SessionCard({ session }: { session: SessionDto }) {
-  const active = isActiveSessionStatus(session.status);
-  const endDetail = active ? null : formatSessionEndDetail(session);
-  const stateText =
-    endDetail !== null
-      ? `${SESSION_STATUS_LABELS[session.status]} · ${endDetail}`
-      : SESSION_STATUS_LABELS[session.status];
-
-  return (
-    <article className="card feed-card work-session-card">
-      <div className="feed-card-header">
-        <div className="work-session-heading">
-          <h3 className="feed-card-title">
-            <Link to={sessionWorkPath(session)} className="work-session-title-link">
-              {session.key}
-            </Link>
-          </h3>
-          <span className="feed-meta work-session-id">{session.id}</span>
-        </div>
-        <div className="feed-badges">
-          {session.kind === "chat" ? <span className="badge">chat</span> : null}
-          <Link to={sessionWorkPath(session)} className="feed-link">
-            Open
-          </Link>
-        </div>
-      </div>
-      <dl className="status-grid work-session-meta">
-        <div className="status-item">
-          <dt>State</dt>
-          <dd data-status={session.status}>{stateText}</dd>
-        </div>
-        <div className="status-item">
-          <dt>Mode</dt>
-          <dd>{session.mode}</dd>
-        </div>
-        <div className="status-item">
-          <dt>Provider</dt>
-          <dd>{session.provider}</dd>
-        </div>
-        <div className="status-item">
-          <dt>Runtime</dt>
-          <dd>
-            <SessionRuntime session={session} />
-          </dd>
-        </div>
-      </dl>
-    </article>
-  );
 }
 
 export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListProps) {
@@ -76,7 +25,7 @@ export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListPr
     );
   }
 
-  const active = sessions.sessions.filter((session) => isActiveSessionStatus(session.status));
+  const active = activeSessionsFirstWaiting(sessions.sessions);
   const ended = sessions.sessions.filter((session) => !isActiveSessionStatus(session.status));
   const recentEnded = ended.slice(0, RECENT_ENDED_LIMIT);
 
@@ -92,7 +41,7 @@ export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListPr
         <div className="card">
           <h2>No sessions yet</h2>
           <p className="page-lead">
-            Start a session from <Link to="/picks">Picks</Link> to inspect terminal output here.
+            Start a session from <Link to="/picks">Picks</Link> and it shows up here.
           </p>
         </div>
       ) : (
@@ -110,7 +59,7 @@ export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListPr
             ) : (
               <div className="feed-list">
                 {active.map((session) => (
-                  <SessionCard key={session.id} session={session} />
+                  <SessionRow key={session.id} session={session} />
                 ))}
               </div>
             )}
@@ -123,7 +72,7 @@ export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListPr
               </h2>
               <div className="feed-list">
                 {recentEnded.map((session) => (
-                  <SessionCard key={session.id} session={session} />
+                  <SessionRow key={session.id} session={session} />
                 ))}
               </div>
               <p className="work-sessions-history">

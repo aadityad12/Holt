@@ -271,6 +271,15 @@ a {
   color: var(--blue);
 }
 
+.nav-more-btn {
+  display: none;
+  appearance: none;
+  border: 0;
+  background: none;
+  font-family: inherit;
+  cursor: pointer;
+}
+
 .nav-badge {
   display: inline-flex;
   align-items: center;
@@ -285,6 +294,11 @@ a {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
+}
+
+.nav-badge[data-waiting="true"] {
+  background: var(--amber);
+  color: var(--surface);
 }
 
 .main-content {
@@ -743,6 +757,30 @@ a {
   color: var(--blue);
 }
 
+/* The least used action of a group: no border, so the main ones stand out. */
+.btn-quiet {
+  appearance: none;
+  border: 0;
+  padding: 0.45rem 0.5rem;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.btn-quiet:hover:not(:disabled) {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
+.btn-quiet:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
 .btn-primary:disabled {
   background: var(--surface-alt);
   color: var(--muted);
@@ -758,6 +796,8 @@ a {
   cursor: not-allowed;
 }
 
+.btn-quiet:focus-visible,
+.page-tab:focus-visible,
 .btn-primary:focus-visible,
 .btn-secondary:focus-visible {
   outline: 2px solid var(--blue);
@@ -919,17 +959,136 @@ a {
     gap: 0.125rem;
   }
 
-  .nav-item {
+  .nav-rail .nav-item {
+    position: relative;
     flex: 1;
+    flex-direction: column;
     justify-content: center;
-    padding: 0.5rem 0.25rem;
-    font-size: 0.8125rem;
-    text-align: center;
+    gap: 0.125rem;
+    min-height: 3rem;
+    padding: 0.25rem;
+    font-size: 0.75rem;
+  }
+
+  .nav-rail .nav-item.active {
+    background: none;
+  }
+
+  .nav-rail .nav-item--more,
+  .topbar-theme {
+    display: none;
+  }
+
+  .nav-rail .nav-more-btn {
+    display: flex;
+  }
+
+  .nav-rail .nav-badge {
+    position: absolute;
+    top: 0;
+    left: calc(50% + 0.375rem);
+  }
+
+  .nav-more-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 28;
+    background: rgba(0, 0, 0, 0.4);
+  }
+
+  .nav-more {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(3.75rem + env(safe-area-inset-bottom));
+    z-index: 29;
+    display: flex;
+    flex-direction: column;
+    padding: 0.5rem;
+    border-top: 1px solid var(--line);
+    border-radius: 1rem 1rem 0 0;
+    background: var(--surface);
+  }
+
+  .nav-more .nav-item {
+    min-height: 3rem;
+  }
+
+  .nav-more-theme {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.5rem 0.75rem;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .nav-more .theme-btn {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.75rem;
+  }
+
+  .btn-primary,
+  .btn-secondary,
+  .btn-quiet {
+    min-height: 2.75rem;
+  }
+
+  .usage-filter-field {
+    flex: 1 1 8rem;
+    min-width: 0;
+  }
+
+  .usage-filter-field input {
+    width: 100%;
   }
 
   .main-content {
     padding: 1rem 0.75rem 4.75rem;
   }
+}
+
+/* On a wide screen the rail has every page, so "More" cannot stay open. */
+@media (min-width: 641px) {
+  .nav-more,
+  .nav-more-backdrop {
+    display: none;
+  }
+}
+
+/* The pages of one app. */
+.page-tabs,
+.work-tabs.usage-tabs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 0.25rem;
+  overflow-x: auto;
+}
+
+.page-tabs {
+  margin: 0 0 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.page-tab {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 3px solid transparent;
+  color: var(--muted);
+  font-size: 0.9375rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.page-tab[aria-current="page"] {
+  border-bottom-color: var(--blue);
+  color: var(--ink);
+}
+
+.usage-tabs .work-tab {
+  flex: none;
+  white-space: nowrap;
 }
 
 .history-list {
@@ -941,19 +1100,22 @@ a {
   gap: 0.75rem;
 }
 
-.history-item p {
-  margin: 0.25rem 0;
+.history-item {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
-.history-when,
-.history-key,
-.cleanup-key {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+.history-note {
+  margin: 0.375rem 0 0;
 }
 
-.history-key,
+.history-item .btn-secondary {
+  margin-top: 0.75rem;
+}
+
 .cleanup-key {
   margin-left: 0.75rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 .transcript {
@@ -1199,8 +1361,18 @@ a {
   flex-wrap: wrap;
 }
 
-.pick-actions .btn-link {
-  margin-top: 0;
+.pick-actions a {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.pick-issue {
+  text-decoration: none;
+}
+
+.pick-issue:hover {
+  text-decoration: underline;
 }
 
 .pick-skip-confirm {
@@ -1238,26 +1410,72 @@ a {
   margin: 0;
 }
 
-.work-session-heading {
+.working-now {
+  margin-bottom: 1.25rem;
+}
+
+/* One session on one line; its link covers the whole card. */
+.session-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  overflow-wrap: anywhere;
+}
+
+.session-row:hover {
+  border-color: var(--blue);
+}
+
+.session-row-main {
   min-width: 0;
 }
 
-.work-session-title-link {
+.session-row-link {
   color: var(--ink);
   text-decoration: none;
 }
 
-.work-session-title-link:hover {
-  color: var(--blue);
-  text-decoration: underline;
+.session-row-link::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
 }
 
-.work-session-id {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+.session-row-link:focus-visible {
+  outline: none;
 }
 
-.work-session-meta {
-  margin-top: 0.75rem;
+.session-row-link:focus-visible::after {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+
+.session-state {
+  flex: 0 1 auto;
+  max-width: 45%;
+  padding: 0.15rem 0.6rem;
+  border-radius: 0.75rem;
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.session-state[data-status="running"],
+.session-state[data-status="starting"] {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
+.session-state[data-status="waiting"],
+.session-state[data-status="pending_attach"] {
+  background: var(--amber-bg);
+  color: var(--amber);
 }
 
 .work-sessions-history {
@@ -1945,10 +2163,10 @@ a {
   min-width: 0;
 }
 
-.applier-page h1,
 .applier-card h2,
 .applier-card h3 {
   margin: 0;
+  font-size: 1rem;
 }
 
 .applier-card {
@@ -2003,10 +2221,6 @@ a {
   flex-wrap: wrap;
   align-items: end;
   gap: 0.5rem;
-}
-
-.applier-page nav a[aria-current="page"] {
-  background: var(--blue-bg);
 }
 
 .applier-meta {
@@ -2066,4 +2280,31 @@ a {
 
 .applier-flagged {
   overflow-wrap: anywhere;
+}
+
+.evaluations-page,
+.evaluations-page .card {
+  min-width: 0;
+}
+
+.evaluations-page .theme-switch,
+.evaluation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.evaluations-page .usage-table th,
+.evaluations-page .usage-table td {
+  vertical-align: top;
+}
+
+.evaluation-sample,
+.evaluation-limits {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.evaluation-limits {
+  margin-top: 1rem;
 }

@@ -41,6 +41,37 @@ describe("history transcript", () => {
   });
 });
 
+describe("history list", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("says it is loading, not that there is no history, until the entries arrive", () => {
+    const view = render(<HistoryPage entries={null} onView={() => undefined} />);
+    expect(screen.getByText("Loading history…")).toBeTruthy();
+    expect(screen.queryByText("No history yet")).toBeNull();
+    view.rerender(<HistoryPage entries={null} error="Unable to load history." onView={vi.fn()} />);
+    expect(screen.getByRole("alert").textContent).toBe("Unable to load history.");
+    expect(screen.queryByText("Loading history…")).toBeNull();
+    view.rerender(<HistoryPage entries={[]} onView={() => undefined} />);
+    expect(screen.getByText("No history yet")).toBeTruthy();
+  });
+
+  it("shows the transcript's own loading and error state, and hides it again", () => {
+    const onView = vi.fn();
+    const view = render(<HistoryPage entries={[ENTRY]} onView={onView} />);
+    fireEvent.click(screen.getByRole("button", { name: "View transcript" }));
+    expect(screen.getByRole("status").textContent).toBe("Loading transcript…");
+    view.rerender(<HistoryPage entries={[ENTRY]} error="Unable to load it." onView={onView} />);
+    expect(screen.getByRole("alert").textContent).toBe("Unable to load it.");
+    view.rerender(<HistoryPage entries={[ENTRY]} transcript="hello" onView={onView} />);
+    expect(screen.getByText("hello")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Hide transcript" }));
+    expect(screen.queryByText("hello")).toBeNull();
+    expect(onView.mock.calls).toEqual([[1]]);
+  });
+});
+
 describe("clean up confirmation", () => {
   afterEach(() => {
     cleanup();
@@ -65,6 +96,24 @@ describe("clean up confirmation", () => {
     click(confirm);
     expect(onCleanup.mock.calls).toEqual([[body]]);
     expect(screen.queryByRole("button", { name: confirm })).toBeNull();
+  });
+
+  it("sends the chosen test result and configured task kind with stop and cleanup", () => {
+    const onCleanup = vi.fn();
+    render(<CleanupConfirm itemKey="o/r#7" taskKinds={["qa"]} onCleanup={onCleanup} />);
+    expect(screen.getByText("Unknown", { selector: "span" })).toBeDefined();
+    click("Passed");
+    expect(screen.getByRole("button", { name: "Passed" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    fireEvent.change(screen.getByLabelText("Task kind"), { target: { value: "qa" } });
+    click("Stop and clean up");
+    click("Confirm stop and clean up");
+    expect(onCleanup).toHaveBeenCalledWith({
+      stopFirst: true,
+      tests_result: "passed",
+      task_kind: "qa",
+    });
   });
 
   it("requires the exact key before force clean up", () => {

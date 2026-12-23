@@ -8,6 +8,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { fetchUsage, UnauthorizedError, usageCsvUrl, type UsageFilterParams } from "../api.js";
+import { UsageNav } from "./UsageNav.js";
 
 const USAGE_POLL_MS = 5000;
 const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -284,7 +285,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
       <h1 id="usage-heading" className="page-title">
         Usage &amp; Cost
       </h1>
-      <Link to="/usage/limits">Subscription limits</Link> · <Link to="/usage/devices">Devices</Link>
+      <UsageNav />
       <p className="page-lead usage-disclaimer" role="note">
         {data?.disclaimer ?? USAGE_ESTIMATE_NOTICE}
       </p>
@@ -352,7 +353,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
         <>
           <TotalsSummaryCard summary={data.summary} />
 
-          <div className="work-tabs" role="tablist" aria-label="Usage views">
+          <div className="work-tabs usage-tabs" role="tablist" aria-label="Usage views">
             {(
               [
                 ["sessions", "Sessions"],

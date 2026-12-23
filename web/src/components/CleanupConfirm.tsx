@@ -1,11 +1,13 @@
-import { useState } from "react";
+import type { CleanupRequest, TestsResult } from "@holt/shared";
+import { useId, useState } from "react";
 
 export interface CleanupConfirmProps {
   /** The session's item key. Force clean up requires this exact text. */
   itemKey: string;
   busy?: boolean;
   error?: string;
-  onCleanup: (body: { stopFirst?: boolean; force?: boolean; confirmKey?: string }) => void;
+  taskKinds?: readonly string[];
+  onCleanup: (body: CleanupRequest) => void;
 }
 
 /** A normal clean up that was asked for and not confirmed yet. */
@@ -15,7 +17,20 @@ type Asked = "clean" | "stop";
  * Confirms a normal clean up, or a forced one after the owner types the key.
  * The key is rendered as text, never as HTML.
  */
-export function CleanupConfirm({ itemKey, busy = false, error, onCleanup }: CleanupConfirmProps) {
+export function CleanupConfirm({
+  itemKey,
+  busy = false,
+  error,
+  taskKinds = [],
+  onCleanup,
+}: CleanupConfirmProps) {
+  const taskKindId = useId();
+  const [testsResult, setTestsResult] = useState<TestsResult>("unknown");
+  const [taskKind, setTaskKind] = useState("");
+  const annotations: CleanupRequest = {
+    ...(testsResult === "unknown" ? {} : { tests_result: testsResult }),
+    ...(taskKinds.includes(taskKind) ? { task_kind: taskKind } : {}),
+  };
   const [confirmKey, setConfirmKey] = useState("");
   const [asked, setAsked] = useState<Asked | null>(null);
   const forceReady = confirmKey === itemKey && itemKey !== "";
@@ -27,6 +42,47 @@ export function CleanupConfirm({ itemKey, busy = false, error, onCleanup }: Clea
         Clean up stops a finished session, keeps a redacted transcript, and leaves the clone and its
         branches in place.
       </p>
+      <fieldset disabled={busy}>
+        <legend>Test result</legend>
+        <div className="cleanup-actions">
+          {(
+            [
+              ["passed", "Passed"],
+              ["failed", "Failed"],
+              ["not_run", "Not run"],
+            ] as const
+          ).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className="theme-btn"
+              aria-pressed={testsResult === value}
+              onClick={() => setTestsResult(testsResult === value ? "unknown" : value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {testsResult === "unknown" && <span className="page-lead">Unknown</span>}
+      </fieldset>
+      {taskKinds.length > 0 && (
+        <label htmlFor={taskKindId}>
+          Task kind{" "}
+          <select
+            id={taskKindId}
+            value={taskKinds.includes(taskKind) ? taskKind : ""}
+            disabled={busy}
+            onChange={(event) => setTaskKind(event.target.value)}
+          >
+            <option value="">Unknown</option>
+            {taskKinds.map((kind) => (
+              <option key={kind} value={kind}>
+                {kind}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {asked === null ? (
         <div className="cleanup-actions">
           <button
@@ -58,7 +114,7 @@ export function CleanupConfirm({ itemKey, busy = false, error, onCleanup }: Clea
             disabled={busy}
             onClick={() => {
               setAsked(null);
-              onCleanup(asked === "stop" ? { stopFirst: true } : {});
+              onCleanup(asked === "stop" ? { ...annotations, stopFirst: true } : annotations);
             }}
           >
             {asked === "stop" ? "Confirm stop and clean up" : "Confirm clean up"}
@@ -78,7 +134,7 @@ export function CleanupConfirm({ itemKey, busy = false, error, onCleanup }: Clea
         onSubmit={(event) => {
           event.preventDefault();
           if (!busy && forceReady) {
-            onCleanup({ force: true, confirmKey });
+            onCleanup({ ...annotations, force: true, confirmKey });
           }
         }}
       >

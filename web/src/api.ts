@@ -4,6 +4,7 @@ import {
   approvalsResponseSchema,
   chatModelsResponseSchema,
   cleanupResponseSchema,
+  evaluationsResponseSchema,
   historyResponseSchema,
   limitMutationResponseSchema,
   limitsResponseSchema,
@@ -31,8 +32,10 @@ import {
   type ChatEffort,
   type ChatModelChoice,
   type ChatModelsResponse,
+  type CleanupRequest,
   type CleanupResponse,
   type DecideApprovalRequest,
+  type EvaluationsResponse,
   type HistoryResponse,
   type LimitAlertRequest,
   type LimitPlanRequest,
@@ -160,6 +163,19 @@ export interface FetchStatusOptions {
   onUnauthorized?: () => void;
 }
 
+export function fetchEvaluations(options: FetchStatusOptions = {}): Promise<EvaluationsResponse> {
+  return apiRequest("/api/evaluations", { schema: evaluationsResponseSchema, ...options });
+}
+
+export function rebuildEvaluations(options: FetchStatusOptions = {}): Promise<EvaluationsResponse> {
+  return apiRequest("/api/evaluations/rebuild", {
+    method: "POST",
+    json: {},
+    schema: evaluationsResponseSchema,
+    ...options,
+  });
+}
+
 export async function fetchStatus(options: FetchStatusOptions = {}): Promise<StatusResponse> {
   return apiRequest("/api/status", {
     schema: statusResponseSchema,
@@ -242,7 +258,7 @@ export async function fetchTranscript(
 
 export async function postCleanup(
   id: string,
-  body: { stopFirst?: boolean; force?: boolean; confirmKey?: string },
+  body: CleanupRequest,
   options: FetchStatusOptions = {},
 ): Promise<CleanupResponse> {
   return apiRequest(`/api/sessions/${id}/cleanup`, {

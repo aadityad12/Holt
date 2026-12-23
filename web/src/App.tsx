@@ -17,7 +17,6 @@ import {
   BrowserRouter,
   Link,
   MemoryRouter,
-  NavLink,
   Route,
   Routes,
   useLocation,
@@ -43,9 +42,12 @@ import {
 } from "./api.js";
 import { ActivityFeed } from "./components/ActivityFeed.js";
 import { ChatPage } from "./components/ChatPage.js";
+import { EvaluationsPage } from "./components/EvaluationsPage.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
+import { PrimaryNav } from "./components/PrimaryNav.js";
+import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./components/SessionRow.js";
 import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
 import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
@@ -161,13 +163,27 @@ function DashboardPage({
   );
   const workProvider =
     chatProvider ?? sessions?.providers.find((provider) => provider.problems.length === 0);
+  const working = activeSessionsFirstWaiting(sessions?.sessions ?? []);
   const startKind = chatProvider !== undefined ? "chat" : undefined;
   return (
     <section aria-labelledby="dashboard-heading">
       <h1 id="dashboard-heading" className="page-title">
         Dashboard
       </h1>
-      <p className="page-lead">Activity feed and daemon health.</p>
+      <p className="page-lead">What needs you, and what is running.</p>
+
+      {working.length > 0 ? (
+        <section className="feed-section working-now" aria-labelledby="working-heading">
+          <h2 id="working-heading" className="feed-section-title">
+            Working now
+          </h2>
+          <div className="feed-list">
+            {working.map((session) => (
+              <SessionRow key={session.id} session={session} />
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <DashboardHeader scout={scout} runs={runs} onRunAgain={onRunAgain} />
 
@@ -384,7 +400,7 @@ function WorkPage({
       <p className="page-lead">
         {id !== undefined
           ? `Session view for work item ${id}.`
-          : "Active and recent agent sessions."}
+          : "Agent sessions, those waiting for you first."}
       </p>
       {sessionId !== undefined ? (
         <WorkView
@@ -426,7 +442,7 @@ function HistoryRoute({
   loadTranscript?: (id: number, signal: AbortSignal) => Promise<{ transcript: string }>;
   handleUnauthorized: () => void;
 }) {
-  const [entries, setEntries] = useState<HistoryEntryDto[]>([]);
+  const [entries, setEntries] = useState<HistoryEntryDto[] | null>(null);
   const [transcript, setTranscript] = useState<string | null>(null);
   const [error, setError] = useState("");
   const transcriptController = useRef<AbortController | null>(null);
@@ -718,10 +734,7 @@ function AppShell({
   }, [handleUnauthorized, loadStatus, pathname, requestController]);
 
   useEffect(() => {
-    if (
-      (pathname !== "/" && pathname !== "/picks" && pathname !== "/work") ||
-      unauthorizedRef.current
-    ) {
+    if (unauthorizedRef.current) {
       return undefined;
     }
     const controller = requestController();
@@ -758,6 +771,9 @@ function AppShell({
     [sessions],
   );
 
+  const waitingSessionCount =
+    sessions?.sessions.filter((session) => needsOwner(session.status)).length ?? 0;
+
   // A run or an action that just ended changed the scout data.
   useEffect(() => {
     const was = wasActiveRef.current;
@@ -772,7 +788,7 @@ function AppShell({
 
   // Faster while something runs, but runs started elsewhere must show too.
   useEffect(() => {
-    if ((pathname !== "/" && pathname !== "/picks" && pathname !== "/work") || unauthorized) {
+    if (unauthorized) {
       return undefined;
     }
     const controller = requestController();
@@ -786,10 +802,7 @@ function AppShell({
         }
         void refreshSessions(controller.signal);
       },
-      pathname === "/picks" ||
-        (pathname === "/work" && activeSessionCount > 0) ||
-        nightlyActive ||
-        pendingActive
+      pathname === "/picks" || activeSessionCount > 0 || nightlyActive || pendingActive
         ? ACTIVE_POLL_INTERVAL_MS
         : IDLE_POLL_INTERVAL_MS,
     );
@@ -874,6 +887,21 @@ function AppShell({
     return null;
   }
 
+  const themeSwitch = (
+    <div className="theme-switch" role="group" aria-label="Theme">
+      {THEME_OPTIONS.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          className="theme-btn"
+          aria-pressed={preference === option.value}
+          onClick={() => setPreference(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
   const isChatRoute = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/.test(pathname);
 
   return (
@@ -885,19 +913,7 @@ function AppShell({
         </Link>
         <div className="topbar-controls">
           <SyncBadge syncState={syncState} />
-          <div className="theme-switch" role="group" aria-label="Theme">
-            {THEME_OPTIONS.map((option) => (
-              <button
-                key={option.value}
-                type="button"
-                className="theme-btn"
-                aria-pressed={preference === option.value}
-                onClick={() => setPreference(option.value)}
-              >
-                {option.label}
-              </button>
-            ))}
-          </div>
+          <div className="topbar-theme">{themeSwitch}</div>
         </div>
       </header>
 
@@ -911,43 +927,12 @@ function AppShell({
       ) : null}
 
       <div className="shell-body">
-        <nav className="nav-rail" aria-label="Primary">
-          <NavLink to="/" end className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
-            Dashboard
-          </NavLink>
-          <NavLink to="/picks" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
-            Picks
-          </NavLink>
-          <NavLink to="/work" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
-            <span>Work</span>
-            {activeSessionCount > 0 ? (
-              <span className="nav-badge" aria-label={`${activeSessionCount} active`}>
-                {activeSessionCount}
-              </span>
-            ) : null}
-          </NavLink>
-          {/* Listed in /api/status only once Applier's migration has run. */}
-          {status?.apps?.includes("applier") === true && (
-            <NavLink
-              to="/applier"
-              className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
-            >
-              Applier
-            </NavLink>
-          )}
-          <NavLink
-            to="/history"
-            className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}
-          >
-            History
-          </NavLink>
-          <NavLink to="/usage" className={({ isActive }) => `nav-item${isActive ? " active" : ""}`}>
-            Usage
-          </NavLink>
-          <a href="/audit" className="nav-item">
-            Audit
-          </a>
-        </nav>
+        <PrimaryNav
+          apps={status?.apps ?? []}
+          activeSessions={activeSessionCount}
+          waitingSessions={waitingSessionCount}
+          themeSwitch={themeSwitch}
+        />
 
         <main className={isChatRoute ? "main-content main-content--chat" : "main-content"}>
           <Routes>
@@ -1051,6 +1036,10 @@ function AppShell({
             <Route
               path="/usage/devices"
               element={<UsageDevicesPage onUnauthorized={handleUnauthorized} />}
+            />
+            <Route
+              path="/evaluations"
+              element={<EvaluationsPage onUnauthorized={handleUnauthorized} />}
             />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
