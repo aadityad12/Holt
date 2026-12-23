@@ -83,6 +83,13 @@ export type ArenaErrorResult = {
 
 export type ArenaOutcome<T> = ({ ok: true } & T) | ArenaErrorResult;
 
+const MATCH_IN_PROGRESS: ArenaErrorResult = {
+  ok: false,
+  status: 409,
+  error: "match_in_progress",
+  message: "Another Arena match is already running.",
+};
+
 interface PlannedRun extends NewArenaRun {
   recipe: StoredRecipe;
 }
@@ -536,6 +543,10 @@ export class ArenaService {
     };
   }
 
+  private matchInProgress(): boolean {
+    return this.activeMatch !== undefined || this.store.getActiveMatch() !== undefined;
+  }
+
   async createMatch(
     request: ArenaCreateMatchRequest,
     context: ArenaActorContext,
@@ -548,17 +559,12 @@ export class ArenaService {
         message: "No Arena runner is configured.",
       };
     }
-    if (this.activeMatch !== undefined || this.store.getActiveMatch() !== undefined) {
-      return {
-        ok: false,
-        status: 409,
-        error: "match_in_progress",
-        message: "Another Arena match is already running.",
-      };
-    }
+    if (this.matchInProgress()) return MATCH_IN_PROGRESS;
 
     const resolved = await this.resolveMatchInputs(request);
     if (!resolved.ok) return resolved;
+    // Another request may have started a match while the task was read. Nothing below awaits.
+    if (this.matchInProgress()) return MATCH_IN_PROGRESS;
 
     const estimate = this.buildEstimate(resolved.task, resolved.recipes, request.repeats);
     if (estimate.estimate_hash !== request.estimate_hash) {
@@ -844,6 +850,8 @@ export class ArenaService {
 
     const taskPromise = (async () => {
       try {
+        // Lets the caller register this run first, so a runner that throws at once still ends it.
+        await Promise.resolve();
         const result = await runner.run(
           {
             sessionId: run.session_id,

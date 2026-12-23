@@ -1068,6 +1068,46 @@ describe("Arena match engine and API", () => {
     }
   });
 
+  it("starts one match when two requests arrive together, and ends one whose runner throws at once", async () => {
+    const tasksDir = makeTempDir("holt-arena-race-tasks-");
+    createSampleTask(tasksDir, "s-race");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let runs = 0;
+    const h = openHarness({
+      tasksDir,
+      runner: {
+        unavailable: () => null,
+        run() {
+          runs += 1;
+          if (runs > 1) throw new Error("broken runner");
+          return held.then(() => Promise.reject(new Error("broken runner")));
+        },
+      },
+    });
+    try {
+      const actor = { actor: "owner", peer: "" };
+      h.service.createRecipe("race-a", makeRecipe(), actor);
+      const request = { task_id: "s-race", setups: [{ recipe_id: "race-a" }], repeats: 2 };
+      const est = await h.service.estimateMatch(request);
+      if (!est.ok) throw new Error(est.message);
+      const confirmed = { ...request, estimate_hash: est.estimate.estimate_hash };
+      const outcomes = await Promise.all([
+        h.service.createMatch(confirmed, actor),
+        h.service.createMatch(confirmed, actor),
+      ]);
+      expect(outcomes.filter((outcome) => outcome.ok)).toHaveLength(1);
+      expect(outcomes.find((outcome) => !outcome.ok)).toMatchObject({ error: "match_in_progress" });
+      release();
+      await h.service.waitForIdle();
+      expect(h.service.listMatches()).toMatchObject([{ status: "completed", completed_runs: 2 }]);
+    } finally {
+      h.db.close();
+    }
+  });
+
   it("enforces cookie auth (401), Origin (403), agent socket refusal (403), no-store, no-runner refusal, audit rules, and hides hidden tests", async () => {
     const h = openHarness(); // no runner configured
     createSampleTask(h.tasksDir, "s-http");
