@@ -11,7 +11,7 @@ function makeScout(overrides: Partial<ScoutSummaryResponse> = {}): ScoutSummaryR
     to_do: 0,
     note: "",
     login: "owner",
-    submit_url: "https://me.aadityad.dev",
+    submit_url: "https://scout.example.com",
     inbox: [],
     in_flight: [],
     limits: { featured: 3, summary: 200 },
@@ -158,10 +158,10 @@ describe("ActivityFeed", () => {
     // Ready & failure links point to submit_url/#slug with safe rel attributes.
     const workerLinks = screen
       .getAllByRole("link")
-      .filter((a) => a.getAttribute("href")?.startsWith("https://me.aadityad.dev/#"));
+      .filter((a) => a.getAttribute("href")?.startsWith("https://scout.example.com/#"));
     expect(workerLinks.length).toBeGreaterThanOrEqual(2);
     for (const link of workerLinks) {
-      expect(link.getAttribute("href")).toBe("https://me.aadityad.dev/#owner__repo__42");
+      expect(link.getAttribute("href")).toBe("https://scout.example.com/#owner__repo__42");
       expect(link.getAttribute("rel")).toBe("noopener noreferrer nofollow");
     }
 
@@ -426,7 +426,7 @@ describe("ActivityFeed", () => {
     expect(screen.getByText("src/app.ts")).toBeTruthy();
   });
 
-  it("suppresses Worker link when failure fix is 'none'", () => {
+  it("suppresses the submit link when failure fix is 'none'", () => {
     const scout = makeScout({
       in_flight: [
         {
@@ -636,7 +636,7 @@ describe("ActivityFeed failures and ready drafts", () => {
           })}
         />,
       );
-      expect(screen.queryByText("Submit on Worker")).toBeNull();
+      expect(screen.queryByText("Submit on scout.example.com")).toBeNull();
       expect(hrefs(container)).toEqual([]);
       expect(screen.getByText(/no quick fix\. See .Couldn't send. above/)).toBeTruthy();
     },
@@ -717,16 +717,16 @@ describe("ActivityFeed links and ids", () => {
     group("ready", [{ key: "o/r#1", slug, headline: "Readable card" }]);
 
   it.each([
-    "https://me.aadityad.dev/",
-    "https://me.aadityad.dev/path",
-    "https://me.aadityad.dev/?",
-    "https://me.aadityad.dev/#",
-    "https://@me.aadityad.dev",
-    "https://user@me.aadityad.dev",
-    "https://user:pw@me.aadityad.dev",
-    "http://me.aadityad.dev",
+    "https://scout.example.com/",
+    "https://scout.example.com/path",
+    "https://scout.example.com/?",
+    "https://scout.example.com/#",
+    "https://@scout.example.com",
+    "https://user@scout.example.com",
+    "https://user:pw@scout.example.com",
+    "http://scout.example.com",
     "not a url",
-  ])("builds no Worker link from submit_url %s", (submitUrl) => {
+  ])("builds no submit link from submit_url %s", (submitUrl) => {
     const { container } = render(
       <ActivityFeed scout={makeScout({ submit_url: submitUrl, inbox: [ready("o__r__1")] })} />,
     );
@@ -758,7 +758,7 @@ describe("ActivityFeed links and ids", () => {
   });
 
   it.each(["o__r__1\uD800", "dashboard-heading", "root", "..__r__1", "o/r#1"])(
-    "keeps a card with the invalid slug %j readable, without an id or Worker link",
+    "keeps a card with the invalid slug %j readable, without an id or submit link",
     (slug) => {
       const { container } = render(
         <ActivityFeed
@@ -946,7 +946,7 @@ describe("ActivityFeed sync states", () => {
     expect(screen.getByText("Nothing needs you")).toBeTruthy();
   });
 
-  it("suppresses Submit on Worker for ready drafts whose failure lives only in in_flight", () => {
+  it("suppresses the submit link for ready drafts whose failure lives only in in_flight", () => {
     renderOpen(
       <ActivityFeed
         scout={makeScout({
@@ -962,7 +962,7 @@ describe("ActivityFeed sync states", () => {
         })}
       />,
     );
-    expect(screen.queryByRole("link", { name: "Submit on Worker" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Submit on scout.example.com" })).toBeNull();
     expect(screen.getByText(/Sending failed with no quick fix/i)).toBeTruthy();
   });
 

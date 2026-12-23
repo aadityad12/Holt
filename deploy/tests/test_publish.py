@@ -1013,6 +1013,9 @@ class PublishSudoersTest(unittest.TestCase):
         self.assertIn("step owner-shell step_owner_shell\nstep publish step_publish\n", source)
 
 
+SCOUT_CONFIG = '[scout]\ndata_repo = "o/data"\ndata_branch = "main"\ntool_repo = "o/tool"\n'
+
+
 class PublishProvisionTest(unittest.TestCase):
     def setUp(self) -> None:
         temporary = tempfile.TemporaryDirectory()
@@ -1082,7 +1085,7 @@ git() {
                 "PUBLISH_SUDOERS": self.sudoers,
                 "OWNER_GH_DIR": self.tmp / "owner-gh",
                 "SCOUT_DIR": self.scout,
-                "SCOUT_REPO_URL": "https://github.com/aadityad12/oss-scout.git",
+                "SCOUT_REPO_URL": "https://github.com/someone/oss-scout.git",
                 "SCOUT_UPDATE_UNIT_DIR": self.units,
                 "SYSTEMD_FILES_DIR": DEPLOY / "systemd",
                 "FILES_DIR": FILES,
@@ -1090,7 +1093,11 @@ git() {
             }.items()
         )
         functions = bash_functions(
-            PROVISION, "publish_owner_setting", "ensure_scout_checkout", "step_publish"
+            PROVISION,
+            "publish_owner_setting",
+            "scout_configured",
+            "ensure_scout_checkout",
+            "step_publish",
         )
         script = (
             stubs
@@ -1164,7 +1171,7 @@ git() {
         self.assertTrue(any("GH_CONFIG_DIR=TMP/owner-gh gh auth login" in line for line in lines), lines)
 
     def test_installs_the_scout_checkout_timer_and_enables_it(self) -> None:
-        self.config.write_text('[publish]\nunix_user = "aadi"\n')
+        self.config.write_text(SCOUT_CONFIG)
         lines = self.run_step(STUB_ENABLED="0")
         self.assertTrue(any(line.startswith(
                 "git -c core.hooksPath=/dev/null -c submodule.recurse=false clone --quiet --depth 1 --branch main"
@@ -1173,6 +1180,20 @@ git() {
         self.assertIn("systemctl enable --now holt-oss-scout-update.timer", lines)
         self.assertTrue((self.units / "holt-oss-scout-update.service").exists())
         self.assertTrue((self.units / "holt-oss-scout-update.timer").exists())
+
+    def test_makes_no_checkout_for_a_holt_without_scout(self) -> None:
+        self.config.write_text('[publish]\nunix_user = "aadi"\n')
+        lines = self.run_step(STUB_ENABLED="0")
+        self.assertFalse(self.scout.exists())
+        self.assertFalse(any("oss-scout" in line for line in lines), lines)
+        self.assertTrue(self.sudoers.exists())
+
+    def test_keeps_a_checkout_that_is_there_up_to_date_without_scout(self) -> None:
+        self.make_scout()
+        self.config.write_text('public_origin = "x"\n')
+        self.assertIn(
+            "systemctl enable --now holt-oss-scout-update.timer", self.run_step(STUB_ENABLED="0")
+        )
 
     def test_is_idempotent_with_the_checkout_in_place(self) -> None:
         self.make_scout()
@@ -1234,7 +1255,7 @@ set -uo pipefail
 sudo() {
   case $1 in
     sed) [[ $STUB_INSTALLED == 1 ]] && echo aadi ;;
-    test) [[ $STUB_INSTALLED == 1 ]] ;;
+    test) if [[ $3 == /opt/oss-scout ]]; then [[ -n $STUB_SCOUT_STAT ]]; else [[ $STUB_INSTALLED == 1 ]]; fi ;;
     stat)
       case $4 in
         /opt/oss-scout) echo "$STUB_SCOUT_STAT" ;;
@@ -1267,6 +1288,7 @@ as_holt() {
   esac
 }
 systemctl() { return "$STUB_TIMER_RC"; }
+scout_off() { return "$STUB_SCOUT_OFF_RC"; }
 """
         env = {
             **os.environ,
@@ -1285,6 +1307,7 @@ systemctl() { return "$STUB_TIMER_RC"; }
             "STUB_HOLT_EXTRA_RC": "1",
             "STUB_HOLT_READ_RC": "1",
             "STUB_TIMER_RC": "0",
+            "STUB_SCOUT_OFF_RC": "1",
             **overrides,
         }
         script = stubs + helpers + block + "check_publish\n"
@@ -1307,6 +1330,13 @@ systemctl() { return "$STUB_TIMER_RC"; }
         lines = self.run_checks(STUB_INSTALLED="0")
         self.assertEqual([line for line in lines if line.startswith("FAIL")], [])
         self.assertTrue(any(line.startswith("SKIP") for line in lines), lines)
+
+    def test_a_missing_checkout_is_a_fault_only_with_scout(self) -> None:
+        missing = {"STUB_SCOUT_STAT": "", "STUB_TIMER_RC": "1"}
+        self.assertEqual(self.failed(**missing, STUB_SCOUT_OFF_RC="0"), [])
+        self.assertEqual(len(self.failed(**missing)), 2)
+        # One that is there is checked, with or without Scout.
+        self.assertEqual(len(self.failed(STUB_SCOUT_STAT="directory 777 root:root", STUB_SCOUT_OFF_RC="0")), 1)
 
     def test_fails_each_thing_that_is_wrong(self) -> None:
         cases = {

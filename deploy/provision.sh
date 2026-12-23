@@ -34,9 +34,13 @@ AGENT_CLI_PREFIX=/opt/holt/agent-cli
 NODESOURCE_KEY_FPR=6F71F525282841EEDAF851B42F59B5F99B1BE0B4
 NTFY_KEY_FPR=55BA774A6F5EE67431E4B6B7CFDB962D4F1EC4AF
 
-# The guard hook from aadityad12/oss-scout, pinned to one commit and checked
-# by hash, so a change upstream never reaches this box without a review here.
-GUARD_REPO=aadityad12/oss-scout
+# The public OSS Scout project. An address of upstream, not a setting: the guard
+# hook and the text checker come from here on every Holt, and reading it needs no
+# login. Your own data and tool repositories are in config.toml, under [scout].
+OSS_SCOUT_REPO=aadityad12/oss-scout
+
+# The guard hook from there, pinned to one commit and checked by hash, so a
+# change upstream never reaches this box without a review here.
 GUARD_COMMIT=dce9fb70e77f3963356f555344d4e4b1a2c96b23
 declare -A GUARD_SHA256=(
   [guard.py]=6e8b551d6a3d904fda49890b0e836cbab21e5ea55e2d3f3e4f5d38216fb7e0a0
@@ -64,8 +68,9 @@ OWNER_SHELL_SUDOERS=/etc/sudoers.d/holt-ownerctl
 # (ProtectHome=yes) from what it starts, so the login is kept under /srv/holt.
 PUBLISH_SUDOERS=/etc/sudoers.d/holt-ownerctl-publish
 OWNER_GH_DIR=/srv/holt/owner-gh
+HOLT_DATA_DIR=/var/lib/holt
 SCOUT_DIR=/opt/oss-scout
-SCOUT_REPO_URL=https://github.com/aadityad12/oss-scout
+SCOUT_REPO_URL=https://github.com/$OSS_SCOUT_REPO
 SCOUT_UPDATE_UNIT_DIR=/etc/systemd/system
 AGENT_HOME=/home/agent
 
@@ -510,6 +515,30 @@ EOF
   fi
 }
 
+# True when config.toml says where Scout is: all three names, as the server needs
+# them. A missing or unreadable file names nothing.
+scout_configured() {
+  [[ -f $HOLT_CONFIG ]] || return 1
+  /usr/bin/python3 -I - "$HOLT_CONFIG" 2>/dev/null <<'EOF'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as file:
+    scout = tomllib.load(file).get("scout", {})
+names = ("data_repo", "data_branch", "tool_repo")
+sys.exit(0 if isinstance(scout, dict) and all(scout.get(name) for name in names) else 1)
+EOF
+}
+
+# Warn when Holt has synced Scout data before but config.toml no longer (or, from
+# before these had to be named, never) says where it comes from.
+check_scout_config() {
+  [[ -f $HOLT_CONFIG ]] && ! scout_configured || return 0
+  if [[ -e $HOLT_DATA_DIR/data-repo || -e $HOLT_DATA_DIR/dashboard-last-good.json ]]; then
+    WARNINGS+=("this server has Scout data, but $HOLT_CONFIG does not set data_repo, data_branch and tool_repo under [scout], so your picks will not be updated: set them and restart holt (deploy/README.md, \"Scout settings upgrade\")")
+  fi
+}
+
 # The one folder of the clones. /srv/agent belongs to root, so neither agent nor
 # holt can rename it or put a symlink in its place, and nothing is mounted. It
 # lives outside /srv/holt so the agent guard allows tool calls whose cwd is a
@@ -578,6 +607,7 @@ step_folders() {
   migrate_dir /srv/holt/briefings /srv/agent/briefings
   ensure_dir /srv/agent/briefings holt agent 2750
   check_briefings_dir_config
+  check_scout_config
   # The tmux socket of the agent sessions. Only agent can enter, and agentctl
   # checks this again before every start.
   ensure_dir /srv/holt/tmux agent agent 700
@@ -850,7 +880,7 @@ step_guard() {
       ensure_mode "$dest" root root 0644
       continue
     fi
-    curl -fsSL "https://raw.githubusercontent.com/$GUARD_REPO/$GUARD_COMMIT/guard/$file" \
+    curl -fsSL "https://raw.githubusercontent.com/$OSS_SCOUT_REPO/$GUARD_COMMIT/guard/$file" \
       -o "$TMP_DIR/$file"
     sha256sum "$TMP_DIR/$file" | grep -q "^${GUARD_SHA256[$file]} " ||
       die "guard file $file does not match its pinned hash"
@@ -1124,7 +1154,10 @@ step_publish() {
     skipped "publish: $HOLT_CONFIG cannot be read as TOML, so nothing of it was changed"
     return
   fi
-  ensure_scout_checkout
+  # Only Scout's picks are published. A checkout that is there is kept up to date.
+  if scout_configured || [[ -e $SCOUT_DIR || -L $SCOUT_DIR ]]; then
+    ensure_scout_checkout
+  fi
   if [[ -z $user ]]; then
     if [[ -e $PUBLISH_SUDOERS || -L $PUBLISH_SUDOERS ]]; then
       rm -f -- "$PUBLISH_SUDOERS"
@@ -1163,10 +1196,8 @@ step_publish() {
 # read-only checkout keeps the skill current with the weekly update timer while
 # preventing agent from editing it.
 step_agent_skills() {
-  if [[ ! -d $SCOUT_DIR ]]; then
-    skipped "agent skills: $SCOUT_DIR is not checked out yet"
-    return
-  fi
+  # Not there on a Holt without Scout, which has no use for the skill.
+  [[ -d $SCOUT_DIR ]] || return 0
   local skill_src=$SCOUT_DIR/.claude/skills/contribute
   refuse_symlink "$SCOUT_DIR"
   refuse_symlink "$SCOUT_DIR/.claude"

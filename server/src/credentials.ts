@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { inspect } from "node:util";
-import type { HoltConfig } from "./config.js";
+import type { HoltConfig, ScoutSource } from "./config.js";
 import { rememberSecret, redactText } from "./redact.js";
 export { redact } from "./redact.js";
 
@@ -59,10 +59,11 @@ export function bearerAuthorization(secret: Secret): string {
   return `Bearer ${secret.reveal()}`;
 }
 
-/** The three credentials the service holds. None of them is a string. */
+/** The credentials the service holds. None of them is a string. */
 export interface Credentials {
-  githubRead: Secret;
-  githubDispatch: Secret;
+  /** Undefined, like `githubDispatch`, when Scout is not connected: nothing else uses it. */
+  githubRead: Secret | undefined;
+  githubDispatch: Secret | undefined;
   ntfyToken: Secret;
 }
 
@@ -110,12 +111,13 @@ function readCredentialFile(dir: string, name: CredentialFileName): string {
 }
 
 /**
- * Reads `github-read`, `github-dispatch` and `ntfy-token` from
- * `$CREDENTIALS_DIRECTORY`. Refuses when the directory is missing or unusable,
- * or when any file is missing or empty. The error names the file, never the
- * value. Each value is trimmed and wrapped in a Secret.
+ * Reads `ntfy-token` and, when Scout is connected, `github-read` and
+ * `github-dispatch` from `$CREDENTIALS_DIRECTORY`. Refuses when the directory is
+ * missing or unusable, or when one of those files is missing or empty. The error
+ * names the file, never the value. Each value is trimmed and wrapped in a Secret.
+ * Without Scout the GitHub files are not opened, whatever is in them.
  */
-export function loadCredentials(env: NodeJS.ProcessEnv = process.env): Credentials {
+export function loadCredentials(env: NodeJS.ProcessEnv, scoutConnected: boolean): Credentials {
   const raw = env["CREDENTIALS_DIRECTORY"];
   if (raw === undefined || raw === "") {
     throw new CredentialsError("CREDENTIALS_DIRECTORY is not set");
@@ -137,13 +139,11 @@ export function loadCredentials(env: NodeJS.ProcessEnv = process.env): Credentia
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new CredentialsError("CREDENTIALS_DIRECTORY is not a directory");
   }
-  const githubRead = readCredentialFile(dir, "github-read");
-  const githubDispatch = readCredentialFile(dir, "github-dispatch");
-  const ntfyToken = readCredentialFile(dir, "ntfy-token");
+  const read = (name: CredentialFileName): Secret => new Secret(readCredentialFile(dir, name));
   return {
-    githubRead: new Secret(githubRead),
-    githubDispatch: new Secret(githubDispatch),
-    ntfyToken: new Secret(ntfyToken),
+    githubRead: scoutConnected ? read("github-read") : undefined,
+    githubDispatch: scoutConnected ? read("github-dispatch") : undefined,
+    ntfyToken: read("ntfy-token"),
   };
 }
 
@@ -248,33 +248,32 @@ export const UNCHECKED_CREDENTIALS: CredentialSummary = {
 };
 
 export function summarizeReport(report: CredentialReport, checkedAt: string): CredentialSummary {
+  const githubSkipped = report.probes.some(
+    (probe) => probe.name === "github-read" && probe.state === "skip",
+  );
   const state = report.probes.some((probe) => probe.state === "fail")
     ? "fail"
     : report.probes.some((probe) => probe.state === "warn")
       ? "warn"
-      : "pass";
-  const detail =
-    state === "fail"
-      ? "a credential check failed"
-      : state === "warn"
-        ? "a token expires soon"
-        : "all credential checks passed";
+      : githubSkipped
+        ? "unchecked"
+        : "pass";
+  const detail = {
+    fail: "a credential check failed",
+    warn: "a token expires soon",
+    unchecked: "Scout is not set up, so the GitHub tokens were not checked",
+    pass: "all credential checks passed",
+  }[state];
   return { state, checked_at: checkedAt, detail, probes: report.probes };
 }
 
-/**
- * The scope probes are pinned to these repositories on purpose: a check that
- * could be pointed at a different repository could pass without ever probing
- * the real one. They are code, not configuration.
- */
-const DATA_REPO = "aadityad12/oss-scout-data";
-const DATA_BRANCH = "claude/scout-data";
-
 /** Repos the dispatch token must be able to list workflow runs for, and only that. */
-export const DISPATCH_REPOS = [
-  { repo: DATA_REPO, workflow: "act.yml" },
-  { repo: "aadityad12/oss-scout", workflow: "nightly.yml" },
-] as const;
+export function dispatchTargets(scout: ScoutSource) {
+  return [
+    { repo: scout.data_repo, workflow: "act.yml" },
+    { repo: scout.tool_repo, workflow: "nightly.yml" },
+  ] as const;
+}
 
 const GITHUB_API = "https://api.github.com";
 
@@ -436,15 +435,15 @@ function statusOf(call: CallResult | undefined): HttpResult {
  * contents read answered 200 and the actions read answered 403. A GET cannot
  * prove the token cannot write; the operator confirms its permissions on GitHub.
  */
-function checkGithubRead(calls: readonly CallResult[], now: Date): Probe {
-  const network = failedCall("github-read", calls, ["contents", "actions"]);
+function checkGithubRead(repo: string, calls: readonly CallResult[], now: Date): Probe {
+  const network = failedCall("github-read", calls, [`${repo} contents`, "actions"]);
   if (network !== undefined) return network;
   const contents = statusOf(calls[0]);
   const actions = statusOf(calls[1]);
   const parts = [
     contents.status === 200
-      ? "contents GET returned 200"
-      : `contents GET returned ${contents.status} (expected 200)`,
+      ? `${repo} contents GET returned 200`
+      : `${repo} contents GET returned ${contents.status} (expected 200)`,
     actions.status === 403
       ? "actions GET returned 403"
       : `actions GET returned ${actions.status} (expected 403)`,
@@ -457,15 +456,12 @@ function checkGithubRead(calls: readonly CallResult[], now: Date): Probe {
 }
 
 function checkGithubDispatch(
+  scout: ScoutSource,
   actionCalls: readonly CallResult[],
   contents: CallResult,
   now: Date,
 ): Probe {
-  const labels = [
-    `${DISPATCH_REPOS[0].repo} actions`,
-    `${DISPATCH_REPOS[1].repo} actions`,
-    "contents",
-  ];
+  const labels = [...dispatchTargets(scout).map(({ repo }) => `${repo} actions`), "contents"];
   const network = failedCall("github-dispatch", [...actionCalls, contents], labels);
   if (network !== undefined) return network;
   const parts: string[] = [];
@@ -497,6 +493,8 @@ function checkGithubDispatch(
 
 export interface CheckCredentialsOptions {
   credentials: Credentials;
+  /** From `scoutSource`: what the sync and the dispatches use, or undefined without Scout. */
+  scout: ScoutSource | undefined;
   ntfy: HoltConfig["ntfy"];
   /** Publish a message to the ntfy topic. The status page never does this. */
   sendTest?: boolean;
@@ -504,6 +502,49 @@ export interface CheckCredentialsOptions {
   now?: () => Date;
   /** Per-request limit. Calls for one probe run together, so this is also the probe limit. */
   timeoutMs?: number;
+}
+
+const SCOUT_NOT_SET_UP = "not set up: the config does not say where Scout is";
+
+/**
+ * The scope probes of the two GitHub tokens. They ask about the repositories in
+ * `scout`, which the sync and the dispatches use too, so a check cannot pass
+ * for a repository Holt does not use. Without them nothing is asked, and the
+ * answer is "not set up", never a pass.
+ */
+async function checkGithubTokens(
+  fetchImpl: FetchLike,
+  { credentials, scout }: Pick<CheckCredentialsOptions, "credentials" | "scout">,
+  now: Date,
+  timeoutMs: number,
+): Promise<Probe[]> {
+  if (scout === undefined) {
+    return [
+      probe("github-read", "skip", SCOUT_NOT_SET_UP),
+      probe("github-dispatch", "skip", SCOUT_NOT_SET_UP),
+    ];
+  }
+  const { githubRead, githubDispatch } = credentials;
+  if (githubRead === undefined || githubDispatch === undefined) {
+    return [
+      probe("github-read", "fail", "the GitHub tokens were not loaded"),
+      probe("github-dispatch", "fail", "the GitHub tokens were not loaded"),
+    ];
+  }
+  const dataContents = contentsUrl(scout.data_repo, scout.data_branch);
+  const dataActions = actionsUrl(scout.data_repo, "act.yml");
+  const dispatchActions = dispatchTargets(scout).map((target) =>
+    actionsUrl(target.repo, target.workflow),
+  );
+  const [readCalls, dispatchActionCalls, dispatchContents] = await Promise.all([
+    githubCalls(fetchImpl, githubRead, [dataContents, dataActions], timeoutMs),
+    githubCalls(fetchImpl, githubDispatch, dispatchActions, timeoutMs),
+    request(fetchImpl, dataContents, githubDispatch, timeoutMs),
+  ]);
+  return [
+    checkGithubRead(scout.data_repo, readCalls, now),
+    checkGithubDispatch(scout, dispatchActionCalls, dispatchContents, now),
+  ];
 }
 
 /**
@@ -518,21 +559,10 @@ export async function checkCredentials(
   const now = options.now?.() ?? new Date();
   const timeoutMs = options.timeoutMs ?? 5_000;
   const { credentials, ntfy } = options;
-  const dataContents = contentsUrl(DATA_REPO, DATA_BRANCH);
-  const dataActions = actionsUrl(DATA_REPO, "act.yml");
-  const dispatchActions = DISPATCH_REPOS.map((target) => actionsUrl(target.repo, target.workflow));
-
-  const [readCalls, dispatchActionCalls, dispatchContents, health] = await Promise.all([
-    githubCalls(fetchImpl, credentials.githubRead, [dataContents, dataActions], timeoutMs),
-    githubCalls(fetchImpl, credentials.githubDispatch, dispatchActions, timeoutMs),
-    request(fetchImpl, dataContents, credentials.githubDispatch, timeoutMs),
+  const [probes, health] = await Promise.all([
+    checkGithubTokens(fetchImpl, options, now, timeoutMs),
     request(fetchImpl, ntfyUrl(ntfy.base_url, "/v1/health"), undefined, timeoutMs),
   ]);
-
-  const probes: Probe[] = [
-    checkGithubRead(readCalls, now),
-    checkGithubDispatch(dispatchActionCalls, dispatchContents, now),
-  ];
 
   if (!health.ok) {
     probes.push(probe("ntfy", "fail", `health: request failed: ${health.message}`));
@@ -592,6 +622,7 @@ const STILL_RUNNING: CredentialSummary = {
 
 export interface CredentialStatusOptions {
   credentials: Credentials | undefined;
+  scout: ScoutSource | undefined;
   ntfy: HoltConfig["ntfy"];
   fetch?: FetchLike;
   now?: () => Date;
@@ -628,6 +659,7 @@ export function createCredentialStatus(
       const credentials = options.credentials;
       inflight = checkCredentials({
         credentials,
+        scout: options.scout,
         ntfy: options.ntfy,
         sendTest: false,
         ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),

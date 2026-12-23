@@ -155,6 +155,14 @@ export const publicPrSchema = z.object({
   featured: z.boolean(),
 });
 
+/** Why there is no Scout: the config does not say where it is. */
+export const scoutNotConnectedSchema = z.object({
+  /** The `[scout]` keys that are not set, such as `data_repo`. */
+  missing: z.array(z.string()),
+  /** This server has synced scout data before, so a setting was probably lost. */
+  had_data: z.boolean(),
+});
+
 /**
  * `GET /api/scout`. Inbox items have no `patch`, `pr`, `post`, or
  * `followup.patch`, and `briefing` keeps only `mode`, `difficulty`, and
@@ -179,6 +187,8 @@ export const scoutSummaryResponseSchema = z.object({
   public_prs: z.array(publicPrSchema).optional(),
   log: logSchema,
   sync: scoutSyncStatusSchema,
+  /** Present when Holt runs without Scout. What was synced before is still served. */
+  not_connected: scoutNotConnectedSchema.optional(),
 });
 
 /** `GET /api/scout/item/:slug`. */
@@ -258,6 +268,7 @@ export const runsResponseSchema = z.object({
 
 export type ScoutSchemaState = z.infer<typeof scoutSchemaStateSchema>;
 export type ScoutSyncStatus = z.infer<typeof scoutSyncStatusSchema>;
+export type ScoutNotConnected = z.infer<typeof scoutNotConnectedSchema>;
 export type PortfolioCounts = z.infer<typeof portfolioCountsSchema>;
 export type PublicPr = z.infer<typeof publicPrSchema>;
 export type ScoutSummaryResponse = z.infer<typeof scoutSummaryResponseSchema>;

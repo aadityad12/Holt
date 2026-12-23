@@ -5,6 +5,7 @@
  */
 import type { PendingActionDto } from "@holt/shared";
 import { textFingerprint, type AuditFn, type AuditResult } from "../audit.js";
+import { SCOUT_NOT_CONNECTED_ERROR } from "../config.js";
 import { bearerAuthorization, type FetchLike, type Secret } from "../credentials.js";
 import { redactText } from "../redact.js";
 import { ACT_CONTRACT } from "./contract.js";
@@ -121,7 +122,9 @@ export type DispatchOutcome =
   | { ok: true; status: 200; inputs: ActInputs; pending: PendingActionDto | undefined }
   | { ok: false; status: 400 | 409 | 413 | 502 | 503; error: string; pendingId?: number };
 
-export interface ActionDispatcherOptions extends Omit<SendOptions, "credential"> {
+export interface ActionDispatcherOptions extends Omit<SendOptions, "credential" | "dataRepo"> {
+  /** `scout.data_repo`, or undefined without Scout: then every action is refused. */
+  dataRepo: string | undefined;
   store: PendingStore;
   audit: AuditFn;
   /** The effective allowlist (see `effectiveActions`). */
@@ -188,6 +191,10 @@ export class ActionDispatcher {
   async dispatchAction(input: unknown, context: DispatchContext): Promise<DispatchOutcome> {
     const described = describeRequest(input);
     const dryRun = context.dryRun === true;
+    const { dataRepo } = this.options;
+    if (dataRepo === undefined) {
+      return this.fail(described, context, "refused", 503, SCOUT_NOT_CONNECTED_ERROR);
+    }
     const checked = validateAction(input, this.options.allowed, dryRun);
     if (!checked.ok) {
       return this.fail(described, context, "refused", 400, checked.error);
@@ -250,7 +257,7 @@ export class ActionDispatcher {
     }
 
     const { id } = started;
-    const sent = await sendDispatch(inputs, { ...this.options, credential });
+    const sent = await sendDispatch(inputs, { ...this.options, dataRepo, credential });
     if (!sent.ok) {
       this.options.logger?.warn({ reason: sent.error }, "dispatch failed");
       if (sent.kind === "refused") {

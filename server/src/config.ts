@@ -39,9 +39,6 @@ function str(): z.ZodString {
   });
 }
 
-/** Default Worker page origin for submitting or refreshing scout items. */
-export const DEFAULT_SUBMIT_URL = "https://me.aadityad.dev";
-
 /** An exact `https://` origin with no path, trailing slash, query, hash, or userinfo. */
 export function isExactHttpsOrigin(value: string): boolean {
   let url: URL;
@@ -157,7 +154,9 @@ const ntfySchema = z.strictObject({
 const GITHUB_REPO_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 
 const githubRepo = (): z.ZodString =>
-  str().regex(GITHUB_REPO_PATTERN, { error: 'must be a GitHub repository as "owner/repo"' });
+  str().refine((value) => value === "" || GITHUB_REPO_PATTERN.test(value), {
+    error: 'must be a GitHub repository as "owner/repo"',
+  });
 
 /**
  * A branch name that git accepts and that cannot be read as an option or a
@@ -177,12 +176,15 @@ export function isSafeBranchName(value: string): boolean {
 
 const SYNC_INTERVAL_ERROR = "must be a whole number of seconds from 10 to 86400";
 
+/** Optional: with one of the first three empty, Holt runs without Scout (`scoutSource`). */
 const scoutSchema = z.strictObject({
-  data_repo: githubRepo().default("aadityad12/oss-scout-data"),
+  data_repo: githubRepo().default(""),
   data_branch: str()
-    .refine(isSafeBranchName, { error: "must be a safe git branch name" })
-    .default("claude/scout-data"),
-  tool_repo: githubRepo().default("aadityad12/oss-scout"),
+    .refine((value) => value === "" || isSafeBranchName(value), {
+      error: "must be a safe git branch name",
+    })
+    .default(""),
+  tool_repo: githubRepo().default(""),
   sync_interval_seconds: z
     .number({ error: SYNC_INTERVAL_ERROR })
     .int({ error: SYNC_INTERVAL_ERROR })
@@ -190,6 +192,26 @@ const scoutSchema = z.strictObject({
     .max(86_400, { error: SYNC_INTERVAL_ERROR })
     .default(120),
 });
+
+/** The Scout settings when they are complete. */
+export type ScoutSource = HoltConfig["scout"];
+
+/** The `[scout]` keys that say where Scout is and are not set. */
+export function missingScoutKeys(scout: HoltConfig["scout"]): string[] {
+  return (["data_repo", "data_branch", "tool_repo"] as const).filter((key) => scout[key] === "");
+}
+
+/**
+ * Where Scout is, or undefined when Holt runs without it. The sync, the
+ * dispatches and the token probes are all given this one value, so a probe can
+ * only ever check the repositories that are really used.
+ */
+export function scoutSource(scout: HoltConfig["scout"]): ScoutSource | undefined {
+  return missingScoutKeys(scout).length === 0 ? scout : undefined;
+}
+
+/** What an action that needs Scout answers without it. */
+export const SCOUT_NOT_CONNECTED_ERROR = "Scout is not connected (see [scout] in Holt's config)";
 
 /**
  * The actions `POST /api/actions` accepts unless the config says otherwise.
@@ -432,13 +454,14 @@ export const configSchema = z
         'must be the exact origin browsers use, such as "https://holt.example.ts.net" ' +
         "(https, no path, no trailing slash)",
     }),
+    /** The scout's web page. Empty: nothing links to it. */
     submit_url: str()
-      .refine(isExactHttpsOrigin, {
+      .refine((value) => value === "" || isExactHttpsOrigin(value), {
         error:
-          'must be an exact https origin, such as "https://me.aadityad.dev" ' +
+          'must be an exact https origin, such as "https://scout.example.com" ' +
           "(https, no path, no trailing slash)",
       })
-      .default(DEFAULT_SUBMIT_URL),
+      .default(""),
     data_dir: absolutePath("data_dir").default("/var/lib/holt"),
     log_level: z
       .enum(LOG_LEVELS, { error: `must be one of ${LOG_LEVELS.join(", ")}` })

@@ -20,7 +20,7 @@ function makeScout(
     to_do: items.length,
     note: "",
     login: "owner",
-    submit_url: "https://me.aadityad.dev",
+    submit_url: "https://scout.example.com",
     snooze_days: 3,
     enabled_actions: ["later", "skip", "pair"],
     inbox: [{ id: "ready", label: "Ready", items }],
@@ -374,7 +374,7 @@ describe("PicksList", () => {
     expect(
       screen.getByText("This project bans AI-written code, so the agent does not write code."),
     ).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Submit on me.aadityad.dev" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Submit on scout.example.com" })).toBeNull();
 
     cleanup();
     renderPicks({
@@ -389,7 +389,7 @@ describe("PicksList", () => {
       ],
     });
     expect(screen.queryByRole("button", { name: /Work on it/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: "Submit on me.aadityad.dev" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Submit on scout.example.com" })).toBeNull();
     expect(screen.getByText(/unrecognized project mode/i)).toBeTruthy();
 
     cleanup();
@@ -893,9 +893,9 @@ describe("PicksList", () => {
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready", mode: "draft" })],
     });
     const link = screen.getByRole("link", {
-      name: "Submit on me.aadityad.dev",
+      name: "Submit on scout.example.com",
     }) as HTMLAnchorElement;
-    expect(link.href).toBe("https://me.aadityad.dev/#o__r__1");
+    expect(link.href).toBe("https://scout.example.com/#o__r__1");
     expect(link.rel).toContain("noopener");
 
     for (const badItem of [
@@ -907,12 +907,12 @@ describe("PicksList", () => {
     ]) {
       cleanup();
       renderPicks({ items: [badItem] });
-      expect(screen.queryByRole("link", { name: "Submit on me.aadityad.dev" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "Submit on scout.example.com" })).toBeNull();
     }
 
     for (const submit_url of [
-      "http://me.aadityad.dev",
-      "https://me.aadityad.dev/path",
+      "http://scout.example.com",
+      "https://scout.example.com/path",
       undefined,
     ]) {
       cleanup();
@@ -922,8 +922,46 @@ describe("PicksList", () => {
           submit_url === undefined ? { submit_url: undefined } : { submit_url },
         ),
       });
-      expect(screen.queryByRole("link", { name: "Submit on me.aadityad.dev" })).toBeNull();
+      expect(screen.queryByRole("link", { name: "Submit on scout.example.com" })).toBeNull();
     }
+  });
+
+  it("names the submit link after the configured host", () => {
+    renderPicks({
+      scout: makeScout([item({ key: "o/r#1", slug: "o__r__1", status: "ready", mode: "draft" })], {
+        submit_url: "https://elsewhere.example:8443",
+      }),
+    });
+    expect(
+      screen.getByRole("link", { name: "Submit on elsewhere.example:8443" }).getAttribute("href"),
+    ).toBe("https://elsewhere.example:8443/#o__r__1");
+  });
+
+  it("says that Scout is not connected and names only the missing settings", () => {
+    const { container } = renderPicks({
+      scout: makeScout([], {
+        generated_at: null,
+        not_connected: { missing: ["data_branch", "tool_repo"], had_data: false },
+      }),
+    });
+    expect(screen.getByRole("heading", { name: "Scout is not connected" })).toBeTruthy();
+    expect(container.querySelector("pre")?.textContent).toBe(
+      'data_branch = "the-branch-with-the-data"\ntool_repo = "your-name/oss-scout"',
+    );
+    expect(screen.getByText(/two GitHub tokens/)).toBeTruthy();
+    expect(screen.queryByText(/not synced|No picks right now/i)).toBeNull();
+  });
+
+  it("keeps showing the old picks when the setting is gone, and says they are old", () => {
+    renderPicks({
+      scout: makeScout([item({ key: "o/r#1", slug: "o__r__1", headline: "An old pick" })], {
+        not_connected: { missing: ["data_repo", "data_branch", "tool_repo"], had_data: true },
+      }),
+    });
+    expect(screen.getByRole("status").textContent).toContain(
+      "Your picks are no longer updated, because Holt's config does not say where they come from. Nothing was deleted.",
+    );
+    expect(screen.getByText("An old pick")).toBeTruthy();
   });
 
   it("shows Open work view when a session is active, matching keys case-insensitively", () => {

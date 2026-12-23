@@ -25,7 +25,7 @@ import {
   setExactSecrets,
 } from "../src/redact.js";
 import { startServer } from "../src/runtime.js";
-import { makeTempDir } from "./helpers.js";
+import { TEST_SCOUT, TEST_SCOUT_TOML, makeTempDir } from "./helpers.js";
 
 const READ = ["ghp", "_", "a".repeat(24)].join("");
 const DISPATCH = ["github", "_pat_", "b".repeat(22)].join("");
@@ -47,12 +47,12 @@ function credentialDir(): string {
 }
 
 function loaded(): Credentials {
-  return loadCredentials({ CREDENTIALS_DIRECTORY: credentialDir() });
+  return loadCredentials({ CREDENTIALS_DIRECTORY: credentialDir() }, true);
 }
 
 function message(env: Record<string, string>): string {
   try {
-    loadCredentials(env);
+    loadCredentials(env, true);
   } catch (error) {
     expect(error).toBeInstanceOf(CredentialsError);
     return (error as Error).message;
@@ -204,6 +204,7 @@ describe("summarizeReport", () => {
 describe("request behaviour", () => {
   function run(fetchImpl: FetchLike, timeoutMs?: number) {
     return checkCredentials({
+      scout: TEST_SCOUT,
       credentials: loaded(),
       ntfy: NTFY_CONFIG,
       fetch: fetchImpl,
@@ -248,8 +249,8 @@ describe("request behaviour", () => {
     expect(health?.init.headers).toEqual({ "User-Agent": "holt" });
     expect(calls.map((call) => call.url).filter((url) => url.includes("/repos/"))).toEqual(
       expect.arrayContaining([
-        "https://api.github.com/repos/aadityad12/oss-scout-data/contents/state.json?ref=claude%2Fscout-data",
-        "https://api.github.com/repos/aadityad12/oss-scout/actions/workflows/nightly.yml/runs?per_page=1",
+        "https://api.github.com/repos/someone/oss-scout-data/contents/state.json?ref=scout%2Fdata",
+        "https://api.github.com/repos/someone/oss-scout/actions/workflows/nightly.yml/runs?per_page=1",
       ]),
     );
   });
@@ -313,6 +314,7 @@ describe("request behaviour", () => {
   it("reports a failed publish status", async () => {
     const credentials = loaded();
     const report = await checkCredentials({
+      scout: TEST_SCOUT,
       credentials,
       ntfy: NTFY_CONFIG,
       sendTest: true,
@@ -346,6 +348,7 @@ describe("createCredentialStatus", () => {
   it("logs probe names and survives a throwing logger", async () => {
     const logged: object[] = [];
     const ok = createCredentialStatus({
+      scout: TEST_SCOUT,
       credentials: loaded(),
       ntfy: NTFY_CONFIG,
       fetch: healthy(),
@@ -356,6 +359,7 @@ describe("createCredentialStatus", () => {
     expect(JSON.stringify(logged)).toContain("github-read");
 
     const throwing = createCredentialStatus({
+      scout: TEST_SCOUT,
       credentials: loaded(),
       ntfy: NTFY_CONFIG,
       fetch: healthy(),
@@ -371,6 +375,7 @@ describe("createCredentialStatus", () => {
 
   it("turns an unexpected rejection into a redacted failure", async () => {
     const status = createCredentialStatus({
+      scout: TEST_SCOUT,
       credentials: loaded(),
       ntfy: { base_url: `not a url ${READ}`, topic: "t" },
       fetch: healthy(),
@@ -386,6 +391,7 @@ describe("createCredentialStatus", () => {
     let slow = false;
     const inner = healthy();
     const status = createCredentialStatus({
+      scout: TEST_SCOUT,
       credentials: loaded(),
       ntfy: NTFY_CONFIG,
       now: () => new Date(clock),
@@ -430,6 +436,7 @@ describe("createCredentialStatus", () => {
         "[ntfy]",
         'base_url = "http://127.0.0.1:2586"',
         'topic = "holt-topic"',
+        TEST_SCOUT_TOML,
       ].join("\n"),
     );
     const config = loadConfig(cfgPath, {});

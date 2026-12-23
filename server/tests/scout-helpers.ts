@@ -103,7 +103,7 @@ export function git(cwd: string, ...args: string[]): string {
     .trim();
 }
 
-export const BRANCH = "claude/scout-data";
+export const BRANCH = "scout/data";
 
 export interface Remote {
   /** The file:// URL of the bare repository, so clones are really shallow. */

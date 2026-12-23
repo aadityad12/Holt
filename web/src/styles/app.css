@@ -904,6 +904,30 @@ a {
   font-weight: 600;
 }
 
+.scout-off p {
+  margin: 0 0 0.75rem;
+}
+
+.scout-off > :last-child {
+  margin-bottom: 0;
+}
+
+.scout-off code {
+  overflow-wrap: anywhere;
+}
+
+.scout-off pre {
+  margin: 0 0 0.75rem;
+  padding: 0.75rem;
+  overflow-x: auto;
+  border-radius: 0.375rem;
+  background: var(--surface-alt);
+}
+
+.scout-off pre code {
+  overflow-wrap: normal;
+}
+
 .feed-recent {
   margin-bottom: 0;
   overflow-wrap: anywhere;

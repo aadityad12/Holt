@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAudit } from "../src/audit.js";
 import { formatPairingCode } from "../src/auth/codes.js";
 import { createPairingCode } from "../src/auth/pairing.js";
-import { parseConfig } from "../src/config.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { evaluationsCsv, queryEvaluations } from "../src/eval/comparison.js";
 import { prObservation, sessionOutcome, type SessionOutcome } from "../src/eval/fields.js";
@@ -15,7 +14,7 @@ import { migrate } from "../src/migrate.js";
 import { ScoutSync } from "../src/scout/sync.js";
 import { loadPriceCatalog } from "../src/usage/prices.js";
 import { ORIGIN } from "./dispatch-helpers.js";
-import { allowEveryone, createLogCapture, makeTempDir } from "./helpers.js";
+import { TEST_SCOUT, allowEveryone, createLogCapture, makeTempDir } from "./helpers.js";
 import { dashboard, makeRemote } from "./scout-helpers.js";
 
 const PR = "o/r#100";
@@ -323,7 +322,7 @@ describe("outcome rebuild", () => {
     const remote = makeRemote();
     history(db, fixtureKey(1), "o/r#7");
     const sync = new ScoutSync({
-      config: parseConfig(`public_origin = "${ORIGIN}"`, {}).scout,
+      config: TEST_SCOUT,
       dataDir: makeTempDir(),
       remoteUrl: remote.url,
       onEvaluationSync: (snapshot) => rebuildOutcomes(db, catalog, snapshot),

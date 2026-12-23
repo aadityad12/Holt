@@ -16,7 +16,6 @@ import { afterEach, describe, expect, it } from "vitest";
 import { runCli } from "../src/cli.js";
 import {
   CredentialsError,
-  DISPATCH_REPOS,
   EXPIRY_WARN_DAYS,
   SECRET_PLACEHOLDER,
   Secret,
@@ -37,7 +36,13 @@ import { migrate } from "../src/migrate.js";
 import { redact, setExactSecrets } from "../src/redact.js";
 import { startServer } from "../src/runtime.js";
 import { CHILD_TEST_TIMEOUT_MS, EXIT_TIMEOUT_MS, withDeadline } from "./child-helper.js";
-import { createLogCapture, makeConfig, makeTempDir } from "./helpers.js";
+import {
+  TEST_SCOUT,
+  TEST_SCOUT_TOML,
+  createLogCapture,
+  makeConfig,
+  makeTempDir,
+} from "./helpers.js";
 
 const READ = ["ghp", "_", "a".repeat(24)].join("");
 const DISPATCH = ["github", "_pat_", "b".repeat(22)].join("");
@@ -73,7 +78,7 @@ web_socket = "${root}/web.sock"
 agent_socket = "${root}/agent.sock"
 [ntfy]
 topic = "${topic}"
-`;
+${TEST_SCOUT_TOML}`;
 }
 
 function header(init: RequestInit, name: string): string | undefined {
@@ -139,7 +144,7 @@ function scripted(script: Script = {}): {
         auth === `Bearer ${READ}` ? (script.readActions ?? 403) : (script.dispatchData ?? 200);
       return Promise.resolve(new Response(null, { status, headers }));
     }
-    if (url.includes(`/${DISPATCH_REPOS[1].repo.split("/")[1]}/actions/`)) {
+    if (url.includes(`/oss-scout/actions/`)) {
       return Promise.resolve(new Response(null, { status: script.dispatchScout ?? 200, headers }));
     }
     return Promise.reject(new Error(`unexpected ${url}`));
@@ -149,11 +154,15 @@ function scripted(script: Script = {}): {
 
 async function runCheck(script: Script = {}, sendTest = false, topic = "holt-topic") {
   const root = makeTempDir();
-  const credentials = loadCredentials({
-    CREDENTIALS_DIRECTORY: fullFiles(join(root, "credentials")),
-  });
+  const credentials = loadCredentials(
+    {
+      CREDENTIALS_DIRECTORY: fullFiles(join(root, "credentials")),
+    },
+    true,
+  );
   const { fetch, calls } = scripted(script);
   const report = await checkCredentials({
+    scout: TEST_SCOUT,
     credentials,
     ntfy: { base_url: "http://127.0.0.1:2586", topic },
     sendTest,
@@ -247,9 +256,9 @@ describe("expirationWarning", () => {
 describe("loadCredentials", () => {
   it("trims the three files and redacts the exact values", () => {
     const dir = fullFiles(join(makeTempDir(), "credentials"), `  ${LITERAL}  `, DISPATCH, NTFY);
-    const loaded = loadCredentials({ CREDENTIALS_DIRECTORY: `${dir}/` });
-    expect(loaded.githubRead.reveal()).toBe(LITERAL);
-    expect(loaded.githubDispatch.reveal()).toBe(DISPATCH);
+    const loaded = loadCredentials({ CREDENTIALS_DIRECTORY: `${dir}/` }, true);
+    expect(loaded.githubRead?.reveal()).toBe(LITERAL);
+    expect(loaded.githubDispatch?.reveal()).toBe(DISPATCH);
     expect(loaded.ntfyToken.reveal()).toBe(NTFY);
     expect(redact(`see ${LITERAL} and ${READ} and ${DISPATCH} and ${NTFY}`)).toBe(
       "see [redacted] and [redacted] and [redacted] and [redacted]",
@@ -258,23 +267,23 @@ describe("loadCredentials", () => {
 
   it("refuses an unset, empty or invalid directory and names no value", () => {
     const canary = "directory-canary-value";
-    expect(() => loadCredentials({})).toThrow(CredentialsError);
-    expect(() => loadCredentials({})).toThrow(/CREDENTIALS_DIRECTORY is not set/);
-    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: "" })).toThrow(/is not set/);
-    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: "relative" })).toThrow(
+    expect(() => loadCredentials({}, true)).toThrow(CredentialsError);
+    expect(() => loadCredentials({}, true)).toThrow(/CREDENTIALS_DIRECTORY is not set/);
+    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: "" }, true)).toThrow(/is not set/);
+    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: "relative" }, true)).toThrow(
       /not a valid directory/,
     );
-    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: "/tmp/holt/../credentials" })).toThrow(
-      /not a valid directory/,
-    );
+    expect(() =>
+      loadCredentials({ CREDENTIALS_DIRECTORY: "/tmp/holt/../credentials" }, true),
+    ).toThrow(/not a valid directory/);
     const root = makeTempDir();
     writeFileSync(join(root, "not-a-dir"), canary);
-    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: join(root, "not-a-dir") })).toThrow(
+    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: join(root, "not-a-dir") }, true)).toThrow(
       /not a directory/,
     );
     const link = join(root, "link");
     symlinkSync(root, link);
-    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: link })).toThrow(/not a directory/);
+    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: link }, true)).toThrow(/not a directory/);
     expect(String(new CredentialsError("x"))).not.toContain(canary);
   });
 
@@ -291,7 +300,7 @@ describe("loadCredentials", () => {
       writeCredentialFiles(root, files);
       let caught: unknown;
       try {
-        loadCredentials({ CREDENTIALS_DIRECTORY: root });
+        loadCredentials({ CREDENTIALS_DIRECTORY: root }, true);
       } catch (error) {
         caught = error;
       }
@@ -311,7 +320,7 @@ describe("loadCredentials", () => {
         "ntfy-token": `${NTFY}\n`,
         [empty]: " \n\t",
       });
-      expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: root })).toThrow(
+      expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: root }, true)).toThrow(
         `credential file ${empty} is empty`,
       );
     },
@@ -324,7 +333,7 @@ describe("loadCredentials", () => {
     writeFileSync(target, `${LITERAL}\n`);
     symlinkSync(target, join(root, "github-read"));
     writeCredentialFiles(root, { "github-dispatch": `${DISPATCH}\n`, "ntfy-token": `${NTFY}\n` });
-    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: root })).toThrow(
+    expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: root }, true)).toThrow(
       /credential file github-read is a symlink/,
     );
     const broken = join(makeTempDir(), "credentials");
@@ -335,7 +344,7 @@ describe("loadCredentials", () => {
     });
     let caught: unknown;
     try {
-      loadCredentials({ CREDENTIALS_DIRECTORY: broken });
+      loadCredentials({ CREDENTIALS_DIRECTORY: broken }, true);
     } catch (error) {
       caught = error;
     }
@@ -348,7 +357,7 @@ describe("loadCredentials", () => {
     fullFiles(root);
     chmodSync(join(root, "github-read"), 0);
     try {
-      expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: root })).toThrow(
+      expect(() => loadCredentials({ CREDENTIALS_DIRECTORY: root }, true)).toThrow(
         /credential file github-read cannot be read \(EACCES\)/,
       );
     } finally {
@@ -364,13 +373,11 @@ describe("checkCredentials", () => {
     expect(named(report, "github-read")).toEqual({
       name: "github-read",
       state: "pass",
-      detail: "contents GET returned 200, actions GET returned 403",
+      detail: "someone/oss-scout-data contents GET returned 200, actions GET returned 403",
     });
     expect(named(report, "github-dispatch").state).toBe("pass");
-    expect(named(report, "github-dispatch").detail).toContain(
-      "aadityad12/oss-scout-data actions 200",
-    );
-    expect(named(report, "github-dispatch").detail).toContain("aadityad12/oss-scout actions 200");
+    expect(named(report, "github-dispatch").detail).toContain("someone/oss-scout-data actions 200");
+    expect(named(report, "github-dispatch").detail).toContain("someone/oss-scout actions 200");
     expect(named(report, "github-dispatch").detail).toContain("contents 403");
     expect(named(report, "ntfy")).toEqual({ name: "ntfy", state: "pass", detail: "health 200" });
     expect(named(report, "ntfy-publish")).toEqual({
@@ -391,7 +398,7 @@ describe("checkCredentials", () => {
       (call) =>
         call.url.includes("/contents/") && header(call.init, "Authorization") === `Bearer ${READ}`,
     );
-    expect(readCall?.url).toContain("/contents/state.json?ref=claude%2Fscout-data");
+    expect(readCall?.url).toContain("/contents/state.json?ref=scout%2Fdata");
   });
 
   it("warns at 10 days and stays quiet past 14", async () => {
@@ -432,10 +439,19 @@ describe("checkCredentials", () => {
 
   it("redacts token patterns and the loaded literal from a fetch error", async () => {
     const message = `boom ${LITERAL} ${READ} ${DISPATCH} ${NTFY}`;
-    const credentials = loadCredentials({
-      CREDENTIALS_DIRECTORY: fullFiles(join(makeTempDir(), "credentials"), LITERAL, DISPATCH, NTFY),
-    });
+    const credentials = loadCredentials(
+      {
+        CREDENTIALS_DIRECTORY: fullFiles(
+          join(makeTempDir(), "credentials"),
+          LITERAL,
+          DISPATCH,
+          NTFY,
+        ),
+      },
+      true,
+    );
     const report = await checkCredentials({
+      scout: TEST_SCOUT,
       credentials,
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: () => Promise.reject(new Error(message)),
@@ -492,9 +508,13 @@ describe("checkCredentials", () => {
       return Promise.reject(error);
     };
     const timed = await checkCredentials({
-      credentials: loadCredentials({
-        CREDENTIALS_DIRECTORY: fullFiles(join(makeTempDir(), "credentials")),
-      }),
+      scout: TEST_SCOUT,
+      credentials: loadCredentials(
+        {
+          CREDENTIALS_DIRECTORY: fullFiles(join(makeTempDir(), "credentials")),
+        },
+        true,
+      ),
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: fetchImpl,
       now: () => NOW,
@@ -673,7 +693,7 @@ describe("holt-admin credentials check", () => {
     const result = await cli(["credentials", "check"], env, { fetch: quiet.fetch, now: () => NOW });
     expect(result.code).toBe(0);
     expect(result.stdout).toContain(
-      "PASS github-read: contents GET returned 200, actions GET returned 403",
+      "PASS github-read: someone/oss-scout-data contents GET returned 200, actions GET returned 403",
     );
     expect(result.stdout).toContain("SKIP ntfy-publish:");
     expect(quiet.calls.some((call) => call.init.method === "POST")).toBe(false);
@@ -705,6 +725,7 @@ describe("holt-admin credentials check", () => {
 describe("/api/status credentials", () => {
   it("stays unchecked when no credentials were loaded", async () => {
     const status = createCredentialStatus({
+      scout: TEST_SCOUT,
       credentials: undefined,
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: () => Promise.reject(new Error(`should not run ${READ}`)),
@@ -714,9 +735,12 @@ describe("/api/status credentials", () => {
 
   it("returns a cached summary and does not block on a slow check", async () => {
     const root = makeTempDir();
-    const credentials = loadCredentials({
-      CREDENTIALS_DIRECTORY: fullFiles(join(root, "credentials")),
-    });
+    const credentials = loadCredentials(
+      {
+        CREDENTIALS_DIRECTORY: fullFiles(join(root, "credentials")),
+      },
+      true,
+    );
     let release = (): void => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -728,6 +752,7 @@ describe("/api/status credentials", () => {
       return gate.then(() => inner.fetch(url, init));
     };
     const status = createCredentialStatus({
+      scout: TEST_SCOUT,
       credentials,
       ntfy: { base_url: "http://127.0.0.1:2586", topic: "holt-topic" },
       fetch: fetchImpl,

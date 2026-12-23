@@ -31,6 +31,11 @@ Environment=HOLT_CONFIG=/etc/holt/config.toml
 LoadCredential=github-read:/etc/holt/credentials/github-read
 LoadCredential=github-dispatch:/etc/holt/credentials/github-dispatch
 LoadCredential=ntfy-token:/etc/holt/credentials/ntfy-token
+# Only Scout needs the two GitHub tokens. Without these defaults systemd would not
+# start the unit when a file is missing. An empty line is no token: a server that
+# has Scout in its config refuses it, and one without never opens it.
+SetCredential=github-read:\n
+SetCredential=github-dispatch:\n
 WorkingDirectory=/opt/holt/app/server
 # There is deliberately no ExecStartPre= running `holt-admin check`. systemd
 # applies RestartPreventExitStatus= to the main process only, so a config error
@@ -42,8 +47,9 @@ ExecStart=/usr/bin/node /opt/holt/app/server/dist/index.js
 Restart=on-failure
 RestartSec=2
 # Exit status 78 means the config is wrong, including two sockets that name
-# the same file, or a credential file is missing or empty. Restarting cannot
-# fix that, so the unit stays stopped.
+# the same file, or a credential the server needs is missing or empty. 243 is
+# systemd's own, when ntfy-token is missing. Restarting cannot fix either, so
+# the unit stays stopped.
 RestartPreventExitStatus=78 243
 # On SIGTERM the server finishes within 10 seconds in total: up to 9 for open
 # requests, then 1 to close sockets and the database. systemd waits 15 before

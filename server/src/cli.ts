@@ -11,7 +11,9 @@ import {
   EXIT_CONFIG,
   formatConfigProblems,
   loadConfig,
+  missingScoutKeys,
   resolveConfigPath,
+  scoutSource,
   type HoltConfig,
 } from "./config.js";
 import { formatPairingCode } from "./auth/codes.js";
@@ -43,6 +45,8 @@ import {
 } from "./auth/sessions.js";
 import { assertDataDirUsable, DB_FILE_NAME, openDatabase, resolveDataDir, type Db } from "./db.js";
 import { isEntrypoint } from "./entrypoint.js";
+import { scoutNotice } from "./scout/notice.js";
+import { hasScoutData } from "./scout/sync.js";
 import { migrate, schemaVersion } from "./migrate.js";
 import {
   assertDistinctSocketFiles,
@@ -96,7 +100,8 @@ Run workspaces audit as your own login user, which can read the clones; it
 needs no config.
 `;
 
-type CheckStatus = "PASS" | "FAIL" | "SKIP";
+/** WARN is worth a look and does not fail the check. */
+type CheckStatus = "PASS" | "WARN" | "FAIL" | "SKIP";
 
 interface CheckResult {
   status: CheckStatus;
@@ -187,6 +192,18 @@ function checkDatabase(io: CliIo, dataDir: string): CheckResult {
   } finally {
     db?.close();
   }
+}
+
+function checkScout(config: HoltConfig, dataDir: string): CheckResult {
+  const source = scoutSource(config.scout);
+  if (source !== undefined) {
+    return { status: "PASS", name: "scout", detail: `picks come from ${source.data_repo}` };
+  }
+  const { fault, text } = scoutNotice({
+    missing: missingScoutKeys(config.scout),
+    had_data: hasScoutData(dataDir),
+  });
+  return { status: fault ? "WARN" : "SKIP", name: "scout", detail: text };
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -447,7 +464,7 @@ async function runCheck(io: CliIo): Promise<number> {
     results.push({ status: "FAIL", name: "data_dir", detail: errorText(error) });
   }
   if (usableDir !== undefined) {
-    results.push(checkDatabase(io, usableDir));
+    results.push(checkDatabase(io, usableDir), checkScout(config, usableDir));
   }
   // A probe must never get the name of a real socket, or of the lock file next
   // to one, so a running server's files are never touched.
@@ -835,12 +852,10 @@ function printProbe(io: CliIo, item: Probe): void {
 }
 
 /** The service credentials as systemd loads them, or the printed reason there are none. */
-function loadCliCredentials(io: CliIo): Credentials | undefined {
+function loadCliCredentials(io: CliIo, scoutConnected: boolean): Credentials | undefined {
+  const dir = io.env["CREDENTIALS_DIRECTORY"] ?? "/run/credentials/holt.service";
   try {
-    return loadCredentials({
-      ...io.env,
-      CREDENTIALS_DIRECTORY: io.env["CREDENTIALS_DIRECTORY"] ?? "/run/credentials/holt.service",
-    });
+    return loadCredentials({ ...io.env, CREDENTIALS_DIRECTORY: dir }, scoutConnected);
   } catch (error) {
     const message = redactText(error instanceof Error ? error.message : String(error));
     io.stdout.write(`FAIL credentials: ${message}\n`);
@@ -897,7 +912,8 @@ async function runDispatch(io: CliIo, args: DispatchArgs): Promise<number> {
   }
   const { db, config } = opened;
   try {
-    const credentials = loadCliCredentials(io);
+    const scout = scoutSource(config.scout);
+    const credentials = loadCliCredentials(io, scout !== undefined);
     if (credentials === undefined) {
       return 1;
     }
@@ -912,7 +928,7 @@ async function runDispatch(io: CliIo, args: DispatchArgs): Promise<number> {
       store,
       audit,
       allowed: effectiveActions(config.actions.enabled),
-      dataRepo: config.scout.data_repo,
+      dataRepo: scout?.data_repo,
       credential: credentials.githubDispatch,
       textCheck,
       ...(io.fetch !== undefined ? { fetchFn: io.fetch } : {}),
@@ -952,12 +968,14 @@ async function runCredentialsCheck(io: CliIo, sendTest: boolean): Promise<number
   if ("exitCode" in loaded) {
     return loaded.exitCode;
   }
-  const credentials = loadCliCredentials(io);
+  const scout = scoutSource(loaded.config.scout);
+  const credentials = loadCliCredentials(io, scout !== undefined);
   if (credentials === undefined) {
     return 1;
   }
   const report = await checkCredentials({
     credentials,
+    scout,
     ntfy: loaded.config.ntfy,
     sendTest,
     ...(io.fetch !== undefined ? { fetch: io.fetch } : {}),

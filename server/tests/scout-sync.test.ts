@@ -158,8 +158,8 @@ describe("the data repository copy", () => {
     for (const lock of ["index.lock", "HEAD.lock", "config.lock", "shallow.lock"]) {
       writeFileSync(join(copy, ".git", lock), "");
     }
-    mkdirSync(join(copy, ".git", "refs", "remotes", "origin", "claude"), { recursive: true });
-    writeFileSync(join(copy, ".git", "refs", "remotes", "origin", "claude", "scout-data.lock"), "");
+    mkdirSync(join(copy, ".git", "refs", "remotes", "origin", "scout"), { recursive: true });
+    writeFileSync(join(copy, ".git", "refs", "remotes", "origin", "scout", "data.lock"), "");
     const head = remote.publish({ note: "new" });
 
     expect(await sync.syncNow()).toMatchObject({ commit: head, last_error: null });
@@ -288,7 +288,7 @@ describe("reading dashboard.json", () => {
     }
 
     // Force-pushed back to the commit already served: not re-read, but ok again.
-    git(remote.work, "push", "--force", "origin", `${good}:refs/heads/claude/scout-data`);
+    git(remote.work, "push", "--force", "origin", `${good}:refs/heads/scout/data`);
     expect(await sync.syncNow()).toMatchObject({ schema: "ok", commit: good, last_error: null });
   });
 
@@ -648,27 +648,18 @@ describe("how git is run", () => {
     const config = [...inStaging, "config", "--local"];
     // Every setting of the remote is in place before the one network command.
     expect(calls.map((each) => each.args)).toEqual([
-      [...settings, "init", "--quiet", "--initial-branch=claude/scout-data", "--", staging],
+      [...settings, "init", "--quiet", "--initial-branch=scout/data", "--", staging],
       [...config, "--replace-all", "remote.origin.pushurl", "DISABLED"],
       [
         ...config,
         "--replace-all",
         "remote.origin.url",
-        "https://github.com/aadityad12/oss-scout-data.git",
+        "https://github.com/someone/oss-scout-data.git",
       ],
       [...config, "--replace-all", "remote.origin.tagOpt", "--no-tags"],
-      [...config, "branch.claude/scout-data.remote", "origin"],
-      [...config, "branch.claude/scout-data.merge", "refs/heads/claude/scout-data"],
-      [
-        ...inStaging,
-        "fetch",
-        "--depth",
-        "1",
-        "--no-tags",
-        "--",
-        "origin",
-        "refs/heads/claude/scout-data",
-      ],
+      [...config, "branch.scout/data.remote", "origin"],
+      [...config, "branch.scout/data.merge", "refs/heads/scout/data"],
+      [...inStaging, "fetch", "--depth", "1", "--no-tags", "--", "origin", "refs/heads/scout/data"],
     ]);
     for (const each of calls) {
       expect(each.env).toEqual(call.env);
@@ -960,13 +951,13 @@ describe("git hardening", () => {
   it("refuses a tag in place of a missing branch on a fresh clone", async () => {
     const remote = makeRemote();
     remote.publish({ note: "tagged only" });
-    git(remote.work, "push", "origin", "HEAD:refs/tags/claude/scout-data");
-    git(remote.work, "push", "origin", ":refs/heads/claude/scout-data");
+    git(remote.work, "push", "origin", "HEAD:refs/tags/scout/data");
+    git(remote.work, "push", "origin", ":refs/heads/scout/data");
     const { sync, dataDir, copy } = makeSync(remote);
 
     const status = await sync.syncNow();
     expect(status).toMatchObject({ commit: null, schema: "missing", last_ok_at: null });
-    expect(status.last_error).toMatch(/couldn't find remote ref refs\/heads\/claude\/scout-data/);
+    expect(status.last_error).toMatch(/couldn't find remote ref refs\/heads\/scout\/data/);
     expect(sync.summary().note).toBe("");
     expect(existsSync(copy)).toBe(false);
     expect(existsSync(join(dataDir, "data-repo.new"))).toBe(false);
@@ -979,13 +970,13 @@ describe("git hardening", () => {
     const recorder = recordingGit();
     const { sync, copy } = makeSync(remote, { runGit: recorder.run });
     await sync.syncNow();
-    git(remote.work, "push", "origin", `${old}:refs/tags/claude/scout-data`);
+    git(remote.work, "push", "origin", `${old}:refs/tags/scout/data`);
     const head = remote.publish({ note: "branch" });
 
     expect(await sync.syncNow()).toMatchObject({ commit: head, last_error: null });
     const fetch = recorder.calls.find((call) => call.args.includes("fetch"))!;
     expect(fetch.args).toContain("--no-tags");
-    expect(fetch.args.at(-1)).toBe("refs/heads/claude/scout-data");
+    expect(fetch.args.at(-1)).toBe("refs/heads/scout/data");
     expect(git(copy, "tag", "--list")).toBe("");
   });
 

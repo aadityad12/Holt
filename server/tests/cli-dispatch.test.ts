@@ -7,7 +7,7 @@ import type { FetchLike } from "../src/credentials.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { migrate } from "../src/migrate.js";
 import { setExactSecrets } from "../src/redact.js";
-import { createLogCapture, makeTempDir } from "./helpers.js";
+import { TEST_SCOUT_TOML, createLogCapture, makeTempDir } from "./helpers.js";
 
 const TOKEN = "cli-dispatch-value-5521";
 
@@ -29,7 +29,7 @@ function prepared({ migrated = true, extra = "" } = {}): Setup {
   writeFileSync(
     config,
     `public_origin = "https://holt.example.ts.net"\ndata_dir = "${root}"\n` +
-      `[listen]\nweb_socket = "${root}/web.sock"\nagent_socket = "${root}/agent.sock"\n${extra}`,
+      `[listen]\nweb_socket = "${root}/web.sock"\nagent_socket = "${root}/agent.sock"\n${TEST_SCOUT_TOML}${extra}`,
   );
   const credentials = makeTempDir();
   for (const [name, value] of [
@@ -87,7 +87,7 @@ describe("holt-admin dispatch", () => {
     expect(result.stderr).toBe("");
     expect(result.code).toBe(0);
     expect(result.stdout).toBe(
-      "GitHub accepted the dispatch to aadityad12/oss-scout-data\n" +
+      "GitHub accepted the dispatch to someone/oss-scout-data\n" +
         "run: act: later o/r#7\n" +
         "dry_run: true\n" +
         "title: 0 characters, body: 0 bytes\n",

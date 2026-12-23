@@ -196,7 +196,7 @@ describe("POST /api/actions dispatches", () => {
         expect(h.github).toHaveBeenCalledOnce();
         const [url, init] = h.github.mock.calls[0]!;
         expect(url).toBe(
-          "https://api.github.com/repos/aadityad12/oss-scout-data/actions/workflows/act.yml/dispatches",
+          "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/act.yml/dispatches",
         );
         expect(init).toMatchObject({ method: "POST", redirect: "error" });
         expect(init.signal).toBeInstanceOf(AbortSignal);

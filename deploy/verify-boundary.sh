@@ -56,6 +56,20 @@ as_agent_test() { as_agent bash -c 'builtin test "$@"' _ "$@"; }
 # shellcheck disable=SC2016 # "$@" expands inside bash -c, not here
 as_holt_test() { as_holt bash -c 'builtin test "$@"' _ "$@"; }
 
+# True when config.toml can be read and does not say where Scout is, so what only
+# Scout needs may be absent. A config that cannot be read turns no check off.
+scout_off() {
+  sudo /usr/bin/python3 -I - /etc/holt/config.toml 2>/dev/null <<'EOF'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as file:
+    scout = tomllib.load(file).get("scout", {})
+names = ("data_repo", "data_branch", "tool_repo")
+sys.exit(1 if isinstance(scout, dict) and all(scout.get(name) for name in names) else 0)
+EOF
+}
+
 # Run the exact hook command configured in managed settings under agent's login environment
 guard_hook_exit() {
   local cmd=$1 hook_cmd event
@@ -500,6 +514,10 @@ check_credentials() {
   for name in github-read github-dispatch ntfy-token; do
     file=/etc/holt/credentials/$name
     metadata=$(sudo stat -c '%F %a %U:%G' "$file" 2>/dev/null || true)
+    if [[ -z $metadata && $name == github-* ]] && scout_off; then
+      printf 'SKIP  %s is not there: Scout is not set up\n' "$name"
+      continue
+    fi
     if [[ $metadata == "regular file 600 root:root" ]]; then pass "$name is a regular file, 0600 root:root"; else fail "$name is a regular file, 0600 root:root (got ${metadata:-missing})"; fi
     expect_fail "agent cannot read $name" as_agent cat "$file"
   done
@@ -1317,14 +1335,18 @@ check_publish() {
   local owner rules out
   owner=$(sudo sed -n 's/^holt ALL=(\([a-z_][a-z0-9_-]*\)) NOPASSWD:.*/\1/p' "$rules_file" 2>/dev/null | head -n1)
 
-  if [[ $(sudo stat -c '%F %a %U:%G' "$scout" 2>/dev/null) == "directory 755 root:root" ]]; then
-    pass "$scout is 0755 root:root"
+  if scout_off && ! sudo test -e "$scout"; then
+    printf 'SKIP  %s is not there: Scout is not set up\n' "$scout"
   else
-    fail "$scout is 0755 root:root"
+    if [[ $(sudo stat -c '%F %a %U:%G' "$scout" 2>/dev/null) == "directory 755 root:root" ]]; then
+      pass "$scout is 0755 root:root"
+    else
+      fail "$scout is 0755 root:root"
+    fi
+    expect_fail "holt cannot write to $scout" as_holt_test -w "$scout"
+    expect_fail "agent cannot write to $scout" as_agent_test -w "$scout"
+    expect_ok "the oss-scout update timer is enabled" systemctl is-enabled --quiet holt-oss-scout-update.timer
   fi
-  expect_fail "holt cannot write to $scout" as_holt_test -w "$scout"
-  expect_fail "agent cannot write to $scout" as_agent_test -w "$scout"
-  expect_ok "the oss-scout update timer is enabled" systemctl is-enabled --quiet holt-oss-scout-update.timer
   if ! sudo test -e "$rules_file"; then
     printf 'SKIP  no owner user is configured: %s is not installed\n' "$rules_file"
     return
@@ -1375,6 +1397,10 @@ check_agent_skills() {
   local link=/home/agent/.claude/skills/contribute
   local expected=/opt/oss-scout/.claude/skills/contribute
   local mode target
+  if scout_off && ! sudo test -e /opt/oss-scout; then
+    printf 'SKIP  %s: Scout is not set up\n' "$link"
+    return
+  fi
   mode=$(sudo stat -c '%F %U:%G' "$link" 2>/dev/null || true)
   if [[ $mode == "symbolic link root:root" ]]; then
     pass "$link is a root-owned symlink"

@@ -340,6 +340,13 @@ class HoltServiceUnitTest(unittest.TestCase):
         self.assertTrue(exec_start.startswith("/usr/bin/node /opt/holt/app/"), exec_start)
         self.assertNotIn("/home/", exec_start)
 
+    def test_starts_without_the_github_tokens_but_not_without_ntfy(self) -> None:
+        # A default is what lets systemd start the unit when the file is missing.
+        # In a unit file it must not be empty, or systemd ignores the line.
+        self.assertEqual(
+            unit_settings()["SetCredential"], ["github-read:\\n", "github-dispatch:\\n"]
+        )
+
     def test_loads_the_three_credential_files(self) -> None:
         loaded = unit_settings()["LoadCredential"]
         self.assertEqual(
@@ -1745,8 +1752,8 @@ sudo() {
     local path="${@: -1}"
     case $path in
       /etc/holt/credentials) printf '%s\n' "$DIR_MODE" ;;
-      /etc/holt/credentials/github-read) printf 'regular file %s\n' "$READ_MODE" ;;
-      /etc/holt/credentials/github-dispatch) printf 'regular file %s\n' "$DISPATCH_MODE" ;;
+      /etc/holt/credentials/github-read) printf '%s\n' "${READ_MODE:+regular file $READ_MODE}" ;;
+      /etc/holt/credentials/github-dispatch) printf '%s\n' "${DISPATCH_MODE:+regular file $DISPATCH_MODE}" ;;
       /etc/holt/credentials/ntfy-token) printf 'regular file %s\n' "$NTFY_MODE" ;;
       /usr/local/libexec/holt/holt-askpass) printf '%s\n' "$ASK_MODE" ;;
       *) printf '\n' ;;
@@ -1759,6 +1766,7 @@ sudo() {
   fi
   return 99
 }
+scout_off() { return "$SCOUT_OFF"; }
 as_agent() {
   case "$1" in
     ls) return "$AGENT_LS" ;;
@@ -1787,6 +1795,7 @@ GOOD_CRED = {
     "AGENT_CAT": "1",
     "AGENT_EXEC": "126",
     "HOLT_EXEC": "0",
+    "SCOUT_OFF": "1",
 }
 
 
@@ -1836,6 +1845,21 @@ class VerifyBoundaryCredentialsTest(unittest.TestCase):
     def test_fails_when_a_token_file_is_not_private(self) -> None:
         lines = run_credentials(READ_MODE="644 root:root")
         self.assertIn("FAIL  github-read is a regular file, 0600 root:root (got regular file 644 root:root)", lines)
+
+    def test_missing_github_tokens_are_a_fault_only_with_scout(self) -> None:
+        missing = {"READ_MODE": "", "DISPATCH_MODE": ""}
+        without = run_credentials(**missing, SCOUT_OFF="0")
+        self.assertEqual([line for line in without if line.startswith("FAIL")], [])
+        self.assertIn("SKIP  github-read is not there: Scout is not set up", without)
+        self.assertIn("SKIP  github-dispatch is not there: Scout is not set up", without)
+        self.assertIn("PASS  ntfy-token is a regular file, 0600 root:root", without)
+
+        connected = run_credentials(**missing)
+        self.assertEqual(len([line for line in connected if line.startswith("FAIL")]), 2, connected)
+
+    def test_checks_a_github_token_that_is_there_without_scout(self) -> None:
+        lines = run_credentials(READ_MODE="644 root:root", SCOUT_OFF="0")
+        self.assertTrue(any(line.startswith("FAIL  github-read is a regular") for line in lines))
 
     def test_fails_when_agent_can_list_the_runtime_credentials(self) -> None:
         lines = run_credentials(AGENT_LS="0")
@@ -7872,10 +7896,11 @@ runuser() {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("die:", result.stdout)
 
-    def test_skips_when_scout_checkout_is_absent_and_dies_if_skill_is_missing(self) -> None:
-        skipped = self.run_step()
-        self.assertEqual(skipped.returncode, 0, skipped.stdout + skipped.stderr)
-        self.assertIn("status skipped", skipped.stdout.splitlines())
+    def test_does_nothing_without_the_checkout_and_dies_if_the_skill_is_missing(self) -> None:
+        nothing = self.run_step()
+        self.assertEqual(nothing.returncode, 0, nothing.stdout + nothing.stderr)
+        self.assertEqual(nothing.stdout.splitlines(), ["status unchanged"])
+        self.assertFalse((self.agent_home / ".claude").exists())
 
         self.scout.mkdir()
         missing = self.run_step()
@@ -7897,8 +7922,10 @@ sudo() {
   case $1 in
     stat) echo "$STUB_LINK_STAT" ;;
     readlink) echo "$STUB_LINK_TARGET" ;;
+    test) return "$STUB_CHECKOUT_RC" ;;
   esac
 }
+scout_off() { return "$STUB_SCOUT_OFF_RC"; }
 as_agent() {
   if [[ $1 == bash && $2 == -c && $3 == 'builtin test "$@"' && $4 == _ ]]; then
     case "$5 $6" in
@@ -7917,6 +7944,8 @@ as_agent() {
             "STUB_SKILL_READ_RC": "0",
             "STUB_SKILL_WRITE_RC": "1",
             "STUB_DIR_WRITE_RC": "1",
+            "STUB_CHECKOUT_RC": "0",
+            "STUB_SCOUT_OFF_RC": "1",
             **overrides,
         }
         script = stubs + helpers + block + "check_agent_skills\n"
@@ -7930,6 +7959,14 @@ as_agent() {
         lines = self.run_checks()
         self.assertEqual([line for line in lines if line.startswith("FAIL")], [], lines)
         self.assertEqual(len([line for line in lines if line.startswith("PASS")]), 5, lines)
+
+    def test_skips_only_without_both_scout_and_the_checkout(self) -> None:
+        lines = self.run_checks(STUB_SCOUT_OFF_RC="0", STUB_CHECKOUT_RC="1")
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("SKIP"), lines)
+        for still in ({"STUB_SCOUT_OFF_RC": "0"}, {"STUB_CHECKOUT_RC": "1"}):
+            with self.subTest(still):
+                self.assertEqual(len(self.run_checks(**still)), 5)
 
     def test_fails_when_symlink_ownership_target_or_permissions_are_wrong(self) -> None:
         cases = {
@@ -8117,11 +8154,67 @@ WARNINGS=()
             with self.subTest(content=content):
                 self.assertEqual(self.run_briefings_config_check(content), [])
 
+    SCOUT = '[scout]\ndata_repo = "o/data"\ndata_branch = "main"\ntool_repo = "o/tool"\n'
+
+    def run_scout_config_check(self, content: str | None, leftover: str | None) -> list[str]:
+        func = self.extract_functions("scout_configured", "check_scout_config")
+        with tempfile.TemporaryDirectory() as tmp:
+            config, data = Path(tmp, "config.toml"), Path(tmp, "data")
+            data.mkdir()
+            if content is not None:
+                config.write_text(content)
+            if leftover is not None:
+                (data / leftover).write_text("kept")
+            script = (
+                f"set -euo pipefail\nHOLT_CONFIG={config}\nHOLT_DATA_DIR={data}\nWARNINGS=()\n"
+                + func
+                + '\ncheck_scout_config\nfor w in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "WARN $w"; done\n'
+            )
+            result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True)
+            if leftover is not None:
+                self.assertEqual((data / leftover).read_text(), "kept")
+            return result.stdout.splitlines()
+
+    def test_warns_when_scout_data_has_no_source_in_the_config(self) -> None:
+        for leftover in ("data-repo", "dashboard-last-good.json"):
+            for content in ('public_origin = "x"\n', self.SCOUT.replace("o/data", "")):
+                with self.subTest(leftover=leftover, content=content):
+                    (line,) = self.run_scout_config_check(content, leftover)
+                    self.assertIn("data_repo, data_branch and tool_repo under [scout]", line)
+
+    def test_does_not_warn_about_scout_without_data_or_with_a_source(self) -> None:
+        for content, leftover in (
+            (None, "data-repo"),
+            ('public_origin = "x"\n', None),
+            (self.SCOUT, "data-repo"),
+        ):
+            with self.subTest(content=content, leftover=leftover):
+                self.assertEqual(self.run_scout_config_check(content, leftover), [])
+
+    def test_scout_off_needs_a_config_it_can_read(self) -> None:
+        source = VERIFY_BOUNDARY.read_text()
+        start = source.index("scout_off() {")
+        block = source[start : source.index("\n}\n", start) + 3]
+        for content, off in (
+            (None, 1),
+            ("[scout\n", 1),
+            (self.SCOUT, 1),
+            ("", 0),
+            (self.SCOUT.replace("o/tool", ""), 0),
+        ):
+            with self.subTest(content=content), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp, "config.toml")
+                if content is not None:
+                    config.write_text(content)
+                script = 'sudo() { "$@"; }\n' + block.replace("/etc/holt/config.toml", str(config)) + "scout_off"
+                result = subprocess.run(["bash", "-c", script], capture_output=True, check=False)
+                self.assertEqual(result.returncode, off)
+
     def test_provision_wires_migration_config_warning_and_tmux_change_warning(self) -> None:
         source = PROVISION.read_text()
         self.assertIn('migrate_dir "$old_holt" "$clones"', source)
         self.assertIn("migrate_dir /srv/holt/briefings /srv/agent/briefings", source)
-        self.assertIn("check_briefings_dir_config", source)
+        self.assertIn("\n  check_briefings_dir_config\n  check_scout_config\n", source)
         self.assertIn("holt-tmux.service changed:", source)
 
 
