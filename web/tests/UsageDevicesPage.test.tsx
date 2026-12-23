@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { UsageDevicesResponse } from "@holt/shared";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -52,9 +52,16 @@ describe("usage devices page", () => {
     expect(within(rows[1]!).getByText("never")).toBeTruthy();
     expect(within(rows[2]!).getByText("laptop")).toBeTruthy();
     expect(within(rows[2]!).getByText("1,180")).toBeTruthy();
-    expect(within(rows[2]!).getByText("1,230")).toBeTruthy();
     expect(within(rows[3]!).getByText("revoked")).toBeTruthy();
-    expect(screen.getByRole("alert").textContent).toMatch(/No import for 24 hours: desk\./);
+    expect(screen.getByRole("alert").textContent).toMatch(/Nothing received for 24 hours: desk\./);
+    expect(screen.queryByText("1,230")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show record detail" }));
+    expect(screen.getAllByText("1,230")).toHaveLength(3);
+  });
+
+  it("shows refused records without opening the detail", async () => {
+    renderPage({ stale_after_hours: 24, devices: [{ ...device, label: "laptop", rejected: 2 }] });
+    expect(await screen.findByText("2 records refused")).toBeTruthy();
   });
 
   it("explains how to pair when no device pushes", async () => {
@@ -81,7 +88,7 @@ describe("usage devices page", () => {
         })}
       />,
     );
-    expect(await screen.findByRole("heading", { name: "Usage devices" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Devices" })).toBeTruthy();
     expect(await screen.findByText("laptop")).toBeTruthy();
   });
 });

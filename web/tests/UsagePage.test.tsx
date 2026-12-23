@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { USAGE_ESTIMATE_NOTICE, type UsageResponse } from "@holt/shared";
 import { App } from "../src/App.js";
+import { UnauthorizedError } from "../src/api.js";
+import { chartBars, periodParams } from "../src/components/UsagePage.js";
 
 const okStatus = async () => ({
   version: "0.1.0",
@@ -207,46 +209,158 @@ describe("UsagePage", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders notice, price metadata, stale banner, unknown count, skipped warning, tabs, and CSV link", async () => {
-    const data = sampleUsage({
-      prices: { version: 1, hash: "abcdef012345", newest_checked: "2026-01-01", stale: true },
-      summary: {
-        ...sampleUsage().summary,
-        unknown_count: 2,
-      },
-      skipped: { unparsed: 3, unknown_shape: 1 },
-    });
+  const show = async (data = sampleUsage()) => {
     const loadUsage = vi.fn(async () => data);
     render(<App initialEntries={["/usage"]} loadStatus={okStatus} loadUsage={loadUsage} />);
+    await screen.findByTestId("usage-total-cost");
+    return loadUsage;
+  };
 
-    await waitFor(() => {
-      expect(screen.getByTestId("usage-total-cost").textContent).toBe("$1.25");
-    });
-
-    expect(screen.getAllByText(USAGE_ESTIMATE_NOTICE).length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText(/Prices v1 \(abcdef012345\)/)).toBeTruthy();
+  it("shows cost, tokens, one estimate notice, and the warnings that apply", async () => {
+    await show(
+      sampleUsage({
+        prices: { version: 1, hash: "abcdef012345", newest_checked: "2026-01-01", stale: true },
+        summary: { ...sampleUsage().summary, unknown_count: 2 },
+        skipped: { unparsed: 3, unknown_shape: 1 },
+      }),
+    );
+    expect(screen.getByTestId("usage-total-cost").textContent).toBe("$1.25");
+    const tokens = screen.getByTestId("usage-total-tokens");
+    expect(tokens.textContent).toBe("2.6K tokens");
+    expect(tokens.title).toBe("2,550 tokens");
+    expect(screen.getAllByText(/not your bill/i)).toHaveLength(1);
     expect(screen.getByText(/more than 90 days ago/i)).toBeTruthy();
-    expect(screen.getByText(/plus 2 messages with unknown price/)).toBeTruthy();
-    expect(screen.getByText(/Skipped log lines: 3 unparsed, 1 unknown shape/i)).toBeTruthy();
+    expect(screen.getByText("plus 2 messages with unknown price")).toBeTruthy();
+    expect(screen.getByText(/4 log lines could not be read/)).toBeTruthy();
+    expect(screen.getByText(/Prices checked 2026-01-01 \(version 1\)/)).toBeTruthy();
+  });
 
-    const csvLink = screen.getByRole("link", { name: "Download CSV" });
-    expect(csvLink.getAttribute("href")).toContain("/api/usage.csv");
+  it("says unknown, never $0, when no price is known, and sorts it last", async () => {
+    const [session, laptop] = sampleUsage().by_session;
+    await show(
+      sampleUsage({
+        summary: { ...sampleUsage().summary, cost_usd: null, known_count: 0, unknown_count: 3 },
+        by_session: [{ ...session!, cost_usd: null, unknown_count: 2 }, laptop!],
+      }),
+    );
+    expect(screen.getByTestId("usage-total-cost").textContent).toBe("unknown");
+    const rows = within(screen.getByRole("table")).getAllByRole("row");
+    expect(rows[1]!.textContent).toContain("laptop");
+    expect(rows[2]!.textContent).toContain("unknown");
+  });
 
-    // Switch to Models & Providers tab
-    fireEvent.click(screen.getByRole("tab", { name: "Models & Providers" }));
-    expect(screen.getByText("test-claude-1")).toBeTruthy();
+  it("groups by session, model, project, day and app, and the CSV follows", async () => {
+    await show();
+    const csv = () => screen.getByRole("link", { name: "Download CSV" }).getAttribute("href");
+    const row = (name: RegExp) => screen.getByRole("row", { name });
 
-    // Switch to Daily / Weekly / Monthly (UTC)
-    fireEvent.click(screen.getByRole("tab", { name: "Daily / Weekly / Monthly (UTC)" }));
-    expect(screen.getByText("2026-12-17")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "acme/app#1" }).getAttribute("href")).toBe(
+      "/work/holt-0a1b2c3d",
+    );
+    expect(document.body.textContent).not.toContain("holt-0a1b2c3d");
+    expect(row(/laptop.*other device.*Codex.*\$0\.25 600/)).toBeTruthy();
+    expect(csv()).toMatch(/^\/api\/usage\.csv\?from=\d{4}-\d{2}-\d{2}&group=events$/);
 
-    // Switch to Projects & Keys
-    fireEvent.click(screen.getByRole("tab", { name: "Projects & Keys" }));
-    expect(screen.getByText("other devices")).toBeTruthy();
-
+    fireEvent.click(screen.getByRole("tab", { name: "Models" }));
+    expect(row(/test-claude-1.*\$1\.00 2K/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+    expect(row(/acme\/app \$1\.00/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "Days" }));
+    expect(row(/Dec 17, 2026 \$1\.25/)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "Apps" }));
-    expect(screen.getByRole("row", { name: "applier 600 $0.25" })).toBeTruthy();
-    expect(csvLink.getAttribute("href")).toBe("/api/usage.csv?group=app");
+    expect(row(/applier \$0\.25 600/)).toBeTruthy();
+    expect(csv()).toMatch(/group=app$/);
+
+    fireEvent.keyDown(screen.getByRole("tablist"), { key: "ArrowRight" });
+    const first = screen.getByRole("tab", { name: "Sessions" });
+    expect(first.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(first);
+  });
+
+  it("keeps input, output and cache counts behind a toggle", async () => {
+    await show();
+    expect(screen.queryByText("Cache read")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show token detail" }));
+    expect(screen.getAllByText("Cache read")).toHaveLength(2);
+    // Output includes reasoning.
+    expect(screen.getByText("350")).toBeTruthy();
+  });
+
+  it("shows ten rows until asked for all", async () => {
+    const session = sampleUsage().by_session[0]!;
+    await show(
+      sampleUsage({
+        by_session: Array.from({ length: 12 }, (_, index) => ({
+          ...session,
+          session_id: `holt-0000000${index.toString(16)}`,
+          key: `acme/app#${index}`,
+        })),
+      }),
+    );
+    expect(screen.getAllByRole("row")).toHaveLength(11);
+    fireEvent.click(screen.getByRole("button", { name: "Show all 12" }));
+    expect(screen.getAllByRole("row")).toHaveLength(13);
+  });
+
+  it("asks for whole UTC days", () => {
+    const now = Date.parse("2026-12-03T23:30:00.000Z");
+    expect(periodParams("7d", {}, now)).toEqual({ from: "2026-11-27" });
+    expect(periodParams("30d", {}, now)).toEqual({ from: "2026-11-04" });
+    expect(periodParams("month", {}, now)).toEqual({ from: "2026-12-01" });
+    expect(periodParams("all", {}, now)).toEqual({});
+  });
+
+  it("keeps days without usage in the chart, and shows months for a long range", async () => {
+    const now = Date.parse("2026-12-20T12:00:00.000Z");
+    const data = sampleUsage();
+    const { unit, bars } = chartBars(data, { from: "2026-12-14" }, now);
+    expect(unit).toBe("day");
+    expect(bars).toHaveLength(7);
+    expect(bars.filter((bar) => bar.row !== undefined).map((bar) => bar.period)).toEqual([
+      "2026-12-17",
+    ]);
+    const months = chartBars(
+      { by_day: [{ ...data.by_day[0]!, period: "2026-06-30" }], by_month: [] },
+      {},
+      now,
+    );
+    expect(months.unit).toBe("month");
+    expect(months.bars).toHaveLength(7);
+
+    await show();
+    expect(screen.getByRole("img", { name: /Cost per day/ })).toBeTruthy();
+  });
+
+  it("does not show one period's cost under another period's dates", async () => {
+    const answers: ((data: UsageResponse) => void)[] = [];
+    const loadUsage = vi.fn(() => new Promise<UsageResponse>((done) => answers.push(done)));
+    render(<App initialEntries={["/usage"]} loadStatus={okStatus} loadUsage={loadUsage} />);
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await act(async () => answers[0]!(sampleUsage()));
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(screen.queryByText(/All recorded usage/)).toBeNull();
+    await act(async () => answers[1]!(sampleUsage()));
+    expect(screen.getByText(/All recorded usage/)).toBeTruthy();
+  });
+
+  it("stops polling when the page closes, and hands a 401 to the app", async () => {
+    vi.useFakeTimers();
+    const loadUsage = vi.fn(async () => sampleUsage({ has_active_sessions: true }));
+    const { unmount } = render(
+      <App initialEntries={["/usage"]} loadStatus={okStatus} loadUsage={loadUsage} />,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(loadUsage).toHaveBeenCalledTimes(2);
+    unmount();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(loadUsage).toHaveBeenCalledTimes(2);
+
+    const refused = vi.fn(async () => Promise.reject(new UnauthorizedError()));
+    render(<App initialEntries={["/usage"]} loadStatus={okStatus} loadUsage={refused} />);
+    await act(async () => vi.advanceTimersByTimeAsync(20_000));
+    expect(refused).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText("Unable to load usage.")).toBeNull();
   });
 
   it("polls every 5 seconds while a session is running", async () => {
@@ -292,18 +406,31 @@ describe("UsagePage", () => {
     });
     expect(loadUsage).toHaveBeenCalledTimes(2);
 
-    const fromInput = screen.getByLabelText(/From \(UTC date\/ISO\)/i);
+    // Custom starts from the dates on screen. Today as "to" makes it a new request.
     await act(async () => {
-      fireEvent.change(fromInput, { target: { value: "2026-1" } });
-      await Promise.resolve();
-    });
-    // Partial date keystroke must NOT fire a request
-    expect(loadUsage).toHaveBeenCalledTimes(2);
-
-    await act(async () => {
-      fireEvent.change(fromInput, { target: { value: "2026-12-17" } });
+      fireEvent.click(screen.getByRole("button", { name: "Custom" }));
       await Promise.resolve();
     });
     expect(loadUsage).toHaveBeenCalledTimes(3);
+
+    // A half-typed year and a backwards range must NOT fire a request.
+    for (const value of ["0002-12-01", "2999-01-01"]) {
+      await act(async () => {
+        fireEvent.change(screen.getByLabelText("From"), { target: { value } });
+        await Promise.resolve();
+      });
+    }
+    expect(screen.getByRole("alert").textContent).toMatch(/after the To date/);
+    expect(loadUsage).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("From"), { target: { value: "2026-01-17" } });
+      await Promise.resolve();
+    });
+    expect(loadUsage).toHaveBeenCalledTimes(4);
+    expect(loadUsage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ from: "2026-01-17" }),
+      expect.anything(),
+    );
   });
 });

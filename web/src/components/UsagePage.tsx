@@ -1,54 +1,30 @@
 import {
   isActiveSessionStatus,
-  USAGE_ESTIMATE_NOTICE,
+  LIMIT_PROVIDER_NAMES,
+  type UsagePeriodRowDto,
   type UsageResponse,
   type UsageSessionRowDto,
   type UsageTotalsDto,
 } from "@holt/shared";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { Link } from "react-router-dom";
 import { fetchUsage, UnauthorizedError, usageCsvUrl, type UsageFilterParams } from "../api.js";
 import { UsageNav } from "./UsageNav.js";
 
 const USAGE_POLL_MS = 5000;
-const DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
-const ISO_DATETIME_RE =
-  /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
-const EPOCH_DIGITS_RE = /^\d{10,16}$/;
-
-function isValidIsoCalendarDate(value: string): boolean {
-  const match = DATE_ONLY_RE.exec(value);
-  if (match === null) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const dt = new Date(Date.UTC(year, month - 1, day));
-  return dt.getUTCFullYear() === year && dt.getUTCMonth() === month - 1 && dt.getUTCDate() === day;
-}
-
-function parseFilterBound(raw: string, endOfDay: boolean): number | undefined | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  if (EPOCH_DIGITS_RE.test(trimmed)) {
-    const num = Number(trimmed);
-    return Number.isSafeInteger(num) ? num : null;
-  }
-  if (DATE_ONLY_RE.test(trimmed)) {
-    if (!isValidIsoCalendarDate(trimmed)) return null;
-    const start = Date.parse(`${trimmed}T00:00:00.000Z`);
-    return endOfDay ? start + 86_400_000 - 1 : start;
-  }
-  if (ISO_DATETIME_RE.test(trimmed)) {
-    const ms = Date.parse(trimmed);
-    return Number.isFinite(ms) && ms >= 0 ? ms : null;
-  }
-  return null;
-}
-
-export type UsageTab = "sessions" | "models" | "time" | "projects" | "apps";
-export type TimeGranularity = "day" | "week" | "month";
-export type SessionSortKey =
-  "session" | "key" | "provider" | "input" | "cache_read" | "output" | "total" | "cost";
+const DAY_MS = 86_400_000;
+/** Beyond this many days the bars are too thin to read, so the chart shows months. */
+const MAX_CHART_DAYS = 92;
+/** Rows shown before "Show all". */
+const FIRST_ROWS = 10;
 
 export interface UsagePageProps {
   onUnauthorized: () => void;
@@ -57,6 +33,13 @@ export interface UsagePageProps {
 
 export function formatTokens(count: number): string {
   return count.toLocaleString("en-US");
+}
+
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+/** A count in short form, such as 29.4M. Put the exact number in a title beside it. */
+export function formatTokensShort(count: number): string {
+  return compact.format(count);
 }
 
 export function formatCostUsd(cost: number | null): string {
@@ -72,6 +55,17 @@ export function formatCostUsd(cost: number | null): string {
   return `$${cost.toFixed(2)}`;
 }
 
+/** A cost on the Usage pages, where a missing price is spelled out. */
+export function costOrUnknown(cost: number | null): string {
+  return cost === null ? "unknown" : formatCostUsd(cost);
+}
+
+export function providerName(provider: string): string {
+  return provider in LIMIT_PROVIDER_NAMES
+    ? LIMIT_PROVIDER_NAMES[provider as keyof typeof LIMIT_PROVIDER_NAMES]
+    : provider;
+}
+
 function unknownPriceNote(totals: Pick<UsageTotalsDto, "unknown_count">): string | null {
   if (totals.unknown_count <= 0) {
     return null;
@@ -80,127 +74,478 @@ function unknownPriceNote(totals: Pick<UsageTotalsDto, "unknown_count">): string
   return `plus ${totals.unknown_count} ${noun} with unknown price`;
 }
 
-function sortSessionRows(
-  rows: readonly UsageSessionRowDto[],
-  sortKey: SessionSortKey,
-  asc: boolean,
-): UsageSessionRowDto[] {
-  const dir = asc ? 1 : -1;
-  return [...rows].sort((a, b) => {
-    let cmp = 0;
-    switch (sortKey) {
-      case "session":
-        cmp = (a.session_id ?? "").localeCompare(b.session_id ?? "");
-        break;
-      case "key":
-        cmp = (a.key ?? a.app ?? "other devices").localeCompare(b.key ?? b.app ?? "other devices");
-        break;
-      case "provider":
-        cmp = a.provider.localeCompare(b.provider);
-        break;
-      case "input":
-        cmp = a.input_tokens - b.input_tokens;
-        break;
-      case "cache_read":
-        cmp = a.cache_read_tokens - b.cache_read_tokens;
-        break;
-      case "output":
-        cmp = a.output_tokens + a.reasoning_tokens - (b.output_tokens + b.reasoning_tokens);
-        break;
-      case "total":
-        cmp = a.total_tokens - b.total_tokens;
-        break;
-      case "cost":
-        cmp = (a.cost_usd ?? -1) - (b.cost_usd ?? -1);
-        break;
-    }
-    return cmp * dir;
-  });
+// Every date on this page is a UTC day, as the server counts them.
+const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+const dayMs = (day: string) => Date.parse(`${day}T00:00:00.000Z`);
+const dateFormat = (options: Intl.DateTimeFormatOptions) =>
+  new Intl.DateTimeFormat("en-US", { ...options, timeZone: "UTC" });
+const shortDay = dateFormat({ month: "short", day: "numeric" });
+const longDay = dateFormat({ month: "short", day: "numeric", year: "numeric" });
+const shortMonth = dateFormat({ month: "short", year: "numeric" });
+
+type Period = "7d" | "30d" | "month" | "all" | "custom";
+const PERIODS: readonly (readonly [Period, string])[] = [
+  ["7d", "7 days"],
+  ["30d", "30 days"],
+  ["month", "This month"],
+  ["all", "All"],
+  ["custom", "Custom"],
+];
+
+/** The from/to dates a period asks the server for. "To" stays open unless the owner sets it. */
+export function periodParams(
+  period: Period,
+  custom: UsageFilterParams,
+  now: number,
+): UsageFilterParams {
+  switch (period) {
+    case "7d":
+      return { from: utcDay(now - 6 * DAY_MS) };
+    case "30d":
+      return { from: utcDay(now - 29 * DAY_MS) };
+    case "month":
+      return { from: `${utcDay(now).slice(0, 7)}-01` };
+    case "all":
+      return {};
+    case "custom":
+      return custom;
+  }
 }
 
-function TotalsSummaryCard({ summary }: { summary: UsageTotalsDto }) {
-  const unknownNote = unknownPriceNote(summary);
+/** A year still being typed arrives as 0002 or 0202, so it is not a date yet. */
+const isTypedDate = (value: string) => value === "" || value >= "2000-01-01";
+
+interface ChartBar {
+  period: string;
+  label: string;
+  tick: string;
+  row: UsagePeriodRowDto | undefined;
+}
+
+/** One bar for each day of the range, or each month of a long one, with the empty ones kept. */
+export function chartBars(
+  data: Pick<UsageResponse, "by_day" | "by_month">,
+  params: UsageFilterParams,
+  now: number,
+): { unit: "day" | "month"; bars: ChartBar[] } {
+  const today = utcDay(now);
+  const used = data.by_day.map((row) => row.period).sort();
+  const first = params.from ?? used[0];
+  const last = params.to !== undefined && params.to < today ? params.to : today;
+  if (first === undefined || used.length === 0 || first > last) return { unit: "day", bars: [] };
+
+  const days = (dayMs(last) - dayMs(first)) / DAY_MS + 1;
+  if (days <= MAX_CHART_DAYS) {
+    const rows = new Map(data.by_day.map((row) => [row.period, row]));
+    return {
+      unit: "day",
+      bars: Array.from({ length: days }, (_, index) => {
+        const time = dayMs(first) + index * DAY_MS;
+        const period = utcDay(time);
+        return {
+          period,
+          label: longDay.format(time),
+          // With a label under every bar, the month is only needed once.
+          tick:
+            days <= 7 && index > 0 && !period.endsWith("-01")
+              ? String(Number(period.slice(8)))
+              : shortDay.format(time),
+          row: rows.get(period),
+        };
+      }),
+    };
+  }
+
+  const rows = new Map(data.by_month.map((row) => [row.period, row]));
+  // A long range can start years before the first usage.
+  const start = first > used[0]! ? first : used[0]!;
+  const bars: ChartBar[] = [];
+  for (
+    let time = dayMs(`${start.slice(0, 7)}-01`);
+    time <= dayMs(last);
+    time = Date.UTC(new Date(time).getUTCFullYear(), new Date(time).getUTCMonth() + 1, 1)
+  ) {
+    const period = utcDay(time).slice(0, 7);
+    const label = shortMonth.format(time);
+    bars.push({ period, label, tick: label, row: rows.get(period) });
+  }
+  return { unit: "month", bars };
+}
+
+/** The next round number at or above the highest bar, for the top of the scale. */
+function roundUp(value: number): number {
+  if (value <= 0) return 1;
+  const unit = 10 ** Math.floor(Math.log10(value));
+  return [1, 2, 2.5, 5, 10].map((step) => step * unit).find((step) => step >= value)!;
+}
+
+function CostChart({ unit, bars }: ReturnType<typeof chartBars>) {
+  const [picked, setPicked] = useState<string | null>(null);
+  const highest = bars.reduce<ChartBar | undefined>(
+    (best, bar) =>
+      (bar.row?.cost_usd ?? 0) > (best?.row?.cost_usd ?? 0) ? bar : (best ?? undefined),
+    undefined,
+  );
+  if (bars.length === 0) return null;
+
+  const max = roundUp(highest?.row?.cost_usd ?? 0);
+  const used = bars.filter((bar) => bar.row !== undefined).length;
+  const width = 0.8 * Math.min(1, bars.length / 7);
+  const shown = bars.find((bar) => bar.period === picked);
+  const describe = (bar: ChartBar) =>
+    bar.row === undefined
+      ? `${bar.label}: no usage`
+      : `${bar.label}: ${costOrUnknown(bar.row.cost_usd)}, ${formatTokensShort(bar.row.total_tokens)} tokens`;
+  const summary =
+    highest === undefined
+      ? `No ${unit} with a known cost`
+      : `Highest ${unit}: ${highest.label}, ${costOrUnknown(highest.row?.cost_usd ?? null)}`;
+  const ticks =
+    bars.length <= 7
+      ? bars
+      : [bars[0]!, bars[Math.floor((bars.length - 1) / 2)]!, bars[bars.length - 1]!];
+
+  return (
+    <figure className="usage-chart">
+      <h2>Cost per {unit}</h2>
+      <div className="usage-chart-plot">
+        <span className="usage-chart-max">${max >= 1 ? max.toLocaleString("en-US") : max}</span>
+        <span className="usage-chart-min">$0</span>
+        <svg
+          viewBox={`0 0 ${bars.length} 100`}
+          preserveAspectRatio="none"
+          role="img"
+          aria-label={`Cost per ${unit}, ${bars[0]!.label} to ${bars[bars.length - 1]!.label}. ${summary}. Usage on ${used} of ${bars.length} ${unit}s.`}
+          onPointerLeave={(event) => {
+            if (event.pointerType === "mouse") setPicked(null);
+          }}
+        >
+          {bars.map((bar, index) => {
+            const height = ((bar.row?.cost_usd ?? 0) / max) * 100;
+            return (
+              <g
+                key={bar.period}
+                data-picked={bar.period === picked || undefined}
+                onPointerEnter={() => setPicked(bar.period)}
+                onClick={() => setPicked(bar.period)}
+              >
+                <rect className="usage-chart-hit" x={index} y="0" width="1" height="100" />
+                {height > 0 && (
+                  <rect
+                    className="usage-chart-bar"
+                    x={index + (1 - width) / 2}
+                    y={100 - height}
+                    width={width}
+                    height={height}
+                  />
+                )}
+              </g>
+            );
+          })}
+        </svg>
+        <div className="usage-chart-ticks" data-every={bars.length <= 7} aria-hidden="true">
+          {ticks.map((bar) => (
+            <span key={bar.period}>{bar.tick}</span>
+          ))}
+        </div>
+      </div>
+      <figcaption>{shown === undefined ? summary : describe(shown)}</figcaption>
+    </figure>
+  );
+}
+
+type View = "sessions" | "models" | "projects" | "days" | "apps";
+const VIEWS: readonly (readonly [View, string])[] = [
+  ["sessions", "Sessions"],
+  ["models", "Models"],
+  ["projects", "Projects"],
+  ["days", "Days"],
+  ["apps", "Apps"],
+];
+const VIEW_COLUMN: Record<View, string> = {
+  sessions: "Session",
+  models: "Model",
+  projects: "Project",
+  days: "Day (UTC)",
+  apps: "App",
+};
+const VIEW_CSV: Record<View, string> = {
+  sessions: "events",
+  models: "model",
+  projects: "key",
+  days: "day",
+  apps: "app",
+};
+
+interface BreakdownRow {
+  id: string;
+  name: ReactNode;
+  note?: string;
+  totals: UsageTotalsDto;
+}
+
+function sessionRow(row: UsageSessionRowDto): BreakdownRow {
+  const provider = providerName(row.provider);
+  if (row.session_id === null) {
+    // Usage outside any session: an app's own calls, or another device's logs.
+    const onBox = row.source === "box";
+    return {
+      id: `other:${row.source}:${row.provider}:${row.app ?? ""}`,
+      name: row.app ?? (onBox ? "No session" : row.source),
+      note: [row.app !== null ? "app" : onBox ? "mini PC" : "other device", provider].join(" · "),
+      totals: row,
+    };
+  }
+  const started = row.started_at === null ? null : shortDay.format(Date.parse(row.started_at));
+  const running = row.status !== null && isActiveSessionStatus(row.status as never);
+  return {
+    id: row.session_id,
+    name: (
+      <Link to={`/work/${encodeURIComponent(row.session_id)}`}>
+        {row.key ?? row.app ?? "Session without an issue"}
+      </Link>
+    ),
+    note: [provider, started, running ? "active now" : null].filter(Boolean).join(" · "),
+    totals: row,
+  };
+}
+
+const NO_LABEL = "other devices";
+
+function breakdownRows(data: UsageResponse, view: View): BreakdownRow[] {
+  const rows: BreakdownRow[] = (() => {
+    switch (view) {
+      case "sessions":
+        return data.by_session.map(sessionRow);
+      case "models":
+        return data.by_model.map((row) => ({
+          id: `${row.provider}:${row.model}`,
+          name: row.model,
+          note: providerName(row.provider),
+          totals: row,
+        }));
+      case "projects":
+        return data.by_project.map((row) => ({
+          id: row.project,
+          name: row.project === NO_LABEL ? "Other devices" : row.project,
+          totals: row,
+        }));
+      case "days":
+        return data.by_day.map((row) => ({
+          id: row.period,
+          name: <time dateTime={row.period}>{longDay.format(dayMs(row.period))}</time>,
+          totals: row,
+        }));
+      case "apps":
+        return data.by_app.map((row) => ({
+          id: row.app ?? "",
+          name: row.app ?? "Not from an app",
+          totals: row,
+        }));
+    }
+  })();
+  // An unknown cost goes last: it is not the same as $0.
+  return rows.sort(
+    (a, b) =>
+      (b.totals.cost_usd ?? -1) - (a.totals.cost_usd ?? -1) ||
+      b.totals.total_tokens - a.totals.total_tokens,
+  );
+}
+
+function TokenDetail({ totals }: { totals: UsageTotalsDto }) {
+  return (
+    <dl className="usage-detail">
+      {(
+        [
+          ["Input", totals.input_tokens],
+          ["Output", totals.output_tokens + totals.reasoning_tokens],
+          ["Cache read", totals.cache_read_tokens],
+          ["Cache write", totals.cache_write_5m_tokens + totals.cache_write_1h_tokens],
+        ] as const
+      ).map(([label, count]) => (
+        <div key={label}>
+          <dt>{label}</dt>
+          <dd>{formatTokens(count)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function Breakdown({
+  data,
+  view,
+  onView,
+}: {
+  data: UsageResponse;
+  view: View;
+  onView: (view: View) => void;
+}) {
+  const [detail, setDetail] = useState(false);
+  const [all, setAll] = useState(false);
+  const rows = useMemo(() => breakdownRows(data, view), [data, view]);
+  const visible = all ? rows : rows.slice(0, FIRST_ROWS);
+  const total = data.summary.cost_usd ?? 0;
+
+  const pick = (next: View) => {
+    setAll(false);
+    onView(next);
+  };
+  const moveTab = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const index = VIEWS.findIndex(([id]) => id === view);
+    const next = VIEWS[(index + step + VIEWS.length) % VIEWS.length]![0];
+    pick(next);
+    document.getElementById(`usage-tab-${next}`)?.focus();
+  };
+
   return (
     <div className="card">
-      <dl className="status-grid">
-        <div className="status-item">
-          <dt>Estimated cost</dt>
-          <dd data-testid="usage-total-cost">{formatCostUsd(summary.cost_usd)}</dd>
-        </div>
-        <div className="status-item">
-          <dt>Total tokens</dt>
-          <dd data-testid="usage-total-tokens">{formatTokens(summary.total_tokens)}</dd>
-        </div>
-        <div className="status-item">
-          <dt>Input / Output</dt>
-          <dd>
-            {formatTokens(summary.input_tokens)} /{" "}
-            {formatTokens(summary.output_tokens + summary.reasoning_tokens)}
-          </dd>
-        </div>
-        <div className="status-item">
-          <dt>Cache read / write</dt>
-          <dd>
-            {formatTokens(summary.cache_read_tokens)} /{" "}
-            {formatTokens(summary.cache_write_5m_tokens + summary.cache_write_1h_tokens)}
-          </dd>
-        </div>
-      </dl>
-      {unknownNote !== null ? (
-        <p className="usage-unknown-note" role="status">
-          {unknownNote}
-        </p>
-      ) : null}
+      <h2>What it went on</h2>
+      <div className="usage-segments" role="tablist" aria-label="Group by" onKeyDown={moveTab}>
+        {VIEWS.map(([id, label]) => (
+          <button
+            key={id}
+            id={`usage-tab-${id}`}
+            type="button"
+            role="tab"
+            aria-selected={view === id}
+            aria-controls="usage-breakdown"
+            tabIndex={view === id ? 0 : -1}
+            onClick={() => pick(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div id="usage-breakdown" role="tabpanel" aria-labelledby={`usage-tab-${view}`}>
+        {view === "models" && data.by_provider.length > 1 && (
+          <p className="usage-note">
+            {data.by_provider
+              .map((row) => `${providerName(row.provider)} ${costOrUnknown(row.cost_usd)}`)
+              .join(" · ")}
+          </p>
+        )}
+        {rows.length === 0 ? (
+          <p className="usage-empty">No usage in this period.</p>
+        ) : (
+          <>
+            <table className="usage-table usage-breakdown">
+              <thead>
+                <tr>
+                  <th scope="col">{VIEW_COLUMN[view]}</th>
+                  <th scope="col">Cost</th>
+                  <th scope="col">Tokens</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map(({ id, name, note, totals }) => {
+                  const share = total > 0 ? (totals.cost_usd ?? 0) / total : 0;
+                  const unknown = totals.cost_usd === null ? null : unknownPriceNote(totals);
+                  return (
+                    <Fragment key={id}>
+                      <tr>
+                        <th scope="row">
+                          <span className="usage-name">{name}</span>
+                          {note !== undefined && <span className="usage-note">{note}</span>}
+                          <svg className="usage-share" aria-hidden="true">
+                            <rect width={`${Math.min(100, share * 100)}%`} height="100%" />
+                          </svg>
+                        </th>
+                        <td>
+                          <strong>{costOrUnknown(totals.cost_usd)}</strong>
+                          {unknown !== null && <span className="usage-note">{unknown}</span>}
+                        </td>
+                        <td title={formatTokens(totals.total_tokens)}>
+                          {formatTokensShort(totals.total_tokens)}
+                        </td>
+                      </tr>
+                      {detail && (
+                        <tr className="usage-detail-row">
+                          <td colSpan={3}>
+                            <TokenDetail totals={totals} />
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
+                  );
+                })}
+              </tbody>
+            </table>
+            <div className="usage-actions">
+              {rows.length > FIRST_ROWS && (
+                <button type="button" className="btn-secondary" onClick={() => setAll(!all)}>
+                  {all ? `Show top ${FIRST_ROWS}` : `Show all ${rows.length}`}
+                </button>
+              )}
+              <button type="button" className="btn-secondary" onClick={() => setDetail(!detail)}>
+                {detail ? "Hide token detail" : "Show token detail"}
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </div>
   );
 }
 
+function rangeText({ from, to }: UsageFilterParams): string {
+  const day = (value: string) => longDay.format(dayMs(value));
+  if (from !== undefined && to !== undefined) {
+    return from === to ? day(from) : `${day(from)} to ${day(to)}`;
+  }
+  if (from !== undefined) return `${day(from)} to today`;
+  return to !== undefined ? `Up to ${day(to)}` : "All recorded usage";
+}
+
 export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
-  const [data, setData] = useState<UsageResponse | null>(null);
+  // The answer keeps the range it was asked for, so a slow reload never shows
+  // one period's cost under another period's dates.
+  const [loaded, setLoaded] = useState<{ data: UsageResponse; params: UsageFilterParams } | null>(
+    null,
+  );
   const [error, setError] = useState("");
-  const [tab, setTab] = useState<UsageTab>("sessions");
-  const [granularity, setGranularity] = useState<TimeGranularity>("day");
-  const [fromInput, setFromInput] = useState("");
-  const [toInput, setToInput] = useState("");
-  const [filterParams, setFilterParams] = useState<UsageFilterParams>({});
-  const [sortKey, setSortKey] = useState<SessionSortKey>("cost");
-  const [sortAsc, setSortAsc] = useState(false);
+  const [view, setView] = useState<View>("sessions");
+  const [period, setPeriod] = useState<Period>("30d");
+  const [inputs, setInputs] = useState({ from: "", to: "" });
+  const [custom, setCustom] = useState<UsageFilterParams>({});
 
-  const fromBound = useMemo(() => parseFilterBound(fromInput, false), [fromInput]);
-  const toBound = useMemo(() => parseFilterBound(toInput, true), [toInput]);
-  const filterRangeInvalid =
-    fromBound !== null &&
-    toBound !== null &&
-    fromBound !== undefined &&
-    toBound !== undefined &&
-    fromBound > toBound;
+  // Dates, not a time: the same strings until the UTC day changes.
+  const { from, to } = periodParams(period, custom, Date.now());
+  const params = useMemo<UsageFilterParams>(
+    () => ({ ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) }),
+    [from, to],
+  );
 
-  useEffect(() => {
-    if (fromBound === null || toBound === null || filterRangeInvalid) {
-      return;
-    }
-    const nextFrom = fromInput.trim() || undefined;
-    const nextTo = toInput.trim() || undefined;
-    setFilterParams((prev) => {
-      if (prev.from === nextFrom && prev.to === nextTo) {
-        return prev;
-      }
-      return {
-        ...(nextFrom !== undefined ? { from: nextFrom } : {}),
-        ...(nextTo !== undefined ? { to: nextTo } : {}),
-      };
+  const backwards = inputs.from !== "" && inputs.to !== "" && inputs.from > inputs.to;
+  const changeInputs = (next: { from: string; to: string }) => {
+    setInputs(next);
+    if (!isTypedDate(next.from) || !isTypedDate(next.to)) return;
+    if (next.from !== "" && next.to !== "" && next.from > next.to) return;
+    setCustom({
+      ...(next.from === "" ? {} : { from: next.from }),
+      ...(next.to === "" ? {} : { to: next.to }),
     });
-  }, [fromBound, toBound, filterRangeInvalid, fromInput, toInput]);
+  };
+  const pickPeriod = (next: Period) => {
+    // Custom starts from the dates on screen, to adjust instead of retype.
+    if (next === "custom" && period !== "custom") {
+      changeInputs({ from: from ?? "", to: from === undefined ? "" : utcDay(Date.now()) });
+    }
+    setPeriod(next);
+  };
 
   const load = useCallback(
     (signal: AbortSignal) => {
       const runner =
         loadUsage ??
-        ((params: UsageFilterParams, sig: AbortSignal) => fetchUsage(params, { signal: sig }));
-      void runner(filterParams, signal).then(
-        (body) => {
+        ((filter: UsageFilterParams, sig: AbortSignal) => fetchUsage(filter, { signal: sig }));
+      void runner(params, signal).then(
+        (data) => {
           if (!signal.aborted) {
-            setData(body);
+            setLoaded({ data, params });
             setError("");
           }
         },
@@ -210,11 +555,11 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
             onUnauthorized();
             return;
           }
-          setError("Unable to load usage data.");
+          setError("Unable to load usage.");
         },
       );
     },
-    [filterParams, loadUsage, onUnauthorized],
+    [params, loadUsage, onUnauthorized],
   );
 
   useEffect(() => {
@@ -223,6 +568,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
     return () => controller.abort();
   }, [load]);
 
+  const data = loaded?.data ?? null;
   const hasRunningSession = useMemo(() => {
     if (data === null) return false;
     return (
@@ -243,537 +589,113 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
     };
   }, [hasRunningSession, load]);
 
-  const sortedSessions = useMemo(
-    () => (data === null ? [] : sortSessionRows(data.by_session, sortKey, sortAsc)),
-    [data, sortAsc, sortKey],
-  );
-
-  const toggleSort = (nextKey: SessionSortKey) => {
-    if (sortKey === nextKey) {
-      setSortAsc((prev) => !prev);
-    } else {
-      setSortKey(nextKey);
-      setSortAsc(false);
-    }
-  };
-
-  const csvHref = usageCsvUrl({
-    ...filterParams,
-    group:
-      tab === "time"
-        ? granularity
-        : tab === "models"
-          ? "model"
-          : tab === "projects"
-            ? "key"
-            : tab === "apps"
-              ? "app"
-              : "events",
-  });
-
-  const periodRows =
-    data === null
-      ? []
-      : granularity === "day"
-        ? data.by_day
-        : granularity === "week"
-          ? data.by_week
-          : data.by_month;
+  const unknown = data === null ? null : unknownPriceNote(data.summary);
+  const skipped = data === null ? 0 : data.skipped.unparsed + data.skipped.unknown_shape;
 
   return (
-    <section aria-labelledby="usage-heading">
+    <section className="usage-page" aria-labelledby="usage-heading">
       <h1 id="usage-heading" className="page-title">
-        Usage &amp; Cost
+        Cost
       </h1>
       <UsageNav />
-      <p className="page-lead usage-disclaimer" role="note">
-        {data?.disclaimer ?? USAGE_ESTIMATE_NOTICE}
-      </p>
-      {data !== null && data.prices.stale ? (
-        <div className="usage-banner usage-banner-warn" role="alert">
-          Price table was last checked on {data.prices.oldest_checked ?? data.prices.newest_checked}{" "}
-          (more than 90 days ago). Estimates may be out of date.
-        </div>
-      ) : null}
-      {data !== null && (data.skipped.unparsed > 0 || data.skipped.unknown_shape > 0) ? (
-        <div className="usage-banner usage-banner-warn" role="status">
-          Skipped log lines: {data.skipped.unparsed} unparsed, {data.skipped.unknown_shape} unknown
-          shape.
-        </div>
-      ) : null}
-      <div className="card usage-toolbar">
-        <div className="usage-filters">
-          <label className="usage-filter-field">
-            <span>From (UTC date/ISO)</span>
-            <input
-              type="text"
-              placeholder="2026-12-01"
-              value={fromInput}
-              onChange={(e) => setFromInput(e.target.value)}
-            />
-          </label>
-          <label className="usage-filter-field">
-            <span>To (UTC date/ISO)</span>
-            <input
-              type="text"
-              placeholder="2026-12-31"
-              value={toInput}
-              onChange={(e) => setToInput(e.target.value)}
-            />
-          </label>
-        </div>
-        <div className="usage-actions">
-          <a className="btn-secondary" href={csvHref} download="holt-usage.csv">
-            Download CSV
-          </a>
-        </div>
+
+      <div className="usage-segments" role="group" aria-label="Period">
+        {PERIODS.map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={period === id}
+            onClick={() => pickPeriod(id)}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      {filterRangeInvalid ? (
+      {period === "custom" && (
+        <div className="usage-fields">
+          <label className="usage-field">
+            From
+            <input
+              type="date"
+              value={inputs.from}
+              onChange={(event) => changeInputs({ ...inputs, from: event.target.value })}
+            />
+          </label>
+          <label className="usage-field">
+            To
+            <input
+              type="date"
+              value={inputs.to}
+              onChange={(event) => changeInputs({ ...inputs, to: event.target.value })}
+            />
+          </label>
+        </div>
+      )}
+      {period === "custom" && backwards && (
         <p className="error-text" role="alert">
-          From date must not be after To date.
+          The From date is after the To date.
         </p>
-      ) : null}
-      {data !== null ? (
-        <p className="usage-meta">
-          Prices v{data.prices.version} ({data.prices.hash}) · checked {data.prices.newest_checked}
-        </p>
-      ) : null}
-      {error ? (
+      )}
+      {error !== "" && (
         <p className="error-text" role="alert">
           {error}
         </p>
-      ) : null}
-      {data === null ? (
-        error ? null : (
-          <div className="card">
-            <p className="page-lead">Loading usage…</p>
-          </div>
-        )
+      )}
+
+      {loaded === null ? (
+        error === "" && <p role="status">Loading usage…</p>
       ) : (
-        <>
-          <TotalsSummaryCard summary={data.summary} />
-
-          <div className="work-tabs usage-tabs" role="tablist" aria-label="Usage views">
-            {(
-              [
-                ["sessions", "Sessions"],
-                ["models", "Models & Providers"],
-                ["time", "Daily / Weekly / Monthly (UTC)"],
-                ["projects", "Projects & Keys"],
-                ["apps", "Apps"],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={tab === id}
-                className="work-tab"
-                onClick={() => setTab(id)}
+        <div className="usage-results" aria-busy={loaded.params !== params}>
+          <div className="card">
+            <p className="usage-range">{rangeText(loaded.params)} (UTC)</p>
+            <p className="usage-headline">
+              <strong data-testid="usage-total-cost">
+                {costOrUnknown(loaded.data.summary.cost_usd)}
+              </strong>{" "}
+              <span
+                data-testid="usage-total-tokens"
+                title={`${formatTokens(loaded.data.summary.total_tokens)} tokens`}
               >
-                {label}
-              </button>
-            ))}
+                {formatTokensShort(loaded.data.summary.total_tokens)} tokens
+              </span>
+            </p>
+            {unknown !== null && (
+              <p className="usage-warning" role="status">
+                {unknown}
+              </p>
+            )}
+            <p className="usage-note" role="note">
+              An estimate at public API prices, not your bill.
+            </p>
+            {loaded.data.prices.stale && (
+              <p className="usage-warning" role="alert">
+                Prices were last checked on{" "}
+                {loaded.data.prices.oldest_checked ?? loaded.data.prices.newest_checked}, more than
+                90 days ago. Costs may be wrong.
+              </p>
+            )}
+            {skipped > 0 && (
+              <p className="usage-warning" role="status">
+                {formatTokens(skipped)} log {skipped === 1 ? "line" : "lines"} could not be read, so
+                totals may be low.
+              </p>
+            )}
+            <CostChart {...chartBars(loaded.data, loaded.params, Date.now())} />
           </div>
-
-          {tab === "sessions" ? (
-            <div className="card">
-              <h2>Sessions comparison</h2>
-              <p className="usage-section-note">{USAGE_ESTIMATE_NOTICE}</p>
-              {sortedSessions.length === 0 ? (
-                <p className="page-lead">No session usage recorded yet.</p>
-              ) : (
-                <div className="usage-table-wrap">
-                  <table className="usage-table">
-                    <thead>
-                      <tr>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("session")}
-                          >
-                            Session
-                          </button>
-                        </th>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("key")}
-                          >
-                            Issue key
-                          </button>
-                        </th>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("provider")}
-                          >
-                            Provider
-                          </button>
-                        </th>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("input")}
-                          >
-                            Input
-                          </button>
-                        </th>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("cache_read")}
-                          >
-                            Cache read
-                          </button>
-                        </th>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("output")}
-                          >
-                            Output
-                          </button>
-                        </th>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("total")}
-                          >
-                            Total
-                          </button>
-                        </th>
-                        <th>
-                          <button
-                            type="button"
-                            className="sort-btn"
-                            onClick={() => toggleSort("cost")}
-                          >
-                            Cost
-                          </button>
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sortedSessions.map((row) => {
-                        const rowNote = unknownPriceNote(row);
-                        return (
-                          <tr
-                            key={
-                              row.session_id ??
-                              `other-${row.source}-${row.provider}-${row.app ?? ""}`
-                            }
-                          >
-                            <td>
-                              {row.session_id ? (
-                                <Link to={`/work/${encodeURIComponent(row.session_id)}`}>
-                                  {row.session_id}
-                                </Link>
-                              ) : (
-                                (row.app ?? "other devices")
-                              )}
-                            </td>
-                            <td>{row.key ?? row.app ?? "other devices"}</td>
-                            <td>{row.provider}</td>
-                            <td>{formatTokens(row.input_tokens)}</td>
-                            <td>{formatTokens(row.cache_read_tokens)}</td>
-                            <td>{formatTokens(row.output_tokens + row.reasoning_tokens)}</td>
-                            <td>{formatTokens(row.total_tokens)}</td>
-                            <td>
-                              {formatCostUsd(row.cost_usd)}
-                              {rowNote ? (
-                                <span className="usage-cell-note"> ({rowNote})</span>
-                              ) : null}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          ) : null}
-
-          {tab === "models" ? (
-            <>
-              <div className="card">
-                <h2>By provider</h2>
-                <p className="usage-section-note">{USAGE_ESTIMATE_NOTICE}</p>
-                {data.by_provider.length === 0 ? (
-                  <p className="page-lead">No usage recorded yet.</p>
-                ) : (
-                  <div className="usage-table-wrap">
-                    <table className="usage-table">
-                      <thead>
-                        <tr>
-                          <th>Provider</th>
-                          <th>Input</th>
-                          <th>Cache read</th>
-                          <th>Cache write</th>
-                          <th>Output</th>
-                          <th>Total</th>
-                          <th>Cost</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.by_provider.map((row) => {
-                          const rowNote = unknownPriceNote(row);
-                          return (
-                            <tr key={row.provider}>
-                              <td>{row.provider}</td>
-                              <td>{formatTokens(row.input_tokens)}</td>
-                              <td>{formatTokens(row.cache_read_tokens)}</td>
-                              <td>
-                                {formatTokens(
-                                  row.cache_write_5m_tokens + row.cache_write_1h_tokens,
-                                )}
-                              </td>
-                              <td>{formatTokens(row.output_tokens + row.reasoning_tokens)}</td>
-                              <td>{formatTokens(row.total_tokens)}</td>
-                              <td>
-                                {formatCostUsd(row.cost_usd)}
-                                {rowNote ? (
-                                  <span className="usage-cell-note"> ({rowNote})</span>
-                                ) : null}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              <div className="card">
-                <h2>By model</h2>
-                <p className="usage-section-note">{USAGE_ESTIMATE_NOTICE}</p>
-                {data.by_model.length === 0 ? (
-                  <p className="page-lead">No model usage recorded yet.</p>
-                ) : (
-                  <div className="usage-table-wrap">
-                    <table className="usage-table">
-                      <thead>
-                        <tr>
-                          <th>Provider</th>
-                          <th>Model</th>
-                          <th>Input</th>
-                          <th>Cache read</th>
-                          <th>Output</th>
-                          <th>Total</th>
-                          <th>Cost</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.by_model.map((row) => {
-                          const rowNote = unknownPriceNote(row);
-                          return (
-                            <tr key={`${row.provider}:${row.model}`}>
-                              <td>{row.provider}</td>
-                              <td>{row.model}</td>
-                              <td>{formatTokens(row.input_tokens)}</td>
-                              <td>{formatTokens(row.cache_read_tokens)}</td>
-                              <td>{formatTokens(row.output_tokens + row.reasoning_tokens)}</td>
-                              <td>{formatTokens(row.total_tokens)}</td>
-                              <td>
-                                {formatCostUsd(row.cost_usd)}
-                                {rowNote ? (
-                                  <span className="usage-cell-note"> ({rowNote})</span>
-                                ) : null}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : null}
-
-          {tab === "time" ? (
-            <div className="card">
-              <h2>Usage by {granularity} (UTC)</h2>
-              <p className="usage-section-note">{USAGE_ESTIMATE_NOTICE}</p>
-              <div className="theme-switch" role="group" aria-label="Time granularity">
-                {(["day", "week", "month"] as const).map((unit) => (
-                  <button
-                    key={unit}
-                    type="button"
-                    className="theme-btn"
-                    aria-pressed={granularity === unit}
-                    onClick={() => setGranularity(unit)}
-                  >
-                    {unit === "day" ? "Day (UTC)" : unit === "week" ? "Week (UTC)" : "Month (UTC)"}
-                  </button>
-                ))}
-              </div>
-              {periodRows.length === 0 ? (
-                <p className="page-lead">No usage recorded in this period.</p>
-              ) : (
-                <div className="usage-table-wrap">
-                  <table className="usage-table">
-                    <thead>
-                      <tr>
-                        <th>Period (UTC)</th>
-                        <th>Input</th>
-                        <th>Cache read</th>
-                        <th>Output</th>
-                        <th>Total</th>
-                        <th>Cost</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {periodRows.map((row) => {
-                        const rowNote = unknownPriceNote(row);
-                        return (
-                          <tr key={row.period}>
-                            <td>{row.period}</td>
-                            <td>{formatTokens(row.input_tokens)}</td>
-                            <td>{formatTokens(row.cache_read_tokens)}</td>
-                            <td>{formatTokens(row.output_tokens + row.reasoning_tokens)}</td>
-                            <td>{formatTokens(row.total_tokens)}</td>
-                            <td>
-                              {formatCostUsd(row.cost_usd)}
-                              {rowNote ? (
-                                <span className="usage-cell-note"> ({rowNote})</span>
-                              ) : null}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          ) : null}
-
-          {tab === "apps" ? (
-            <div className="card">
-              <h2>By app</h2>
-              {data.by_app.length === 0 ? (
-                <p className="page-lead">No usage recorded yet.</p>
-              ) : (
-                <div className="usage-table-wrap">
-                  <table className="usage-table">
-                    <thead>
-                      <tr>
-                        <th>App</th>
-                        <th>Total tokens</th>
-                        <th>Cost</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {data.by_app.map((row) => {
-                        const rowNote = unknownPriceNote(row);
-                        return (
-                          <tr key={row.app ?? ""}>
-                            <td>{row.app ?? "Untagged"}</td>
-                            <td>{formatTokens(row.total_tokens)}</td>
-                            <td>
-                              {formatCostUsd(row.cost_usd)}
-                              {rowNote ? (
-                                <span className="usage-cell-note"> ({rowNote})</span>
-                              ) : null}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          ) : null}
-
-          {tab === "projects" ? (
-            <>
-              <div className="card">
-                <h2>By project</h2>
-                <p className="usage-section-note">{USAGE_ESTIMATE_NOTICE}</p>
-                {data.by_project.length === 0 ? (
-                  <p className="page-lead">No project usage recorded yet.</p>
-                ) : (
-                  <div className="usage-table-wrap">
-                    <table className="usage-table">
-                      <thead>
-                        <tr>
-                          <th>Project</th>
-                          <th>Total tokens</th>
-                          <th>Cost</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.by_project.map((row) => {
-                          const rowNote = unknownPriceNote(row);
-                          return (
-                            <tr key={row.project}>
-                              <td>{row.project}</td>
-                              <td>{formatTokens(row.total_tokens)}</td>
-                              <td>
-                                {formatCostUsd(row.cost_usd)}
-                                {rowNote ? (
-                                  <span className="usage-cell-note"> ({rowNote})</span>
-                                ) : null}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-
-              <div className="card">
-                <h2>By issue key</h2>
-                <p className="usage-section-note">{USAGE_ESTIMATE_NOTICE}</p>
-                {data.by_key.length === 0 ? (
-                  <p className="page-lead">No issue key usage recorded yet.</p>
-                ) : (
-                  <div className="usage-table-wrap">
-                    <table className="usage-table">
-                      <thead>
-                        <tr>
-                          <th>Issue key</th>
-                          <th>Total tokens</th>
-                          <th>Cost</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.by_key.map((row) => {
-                          const rowNote = unknownPriceNote(row);
-                          return (
-                            <tr key={row.key ?? "__other_devices__"}>
-                              <td>{row.label}</td>
-                              <td>{formatTokens(row.total_tokens)}</td>
-                              <td>
-                                {formatCostUsd(row.cost_usd)}
-                                {rowNote ? (
-                                  <span className="usage-cell-note"> ({rowNote})</span>
-                                ) : null}
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </>
-          ) : null}
-        </>
+          <Breakdown data={loaded.data} view={view} onView={setView} />
+          <footer className="usage-footer">
+            <span>
+              Prices checked {loaded.data.prices.newest_checked} (version{" "}
+              {loaded.data.prices.version})
+            </span>
+            <a
+              href={usageCsvUrl({ ...loaded.params, group: VIEW_CSV[view] })}
+              download="holt-usage.csv"
+            >
+              Download CSV
+            </a>
+          </footer>
+        </div>
       )}
     </section>
   );
