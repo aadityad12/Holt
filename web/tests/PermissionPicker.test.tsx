@@ -94,11 +94,11 @@ describe("the control", () => {
   });
 
   it("says why Full access is not available, also to a keyboard, and does not take it", () => {
-    const onSelect = show("Not available: chats about a Scout pick keep the limits of the pick.");
+    const onSelect = show("Not available: you write the code in this project.");
     fireEvent.click(control());
     fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
     const full = document.activeElement!;
-    expect(full.textContent).toMatch(/^Full accessNot available: chats about a Scout pick/);
+    expect(full.textContent).toMatch(/^Full accessNot available: you write the code/);
     expect(full.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(full);
     expect(onSelect).not.toHaveBeenCalled();
@@ -178,16 +178,29 @@ describe("a running chat", () => {
   });
 
   it.each([
-    [{ key: "o/r#1", mode: "draft", permission: "edit" }, /Scout pick/],
-    [{ key: null, mode: "pair", permission: "edit" }, /pair mode/],
-    [{ key: null, mode: "own", permission: "edit" }, /you write the code/],
-  ] as const)("does not offer Full access to %j", async (session, why) => {
+    { key: "o/r#1", mode: "own", permission: "edit" },
+    { key: null, mode: "own", permission: "edit" },
+  ] as const)("does not offer Full access to %j", async (session) => {
     const sent = serve(() => [200, {}]);
     await open(session, { permission: "edit", next_turn: false });
     pick("Full access");
     await settle();
-    expect(screen.getByRole("option", { name: /^Full access/ }).textContent).toMatch(why);
+    expect(screen.getByRole("option", { name: /^Full access/ }).textContent).toMatch(
+      /you write the code/,
+    );
     expect(sent).toEqual([]);
+  });
+
+  it.each([
+    { key: "o/r#1", mode: "draft", permission: "edit" },
+    { key: "o/r#1", mode: "pair", permission: "edit" },
+    { key: null, mode: "pair", permission: "edit" },
+  ] as const)("offers Full access to %j", async (session) => {
+    const sent = serve(() => [200, { permission: "full", next_turn: false }]);
+    await open(session, { permission: "edit", next_turn: false });
+    pick("Full access");
+    await settle();
+    expect(sent.map(({ body }) => body)).toEqual([{ permission: "full" }]);
   });
 
   it("shows no level that nobody told it", async () => {
@@ -215,9 +228,9 @@ describe("a new chat", () => {
     chat_mode: "draft",
     default_permission: "read",
   });
-  const PAIR = project("project-00000003", {
-    repo: "me/pair",
-    chat_mode: "pair",
+  const OWN = project("project-00000003", {
+    repo: "me/own",
+    chat_mode: "own",
     default_permission: "edit",
   });
   const UNKNOWN = project("project-00000004", { repo: "me/new", chat_mode: null });
@@ -225,7 +238,7 @@ describe("a new chat", () => {
   async function open() {
     const sent = serve((method) =>
       method === "GET"
-        ? [200, { projects: [MINE, THEIRS, PAIR, UNKNOWN] }]
+        ? [200, { projects: [MINE, THEIRS, OWN, UNKNOWN] }]
         : [502, { error: "The chat runner is unavailable." }],
     );
     render(
@@ -268,7 +281,7 @@ describe("a new chat", () => {
   it("does not offer Full access where the project's rules forbid it", async () => {
     await open();
     for (const [id, why] of [
-      [PAIR.id, /pair mode/],
+      [OWN.id, /you write the code/],
       [UNKNOWN.id, /does not know the rules/],
     ] as const) {
       choose(id);

@@ -118,13 +118,13 @@ export function stderrTail(stream) {
 export const LEVELS = ["read", "edit", "full"];
 
 /**
- * The level a chat really runs with. Anything unknown is Read only, and only a general chat in
- * `draft` mode may have Full access: scout picks and `pair`/`own` projects keep their limits.
- * @param {unknown} wanted @param {{ mode?: string; general?: boolean }} config
+ * The level a chat really runs with. Anything unknown is Read only, and only `draft` and `pair`
+ * may have Full access: in `own` mode the agent may not write code.
+ * @param {unknown} wanted @param {{ mode?: string }} config
  */
 export function effectiveLevel(wanted, config) {
   if (typeof wanted !== "string" || !LEVELS.includes(wanted)) return "read";
-  if (wanted === "full" && (config.mode !== "draft" || config.general !== true)) return "edit";
+  if (wanted === "full" && config.mode !== "draft" && config.mode !== "pair") return "edit";
   return wanted;
 }
 

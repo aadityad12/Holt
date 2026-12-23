@@ -95,8 +95,12 @@ export const APP_SERVER_ARGS = [
   ].flatMap((setting) => ["-c", setting]),
 ];
 
-/** `draft` works inside the sandbox and asks to leave it; `pair` asks about all but plain reading. */
-export const approvalPolicyOf = (mode) => (mode === "draft" ? "on-request" : "untrusted");
+/**
+ * `draft` works inside the sandbox and asks to leave it; `pair` asks about all but plain reading,
+ * until the owner gives it Full access.
+ */
+export const approvalPolicyOf = (mode, level) =>
+  mode === "draft" || (mode === "pair" && level === "full") ? "on-request" : "untrusted";
 
 /** Writes in the clone only, and no network. */
 export const sandboxPolicy = () => ({
@@ -431,7 +435,7 @@ export function createCodexDriver(config, host, paths = {}) {
       threadId,
       input: buildInput(text, images),
       cwd,
-      approvalPolicy: approvalPolicyOf(config.mode),
+      approvalPolicy: approvalPolicyOf(config.mode, level),
       approvalsReviewer: "user",
       sandboxPolicy: sandboxOf(level),
       summary: "auto",
@@ -765,7 +769,7 @@ export function createCodexDriver(config, host, paths = {}) {
     const sandbox = sandboxOf(level).type;
     const params = {
       cwd,
-      approvalPolicy: approvalPolicyOf(config.mode),
+      approvalPolicy: approvalPolicyOf(config.mode, level),
       approvalsReviewer: "user",
       sandbox: level === "read" ? "read-only" : "workspace-write",
       // The clone's own `.codex` (config, hooks, rules) is not read.
@@ -920,7 +924,8 @@ export function createCodexDriver(config, host, paths = {}) {
 
   /**
    * Changes the level. Who answers an approval changes at once, and going down to Read only
-   * refuses what waits. The sandbox of a running turn stays as it began: `queued` says so.
+   * refuses what waits. The sandbox and the approval policy of a running turn stay as they
+   * began: `queued` says so.
    * @param {string} next
    */
   const setPermission = (next) => {
@@ -933,7 +938,10 @@ export function createCodexDriver(config, host, paths = {}) {
       asked.clear();
       emit({ type: "status", state: "working" });
     }
-    queued = turn !== undefined && sandboxOf(turn.level).type !== sandboxOf(level).type;
+    queued =
+      turn !== undefined &&
+      (sandboxOf(turn.level).type !== sandboxOf(level).type ||
+        approvalPolicyOf(config.mode, turn.level) !== approvalPolicyOf(config.mode, level));
     if (queued && level === "read") steer(READ_ONLY);
     return { level, queued };
   };

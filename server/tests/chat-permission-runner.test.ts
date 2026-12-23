@@ -255,16 +255,31 @@ describe("the levels of a Claude chat", () => {
     expect(r.of("tool_result")[3]?.["output_summary"]).toBe("done manual");
   });
 
-  it("keeps the limits of pair and own projects and of Scout picks at every level", async () => {
-    for (const config of [{ mode: "pair" }, { mode: "own" }, { general: false }]) {
-      const r = await chat("full", config);
-      r.send(bash("make test"));
-      await until(() => r.of("permission_request").length === 1);
-      expect(r.made.setPermission("full")).toEqual({ level: "edit", queued: false });
-    }
-    const pair = await chat("edit", { mode: "pair" });
-    pair.send(write());
-    await until(() => pair.of("permission_request").length === 1);
+  it("keeps the limits of own projects at every level", async () => {
+    const r = await chat("full", { mode: "own" });
+    r.send(bash("make test"));
+    await until(() => r.of("permission_request").length === 1);
+    expect(r.made.setPermission("full")).toEqual({ level: "edit", queued: false });
+  });
+
+  it.each([
+    { mode: "draft", general: false },
+    { mode: "pair", general: false },
+    { mode: "pair", general: true },
+  ])("gives Full access to %j, and still asks or refuses what it must", async (config) => {
+    const r = await chat("full", config);
+    r.send(write(), bash("make test"), bash("git tag v1"), bash("npm publish"));
+    // The guard holds back the third and publishing is the owner's to allow.
+    await until(() => r.of("permission_request").length === 1);
+    expect(r.done()).toEqual([true, true]);
+  });
+
+  it("asks about each edit in a pair chat again once Full access is taken back", async () => {
+    const r = await chat("full", { mode: "pair" });
+    expect(r.made.setPermission("edit")).toEqual({ level: "edit", queued: false });
+    r.send(write());
+    await until(() => r.of("permission_request").length === 1);
+    expect(r.done()).toEqual([]);
   });
 
   it("asks the owner about their own attachments in a Read only pair chat, and nothing else", async () => {
@@ -290,7 +305,9 @@ describe("the levels of a Claude chat", () => {
       for (const permission of ["read", "edit", "full", "all", undefined]) {
         const args = claude.buildArgs({ mode, general: true, permission });
         const at = args.indexOf("--permission-mode");
-        const edits = mode === "draft" && (permission === "edit" || permission === "full");
+        const edits =
+          (mode === "draft" && (permission === "edit" || permission === "full")) ||
+          (mode === "pair" && permission === "full");
         expect(args[at + 1]).toBe(edits ? "acceptEdits" : "manual");
         expect(args.join(" ")).not.toMatch(/bypass|dangerously|dontAsk/);
       }
@@ -298,13 +315,15 @@ describe("the levels of a Claude chat", () => {
 });
 
 describe("the level a chat really gets", () => {
-  it("is the strictest for anything unknown, and Full access only in a general draft chat", () => {
+  it("is the strictest for anything unknown, and never Full access in own mode", () => {
     const general = { mode: "draft", general: true };
     for (const wanted of [undefined, null, "", "FULL", "bypassPermissions", 2, {}])
       expect(common.effectiveLevel(wanted, general)).toBe("read");
     expect(common.effectiveLevel("full", general)).toBe("full");
-    expect(common.effectiveLevel("full", { mode: "draft" })).toBe("edit");
-    expect(common.effectiveLevel("full", { mode: "pair", general: true })).toBe("edit");
+    expect(common.effectiveLevel("full", { mode: "draft" })).toBe("full");
+    expect(common.effectiveLevel("full", { mode: "pair" })).toBe("full");
+    for (const mode of ["own", "other", undefined])
+      expect(common.effectiveLevel("full", { mode, general: true })).toBe("edit");
     expect(common.effectiveLevel("read", { mode: "own", general: true })).toBe("read");
   });
 });
