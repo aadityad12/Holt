@@ -105,6 +105,13 @@ function activeContent(page: Page): Promise<string[]> {
   });
 }
 
+/** Opens every closed row, so that what it holds is rendered too. */
+async function openRows(page: Page): Promise<void> {
+  const closed = page.locator('.item-row-toggle[aria-expanded="false"]');
+  await expect(closed.first()).toBeVisible();
+  while ((await closed.count()) > 0) await closed.first().click();
+}
+
 async function expectInert(page: Page, markers: string[]): Promise<void> {
   for (const marker of markers) {
     await expect(page.getByText(`MARK-${marker}`).first(), marker).toBeAttached();
@@ -198,6 +205,7 @@ test("hostile Markdown stays inert on the dashboard", async ({ page }) => {
   await useFixture(page, "hostile");
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
+  await openRows(page);
   await expectInert(page, ["comment"]);
   expectQuiet(seen);
 });
@@ -206,9 +214,7 @@ test("hostile briefings stay inert on the picks page", async ({ page }) => {
   const seen = await watch(page);
   await useFixture(page, "hostile");
   await page.goto("/picks");
-  const toggles = page.getByRole("button", { name: "Show briefing" });
-  await expect(toggles.first()).toBeVisible();
-  while ((await toggles.count()) > 0) await toggles.first().click();
+  await openRows(page);
   // The list's own title, then the briefing it fetched.
   await expectInert(page, ["ready-title", "work-summary", "work-why", "work-risk"]);
   expectQuiet(seen);
