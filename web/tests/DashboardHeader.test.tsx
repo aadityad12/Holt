@@ -65,9 +65,6 @@ function makeRuns(
   };
 }
 
-const items = (n: number) =>
-  Array.from({ length: n }, (_, i) => ({ key: `o/r#${i}`, slug: `o__r__${i}` }));
-
 function show(
   props: Partial<Parameters<typeof DashboardHeader>[0]> = {},
 ): ReturnType<typeof render> {
