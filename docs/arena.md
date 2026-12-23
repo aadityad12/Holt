@@ -1,6 +1,6 @@
 # Arena
 
-Arena compares agent setups head to head on fixed tasks. The single-run runner takes a stored recipe and a versioned task, executes one unattended turn, and returns its outcome, question and stop counts, and check result. Match scheduling and API integration are separate.
+Arena compares agent setups head to head on fixed tasks. This document describes setup recipes, the task folder format, workspace copying and hidden-test injection, the single-run runner, starter tasks, the match engine, measurements, statistical rules, and the HTTP API.
 
 ## Setup recipes (`server/src/arena/recipes.ts`)
 
@@ -188,3 +188,61 @@ Starter tasks live in `arena/tasks/`, with matching reference solutions stored s
 4. Put hidden tests in `hidden-tests/test/hidden/check.test.mjs` (never overlapping any file in `starting-point/`), including a syntax check (`node --check`), end-to-end CLI execution checks, and edge-case tests.
 5. Add a reference solution under `arena/reference-solutions/<id>/` containing the files that solve the task.
 6. Run `pnpm --filter @holt/server test` — `server/tests/arena-starter-tasks.test.ts` automatically discovers every task in `arena/tasks/` and verifies that the untouched starting point fails `check_command` while the reference solution passes both `check_command` and `node --test`.
+
+## Matches (`server/src/arena/match.ts`, `store.ts`, `runner.ts`)
+
+A match runs one task version against two or more recipe versions for `N` repeats (default `3`, maximum `50`). Only one match runs at a time; starting a second while one is running returns `409 Conflict`.
+
+### Scheduling and shared limits
+
+- **Account isolation:** Every recipe occupies its `provider_account` plus any `provider_account` named by its `helper_agents`. Runs that share any account never overlap. Runs with disjoint accounts run side by side.
+- **Fair interleaving:** Runs are queued by repeat across setups (`repeat 1: A, B; repeat 2: A, B; ...`) rather than running all repeats of one setup before the next.
+- **Shared session limit:** Active Arena runs count toward `sessions.max_sessions` alongside Work sessions and Applier drafts. When capacity is full, queued Arena runs wait for a free slot rather than exceeding the limit.
+- **Cancel and restart:** Cancelling a match aborts active runs and marks queued and active runs `cancelled`. After a server restart, any match or run left in progress becomes `interrupted`; it is never silently repeated and never counted as passed or failed.
+- **Database storage (`0019_arena.sql`):** `arena_matches` and `arena_runs` store only ids, version hashes, accounts, timings, check results, question/stop counts, and limit readings — never prompt text, instructions, transcripts, or agent output.
+- **No runner configured:** When Holt starts without an `ArenaRunner`, all read endpoints and recipe edits still work, while `POST /api/arena/matches` refuses with `503`.
+
+### Estimate confirmation
+
+Before starting a match, call `POST /api/arena/estimate`. Estimates are computed strictly from earlier `finished` runs of the exact same task version and recipe version. When there are none (or usage is unpriced), the estimate reports `unknown` instead of guessing.
+
+The estimate response includes a deterministic `estimate_hash`. `POST /api/arena/matches` must echo that `estimate_hash`. If the task version, earlier runs, or availability changed before confirmation, the server refuses with `409 Conflict` and returns the updated estimate.
+
+### Measurements per run
+
+- **Tokens and API-equivalent dollars:** Read from `usage_events` by the run's `holt-<8 hex>` session id using the price catalog (`prices/models.toml`). Unknown prices stay `null` (`unknown`), never `0`.
+- **Percent of plan (`5h` and `7d`):** Computed from `limit_snapshots` before and after the run, and left blank with a reason code whenever attribution would be misleading:
+  - `missing_before_reading` / `missing_after_reading` — no snapshot before or after (the normal case for Claude, where readings are entered by hand)
+  - `stale_before_reading` / `stale_after_reading` — snapshot is older than the freshness bound
+  - `window_reset` — the subscription window reset between readings
+  - `other_account_usage` — another usage event, Work session, Applier draft, or overlapping run used the same provider during the span
+  - `multiple_accounts` — the recipe spans multiple provider accounts
+  - `unsupported_provider` — the setup's tool has no tracked limit snapshots
+  - `run_not_finished` — the run was cancelled, interrupted, or failed before finishing
+- **Other counts:** Wall-clock duration (`duration_ms`), `questions`, and `stops`.
+
+### Results and statistical rules (`server/src/arena/results.ts`)
+
+Results are grouped strictly by `(task_id, task_version)`. Two versions of a task are never mixed. `interrupted`, `cancelled`, and in-progress runs are excluded and counted visibly. Every reported metric carries its own sample count `n`.
+
+Pairwise comparisons reuse `server/src/eval/stats.ts`:
+
+- **Under 10 runs per setup:** `"too few to compare"`, and no setup is named as better.
+- **10 to 29 runs per setup:** `"inconclusive"`, and no setup is named as better.
+- **30 or more runs per setup:** `"difference found in this sample"` only for a metric whose 95% interval for the difference excludes zero (Newcombe-Wilson for pass rate; percentile bootstrap for continuous medians). Otherwise `"inconclusive"`.
+
+## HTTP API (`/api/arena`)
+
+All routes require owner sign-in, refuse foreign `Origin` headers (`403`) and agent-socket requests (`403`), and set `cache-control: no-store`. Match creation, cancellation, and recipe changes are recorded in the audit log with ids and counts only.
+
+- `GET /api/arena/tasks` — list available tasks (`id`, `title`, `tier`, `kind`, `time_limit_seconds`, `version`; never hidden-test names, hidden-test contents, or reference solutions).
+- `GET /api/arena/recipes` — list the latest version of every setup recipe.
+- `GET /api/arena/recipes/:id` — read one recipe and all of its stored versions.
+- `POST /api/arena/recipes` — create a recipe at version `1`.
+- `PUT /api/arena/recipes/:id` — save a new immutable version of an existing recipe.
+- `POST /api/arena/estimate` — calculate an estimate and confirmation `estimate_hash`.
+- `POST /api/arena/matches` — start a match after confirming `estimate_hash`.
+- `GET /api/arena/matches` — list matches newest first.
+- `GET /api/arena/matches/:id` — get one match and all of its runs with measurements.
+- `POST /api/arena/matches/:id/cancel` — cancel a running match.
+- `GET /api/arena/results` — get grouped results and comparisons (optional `task_id` and `task_version` query filters).
