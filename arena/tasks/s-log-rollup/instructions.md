@@ -64,7 +64,13 @@ Formats the return value of `aggregateLogs` as a Markdown table. The first two l
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 ```
 
-followed by one row per route (cells separated by `|` with no padding, and `Error Rate` as a percentage with 2 decimals, e.g. `0.125` -> `12.50%`), ending with a newline. If `report.routes` is empty, return the header and separator lines followed by a newline.
+followed by one row per route in the same style, with one space on each side of every cell and no extra padding. `Error Rate` is a percentage with 2 decimals, so `0.125` becomes `12.50%`. For example:
+
+```text
+| /items | 8 | 1 | 12.50% | 20 | 95 | 95 | 4096 |
+```
+
+The output ends with a newline. If `report.routes` is empty, return the first two lines followed by a newline.
 
 ## CLI in `src/cli.mjs`
 
