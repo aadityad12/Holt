@@ -23,19 +23,47 @@ export interface UsageDevicesPageProps {
   loadDevices?: (signal: AbortSignal) => Promise<UsageDevicesResponse>;
 }
 
-function DeviceRow({ device }: { device: UsageDevice }) {
+function DeviceRow({ device, detail }: { device: UsageDevice; detail: boolean }) {
   return (
-    <tr>
-      <td>{device.label}</td>
-      <td>{device.paired ? "paired" : device.revoked ? "revoked" : "signed out"}</td>
-      <td>
-        <time dateTime={device.last_push_at ?? undefined}>{when(device.last_push_at)}</time>
-      </td>
-      <td>{formatTokens(device.rows)}</td>
-      <td>{formatTokens(device.inserted + device.updated)}</td>
-      <td>{formatTokens(device.duplicate)}</td>
-      <td>{formatTokens(device.rejected)}</td>
-    </tr>
+    <>
+      <tr>
+        <th scope="row">
+          <span className="usage-name">{device.label}</span>
+          {device.rejected > 0 && (
+            <span className="usage-warning">
+              {formatTokens(device.rejected)} {device.rejected === 1 ? "record" : "records"} refused
+            </span>
+          )}
+        </th>
+        <td data-label="Status">
+          {device.paired ? "paired" : device.revoked ? "revoked" : "signed out"}
+        </td>
+        <td data-label="Last sent">
+          <time dateTime={device.last_push_at ?? undefined}>{when(device.last_push_at)}</time>
+        </td>
+        <td data-label="Records">{formatTokens(device.rows)}</td>
+      </tr>
+      {detail && (
+        <tr className="usage-detail-row">
+          <td colSpan={4}>
+            <dl className="usage-detail">
+              <div>
+                <dt>New or updated</dt>
+                <dd>{formatTokens(device.inserted + device.updated)}</dd>
+              </div>
+              <div>
+                <dt>Already had</dt>
+                <dd>{formatTokens(device.duplicate)}</dd>
+              </div>
+              <div>
+                <dt>Refused</dt>
+                <dd>{formatTokens(device.rejected)}</dd>
+              </div>
+            </dl>
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 
@@ -47,6 +75,7 @@ function DeviceRow({ device }: { device: UsageDevice }) {
 export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPageProps) {
   const [data, setData] = useState<UsageDevicesResponse | null>(null);
   const [error, setError] = useState(false);
+  const [detail, setDetail] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -76,14 +105,14 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
   const stale = data?.devices.filter((device) => device.stale && !device.revoked) ?? [];
 
   return (
-    <section aria-labelledby="usage-devices-heading">
+    <section className="usage-page" aria-labelledby="usage-devices-heading">
       <h1 id="usage-devices-heading" className="page-title">
-        Usage devices
+        Devices
       </h1>
       <UsageNav />
       <p className="page-lead">
-        Other devices send only usage counts and Codex limit readings, never prompts, paths or
-        project names. Their rows appear under other devices.
+        Devices that send their usage to Holt. They send counts and Codex limits only, never
+        prompts, paths or project names.
       </p>
 
       {error ? (
@@ -93,49 +122,48 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       ) : null}
 
       {stale.length > 0 && data !== null ? (
-        <div className="usage-banner usage-banner-warn" role="alert">
-          No import for {data.stale_after_hours} hours:{" "}
-          {stale.map((device) => device.label).join(", ")}. Their usage is missing from the totals
-          and estimates until they push again.
-        </div>
+        <p className="usage-warning" role="alert">
+          Nothing received for {data.stale_after_hours} hours:{" "}
+          {stale.map((device) => device.label).join(", ")}. Costs leave out newer usage there until
+          it sends again.
+        </p>
       ) : null}
 
       {data === null ? (
         error ? null : (
-          <div className="card">
-            <p className="page-lead">Loading devices…</p>
-          </div>
+          <p role="status">Loading devices…</p>
         )
       ) : (
         <div className="card">
-          <h2>Devices</h2>
           {data.devices.length === 0 ? (
-            <p className="page-lead">
+            <p className="usage-empty">
               No device sends usage yet. On the mini PC run{" "}
               <code>sudo -u holt holt-admin pair --scope usage:push --label laptop</code>, then
               follow docs/usage-import.md on the laptop.
             </p>
           ) : (
-            <div className="usage-table-wrap">
-              <table className="usage-table">
+            <>
+              <table className="usage-table usage-stack">
                 <thead>
                   <tr>
                     <th scope="col">Device</th>
-                    <th scope="col">Session</th>
-                    <th scope="col">Last push</th>
-                    <th scope="col">Rows stored</th>
-                    <th scope="col">Received new</th>
-                    <th scope="col">Duplicates</th>
-                    <th scope="col">Rejected</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Last sent</th>
+                    <th scope="col">Records</th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.devices.map((device) => (
-                    <DeviceRow key={device.label} device={device} />
+                    <DeviceRow key={device.label} device={device} detail={detail} />
                   ))}
                 </tbody>
               </table>
-            </div>
+              <div className="usage-actions">
+                <button type="button" className="btn-secondary" onClick={() => setDetail(!detail)}>
+                  {detail ? "Hide record detail" : "Show record detail"}
+                </button>
+              </div>
+            </>
           )}
         </div>
       )}
