@@ -10,6 +10,7 @@ import Fastify, {
 } from "fastify";
 import type { Applier } from "./applier/applier.js";
 import { registerApplierApi } from "./applier/routes.js";
+import { registerArenaApi, type ArenaServices } from "./arena/routes.js";
 import { CHAT_MAX_FRAME_BYTES } from "@holt/shared";
 import type { Logger } from "pino";
 import type { AuditFn } from "./audit.js";
@@ -134,6 +135,8 @@ export interface AppDependencies {
   publish?: PublishServices;
   /** Usage & cost meter. Without it, no /api/usage route. */
   usage?: UsageServices;
+  /** Arena match engine. Without it, no /api/arena route. */
+  arena?: ArenaServices;
   evaluations?: EvaluationServices;
 }
 
@@ -453,6 +456,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.usage !== undefined) {
         registerUsageApi(api, {
           ...deps.usage,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.arena !== undefined) {
+        registerArenaApi(api, {
+          ...deps.arena,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

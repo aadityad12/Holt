@@ -122,6 +122,8 @@ export interface SessionManagerOptions {
   providers: Providers;
   /** Private document runs (Applier drafts): they share the session limit, not the Work view. */
   documentRunCount?: () => number;
+  /** Active Arena runs: they share the session limit, not the Work view. */
+  arenaRunCount?: () => number;
   /**
    * Where the requests for approval of a session are kept. When a session ends, what it was
    * still asking can no longer be answered: they expire and every waiting hook is released.
@@ -347,9 +349,19 @@ export class SessionManager {
     return row.n + this.starting.size;
   }
 
-  /** Whether the shared limit is reached by sessions and private document runs together. */
+  /** Whether the shared limit is reached by sessions, private document runs, and Arena runs together. */
   atCapacity(): boolean {
-    return this.activeCount() + (this.options.documentRunCount?.() ?? 0) >= this.maxSessions;
+    return (
+      this.activeCount() +
+        (this.options.documentRunCount?.() ?? 0) +
+        (this.options.arenaRunCount?.() ?? 0) >=
+      this.maxSessions
+    );
+  }
+
+  /** True when at least one slot remains under the shared session limit. */
+  hasCapacity(): boolean {
+    return !this.atCapacity();
   }
 
   /** Number of viewers currently attached to `id`. */
@@ -487,10 +499,12 @@ export class SessionManager {
     }
     if (this.atCapacity()) {
       const documents = this.options.documentRunCount?.() ?? 0;
+      const arenaRuns = this.options.arenaRunCount?.() ?? 0;
+      const extra: string[] = [];
+      if (documents > 0) extra.push(`${documents} Applier draft${documents === 1 ? "" : "s"}`);
+      if (arenaRuns > 0) extra.push(`${arenaRuns} Arena run${arenaRuns === 1 ? "" : "s"}`);
       const running =
-        documents === 0
-          ? ""
-          : ` (${this.activeCount()} in Work, ${documents} Applier draft${documents === 1 ? "" : "s"})`;
+        extra.length === 0 ? "" : ` (${this.activeCount()} in Work, ${extra.join(", ")})`;
       return this.refuse(
         429,
         `${this.options.config.max_sessions} sessions are active already${running}; stop one first`,

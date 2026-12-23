@@ -194,6 +194,17 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "usage.limit_snapshot": ["window", "saved"],
   "usage.limit_plan": ["effective_date"],
   "usage.limit_alert_settings": ["window", "threshold", "second_threshold"],
+  "arena.recipe_create": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
+  "arena.recipe_update": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
+  "arena.match_create": [
+    "match_id",
+    "task_id",
+    "task_version",
+    "setup_count",
+    "repeats",
+    "run_count",
+  ],
+  "arena.match_cancel": ["match_id", "cancelled_runs", "completed_runs"],
 };
 
 for (const [action, keys] of Object.entries(DETAIL_KEYS)) {
