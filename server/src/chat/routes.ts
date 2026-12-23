@@ -5,9 +5,11 @@ import {
   chatClientMessageSchema,
   chatModelChoiceSchema,
   chatModelsResponseSchema,
+  chatPermissionStateSchema,
   deleteAttachmentResponseSchema,
   sendChatMessageRequestSchema,
   sendChatMessageResponseSchema,
+  setPermissionRequestSchema,
   TERMINAL_CLOSE_IDLE,
   TERMINAL_CLOSE_SIGNED_OUT,
   uploadAttachmentResponseSchema,
@@ -48,6 +50,7 @@ const MESSAGE_BODY_LIMIT = CHAT_MAX_USER_MESSAGE_BYTES * 6 + 4096;
  *   GET    /api/chat/attachments/:id
  *   DELETE /api/chat/attachments/:id
  *   POST   /api/sessions/:id/messages
+ *   PUT    /api/sessions/:id/permission
  */
 export function registerChatApi(
   api: FastifyInstance,
@@ -247,6 +250,30 @@ export function registerChatApi(
       return reply
         .code(201)
         .send(sendChatMessageResponseSchema.parse({ ok: true, queued: outcome.queued }));
+    },
+  );
+
+  // The only way to change a chat's permission level: never over its socket, by a hook or by
+  // anything the agent can reach.
+  api.put<{ Params: { id: string } }>(
+    "/sessions/:id/permission",
+    {
+      bodyLimit: PREFS_BODY_LIMIT,
+      config: { auditRefusals: true },
+      onRequest: [onRequest, async (request, reply) => refuseAgentOrNonInteractive(request, reply)],
+    },
+    async (request, reply) => {
+      reply.header("cache-control", "no-store");
+      const parsed = setPermissionRequestSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "permission must be read, edit or full" });
+      }
+      const outcome = deps.service.setPermission(request.params.id, parsed.data.permission, {
+        actor: `owner:${sessionOf(request)?.device_label ?? "unknown"}`,
+        peer: peerOf(request),
+      });
+      if (!outcome.ok) return reply.code(outcome.status).send({ error: outcome.error });
+      return chatPermissionStateSchema.parse(outcome.state);
     },
   );
 }

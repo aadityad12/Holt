@@ -226,6 +226,7 @@ export {
 } from "./events.js";
 export * from "./attachments.js";
 export * from "./projects.js";
+export * from "./permissions.js";
 
 export {
   publishErrorSchema,

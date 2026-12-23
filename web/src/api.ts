@@ -12,6 +12,7 @@ import {
   approvalResponseSchema,
   approvalsResponseSchema,
   chatModelsResponseSchema,
+  chatPermissionStateSchema,
   cleanupResponseSchema,
   deleteAttachmentResponseSchema,
   evaluationsResponseSchema,
@@ -64,6 +65,8 @@ import {
   type ChatEffort,
   type ChatModelChoice,
   type ChatModelsResponse,
+  type ChatPermission,
+  type ChatPermissionState,
   type CleanupRequest,
   type CleanupResponse,
   type CreateExperimentRequest,
@@ -631,6 +634,19 @@ export async function postChatMessage(
     method: "POST",
     json: body,
     schema: sendChatMessageResponseSchema,
+    ...options,
+  });
+}
+
+export async function putChatPermission(
+  sessionId: string,
+  permission: ChatPermission,
+  options: FetchStatusOptions = {},
+): Promise<ChatPermissionState> {
+  return apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/permission`, {
+    method: "PUT",
+    json: { permission },
+    schema: chatPermissionStateSchema,
     ...options,
   });
 }

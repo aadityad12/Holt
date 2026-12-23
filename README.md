@@ -17,11 +17,11 @@ The first use is open source work: Holt takes a pick from [oss-scout](https://gi
 
 ## What is planned
 
-- **Next:** usage from your other machines ([#36](https://github.com/aadityad12/Holt/issues/36)), comparing agent setups on real outcomes ([#30](https://github.com/aadityad12/Holt/issues/30)), and Arena, which runs setups head to head on the same task ([#66](https://github.com/aadityad12/Holt/issues/66)).
-- **Before launch:** a container per session ([#29](https://github.com/aadityad12/Holt/issues/29)), a format for your own apps ([#67](https://github.com/aadityad12/Holt/issues/67)), and an install other people can follow ([#31](https://github.com/aadityad12/Holt/issues/31)).
+- **First public release (v0.1):** Applier's role tracker with a fit score ([#120](https://github.com/aadityad12/Holt/issues/120)) and LaTeX resumes ([#121](https://github.com/aadityad12/Holt/issues/121)), a demo on made-up data ([#122](https://github.com/aadityad12/Holt/issues/122)), and an install other people can follow ([#31](https://github.com/aadityad12/Holt/issues/31)).
+- **Next:** work that carries on unattended within a quota budget ([#124](https://github.com/aadityad12/Holt/issues/124)), Gemini chats ([#126](https://github.com/aadityad12/Holt/issues/126)), following a pull request until it is merged ([#127](https://github.com/aadityad12/Holt/issues/127)), a container per session ([#29](https://github.com/aadityad12/Holt/issues/29)), and a format for your own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).
 - **Later:** a model gateway ([#37](https://github.com/aadityad12/Holt/issues/37)), context management ([#38](https://github.com/aadityad12/Holt/issues/38)) and project memory ([#39](https://github.com/aadityad12/Holt/issues/39)).
 
-The [vision](docs/vision.md) has the full picture. The [roadmap](docs/roadmap.md) has the dates, and the ideas left out with the reasons.
+The [vision](docs/vision.md) has the full picture. The [roadmap](docs/roadmap.md) has the order, and the ideas left out with the reasons.
 
 ## Architecture
 

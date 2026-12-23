@@ -1,4 +1,4 @@
-import type { ChatEffort, SessionMode } from "@holt/shared";
+import type { ChatEffort, ChatPermission, SessionMode } from "@holt/shared";
 import type { StoredAttachmentRecord } from "../chat/attachments.js";
 import type { TmuxSessionInfo } from "./runner.js";
 
@@ -19,6 +19,8 @@ export interface ChatStartRequest {
   model?: string | null;
   /** Chosen effort level for this chat session, or null for the CLI default. */
   effort?: ChatEffort | null;
+  /** What the agent may do without asking. */
+  permission: ChatPermission;
   /** First prompt sent once automatically when the runner becomes ready. */
   initialPrompt?: string;
   /** Stored attachments already on disk for the opening message of a general chat. */

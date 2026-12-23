@@ -14,6 +14,9 @@
   --green-bg: #e7f6ee;
   --amber: #9a5b00;
   --amber-bg: #fef3c7;
+  /* Full access of a chat, and nothing else. */
+  --full: #a8370a;
+  --full-bg: #ffe9dc;
 
   color-scheme: light;
   font-family:
@@ -38,6 +41,8 @@
     --green-bg: #142b1f;
     --amber: #fbbf24;
     --amber-bg: #2e220b;
+    --full: #ff9f6b;
+    --full-bg: #3a1d10;
 
     color-scheme: dark;
   }
@@ -59,6 +64,8 @@
   --green-bg: #142b1f;
   --amber: #fbbf24;
   --amber-bg: #2e220b;
+  --full: #ff9f6b;
+  --full-bg: #3a1d10;
 
   color-scheme: dark;
 }

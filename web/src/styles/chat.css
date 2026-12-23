@@ -1385,6 +1385,36 @@ a.chat-key:hover {
   cursor: pointer;
 }
 
+/* Permission picker: a Menu as above. Its word is never cut, the model's name is. */
+.permission-picker {
+  flex: none;
+}
+
+.permission-picker .model-picker-trigger .icon {
+  flex: none;
+}
+
+.permission-picker[data-level="full"] .model-picker-trigger {
+  background: var(--full-bg);
+  color: var(--full);
+}
+
+.model-picker-option[data-level="full"]:not([aria-disabled]) .model-picker-option-name {
+  color: var(--full);
+}
+
+.model-picker-option[aria-disabled] {
+  cursor: default;
+}
+
+.model-picker-option[aria-disabled]:hover {
+  background: transparent;
+}
+
+.model-picker-option[aria-disabled] .model-picker-option-name {
+  color: var(--muted);
+}
+
 /* The default for new chats, above the picks. */
 .picks-model-bar {
   display: flex;
@@ -1572,6 +1602,30 @@ a.chat-key:hover {
     min-height: 3rem;
   }
 
+  /* The three pickers have a line of their own, always: they stay readable, and nothing jumps
+     when Stop comes. */
+  .chat-composer-bar:has(.permission-picker) {
+    flex-wrap: wrap;
+    row-gap: 0.125rem;
+  }
+
+  .chat-composer-bar .model-picker {
+    order: -2;
+    flex: 0 1 auto;
+    max-width: calc(100% - 8.25rem);
+  }
+
+  .chat-composer-bar .permission-picker {
+    order: -2;
+  }
+
+  /* Ends the line. */
+  .chat-composer-bar:has(.permission-picker)::before {
+    content: "";
+    order: -1;
+    flex-basis: 100%;
+  }
+
   .chat-briefing {
     top: auto;
     left: 0;
@@ -1615,6 +1669,10 @@ a.chat-key:hover {
 
 .new-chat-send {
   margin-inline-start: auto;
+}
+
+.new-chat .field-hint {
+  margin-block: 0.5rem 0;
 }
 
 .chat-header .chat-new-link {

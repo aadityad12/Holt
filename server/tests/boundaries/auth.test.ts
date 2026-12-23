@@ -127,6 +127,7 @@ const ROUTES = [
   "POST /api/usage/ingest",
   "POST /api/usage/limits/snapshots",
   "PUT /api/chat/preferences",
+  "PUT /api/sessions/:id/permission",
   "PUT /api/usage/limits/alerts",
   "PUT /api/usage/limits/plan",
 ];

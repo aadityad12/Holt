@@ -8,11 +8,15 @@
  * It drives the unmodified `claude` CLI (chat-claude.mjs) or `codex` CLI (chat-codex.mjs)
  * (docs/decisions/chat-auth.md) and holds no SDK, no credential and no dependency: Node's
  * built-ins only. The first stdin line is its startup config,
- * `{"mode","command","args","env","provider?","model?","effort?"}`; no prompt is ever an argument.
- * Later lines are `user_message`, `permission_response`, `cancel`, `initialize`,
- * `set_model_choice`, and `shutdown`. Each stdout line is one normalized event
+ * `{"mode","command","args","env","permission","provider?","model?","effort?"}`; no prompt is ever
+ * an argument. Later lines are `user_message`, `permission_response`, `cancel`, `initialize`,
+ * `set_model_choice`, `set_permission`, and `shutdown`. Each stdout line is one normalized event
  * (shared/src/events.ts) or one internal control line (`permission_cancelled`, `assistant_delta`,
- * `models`, `model_applied`, `model_rejected`).
+ * `models`, `model_applied`, `model_rejected`, `permission_applied`).
+ *
+ * `permission` is the chat's level (`read`, `edit`, `full`); a missing or unknown one is `read`.
+ * The runner says which level it holds as it starts, which is how Holt knows that it holds one.
+ * `set_permission` never waits for a turn, a model change or a switch of provider.
  *
  * A `set_model_choice` of another provider carries that provider's `launch`. Its CLI is
  * started while the one that runs stays idle, and only once it answers is the old one ended:
@@ -21,7 +25,14 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { argsProblem, createClaudeDriver } from "./chat-claude.mjs";
-import { kindOf, MODES, plain, validateChoice, validAttachmentsDir } from "./chat-common.mjs";
+import {
+  effectiveLevel,
+  kindOf,
+  MODES,
+  plain,
+  validateChoice,
+  validAttachmentsDir,
+} from "./chat-common.mjs";
 import { createCodexDriver } from "./chat-codex.mjs";
 
 export { buildArgs, mapLine, parseCliModels, toClaude } from "./chat-claude.mjs";
@@ -131,6 +142,7 @@ function main() {
     const next = {
       mode: config.mode,
       general: config.general,
+      permission: config.permission,
       ...(config.attachmentsDir === undefined ? {} : { attachmentsDir: config.attachmentsDir }),
       env: config.env,
       provider: msg.provider,
@@ -159,7 +171,7 @@ function main() {
       if (old.resumeId !== undefined) conversations.set(providerOf(config), old.resumeId);
       // The old one no longer speaks for the chat, and is gone before the new one is used.
       driver = coming;
-      config = next;
+      config = { ...next, permission: config.permission };
       await old.stop();
       coming = undefined;
       // The new one's model list first, so the note about the switch can name the model.
@@ -181,6 +193,14 @@ function main() {
 
   /** One line from Holt, after the config. */
   const handle = (msg) => {
+    if (msg?.type === "set_permission") {
+      // A provider that is being started gets it too, so the switch cannot bring the old one back.
+      config.permission = effectiveLevel(msg.level, config);
+      coming?.setPermission(config.permission);
+      const { queued } = driver.setPermission(config.permission);
+      emit({ type: "permission_applied", level: config.permission, queued });
+      return;
+    }
     // A message sent during a switch waits for the provider the owner chose.
     if (
       coming !== undefined &&
@@ -228,8 +248,10 @@ function main() {
     }
     const why = refusal(msg);
     if (why !== undefined) die(why);
+    msg.permission = effectiveLevel(msg.permission, msg);
     config = msg;
     driver = make(msg);
+    emit({ type: "permission_applied", level: msg.permission, queued: false });
     driver
       .start({
         announce: true,

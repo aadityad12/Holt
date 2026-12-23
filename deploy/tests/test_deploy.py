@@ -6472,8 +6472,10 @@ const rl = require("node:readline").createInterface({ input: process.stdin });
 rl.on("line", (line) => {
   fs.appendFileSync(log, JSON.stringify({ stdin: JSON.parse(line) }) + "\n");
   const msg = JSON.parse(line);
-  if (msg.type !== "user") return;
   const say = (o) => console.log(JSON.stringify(o));
+  if (msg.type === "control_request" && msg.request.subtype === "initialize")
+    say({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
+  if (msg.type !== "user") return;
   if (msg.message.content === "ask") {
     say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
     return;
@@ -6544,7 +6546,14 @@ class ChatRunnerTest(unittest.TestCase):
         self.claude.chmod(0o755)
 
     def config(self, mode: str = "draft", **extra) -> dict:
-        return {"mode": mode, "command": str(self.claude), "args": [], "env": {}, **extra}
+        return {
+            "mode": mode,
+            "command": str(self.claude),
+            "args": [],
+            "env": {},
+            "permission": "edit",
+            **extra,
+        }
 
     def argv(self, log: list[dict]) -> list[str]:
         return log[0]["argv"]
@@ -6570,6 +6579,7 @@ class ChatRunnerTest(unittest.TestCase):
         self.assertEqual(
             events,
             [
+                {"type": "permission_applied", "level": "edit", "queued": False},
                 {"type": "status", "state": "idle"},
                 {"type": "status", "state": "working"},
                 {"type": "assistant_thinking_summary", "summary": "hmm"},
@@ -6597,6 +6607,27 @@ class ChatRunnerTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--permission-prompts") + 1], "host")
         self.assertEqual(argv[argv.index("--permission-prompt-tool") + 1], "stdio")
         self.assertNotIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
+
+    def test_a_missing_or_unknown_level_is_read_only_and_full_access_needs_a_draft(self) -> None:
+        for mode, permission, applied, cli_mode in [
+            ("draft", None, "read", "manual"),
+            ("draft", "bypassPermissions", "read", "manual"),
+            ("draft", "read", "read", "manual"),
+            ("draft", "edit", "edit", "acceptEdits"),
+            ("draft", "full", "edit", "acceptEdits"),
+            ("pair", "full", "edit", "manual"),
+            ("own", "full", "edit", "manual"),
+        ]:
+            with self.subTest(mode=mode, permission=permission):
+                (self.dir / "claude.log").unlink(missing_ok=True)
+                _, events, _, log = run_chat_runner(
+                    self.dir, self.config(mode, permission=permission), []
+                )
+                self.assertEqual(
+                    events[0], {"type": "permission_applied", "level": applied, "queued": False}
+                )
+                argv = self.argv(log)
+                self.assertEqual(argv[argv.index("--permission-mode") + 1], cli_mode)
 
     def test_pair_is_manual_and_asks_the_host(self) -> None:
         _, _, _, log = run_chat_runner(self.dir, self.config("pair"), [])
@@ -6747,7 +6778,7 @@ class ChatRunnerTest(unittest.TestCase):
     def test_cancel_interrupts_the_turn(self) -> None:
         _, _, _, log = run_chat_runner(self.dir, self.config(), [{"type": "cancel"}])
         sent = [entry["stdin"] for entry in log if entry.get("stdin", {}).get("type") == "control_request"]
-        self.assertEqual(sent[0]["request"], {"subtype": "interrupt"})
+        self.assertEqual([one["request"]["subtype"] for one in sent], ["initialize", "interrupt"])
 
     def test_runs_as_the_extensionless_file_provision_installs(self) -> None:
         installed = self.dir / "agent-chat-runner"
@@ -6757,7 +6788,7 @@ class ChatRunnerTest(unittest.TestCase):
             self.dir, self.config(), [{"type": "user_message", "text": "go"}], runner=installed
         )
         self.assertEqual(status, 0)
-        self.assertEqual(events[0], {"type": "status", "state": "idle"})
+        self.assertEqual(events[1], {"type": "status", "state": "idle"})
         self.assertEqual(events[-1], {"type": "status", "state": "ended"})
 
     def test_reports_a_claude_that_cannot_be_started(self) -> None:
@@ -6931,7 +6962,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         )
         self.assertEqual(status, 0)
         self.assertEqual(len(self.spawns(log)), 1)
-        self.assertEqual(self.sent(log), ["set_model", "apply_flag_settings", "hello"])
+        self.assertEqual(self.sent(log), ["initialize", "set_model", "apply_flag_settings", "hello"])
         # The effort is the only setting the runner ever asks for.
         settings = [
             entry["stdin"]["request"]["settings"]
@@ -6961,7 +6992,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
             pause=0.4,
         )
         self.assertEqual(len(self.spawns(log)), 1)
-        self.assertEqual(self.sent(log), ["set_model"])
+        self.assertEqual(self.sent(log), ["initialize", "set_model"])
         rejected = [e for e in events if e["type"] == "model_rejected"]
         self.assertEqual(
             [(e["model"], e["message"]) for e in rejected],
@@ -6977,7 +7008,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
             pause=0.4,
         )
         self.assertNotIn("--model", self.spawns(log)[0])
-        self.assertEqual(self.sent(log), ["set_model", "hello"])
+        self.assertEqual(self.sent(log), ["initialize", "set_model", "hello"])
 
     def test_restarts_with_resume_between_turns_when_the_cli_cannot_change_effort(self) -> None:
         self.fake_cli(live=False)
@@ -7003,7 +7034,17 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         # The answer reached the old CLI, and the held message the new one, after it was up.
         self.assertEqual(
             self.sent(log),
-            ["ask", "set_model", "apply_flag_settings", "control_response", "initialize", "queued"],
+            [
+                "initialize",
+                "ask",
+                "set_model",
+                "apply_flag_settings",
+                "control_response",
+                # Holt's checks first, then whether the new one is up.
+                "initialize",
+                "initialize",
+                "queued",
+            ],
         )
         self.assertIn(
             {"type": "model_applied", "provider": "claude", "model": "opus", "effort": "high"},
@@ -7337,7 +7378,8 @@ class CodexChatDeployTest(unittest.TestCase):
         hooks = requirements["hooks"]["PreToolUse"]
         self.assertEqual([group["matcher"] for group in hooks], ["*"])
         source = CODEX_RUNNER.read_text()
-        guard = re.search(r'^export const GUARD = "([^"]+)";', source, re.MULTILINE)
+        common = (CODEX_RUNNER.parent / "chat-common.mjs").read_text()
+        guard = re.search(r'^export const GUARD = "([^"]+)";', common, re.MULTILINE)
         command = re.search(r"^export const HOOK_COMMAND = `([^`]+)`;", source, re.MULTILINE)
         assert guard is not None and command is not None
         self.assertEqual(guard.group(1), "/usr/local/lib/holt/codex/run-guard")

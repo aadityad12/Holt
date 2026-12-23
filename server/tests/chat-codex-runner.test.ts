@@ -17,6 +17,7 @@ interface Driver {
   start: (run?: object) => Promise<{ resumed: boolean }>;
   handle: (message: object) => void;
   stop: () => Promise<void>;
+  setPermission: (level: string) => { level: string; queued: boolean };
 }
 interface CodexModule {
   createCodexDriver: (config: object, host: object, paths?: object) => Driver;
@@ -64,6 +65,13 @@ const say = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const notify = (method, params) => say({ method, params: { threadId: "thread-fake1", ...params } });
 const end = () => notify("turn/completed", { turn: { id: "turn-1", status: "completed" } });
 let asked;
+let commands = [];
+const ask = () => {
+  asked = { id: "item-1", type: "commandExecution", command: "/bin/bash -c '" + commands.shift() + "'", cwd: process.cwd() };
+  notify("item/started", { item: asked });
+  say({ id: 900, method: "item/commandExecution/requestApproval",
+    params: { threadId: "thread-fake1", itemId: asked.id, command: asked.command, cwd: asked.cwd } });
+};
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   fs.appendFileSync(log, line + "\\n");
   const msg = JSON.parse(line);
@@ -72,7 +80,8 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     if (msg.id === 901) return end();
     const ran = msg.result.decision === "accept";
     notify("item/completed", { item: { ...asked, status: ran ? "completed" : "declined", exitCode: 0 } });
-    return end();
+    if (msg.result.decision === "cancel") return;
+    return commands.length > 0 ? ask() : end();
   }
   switch (msg.method) {
     case "initialize": return reply({});
@@ -94,19 +103,16 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     case "thread/resume":
       return reply({ thread: { id: "thread-fake1" }, model: "gpt-test", reasoningEffort: "low",
         approvalPolicy: scenario.approvalPolicy ?? msg.params.approvalPolicy, approvalsReviewer: "user",
-        sandbox: { type: "workspaceWrite", networkAccess: false } });
+        sandbox: { type: msg.params.sandbox === "read-only" ? "readOnly" : "workspaceWrite", networkAccess: false } });
     case "turn/start": {
       reply({ turn: { id: "turn-1" } });
       const text = msg.params.input[0].text;
       if (text === "ask a question")
         return say({ id: 901, method: "item/tool/requestUserInput",
           params: { threadId: "thread-fake1", questions: [{ id: "q1", question: "Which?" }] } });
-      const command = text.startsWith("run ") ? text.slice(4) : undefined;
-      if (command !== undefined) {
-        asked = { id: "item-1", type: "commandExecution", command: "/bin/bash -c '" + command + "'", cwd: process.cwd() };
-        notify("item/started", { item: asked });
-        return say({ id: 900, method: "item/commandExecution/requestApproval",
-          params: { threadId: "thread-fake1", itemId: asked.id, command: asked.command, cwd: asked.cwd } });
+      if (text.startsWith("run ")) {
+        commands = text.slice(4).split(" ;; ");
+        return ask();
       }
       notify("item/agentMessage/delta", { delta: "He" });
       notify("item/completed", { item: { id: "m1", type: "agentMessage", text: "Hello from codex" } });
@@ -143,14 +149,19 @@ afterEach(async () => {
 });
 
 /** A driver on the fakes, and what it told Holt. */
-function driver(mode: string, scenario: Scenario = {}, arena?: object) {
+function driver(
+  mode: string,
+  scenario: Scenario = {},
+  arena?: object,
+  permission: string | undefined = "edit",
+) {
   const dir = makeTempDir();
   vi.stubEnv("HOME", dir);
   const guard = fakeGuard(dir);
   const command = fakeCodex(dir, "the-hook", scenario);
   const said: Line[] = [];
   const made = codex.createCodexDriver(
-    { mode, provider: "codex", command, args: [], env: {} },
+    { mode, permission, general: true, provider: "codex", command, args: [], env: {} },
     { brokered: false, arena, emit: (event: Line) => said.push(event), gone: () => undefined },
     { guard, hookCommand: "the-hook" },
   );
@@ -276,6 +287,99 @@ describe("the codex driver", () => {
     await expect(made.start({ announce: true })).rejects.toThrow(why);
   });
 
+  it("runs a Read only turn in the read-only sandbox and refuses every request", async () => {
+    // An unknown level is the strictest one.
+    for (const level of ["read", "everything"]) {
+      const { dir, made, of } = driver("draft", {}, undefined, level);
+      await made.start({ announce: true });
+      made.handle({ type: "user_message", text: "run make test" });
+      await until(() => of("result").length === 1);
+      expect(of("permission_request")).toEqual([]);
+      const sent = received(dir);
+      expect(sent.find((m) => m["method"] === "thread/start")?.["params"]).toMatchObject({
+        sandbox: "read-only",
+        approvalPolicy: "on-request",
+      });
+      expect(sent.find((m) => m["method"] === "turn/start")?.["params"]).toMatchObject({
+        sandboxPolicy: { type: "readOnly", networkAccess: false },
+      });
+      expect(sent.find((m) => m["id"] === 900)).toMatchObject({ result: { decision: "decline" } });
+    }
+  });
+
+  it("says yes by itself at Full access only to ordinary commands the guard lets through", async () => {
+    const { dir, made, of } = driver("draft", {}, undefined, "full");
+    await made.start({ announce: true });
+    made.handle({ type: "user_message", text: "run make test ;; git push ;; npm publish" });
+    await until(() => of("permission_request").length === 1);
+    // The guard refused the push; publishing is still the owner's to allow.
+    expect(of("permission_request")[0]).toMatchObject({ command: "npm publish" });
+    expect(
+      received(dir)
+        .filter((m) => m["id"] === 900)
+        .map((m) => (m["result"] as Line)["decision"]),
+    ).toEqual(["accept", "decline"]);
+    // The sandbox and the policy are those of Can edit.
+    expect(received(dir).find((m) => m["method"] === "turn/start")?.["params"]).toMatchObject({
+      approvalPolicy: "on-request",
+      sandboxPolicy: { type: "workspaceWrite", networkAccess: false },
+    });
+  });
+
+  it("does not loosen a pair project at Full access", async () => {
+    const { made, of } = driver("pair", {}, undefined, "full");
+    await made.start({ announce: true });
+    made.handle({ type: "user_message", text: "run make test" });
+    await until(() => of("permission_request").length === 1);
+    expect(made.setPermission("full")).toEqual({ level: "edit", queued: false });
+  });
+
+  it("switches down in the middle of a turn: refuses at once, changes the sandbox with the next", async () => {
+    const { dir, made, of } = driver("draft");
+    await made.start({ announce: true });
+    made.handle({ type: "user_message", text: "run make a ;; make b" });
+    await until(() => of("permission_request").length === 1);
+    expect(made.setPermission("read")).toEqual({ level: "read", queued: true });
+    const id = of("permission_request")[0]?.["id"];
+    expect(of("permission_cancelled")).toEqual([{ type: "permission_cancelled", id }]);
+    // Too late: it is not a yes any more.
+    made.handle({ type: "permission_response", id, allow: true });
+    await until(() => of("result").length === 1);
+    expect(of("permission_request")).toHaveLength(1);
+    expect(
+      received(dir)
+        .filter((m) => m["id"] === 900)
+        .map((m) => (m["result"] as Line)["decision"]),
+    ).toEqual(["decline", "decline"]);
+    expect(of("permission_applied")).toEqual([
+      { type: "permission_applied", level: "read", queued: false },
+    ]);
+    made.handle({ type: "user_message", text: "hello" });
+    await until(() => of("result").length === 2);
+    expect(
+      received(dir)
+        .filter((m) => m["method"] === "turn/start")
+        .map((m) => ((m["params"] as Line)["sandboxPolicy"] as Line)["type"]),
+    ).toEqual(["workspaceWrite", "readOnly"]);
+  });
+
+  it("switches up in the middle of a turn without answering what already waits", async () => {
+    const { dir, made, of } = driver("draft");
+    await made.start({ announce: true });
+    made.handle({ type: "user_message", text: "run make a ;; make b" });
+    await until(() => of("permission_request").length === 1);
+    expect(made.setPermission("full")).toEqual({ level: "full", queued: false });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received(dir).filter((m) => m["id"] === 900)).toEqual([]);
+    made.handle({
+      type: "permission_response",
+      id: of("permission_request")[0]?.["id"],
+      allow: true,
+    });
+    await until(() => of("result").length === 1);
+    expect(of("permission_request")).toHaveLength(1);
+  });
+
   it("refuses own mode and files of the Codex home that loosen it", async () => {
     const { made } = driver("own");
     await expect(made.start()).rejects.toThrow("own picks");
@@ -331,7 +435,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 }
 
 describe("the runner switching between the CLIs", () => {
-  function runner(scenario: Scenario = {}) {
+  function runner(scenario: Scenario = {}, permission: string | undefined = "edit") {
     const dir = makeTempDir();
     const guard = fakeGuard(dir);
     const copy = join(dir, "runner");
@@ -339,7 +443,7 @@ describe("the runner switching between the CLIs", () => {
       recursive: true,
       filter: (path) => !path.includes("node_modules"),
     });
-    const driverFile = join(copy, "chat-codex.mjs");
+    const driverFile = join(copy, "chat-common.mjs");
     // Only where the guard is installed is changed.
     writeFileSync(
       driverFile,
@@ -353,7 +457,7 @@ describe("the runner switching between the CLIs", () => {
     const command = fakeCodex(dir, hook, scenario);
     const child = spawn(process.execPath, [join(copy, "runner.mjs")], {
       cwd: dir,
-      env: { PATH: process.env["PATH"], HOME: dir },
+      env: { PATH: process.env["PATH"], HOME: dir, HOLT_GENERAL_CHAT: "1" },
     });
     children.push(child);
     const said: Line[] = [];
@@ -361,7 +465,7 @@ describe("the runner switching between the CLIs", () => {
       said.push(JSON.parse(line) as Line),
     );
     const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
-    send({ mode: "draft", provider: "claude", command: claude, args: [], env: {} });
+    send({ mode: "draft", permission, provider: "claude", command: claude, args: [], env: {} });
     const of = (type: string) => said.filter((event) => event["type"] === type);
     const answers = () => of("assistant_text").map((e) => e["text"]);
     const toCodex = () => {
@@ -382,8 +486,33 @@ describe("the runner switching between the CLIs", () => {
         launch: { command: claude, args: [] },
       });
     };
-    return { send, of, answers, toCodex, toClaude };
+    return { dir, send, of, answers, toCodex, toClaude };
   }
+
+  it("keeps the chat's level over a switch, also one chosen while the new CLI starts", async () => {
+    const r = runner({}, "full");
+    await until(() => r.of("permission_applied").length === 1);
+    expect(r.of("permission_applied")[0]).toMatchObject({ level: "full", queued: false });
+    r.toCodex();
+    r.send({ type: "set_permission", level: "read" });
+    r.send({ type: "user_message", text: "run make test" });
+    await until(() => r.of("result").length === 1);
+    expect(r.of("permission_request")).toEqual([]);
+    expect(received(r.dir).find((m) => m["method"] === "turn/start")?.["params"]).toMatchObject({
+      sandboxPolicy: { type: "readOnly" },
+    });
+    r.toClaude();
+    await until(() => r.of("model_applied").length === 2);
+    r.send({ type: "set_permission", level: "anything" });
+    await until(() => r.of("permission_applied").length === 3);
+    expect(r.of("permission_applied").at(-1)).toMatchObject({ level: "read" });
+  });
+
+  it("is Read only when Holt does not say a level, and never more than the chat may have", async () => {
+    const old = runner({}, "");
+    await until(() => old.of("permission_applied").length === 1);
+    expect(old.of("permission_applied")[0]).toMatchObject({ level: "read" });
+  });
 
   it("holds what arrives during a switch for the new CLI, and resumes on the way back", async () => {
     const r = runner();
@@ -429,7 +558,15 @@ describe("the runner switching between the CLIs", () => {
     const pdfFile = `${attDir}/att_0123456789abcdef01234567.pdf`;
     const said: Line[] = [];
     const made = codex.createCodexDriver(
-      { mode: "draft", provider: "codex", command, args: [], env: {}, attachmentsDir: attDir },
+      {
+        mode: "draft",
+        permission: "edit",
+        provider: "codex",
+        command,
+        args: [],
+        env: {},
+        attachmentsDir: attDir,
+      },
       { brokered: false, emit: (event: Line) => said.push(event), gone: () => undefined },
       { guard, hookCommand: "the-hook" },
     );

@@ -8,6 +8,7 @@ import {
 } from "./evaluations.js";
 import { CHAT_ATTACHMENT_MAX_FILES_PER_MESSAGE, isAttachmentId } from "./attachments.js";
 import { CHAT_MAX_USER_MESSAGE_BYTES, chatEffortSchema, isSafeModelName } from "./events.js";
+import { chatPermissionSchema } from "./permissions.js";
 import { isProjectId, projectRefSchema } from "./projects.js";
 
 // Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
@@ -151,6 +152,8 @@ export const startGeneralChatRequestSchema = z
       .optional(),
     /** The project to work in. Without it, the chat has a private folder of its own. */
     project_id: z.string().refine(isProjectId, { error: "must be a project id" }).optional(),
+    /** Without it, the server's default for the place. A retry never gets more than it had. */
+    permission: chatPermissionSchema.optional(),
   })
   .refine(
     (data) =>
@@ -188,6 +191,8 @@ export const sessionSchema = z.object({
   model: z.string().nullable().optional(),
   /** Chosen effort level for a chat session; absent or null for default. */
   effort: chatEffortSchema.nullable().optional(),
+  /** What the agent of a chat may do without asking; absent for a `terminal` session. */
+  permission: chatPermissionSchema.optional(),
   /** Task kind chosen when starting the session, if any. */
   task_kind: z.string().nullable().optional(),
   /** Experiment arm assigned by the server, if any. */
