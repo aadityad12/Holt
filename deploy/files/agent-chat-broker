@@ -141,7 +141,7 @@ def main():
         module = load_arena()
         module.sweep()
         arena = module
-    except (OSError, ValueError):
+    except Exception:
         print('Arena broker unavailable', file=sys.stderr, flush=True)
     fd = os.open(SOCKET_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     info = os.fstat(fd)

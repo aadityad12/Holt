@@ -51,6 +51,7 @@ CLAUDE_TRANSCRIPT_PATH_RE = re.compile(
     r"^/home/agent/\.claude/projects/([A-Za-z0-9_.-]+)/([0-9a-f-]{36}\.jsonl)$"
 )
 CLAUDE_JSONL_RE = re.compile(r"^[0-9a-f-]{36}\.jsonl$|^[A-Za-z0-9_.-]+\.jsonl$")
+ARENA_LOGS = "/srv/holt/arena-logs"
 CODEX_JSONL_RE = re.compile(r"^[A-Za-z0-9_.-]+\.jsonl$")
 UUID_DIR_RE = re.compile(r"^[0-9a-f-]{36}$")
 SAFE_SUBDIR_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -1060,7 +1061,7 @@ def read_session_usage(
         resolved_codex = codex_dir or os.path.join(home_dir, ".codex", "sessions")
 
         if meta.get("provider") == "arena":
-            arena = os.path.join("/srv/holt/arena-logs", f"holt-{id8}")
+            arena = os.path.join(ARENA_LOGS, f"holt-{id8}")
             resolved_claude = os.path.join(arena, "projects")
             resolved_codex = os.path.join(arena, "sessions")
             # Arena's project path is local to its sandbox; no terminal hint applies.

@@ -668,8 +668,9 @@ step_bridge() {
   done
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
   ensure_file "$REPO_ROOT/agent-runner/private-document.mjs" /usr/local/libexec/holt/agent-document-runner root root 0755
-  cmp -s "$FILES_DIR/arena_broker.py" /usr/local/libexec/holt/arena_broker.py || CHAT_BROKER_CHANGED=1
-  ensure_file "$FILES_DIR/arena_broker.py" /usr/local/libexec/holt/arena_broker.py root root 0644
+  local arena_broker_dest=${ARENA_BROKER_INSTALLED:-/usr/local/libexec/holt/arena_broker.py}
+  cmp -s "$FILES_DIR/arena_broker.py" "$arena_broker_dest" || CHAT_BROKER_CHANGED=1
+  ensure_file "$FILES_DIR/arena_broker.py" "$arena_broker_dest" root root 0644
   ensure_file "$REPO_ROOT/agent-runner/arena-runner.mjs" /usr/local/libexec/holt/arena-runner.mjs root root 0644
   cmp -s "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" || CHAT_BROKER_CHANGED=1
   ensure_file "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" root root 0755
@@ -743,6 +744,7 @@ step_holt_service() {
   local usage_changed=${USAGE_BROKER_CHANGED:-0}
   ensure_dir /opt/holt root root 755
   ensure_dir /opt/holt/app root root 755
+  ensure_dir /opt/holt/app/arena root holt 750
   refuse_symlink "$unit"
   cmp -s "$SYSTEMD_FILES_DIR/holt.service" "$unit" || reload=1
   ensure_file "$SYSTEMD_FILES_DIR/holt.service" "$unit" root root 0644

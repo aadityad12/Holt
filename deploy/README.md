@@ -15,15 +15,6 @@ up phone notifications.
 
 ## The two users
 
-Deploy the Arena task tree separately. The top directory must be private before
-copying the tree, including on upgrades from an existing installation.
-
-```bash
-sudo install -d -o root -g holt -m 0750 /opt/holt/app/arena
-sudo rsync -a --delete --chown=root:root --exclude /.git --exclude /arena/ ./ /opt/holt/app/
-sudo rsync -a --delete --chown=root:holt --chmod='D750,Fu=rwX,Fg=rX,Fo=' arena/ /opt/holt/app/arena/
-```
-
 | User    | Holds                                                                    | Cannot                                              |
 | ------- | ------------------------------------------------------------------------ | --------------------------------------------------- |
 | `holt`  | the Holt server and every token, in `/etc/holt` and `/var/lib/holt`      | write to `/home/agent`                              |

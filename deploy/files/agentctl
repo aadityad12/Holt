@@ -84,7 +84,7 @@ USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
     "agentctl workspace-status <owner/repo> | "
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> | "
-    "agentctl stop <name> | agentctl list | "
+    "agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "

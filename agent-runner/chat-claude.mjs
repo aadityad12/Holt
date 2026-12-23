@@ -529,8 +529,12 @@ export function createClaudeDriver(config, host) {
         host.arena.questions(Object.keys(answers).length);
         return;
       }
-      if (out?.type === "result" && String(out.terminal_reason).startsWith("aborted")) {
-        host.arena?.stopped();
+      if (
+        host.arena &&
+        out?.type === "result" &&
+        String(out.terminal_reason).startsWith("aborted")
+      ) {
+        host.arena.stopped();
       }
       // Every turn begins with this, also one the CLI starts by itself.
       if (out?.type === "system" && out.subtype === "init") turn = true;

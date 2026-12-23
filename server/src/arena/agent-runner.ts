@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, lstat, mkdir, readdir, rm } from "node:fs/promises";
-import { join, dirname, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { isSessionId } from "@holt/shared";
 import { type Providers, chatKind, chatLaunch } from "../sessions/providers.js";
 import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
 import type { StoredRecipe } from "./recipes.js";
 import type { ArenaRunResult, ArenaRunner } from "./runner.js";
-import { copyHiddenTests, createTaskWorkspace } from "./tasks.js";
+import { copyHiddenTests, createTaskWorkspace, loadArenaTask } from "./tasks.js";
 
 const CLI = "/opt/holt/agent-cli/bin";
 const CHECK_SECONDS = 60;
@@ -54,13 +55,6 @@ function recipeProblem(providers: Providers, recipe: StoredRecipe): string | nul
     return "Arena needs one provider name per installed CLI login";
   }
   if (recipe.model === "default") return "Arena recipes must identify a model";
-  const supported = provider.models?.find((model) => model.id === recipe.model);
-  if (provider.models !== undefined && supported === undefined) {
-    return "Recipe model is absent from the configured provider catalog";
-  }
-  if (recipe.effort && supported && !supported.supported_efforts.includes(recipe.effort)) {
-    return "Recipe effort is absent from the configured model catalog";
-  }
   if (recipe.helper_agents.length > 0 && tool === "codex") {
     return "Holt's managed Codex policy disables helper agents";
   }
@@ -72,14 +66,26 @@ function recipeProblem(providers: Providers, recipe: StoredRecipe): string | nul
       return "Helpers must use the parent CLI and provider account";
     if (["default", "inherit"].includes(helper.model)) return "Helpers must identify a model";
   }
+  for (const setup of [recipe, ...recipe.helper_agents]) {
+    const supported = provider.models?.find((model) => model.id === setup.model);
+    if (provider.models !== undefined && supported === undefined)
+      return "Recipe or helper model is absent from the configured provider catalog";
+    if (setup.effort && supported && !supported.supported_efforts.includes(setup.effort))
+      return "Recipe or helper effort is absent from the configured model catalog";
+  }
   const paths = new Set(recipe.skill_files.map((file) => file.path));
   for (const path of paths) {
     const parts = path.split("/");
     if (
       parts.length < 2 ||
       !/^[a-z0-9][a-z0-9_-]*$/.test(parts[0] ?? "") ||
+      parts[0] === "synced" ||
       !paths.has(`${parts[0]}/SKILL.md`) ||
-      parts.slice(1).some((_, index) => paths.has(parts.slice(0, index + 1).join("/")))
+      parts.some(
+        (part, index) =>
+          Buffer.byteLength(part) > 255 ||
+          (index < parts.length - 1 && paths.has(parts.slice(0, index + 1).join("/"))),
+      )
     )
       return "Skill files must belong to a named directory with a SKILL.md";
   }
@@ -115,7 +121,13 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
   const staging = options.stagingRoot ?? "/srv/holt/arena-input";
   const taskRoot = resolve(options.taskRoot ?? "/opt/holt/app/arena");
   const launch = options.launch ?? launchArena;
-  const unavailable = (recipe: StoredRecipe) => recipeProblem(options.providers, recipe);
+  const unavailable = (recipe: StoredRecipe) => {
+    const problem = recipeProblem(options.providers, recipe);
+    if (problem !== null || options.launch !== undefined) return problem;
+    if (!existsSync(join(CLI, recipe.tool))) return "The provider CLI is unavailable";
+    if (!existsSync("/usr/bin/bwrap")) return "Bubblewrap is unavailable";
+    return null;
+  };
   const cleanStaging = async () => {
     const info = await lstat(staging);
     if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o027) !== 0) {
@@ -162,14 +174,17 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
           throw new Error("Unavailable");
         }
         failure = "task_permissions";
-        if (dirname(dirname(task.dir)) !== taskRoot) throw new Error("Task outside private tree");
+        if (task.dir !== join(taskRoot, "tasks", task.id))
+          throw new Error("Task outside private tree");
         await trustedTree(taskRoot, process.getgid?.() ?? -1);
+        const current = await loadArenaTask(task.dir);
+        if (current.version !== task.version) throw new Error("Task version changed");
         failure = "start_failed";
         await mkdir(stage, { mode: 0o750 });
         owned = true;
         await chmod(stage, 0o2750);
         const starter = join(stage, "starter");
-        await createTaskWorkspace(task, starter);
+        await createTaskWorkspace(current, starter);
         await shareStarter(starter);
         if (signal.aborted) throw new Error("Aborted");
 
@@ -183,7 +198,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
         signal.addEventListener("abort", cancel, { once: true });
         ceiling = setTimeout(
           cancel,
-          (task.manifest.time_limit_seconds + CHECK_SECONDS + 45) * 1000,
+          (current.manifest.time_limit_seconds + CHECK_SECONDS + 90) * 1000,
         );
         ceiling.unref();
         if (signal.aborted) cancel();
@@ -192,7 +207,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
           tool: recipe.tool,
           model: recipe.model,
           effort: recipe.effort ?? null,
-          instructions: task.instructions,
+          instructions: current.instructions,
           prompt: recipe.prompt ?? "",
           skills: recipe.skill_files,
           helpers: recipe.helper_agents.map((helper) => ({
@@ -202,7 +217,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
             effort: helper.effort ?? null,
             prompt: helper.prompt ?? helper.role ?? helper.name,
           })),
-          seconds: task.manifest.time_limit_seconds,
+          seconds: current.manifest.time_limit_seconds,
         });
 
         let ended: "finished" | "timed_out" | undefined;
@@ -213,6 +228,14 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
           else if (event.type === "stop") result.stops += 1;
           else if (event.type === "failed") {
             failure = ended === undefined ? "agent_failed" : "check_failed";
+            if (
+              "reason" in event &&
+              (event.reason === "login_unavailable" ||
+                event.reason === "login_too_close_to_expiry" ||
+                event.reason === "sandbox_unavailable" ||
+                event.reason === "hidden_tests")
+            )
+              failure = event.reason;
             break;
           } else if (
             (event.type === "finished" || event.type === "timed_out") &&
@@ -224,10 +247,12 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
             const hidden = join(stage, "hidden");
             await mkdir(hidden, { mode: 0o750 });
             await chmod(hidden, 0o2750);
-            await copyHiddenTests(task, hidden);
+            const gradingTask = await loadArenaTask(current.dir);
+            if (gradingTask.version !== current.version) throw new Error("Task version changed");
+            await copyHiddenTests(gradingTask, hidden);
             await shareStarter(hidden);
             failure = "check_failed";
-            publish({ check: task.manifest.check_command, seconds: CHECK_SECONDS });
+            publish({ check: current.manifest.check_command, seconds: CHECK_SECONDS });
           } else if (
             event.type === "check" &&
             ended !== undefined &&

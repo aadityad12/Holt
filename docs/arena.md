@@ -1,6 +1,6 @@
-# Arena: Setup Recipes and Task Format
+# Arena
 
-Arena compares agent setups head to head on fixed tasks. This document describes what is currently built in the repository: setup recipes, the task folder format, workspace copying and hidden-test injection, and the starter bulk-implementation tasks.
+Arena compares agent setups head to head on fixed tasks. The single-run runner takes a stored recipe and a versioned task, executes one unattended turn, and returns its outcome, question and stop counts, and check result. Match scheduling and API integration are separate.
 
 ## Setup recipes (`server/src/arena/recipes.ts`)
 
@@ -21,8 +21,8 @@ Recipes are validated with strict Zod schemas (`z.strictObject`), so unknown fie
   "prompt": "Plan the modules before editing files.",
   "skill_files": [
     {
-      "path": "skills/orchestrate.md",
-      "content": "# Orchestrate\nKeep changes focused and run tests.\n"
+      "path": "orchestrate/SKILL.md",
+      "content": "---\nname: orchestrate\ndescription: Plan and delegate implementation.\n---\nKeep changes focused and run tests.\n"
     }
   ],
   "helper_agents": [
@@ -124,6 +124,49 @@ Two copy functions manage run workspaces:
 
 1. `createTaskWorkspace(task, destDir)` copies only `starting-point/` into a fresh empty directory (never `hidden-tests/`, `task.json`, `instructions.md`, or any reference solution), preserving executable bits. It then initializes a git repository on branch `main` and creates the initial commit with a fixed identity (`Holt Arena <arena@holt.local>`) and date (`2025-01-01T00:00:00Z`) using `GIT_CONFIG_NOSYSTEM=1` and `GIT_CONFIG_GLOBAL=/dev/null`, so the initial commit SHA is reproducible across machines.
 2. `copyHiddenTests(task, workspaceDir)` copies `hidden-tests/` into a finished workspace after a run ends. Because the finished workspace was written by an untrusted agent, every path component is opened one step at a time through `/proc/self/fd/<dirFd>/<name>` with `O_NOFOLLOW`. It pre-checks every target path before writing and refuses if the workspace root or any intermediate directory is a symlink or non-directory, or if any leaf destination is a symlink, directory, special file, or hard link (`nlink > 1`). If the agent pre-created a plain regular file (`nlink === 1`) at a hidden-test path, it is safely unlinked inside the pinned directory handle and recreated with `O_CREAT | O_EXCL | O_NOFOLLOW`.
+
+## Running and grading
+
+The runner resolves `provider_account` to a configured provider name and uses the installed Claude Code or Codex CLI with that tool's `agent` OAuth login. Configure one provider name per installed CLI login. The recipe sets the model and effort and appends its prompt to the task instructions. Skill paths are relative to the CLI's personal skills directory, so each skill has a named folder with a `SKILL.md` and optional supporting files. Claude Code reads these from `~/.claude/skills` and receives the helper definitions in a JSON file via `--agents`. Codex reads skills from `~/.agents/skills`. The runner refuses Codex recipes with helpers because Holt's managed chat policy disables Codex multi-agent tools. Claude helpers use the parent provider account. Claude records helper usage under `projects/-workspace/<session-id>/subagents/`. The usage collector reads those files and Codex's dated session rollouts from the directory for that run.
+
+Holt stages the deterministic starting point and sends the recipe through `agentctl arena-run <session-id>` to the chat broker. The broker copies the starter as `agent`, then uses bubblewrap to give the run a private mount namespace, PID namespace, home, and temporary directory. The CLI sees its own logs and keeps the normal draft guard and permission policy. Arena refuses approval requests, answers every supported user-input question with “Use your best judgment and continue with the task as written.”, and records answered questions, refused approvals, CLI interruptions, and deadlines. Claude Code retains network access. Codex's app server retains provider access and its command sandbox continues to restrict network access.
+
+The run uses an access-only snapshot of the file-backed OAuth login. Codex 0.172.0 saves `auth.json` by atomic rename. Claude Code 2.1.332 can remove its credential file during logout, which was checked with a fake login. Arena does not rely on either CLI's refresh write behavior. The snapshot omits the real refresh grant and the live login directory stays outside the sandbox. An unreadable or unsupported login produces `login_unavailable`. Arena refuses with `login_too_close_to_expiry` unless the access token has more than the run time limit plus ten minutes remaining. Renew through the ordinary CLI login when needed. The provider can still revoke an access token during a run.
+
+When the run's PID namespace has ended, Holt stages the hidden tests and the broker installs them with `copyHiddenTests`. Grading starts in a fresh namespace with a read-only workspace, a clean home and temporary directory, and no network, CLI login, or run logs. Check commands resolve from `/usr/bin` and receive a fixed environment with Git hooks and fsmonitor disabled. Checks have up to 60 seconds and can use `/tmp` for files they need to write. Output goes to `/dev/null`. The result comes from the check's exit status. Write check code with the assumption that any candidate code imported into its process shares that process's authority.
+
+Install the task tree with the private permissions in [Operations](operations.md#install), including on upgrades. The runner refuses a task tree with unsafe ownership or permissions. The starter tasks, hidden tests, and reference solutions are public on GitHub, and a network-capable setup could look them up. The isolation covers local filesystem and PID visibility between Arena runs. Host processes already running under `agent` can still access agent-owned files outside these namespaces. The working sandbox shares host networking, and the runs share host resources. Local namespaces cannot prevent deliberate communication over the network, resource contention, or tampering by a host process with the same UID. The broker removes scratch files after every run and sweeps abandoned scratch on restart. Per-run usage logs are kept for collection and pruned on broker startup after seven days.
+
+### Installed runner smoke test
+
+Deploy and provision using the install steps, then restart `holt-chat`, `holt-usage` and `holt` to apply their unit changes. Run `deploy/verify-boundary.sh` on the host. With no Arena runs active, the following runs one S task with each installed CLI through the chat broker and spends provider usage. Substitute a model offered by the account if needed. A fresh login may be required.
+
+```bash
+sudo systemd-run --quiet --wait --pipe --collect -p User=holt -p SupplementaryGroups=agent \
+  /usr/bin/node --input-type=module - <<'JS'
+import { randomBytes } from "node:crypto";
+import { createArenaAgentRunner } from "/opt/holt/app/server/dist/arena/agent-runner.js";
+import { loadArenaTask } from "/opt/holt/app/server/dist/arena/tasks.js";
+const tools = ["claude", "codex"];
+const providers = new Map(tools.map((name) => [name, {
+  name, argv: [name], prompt: "", supportsReadOnly: false, readOnlyArgs: [],
+}]));
+const runner = createArenaAgentRunner({ providers });
+const task = await loadArenaTask("/opt/holt/app/arena/tasks/s-env-template");
+for (const tool of tools) {
+  const sessionId = "holt-" + randomBytes(4).toString("hex");
+  const recipe = {
+    tool, provider_account: tool, model: tool === "claude" ? "opus" : "gpt-5.4",
+    prompt: tool === "claude" ? "Delegate the implementation to the coder helper." : "",
+    skill_files: [],
+    helper_agents: tool === "claude" ? [{ name: "coder", model: "haiku", role: "Implement the task" }] : [],
+  };
+  console.log(sessionId, await runner.run({ sessionId, task, recipe }, new AbortController().signal));
+}
+JS
+```
+
+For each printed session ID, drop the `holt-` prefix and read the usage counters with `sudo -u holt sudo -n -u agent /usr/local/libexec/holt/agentctl usage-read <id8> ''`. Check for records for both runs and a Haiku record for the delegated Claude turn. Confirm an ordinary chat with each CLI still signs in and runs after the smoke test.
 
 ## Starter tasks
 

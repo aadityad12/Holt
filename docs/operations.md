@@ -93,7 +93,8 @@ Run these from a checkout of the repository on the mini PC.
 3. Build the app and copy it into place. The copy belongs to root, so the
    `holt` user cannot modify its own code (`pnpm install` also compiles the
    native `node-pty` C++ addon, which needs `build-essential` and `python3` from
-   step 1):
+   step 1). Copy the Arena tree separately to keep hidden tests and reference
+   solutions readable only by root and group `holt`, including on upgrades.
 
    ```bash
    pnpm install --frozen-lockfile

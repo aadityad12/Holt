@@ -8,14 +8,13 @@ const ANSWER = "Use your best judgment and continue with the task as written.";
 const REFUSAL = "Arena does not approve permission requests.";
 const CLI = "/opt/holt/agent-cli/bin";
 
-/** @param {{tool: "claude" | "codex", model: string, effort: string | null, instructions: string, prompt: string, helpers: unknown[]}} request */
+/** @param {{tool: "claude" | "codex", model: string, effort: string | null, instructions: string, prompt: string, helpers: boolean}} request */
 export async function runArena(request, cli = CLI) {
   const event = (name) => writeSync(1, `${name}\n`);
   let finish;
   const done = new Promise((resolve) => {
     finish = resolve;
   });
-  let failed = false;
   const config = {
     command: join(cli, request.tool),
     mode: "draft",
@@ -27,9 +26,9 @@ export async function runArena(request, cli = CLI) {
             "--strict-mcp-config",
             "--mcp-config",
             '{"mcpServers":{}}',
-            ...(request.helpers.length === 0
-              ? []
-              : ["--agents", join(process.env.HOME ?? "/home/agent", ".claude/arena-agents.json")]),
+            ...(request.helpers
+              ? ["--agents", join(process.env.HOME ?? "/home/agent", ".claude/arena-agents.json")]
+              : []),
           ]
         : [],
     env: {},
@@ -45,8 +44,8 @@ export async function runArena(request, cli = CLI) {
     },
     gone: () => finish(false),
     emit(message) {
-      if (message.type === "error") failed = true;
-      if (message.type === "result") finish(!failed);
+      if (message.type === "error") finish(false);
+      if (message.type === "result") finish(true);
       if (message.type === "permission_request") {
         event("stop");
         driver.handle({

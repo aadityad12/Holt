@@ -904,7 +904,11 @@ export function createCodexDriver(config, host, paths = {}) {
       // This one request only: never for the session, never a rule.
       send({ id: request.rpcId, result: { decision: msg.allow === true ? "accept" : "decline" } });
       if (msg.allow !== true && typeof msg.message === "string" && msg.message !== "")
-        steer(`The owner refused that and said: ${msg.message.slice(0, 500)}`);
+        steer(
+          host.arena
+            ? msg.message
+            : `The owner refused that and said: ${msg.message.slice(0, 500)}`,
+        );
       emit({ type: "status", state: "working" });
     }
   };
