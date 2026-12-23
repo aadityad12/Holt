@@ -36,7 +36,7 @@ function providerArgs(args) {
         typeof arg === "string" &&
         (index % 2 === 0
           ? arg === "--model" || arg === "--effort"
-          : /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(arg)),
+          : /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}(?:\[1m\])?$/.test(arg)),
     )
   );
 }
