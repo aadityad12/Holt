@@ -149,7 +149,8 @@ describe("where a new chat starts", () => {
     );
   });
 
-  it.each(["pair", "own"])("keeps the limits of a `%s` project at Full access", async (mode) => {
+  it("keeps the limits of an `own` project at Full access", async () => {
+    const mode = "own";
     await withSessions(async (s) => {
       s.scout.modes.set("me/app", [mode]);
       const b = boot(s);
@@ -169,22 +170,23 @@ describe("where a new chat starts", () => {
     });
   });
 
-  it("keeps the limits of a Scout pick", async () => {
+  it.each(["draft", "pair"])("lets the owner give a `%s` pick Full access", async (mode) => {
     await withSessions(async (s) => {
-      s.addItem(KEY, { mode: "draft" });
+      s.addItem(KEY, { mode });
       const b = boot(s);
       const started = await b.manager.start({ key: KEY, provider: "claude", kind: "chat" }, OWNER);
       if (!started.ok) throw new Error(started.error);
-      expect(started.session.permission).toBe("edit");
-      expect(b.launcher.last.config.permission).toBe("edit");
       const { id } = started.session;
-      expect(b.chat.setPermission(id, "full", BY)).toMatchObject({
-        ok: false,
-        status: 409,
-        error: expect.stringContaining("Scout pick") as string,
-      });
-      expect(b.launcher.last.sent("set_permission")).toEqual([]);
-      expect(b.chat.setPermission(id, "read", BY)).toMatchObject({ ok: true });
+      if (mode === "pair") await b.manager.attachViewer(id, "phone");
+      // It is never the start, only a choice.
+      expect(started.session.permission).toBe("edit");
+      expect(b.launcher.last.config).toMatchObject({ mode, permission: "edit" });
+      expect(b.chat.setPermission(id, "full", BY)).toMatchObject({ ok: true });
+      expect(b.launcher.last.sent("set_permission")).toEqual([
+        { type: "set_permission", level: "full" },
+      ]);
+      confirm(b.launcher.last);
+      expect(b.kept(id)).toBe("full");
     });
   });
 });

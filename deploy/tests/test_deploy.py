@@ -6608,14 +6608,15 @@ class ChatRunnerTest(unittest.TestCase):
         self.assertEqual(argv[argv.index("--permission-prompt-tool") + 1], "stdio")
         self.assertNotIn("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit", argv)
 
-    def test_a_missing_or_unknown_level_is_read_only_and_full_access_needs_a_draft(self) -> None:
+    def test_a_missing_or_unknown_level_is_read_only_and_own_never_has_full_access(self) -> None:
         for mode, permission, applied, cli_mode in [
             ("draft", None, "read", "manual"),
             ("draft", "bypassPermissions", "read", "manual"),
             ("draft", "read", "read", "manual"),
             ("draft", "edit", "edit", "acceptEdits"),
-            ("draft", "full", "edit", "acceptEdits"),
-            ("pair", "full", "edit", "manual"),
+            ("draft", "full", "full", "acceptEdits"),
+            ("pair", "edit", "edit", "manual"),
+            ("pair", "full", "full", "acceptEdits"),
             ("own", "full", "edit", "manual"),
         ]:
             with self.subTest(mode=mode, permission=permission):

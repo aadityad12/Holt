@@ -25,20 +25,13 @@ export function isLooser(a: ChatPermission, b: ChatPermission): boolean {
 }
 
 /**
- * Why a chat may not have Full access, or undefined. A Scout pick and a project whose rules
- * are `pair` or `own` keep the limits they have: a level only ever tightens those.
+ * Why a chat may not have Full access, or undefined. Where the rules are `own` the agent may
+ * not write code at all, and no level lifts that. Everywhere else, Scout picks included, the
+ * owner may choose it.
  */
-export function fullAccessProblem(chat: {
-  /** The Scout pick it is about, if any. */
-  key?: string | null | undefined;
-  mode: SessionMode;
-}): string | undefined {
-  if (chat.mode === "pair")
-    return "Not available: this project works in pair mode, so the agent asks you before each step.";
+export function fullAccessProblem(chat: { mode: SessionMode }): string | undefined {
   if (chat.mode === "own")
     return "Not available: you write the code in this project, so the agent may not change files.";
-  if (typeof chat.key === "string")
-    return "Not available: chats about a Scout pick keep the limits of the pick.";
   return undefined;
 }
 

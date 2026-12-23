@@ -59,9 +59,11 @@ function withoutFlag(args, flag) {
 /** Every tool call is put to the driver before it runs; `matcher` left out means all of them. */
 const HOOKS = { PreToolUse: [{ hookCallbackIds: ["holt-level"], timeout: 60 }] };
 
-/** The CLI's own mode. Never `bypassPermissions`, `auto` or `dontAsk`: every ask must reach Holt. */
+/** The CLI's own mode: `pair` asks about each edit until the owner gives Full access. Never `bypassPermissions`, `auto` or `dontAsk`: every ask must reach Holt. */
 export const permissionModeOf = (mode, level) =>
-  mode === "draft" && level !== "read" ? "acceptEdits" : "manual";
+  (mode === "draft" && level !== "read") || (mode === "pair" && level === "full")
+    ? "acceptEdits"
+    : "manual";
 
 /**
  * The claude arguments of a mode and a permission level. All of them ask the host (Holt, and

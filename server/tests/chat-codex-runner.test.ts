@@ -326,12 +326,19 @@ describe("the codex driver", () => {
     });
   });
 
-  it("does not loosen a pair project at Full access", async () => {
-    const { made, of } = driver("pair", {}, undefined, "full");
+  it("gives a pair chat Full access, and says when taking it back waits for the next reply", async () => {
+    const { dir, made, of } = driver("pair", {}, undefined, "full");
     await made.start({ announce: true });
-    made.handle({ type: "user_message", text: "run make test" });
+    made.handle({ type: "user_message", text: "run make test ;; npm publish" });
     await until(() => of("permission_request").length === 1);
-    expect(made.setPermission("full")).toEqual({ level: "edit", queued: false });
+    expect(of("permission_request")[0]).toMatchObject({ command: "npm publish" });
+    expect(received(dir).find((m) => m["method"] === "turn/start")?.["params"]).toMatchObject({
+      approvalPolicy: "on-request",
+      sandboxPolicy: { type: "workspaceWrite", networkAccess: false },
+    });
+    // The policy of a running turn cannot change, so the page must not claim it did.
+    expect(made.setPermission("edit")).toEqual({ level: "edit", queued: true });
+    expect(made.setPermission("full")).toEqual({ level: "full", queued: false });
   });
 
   it("switches down in the middle of a turn: refuses at once, changes the sandbox with the next", async () => {

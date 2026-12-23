@@ -171,13 +171,13 @@ test("chooses and switches a chat's permission by keyboard at 390px", async ({ p
   await expectNoHorizontalScroll(page);
 });
 
-test("says why a pair project has no Full access", async ({ page }) => {
+test("says why an own project has no Full access", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  const { sent } = await mockChat(page, { mode: "pair" });
+  const { sent } = await mockChat(page, { mode: "own" });
   await page.goto(`/work/${ID}/chat`);
   await control(page).click();
   const full = page.getByRole("option", { name: /^Full access/ });
-  await expect(full).toContainText("this project works in pair mode");
+  await expect(full).toContainText("you write the code in this project");
   await expect(full).toHaveAttribute("aria-disabled", "true");
   await full.click({ force: true });
   expect(sent.levels).toEqual([]);
