@@ -21,7 +21,7 @@
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
 import { argsProblem, createClaudeDriver } from "./chat-claude.mjs";
-import { kindOf, MODES, plain, validateChoice } from "./chat-common.mjs";
+import { kindOf, MODES, plain, validateChoice, validAttachmentsDir } from "./chat-common.mjs";
 import { createCodexDriver } from "./chat-codex.mjs";
 
 export { buildArgs, mapLine, parseCliModels, toClaude } from "./chat-claude.mjs";
@@ -130,6 +130,7 @@ function main() {
     const next = {
       mode: config.mode,
       general: config.general,
+      ...(config.attachmentsDir === undefined ? {} : { attachmentsDir: config.attachmentsDir }),
       env: config.env,
       provider: msg.provider,
       command: msg.launch?.command,
@@ -217,6 +218,12 @@ function main() {
     }
     if (msg !== null && typeof msg === "object") {
       msg.general = process.env.HOLT_GENERAL_CHAT === "1";
+      const attachmentsDir = validAttachmentsDir(
+        process.env.HOLT_ATTACHMENTS_DIR,
+        process.env.HOLT_SESSION_ID,
+      );
+      if (attachmentsDir !== undefined) msg.attachmentsDir = attachmentsDir;
+      else delete msg.attachmentsDir;
     }
     const why = refusal(msg);
     if (why !== undefined) die(why);

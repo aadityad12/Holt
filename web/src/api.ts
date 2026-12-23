@@ -13,6 +13,7 @@ import {
   approvalsResponseSchema,
   chatModelsResponseSchema,
   cleanupResponseSchema,
+  deleteAttachmentResponseSchema,
   evaluationsResponseSchema,
   experimentResponseSchema,
   experimentsResponseSchema,
@@ -29,10 +30,12 @@ import {
   runsResponseSchema,
   scoutItemResponseSchema,
   scoutSummaryResponseSchema,
+  sendChatMessageResponseSchema,
   sessionResponseSchema,
   sessionsResponseSchema,
   statusResponseSchema,
   transcriptResponseSchema,
+  uploadAttachmentResponseSchema,
   usageByKeyResponseSchema,
   usageDevicesResponseSchema,
   usageResponseSchema,
@@ -57,6 +60,7 @@ import {
   type CleanupResponse,
   type CreateExperimentRequest,
   type DecideApprovalRequest,
+  type DeleteAttachmentResponse,
   type EvaluationsResponse,
   type ExperimentResponse,
   type ExperimentsResponse,
@@ -75,11 +79,14 @@ import {
   type RunsResponse,
   type ScoutItemResponse,
   type ScoutSummaryResponse,
+  type SendChatMessageRequest,
+  type SendChatMessageResponse,
   type SessionResponse,
   type SessionsResponse,
   type StartGeneralChatRequest,
   type StatusResponse,
   type TranscriptResponse,
+  type UploadAttachmentResponse,
   type UsageByKeyResponse,
   type UsageDevicesResponse,
   type UsageResponse,
@@ -471,6 +478,76 @@ export async function putChatPreferences(
     method: "PUT",
     json: choice,
     schema: chatModelsResponseSchema,
+    ...options,
+  });
+}
+
+export async function uploadChatAttachment(
+  file: File,
+  options: FetchStatusOptions & { sessionId?: string } = {},
+): Promise<UploadAttachmentResponse> {
+  const fetchImpl = options.fetchFn ?? fetch;
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/octet-stream",
+    "X-Attachment-Name": encodeURIComponent(file.name || "attachment"),
+  };
+  if (options.sessionId !== undefined) {
+    headers["X-Attachment-Session"] = options.sessionId;
+  }
+  const init: RequestInit = {
+    method: "POST",
+    credentials: "same-origin",
+    headers,
+    body: file,
+  };
+  if (options.signal !== undefined) {
+    init.signal = options.signal;
+  }
+  const response = await fetchImpl("/api/chat/attachments", init);
+  if (response.status === 401) {
+    (options.onUnauthorized ?? redirectToPair)();
+    throw new UnauthorizedError();
+  }
+  if (!response.ok) {
+    let detail: string | undefined;
+    let errorBody: unknown;
+    try {
+      errorBody = await response.json();
+      if (typeof errorBody === "object" && errorBody !== null) {
+        const { error } = errorBody as Record<string, unknown>;
+        if (typeof error === "string") detail = error;
+      }
+    } catch {
+      // Ignore non-JSON error responses.
+    }
+    throw new ApiResponseError(response.status, detail, [], errorBody);
+  }
+  const data: unknown = await response.json();
+  return uploadAttachmentResponseSchema.parse(data);
+}
+
+export async function deleteChatAttachment(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<DeleteAttachmentResponse> {
+  return apiRequest(`/api/chat/attachments/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    json: {},
+    schema: deleteAttachmentResponseSchema,
+    ...options,
+  });
+}
+
+export async function postChatMessage(
+  sessionId: string,
+  body: SendChatMessageRequest,
+  options: FetchStatusOptions = {},
+): Promise<SendChatMessageResponse> {
+  return apiRequest(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
+    method: "POST",
+    json: body,
+    schema: sendChatMessageResponseSchema,
     ...options,
   });
 }

@@ -41,6 +41,7 @@ export function CleanupConfirm({
   const [confirmKey, setConfirmKey] = useState("");
   const [asked, setAsked] = useState<Asked | null>(null);
   const forceReady = confirmKey === itemKey && itemKey !== "";
+  const confirmAttachments = error === "confirm deletion of the attached files for this chat";
 
   return (
     <div className="card cleanup-card">
@@ -159,7 +160,21 @@ export function CleanupConfirm({
           Force clean up
         </button>
       </form>
-      {error !== undefined && error !== "" ? (
+      {confirmAttachments ? (
+        <div className="cleanup-actions" role="group" aria-label="Confirm attachment deletion">
+          <p role="alert" className="error-text">
+            This chat has attached files. Cleaning up will permanently delete them.
+          </p>
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => onCleanup({ ...annotations, deleteFiles: true })}
+          >
+            Delete attached files and clean up
+          </button>
+        </div>
+      ) : error !== undefined && error !== "" ? (
         <p className="error-text" role="alert">
           {error}
         </p>

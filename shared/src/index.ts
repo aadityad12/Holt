@@ -207,6 +207,7 @@ export {
   isChatEffort,
   isSafeModelName,
   permissionCancelledSchema,
+  sendChatMessageRequestSchema,
   storedChatEventSchema,
   truncateUtf8,
   type ChatClientMessage,
@@ -220,8 +221,10 @@ export {
   type ChatProviderModelsDto,
   type ChatServerMessage,
   type PermissionCancelled,
+  type SendChatMessageRequest,
   type StoredChatEvent,
 } from "./events.js";
+export * from "./attachments.js";
 
 export {
   publishErrorSchema,

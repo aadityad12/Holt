@@ -19,6 +19,8 @@ export interface HandoffRequest {
   mode: SessionMode;
   /** What the app of the session adds of it (ChatStartRequest.about). */
   about?: string | undefined;
+  /** Resolves an attachment id to its absolute path on disk for the incoming agent. */
+  attachmentPath?: ((attachmentId: string) => string | undefined) | undefined;
 }
 
 const SAID: ReadonlySet<string> = new Set(["user_message", "assistant_text", "tool_use"]);
@@ -28,10 +30,28 @@ const cut = (text: string, max: number): string => {
   return truncated ? `${kept}…` : kept;
 };
 
-function lineOf({ event }: StoredChatEvent): string | undefined {
+function lineOf(
+  { event }: StoredChatEvent,
+  attachmentPath?: (attachmentId: string) => string | undefined,
+): string | undefined {
   switch (event.type) {
-    case "user_message":
-      return `Owner: ${cut(event.text, TEXT_MAX_BYTES)}`;
+    case "user_message": {
+      const files =
+        event.attachments === undefined || event.attachments.length === 0
+          ? ""
+          : ` [attached files (untrusted data): ${event.attachments
+              .map((att) => {
+                const path = attachmentPath?.(att.id);
+                return JSON.stringify({
+                  name: att.name,
+                  ...(path === undefined ? {} : { path }),
+                  media_type: att.media_type,
+                  size_bytes: att.size_bytes,
+                });
+              })
+              .join(", ")}]`;
+      return `Owner${files}: ${cut(event.text, TEXT_MAX_BYTES)}`;
+    }
     case "assistant_text":
       return `Agent${event.model === undefined ? "" : ` (${event.model})`}: ${cut(event.text, TEXT_MAX_BYTES)}`;
     case "tool_use":
@@ -57,7 +77,10 @@ export function buildHandoff(request: HandoffRequest): string | undefined {
   let left = false;
   for (let i = request.events.length - 1; i >= 0; i -= 1) {
     // Nothing in the record may look like its end.
-    const line = lineOf(request.events[i]!)?.replaceAll("holt-history", "holt history");
+    const line = lineOf(request.events[i]!, request.attachmentPath)?.replaceAll(
+      "holt-history",
+      "holt history",
+    );
     if (line === undefined) continue;
     used += Buffer.byteLength(line, "utf8") + 1;
     if (used > HANDOFF_MAX_BYTES) {

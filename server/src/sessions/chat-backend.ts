@@ -1,4 +1,5 @@
 import type { ChatEffort, SessionMode } from "@holt/shared";
+import type { StoredAttachmentRecord } from "../chat/attachments.js";
 import type { TmuxSessionInfo } from "./runner.js";
 
 /** What the session manager gives the chat to start the runner of a session. */
@@ -20,6 +21,8 @@ export interface ChatStartRequest {
   effort?: ChatEffort | null;
   /** First prompt sent once automatically when the runner becomes ready. */
   initialPrompt?: string;
+  /** Stored attachments already on disk for the opening message of a general chat. */
+  initialAttachments?: readonly StoredAttachmentRecord[];
   /** The opening is a user message already recorded in this general chat. */
   general?: true;
   /** Short note shown in the log for the automatic start turn. */

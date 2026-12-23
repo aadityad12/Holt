@@ -28,6 +28,8 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/srv/agent/`                                | `root`       | `0755` | only `root` can change it; outside `/srv/holt` so the agent guard allows tool calls here                  |
 | `/srv/agent/oss-contrib/`                    | `agent`      | `2770` | the shared clones, group `contrib`, see [Workspaces](#workspaces)                                         |
 | `/srv/agent/briefings/`                      | `holt:agent` | `2750` | exported briefings of agent sessions, see [Agent sessions](#agent-sessions)                               |
+| `/srv/agent/chat-attachments/`               | `agent`      | `0700` | per-chat uploaded attachments (outside the working directory), see [Chat sessions](#chat-sessions)        |
+| `/var/lib/holt/uploads/`                     | `holt`       | `0700` | staged uploads before a chat message is sent (swept after 24 hours)                                       |
 | `/srv/holt/tmux/`                            | `agent`      | `0700` | the tmux socket of the agent sessions, see [Agent sessions](#agent-sessions)                              |
 | `/srv/holt/transcripts/`                     | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                                 |
 | `/var/lib/holt/archive/`                     | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                                    |
@@ -2488,8 +2490,27 @@ never retries the provider turn. A crash between the claim and CLI receipt can
 interrupt the opening before the provider receives it.
 
 To upgrade, install the new build, run `sudo deploy/provision.sh`, then restart
-`holt-chat.service` and `holt.service`. Provision installs the updated broker and
-creates the workspace root. Holt applies migration 0021 on startup.
+`holt-chat.service` and `holt.service`. Provision installs the updated broker,
+`agentctl`, and runner, updates `holt-chat.service` (`ReadWritePaths`), and
+creates `/srv/agent/chat-attachments` and `/var/lib/holt/uploads`. Holt applies
+migration 0022 (`chat_attachments`) on startup.
+
+**Attachments.** Owners can attach PDFs, raster images (PNG, JPEG, GIF, WebP)
+and UTF-8 text files when starting a new chat or sending a message in an active
+chat (picker, paste, or drag-and-drop). Limits are 25 MiB per file, 10 files per
+message and 100 MiB per chat. Uploads stream to `/var/lib/holt/uploads` (`0700`
+`holt`) and are moved across the broker (`agentctl chat-attachment put`) into
+`/srv/agent/chat-attachments/<session-id>` (`0700` `agent`, files `0400`, named
+`att_<id>.<ext>`) before the message or new chat is sent, keeping repository
+working trees clean. Unsent staged uploads are removed automatically after 24
+hours. Claude Code (`draft` mode) receives narrow read-only permission
+`Read(//srv/agent/chat-attachments/<session-id>/**)`; Codex reads the directory
+under its read-only sandbox and also receives validated raster images as
+`localImage` inputs. Downloads (`GET /api/chat/attachments/:id`) always serve
+`Content-Disposition: attachment` and `Content-Security-Policy: default-src 'none'; sandbox`.
+Archiving or cleaning up a chat removes its attachments through the broker after
+the same file-deletion confirmation used for workspace files; archived
+transcripts list attached file names and sizes.
 
 A pick's main button opens a chat page (`/work/<id>/chat`); **Open in terminal** starts the same work in tmux instead, and a pick that already has a session opens it. A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat page. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI (streaming JSON) or Codex CLI (`codex app-server`, see [Codex chats](#codex-chats)) and translates its output into the same structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). When the agent asks before it acts, the owner answers from the phone: see [Phone approvals](#phone-approvals).
 

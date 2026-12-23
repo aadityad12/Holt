@@ -87,7 +87,8 @@ USAGE = (
     "usage: agentctl ping | agentctl clone <owner/repo> | "
     "agentctl workspace-status <owner/repo> | "
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> | "
-    "agentctl chat-cleanup <name> [--delete-files] | agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
+    "agentctl chat-cleanup <name> [--delete-files] | "
+    "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
@@ -2474,6 +2475,89 @@ def cmd_usage_read(args: list[str], runner, root: str) -> int:
     return 0
 
 
+ATTACHMENT_FILE = re.compile(r"att_[0-9a-f]{24}\.[a-z0-9]{1,10}")
+MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024
+
+
+def cmd_chat_attachment(args: list[str], runner, root: str) -> int:
+    if len(args) < 2:
+        return fail("chat-attachment takes put|get|cleanup <name> ...")
+    action = args[0]
+    try:
+        name = session_name(args[1])
+    except ArgumentError as error:
+        return fail(str(error))
+    if action == "put":
+        if len(args) != 4 or not ATTACHMENT_FILE.fullmatch(args[2]) or not re.fullmatch(r"[1-9][0-9]{0,8}", args[3]):
+            return fail("chat-attachment put takes <name> <file> <size>")
+        filename, size = args[2], int(args[3])
+        if size > MAX_ATTACHMENT_BYTES:
+            return fail("attachment exceeds maximum size")
+        set_no_new_privs()
+        with chat_socket() as sock:
+            sock.settimeout(60)
+            header = {"session_id": name, "put_attachment": filename, "size": size}
+            sock.sendall((json.dumps(header) + "\n").encode())
+            remaining = size
+            while remaining > 0:
+                chunk = sys.stdin.buffer.read(min(65536, remaining))
+                if not chunk:
+                    raise Failure("attachment input ended early")
+                sock.sendall(chunk)
+                remaining -= len(chunk)
+            with sock.makefile("rb") as response:
+                result = response.readline(64)
+        if result not in (b"stored\n", b"exists\n"):
+            raise Failure("chat attachment upload failed")
+        print(result.decode().strip())
+        return 0
+    if action == "get":
+        if len(args) != 3 or not ATTACHMENT_FILE.fullmatch(args[2]):
+            return fail("chat-attachment get takes <name> <file>")
+        filename = args[2]
+        set_no_new_privs()
+        with chat_socket() as sock:
+            sock.settimeout(60)
+            header = {"session_id": name, "get_attachment": filename}
+            sock.sendall((json.dumps(header) + "\n").encode())
+            with sock.makefile("rb") as response:
+                line = response.readline(256)
+                if not line:
+                    raise Failure("chat attachment read failed")
+                meta = json.loads(line.decode("utf-8"))
+                if meta.get("ok") is not True:
+                    if meta.get("error") == "not_found":
+                        return NOT_FOUND
+                    raise Failure("chat attachment read failed")
+                size = meta.get("size")
+                if type(size) is not int or size < 1 or size > MAX_ATTACHMENT_BYTES:
+                    raise Failure("chat attachment size invalid")
+                remaining = size
+                while remaining > 0:
+                    chunk = response.read(min(65536, remaining))
+                    if not chunk:
+                        raise Failure("chat attachment stream ended early")
+                    sys.stdout.buffer.write(chunk)
+                    remaining -= len(chunk)
+                sys.stdout.buffer.flush()
+        return 0
+    if action == "cleanup":
+        if len(args) not in (2, 3) or (len(args) == 3 and args[2] != "--delete-files"):
+            return fail("chat-attachment cleanup takes <name> [--delete-files]")
+        set_no_new_privs()
+        with chat_socket() as sock:
+            sock.settimeout(25)
+            header = {"session_id": name, "delete_attachments": len(args) == 3}
+            sock.sendall((json.dumps(header) + "\n").encode())
+            with sock.makefile("rb") as response:
+                result = response.readline(64)
+        if result not in (b"deleted\n", b"has_files\n", b"busy\n"):
+            raise Failure("chat attachment cleanup failed")
+        print(result.decode().strip())
+        return 0
+    return fail("chat-attachment action must be put, get or cleanup")
+
+
 COMMANDS = {
     "ping": cmd_ping,
     "clone": cmd_clone,
@@ -2481,6 +2565,7 @@ COMMANDS = {
     "start": cmd_start,
     "chat-start": cmd_chat_start,
     "chat-cleanup": cmd_chat_cleanup,
+    "chat-attachment": cmd_chat_attachment,
     "arena-run": cmd_arena_run,
     "stop": cmd_stop,
     "list": cmd_list,

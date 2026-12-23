@@ -6,6 +6,7 @@
 import {
   APPROVAL_COMMAND_MAX_BYTES,
   APPROVAL_PATH_MAX_BYTES,
+  CHAT_ATTACHMENT_MAX_NAME_CHARS,
   CHAT_DIFF_MAX_BYTES,
   CHAT_INPUT_SUMMARY_MAX_BYTES,
   CHAT_OUTPUT_SUMMARY_MAX_BYTES,
@@ -111,6 +112,18 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
   const safe = chatEventSchema.parse(redact(event));
   switch (safe.type) {
     case "user_message":
+      return {
+        ...safe,
+        text: clean(safe.text, CHAT_TEXT_MAX_BYTES),
+        ...(safe.attachments === undefined
+          ? {}
+          : {
+              attachments: safe.attachments.map((att) => ({
+                ...att,
+                name: clean(att.name, CHAT_ATTACHMENT_MAX_NAME_CHARS),
+              })),
+            }),
+      };
     case "note":
       return { ...safe, text: clean(safe.text, CHAT_TEXT_MAX_BYTES) };
     case "assistant_text":

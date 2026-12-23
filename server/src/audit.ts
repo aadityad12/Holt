@@ -130,8 +130,10 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "terminal.open": ["session_id", "device_label"],
   "terminal.close": ["session_id", "device_label", "reason"],
   "chat.start": ["session_id", "key", "mode", "provider"],
-  // Only how long the message was, never its text.
-  "chat.message": ["session_id", "length"],
+  // Only how long the message was and attachment counts/sizes, never text or file names.
+  "chat.message": ["session_id", "length", "attachment_count", "attachment_bytes"],
+  "chat.attachment_upload": ["attachment_id", "session_id", "size_bytes", "kind"],
+  "chat.attachment_delete": ["attachment_id", "session_id"],
   // Only the tool's name and the SHA-256 of its input summary, never the input.
   "chat.tool_use": ["session_id", "tool", "input_sha256"],
   "chat.end": ["session_id", "status", "turns"],
