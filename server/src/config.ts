@@ -1,7 +1,13 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, posix } from "node:path";
 import { parse as parseToml, TomlError } from "smol-toml";
-import { chatEffortSchema, isSafeModelName, PROVIDER_NAME_RE } from "@holt/shared";
+import {
+  chatEffortSchema,
+  DEFAULT_TASK_KINDS,
+  isSafeModelName,
+  PROVIDER_NAME_RE,
+} from "@holt/shared";
+import { evaluationName } from "./eval/fields.js";
 import { z } from "zod";
 import { ACT_CONTRACT } from "./dispatch/contract.js";
 import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
@@ -447,6 +453,16 @@ export const configSchema = z
     owner_shell: ownerShellSchema.prefault({}),
     publish: publishSchema.prefault({}),
     providers: providersSchema.default(() => ({})),
+    evaluations: z
+      .strictObject({
+        task_kinds: z
+          .array(evaluationName)
+          .min(1)
+          .max(50)
+          .refine((values) => new Set(values).size === values.length, "task kinds must be unique")
+          .default(() => [...DEFAULT_TASK_KINDS]),
+      })
+      .prefault({}),
   })
   // Only identical strings are rejected here. Whether two different spellings
   // name one file depends on the filesystem (symlinks, and a `..` that follows

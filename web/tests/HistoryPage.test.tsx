@@ -98,6 +98,24 @@ describe("clean up confirmation", () => {
     expect(screen.queryByRole("button", { name: confirm })).toBeNull();
   });
 
+  it("sends the chosen test result and configured task kind with stop and cleanup", () => {
+    const onCleanup = vi.fn();
+    render(<CleanupConfirm itemKey="o/r#7" taskKinds={["qa"]} onCleanup={onCleanup} />);
+    expect(screen.getByText("Unknown", { selector: "span" })).toBeDefined();
+    click("Passed");
+    expect(screen.getByRole("button", { name: "Passed" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    fireEvent.change(screen.getByLabelText("Task kind"), { target: { value: "qa" } });
+    click("Stop and clean up");
+    click("Confirm stop and clean up");
+    expect(onCleanup).toHaveBeenCalledWith({
+      stopFirst: true,
+      tests_result: "passed",
+      task_kind: "qa",
+    });
+  });
+
   it("requires the exact key before force clean up", () => {
     const onCleanup = vi.fn();
     render(<CleanupConfirm itemKey="o/r#7" onCleanup={onCleanup} />);

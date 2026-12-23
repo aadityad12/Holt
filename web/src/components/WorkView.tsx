@@ -65,6 +65,7 @@ export function WorkView({
   const navigate = useNavigate();
   const { hash } = useLocation();
   const [session, setSession] = useState<SessionDto | null>(null);
+  const [taskKinds, setTaskKinds] = useState<readonly string[]>([]);
   const [ownerShellFromSession, setOwnerShellFromSession] = useState<boolean | undefined>(
     undefined,
   );
@@ -93,6 +94,7 @@ export function WorkView({
       (body) => {
         if (signal.aborted) return;
         setSession(body.session);
+        setTaskKinds(body.evaluation_task_kinds ?? []);
         if (body.owner_shell_enabled !== undefined) {
           setOwnerShellFromSession(body.owner_shell_enabled);
         }
@@ -340,6 +342,7 @@ export function WorkView({
         <CleanupConfirm
           key={session.id}
           itemKey={session.key}
+          taskKinds={taskKinds}
           busy={busy}
           error={cleanupError}
           onCleanup={(body) => {

@@ -574,6 +574,7 @@ export async function startServer(
       exporter,
       audit,
       archiveDir: config.sessions.archive_dir,
+      taskKinds: config.evaluations.task_kinds,
       revokeHookToken: async (id) => {
         sessionTokens.revoke(id);
       },
@@ -698,7 +699,12 @@ export async function startServer(
       ...(applier === undefined ? {} : { applier }),
       actions: { dispatcher, store: pendingStore, textCheck },
       workspaces: { manager: workspaces },
-      sessions: { manager: sessions, cleanup, history },
+      sessions: {
+        manager: sessions,
+        cleanup,
+        history,
+        evaluationTaskKinds: config.evaluations.task_kinds,
+      },
       chat: { service: chat },
       approvals: { service: approvals, sessionExists: (id) => sessions.get(id) !== undefined },
       terminal: {
