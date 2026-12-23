@@ -610,6 +610,15 @@ check_workspaces() {
   else
     fail "in the service sandbox agentctl works"
   fi
+  # Ids that exist nowhere: this checks that the installed agentctl knows projects,
+  # and that it takes no path.
+  answer=$(holt_sandbox "$clones" sudo -n -u agent "$AGENTCTL" workspace-status copy-00000000 2>/dev/null || true)
+  if [[ $(jq -r '.exists' <<<"$answer" 2>/dev/null) == false ]]; then
+    pass "in the service sandbox agentctl reads separate copies"
+  else
+    fail "in the service sandbox agentctl reads separate copies (run provision.sh again)"
+  fi
+  expect_fail "agentctl removes no folder by its path" as_holt sudo -n -u agent "$AGENTCTL" folder-remove ../holt-verify-none
   check_agent_writes "$clones"
 
   if ls "$clones" >/dev/null 2>&1; then

@@ -23,7 +23,8 @@ up phone notifications.
 `holt` can do exactly one thing as `agent`: run
 `/usr/local/libexec/holt/agentctl`, through the rule in
 `/etc/sudoers.d/holt-agentctl`. That program has `ping`, `clone <owner/repo>`,
-`workspace-status <owner/repo>` and the agent session commands (`start`, `stop`,
+`workspace-status <owner/repo>`, the folders of projects (`clone-copy`,
+`project-create` and `folder-remove`) and the agent session commands (`start`, `stop`,
 `list`, `status`, `capture` and `attach`, see
 [docs/operations.md](../docs/operations.md), "Agent sessions"), and checks every
 argument itself.
@@ -345,6 +346,11 @@ Over OpenSSH through Tailscale: `ssh <box>`, then `sudo -u agent tmux -S /srv/ho
 
 ntfy and tailscaled start by themselves. Run `deploy/verify-boundary.sh` again
 to confirm everything still passes.
+
+### Projects upgrade
+
+See "Projects" in [docs/operations.md](../docs/operations.md): back up the
+database, run provisioning, then restart `holt-chat.service` and `holt.service`.
 
 ### General chat upgrade
 
