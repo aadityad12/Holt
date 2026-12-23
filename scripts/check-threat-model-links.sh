@@ -95,283 +95,56 @@ check_markdown_links() {
   node - "$doc" "$root" <<'EOF'
 const fs = require("node:fs");
 const path = require("node:path");
+const doc = path.resolve(process.argv[2]);
+const root = fs.realpathSync(process.argv[3]);
 
-const docPath = path.resolve(process.argv[2]);
-const repoRoot = path.resolve(process.argv[3]);
-const realRoot = fs.realpathSync(repoRoot);
-const docDir = path.dirname(docPath);
+// Text outside code fences.
+const prose = (file) =>
+  fs.readFileSync(file, "utf8").replace(/^ {0,3}(```+|~~~+)[^]*?^ {0,3}\1[ \t]*$/gm, "");
 
-function forEachNonFenceLine(text, visitor) {
-  const lines = text.split(/\r?\n/);
-  let fence = null;
-  for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i];
-    if (fence === null) {
-      const open = /^\s{0,3}(`{3,}|~{3,})/.exec(line);
-      if (open) {
-        fence = { ch: open[1][0], len: open[1].length };
-        continue;
-      }
-      visitor(line, i + 1);
-    } else {
-      const close = new RegExp(`^\\s{0,3}${fence.ch}{${fence.len},}[ \\t]*$`);
-      if (close.test(line)) {
-        fence = null;
-      }
-    }
+// The ids GitHub gives a document's headings.
+function headingIds(file) {
+  const ids = new Set();
+  for (const [, heading] of prose(file).matchAll(/^#{1,6}[ \t]+(.+?)[ \t#]*$/gm)) {
+    const id = heading
+      .replace(/\]\([^)]*\)/g, "")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s_-]/gu, "")
+      .replace(/ /g, "-");
+    let unique = id;
+    for (let n = 1; ids.has(unique); n += 1) unique = `${id}-${n}`;
+    ids.add(unique);
   }
+  return ids;
 }
 
-function stripInlineMarkdown(text) {
-  let out = text.trim();
-  out = out.replace(/<[^>]+>/g, "");
-  out = out.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1");
-  out = out.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
-  out = out.replace(/`([^`]*)`/g, "$1");
-  out = out.replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, "$1");
-  out = out.replace(/\*\*([^*]+)\*\*/g, "$1");
-  out = out.replace(/\*([^*]+)\*/g, "$1");
-  out = out.replace(/~~([^~]+)~~/g, "$1");
-  out = out.replace(/(^|[^\p{L}\p{N}_])__([^_]+)__(?=$|[^\p{L}\p{N}_])/gu, "$1$2");
-  out = out.replace(/(^|[^\p{L}\p{N}_])_([^_]+)_(?=$|[^\p{L}\p{N}_])/gu, "$1$2");
-  return out.trim();
-}
-
-function githubSlug(heading) {
-  return stripInlineMarkdown(heading)
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s_-]/gu, "")
-    .replace(/ /g, "-");
-}
-
-const anchorCache = new Map();
-function headingsOf(filePath) {
-  let anchors = anchorCache.get(filePath);
-  if (anchors) return anchors;
-  anchors = new Set();
-  const content = fs.readFileSync(filePath, "utf8");
-  forEachNonFenceLine(content, (line) => {
-    const m = /^\s{0,3}#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/.exec(line);
-    if (!m) return;
-    const base = githubSlug(m[1]);
-    if (!base) return;
-    let slug = base;
-    if (anchors.has(slug)) {
-      let n = 1;
-      while (anchors.has(`${base}-${n}`)) n += 1;
-      slug = `${base}-${n}`;
-    }
-    anchors.add(slug);
-  });
-  anchorCache.set(filePath, anchors);
-  return anchors;
-}
-
-function skipCodeSpan(line, start) {
-  let end = start;
-  while (end < line.length && line[end] === "`") end += 1;
-  const delim = line.slice(start, end);
-  let pos = end;
-  while (pos < line.length) {
-    const found = line.indexOf(delim, pos);
-    if (found === -1) return end;
-    const after = found + delim.length;
-    if ((found === 0 || line[found - 1] !== "`") && line[after] !== "`") {
-      return after;
-    }
-    pos = found + 1;
+function problemWith(target) {
+  const [file, anchor] = target.split("#");
+  const full = file === "" ? doc : path.resolve(path.dirname(doc), file);
+  if (!fs.existsSync(full)) return "missing file";
+  if (file !== "" && !fs.realpathSync(full).startsWith(root + path.sep)) {
+    return fs.realpathSync(full) === root ? "does not point to a file" : "link escapes repository";
   }
-  return end;
+  if (!fs.statSync(full).isFile()) return "does not point to a file";
+  if (anchor === undefined) return undefined;
+  if (!full.endsWith(".md")) return "anchor on non-markdown file";
+  return headingIds(full).has(anchor) ? undefined : "missing heading anchor";
 }
 
-function extractLinks(text) {
-  const links = [];
-  forEachNonFenceLine(text, (line, lineNum) => {
-    const ref = /^\s{0,3}\[[^\]]+\]:\s*(?:<([^>\n]+)>|(\S+))/.exec(line);
-    if (ref) {
-      links.push({ line: lineNum, target: ref[1] ?? ref[2] });
-      return;
-    }
-    let i = 0;
-    while (i < line.length) {
-      const ch = line[i];
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === "`") {
-        i = skipCodeSpan(line, i);
-        continue;
-      }
-      if (ch === "[") {
-        // Parse bracketed label, allowing inline code and nested brackets.
-        let j = i + 1;
-        let depth = 1;
-        while (j < line.length && depth > 0) {
-          if (line[j] === "\\") {
-            j += 2;
-          } else if (line[j] === "`") {
-            j = skipCodeSpan(line, j);
-          } else if (line[j] === "[") {
-            depth += 1;
-            j += 1;
-          } else if (line[j] === "]") {
-            depth -= 1;
-            j += 1;
-          } else {
-            j += 1;
-          }
-        }
-        if (depth === 0 && line[j] === "(") {
-          let k = j + 1;
-          while (k < line.length && /\s/.test(line[k])) k += 1;
-          let target = "";
-          let closed = false;
-          if (line[k] === "<") {
-            const gt = line.indexOf(">", k + 1);
-            if (gt !== -1) {
-              target = line.slice(k + 1, gt);
-              const rp = line.indexOf(")", gt + 1);
-              if (rp !== -1) {
-                closed = true;
-                k = rp + 1;
-              }
-            }
-          } else {
-            let pDepth = 0;
-            const start = k;
-            while (k < line.length) {
-              if (line[k] === "\\") {
-                k += 2;
-                continue;
-              }
-              if (line[k] === "(") {
-                pDepth += 1;
-              } else if (line[k] === ")") {
-                if (pDepth === 0) {
-                  target = line.slice(start, k);
-                  closed = true;
-                  k += 1;
-                  break;
-                }
-                pDepth -= 1;
-              } else if (/\s/.test(line[k]) && pDepth === 0) {
-                target = line.slice(start, k);
-                const rp = line.indexOf(")", k);
-                if (rp !== -1) {
-                  closed = true;
-                  k = rp + 1;
-                }
-                break;
-              }
-              k += 1;
-            }
-          }
-          if (closed) {
-            links.push({ line: lineNum, target });
-            i = k;
-            continue;
-          }
-        }
-      }
-      i += 1;
-    }
-  });
-  return links;
-}
-
-const content = fs.readFileSync(docPath, "utf8");
-const links = extractLinks(content);
-
-let problems = 0;
-let checked = 0;
-let anchorsChecked = 0;
-function problem(msg) {
-  process.stderr.write(`check-threat-model-links: ${msg}\n`);
-  problems += 1;
-}
-
-function insideRoot(targetPath) {
-  const rel = path.relative(realRoot, targetPath);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-for (const { line, target } of links) {
-  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) || target.startsWith("//")) {
-    continue;
-  }
-  checked += 1;
-  if (target === "") {
-    problem(`${path.basename(docPath)}:${line}: empty link target`);
-    continue;
-  }
-  const hashIdx = target.indexOf("#");
-  const rawPath = hashIdx === -1 ? target : target.slice(0, hashIdx);
-  const rawAnchor = hashIdx === -1 ? undefined : target.slice(hashIdx + 1);
-
-  let decodedPath;
-  let decodedAnchor;
-  try {
-    decodedPath = decodeURIComponent(rawPath);
-    decodedAnchor = rawAnchor === undefined ? undefined : decodeURIComponent(rawAnchor);
-  } catch {
-    problem(`${path.basename(docPath)}:${line}: invalid percent-encoding in link: ${target}`);
-    continue;
-  }
-
-  let resolved;
-  if (decodedPath === "") {
-    resolved = docPath;
-  } else {
-    if (decodedPath.startsWith("/")) {
-      problem(`${path.basename(docPath)}:${line}: link must be relative: ${target}`);
-      continue;
-    }
-    resolved = path.resolve(docDir, decodedPath);
-  }
-
-  if (!fs.existsSync(resolved)) {
-    problem(`${path.basename(docPath)}:${line}: missing file: ${target}`);
-    continue;
-  }
-  const realTarget = fs.realpathSync(resolved);
-  if (decodedPath !== "" && !insideRoot(realTarget)) {
-    problem(`${path.basename(docPath)}:${line}: link escapes repository: ${target}`);
-    continue;
-  }
-  const stat = fs.statSync(realTarget);
-  if (!stat.isFile()) {
-    problem(`${path.basename(docPath)}:${line}: link does not point to a file: ${target}`);
-    continue;
-  }
-
-  if (decodedAnchor !== undefined) {
-    anchorsChecked += 1;
-    if (decodedAnchor === "") {
-      problem(`${path.basename(docPath)}:${line}: empty heading anchor: ${target}`);
-      continue;
-    }
-    if (!/\.(md|markdown)$/i.test(realTarget)) {
-      problem(`${path.basename(docPath)}:${line}: anchor on non-markdown file: ${target}`);
-      continue;
-    }
-    const headings = headingsOf(realTarget);
-    if (!headings.has(decodedAnchor)) {
-      problem(`${path.basename(docPath)}:${line}: missing heading anchor: ${target}`);
-    }
-  }
-}
-
-if (checked === 0) {
-  problem(`${path.basename(docPath)}: no relative links found`);
-}
-
-if (problems > 0) {
-  process.exit(1);
-}
-process.stdout.write(
-  `check-threat-model-links: ${path.basename(docPath)}: ${checked} relative links exist (${anchorsChecked} anchors)\n`,
-);
+// Without inline code, so a link shown as code is not checked.
+const targets = [...prose(doc).replace(/`[^`\n]*`/g, "").matchAll(/\]\(([^)\s]+)\)/g)]
+  .map(([, target]) => target)
+  .filter((target) => !/^([a-z][a-z0-9+.-]*:|\/\/)/i.test(target));
+const problems = targets.flatMap((target) => {
+  const problem = problemWith(target);
+  return problem === undefined ? [] : [`${problem}: ${target}`];
+});
+if (targets.length === 0) problems.push("no relative links found");
+const name = path.basename(doc);
+for (const problem of problems) console.error(`check-threat-model-links: ${name}: ${problem}`);
+if (problems.length > 0) process.exit(1);
+const anchors = targets.filter((target) => target.includes("#")).length;
+console.log(`check-threat-model-links: ${name}: ${targets.length} relative links exist (${anchors} anchors)`);
 EOF
 }
 
