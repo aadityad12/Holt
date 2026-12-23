@@ -69,6 +69,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const msg = JSON.parse(line);
   const reply = (result) => say({ id: msg.id, result });
   if (msg.method === undefined) {
+    if (msg.id === 901) return end();
     const ran = msg.result.decision === "accept";
     notify("item/completed", { item: { ...asked, status: ran ? "completed" : "declined", exitCode: 0 } });
     return end();
@@ -97,6 +98,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     case "turn/start": {
       reply({ turn: { id: "turn-1" } });
       const text = msg.params.input[0].text;
+      if (text === "ask a question")
+        return say({ id: 901, method: "item/tool/requestUserInput",
+          params: { threadId: "thread-fake1", questions: [{ id: "q1", question: "Which?" }] } });
       const command = text.startsWith("run ") ? text.slice(4) : undefined;
       if (command !== undefined) {
         asked = { id: "item-1", type: "commandExecution", command: "/bin/bash -c '" + command + "'", cwd: process.cwd() };
@@ -139,7 +143,7 @@ afterEach(async () => {
 });
 
 /** A driver on the fakes, and what it told Holt. */
-function driver(mode: string, scenario: Scenario = {}) {
+function driver(mode: string, scenario: Scenario = {}, arena?: object) {
   const dir = makeTempDir();
   vi.stubEnv("HOME", dir);
   const guard = fakeGuard(dir);
@@ -147,7 +151,7 @@ function driver(mode: string, scenario: Scenario = {}) {
   const said: Line[] = [];
   const made = codex.createCodexDriver(
     { mode, provider: "codex", command, args: [], env: {} },
-    { brokered: false, emit: (event: Line) => said.push(event), gone: () => undefined },
+    { brokered: false, arena, emit: (event: Line) => said.push(event), gone: () => undefined },
     { guard, hookCommand: "the-hook" },
   );
   running.push(made);
@@ -156,6 +160,33 @@ function driver(mode: string, scenario: Scenario = {}) {
 }
 
 describe("the codex driver", () => {
+  it("answers Arena questions without loosening the Codex sandbox", async () => {
+    const answer = "Use your best judgment and continue with the task as written.";
+    const questions = vi.fn();
+    const { dir, made, of } = driver("draft", {}, { answer, questions, stopped: vi.fn() });
+    await made.start({ model: "gpt-test", effort: "low" });
+    made.handle({ type: "user_message", text: "ask a question" });
+    await until(() => of("result").length === 1);
+    expect(questions).toHaveBeenCalledExactlyOnceWith(1);
+    expect(received(dir)).toContainEqual({
+      id: 901,
+      result: { answers: { q1: { answers: [answer] } } },
+    });
+    expect(received(dir).find((line) => line["method"] === "turn/start")?.["params"]).toMatchObject(
+      {
+        effort: "low",
+        sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+      },
+    );
+  });
+
+  it("refuses an Arena effort the live catalog does not offer", async () => {
+    const { made } = driver("draft", {}, { answer: "", questions: vi.fn(), stopped: vi.fn() });
+    await expect(made.start({ model: "gpt-test", effort: "max" })).rejects.toThrow(
+      "does not support the effort max",
+    );
+  });
+
   it("starts inside the sandbox and speaks the runner's protocol", async () => {
     const { dir, made, of } = driver("draft");
     await made.start({ announce: true });

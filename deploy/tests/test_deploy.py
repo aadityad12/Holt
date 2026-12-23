@@ -203,7 +203,7 @@ class HoltServiceUnitTest(unittest.TestCase):
             "ProtectSystem": "strict",
             "ProtectHome": "yes",
             "PrivateTmp": "yes",
-            "ReadWritePaths": "/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts",
+            "ReadWritePaths": "/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts /srv/holt/arena-input",
             "ProtectKernelTunables": "yes",
             "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
             "LockPersonality": "yes",
@@ -7084,6 +7084,23 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
         self.assertNotIn("ANTHROPIC_API_KEY", env)
 
+    def test_arena_run_only_accepts_a_session_id(self) -> None:
+        with (
+            mock.patch.object(agentctl, "set_no_new_privs") as restrict,
+            mock.patch.object(agentctl, "exec_chat_runner") as relay,
+        ):
+            for argv in ([], [SESSION, "/etc"], ["../workspace"]):
+                code, _, _ = self.call(["arena-run", *argv], runner=None)
+                self.assertEqual(code, 2)
+            restrict.assert_not_called()
+            relay.assert_not_called()
+
+            self.assertEqual(self.call(["arena-run", SESSION], runner=None), (0, "", ""))
+            restrict.assert_called_once_with()
+            relay.assert_called_once_with(None, SESSION, arena=True)
+            meta = Path(self.socket_dir) / f"{agentctl.META_FILE_PREFIX}{SESSION.removeprefix('holt-')}.json"
+            self.assertEqual(json.loads(meta.read_text())["provider"], "arena")
+
     def test_refuses_bad_names_directories_and_argument_counts(self) -> None:
         os.symlink(self.root + "/o__r", self.root + "/linked")
         os.mkdir(self.root + "/o__r/inner")
@@ -7341,6 +7358,7 @@ class ChatHardeningTest(unittest.TestCase):
         for key, value in {"User": "agent", "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "tmpfs", "BindPaths": "/home/agent", "ProtectSystem": "strict"}.items():
             self.assertEqual(settings[key], [value])
         self.assertIn("/srv/holt/chat", settings["ReadWritePaths"][0].split())
+        self.assertIn("/srv/holt/arena-logs", settings["ReadWritePaths"][0].split())
         self.assertIn("/srv/agent/oss-contrib", settings["ReadWritePaths"][0].split())
         self.assertNotIn("/srv/holt/oss-contrib", settings["ReadWritePaths"][0].split())
         self.assertIn("DISABLE_AUTOUPDATER=1", settings["Environment"])
@@ -7471,6 +7489,7 @@ systemctl() {
             f"SYSTEMD_FILES_DIR={DEPLOY / 'systemd'}\nFILES_DIR={FILES}\n"
             f"SCRIPT_DIR={DEPLOY}\nREPO_ROOT={DEPLOY.parent}\n"
             f"CHAT_UNIT={self.unit}\nCHAT_BROKER_INSTALLED={self.broker}\n"
+            f"ARENA_BROKER_INSTALLED={self.tmp / 'arena_broker.py'}\n"
             "HOLT_HOOK=/dev/null\nHOLT_UNUSED=1\n"
         )
         script = stubs + variables + bash_functions(PROVISION, *functions) + body
@@ -7520,10 +7539,12 @@ for warning in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "warning: $warning"; don
             self.assertEqual([line for line in output if line.startswith("warning")], [], env)
 
     def test_the_bridge_notes_a_changed_broker_and_not_an_unchanged_one(self) -> None:
-        # Everything but the broker goes through a stub that touches nothing.
+        # Only the two broker files are installed by this stub.
         stub_all = r"""
 ensure_file() {
-  if [[ $2 == "$CHAT_BROKER_INSTALLED" ]]; then cmp -s "$1" "$2" || cp "$1" "$2"; fi
+  if [[ $2 == "$CHAT_BROKER_INSTALLED" || $2 == "$ARENA_BROKER_INSTALLED" ]]; then
+    cmp -s "$1" "$2" || cp "$1" "$2"
+  fi
 }
 """
         script_body = stub_all + 'step_bridge\necho "changed=$CHAT_BROKER_CHANGED"\n'
@@ -7531,6 +7552,8 @@ ensure_file() {
         self.assertIn("changed=1", self.run_script(script_body, ("step_bridge",)))
         self.assertEqual(self.broker.read_bytes(), (FILES / "agent-chat-broker").read_bytes())
         self.assertIn("changed=0", self.run_script(script_body, ("step_bridge",)))
+        (self.tmp / "arena_broker.py").write_text("old")
+        self.assertIn("changed=1", self.run_script(script_body, ("step_bridge",)))
 
     def test_the_unit_denies_the_agent_the_holt_state(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
@@ -7563,7 +7586,9 @@ class UsageHardeningTest(unittest.TestCase):
             "KillMode": "control-group",
         }.items():
             self.assertEqual(settings[key], [value], key)
-        self.assertEqual(settings["ReadOnlyPaths"][0].split(), ["/home/agent", "/srv/holt/tmux"])
+        self.assertEqual(settings["ReadOnlyPaths"][0].split(), [
+            "/home/agent", "/srv/holt/tmux", "/srv/holt/arena-logs",
+        ])
         self.assertEqual(settings["ReadWritePaths"][0].split(), ["/srv/holt/usage"])
         self.assertIn("/var/lib/holt", settings["InaccessiblePaths"][0].split())
 

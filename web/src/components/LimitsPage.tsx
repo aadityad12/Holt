@@ -4,7 +4,6 @@ import {
   LIMIT_RULES,
   LIMIT_WINDOWS,
   type LimitAlertRequest,
-  type LimitEstimate,
   type LimitMonthlyValue,
   type LimitProvider,
   type LimitsResponse,
@@ -19,7 +18,7 @@ import {
   UnauthorizedError,
   type LimitChange,
 } from "../api.js";
-import { formatCostUsd, formatTokens } from "./UsagePage.js";
+import { costOrUnknown, formatCostUsd, formatTokens, formatTokensShort } from "./UsagePage.js";
 import { UsageNav } from "./UsageNav.js";
 
 type UsageUnit = "dollars" | "tokens";
@@ -32,82 +31,237 @@ const formatTime = new Intl.DateTimeFormat(undefined, {
   timeZoneName: "short",
 });
 const when = (time: number) => formatTime.format(time);
-const windowName = (window: LimitWindow) => (window === "5h" ? "5-hour window" : "7-day window");
-const metricName = (unit: UsageUnit) =>
-  unit === "dollars" ? "API-equivalent USD" : "Tokens excluding cache reads";
 
-function BurnChart({ view, unit }: { view: LimitWindowView; unit: UsageUnit }) {
-  const x = (time: number) => 38 + ((time - view.start) * 444) / Math.max(1, view.end - view.start);
-  const y = (value: number, max: number) => 124 - (value * 108) / max;
-  const usagePoints = view.cumulative_usage.flatMap((point) => {
+const MINUTE = 60_000;
+/** The order on the page. */
+const PROVIDERS: readonly LimitProvider[] = ["claude", "codex"];
+const PROVIDER_SHORT: Record<LimitProvider, string> = { claude: "Claude", codex: "Codex" };
+const WINDOW_TEXT: Record<LimitWindow, string> = { "5h": "5 hours", "7d": "7 days" };
+const limitName = ({ provider, window }: { provider: LimitProvider; window: LimitWindow }) =>
+  `${PROVIDER_SHORT[provider]} ${WINDOW_TEXT[window]}`;
+const unitName = (unit: UsageUnit) => (unit === "dollars" ? "cost" : "tokens");
+
+/** A length of time in its two largest units, such as "2 h 10 min" or "3 days 4 h". */
+export function duration(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / MINUTE));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
+  const days = Math.floor(hours / 24);
+  const text = days === 1 ? "1 day" : `${days} days`;
+  return hours % 24 === 0 ? text : `${text} ${hours % 24} h`;
+}
+
+function Moment({ time, children }: { time: number; children: ReactNode }) {
+  return (
+    <time dateTime={new Date(time).toISOString()} title={when(time)}>
+      {children}
+    </time>
+  );
+}
+
+const ago = (time: number, now: number) =>
+  now - time < MINUTE ? "just now" : `${duration(now - time)} ago`;
+
+/** How a reading compares with the alert thresholds. */
+function limitState(
+  percent: number,
+  settings: LimitAlertRequest | undefined,
+): { level: "ok" | "warn" | "high"; text: string | null } {
+  if (percent >= 100) return { level: "high", text: "Limit reached" };
+  const second = settings?.second_threshold ?? null;
+  if (second !== null && percent >= second) {
+    return { level: "high", text: `Past your ${second}% alert` };
+  }
+  const threshold = settings?.threshold ?? LIMIT_RULES.defaultThreshold;
+  return percent >= threshold
+    ? { level: "warn", text: `Past your ${threshold}% alert` }
+    : { level: "ok", text: null };
+}
+
+export function LimitTile({
+  provider,
+  window,
+  view,
+  settings,
+  now,
+  onAdd,
+}: {
+  provider: LimitProvider;
+  window: LimitWindow;
+  view: LimitWindowView | undefined;
+  settings: LimitAlertRequest | undefined;
+  now: number;
+  onAdd: () => void;
+}) {
+  const heading = `limit-${provider}-${window}`;
+  const latest = view?.latest ?? null;
+  if (view === undefined || latest === null) {
+    const reset = view?.last_reset_at ?? null;
+    return (
+      <article className="limit-tile" aria-labelledby={heading}>
+        <h2 id={heading}>{limitName({ provider, window })}</h2>
+        <p className="limit-none">No reading</p>
+        {reset !== null && (
+          <p>
+            Reset <Moment time={reset * 1_000}>{ago(reset * 1_000, now)}</Moment>, nothing read
+            since.
+          </p>
+        )}
+        <button type="button" className="btn-secondary" onClick={onAdd}>
+          Add a reading
+        </button>
+      </article>
+    );
+  }
+
+  const used = latest.used_percent;
+  const state = limitState(used, settings);
+  const threshold = settings?.threshold ?? LIMIT_RULES.defaultThreshold;
+  return (
+    <article className="limit-tile" data-level={state.level} aria-labelledby={heading}>
+      <h2 id={heading}>{limitName({ provider, window })}</h2>
+      <p className="limit-used">
+        <strong>{formatPercent.format(used)}% used</strong>{" "}
+        <span>
+          {used > 100
+            ? "over 100%, as reported"
+            : `${formatPercent.format(Math.round((100 - used) * 100) / 100)}% left`}
+        </span>
+      </p>
+      <svg className="limit-bar" aria-hidden="true">
+        <rect className="limit-bar-used" width={`${Math.min(100, used)}%`} height="100%" />
+        <rect className="limit-bar-alert" x={`${threshold}%`} width="2" height="100%" />
+      </svg>
+      {state.text !== null && (
+        <p className="limit-status">
+          <span aria-hidden="true">⚠ </span>
+          {state.text}
+        </p>
+      )}
+      <div className="limit-read">
+        <div>
+          <p>
+            <Moment time={view.end}>
+              {view.end <= now
+                ? "Resetting now"
+                : view.reset_inferred
+                  ? `Resets in about ${duration(view.end - now)} (estimated)`
+                  : `Resets in ${duration(view.end - now)}`}
+            </Moment>
+          </p>
+          {view.runway_at !== null && used < 100 && (
+            <p className="limit-runway">
+              <Moment time={view.runway_at}>
+                {view.runway_at <= now
+                  ? "Likely used up by now"
+                  : `Could run out in ${duration(view.runway_at - now)}`}
+              </Moment>
+            </p>
+          )}
+          <p className="usage-note">
+            Read <Moment time={latest.observed_at}>{ago(latest.observed_at, now)}</Moment>
+            {latest.source === "manual" && ", by hand"}
+          </p>
+        </div>
+        {latest.source === "manual" && (
+          <button type="button" className="btn-secondary" onClick={onAdd}>
+            Update
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+/**
+ * How one window filled up: the provider's percentage above, Holt's logged
+ * usage below, on the same time axis. Two charts, because the scales differ.
+ */
+export function BurnChart({ view, unit }: { view: LimitWindowView; unit: UsageUnit }) {
+  const x = (time: number) => (time - view.start) / Math.max(1, view.end - view.start);
+  const usage = view.cumulative_usage.flatMap((point) => {
     const value =
       unit === "tokens" ? point.tokens : view.usage.cost_usd === null ? null : point.cost_usd;
-    return value === null ? [] : [{ ts: point.ts, value }];
+    return value === null ? [] : [{ time: point.ts, value }];
   });
-  const maxUsage = Math.max(...usagePoints.map(({ value }) => value), 0) || 1;
-  const maxPercent = view.readings.some(({ used_percent }) => used_percent > 100)
+  const readings = view.readings.map((point) => ({
+    time: point.observed_at,
+    value: point.used_percent,
+  }));
+  const maxPercent = readings.some(({ value }) => value > 100)
     ? LIMIT_RULES.observedPercentCap
     : 100;
-  const usagePath = usagePoints.map(({ ts, value }) => `${x(ts)},${y(value, maxUsage)}`).join(" ");
-  const percentPath = view.readings
-    .map(({ observed_at, used_percent }) => `${x(observed_at)},${y(used_percent, maxPercent)}`)
-    .join(" ");
+  const maxUsage = Math.max(...usage.map(({ value }) => value), 0);
+  const formatUsage = (value: number) =>
+    unit === "tokens" ? formatTokensShort(value) : formatCostUsd(value);
+  const { cost_usd: cost, tokens, unpriced } = view.usage;
+
+  const plot = (
+    points: { time: number; value: number }[],
+    max: number,
+    top: string,
+    label: string,
+    kind: string,
+  ) => (
+    <div className="limit-plot">
+      <span className="limit-plot-top">{top}</span>
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label={label}>
+        <polyline
+          className={kind}
+          points={points
+            .map(({ time, value }) => `${x(time) * 100},${100 - (value / (max || 1)) * 100}`)
+            .join(" ")}
+        />
+        {points.map(({ time, value }, index) => (
+          // A line of no length with round ends: a dot that keeps its shape when stretched.
+          <path
+            key={index}
+            className={`${kind} limit-point`}
+            d={`M${x(time) * 100} ${100 - (value / (max || 1)) * 100}h0`}
+          />
+        ))}
+      </svg>
+    </div>
+  );
+
   return (
     <figure className="limit-chart">
-      <svg
-        viewBox="0 0 520 142"
-        role="img"
-        aria-label={`${windowName(view.window)} burn-up in ${metricName(unit)}`}
-      >
-        {[16, 70, 124].map((tick) => (
-          <line key={tick} className="limit-gridline" x1="38" x2="482" y1={tick} y2={tick} />
-        ))}
-        <text className="limit-usage-axis" x="485" y="21">
-          {new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 2 }).format(
-            maxUsage,
-          )}
-        </text>
-        <text className="limit-usage-axis" x="485" y="128">
-          0
-        </text>
-        {view.readings.length > 0 && (
-          <>
-            <text className="limit-percent-axis" x="0" y={y(100, maxPercent) + 4}>
-              100%
-            </text>
-            <text className="limit-percent-axis" x="15" y="128">
-              0%
-            </text>
-            <polyline className="limit-percent-line" points={percentPath} />
-            {view.readings.map((point, index) => (
-              <circle
-                key={index}
-                className={point.source === "manual" ? "limit-manual-point" : "limit-percent-point"}
-                cx={x(point.observed_at)}
-                cy={y(point.used_percent, maxPercent)}
-                r={point.source === "manual" ? 4 : 2.5}
-              >
-                <title>{`${when(point.observed_at)} · ${point.used_percent}%${point.source === "manual" ? " · manual" : ""}`}</title>
-              </circle>
-            ))}
-          </>
-        )}
-        <polyline className="limit-usage-line" points={usagePath} />
-      </svg>
+      <h3>{limitName(view)}</h3>
+      <p className="usage-note">
+        {costOrUnknown(cost)}, <span title={formatTokens(tokens)}>{formatTokensShort(tokens)}</span>{" "}
+        tokens logged
+        {unpriced > 0 && `, ${unpriced} ${unpriced === 1 ? "message" : "messages"} without a price`}
+      </p>
+      <p className="limit-plot-title">Limit used</p>
+      {readings.length === 0 ? (
+        <p className="usage-note">No readings in this window.</p>
+      ) : (
+        plot(
+          readings,
+          maxPercent,
+          `${maxPercent}%`,
+          `${limitName(view)}: limit used over time, ${readings.length} ${readings.length === 1 ? "reading" : "readings"}, last ${formatPercent.format(readings[readings.length - 1]!.value)}%`,
+          "limit-percent-line",
+        )
+      )}
+      <p className="limit-plot-title">{unit === "tokens" ? "Tokens logged" : "Cost logged"}</p>
+      {usage.length === 0 ? (
+        <p className="usage-note">
+          {unit === "dollars" && cost === null ? "Cost unknown." : "No usage in this window."}
+        </p>
+      ) : (
+        plot(
+          usage,
+          maxUsage,
+          formatUsage(maxUsage),
+          `${limitName(view)}: ${unitName(unit)} logged over time, ${formatUsage(maxUsage)} in total`,
+          "limit-usage-line",
+        )
+      )}
       <figcaption>
-        <div className="limit-axis-times">
-          <time dateTime={new Date(view.start).toISOString()}>{when(view.start)}</time>
-          <time dateTime={new Date(view.end).toISOString()}>{when(view.end)}</time>
-        </div>
-        <div className="limit-legend">
-          {view.latest !== null && (
-            <span className="limit-percent-axis">● Provider percentage</span>
-          )}
-          {view.readings.some((point) => point.source === "manual") && (
-            <span className="limit-percent-axis">○ Manual reading</span>
-          )}
-          <span className="limit-usage-axis">● Cumulative {metricName(unit)}</span>
-        </div>
+        <time dateTime={new Date(view.start).toISOString()}>{when(view.start)}</time>
+        <time dateTime={new Date(view.end).toISOString()}>{when(view.end)}</time>
       </figcaption>
     </figure>
   );
@@ -124,60 +278,56 @@ export function coverageLabel(devices: LimitsResponse["devices"]): string {
   return recent.length === 0 ? MINI_PC_ONLY : `mini PC and ${recent.join(", ")}`;
 }
 
-function OnePercentEstimate({
-  estimate,
-  coverage = MINI_PC_ONLY,
-}: {
-  estimate: LimitEstimate;
-  coverage?: string;
-}) {
+/** What 1% of each limit is worth, from finished windows. */
+export function OnePercent({ view }: { view: LimitWindowView }) {
+  const { estimate } = view;
+  const count = `${estimate.windows.length} finished ${estimate.windows.length === 1 ? "window" : "windows"}`;
   return (
-    <section className="limit-subsection">
-      <h4>Usage per 1% of the cap</h4>
+    <section className="limit-item">
+      <h3>{limitName(view)}</h3>
       {estimate.tokens === null && estimate.dollars === null ? (
-        <p>
-          Not enough data. {estimate.windows.length} qualifying windows · {coverage}
-        </p>
+        <p>Not enough data yet ({count}).</p>
       ) : (
         <>
           <p>
-            {estimate.confidence} confidence · {estimate.windows.length} qualifying windows ·{" "}
-            {coverage}
+            1% is about{" "}
+            <strong>
+              {estimate.dollars === null
+                ? "an unknown cost"
+                : formatCostUsd(estimate.dollars.median)}
+            </strong>
+            {estimate.tokens !== null && (
+              <>
+                {" "}
+                or{" "}
+                <strong title={formatTokens(estimate.tokens.median)}>
+                  {formatTokensShort(estimate.tokens.median)} tokens
+                </strong>
+              </>
+            )}
           </p>
-          {estimate.tokens !== null && (
-            <p>
-              {formatTokens(estimate.tokens.median)} tokens · IQR {formatTokens(estimate.tokens.q1)}
-              –{formatTokens(estimate.tokens.q3)} · {estimate.tokens.samples} windows
-              {estimate.better_proxy === "tokens" && " · better proxy"}
-            </p>
-          )}
-          {estimate.dollars !== null ? (
-            <p>
-              {formatCostUsd(estimate.dollars.median)} API-equivalent · IQR{" "}
-              {formatCostUsd(estimate.dollars.q1)}–{formatCostUsd(estimate.dollars.q3)} ·{" "}
-              {estimate.dollars.samples} windows
-              {estimate.better_proxy === "dollars" && " · better proxy"}
-            </p>
-          ) : (
-            <p>Not enough fully priced windows for a dollar estimate.</p>
-          )}
+          <p className="usage-note">
+            {estimate.confidence.charAt(0).toUpperCase() + estimate.confidence.slice(1)} confidence,{" "}
+            {count}
+            {estimate.dollars !== null &&
+              `. Mostly ${formatCostUsd(estimate.dollars.q1)} to ${formatCostUsd(estimate.dollars.q3)}`}
+            {estimate.tokens !== null &&
+              `. Mostly ${formatTokensShort(estimate.tokens.q1)} to ${formatTokensShort(estimate.tokens.q3)} tokens`}
+            {estimate.better_proxy !== null &&
+              `. The ${estimate.better_proxy === "tokens" ? "token" : "cost"} figure is the steadier one`}
+            .
+          </p>
         </>
       )}
-      <p className="usage-section-note">
-        Median of completed windows with a final reading of at least {LIMIT_RULES.minFinalPercent}%
-        within {LIMIT_RULES.maxUsageGapMs / 60_000} minutes after the last logged usage. The
-        estimate divides each window’s usage by its final percentage. Unlogged activity can raise
-        the provider percentage without adding tokens here.
-      </p>
       {estimate.windows.length > 0 && (
         <details>
-          <summary>Windows in the estimate</summary>
+          <summary>Windows used</summary>
           <ul>
             {estimate.windows.map((window) => (
               <li key={window.resets_at}>
-                Reset {when(window.resets_at * 1_000)} · {window.used_percent}%
-                {window.source === "manual" && " · manual"}
-                {!window.priced && " · tokens only"}
+                Reset {when(window.resets_at * 1_000)}, {window.used_percent}% used
+                {window.source === "manual" && ", entered by hand"}
+                {!window.priced && ", tokens only"}
               </li>
             ))}
           </ul>
@@ -187,177 +337,124 @@ function OnePercentEstimate({
   );
 }
 
-export function LimitWindowCard({
-  view,
-  unit,
-  children,
-  coverage = MINI_PC_ONLY,
-}: {
-  view: LimitWindowView;
-  unit: UsageUnit;
-  children?: ReactNode;
-  coverage?: string;
-}) {
-  const { latest, usage } = view;
-  const heading = `limit-${view.provider}-${view.window}`;
+export function ModelComparison({ view }: { view: LimitWindowView }) {
   return (
-    <article className="limit-card" aria-labelledby={heading}>
-      <h3 id={heading}>{windowName(view.window)}</h3>
-      {latest !== null ? (
-        <>
-          <p className="limit-reading">
-            {formatPercent.format(latest.used_percent)}% used
-            {latest.source === "manual" && " · manual"}
-            {latest.used_percent > 100 && " · over 100% as reported"}
-          </p>
-          <p className="usage-meta">
-            Read {when(latest.observed_at)} · {view.reset_inferred ? "Estimated reset" : "Resets"}{" "}
-            {when(view.end)}
-          </p>
-          {view.runway_at !== null && (
-            <p>
-              {latest.used_percent >= 100 ? "Cap reached at" : "Projected cap at"}{" "}
-              {when(view.runway_at)}
-            </p>
-          )}
-        </>
+    <section className="limit-item">
+      <h3>{limitName(view)}</h3>
+      {view.models.length === 0 ? (
+        <p>No usage logged yet.</p>
       ) : (
-        <p className="limit-reading">
-          {view.last_reset_at === null
-            ? "No percentage available"
-            : `Window reset at ${when(view.last_reset_at * 1_000)}, no data since`}
-        </p>
+        <table className="usage-table">
+          <thead>
+            <tr>
+              <th scope="col">Model</th>
+              <th scope="col">Cost</th>
+              <th scope="col">Tokens</th>
+            </tr>
+          </thead>
+          <tbody>
+            {view.models.map((model) => (
+              <tr key={model.model}>
+                <th scope="row">
+                  <span className="usage-name">{model.model}</span>
+                  <span className="usage-note">
+                    {model.windows} {model.windows === 1 ? "window" : "windows"}
+                    {model.tokens === null && ", too few"}
+                  </span>
+                </th>
+                <td>{formatCostUsd(model.cost_usd)}</td>
+                <td title={model.tokens === null ? undefined : formatTokens(model.tokens)}>
+                  {model.tokens === null ? "—" : formatTokensShort(model.tokens)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
-      <p className="usage-meta">
-        {latest === null && `Rolling ${view.window} · `}
-        {formatTokens(usage.tokens)} tokens excluding cache reads ·{" "}
-        {formatTokens(usage.cache_read_tokens)} cache reads
-        {" · "}
-        {formatCostUsd(usage.cost_usd)} API-equivalent
-        {usage.unpriced > 0 && ` · ${usage.unpriced} unpriced messages`}
-        {` · ${coverage}`}
-      </p>
-      <BurnChart view={view} unit={unit} />
-      <OnePercentEstimate estimate={view.estimate} coverage={coverage} />
-      <section className="limit-subsection">
-        <h4>Which model goes furthest</h4>
-        <p className="usage-section-note">
-          {coverage.charAt(0).toUpperCase() + coverage.slice(1)}. Median usage scaled to 100% in
-          windows where the model accounted for at least {LIMIT_RULES.modelShare * 100}% of the
-          API-equivalent dollars.
-        </p>
-        {view.models.length === 0 ? (
-          <p>No models with logged usage.</p>
-        ) : (
-          <div className="usage-table-wrap">
-            <table className="usage-table">
-              <thead>
-                <tr>
-                  <th scope="col">Model</th>
-                  <th scope="col">Windows</th>
-                  <th scope="col">Tokens</th>
-                  <th scope="col">API-equivalent</th>
-                </tr>
-              </thead>
-              <tbody>
-                {view.models.map((model) => (
-                  <tr
-                    key={model.model}
-                    className={model.tokens === null ? "limit-too-few" : undefined}
-                  >
-                    <th scope="row">{model.model}</th>
-                    <td>
-                      {model.windows}
-                      {model.tokens === null && " · too few"}
-                    </td>
-                    <td>{model.tokens === null ? "—" : formatTokens(model.tokens)}</td>
-                    <td>{formatCostUsd(model.cost_usd)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-      {children}
-    </article>
+    </section>
   );
 }
 
-function MonthlyValue({
-  monthly,
-  coverage,
-}: {
-  monthly: LimitsResponse["monthly"];
-  coverage: string;
-}) {
+function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
   const ratio = (value: number | null) =>
     value === null ? "—" : `${formatPercent.format(value)}×`;
   const cells = (value: LimitMonthlyValue) => (
     <>
-      <td>{formatCostUsd(value.cost_usd)}</td>
-      <td>{value.unpriced}</td>
-      <td>{ratio(value.ratio)}</td>
+      <td data-label="Used so far">
+        <span>
+          {costOrUnknown(value.cost_usd)}
+          {value.unpriced > 0 && (
+            <span className="usage-note">
+              plus {value.unpriced} {value.unpriced === 1 ? "message" : "messages"} with unknown
+              price
+            </span>
+          )}
+        </span>
+      </td>
+      <td data-label="Times the price">{ratio(value.ratio)}</td>
       {!monthly.projection_deferred && (
-        <>
-          <td>{formatCostUsd(value.projected_usd)}</td>
-          <td>{ratio(value.projected_ratio)}</td>
-        </>
+        <td data-label="By month end">
+          <span>
+            {costOrUnknown(value.projected_usd)}
+            {value.projected_ratio !== null && (
+              <span className="usage-note">{ratio(value.projected_ratio)} the price</span>
+            )}
+          </span>
+        </td>
       )}
     </>
   );
+  const month = new Intl.DateTimeFormat("en-US", {
+    month: "long",
+    year: "numeric",
+    timeZone: "UTC",
+  }).format(Date.parse(`${monthly.month}-01T00:00:00.000Z`));
   return (
-    <section className="limit-card">
-      <h2>Subscription value</h2>
-      <p className="usage-meta">
-        {monthly.month} · UTC calendar month · {coverage}
+    <section className="card">
+      <h2>Is the plan worth it? {month}</h2>
+      <p className="usage-note">
+        What the same usage would cost at public API prices, next to what you pay.
       </p>
-      <div className="usage-table-wrap">
-        <table className="usage-table">
-          <thead>
-            <tr>
-              <th scope="col">Provider</th>
-              <th scope="col">Monthly plan</th>
-              <th scope="col">Month to date</th>
-              <th scope="col">Unpriced messages</th>
-              <th scope="col">Value / fee</th>
-              {!monthly.projection_deferred && (
-                <>
-                  <th scope="col">Month-end projection</th>
-                  <th scope="col">Projected value / fee</th>
-                </>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {monthly.providers.map((entry) => (
-              <tr key={entry.provider}>
-                <th scope="row">{LIMIT_PROVIDER_NAMES[entry.provider]}</th>
-                <td>
+      <table className="usage-table usage-stack">
+        <thead>
+          <tr>
+            <th scope="col">Plan</th>
+            <th scope="col">Used so far</th>
+            <th scope="col">Times the price</th>
+            {!monthly.projection_deferred && <th scope="col">By month end</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {monthly.providers.map((entry) => (
+            <tr key={entry.provider}>
+              <th scope="row">
+                <span className="usage-name">{LIMIT_PROVIDER_NAMES[entry.provider]}</span>
+                <span className="usage-note">
                   {entry.plan === null
-                    ? "No plan entered"
-                    : `${entry.plan.name} · ${formatCostUsd(entry.plan_usd)}`}
-                </td>
-                {cells(entry)}
-              </tr>
-            ))}
-            <tr>
-              <th scope="row">Total</th>
-              <td>{formatCostUsd(monthly.total.plan_usd)}</td>
-              {cells(monthly.total)}
+                    ? "No plan price yet"
+                    : `${entry.plan.name}, ${formatCostUsd(entry.plan_usd)} a month`}
+                </span>
+              </th>
+              {cells(entry)}
             </tr>
-          </tbody>
-        </table>
-      </div>
-      <p className="usage-section-note">
-        Dollar values use public API list prices for known usage. Actual subscription charges follow
-        your plan, which can include other products. Enter both plan prices for the total
-        comparison.
-      </p>
-      <p className="usage-section-note">
+          ))}
+          <tr>
+            <th scope="row">
+              <span className="usage-name">Total</span>
+              <span className="usage-note">
+                {monthly.total.plan_usd === null
+                  ? "Needs both plan prices"
+                  : `${formatCostUsd(monthly.total.plan_usd)} a month`}
+              </span>
+            </th>
+            {cells(monthly.total)}
+          </tr>
+        </tbody>
+      </table>
+      <p className="usage-note">
         {monthly.projection_deferred
-          ? "Month-end projections appear after the first 24 hours of the UTC month."
-          : "The month-end projection assumes usage continues at the same rate."}
+          ? "The month-end figure appears after the first 24 hours of the month."
+          : "The month-end figure assumes you keep using it at this rate."}
       </p>
     </section>
   );
@@ -390,7 +487,7 @@ function SettingsForm({
         ({ saved }) => {
           setError(false);
           setMessage(
-            saved ? "Saved." : "A matching reading was already recorded within 10 minutes.",
+            saved ? "Saved." : "The same reading was already saved in the last 10 minutes.",
           );
         },
         (failure: unknown) => {
@@ -406,7 +503,7 @@ function SettingsForm({
   };
   return (
     <form onSubmit={submit}>
-      <fieldset disabled={busy} className="limit-form">
+      <fieldset disabled={busy} className="usage-fields">
         {children}
         <button className="btn-primary" type="submit">
           {button}
@@ -419,7 +516,7 @@ function SettingsForm({
 
 function ProviderField({ initial }: { initial: LimitProvider }) {
   return (
-    <label className="usage-filter-field">
+    <label className="usage-field">
       Provider
       <select name="provider" defaultValue={initial}>
         {LIMIT_PROVIDERS.map((provider) => (
@@ -432,10 +529,19 @@ function ProviderField({ initial }: { initial: LimitProvider }) {
   );
 }
 
-function SnapshotForm({ save, provider }: { save: Save; provider: LimitProvider }) {
+function ReadingForm({
+  save,
+  provider,
+  window,
+  focus,
+}: {
+  save: Save;
+  provider: LimitProvider;
+  window: LimitWindow;
+  focus: boolean;
+}) {
   return (
-    <section className="limit-card">
-      <h2>Add a manual reading</h2>
+    <>
       <SettingsForm
         save={save}
         button="Save reading"
@@ -455,82 +561,98 @@ function SnapshotForm({ save, provider }: { save: Save; provider: LimitProvider 
         }}
       >
         <ProviderField initial={provider} />
-        <label className="usage-filter-field">
-          Window
-          <select name="window">
-            {LIMIT_WINDOWS.map((window) => (
-              <option key={window} value={window}>
-                {windowName(window)}
+        <label className="usage-field">
+          Limit
+          <select name="window" defaultValue={window}>
+            {LIMIT_WINDOWS.map((name) => (
+              <option key={name} value={name}>
+                {WINDOW_TEXT[name]}
               </option>
             ))}
           </select>
         </label>
-        <label className="usage-filter-field">
-          Used %<input name="percent" type="number" min="0" max="100" step="any" required />
+        <label className="usage-field">
+          Used %
+          <input
+            name="percent"
+            type="number"
+            inputMode="decimal"
+            min="0"
+            max="100"
+            step="any"
+            required
+            autoFocus={focus}
+          />
         </label>
-        <label className="usage-filter-field">
-          Observed (defaults to now)
-          <input name="observed" type="datetime-local" />
-        </label>
-        <label className="usage-filter-field">
-          Resets (optional)
+        <label className="usage-field">
+          Resets at (best if you know it)
           <input name="reset" type="datetime-local" />
         </label>
+        <label className="usage-field">
+          Read at (empty means now)
+          <input name="observed" type="datetime-local" />
+        </label>
       </SettingsForm>
-      <p className="usage-section-note">
-        Enter the reset time shown by your provider for accurate charts and alerts. Times are local.
+      <p className="usage-note">
+        Copy the percentage and reset time from your provider. Times are in your time zone.
       </p>
-    </section>
+    </>
   );
 }
 
-function PlanForm({ save, provider }: { save: Save; provider: LimitProvider }) {
+function PlanForm({ save }: { save: Save }) {
   return (
-    <section className="limit-card">
-      <h2>Set subscription price</h2>
-      <SettingsForm
-        save={save}
-        button="Save plan"
-        change={(form) => ({
-          path: "plan",
-          input: {
-            provider: form.get("provider") as LimitProvider,
-            name: String(form.get("name")),
-            price_usd: Number(form.get("price")),
-            effective_date: String(form.get("date")),
-          },
-        })}
-      >
-        <ProviderField initial={provider} />
-        <label className="usage-filter-field">
-          Plan name
-          <input name="name" maxLength={40} required />
-        </label>
-        <label className="usage-filter-field">
-          Monthly USD
-          <input name="price" type="number" min="0" max="100000" step="0.01" required />
-        </label>
-        <label className="usage-filter-field">
-          Effective date (UTC)
-          <input
-            name="date"
-            type="date"
-            defaultValue={new Date().toISOString().slice(0, 10)}
-            required
-          />
-        </label>
-      </SettingsForm>
-    </section>
+    <SettingsForm
+      save={save}
+      button="Save plan"
+      change={(form) => ({
+        path: "plan",
+        input: {
+          provider: form.get("provider") as LimitProvider,
+          name: String(form.get("name")),
+          price_usd: Number(form.get("price")),
+          effective_date: String(form.get("date")),
+        },
+      })}
+    >
+      <ProviderField initial="claude" />
+      <label className="usage-field">
+        Plan name
+        <input name="name" maxLength={40} required />
+      </label>
+      <label className="usage-field">
+        Price a month, in USD
+        <input
+          name="price"
+          type="number"
+          inputMode="decimal"
+          min="0"
+          max="100000"
+          step="0.01"
+          required
+        />
+      </label>
+      <label className="usage-field">
+        Starts on (UTC)
+        <input
+          name="date"
+          type="date"
+          defaultValue={new Date().toISOString().slice(0, 10)}
+          required
+        />
+      </label>
+    </SettingsForm>
   );
 }
 
 function AlertForm({ settings, save }: { settings: LimitAlertRequest; save: Save }) {
+  const name = limitName(settings);
   return (
-    <details className="limit-subsection">
-      <summary>Phone alerts</summary>
+    <section className="limit-item" aria-label={`${name} alerts`}>
+      <h3>{name}</h3>
       <SettingsForm
         save={save}
-        button="Save thresholds"
+        button="Save alerts"
         change={(form) => ({
           path: "alerts",
           input: {
@@ -541,42 +663,62 @@ function AlertForm({ settings, save }: { settings: LimitAlertRequest; save: Save
           },
         })}
       >
-        <label className="usage-filter-field">
-          Threshold %
+        <label className="usage-field">
+          Alert at %
           <input
             name="threshold"
             type="number"
+            inputMode="numeric"
             min="1"
             max="99"
             defaultValue={settings.threshold}
             required
           />
         </label>
-        <label className="usage-filter-field">
-          Second threshold % (optional)
+        <label className="usage-field">
+          Again at % (optional)
           <input
             name="second"
             type="number"
+            inputMode="numeric"
             min="1"
             max="99"
             defaultValue={settings.second_threshold ?? ""}
           />
         </label>
       </SettingsForm>
+    </section>
+  );
+}
+
+function Disclosure({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <details className="usage-disclosure">
+      <summary>{title}</summary>
+      <div>{children}</div>
     </details>
   );
 }
 
 export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [data, setData] = useState<LimitsResponse | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState(false);
-  const [provider, setProvider] = useState<LimitProvider>("codex");
   const [unit, setUnit] = useState<UsageUnit>("dollars");
   const [revision, setRevision] = useState(0);
+  const [readingOpen, setReadingOpen] = useState(false);
+  // Which limit the reading form starts on. Each request is a new form.
+  const [reading, setReading] = useState<{
+    provider: LimitProvider;
+    window: LimitWindow;
+    request: number;
+  }>({ provider: "claude", window: "5h", request: 0 });
 
   useEffect(() => {
     const controller = new AbortController();
     const load = () => {
+      // The countdowns move on even when a request fails.
+      setNow(Date.now());
       void fetchLimits({ signal: controller.signal, onUnauthorized }).then(
         (body) => {
           if (controller.signal.aborted) return;
@@ -596,65 +738,126 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     };
   }, [onUnauthorized, revision]);
 
-  const coverage = coverageLabel(data?.devices);
   const save: Save = async (change) => {
     const result = await saveLimit(change, { onUnauthorized });
     setRevision((last) => last + 1);
     return result;
   };
+  const find = <T extends { provider: LimitProvider; window: LimitWindow }>(
+    items: readonly T[],
+    provider: LimitProvider,
+    name: LimitWindow,
+  ) => items.find((item) => item.provider === provider && item.window === name);
+  const limits = PROVIDERS.flatMap((provider) =>
+    LIMIT_WINDOWS.map((name) => ({ provider, window: name })),
+  );
+  const views = limits.flatMap(
+    (limit) => find(data?.windows ?? [], limit.provider, limit.window) ?? [],
+  );
+  const settings = limits.flatMap(
+    (limit) => find(data?.settings ?? [], limit.provider, limit.window) ?? [],
+  );
+
   return (
-    <section aria-labelledby="limits-heading">
+    <section className="usage-page" aria-labelledby="limits-heading">
       <h1 id="limits-heading" className="page-title">
-        Subscription limits
+        Limits
       </h1>
       <UsageNav />
-      <p className="page-lead">
-        Provider readings cover the subscription across devices. Holt’s usage and dollar estimates
-        are {coverage}.
-      </p>
-      {error && <p role="alert">Unable to load subscription limits.</p>}
-      {data === null && !error && <p role="status">Loading subscription limits…</p>}
+      {error && (
+        <p className="error-text" role="alert">
+          Unable to load the limits{data !== null && ". These are the last ones loaded"}.
+        </p>
+      )}
+      {data === null && !error && <p role="status">Loading limits…</p>}
       {data !== null && (
         <>
-          <div className="limit-toolbar">
-            <label className="usage-filter-field">
-              Provider windows
-              <select
-                value={provider}
-                onChange={(event) => setProvider(event.target.value as LimitProvider)}
-              >
-                {LIMIT_PROVIDERS.map((name) => (
-                  <option key={name} value={name}>
-                    {LIMIT_PROVIDER_NAMES[name]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="usage-filter-field">
-              Chart usage
+          <div className="limit-tiles">
+            {limits.map(({ provider, window: name }) => (
+              <LimitTile
+                key={`${provider}-${name}`}
+                provider={provider}
+                window={name}
+                view={find(data.windows, provider, name)}
+                settings={find(data.settings, provider, name)}
+                now={now}
+                onAdd={() => {
+                  setReading((last) => ({ provider, window: name, request: last.request + 1 }));
+                  setReadingOpen(true);
+                }}
+              />
+            ))}
+          </div>
+
+          <MonthlyValue monthly={data.monthly} />
+
+          <h2 className="usage-section-title">More</h2>
+          <p className="usage-note">
+            Percentages cover your whole plan. Costs and tokens cover the{" "}
+            {coverageLabel(data.devices)}.
+          </p>
+          <Disclosure title="Usage over time">
+            <label className="usage-field">
+              Show
               <select value={unit} onChange={(event) => setUnit(event.target.value as UsageUnit)}>
-                <option value="dollars">API-equivalent USD</option>
-                <option value="tokens">Tokens excluding cache reads</option>
+                <option value="dollars">Cost at API prices</option>
+                <option value="tokens">Tokens, without cache reads</option>
               </select>
             </label>
-          </div>
-          <div className="limit-cards">
-            {data.windows
-              .filter((item) => item.provider === provider)
-              .map((view) => {
-                const settings = data.settings.find(
-                  (item) => item.provider === provider && item.window === view.window,
-                );
-                return (
-                  <LimitWindowCard key={view.window} view={view} unit={unit} coverage={coverage}>
-                    {settings !== undefined && <AlertForm settings={settings} save={save} />}
-                  </LimitWindowCard>
-                );
-              })}
-          </div>
-          <MonthlyValue monthly={data.monthly} coverage={coverage} />
-          <SnapshotForm key={`${provider}-snapshot`} save={save} provider={provider} />
-          <PlanForm key={`${provider}-plan`} save={save} provider={provider} />
+            <div className="limit-items">
+              {views.map((view) => (
+                <BurnChart key={`${view.provider}-${view.window}`} view={view} unit={unit} />
+              ))}
+            </div>
+          </Disclosure>
+          <Disclosure title="What 1% of a limit is worth">
+            <p className="usage-note">
+              Based on finished windows; tokens leave out cache reads, and usage Holt can’t see
+              makes these too low.
+            </p>
+            <div className="limit-items">
+              {views.map((view) => (
+                <OnePercent key={`${view.provider}-${view.window}`} view={view} />
+              ))}
+            </div>
+          </Disclosure>
+          <Disclosure title="Which model goes furthest">
+            <p className="usage-note">
+              How much a full limit gives when almost all of it goes to one model.
+            </p>
+            <div className="limit-items">
+              {views.map((view) => (
+                <ModelComparison key={`${view.provider}-${view.window}`} view={view} />
+              ))}
+            </div>
+          </Disclosure>
+          <Disclosure title="Phone alerts">
+            <p className="usage-note">The mark on each bar above is the first alert.</p>
+            <div className="limit-items">
+              {settings.map((item) => (
+                <AlertForm key={`${item.provider}-${item.window}`} settings={item} save={save} />
+              ))}
+            </div>
+          </Disclosure>
+          <details
+            className="usage-disclosure"
+            open={readingOpen}
+            onToggle={(event) => setReadingOpen(event.currentTarget.open)}
+          >
+            <summary>Add a reading by hand</summary>
+            <div>
+              <ReadingForm
+                key={reading.request}
+                save={save}
+                provider={reading.provider}
+                window={reading.window}
+                focus={reading.request > 0}
+              />
+            </div>
+          </details>
+          <Disclosure title="Plan prices">
+            <PlanForm save={save} />
+          </Disclosure>
         </>
       )}
     </section>

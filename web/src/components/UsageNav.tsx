@@ -1,9 +1,9 @@
 import { NavLink } from "react-router-dom";
 
-/** The pages under Usage. */
+/** The pages under Usage. Four short labels, so all of them fit on a phone. */
 const PAGES = [
-  ["/usage", "Usage & cost"],
-  ["/usage/limits", "Subscription limits"],
+  ["/usage", "Cost"],
+  ["/usage/limits", "Limits"],
   ["/usage/devices", "Devices"],
   ["/evaluations", "Evaluations"],
 ] as const;

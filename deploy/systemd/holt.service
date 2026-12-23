@@ -100,7 +100,7 @@ ProtectSystem=strict
 # These folders must exist when the service starts, so run provision.sh first.
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts
+ReadWritePaths=/var/lib/holt /srv/agent/oss-contrib /srv/agent/briefings /srv/holt/tmux /srv/holt/transcripts /srv/holt/arena-input
 ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 LockPersonality=yes

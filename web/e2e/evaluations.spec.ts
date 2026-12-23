@@ -10,20 +10,18 @@ for (const theme of ["light", "dark"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const heading = page.getByRole("heading", { name: "Evaluations" });
     await expect(heading).toBeVisible();
-    const region = page.getByRole("region", { name: "Evaluation comparison table" });
-    await expect(region.getByRole("table")).toBeVisible();
-    const widths = await region.evaluate((element) => ({
+    const table = page.getByRole("table");
+    await expect(table).toBeVisible();
+    const widths = await table.evaluate((element) => ({
       viewport: document.documentElement.clientWidth,
       page: document.documentElement.scrollWidth,
-      region: element.clientWidth,
-      table: element.scrollWidth,
+      right: element.getBoundingClientRect().right,
     }));
     expect(widths.viewport).toBe(390);
     expect(widths.page).toBe(390);
-    expect(widths.table).toBeGreaterThan(widths.region);
-    await region.focus();
-    await page.keyboard.press("End");
-    await page.getByRole("button", { name: "Project mode and task kind" }).click();
-    await expect(region.getByText("draft / test")).toBeVisible();
+    // Every figure is on screen without scrolling sideways.
+    expect(widths.right).toBeLessThanOrEqual(390);
+    await page.getByRole("button", { name: "Model and task" }).click();
+    await expect(table.getByText("draft · test")).toBeVisible();
   });
 }

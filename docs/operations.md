@@ -93,12 +93,15 @@ Run these from a checkout of the repository on the mini PC.
 3. Build the app and copy it into place. The copy belongs to root, so the
    `holt` user cannot modify its own code (`pnpm install` also compiles the
    native `node-pty` C++ addon, which needs `build-essential` and `python3` from
-   step 1):
+   step 1). Copy the Arena tree separately to keep hidden tests and reference
+   solutions readable only by root and group `holt`, including on upgrades.
 
    ```bash
    pnpm install --frozen-lockfile
    pnpm -r build
-   sudo rsync -a --delete --chown=root:root --exclude /.git ./ /opt/holt/app/
+   sudo install -d -o root -g holt -m 0750 /opt/holt/app/arena
+   sudo rsync -a --delete --chown=root:root --exclude /.git --exclude /arena/ ./ /opt/holt/app/
+   sudo rsync -a --delete --chown=root:holt --chmod='D750,Fu=rwX,Fg=rX,Fo=' arena/ /opt/holt/app/arena/
    ```
 
 4. Create the three credential files. The GitHub clicks, the file modes and
@@ -1524,7 +1527,7 @@ is offline or Tailscale is off.
 
 ### Subscription limit alerts
 
-Set a phone alert threshold on **Usage & Cost → Subscription limits**. Each
+Set a phone alert threshold on **Usage → Limits → Phone alerts**. Each
 provider and window defaults to 80% and can have a second threshold. Holt tries
 once per threshold and reset, recording the attempt in SQLite so restarts do not
 repeat it. Readings more than 30 minutes old, windows already reset, and manual
@@ -2621,8 +2624,8 @@ retry. A failed draft shows one of these reasons, which is all Holt keeps of it:
 folder was removed), `parse` (the reply held no valid draft), `provider` (the
 CLI failed), `too_large`, or `interrupted`. The broker logs a folder it could not
 remove with the error number only. The provider's final token counts appear
-under `applier` in **Usage → Apps**, and under `applier` on the **Projects** and
-**Keys** tabs.
+under `applier` in **Usage → Cost**, in both the **Apps** and the **Projects**
+groups.
 
 A saved draft has a resume, cover letter and a note citing the context documents.
 Applier flags a citation when the file was absent from the run's inputs or has
