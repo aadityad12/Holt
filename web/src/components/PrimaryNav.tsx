@@ -10,6 +10,7 @@ import {
   AuditIcon,
   DashboardIcon,
   HistoryIcon,
+  InboxIcon,
   MoreIcon,
   PicksIcon,
   PlusIcon,
@@ -32,10 +33,11 @@ interface NavPage {
 function navPages(apps: readonly string[]): NavPage[] {
   return [
     { to: "/new", label: "New chat", Icon: PlusIcon, daily: true },
+    { to: "/inbox", label: "Inbox", Icon: InboxIcon, daily: true },
     { to: "/", label: "Dashboard", Icon: DashboardIcon, daily: true },
     { to: "/picks", label: "Picks", Icon: PicksIcon, daily: true },
     { to: "/work", label: "Work", Icon: WorkIcon, daily: true, also: "/projects" },
-    { to: "/usage", label: "Usage", Icon: UsageIcon, daily: true, also: "/evaluations" },
+    { to: "/usage", label: "Usage", Icon: UsageIcon, also: "/evaluations" },
     { to: "/arena", label: "Arena", Icon: ArenaIcon },
     // Listed in /api/status only once Applier's migration has run.
     ...(apps.includes("applier") ? [{ to: "/applier", label: "Applier", Icon: ApplierIcon }] : []),
@@ -90,10 +92,12 @@ export interface NavSession {
 export function PrimaryNav({
   apps,
   sessions,
+  inboxCount = 0,
   themeSwitch,
 }: {
   apps: readonly string[];
   sessions: readonly NavSession[];
+  inboxCount?: number;
   themeSwitch: ReactNode;
 }) {
   const { pathname } = useLocation();
@@ -127,23 +131,31 @@ export function PrimaryNav({
             <NavEntry
               page={page}
               {...(page.daily === true ? {} : { className: "nav-item--more" })}
-              {...(page.to === "/work" && activeSessions > 0
+              {...(page.to === "/inbox" && inboxCount > 0
                 ? {
                     badge: (
-                      <span
-                        className="nav-badge"
-                        data-waiting={waitingSessions > 0}
-                        aria-label={
-                          waitingSessions > 0
-                            ? `${activeSessions} active, ${waitingSessions} waiting for you`
-                            : `${activeSessions} active`
-                        }
-                      >
-                        {activeSessions}
+                      <span className="nav-badge" aria-label={`${inboxCount} unhandled`}>
+                        {inboxCount}
                       </span>
                     ),
                   }
-                : {})}
+                : page.to === "/work" && activeSessions > 0
+                  ? {
+                      badge: (
+                        <span
+                          className="nav-badge"
+                          data-waiting={waitingSessions > 0}
+                          aria-label={
+                            waitingSessions > 0
+                              ? `${activeSessions} active, ${waitingSessions} waiting for you`
+                              : `${activeSessions} active`
+                          }
+                        >
+                          {activeSessions}
+                        </span>
+                      ),
+                    }
+                  : {})}
             />
             {page.to === "/work" && sessions.length > 0 ? (
               <ul className="nav-sessions" aria-label="Active sessions">

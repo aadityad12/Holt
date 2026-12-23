@@ -1,12 +1,19 @@
 import {
   CHAT_MAX_USER_MESSAGE_BYTES,
+  isInboxId,
   type ChatModelChoice,
   type ChatModelsResponse,
   type SessionDto,
 } from "@holt/shared";
 import { useEffect, useRef, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { ApiResponseError, fetchChatModels, postSession, UnauthorizedError } from "../api.js";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  ApiResponseError,
+  fetchChatModels,
+  patchInboxItem,
+  postSession,
+  UnauthorizedError,
+} from "../api.js";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { AttachButton, AttachmentList, useAttachments } from "./AttachmentComposer.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -45,9 +52,16 @@ export function NewChatPage({
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
 }) {
+  const location = useLocation();
+  const navState = location.state as { prefillMessage?: unknown; inboxItemId?: unknown } | null;
+  const inboxItemId = useRef<string | undefined>(
+    isInboxId(navState?.inboxItemId) ? navState.inboxItemId : undefined,
+  );
   const [localCatalog, setLocalCatalog] = useState<ChatModelsResponse | null>(null);
   const [modelsError, setModelsError] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState(() =>
+    typeof navState?.prefillMessage === "string" ? navState.prefillMessage : "",
+  );
   const [selected, setSelected] = useState<ChatModelChoice | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -138,6 +152,13 @@ export function NewChatPage({
                 ...(uploaded.ids.length > 0 ? { attachment_ids: uploaded.ids } : {}),
                 ...(project === undefined ? {} : { project_id: project.id }),
               });
+              if (inboxItemId.current !== undefined) {
+                await patchInboxItem(
+                  inboxItemId.current,
+                  { status: "done", chat_session_id: session.id },
+                  { onUnauthorized },
+                ).catch(() => undefined);
+              }
               void onStarted();
               navigate(sessionWorkPath(session));
             } catch (failure: unknown) {

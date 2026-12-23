@@ -364,6 +364,7 @@ describe("migrations", () => {
         "0020_experiments.sql",
         "0021_general_chat.sql",
         "0022_chat_attachments.sql",
+        "0023_inbox.sql",
         "0024_projects.sql",
       ]);
       expect(result.version).toBe(24);
@@ -390,6 +391,7 @@ describe("migrations", () => {
         { name: "experiment_assignments" },
         { name: "experiment_skips" },
         { name: "experiments" },
+        { name: "inbox_items" },
         { name: "limit_alert_settings" },
         { name: "limit_alerts" },
         { name: "limit_snapshot_revisions" },
@@ -436,11 +438,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(23);
+      expect(migrate(db).applied).toHaveLength(24);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
       expect(second.version).toBe(24);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 23 });
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 24 });
     } finally {
       db.close();
     }
@@ -649,6 +651,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
     expect(migrate(db).applied).toEqual([
       "0021_general_chat.sql",
       "0022_chat_attachments.sql",
+      "0023_inbox.sql",
       "0024_projects.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
@@ -677,7 +680,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
 });
 
 describe("the projects migration", () => {
-  /** A database as 0022 leaves it, holding `sql`, migrated to 0024. */
+  /** A database as 0023 leaves it, holding `sql`, migrated to 0024. */
   function upgraded(sql: string, test: (db: Db, before: Map<string, unknown[]>) => void) {
     const migrations = join(makeTempDir(), "migrations");
     mkdirSync(migrations);
@@ -686,7 +689,7 @@ describe("the projects migration", () => {
     }
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db, migrations).version).toBe(22);
+      expect(migrate(db, migrations).version).toBe(23);
       db.exec(sql);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")

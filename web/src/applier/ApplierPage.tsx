@@ -13,7 +13,15 @@ import {
 } from "@holt/shared";
 import { createTwoFilesPatch } from "diff";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, NavLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
+import {
+  Link,
+  NavLink,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router-dom";
 import type { z } from "zod";
 import { ApiResponseError, apiRequest } from "../api.js";
 import { DiffView } from "../components/DiffView.js";
@@ -102,6 +110,11 @@ function Loading({ error, retry }: { error: string; retry: () => void }) {
 
 function Applications({ onUnauthorized }: AuthProps) {
   const index = useApplierData(API, applierIndexSchema, onUnauthorized);
+  const location = useLocation();
+  const prefillPosting =
+    typeof (location.state as { prefillPosting?: unknown } | null)?.prefillPosting === "string"
+      ? (location.state as { prefillPosting: string }).prefillPosting
+      : "";
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -176,6 +189,7 @@ function Applications({ onUnauthorized }: AuthProps) {
               required
               rows={7}
               maxLength={65536}
+              defaultValue={prefillPosting}
               placeholder="Paste the posting text"
             />
           </label>

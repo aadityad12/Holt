@@ -11,6 +11,8 @@ import Fastify, {
 import type { Applier } from "./applier/applier.js";
 import { registerApplierApi } from "./applier/routes.js";
 import { registerArenaApi, type ArenaServices } from "./arena/routes.js";
+import { registerInboxApi } from "./inbox/routes.js";
+import type { InboxService } from "./inbox/service.js";
 import { CHAT_MAX_FRAME_BYTES } from "@holt/shared";
 import type { Logger } from "pino";
 import type { AuditFn } from "./audit.js";
@@ -140,6 +142,8 @@ export interface AppDependencies {
   /** Arena match engine. Without it, no /api/arena route. */
   arena?: ArenaServices;
   evaluations?: EvaluationServices;
+  /** Owner Inbox. Without it, no /api/inbox route. */
+  inbox?: InboxService;
 }
 
 /** The registry of open WebSockets of the sessions of each app, for WebSocket routes. */
@@ -387,6 +391,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
         ...collectStatus(deps.db, startedAtMs, Date.now(), await credentialStatus()),
         apps: deps.applier === undefined ? [] : ["applier"],
         owner_shell_enabled: deps.ownerShell?.checks.enabled ?? false,
+        ...(deps.inbox === undefined ? {} : { inbox_unhandled: deps.inbox.unhandledCount() }),
       }));
       registerAuditApi(api, deps.db);
       registerPairApi(api, pairing);
@@ -470,6 +475,12 @@ export function buildApp(deps: AppDependencies): HoltApp {
       if (deps.arena !== undefined) {
         registerArenaApi(api, {
           ...deps.arena,
+          ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
+        });
+      }
+      if (deps.inbox !== undefined) {
+        registerInboxApi(api, {
+          inbox: deps.inbox,
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }

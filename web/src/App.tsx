@@ -45,6 +45,7 @@ import { ActivityFeed, ActivityLog } from "./components/ActivityFeed.js";
 import { ChatPage } from "./components/ChatPage.js";
 import { EvaluationsPage } from "./components/EvaluationsPage.js";
 import { HistoryPage } from "./components/HistoryPage.js";
+import { InboxPage } from "./components/InboxPage.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
 import { ArenaPage } from "./arena/ArenaPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
@@ -615,6 +616,7 @@ function AppShell({
   const [sessions, setSessions] = useState<SessionsResponse | null>(null);
   const [sessionsError, setSessionsError] = useState(false);
   const [chatModels, setChatModels] = useState<ChatModelsResponse | null>(null);
+  const [inboxCount, setInboxCount] = useState<number | null>(null);
   const [unauthorized, setUnauthorized] = useState(false);
   // Terminal for this shell: a sibling request that settles later must not bring it back.
   const unauthorizedRef = useRef(false);
@@ -782,6 +784,9 @@ function AppShell({
       (nextStatus) => {
         if (!controller.signal.aborted && !unauthorizedRef.current) {
           setStatus(nextStatus);
+          if (nextStatus.inbox_unhandled !== undefined) {
+            setInboxCount(nextStatus.inbox_unhandled);
+          }
           setSyncState("synced");
         }
       },
@@ -1007,7 +1012,12 @@ function AppShell({
       ) : null}
 
       <div className="shell-body">
-        <PrimaryNav apps={status?.apps ?? []} sessions={navSessions} themeSwitch={themeSwitch} />
+        <PrimaryNav
+          apps={status?.apps ?? []}
+          sessions={navSessions}
+          inboxCount={inboxCount ?? status?.inbox_unhandled ?? 0}
+          themeSwitch={themeSwitch}
+        />
 
         <main className={isChatRoute ? "main-content main-content--chat" : "main-content"}>
           <Routes>
@@ -1057,6 +1067,16 @@ function AppShell({
                   onPreference={handleChangeChatPreference}
                   onStarted={refreshSessionsForPicks}
                   onUnauthorized={handleUnauthorized}
+                />
+              }
+            />
+            <Route
+              path="/inbox"
+              element={
+                <InboxPage
+                  applierEnabled={status?.apps?.includes("applier") ?? true}
+                  onUnauthorized={handleUnauthorized}
+                  onCountChange={setInboxCount}
                 />
               }
             />

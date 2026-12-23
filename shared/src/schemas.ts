@@ -33,6 +33,8 @@ export const statusResponseSchema = z.object({
   apps: z.array(z.string()).optional(),
   /** Whether the owner shell is enabled on this server. Absent in answers from older servers. */
   owner_shell_enabled: z.boolean().optional(),
+  /** Number of unhandled Inbox items, when the Inbox migration has run. */
+  inbox_unhandled: z.number().int().nonnegative().optional(),
 });
 
 export type StatusResponse = z.infer<typeof statusResponseSchema>;

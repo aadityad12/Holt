@@ -5,6 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { Applier } from "./applier/applier.js";
 import { ArenaService } from "./arena/match.js";
+import { InboxService } from "./inbox/service.js";
 import type { ArenaRunner } from "./arena/runner.js";
 import { createAudit } from "./audit.js";
 import { ConfigError, devTcpProblems, type HoltConfig } from "./config.js";
@@ -533,6 +534,7 @@ export async function startServer(
       },
     );
     const applier = Applier.open({ dataDir, db, sessions: documentSessions, audit });
+    const inbox = InboxService.open({ db, sessions: documentSessions, audit });
     const chatModels = new ChatModelRegistry(db, providers);
     const chatAttachments = new ChatAttachmentService({
       db,
@@ -727,7 +729,7 @@ export async function startServer(
         runsPoller.stop(),
         agentApp?.close(),
         arena?.shutdown(),
-        documentSessions.close().then(() => applier?.drain()),
+        documentSessions.close().then(() => Promise.all([applier?.drain(), inbox?.drain()])),
       ]);
     };
     app = buildApp({
@@ -748,6 +750,7 @@ export async function startServer(
         nightlyDispatch: () => nightlyStore.current(),
       },
       ...(applier === undefined ? {} : { applier }),
+      ...(inbox === undefined ? {} : { inbox }),
       actions: { dispatcher, store: pendingStore, textCheck },
       workspaces: { manager: workspaces },
       projects: {
