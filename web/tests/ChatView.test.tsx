@@ -58,6 +58,15 @@ afterEach(() => {
 });
 
 describe("ChatView", () => {
+  it("puts a suggested first message in the composer without sending it", () => {
+    const { sockets } = setup();
+    fireEvent.click(screen.getByRole("button", { name: /^Read the issue/ }));
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    expect(input.value).toMatch(/^Read the issue/);
+    expect(document.activeElement).toBe(input);
+    expect(sockets[0]!.send).not.toHaveBeenCalled();
+  });
+
   it("renders messages, thinking, status, results, errors and permission requests safely", () => {
     const { container } = setup(
       [

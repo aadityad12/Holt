@@ -67,30 +67,39 @@ export function HistoryPage({ entries, transcript = null, error = "", onView }: 
             const open = openId === entry.id;
             return (
               <li key={entry.id} className="card history-item">
-                <h2 className="feed-card-title">{entry.key}</h2>
-                <p className="feed-meta">
-                  <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
-                  {entry.provider} · {entry.mode} · {formatDuration(entry.duration_seconds)}
-                  {entry.transcript_available ? "" : " · no transcript"}
-                </p>
-                <p className="history-note">{entry.outcome_note}</p>
-                {entry.transcript_available ? (
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    aria-expanded={open}
-                    onClick={() => {
-                      if (open) {
-                        setOpenId(null);
-                        return;
-                      }
-                      setOpenId(entry.id);
-                      onView(entry.id);
-                    }}
-                  >
-                    {open ? "Hide transcript" : "View transcript"}
-                  </button>
-                ) : null}
+                <div className="history-head">
+                  <div>
+                    <h2 className="feed-card-title">{entry.key}</h2>
+                    <p className="feed-meta">
+                      <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
+                      {entry.provider} · {entry.mode} · {formatDuration(entry.duration_seconds)}
+                      {entry.exit_code === null || entry.exit_code === 0
+                        ? ""
+                        : ` · exit code ${entry.exit_code}`}
+                      {entry.transcript_available ? "" : " · no transcript"}
+                    </p>
+                    {entry.outcome_note === "cleaned up" ? null : (
+                      <p className="history-note">{entry.outcome_note}</p>
+                    )}
+                  </div>
+                  {entry.transcript_available ? (
+                    <button
+                      type="button"
+                      className="btn-quiet"
+                      aria-expanded={open}
+                      onClick={() => {
+                        if (open) {
+                          setOpenId(null);
+                          return;
+                        }
+                        setOpenId(entry.id);
+                        onView(entry.id);
+                      }}
+                    >
+                      {open ? "Hide transcript" : "View transcript"}
+                    </button>
+                  ) : null}
+                </div>
                 {!open ? null : transcript !== null ? (
                   <pre className="transcript">{transcript}</pre>
                 ) : error !== "" ? (

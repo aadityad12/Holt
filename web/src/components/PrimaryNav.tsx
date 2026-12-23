@@ -2,7 +2,7 @@
  * The app's navigation: a rail beside the page, and on a phone a bar of the four
  * daily pages with everything else (and the theme) behind "More".
  */
-import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
   ApplierIcon,
@@ -73,19 +73,26 @@ function NavEntry({
   );
 }
 
+/** An active session, as the rail lists it under Work. */
+export interface NavSession {
+  id: string;
+  to: string;
+  title: string;
+  waiting: boolean;
+}
+
 export function PrimaryNav({
   apps,
-  activeSessions,
-  waitingSessions = 0,
+  sessions,
   themeSwitch,
 }: {
   apps: readonly string[];
-  activeSessions: number;
-  /** How many of them wait for the owner. */
-  waitingSessions?: number;
+  sessions: readonly NavSession[];
   themeSwitch: ReactNode;
 }) {
   const { pathname } = useLocation();
+  const activeSessions = sessions.length;
+  const waitingSessions = sessions.filter((session) => session.waiting).length;
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
@@ -110,28 +117,48 @@ export function PrimaryNav({
     <>
       <nav className="nav-rail" aria-label="Primary">
         {pages.map((page) => (
-          <NavEntry
-            key={page.to}
-            page={page}
-            {...(page.daily === true ? {} : { className: "nav-item--more" })}
-            {...(page.to === "/work" && activeSessions > 0
-              ? {
-                  badge: (
-                    <span
-                      className="nav-badge"
-                      data-waiting={waitingSessions > 0}
-                      aria-label={
-                        waitingSessions > 0
-                          ? `${activeSessions} active, ${waitingSessions} waiting for you`
-                          : `${activeSessions} active`
-                      }
-                    >
-                      {activeSessions}
-                    </span>
-                  ),
-                }
-              : {})}
-          />
+          <Fragment key={page.to}>
+            <NavEntry
+              page={page}
+              {...(page.daily === true ? {} : { className: "nav-item--more" })}
+              {...(page.to === "/work" && activeSessions > 0
+                ? {
+                    badge: (
+                      <span
+                        className="nav-badge"
+                        data-waiting={waitingSessions > 0}
+                        aria-label={
+                          waitingSessions > 0
+                            ? `${activeSessions} active, ${waitingSessions} waiting for you`
+                            : `${activeSessions} active`
+                        }
+                      >
+                        {activeSessions}
+                      </span>
+                    ),
+                  }
+                : {})}
+            />
+            {page.to === "/work" && sessions.length > 0 ? (
+              <ul className="nav-sessions" aria-label="Active sessions">
+                {sessions.map((session) => (
+                  <li key={session.id}>
+                    <NavLink to={session.to} className="nav-session" title={session.title}>
+                      <span
+                        className="nav-session-dot"
+                        data-waiting={session.waiting}
+                        aria-hidden="true"
+                      />
+                      <span className="nav-session-title">{session.title}</span>
+                      {session.waiting ? (
+                        <span className="visually-hidden">, waiting for you</span>
+                      ) : null}
+                    </NavLink>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </Fragment>
         ))}
         <button
           ref={toggle}

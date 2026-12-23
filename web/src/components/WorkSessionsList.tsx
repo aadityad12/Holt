@@ -1,5 +1,6 @@
 import { isActiveSessionStatus, type SessionsResponse } from "@holt/shared";
 import { Link } from "react-router-dom";
+import { canonicalItemKey } from "../pick-helpers.js";
 import { activeSessionsFirstWaiting, SessionRow } from "./SessionRow.js";
 
 const RECENT_ENDED_LIMIT = 5;
@@ -7,9 +8,11 @@ const RECENT_ENDED_LIMIT = 5;
 export interface WorkSessionsListProps {
   sessions: SessionsResponse | null;
   sessionsError: boolean;
+  /** Headlines by canonical item key. */
+  titles: ReadonlyMap<string, string>;
 }
 
-export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListProps) {
+export function WorkSessionsList({ sessions, sessionsError, titles }: WorkSessionsListProps) {
   if (sessions === null) {
     if (sessionsError) {
       return (
@@ -59,7 +62,11 @@ export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListPr
             ) : (
               <div className="feed-list">
                 {active.map((session) => (
-                  <SessionRow key={session.id} session={session} />
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    title={titles.get(canonicalItemKey(session.key))}
+                  />
                 ))}
               </div>
             )}
@@ -72,7 +79,11 @@ export function WorkSessionsList({ sessions, sessionsError }: WorkSessionsListPr
               </h2>
               <div className="feed-list">
                 {recentEnded.map((session) => (
-                  <SessionRow key={session.id} session={session} />
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    title={titles.get(canonicalItemKey(session.key))}
+                  />
                 ))}
               </div>
               <p className="work-sessions-history">

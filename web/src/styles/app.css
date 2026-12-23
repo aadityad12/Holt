@@ -200,6 +200,7 @@ a {
 
 .theme-btn:focus-visible,
 .nav-item:focus-visible,
+.nav-session:focus-visible,
 .btn-link:focus-visible,
 .update-btn:focus-visible {
   outline: 2px solid var(--blue);
@@ -299,6 +300,48 @@ a {
 .nav-badge[data-waiting="true"] {
   background: var(--amber);
   color: var(--surface);
+}
+
+/* The active sessions under Work, to go from one chat to the next. */
+.nav-sessions {
+  list-style: none;
+  margin: 0 0 0.25rem;
+  padding: 0 0 0 1.125rem;
+}
+
+.nav-session {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.375rem 0.5rem;
+  border-radius: 0.5rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+
+.nav-session:hover,
+.nav-session.active {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.nav-session-dot {
+  flex: none;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--green);
+}
+
+.nav-session-dot[data-waiting="true"] {
+  background: var(--amber);
+}
+
+.nav-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .main-content {
@@ -975,6 +1018,7 @@ a {
   }
 
   .nav-rail .nav-item--more,
+  .nav-sessions,
   .topbar-theme {
     display: none;
   }
@@ -1109,8 +1153,16 @@ a {
   margin: 0.375rem 0 0;
 }
 
-.history-item .btn-secondary {
-  margin-top: 0.75rem;
+.history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.history-head .btn-quiet {
+  flex: none;
+  color: var(--blue);
 }
 
 .cleanup-key {
@@ -1457,6 +1509,7 @@ a {
 
 .session-state {
   flex: 0 1 auto;
+  overflow-wrap: break-word;
   max-width: 45%;
   padding: 0.15rem 0.6rem;
   border-radius: 0.75rem;
@@ -2020,6 +2073,11 @@ a {
   min-height: 2.75rem;
 }
 
+.approval-actions .approval-deny-note {
+  flex: 0 1 auto;
+  margin: 0 auto;
+}
+
 .approval-note-form {
   display: flex;
   flex-direction: column;
@@ -2241,8 +2299,18 @@ a {
   border-bottom: 1px solid var(--line);
 }
 
+.applier-list li:last-child {
+  border-bottom: 0;
+}
+
 .applier-list a {
   display: grid;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.applier-list a:hover strong {
+  text-decoration: underline;
 }
 
 .applier-document {
