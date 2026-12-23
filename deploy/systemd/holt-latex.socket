@@ -1,0 +1,19 @@
+[Unit]
+Description=Holt LaTeX compiler socket
+Documentation=https://github.com/aadityad12/Holt
+
+[Socket]
+# Only holt may connect. Not under /run/holt, which goes away when holt.service stops.
+ListenStream=/run/holt-latex/sock
+SocketUser=holt
+SocketGroup=holt
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+# One holt-latex@.service, with a user and folders of its own, for every document. Holt
+# sends one at a time; the others are for services that are still ending.
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

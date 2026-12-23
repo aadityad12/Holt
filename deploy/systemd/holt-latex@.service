@@ -1,0 +1,87 @@
+[Unit]
+Description=Holt LaTeX compiler (one document)
+Documentation=https://github.com/aadityad12/Holt
+CollectMode=inactive-or-failed
+
+# Started by holt-latex.socket for one connection from holt.service, and gone after it.
+# The document is hostile (docs/threat-model.md, "Compiling LaTeX"). Everything here is a
+# wall around it. The program checks most of them itself and refuses to work without them.
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/holt/holt-latex-compile
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+
+# A user that exists only while this document compiles: not holt, not agent, not the owner.
+DynamicUser=yes
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+# Its root is an empty folder that provision.sh makes (systemd adds empty mount points to
+# it), read-only. What is bound into it is Python with the system libraries, the one TeX
+# program, and the TeX files. There is no shell, and no /home, /srv, /opt, /var/lib/holt,
+# /etc/holt or /run/holt.
+RootDirectory=/usr/local/lib/holt/latex-root
+ProtectSystem=strict
+BindReadOnlyPaths=/usr/bin/python3 /usr/bin/pdftex /usr/local/libexec/holt/holt-latex-compile
+BindReadOnlyPaths=/usr/lib /lib -/lib64
+BindReadOnlyPaths=/usr/share/texlive /usr/share/texmf /var/lib/texmf /etc/texmf
+# /proc, and a /dev and /run of its own.
+MountAPIVFS=yes
+# The only place that can be written, in memory, gone with the service.
+TemporaryFileSystem=/work:rw,nosuid,nodev,noexec,size=64M,nr_inodes=256,mode=1777
+# "+": inside RootDirectory=. /dev/shm is the machine's own, and DynamicUser= brings a /tmp
+# on disk, which has no size limit.
+InaccessiblePaths=-+/dev/shm -+/dev/mqueue -+/dev/hugepages -+/dev/pts -+/sys -+/tmp -+/var/tmp
+ReadOnlyPaths=+/run
+WorkingDirectory=/work
+NoExecPaths=/
+ExecPaths=/usr/bin/python3 /usr/bin/pdftex /usr/lib /lib -/lib64
+PrivateMounts=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateUsers=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+
+# No network: a namespace of its own with nothing in it, and no way to make a socket.
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+IPAddressDeny=any
+
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @keyring @sandbox
+SystemCallErrorNumber=EPERM
+
+# Limits. The program stops TeX after 20 seconds and says so. This is behind it: the whole
+# control group is killed.
+RuntimeMaxSec=45
+TimeoutStopSec=1
+KillMode=control-group
+KillSignal=SIGKILL
+CPUQuota=100%
+MemoryMax=512M
+MemorySwapMax=0
+MemoryPressureWatch=off
+OOMPolicy=continue
+TasksMax=8
+LimitCPU=40
+LimitFSIZE=32M
+LimitNOFILE=256
+LimitCORE=0

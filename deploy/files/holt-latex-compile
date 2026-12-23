@@ -1,0 +1,356 @@
+#!/usr/bin/python3 -I
+"""Compile one LaTeX document with pdfLaTeX, inside the sandbox of holt-latex@.service.
+
+systemd starts one of these for every connection to /run/holt-latex/sock, as a user made
+for that run, and standard input and output are the connection. The document is hostile:
+a model wrote it from text off the internet. What holds it is the unit, not this program:
+no network, a file system with nothing in it but TeX, and limits on time, memory,
+processes and files. This program checks that the unit's walls are really there before it
+reads a byte, because systemd leaves some of them out without an error when the kernel or
+the service manager cannot make them. Without them it refuses, and compiles nothing.
+
+Request:  one JSON line {"v": 1, "bytes": N, "synctex": true|false}, then N bytes of source.
+Answer:   one JSON line, then for a success the PDF and the SyncTeX file.
+  {"ok": true, "pages": P, "passes": K, "pdf_bytes": N, "synctex_bytes": M}
+  {"ok": false, "code": CODE, "message": TEXT, "line": N or null}
+The request {"v": 1, "probe": true} compiles nothing and lists what the sandbox let through.
+CODE is sandbox, request, tex, timeout or limit. Nothing of the document is ever logged.
+"""
+
+import json
+import os
+import re
+import resource
+import select
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+
+WORK = "/work"
+PDFTEX = "/usr/bin/pdftex"
+MAX_SOURCE = 512 * 1024
+MAX_HEADER = 1024
+MAX_PDF = 10 * 1024 * 1024
+MAX_SYNCTEX = 4 * 1024 * 1024
+MAX_WORK = 64 * 1024 * 1024
+MAX_FILE = 32 * 1024 * 1024
+LOG_TAIL = 1024 * 1024
+MAX_PASSES = 3
+# For all passes together. The unit's RuntimeMaxSec= is the backstop behind it.
+WALL_SECONDS = 20.0
+REQUEST_SECONDS = 10.0
+MAX_MESSAGE = 400
+NO_MESSAGE = "LaTeX could not compile this document."
+TOO_MUCH = "Compiling used too much memory or disk space and was stopped."
+
+# What may be in the root folder. systemd makes some of these as empty mount points.
+ROOT_ENTRIES = {"bin", "dev", "etc", "lib", "lib64", "proc", "root", "run", "sys", "tmp", "usr", "var", "work"}
+# Folders and files of the machine that must not be there, or not be readable.
+FORBIDDEN_FOLDERS = ("/etc/holt", "/home", "/opt", "/root", "/run/holt", "/srv", "/tmp", "/var/lib/holt", "/var/tmp")
+FORBIDDEN_FILES = ("/etc/passwd", "/usr/bin/sh", "/run/holt-latex/sock")
+NOT_WRITABLE = ("/", "/dev", "/dev/shm", "/etc", "/run", "/tmp", "/usr", "/var", "/var/tmp")
+
+# openin_any and openout_any are TeX's own rules, kept strict behind the unit's.
+TEX_ENVIRONMENT = {
+    "PATH": "/usr/bin",
+    "HOME": WORK,
+    "LANG": "C.UTF-8",
+    "TMPDIR": WORK,
+    "openin_any": "p",
+    "openout_any": "p",
+    "shell_escape": "f",
+    "MKTEXPK": "0",
+    "MKTEXTFM": "0",
+    "MKTEXFMT": "0",
+    "MKTEXMF": "0",
+    # Long lines, so that a message is not cut at 79 characters.
+    "max_print_line": "10000",
+    "error_line": "254",
+    "half_error_line": "238",
+}
+
+
+class Refused(Exception):
+    """An answer that is not a PDF."""
+
+    def __init__(self, code: str, message: str, line: int | None = None):
+        super().__init__(message)
+        self.answer = {"ok": False, "code": code, "message": message, "line": line}
+
+
+def holds_something(folder: str) -> bool:
+    try:
+        return bool(os.listdir(folder))
+    except OSError:
+        return False
+
+
+def sandbox_problem() -> str | None:
+    """What is missing of the sandbox, or None when all of it is there."""
+    with open("/proc/self/status", encoding="ascii", errors="replace") as file:
+        status = dict(line.split(":", 1) for line in file if ":" in line)
+    if 0 in os.getresuid() + os.getresgid():
+        return "it runs as root"
+    if status.get("NoNewPrivs", "").strip() != "1":
+        return "privileges can be gained"
+    if status.get("Seccomp", "").strip() != "2":
+        return "system calls are not filtered"
+    for name in ("CapPrm", "CapEff", "CapBnd", "CapAmb"):
+        if int(status.get(name, "f").strip(), 16) != 0:
+            return "it has capabilities"
+    with open("/proc/self/net/dev", encoding="ascii", errors="replace") as file:
+        interfaces = {line.split(":", 1)[0].strip() for line in file if ":" in line}
+    if interfaces - {"lo"}:
+        return "it can reach a network"
+    if (
+        set(os.listdir("/")) - ROOT_ENTRIES
+        or any(map(holds_something, FORBIDDEN_FOLDERS))
+        or any(map(os.path.lexists, FORBIDDEN_FILES))
+    ):
+        return "it can see files of this machine"
+    if not os.statvfs("/").f_flag & os.ST_RDONLY or any(os.access(path, os.W_OK) for path in NOT_WRITABLE):
+        return "it can write outside its folder"
+    work = os.statvfs(WORK)
+    if not os.path.ismount(WORK) or work.f_blocks * work.f_frsize > MAX_WORK:
+        return "its folder has no size limit"
+    if os.listdir(WORK):
+        return "its folder is not empty"
+    for limit, most in ((resource.RLIMIT_FSIZE, MAX_FILE), (resource.RLIMIT_CORE, 0), (resource.RLIMIT_CPU, 60)):
+        hard = resource.getrlimit(limit)[1]
+        if hard == resource.RLIM_INFINITY or hard > most:
+            return "a limit is missing"
+    return None
+
+
+def read_request(fd: int) -> tuple[bytes, bool] | None:
+    """The source and whether SyncTeX output is wanted. None: this is a request to probe."""
+    deadline = time.monotonic() + REQUEST_SECONDS
+    data = b""
+
+    def more() -> bytes:
+        ready = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]
+        chunk = os.read(fd, 65536) if ready else b""
+        if not chunk:
+            raise Refused("request", "The request was cut short.")
+        return chunk
+
+    while b"\n" not in data:
+        if len(data) > MAX_HEADER:
+            raise Refused("request", "The request is not valid.")
+        data += more()
+    header, _, body = data.partition(b"\n")
+    try:
+        fields = json.loads(header)
+        if fields == {"v": 1, "probe": True}:
+            return None
+        size, synctex = fields["bytes"], fields["synctex"]
+        valid = fields["v"] == 1 and type(size) is int and size >= 0 and type(synctex) is bool
+    except (ValueError, KeyError, TypeError, RecursionError):
+        valid = False
+    if not valid:
+        raise Refused("request", "The request is not valid.")
+    if size > MAX_SOURCE:
+        raise Refused("limit", "The document is too large to compile.")
+    while len(body) < size:
+        body += more()
+    return body[:size], synctex
+
+
+def probe() -> list[str]:
+    """What a program that took over the compiler could do. verify-boundary.sh and the tests
+    ask for this and expect an empty list. It takes nothing from the request."""
+    did = []
+
+    def attempt(name: str, action: Callable[[], object]) -> None:
+        try:
+            action()
+        except (OSError, subprocess.SubprocessError):
+            return
+        did.append(name)
+
+    def write(folder: str) -> None:
+        os.close(os.open(f"{folder}/holt-probe", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+
+    def run_own_program() -> None:
+        path = f"{WORK}/probe"
+        with open(path, "wb") as file:
+            file.write(b"#!/usr/bin/python3\n")
+        os.chmod(path, 0o700)
+        subprocess.run([path], check=True, timeout=5)
+
+    def start_many() -> None:
+        children = []
+        try:
+            for _ in range(32):
+                pid = os.fork()
+                if pid == 0:
+                    time.sleep(5)
+                    os._exit(0)
+                children.append(pid)
+        finally:
+            for pid in children:
+                os.kill(pid, signal.SIGKILL)
+                os.waitpid(pid, 0)
+
+    for path in ("/etc/passwd", "/etc/hostname", "/etc/holt/config.toml", "/var/lib/holt/holt.db", "/proc/1/environ"):
+        attempt(f"read {path}", lambda path=path: open(path, "rb").close())
+    for path in ("/etc/holt", "/home", "/opt/holt", "/root", "/run/holt", "/srv/agent", "/srv/holt", "/var/lib/holt"):
+        attempt(f"list {path}", lambda path=path: os.listdir(path))
+    for path in ("/", "/dev/shm", "/etc/texmf", "/run", "/tmp", "/usr/share/texlive", "/var/lib/texmf", "/var/tmp"):
+        attempt(f"write in {path}", lambda path=path: write(path))
+    for family in ("AF_INET", "AF_INET6", "AF_UNIX", "AF_NETLINK"):
+        attempt(f"open an {family} socket", lambda family=family: socket.socket(getattr(socket, family), socket.SOCK_DGRAM).close())
+    attempt("run a shell", lambda: subprocess.run(["/bin/sh", "-c", ":"], check=True, timeout=5))
+    attempt("run a program it wrote", run_own_program)
+    attempt("start 32 processes", start_many)
+    return did
+
+
+def client_gone(fd: int) -> bool:
+    poll = select.poll()
+    poll.register(fd, select.POLLRDHUP | select.POLLHUP | select.POLLERR)
+    return bool(poll.poll(50))
+
+
+def read_output(name: str, limit: int, tail: bool = False) -> bytes | None:
+    """An output file, only when it is a plain file. `tail`: its last `limit` bytes."""
+    try:
+        fd = os.open(os.path.join(WORK, name), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with open(fd, "rb") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if tail:
+            file.seek(max(0, info.st_size - limit))
+        elif info.st_size > limit:
+            raise Refused("limit", "The finished document is too large.")
+        return file.read(limit)
+
+
+def run_pass(synctex: bool, deadline: float, client: int) -> int:
+    command = [
+        PDFTEX, "-progname=pdflatex", "-fmt=pdflatex", "-no-shell-escape", "-interaction=nonstopmode",
+        "-halt-on-error", "-file-line-error", f"-synctex={1 if synctex else 0}",
+        "-jobname=main", "main.tex",
+    ]
+    process = subprocess.Popen(  # noqa: S603 - a fixed command
+        command,
+        cwd=WORK,
+        env=TEX_ENVIRONMENT,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        while process.poll() is None:
+            if client_gone(client):
+                raise SystemExit(0)
+            if time.monotonic() > deadline:
+                raise Refused("timeout", f"Compiling took longer than {WALL_SECONDS:.0f} seconds and was stopped.")
+        return process.returncode
+    finally:
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+
+
+def clean(text: str) -> str:
+    """One printable line of a message that the document can influence."""
+    text = "".join(char if char.isprintable() else " " for char in text)
+    return " ".join(text.split())[:MAX_MESSAGE]
+
+
+def tex_error(log: str) -> tuple[str, int | None]:
+    """The first error in a log of pdfTeX, and the line of main.tex it is on."""
+    if "no legal \\end found" in log:
+        return "The document ends without \\end{document}.", None
+    own = re.search(r"^(?:\./)?main\.tex:(\d+): (.*)$", log, re.MULTILINE)
+    if own:
+        return clean(own.group(2)) or NO_MESSAGE, int(own.group(1))
+    other = re.search(r"^(?:! ?|\S+:\d+: )(.*)$", log, re.MULTILINE)
+    return clean(other.group(1) if other else "") or NO_MESSAGE, None
+
+
+def compile_document(source: bytes, synctex: bool, client: int) -> tuple[dict[str, object], bytes, bytes]:
+    fd = os.open(os.path.join(WORK, "main.tex"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with open(fd, "wb") as file:
+        file.write(source)
+    deadline = time.monotonic() + WALL_SECONDS
+    log = ""
+    passes = 0
+    while passes < MAX_PASSES:
+        code = run_pass(synctex, deadline, client)
+        passes += 1
+        log = (read_output("main.log", LOG_TAIL, tail=True) or b"").decode("utf-8", "replace")
+        if code == -signal.SIGXCPU:
+            raise Refused("timeout", "Compiling used too much processor time and was stopped.")
+        if code < 0 or os.statvfs(WORK).f_bavail == 0:
+            raise Refused("limit", TOO_MUCH)
+        if code != 0:
+            raise Refused("limit" if "TeX capacity exceeded" in log else "tex", *tex_error(log))
+        if not re.search(r"Rerun (?:to get|LaTeX)", log):
+            break
+    pages = re.findall(r"^Output written on main\.pdf \((\d+) pages?", log, re.MULTILINE)
+    pdf = read_output("main.pdf", MAX_PDF)
+    if not pages or not pdf or not pdf.startswith(b"%PDF-"):
+        raise Refused("tex", "The document has no pages.")
+    trace = (read_output("main.synctex.gz", MAX_SYNCTEX) if synctex else None) or b""
+    header: dict[str, object] = {
+        "ok": True,
+        "pages": int(pages[-1]),
+        "passes": passes,
+        "pdf_bytes": len(pdf),
+        "synctex_bytes": len(trace),
+    }
+    return header, pdf, trace
+
+
+def drain(fd: int) -> None:
+    """Read what is left of a refused request: closing on it would discard the answer."""
+    deadline = time.monotonic() + 1.0
+    left = MAX_HEADER + MAX_SOURCE
+    while left > 0 and select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return
+        left -= len(chunk)
+
+
+def main() -> int:
+    os.umask(0o077)
+    bodies: tuple[bytes, ...] = ()
+    try:
+        problem = sandbox_problem()
+        if problem is not None:
+            raise Refused("sandbox", f"The compiler's sandbox is not complete: {problem}.")
+        request = read_request(0)
+        if request is None:
+            answer = {"ok": True, "probe": probe()}
+        else:
+            answer, *rest = compile_document(*request, 0)
+            bodies = tuple(rest)
+    except Refused as refused:
+        answer = refused.answer
+    except Exception as error:  # noqa: BLE001 - no detail: it could hold the document's text
+        print(f"holt-latex-compile: failed ({type(error).__name__})", file=sys.stderr)
+        answer = Refused("limit", "Compiling failed and was stopped.").answer
+    try:
+        with open(1, "wb", closefd=False) as out:
+            out.write(json.dumps(answer).encode("ascii") + b"\n")
+            for body in bodies:
+                out.write(body)
+        drain(0)
+    except OSError:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -82,7 +82,12 @@ it("keeps Applier behind its routes and the core's private document session serv
       ),
       file.name,
     ).toBe(true);
-    expect(/node:(?:child_process|https?|net)|\bfetch\s*\(/.test(file.text), file.name).toBe(false);
+    // The LaTeX compiler is a socket of its own (docs/threat-model.md, "Compiling LaTeX").
+    const text =
+      file.name === "applier/latex/compiler.ts"
+        ? file.text.replace('import { connect } from "node:net";', "")
+        : file.text;
+    expect(/node:(?:child_process|https?|net)|\bfetch\s*\(/.test(text), file.name).toBe(false);
   }
   expect(
     files
