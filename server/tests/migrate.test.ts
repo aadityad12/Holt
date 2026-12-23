@@ -358,8 +358,9 @@ describe("migrations", () => {
         "0014_applier.sql",
         "0015_limits.sql",
         "0016_chat_models.sql",
+        "0017_usage_push.sql",
       ]);
-      expect(result.version).toBe(16);
+      expect(result.version).toBe(17);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -391,6 +392,7 @@ describe("migrations", () => {
         { name: "sessions" },
         { name: "sqlite_sequence" },
         { name: "usage_cursors" },
+        { name: "usage_devices" },
         { name: "usage_events" },
         { name: "usage_revisions" },
         { name: "workspaces" },
@@ -417,11 +419,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(16);
+      expect(migrate(db).applied).toHaveLength(17);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(16);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 16 });
+      expect(second.version).toBe(17);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 17 });
     } finally {
       db.close();
     }

@@ -218,10 +218,12 @@ window's usage by its final percentage and compares medians and interquartile
 ranges. Dollar estimates and model comparisons use fully priced qualifying
 windows. A model needs at least 80% of that window's known dollar total. The
 model table scales qualifying window totals to 100% of the provider cap.
-Confidence tops out at medium in production until device import (#36) exists,
-because Holt can't verify recent data from every device (`allDevicesRecent`)
-yet. The window percentage is a provider counter,
-while the estimated tokens and dollars cover logs from the mini PC. The value
+Confidence reaches high only while every device that pushes usage
+([usage-import.md](usage-import.md), #36) has pushed in the last 24 hours
+(`allDevicesRecent`). With no such device it tops out at medium, because Holt
+can't tell whether usage happened elsewhere. The window percentage is a provider
+counter, while the estimated tokens and dollars cover logs from the mini PC and
+the devices that push, and the page names which. The value
 comparison uses UTC calendar months, lists unpriced messages, and projects
 month-end value linearly from time elapsed after the first 24 hours of the month.
 

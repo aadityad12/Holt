@@ -48,6 +48,7 @@ import { ApplierPage } from "./applier/ApplierPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
+import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
 import { UsagePage } from "./components/UsagePage.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkSessionsList } from "./components/WorkSessionsList.js";
@@ -1046,6 +1047,10 @@ function AppShell({
             <Route
               path="/usage/limits"
               element={<LimitsPage onUnauthorized={handleUnauthorized} />}
+            />
+            <Route
+              path="/usage/devices"
+              element={<UsageDevicesPage onUnauthorized={handleUnauthorized} />}
             />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>

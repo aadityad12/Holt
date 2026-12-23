@@ -284,25 +284,22 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
       <h1 id="usage-heading" className="page-title">
         Usage &amp; Cost
       </h1>
-      <Link to="/usage/limits">Subscription limits</Link>
+      <Link to="/usage/limits">Subscription limits</Link> · <Link to="/usage/devices">Devices</Link>
       <p className="page-lead usage-disclaimer" role="note">
         {data?.disclaimer ?? USAGE_ESTIMATE_NOTICE}
       </p>
-
       {data !== null && data.prices.stale ? (
         <div className="usage-banner usage-banner-warn" role="alert">
           Price table was last checked on {data.prices.oldest_checked ?? data.prices.newest_checked}{" "}
           (more than 90 days ago). Estimates may be out of date.
         </div>
       ) : null}
-
       {data !== null && (data.skipped.unparsed > 0 || data.skipped.unknown_shape > 0) ? (
         <div className="usage-banner usage-banner-warn" role="status">
           Skipped log lines: {data.skipped.unparsed} unparsed, {data.skipped.unknown_shape} unknown
           shape.
         </div>
       ) : null}
-
       <div className="card usage-toolbar">
         <div className="usage-filters">
           <label className="usage-filter-field">
@@ -335,19 +332,16 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
           From date must not be after To date.
         </p>
       ) : null}
-
       {data !== null ? (
         <p className="usage-meta">
           Prices v{data.prices.version} ({data.prices.hash}) · checked {data.prices.newest_checked}
         </p>
       ) : null}
-
       {error ? (
         <p className="error-text" role="alert">
           {error}
         </p>
       ) : null}
-
       {data === null ? (
         error ? null : (
           <div className="card">
