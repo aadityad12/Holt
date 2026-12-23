@@ -156,13 +156,19 @@ TeX's own rules are on as well (`-no-shell-escape`, and `openin_any` and
 
 **It refuses rather than run with less.** systemd leaves some of these walls out
 without an error when the kernel or the service manager cannot make them. So before
-it reads a byte, the program checks the user, capabilities, system call filter,
-network, visible files, writable places and limits, and answers `sandbox` if one is
-missing. `deploy/tests/test_latex.py` covers each check. It also sends hostile
-documents to the real service in CI: `\write18`, reading by absolute and `../` paths,
-writing outside, endless loops, and memory and output bombs. A probe built into the
-program tries the same things without TeX in the way, as a program that broke out
-of TeX would. `deploy/verify-boundary.sh` runs that probe on the installed box.
+it reads a byte, the program checks that it is not root and has no capabilities, that
+system calls are filtered, that there is no network, that no file of the machine is
+visible, that it can write in `/work` only, and that file size and processor time are
+limited. If one of these is missing it answers `sandbox` and compiles nothing.
+`deploy/tests/test_latex.py` covers each check. The program does not check the memory
+limit, the number of processes, the socket filter or which user it is: those rest on
+the unit, whose settings the same tests pin.
+
+The tests also send hostile documents to the real service in CI: `\write18`, reading by
+absolute and `../` paths, writing outside, endless loops, and memory and output bombs.
+A probe built into the program tries the same things without TeX in the way, as a
+program that broke out of TeX would, and also tries to open sockets and to start many
+processes. `deploy/verify-boundary.sh` runs that probe on the installed box.
 
 **Why a systemd service.** Holt runs as `holt` in a unit that already hides most of
 the machine, and an unprivileged sandbox tool started from there would need user
