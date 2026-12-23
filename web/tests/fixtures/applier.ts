@@ -1,7 +1,19 @@
 /** Made-up roles for Applier, shared by the page tests and the browser tests. */
 import {
   APPLIER_COLUMNS,
+  applierColumnCreateSchema,
+  applierColumnOrderSchema,
+  applierContextDocumentSchema,
+  applierCreateSchema,
+  applierFactsSchema,
   applierFitScore,
+  applierPrepareAllSchema,
+  applierQuestionSchema,
+  applierRunRequestSchema,
+  applierStopSchema,
+  applierUpdateSchema,
+  applierVersionCreateSchema,
+  chatModelChoiceSchema,
   type ApplierApplication,
   type ApplierContext,
   type ApplierIndex,
@@ -240,3 +252,26 @@ export const profile = (over: Partial<ApplierContext> = {}): ApplierContext => (
   size: { bytes: 60_000, limit: 1024 * 1024 },
   ...over,
 });
+
+const REQUESTS = [
+  [/^PUT \/context$/, applierContextDocumentSchema],
+  [/^DELETE \/context$/, applierContextDocumentSchema.pick({ name: true })],
+  [/^PUT \/profile$/, applierFactsSchema],
+  [/^PUT \/choice$/, chatModelChoiceSchema],
+  [/^POST \/columns$/, applierColumnCreateSchema],
+  [/^PUT \/columns$/, applierColumnOrderSchema],
+  [/^POST \/prepare$/, applierPrepareAllSchema],
+  [/^POST \/applications$/, applierCreateSchema],
+  [/^PATCH \/applications\/[^/]+$/, applierUpdateSchema],
+  [/^POST \/applications\/[^/]+\/runs$/, applierRunRequestSchema],
+  [/^POST \/applications\/[^/]+\/stop$/, applierStopSchema],
+  [/^POST \/applications\/[^/]+\/messages$/, applierQuestionSchema],
+  [/^POST \/applications\/[^/]+\/versions$/, applierVersionCreateSchema],
+] as const;
+
+/** Throws unless the server's own schema for this address takes the request. */
+export function checkRequest(method: string, path: string, body: unknown): void {
+  const found = REQUESTS.find(([address]) => address.test(`${method} ${path}`));
+  if (found === undefined) throw new Error(`Applier has no ${method} ${path}`);
+  found[1].parse(body);
+}

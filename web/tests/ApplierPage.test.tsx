@@ -7,6 +7,7 @@ import { App } from "../src/App.js";
 import { ApplierPage } from "../src/applier/ApplierPage.js";
 import { daysSince } from "../src/applier/data.js";
 import {
+  checkRequest,
   dealbreakerRole,
   HOSTILE,
   index as indexOf,
@@ -34,6 +35,7 @@ function serve(
       const method = options?.method ?? "GET";
       if (method !== "GET") {
         const body = JSON.parse(String(options?.body)) as Body;
+        checkRequest(method, path.slice(API.length), body);
         sent.push({ method, path: path.slice(API.length), body });
         const answer = onChange(method, path.slice(API.length), body);
         return answer instanceof Response ? answer : Response.json(answer);

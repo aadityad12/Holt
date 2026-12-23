@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { ApplierApplication, ApplierContext, ApplierIndex } from "@holt/shared";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import {
+  checkRequest,
   dealbreakerRole,
   HOSTILE,
   index as indexOf,
@@ -27,7 +28,10 @@ async function mockApplier(
     const path = new URL(request.url()).pathname.replace("/api/applier", "");
     const method = request.method();
     const body = (method === "GET" ? {} : request.postDataJSON()) as Record<string, unknown>;
-    if (method !== "GET") sent.push({ method, path, body });
+    if (method !== "GET") {
+      checkRequest(method, path, body);
+      sent.push({ method, path, body });
+    }
     const [, , id, action] = path.split("/");
     const found = roles.find((entry) => entry.id === id);
 

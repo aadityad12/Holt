@@ -1000,8 +1000,10 @@ describe("the tracker migration", () => {
     for (const [table, rows] of Object.entries(before)) {
       const after = db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all();
       expect(after).toHaveLength(rows.length);
-      for (const [index, { status: _status, ...row }] of rows.entries()) {
-        expect(after[index], table).toMatchObject(row);
+      for (const [index, row] of rows.entries()) {
+        // The stages have new names; the check on `applications` below covers those.
+        const kept = "status" in row ? { ...row, status: expect.any(String) as string } : row;
+        expect(after[index], table).toMatchObject(kept);
       }
     }
 

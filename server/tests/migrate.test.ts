@@ -450,8 +450,8 @@ describe("migrations", () => {
       expect(migrate(db).applied).toHaveLength(25);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(24);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 24 });
+      expect(second.version).toBe(26);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 25 });
     } finally {
       db.close();
     }

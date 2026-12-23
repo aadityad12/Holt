@@ -4,7 +4,7 @@ Recorded 2026-12-18 for #67 (the app format). Applier (#65) is the second app bu
 
 ## Data
 
-- **Raw database and shared migrations.** Applier gets the core's `Db` handle and owns the `applier_*` tables, which live in the core's single migration sequence as `server/migrations/0014_applier.sql`. Its usage tag also needs a new `usage_events.app` column in the same file. To tell whether it may start, `Applier.open` checks `schema_migrations.version = 14` by number (`server/src/applier/applier.ts`). Any app migration therefore takes a core version number, and a reordered sequence breaks the check.
+- **Raw database and shared migrations.** Applier gets the core's `Db` handle and owns the `applier_*` tables, which live in the core's single migration sequence as `server/migrations/0014_applier.sql`. Its usage tag also needs a new `usage_events.app` column in the same file. To tell whether it may start, `Applier.open` looks for the newest table it needs, `applier_sent` from migration 0026 (`server/src/applier/applier.ts`). Any app migration takes a core version number, so two apps that are changed at the same time must agree on the order.
 - **No per-app storage.** Applier receives the whole `dataDir` and builds its own paths in it: `applier-context/` for the library and `applier-audit.key` for its audit HMAC key. It checks folder and file owners and modes itself (`server/src/applier/library.ts`). Provisioning and the boundary check name its folder by hand (`deploy/provision.sh`, `deploy/verify-boundary.sh`).
 
 ## Wiring
@@ -28,4 +28,4 @@ Recorded 2026-12-18 for #67 (the app format). Applier (#65) is the second app bu
 - **The session limit counts runs the Work view cannot show.** Document runs share `max_sessions` with agent sessions. The refusal names both counts, and `holt_document_runs_running` reports them, but the Work view lists only agent sessions.
 - **The broker's private mode is a core feature with one user.** `agentctl chat-start <name> --temporary` and the broker's `"dir": null` mode exist only for document runs (`deploy/files/agentctl`, `deploy/files/agent-chat-broker`).
 - **Core metrics registry.** The document-run gauge `holt_document_runs_running` is added to the core's metric registry, not to an app-owned one.
-- **No enable or disable switch.** `Applier.open` keys on migration 14, which always runs, so Applier is always on. There is no per-app setting to turn an app off.
+- **No enable or disable switch.** `Applier.open` looks for its own tables, which always exist, so Applier is always on. There is no per-app setting to turn an app off.
