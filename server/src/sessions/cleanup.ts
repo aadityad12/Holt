@@ -340,7 +340,12 @@ export class SessionCleanup {
     try {
       const shared = hold.starting || this.otherSessionActive(current);
       if (shared && !force) {
-        return this.refuse(current, context, 409, "another session in this folder or for this item is active");
+        return this.refuse(
+          current,
+          context,
+          409,
+          "another session in this folder or for this item is active",
+        );
       }
 
       const warnings: string[] = [];
@@ -881,7 +886,10 @@ function outcomeNote(
   done: readonly (string | false)[],
   warnings: readonly string[],
 ): string {
-  const parts = [force ? "forced clean up" : "cleaned up", ...done.filter((part) => part !== false)];
+  const parts = [
+    force ? "forced clean up" : "cleaned up",
+    ...done.filter((part) => part !== false),
+  ];
   return [...parts, ...warnings].join("; ");
 }
 

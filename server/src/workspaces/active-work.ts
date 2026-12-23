@@ -65,9 +65,8 @@ export class ActiveWorkStore implements SessionRegistry {
 
   findById(id: string): ActiveWork | undefined {
     this.reconcile();
-    return this.db
-      .prepare(`SELECT ${COLUMNS} FROM active_work WHERE session_id = ?`)
-      .get(id) as ActiveWork | undefined;
+    return this.db.prepare(`SELECT ${COLUMNS} FROM active_work WHERE session_id = ?`).get(id) as
+      ActiveWork | undefined;
   }
 
   register(work: ActiveWork): boolean {
@@ -100,10 +99,7 @@ export class ActiveWorkStore implements SessionRegistry {
 
   release(key: string, id: string): ActiveWork | undefined {
     return this.db
-      .prepare(
-        "DELETE FROM active_work WHERE key = ? AND session_id = ? " +
-          `RETURNING ${COLUMNS}`,
-      )
+      .prepare("DELETE FROM active_work WHERE key = ? AND session_id = ? " + `RETURNING ${COLUMNS}`)
       .get(key, id) as ActiveWork | undefined;
   }
 

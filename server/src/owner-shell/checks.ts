@@ -76,7 +76,8 @@ export class OwnerShellChecks {
 
   constructor(private readonly options: OwnerShellChecksOptions) {
     this.now = options.now ?? Date.now;
-    this.audit = options.audit ??
+    this.audit =
+      options.audit ??
       ((dir, repo, plain) => auditClone(dir, plain ? { plain } : { expectedRepo: repo }));
   }
 

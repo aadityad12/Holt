@@ -40,6 +40,8 @@ export const SAME_NODE = "100.64.0.5";
 export const UNKNOWN_PEER = "100.64.0.9";
 
 export interface FullAppOptions {
+  /** The modes the scout data gives a repository, by its name in lower case. */
+  repoModes?: Record<string, unknown[]>;
   /** Values that must never come back out, used as the three credentials. */
   credentials?: { githubRead: string; githubDispatch: string; ntfyToken: string };
   /** What GitHub and ntfy answer. The default answers every call with 204. */
@@ -171,6 +173,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
   scoutSync.item = (slug) => items[slug] as ReturnType<ScoutSync["item"]>;
   // As after a sync that found no open pull request, so a session can be cleaned up.
   scoutSync.pullRequests = () => [];
+  scoutSync.repoModes = (repo) => options.repoModes?.[repo.toLowerCase()] ?? [];
   for (const slug of Object.keys(items)) {
     const mode = options.modes?.[slug];
     writeBriefing(

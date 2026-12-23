@@ -744,3 +744,37 @@ describe("chat attachment HTTP, broker, retry, handoff, cleanup and TTL", () => 
     expect(app.clones.runner.attachments.has(`${sid}/${attId}.png`)).toBe(true);
   });
 });
+
+describe("attachments of a chat in a project", () => {
+  it("go to the agent with the first message, and are deleted on confirmation alone", async () => {
+    const { app, cookie } = await makeApp();
+    const post = (url: string, payload: object) =>
+      app.inject({ method: "POST", url, payload }, cookie);
+    const made = await post("/api/projects", { repo: "o/r" });
+    const upload = await uploadFile(app, cookie, "notes.txt", VALID_TEXT);
+    const { id } = JSON.parse(upload.body.toString()).attachment as { id: string };
+    const start = await post("/api/sessions", {
+      source: "general",
+      provider: "claude-chat",
+      model: "sonnet",
+      effort: null,
+      message: "",
+      request_id: "77777777-7777-4777-8777-777777777777",
+      attachment_ids: [id],
+      project_id: made.json().project.id,
+    });
+    expect(start.statusCode, start.body).toBe(201);
+    const session = start.json().session;
+    expect(session).toMatchObject({ title: "notes.txt", project: { repo: "o/r" } });
+    expect(app.clones.runner.putAttachment).toHaveBeenCalledOnce();
+    expect(JSON.stringify(app.chat.last.sent("user_message"))).toContain(CHAT_ATTACHMENTS_ROOT);
+    expect(app.chat.last.dir).toBe("/srv/agent/oss-contrib/o__r");
+
+    const cleanup = `/api/sessions/${session.id}/cleanup`;
+    expect((await post(cleanup, { stopFirst: true })).statusCode).toBe(409);
+    expect((await post(cleanup, { deleteFiles: true })).statusCode).toBe(200);
+    expect(app.clones.runner.attachments.size).toBe(0);
+    expect(app.clones.runner.deleteScratch).not.toHaveBeenCalled();
+    expect(app.clones.runner.removeFolder).not.toHaveBeenCalled();
+  });
+});

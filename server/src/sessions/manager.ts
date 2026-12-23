@@ -329,7 +329,7 @@ export class SessionManager {
   /** Items being cleaned up, with how many clean ups hold each. */
   private readonly held = new Map<string, number>();
   /** Chats whose folder or files are still being made ready: no runner to look for yet. */
-  private readonly preparing = new Set<string>();
+  private readonly preparing = new Map<string, Promise<unknown>>();
   /** Agent starts still running, so an attach and a stop wait for them. */
   private readonly launching = new Map<string, Promise<void>>();
   private readonly generalStarts = new Map<string, Promise<SessionOutcome>>();
@@ -662,8 +662,15 @@ export class SessionManager {
     return { ok: true, mode: MODES[strictest]! };
   }
 
-  private async startReservedGeneral(id: string, context: SessionContext): Promise<SessionOutcome> {
-    this.preparing.add(id);
+  private startReservedGeneral(id: string, context: SessionContext): Promise<SessionOutcome> {
+    const work = this.prepareAndLaunch(id, context).finally(() => {
+      this.preparing.delete(id);
+    });
+    this.preparing.set(id, work);
+    return work;
+  }
+
+  private async prepareAndLaunch(id: string, context: SessionContext): Promise<SessionOutcome> {
     try {
       const row = this.row(id)!;
       if (row.project_id !== null) await this.prepareProjectChat(row);
@@ -685,8 +692,6 @@ export class SessionManager {
         status: refused ? error.status : 502,
         error: refused ? error.message : `the agent could not be started: ${plainReason(error)}`,
       };
-    } finally {
-      this.preparing.delete(id);
     }
     this.record("session.start", context, "ok", id, { session_id: id });
     this.record("chat.start", context, "ok", id, { session_id: id });
@@ -1354,7 +1359,9 @@ export class SessionManager {
         .run(id);
     }
     this.warned.delete(id);
-    if (row.status === "pending_attach" || this.launching.has(id)) {
+    // Its folder may still be on its way: there is nothing to watch before that.
+    await this.preparing.get(id);
+    if (this.row(id)?.status === "pending_attach" || this.launching.has(id)) {
       try {
         await this.launch(id);
       } catch (error) {
@@ -1620,11 +1627,7 @@ export class SessionManager {
 
   private async pollStatuses(): Promise<void> {
     for (const row of this.activeRows("starting", "running", "waiting")) {
-      if (
-        this.launching.has(row.id) ||
-        this.preparing.has(row.id) ||
-        this.stopping.has(row.id)
-      ) {
+      if (this.launching.has(row.id) || this.preparing.has(row.id) || this.stopping.has(row.id)) {
         continue;
       }
       try {

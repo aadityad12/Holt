@@ -770,7 +770,9 @@ describe("the projects migration", () => {
         }
       }
       expect(
-        db.prepare("SELECT name, repo, dir, created_at, removed_at FROM projects ORDER BY repo").all(),
+        db
+          .prepare("SELECT name, repo, dir, created_at, removed_at FROM projects ORDER BY repo")
+          .all(),
       ).toEqual([
         {
           name: "acme/widgets",
@@ -819,7 +821,10 @@ describe("the projects migration", () => {
 
   it("lets the database refuse a second active session in one folder, and only that", () => {
     upgraded(REAL, (db) => {
-      const project = db.prepare("SELECT id FROM projects WHERE repo = 'acme/widgets'").pluck().get();
+      const project = db
+        .prepare("SELECT id FROM projects WHERE repo = 'acme/widgets'")
+        .pluck()
+        .get();
       const add = db.prepare(
         `INSERT INTO agent_sessions (id,title,start_request_id,mode,kind,provider,tmux_name,status,dir,
           started_at,started_by,project_id)
@@ -842,12 +847,13 @@ describe("the projects migration", () => {
   });
 
   it("does not fail for two repositories that share a folder name", () => {
-    const sessions = pick("holt-00000001", "a__b/c", "ended") + pick("holt-00000002", "a/b__c", "ended");
+    const sessions =
+      pick("holt-00000001", "a__b/c", "ended") + pick("holt-00000002", "a/b__c", "ended");
     upgraded(sessions, (db) => {
       expect(db.prepare("SELECT repo FROM projects").all()).toEqual([{ repo: "a__b/c" }]);
-      expect(db.prepare("SELECT project_id IS NULL AS n FROM agent_sessions ORDER BY id").all()).toEqual(
-        [{ n: 0 }, { n: 1 }],
-      );
+      expect(
+        db.prepare("SELECT project_id IS NULL AS n FROM agent_sessions ORDER BY id").all(),
+      ).toEqual([{ n: 0 }, { n: 1 }]);
     });
   });
 

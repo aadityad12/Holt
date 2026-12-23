@@ -140,7 +140,9 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
   function cloneResult(subcommand: string, stdout: string): CloneResult {
     const printed = stdout.trim();
     if (printed !== "cloned" && printed !== "exists") {
-      throw new AgentctlError(`agentctl ${subcommand} printed something else than cloned or exists`);
+      throw new AgentctlError(
+        `agentctl ${subcommand} printed something else than cloned or exists`,
+      );
     }
     return printed;
   }

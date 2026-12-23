@@ -364,7 +364,10 @@ export class WorkspaceManager {
   private async prepare(
     requested: string,
     target: string,
-    { expectedBranch, anyState = false }: { expectedBranch?: string | undefined; anyState?: boolean },
+    {
+      expectedBranch,
+      anyState = false,
+    }: { expectedBranch?: string | undefined; anyState?: boolean },
   ): Promise<Workspace> {
     const known = this.options.db
       .prepare("SELECT repo FROM workspaces WHERE repo = ? COLLATE NOCASE")

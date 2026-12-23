@@ -1438,6 +1438,7 @@ describe("pull requests and in-flight items", () => {
   it("knows nothing before a dashboard has been read", () => {
     const { sync } = makeSync(makeRemote());
     expect(sync.pullRequests()).toBeUndefined();
+    expect(sync.repoModes("o/r")).toBeUndefined();
     expect(sync.inFlightStatus("o__r__7")).toBeUndefined();
   });
 
@@ -1466,6 +1467,8 @@ describe("pull requests and in-flight items", () => {
     );
     const { sync } = makeSync(remote);
     await sync.syncNow();
+    // Read, and nothing is said of this repository.
+    expect(sync.repoModes("no/where")).toEqual([]);
     expect(sync.pullRequests()).toEqual([
       { repo: "a/b", number: 1, status: "merged", branch: "fix/1" },
       { repo: "o/r", number: 12, status: "open", branch: null, key: "o/r#7" },
