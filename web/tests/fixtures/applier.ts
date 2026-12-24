@@ -5,14 +5,15 @@ import {
   applierColumnOrderSchema,
   applierContextDocumentSchema,
   applierCreateSchema,
+  applierEditSchema,
   applierFactsSchema,
   applierFitScore,
   applierPrepareAllSchema,
   applierQuestionSchema,
   applierRunRequestSchema,
   applierStopSchema,
+  applierTemplateSaveSchema,
   applierUpdateSchema,
-  applierVersionCreateSchema,
   chatModelChoiceSchema,
   type ApplierApplication,
   type ApplierContext,
@@ -21,6 +22,7 @@ import {
   type ApplierRun,
   type ApplierVersion,
 } from "@holt/shared";
+import { z } from "zod";
 
 export const HOSTILE = '<img src="/test-image" onerror="window.hostile = true">';
 export const roleId = (n: number): string =>
@@ -56,16 +58,23 @@ export const run = (over: Partial<ApplierRun> = {}): ApplierRun => ({
   ...over,
 });
 
+const document = (content: string): string =>
+  `\\documentclass{article}\n\\begin{document}\n${content}\n\\end{document}\n`;
+const onePage = { pages: 1, error: null };
+const noPdf = { pages: null, error: null };
+
+/** What Prepare makes. Its PDFs come from their own address. */
 export const version = (over: Partial<ApplierVersion> = {}): ApplierVersion => ({
   version: 1,
-  format: "markdown",
+  format: "latex",
   created_at: AT,
   source: "agent",
   model: "sonnet",
-  resume:
-    "# Quarry Finch\n\nMapmaker and instrument builder\n\n## Projects\n\n- **Wind gauge:** calibrated a six-cup wind gauge in Python and cut its error from 9% to 2%.\n- **Tide clock:** built a tide clock that ran for a year on one battery.\n\n## Studies\n\nBSc in Physics, Larkspur Polytechnic, 2027",
-  cover_letter:
-    "Dear Brindle Comet team,\n\nI build small instruments and the software that reads them. My wind gauge taught me to doubt a number until I have checked it twice.\n\nQuarry Finch",
+  resume: document(
+    "\\section{Projects}\n\\textbf{Wind gauge:} calibrated a six-cup wind gauge in Python.\nRan the station's Kubernetes cluster.",
+  ),
+  cover_letter: document("Dear Brindle Comet team,\n\nI build small instruments."),
+  pdfs: { resume: onePage, cover_letter: onePage },
   choices: [
     {
       document: "about-me.md",
@@ -75,6 +84,18 @@ export const version = (over: Partial<ApplierVersion> = {}): ApplierVersion => (
   ],
   missing_documents: [],
   flags: [],
+  ...over,
+});
+
+/** A version from before the templates. */
+export const markdownVersion = (over: Partial<ApplierVersion> = {}): ApplierVersion => ({
+  ...version(),
+  format: "markdown",
+  pdfs: { resume: noPdf, cover_letter: noPdf },
+  resume:
+    "# Quarry Finch\n\nMapmaker and instrument builder\n\n## Projects\n\n- **Wind gauge:** calibrated a six-cup wind gauge in Python and cut its error from 9% to 2%.\n- **Tide clock:** built a tide clock that ran for a year on one battery.\n\n## Studies\n\nBSc in Physics, Larkspur Polytechnic, 2027",
+  cover_letter:
+    "Dear Brindle Comet team,\n\nI build small instruments and the software that reads them. My wind gauge taught me to doubt a number until I have checked it twice.\n\nQuarry Finch",
   ...over,
 });
 
@@ -249,6 +270,10 @@ export const profile = (over: Partial<ApplierContext> = {}): ApplierContext => (
     { name: "projects.md", text: "# Projects\n\nA map of clouds.\n".repeat(60), use: "about" },
     { name: "instructions.md", text: "Short sentences. No hype.", use: "instructions" },
   ],
+  templates: {
+    resume: { ...noPdf, name: null, source: document("Juniper Marlowe") },
+    cover_letter: { ...noPdf, name: null, source: document("Dear Juniper,") },
+  },
   size: { bytes: 60_000, limit: 1024 * 1024 },
   ...over,
 });
@@ -266,7 +291,9 @@ const REQUESTS = [
   [/^POST \/applications\/[^/]+\/runs$/, applierRunRequestSchema],
   [/^POST \/applications\/[^/]+\/stop$/, applierStopSchema],
   [/^POST \/applications\/[^/]+\/messages$/, applierQuestionSchema],
-  [/^POST \/applications\/[^/]+\/versions$/, applierVersionCreateSchema],
+  [/^POST \/applications\/[^/]+\/(?:versions|compile)$/, applierEditSchema],
+  [/^PUT \/templates\/(?:resume|cover_letter)$/, applierTemplateSaveSchema],
+  [/^DELETE \/templates\/(?:resume|cover_letter)$/, z.strictObject({})],
 ] as const;
 
 /** Throws unless the server's own schema for this address takes the request. */

@@ -22,10 +22,13 @@ export type TemplateResult =
       ok: true;
       /** The whole document, ready to compile. */
       source: string;
-      /** Allowed, but worth showing the owner: the model leans on the layout more than before. */
-      warnings: TemplateProblem[];
     }
-  | { ok: false; problems: TemplateProblem[] };
+  | {
+      ok: false;
+      problems: TemplateProblem[];
+      /** The document that `line` counts in, to show the model. Never stored or compiled. */
+      refused: string;
+    };
 
 export interface DocumentParts {
   /** Up to and including `\begin{document}`. */
@@ -47,6 +50,8 @@ export interface TemplateCommand {
   links: number[];
   /** Whether it only sets a size or a space, such as `\bodysize`. */
   layoutOnly: boolean;
+  /** What it stands for, with `#1` for its first part. */
+  body: string;
 }
 
 const MAX_PROBLEMS = 20;
@@ -74,7 +79,7 @@ const TEXT_COMMANDS = new Set([
     log ln sqrt frac sum mathrm mathbf mathit text`),
 ]);
 
-/** Environments that every document may use, without options. */
+/** List environments that may be used directly when the template uses them. */
 const TEXT_ENVIRONMENTS = new Set(["itemize", "enumerate", "description"]);
 const TABLE_ENVIRONMENTS = /^(?:tab|array|longtable|align|matrix)/;
 
@@ -127,15 +132,21 @@ const ENVIRONMENT_PARTS: Readonly<Record<string, number>> = {
   list: 2,
 };
 
+/** Standalone switches and commands whose following group is document text. */
+const TEXT_AFTER_LAYOUT =
+  /^(?:part|chapter|(?:sub)*section|(?:sub)?paragraph|par|newline|linebreak|hfill|vfill|(?:small|med|big)skip|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|[a-z]+shape|[a-z]+series|rmfamily|sffamily|ttfamily|normalfont|selectfont|centering|raggedright|raggedleft|noindent|leavevmode)$/;
+
 /** Commands that set a size, a space or a font, to tell what a command of the owner's is for. */
 const SETS_LAYOUT =
-  /\\(?:fontsize|selectfont|fontfamily|linespread|vspace|hspace|vskip|hskip|kern|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|setlength|addtolength|baselineskip|color)(?![A-Za-z])/;
+  /\\(?:fontsize|selectfont|fontfamily|linespread|vspace|hspace|vskip|hskip|kern|tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|scshape|itshape|slshape|upshape|bfseries|mdseries|rmfamily|sffamily|ttfamily|normalfont|centering|raggedleft|raggedright|setlength|addtolength|baselineskip|color)(?![A-Za-z])/;
 
 /** Commands a bare length may follow, as in `\\vskip 5pt` or `\\parindent=0pt`. */
 const TAKES_LENGTH =
   /^(?:[vh]skip|m?kern|raise|lower|move(?:left|right)|[vh]size|[a-z]+(?:skip|indent|width|height|margin|sep|depth|offset))$/;
-const LENGTH =
-  /^\s*=?\s*-?(?:\d+\.?\d*|\.\d+)\s*(?:pt|em|ex|in|cm|mm|bp|pc|sp|fill?l?)(?![A-Za-z])/;
+const DIMENSION = String.raw`[+-]?(?:(?:\d+\.?\d*|\.\d+)\s*(?:pt|em|ex|in|cm|mm|bp|pc|sp|fil{1,3})(?![A-Za-z])|\\[A-Za-z]+)`;
+const LENGTH = new RegExp(
+  String.raw`^\s*=?\s*${DIMENSION}(?:\s*(?:plus|minus)\s*${DIMENSION}){0,2}`,
+);
 
 function lineAt(text: string, index: number): number {
   let line = 1;
@@ -145,7 +156,7 @@ function lineAt(text: string, index: number): number {
 }
 
 /** The end of the comment, command or character at `index`. */
-function next(text: string, index: number): number {
+export function next(text: string, index: number): number {
   const char = text[index];
   if (char === "\\") {
     const letters = /^[A-Za-z]+/.exec(text.slice(index + 1, index + 65))?.[0].length ?? 0;
@@ -159,7 +170,7 @@ function next(text: string, index: number): number {
 }
 
 /** `text` with every comment blanked out, so that positions stay the same. */
-function withoutComments(text: string): string {
+export function withoutComments(text: string): string {
   let out = "";
   for (let at = 0; at < text.length;) {
     const end = next(text, at);
@@ -170,7 +181,7 @@ function withoutComments(text: string): string {
 }
 
 /** Skips spaces, comments and one line end: what LaTeX allows before a part of a command. */
-function skipSpace(text: string, index: number): number {
+export function skipSpace(text: string, index: number): number {
   let at = index;
   let lineEnds = 0;
   while (at < text.length) {
@@ -183,7 +194,7 @@ function skipSpace(text: string, index: number): number {
 }
 
 /** The end of the `{…}` or `[…]` that starts at `index`, or undefined when there is none. */
-function groupEnd(text: string, index: number, open: "{" | "[" = "{"): number | undefined {
+export function groupEnd(text: string, index: number, open: "{" | "[" = "{"): number | undefined {
   if (text[index] !== open) return undefined;
   let depth = 0;
   for (let at = index; at < text.length; at = next(text, at)) {
@@ -197,17 +208,27 @@ function groupEnd(text: string, index: number, open: "{" | "[" = "{"): number | 
 
 /** The two parts of a document, or undefined when it has no `document` environment. */
 export function splitDocument(source: string): DocumentParts | undefined {
-  const plain = withoutComments(source);
-  const begin = /\\begin\s*\{document\}/.exec(plain);
-  if (begin === null) return undefined;
-  const start = begin.index + begin[0].length;
-  const end = /\\end\s*\{document\}/.exec(plain.slice(start));
-  if (end === null) return undefined;
-  return {
-    layout: source.slice(0, start),
-    content: source.slice(start, start + end.index),
-    ending: source.slice(start + end.index),
-  };
+  let depth = 0;
+  let start: number | undefined;
+  for (let at = 0; at < source.length; at = next(source, at)) {
+    if (source[at] === "{") depth += 1;
+    else if (source[at] === "}") depth -= 1;
+    else if (depth === 0 && source[at] === "\\") {
+      const after = next(source, at);
+      const command = source.slice(at + 1, after);
+      if (command !== (start === undefined ? "begin" : "end")) continue;
+      const argument = skipSpace(source, after);
+      if (!source.startsWith("{document}", argument)) continue;
+      if (start === undefined) start = argument + "{document}".length;
+      else
+        return {
+          layout: source.slice(0, start),
+          content: source.slice(start, at),
+          ending: source.slice(at),
+        };
+    }
+  }
+  return undefined;
 }
 
 /** The commands a layout defines, whatever the owner named them. */
@@ -221,7 +242,14 @@ export function templateCommands(layout: string): TemplateCommand[] {
       ([, position]) => Number(position) - 1 - (optional ? 1 : 0),
     );
     const layoutOnly = parts === 0 && SETS_LAYOUT.test(body) && !/\\(?:begin|end)\b/.test(body);
-    found.set(name, { name, parts, optional, links: links.filter((i) => i >= 0), layoutOnly });
+    found.set(name, {
+      name,
+      parts,
+      optional,
+      links: links.filter((i) => i >= 0),
+      layoutOnly,
+      body: body.slice(1, -1),
+    });
   };
   const defined =
     /\\(?:(?:re)?newcommand|providecommand|DeclareRobustCommand)\s*\*?\s*(?:\{\s*\\([A-Za-z]+)\s*\}|\\([A-Za-z]+))\s*(?:\[(\d)\])?\s*(\[)?/g;
@@ -245,10 +273,22 @@ export function templateCommands(layout: string): TemplateCommand[] {
   return [...found.values()];
 }
 
-function templateEnvironments(layout: string): Set<string> {
+function templateEnvironments(layout: string): Map<string, number> {
   const pattern =
-    /\\(?:(?:re)?newenvironment|(?:New|Renew)DocumentEnvironment)\s*\*?\s*\{([A-Za-z]+\*?)\}/g;
-  return new Set([...withoutComments(layout).matchAll(pattern)].map(([, name]) => name ?? ""));
+    /\\((?:re)?newenvironment|(?:New|Renew)DocumentEnvironment)\s*\*?\s*\{([A-Za-z]+\*?)\}\s*(?:\[(\d)\])?/g;
+  const text = withoutComments(layout);
+  return new Map(
+    [...text.matchAll(pattern)].map((match) => {
+      const [, kind, name, count] = match;
+      const start = skipSpace(text, match.index + match[0].length);
+      const option = text[start] === "[";
+      const signature = text.slice(start + 1, (groupEnd(text, start) ?? start) - 1);
+      const parts = kind?.endsWith("DocumentEnvironment")
+        ? (signature.replace(/\{[^{}]*\}/g, "").match(/m/g)?.length ?? 0)
+        : Number(count ?? 0) - Number(option);
+      return [name ?? "", parts];
+    }),
+  );
 }
 
 /** What is wrong with a document as a template: it has to have the parts Holt works with. */
@@ -267,54 +307,184 @@ export function checkTemplate(source: string): TemplateProblem[] {
  * One use of layout in content: the command and the parts that are layout, without spaces, such
  * as `\vspace{1pt}` or `\begin{itemize}[leftmargin=0in]`. `end` is where it ends.
  */
-function layoutUse(
+export function layoutUse(
   text: string,
   index: number,
   name: string,
   environment?: string,
+  customParts?: number,
 ): { key: string; end: number } {
   let end = next(text, index);
-  let parts = LAYOUT_PARTS[name] ?? 0;
+  let parts = Object.hasOwn(LAYOUT_PARTS, name) ? LAYOUT_PARTS[name]! : 0;
   if (environment !== undefined) {
     end = groupEnd(text, skipSpace(text, end)) ?? end;
-    parts = ENVIRONMENT_PARTS[environment] ?? 0;
-  } else if (text[end] === "*") {
-    end += 1;
+    parts =
+      customParts ??
+      (Object.hasOwn(ENVIRONMENT_PARTS, environment) ? ENVIRONMENT_PARTS[environment]! : 0);
+  } else if (text[skipSpace(text, end)] === "*") {
+    end = skipSpace(text, end) + 1;
   }
   const option = (): void => {
-    end = groupEnd(text, skipSpace(text, end), "[") ?? end;
+    for (let close; (close = groupEnd(text, skipSpace(text, end), "[")) !== undefined;) end = close;
   };
   option();
   for (; parts > 0; parts -= 1) {
     end = groupEnd(text, skipSpace(text, end)) ?? end;
     option();
   }
-  if (TAKES_LENGTH.test(name)) end += LENGTH.exec(text.slice(end, end + 40))?.[0].length ?? 0;
-  return { key: text.slice(index, end).replace(/\s+/g, ""), end };
+  // A comment may stand between a command and its length.
+  if (TAKES_LENGTH.test(name))
+    end += LENGTH.exec(withoutComments(text.slice(end)))?.[0].length ?? 0;
+  return { key: withoutComments(text.slice(index, end)).trimEnd(), end };
 }
 
-function environmentName(text: string, index: number): string | undefined {
+export function environmentName(text: string, index: number): string | undefined {
   const start = skipSpace(text, next(text, index));
   const end = groupEnd(text, start);
   return end === undefined ? undefined : text.slice(start + 1, end - 1).trim();
 }
 
 /** How often the owner's content uses each piece of layout. */
-function layoutUses(content: string): Map<string, number> {
+function layoutUses(
+  content: string,
+  environments: ReadonlyMap<string, number>,
+  commands: ReadonlyMap<string, TemplateCommand>,
+): Map<string, number> {
   const uses = new Map<string, number>();
+  const text = withoutComments(content);
+  const scope: string[] = [];
+  for (let at = 0; at < text.length; at = next(text, at)) {
+    if (text[at] === "{") scope.push("{");
+    if (text[at] === "}") scope.pop();
+    if (text[at] !== "\\") continue;
+    const name = text.slice(at + 1, next(text, at));
+    const environment = name === "begin" ? environmentName(text, at) : undefined;
+    if (environment !== undefined) scope.push(environment);
+    if (name === "end") scope.pop();
+    const { key } = protectedUse(text, at, name, environment, environments);
+    const scoped = layoutKey(key, name, commands, scope);
+    uses.set(scoped, (uses.get(scoped) ?? 0) + 1);
+  }
+  return uses;
+}
+
+/** Font and spacing changes stay within the owner’s group or environment. */
+function layoutKey(
+  key: string,
+  name: string,
+  commands: ReadonlyMap<string, TemplateCommand>,
+  scope: readonly string[],
+): string {
+  return commands.get(name)?.layoutOnly ||
+    SETS_LAYOUT.test(`\\${name}`) ||
+    TAKES_LENGTH.test(name) ||
+    Object.hasOwn(LAYOUT_PARTS, name)
+    ? JSON.stringify([key, scope])
+    : key;
+}
+
+/** Treat unknown arguments as layout until their syntax is known. */
+function protectedUse(
+  text: string,
+  index: number,
+  name: string,
+  environment: string | undefined,
+  environments: ReadonlyMap<string, number>,
+): { key: string; end: number } {
+  const known = layoutUse(text, index, name, environment, environments.get(environment ?? ""));
+  if (
+    environment !== undefined ||
+    Object.hasOwn(LAYOUT_PARTS, name) ||
+    TEXT_AFTER_LAYOUT.test(name) ||
+    TEXT_COMMANDS.has(name) ||
+    TAKES_LENGTH.test(name)
+  )
+    return known;
+  let end = known.end;
+  for (;;) {
+    const close = groupEnd(text, skipSpace(text, end));
+    if (close === undefined) break;
+    end = close;
+  }
+  return { key: withoutComments(text.slice(index, end)).trimEnd(), end };
+}
+
+/** The owner's actual values for the arguments that a macro uses as layout. */
+function fixedInvocations(
+  content: string,
+  commands: ReadonlyMap<string, TemplateCommand>,
+  locked: ReadonlyMap<string, Set<number>>,
+): Set<string> {
+  const allowed = new Set<string>();
   const text = withoutComments(content);
   for (let at = 0; at < text.length; at = next(text, at)) {
     if (text[at] !== "\\") continue;
-    const name = text.slice(at + 1, next(text, at));
-    const { key } = layoutUse(
-      text,
-      at,
-      name,
-      name === "begin" ? environmentName(text, at) : undefined,
-    );
-    uses.set(key, (uses.get(key) ?? 0) + 1);
+    let end = next(text, at);
+    const name = text.slice(at + 1, end);
+    const fixed = locked.get(name);
+    const macro = commands.get(name);
+    if (macro === undefined || !fixed?.size) continue;
+    const values: string[] = [];
+    for (let i = 1; i <= macro.parts + Number(macro.optional); i += 1) {
+      const start = skipSpace(text, end);
+      const close = groupEnd(text, start, macro.optional && i === 1 ? "[" : "{");
+      if (fixed.has(i)) values.push(close === undefined ? "" : text.slice(start, close));
+      end = close ?? end;
+    }
+    allowed.add(JSON.stringify([name, values]));
   }
-  return uses;
+  return allowed;
+}
+
+/** Template arguments that are passed to layout commands, including through another macro. */
+function layoutArguments(
+  commands: ReadonlyMap<string, TemplateCommand>,
+): ReadonlyMap<string, Set<number>> {
+  const result = new Map<string, Set<number>>();
+  let changed: boolean;
+  do {
+    changed = false;
+    for (const { name, body } of commands.values()) {
+      const locked = result.get(name) ?? new Set<number>();
+      for (let at = 0; at < body.length; at = next(body, at)) {
+        if (body[at] !== "\\") continue;
+        const call = body.slice(at + 1, next(body, at));
+        const own = commands.get(call);
+        let end = next(body, at);
+        const mark = (text: string): void => {
+          for (const [, digit] of text.matchAll(/#([1-9])/g)) {
+            const index = Number(digit);
+            if (!locked.has(index)) changed = true;
+            locked.add(index);
+          }
+        };
+        if (own !== undefined) {
+          const indexes = result.get(call);
+          for (let i = 1; i <= own.parts + Number(own.optional); i += 1) {
+            const start = skipSpace(body, end);
+            const option = own.optional && i === 1;
+            end = groupEnd(body, start, option ? "[" : "{") ?? end;
+            if (indexes?.has(i)) mark(body.slice(start, end));
+          }
+        } else if (!TEXT_COMMANDS.has(call) && !TEXT_AFTER_LAYOUT.test(call)) {
+          const env = call === "begin" ? environmentName(body, at) : undefined;
+          end = layoutUse(body, at, call, env).end;
+          // Unknown commands may interpret their arguments as dimensions, switches or names.
+          if (!Object.hasOwn(LAYOUT_PARTS, call) && env === undefined) {
+            for (;;) {
+              const close = groupEnd(body, skipSpace(body, end));
+              if (close === undefined) break;
+              end = close;
+            }
+          }
+          const direct = end === next(body, at) ? /^\s*=?\s*#[1-9]/.exec(body.slice(end)) : null;
+          mark(body.slice(at, end) + (direct?.[0] ?? ""));
+        }
+      }
+      result.set(name, locked);
+    }
+  } while (changed);
+  return result;
 }
 
 const LINK = /^(?:https?:\/\/|mailto:)(?:[^\s{}\\%#]|\\[%#&_~])+$/i;
@@ -326,7 +496,7 @@ const LINK = /^(?:https?:\/\/|mailto:)(?:[^\s{}\\%#]|\\[%#&_~])+$/i;
  */
 export function applyModelOutput(base: string, output: string): TemplateResult {
   const owner = splitDocument(base);
-  if (owner === undefined) return { ok: false, problems: checkTemplate(base) };
+  if (owner === undefined) return { ok: false, problems: checkTemplate(base), refused: output };
   const text = output.replace(/\r\n?/g, "\n");
   const whole = splitDocument(text);
   let content = text;
@@ -334,34 +504,32 @@ export function applyModelOutput(base: string, output: string): TemplateResult {
     const changed = changedLayoutLine(owner.layout, whole.layout);
     if (changed !== undefined) {
       const message = "The layout above \\begin{document} is yours and was changed.";
-      return { ok: false, problems: [{ line: changed, message }] };
+      return { ok: false, problems: [{ line: changed, message }], refused: text };
+    }
+    if (whole.ending !== owner.ending.replace(/\r\n?/g, "\n")) {
+      const message = "The text from \\end{document} onward is yours and was changed.";
+      return { ok: false, problems: [{ line: null, message }], refused: text };
     }
     content = whole.content;
   }
   content = content.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
-  const { problems, warnings } = checkContent(owner, content);
+  const problems = checkContent(owner, content);
   const offset = lineAt(owner.layout, owner.layout.length);
-  const placed = (list: TemplateProblem[]): TemplateProblem[] =>
-    list.slice(0, MAX_PROBLEMS).map(({ line, message }) => ({
+  const source = `${owner.layout}\n${content}\n${owner.ending}`;
+  if (problems.length === 0) return { ok: true, source };
+  return {
+    ok: false,
+    refused: source,
+    problems: problems.slice(0, MAX_PROBLEMS).map(({ line, message }) => ({
       line: line === null ? null : line + offset,
       message,
-    }));
-  if (problems.length > 0) return { ok: false, problems: placed(problems) };
-  return {
-    ok: true,
-    source: `${owner.layout}\n${content}\n${owner.ending}`,
-    warnings: placed(warnings),
+    })),
   };
 }
 
-/** The first line that differs, apart from spaces at line ends. */
+/** The first line that differs, accepting either kind of line ending. */
 function changedLayoutLine(before: string, after: string): number | undefined {
-  const lines = (text: string): string[] =>
-    text
-      .replace(/\r\n?/g, "\n")
-      .trimStart()
-      .split("\n")
-      .map((line) => line.trimEnd());
+  const lines = (text: string): string[] => text.replace(/\r\n?/g, "\n").split("\n");
   const old = lines(before);
   const now = lines(after);
   for (let index = 0; index < Math.max(old.length, now.length); index += 1) {
@@ -370,18 +538,17 @@ function changedLayoutLine(before: string, after: string): number | undefined {
   return undefined;
 }
 
-function checkContent(
-  owner: DocumentParts,
-  text: string,
-): { problems: TemplateProblem[]; warnings: TemplateProblem[] } {
+function checkContent(owner: DocumentParts, text: string): TemplateProblem[] {
   const problems: TemplateProblem[] = [];
-  const warnings: TemplateProblem[] = [];
   const report = (index: number, message: string): void => {
     problems.push({ line: lineAt(text, index), message });
   };
   const commands = new Map(templateCommands(owner.layout).map((entry) => [entry.name, entry]));
   const environments = templateEnvironments(owner.layout);
-  const allowed = layoutUses(owner.content);
+  const preamble = withoutComments(owner.layout);
+  const locked = layoutArguments(commands);
+  const allowed = layoutUses(owner.content, environments, commands);
+  const fixedCalls = fixedInvocations(owner.content, commands, locked);
   const used = new Map<string, number>();
   const ownerLines = new Set(owner.content.split(/\r?\n/).map((line) => line.trim()));
   /** A line the owner wrote may stay as it is, whatever is in it. */
@@ -402,17 +569,35 @@ function checkContent(
     passed.set(start, end);
   };
   const useLayout = (index: number, name: string, environment?: string): number => {
-    const { key, end } = layoutUse(text, index, name, environment);
-    const limit = allowed.get(key);
-    if (limit === undefined) {
+    const { key, end } = protectedUse(text, index, name, environment, environments);
+    const scoped = layoutKey(
+      key,
+      name,
+      commands,
+      open.filter(({ kind }) => kind !== "$").map(({ name }) => name),
+    );
+    const limit = allowed.get(scoped);
+    const opaque =
+      environment === undefined &&
+      !commands.has(name) &&
+      !TEXT_AFTER_LAYOUT.test(name) &&
+      !TEXT_COMMANDS.has(name) &&
+      !TAKES_LENGTH.test(name) &&
+      !Object.hasOwn(LAYOUT_PARTS, name);
+    if (limit === undefined || (opaque && !isOwnerLine(index))) {
       report(index, `${key.slice(0, 80)} is not part of your layout.`);
       return end;
     }
-    const count = (used.get(key) ?? 0) + 1;
-    used.set(key, count);
-    if (count === limit + 1) {
-      const message = `${key.slice(0, 80)} is used more often than in your document.`;
-      warnings.push({ line: lineAt(text, index), message });
+    const count = (used.get(scoped) ?? 0) + 1;
+    used.set(scoped, count);
+    if (
+      count > limit &&
+      (commands.get(name)?.layoutOnly ||
+        SETS_LAYOUT.test(`\\${name}`) ||
+        (environment === undefined && !TEXT_AFTER_LAYOUT.test(name) && !TEXT_COMMANDS.has(name)))
+    ) {
+      report(index, `${key.slice(0, 80)} is used more often than in your layout.`);
+      return end;
     }
     return end;
   };
@@ -454,6 +639,11 @@ function checkContent(
         if (open.at(-1)?.kind === "{") open.pop();
         else report(at, "This } closes nothing.");
       } else if (char === "$") {
+        if (text[at + 1] === "$") {
+          report(at, "Use one $ on each side of inline math.");
+          at += 2;
+          continue;
+        }
         toggleMath(at);
       } else if ((char === "^" || char === "_") && !inMath()) {
         report(at, `Write ${char === "_" ? "\\_" : "\\^{}"} for a plain ${char}.`);
@@ -492,8 +682,10 @@ function checkContent(
           report(at, `\\begin{${environment.slice(0, 40)}} is not allowed in content.`);
           at = after;
         } else if (
-          environments.has(environment) ||
-          (TEXT_ENVIRONMENTS.has(environment) && !hasOption)
+          TEXT_ENVIRONMENTS.has(environment) &&
+          !hasOption &&
+          !environments.has(environment) &&
+          new RegExp(`\\\\begin\\s*\\{${environment}\\}(?!\\s*\\[)`).test(preamble)
         ) {
           at = after;
         } else {
@@ -504,9 +696,18 @@ function checkContent(
     }
 
     const own = commands.get(name);
-    if (own !== undefined) {
+    if (FORBIDDEN.test(name)) {
+      report(at, `\\${name} is not allowed in content.`);
+    } else if (own !== undefined) {
       let part = end;
-      if (own.optional) part = groupEnd(text, skipSpace(text, part), "[") ?? part;
+      const fixed = locked.get(name);
+      const fixedValues: string[] = [];
+      if (own.optional) {
+        const start = skipSpace(text, part);
+        const close = groupEnd(text, start, "[");
+        if (fixed?.has(1)) fixedValues.push(close === undefined ? "" : text.slice(start, close));
+        part = close ?? part;
+      }
       for (let index = 0; index < own.parts; index += 1) {
         const start = skipSpace(text, part);
         const close = groupEnd(text, start);
@@ -516,11 +717,17 @@ function checkContent(
           break;
         }
         if (own.links.includes(index)) checkLink(start, close);
+        if (fixed?.has(index + 1 + Number(own.optional)))
+          fixedValues.push(text.slice(start, close));
         part = close;
       }
+      if (
+        fixedValues.length > 0 &&
+        !fixedCalls.has(JSON.stringify([name, fixedValues.map(withoutComments)]))
+      ) {
+        report(at, `\\${name} has a changed layout argument.`);
+      }
       if (own.layoutOnly) useLayout(at, name);
-    } else if (FORBIDDEN.test(name)) {
-      if (!isOwnerLine(at)) report(at, `\\${name} is not allowed in content.`);
     } else if (name === "href" || name === "url" || name === "nolinkurl") {
       const start = skipSpace(text, end);
       const close = groupEnd(text, start);
@@ -530,7 +737,7 @@ function checkContent(
       toggleMath(at);
     } else if (
       !TEXT_COMMANDS.has(name) ||
-      (name === "\\" && /^\s*[*[]/.test(text.slice(end, end + 20)))
+      ((name === "\\" || name === "item") && /[*[]/.test(text[skipSpace(text, end)] ?? ""))
     ) {
       at = useLayout(at, name);
       continue;
@@ -548,7 +755,7 @@ function checkContent(
     );
   }
   if (text.trim() === "") problems.push({ line: null, message: "There is no content." });
-  return { problems, warnings };
+  return problems;
 }
 
 const ESCAPES: Readonly<Record<string, string>> = {

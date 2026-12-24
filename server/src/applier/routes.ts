@@ -1,28 +1,34 @@
 import {
   APPLIER_BODY_LIMIT,
   APPLIER_DOCUMENT_BYTES,
+  APPLIER_LATEX_BYTES,
   APPLIER_PROFILE_FILE_BYTES,
   applierColumnCreateSchema,
   applierColumnOrderSchema,
   applierContextDocumentSchema,
   applierCreateSchema,
+  applierEditSchema,
   applierFactsSchema,
   applierIdSchema,
+  applierPartSchema,
   applierPrepareAllSchema,
   applierQuestionSchema,
   applierRunRequestSchema,
   applierStopSchema,
+  applierTemplateSaveSchema,
   applierUpdateSchema,
-  applierVersionCreateSchema,
   chatModelChoiceSchema,
 } from "@holt/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
 import type { Applier } from "./applier.js";
 
+const FILE_NAMES = { resume: "resume", cover_letter: "cover-letter" };
 const contextNameSchema = applierContextDocumentSchema.pick({ name: true });
 const SMALL_BODY = 2048;
 const TEXT_BODY = 32 * 1024;
+/** One LaTeX document, with room for the escapes of JSON. */
+const LATEX_BODY = 2 * APPLIER_LATEX_BYTES + 1024;
 const ERROR_STATUS = {
   not_found: 404,
   provider_unavailable: 400,
@@ -32,10 +38,13 @@ const ERROR_STATUS = {
   empty_context: 409,
   context_invalid: 409,
   context_too_large: 409,
+  template_broken: 409,
   no_documents: 409,
   sent_required: 409,
   sent_recorded: 409,
   posting_too_large: 413,
+  draft_too_large: 413,
+  template_too_large: 413,
 };
 const refuse = (reply: FastifyReply, error: keyof typeof ERROR_STATUS) =>
   reply.code(ERROR_STATUS[error]).send({ error });
@@ -43,7 +52,35 @@ function postingTooLarge(body: unknown): boolean {
   const posting = (body as { posting?: unknown } | null)?.posting;
   return typeof posting === "string" && posting.length > APPLIER_DOCUMENT_BYTES;
 }
-const FILE_TYPES = { md: "text/markdown", tex: "application/x-tex" };
+
+function sourceTooLarge(body: unknown, limit: number): boolean {
+  const source = (body as { source?: unknown } | null)?.source;
+  return typeof source === "string" && Buffer.byteLength(source) > limit;
+}
+
+const TEXT_TYPES = { md: "text/markdown", tex: "application/x-tex", txt: "text/plain" };
+
+/** Always a download: Holt's own page draws a PDF itself and never opens one as a page. */
+function sendFile(
+  reply: FastifyReply,
+  name: string,
+  format: keyof typeof TEXT_TYPES | "pdf",
+  body: string | Buffer,
+): FastifyReply {
+  return reply
+    .header("content-disposition", `attachment; filename="${name}.${format}"`)
+    .header("x-content-type-options", "nosniff")
+    .header("cache-control", "no-store")
+    .type(format === "pdf" ? "application/pdf" : `${TEXT_TYPES[format]}; charset=utf-8`)
+    .send(body);
+}
+
+/** Ends with the request, so that nobody's compile goes on after they have left. */
+function whileOpen(reply: FastifyReply): AbortSignal {
+  const left = new AbortController();
+  reply.raw.once("close", () => left.abort());
+  return left.signal;
+}
 
 export function registerApplierApi(
   api: FastifyInstance,
@@ -60,13 +97,10 @@ export function registerApplierApi(
       scope.setErrorHandler((error, _request, reply) => {
         const code = (error as { statusCode?: unknown } | null)?.statusCode;
         const status = typeof code === "number" && code >= 400 && code < 500 ? code : 500;
-        return reply
-          .code(status)
-
-          .send({
-            error:
-              status === 500 ? "applier_error" : status === 413 ? "body_too_large" : "invalid_body",
-          });
+        return reply.code(status).send({
+          error:
+            status === 500 ? "applier_error" : status === 413 ? "body_too_large" : "invalid_body",
+        });
       });
 
       scope.get("/", async () => applier.index());
@@ -98,6 +132,54 @@ export function registerApplierApi(
         if (!input.success) return reply.code(400).send({ error: "invalid_profile" });
         applier.saveFacts(input.data, peerOf(request));
         return applier.context();
+      });
+
+      type TemplateRoute = { Params: { part: string; format: string } };
+      const partOf = ({ part }: { part: string }) => applierPartSchema.safeParse(part).data;
+      scope.put<TemplateRoute>(
+        "/templates/:part",
+        { bodyLimit: LATEX_BODY },
+        async (request, reply) => {
+          const part = partOf(request.params);
+          if (part === undefined) return refuse(reply, "not_found");
+          if (sourceTooLarge(request.body, APPLIER_DOCUMENT_BYTES)) {
+            return refuse(reply, "template_too_large");
+          }
+          const input = applierTemplateSaveSchema.safeParse(request.body);
+          if (!input.success) return reply.code(400).send({ error: "invalid_template" });
+          const problem = await applier.saveTemplate(
+            part,
+            input.data,
+            peerOf(request),
+            whileOpen(reply),
+          );
+          return problem === undefined
+            ? applier.context()
+            : reply.code(400).send({ error: "invalid_template", problems: [problem] });
+        },
+      );
+      scope.delete<TemplateRoute>(
+        "/templates/:part",
+        { bodyLimit: SMALL_BODY },
+        async (request, reply) => {
+          const part = partOf(request.params);
+          if (part === undefined) return refuse(reply, "not_found");
+          const error = applier.removeTemplate(part, peerOf(request));
+          return error === undefined ? applier.context() : refuse(reply, error);
+        },
+      );
+      scope.get<TemplateRoute>("/templates/:part/:format", async (request, reply) => {
+        const { format } = request.params;
+        const part = partOf(request.params);
+        if (part === undefined || (format !== "tex" && format !== "pdf")) {
+          return refuse(reply, "not_found");
+        }
+        const body =
+          format === "pdf"
+            ? await applier.templatePdf(part)
+            : applier.context().templates[part].source;
+        if (body === undefined) return refuse(reply, "not_found");
+        return sendFile(reply, `${FILE_NAMES[part]}-template`, format, body);
       });
 
       scope.put("/choice", { bodyLimit: SMALL_BODY }, async (request, reply) => {
@@ -202,47 +284,70 @@ export function registerApplierApi(
           return error === undefined ? reply.code(202).send(applier.get(id)) : refuse(reply, error);
         },
       );
+      // Both take the owner's text of one document: to keep it, or to make its PDF as well.
+      const edited = (request: { body: unknown }, reply: FastifyReply) => {
+        if (sourceTooLarge(request.body, APPLIER_LATEX_BYTES)) {
+          void refuse(reply, "draft_too_large");
+          return undefined;
+        }
+        const input = applierEditSchema.safeParse(request.body);
+        if (!input.success) void reply.code(400).send({ error: "invalid_draft" });
+        return input.data;
+      };
       scope.post<RoleRoute>(
         "/applications/:id/versions",
-        { bodyLimit: APPLIER_BODY_LIMIT },
+        { bodyLimit: LATEX_BODY },
         async (request, reply) => {
           const id = roleId(request.params);
-          const input = applierVersionCreateSchema.safeParse(request.body);
-          if (!input.success) return reply.code(400).send({ error: "invalid_draft" });
-          if (!applier.edit(id, input.data, peerOf(request))) return refuse(reply, "not_found");
+          const input = edited(request, reply);
+          if (input === undefined) return reply;
+          if (!applier.edit(id, input, peerOf(request))) return refuse(reply, "not_found");
           return reply.code(201).send(applier.get(id));
+        },
+      );
+      scope.post<RoleRoute>(
+        "/applications/:id/compile",
+        { bodyLimit: LATEX_BODY },
+        async (request, reply) => {
+          const input = edited(request, reply);
+          if (input === undefined) return reply;
+          const id = roleId(request.params);
+          const result = await applier.compile(id, input, peerOf(request), whileOpen(reply));
+          return result ?? refuse(reply, "not_found");
         },
       );
       scope.get<{ Params: { id: string; version: string; part: string; format: string } }>(
         "/applications/:id/versions/:version/:part/:format",
         async (request, reply) => {
-          const { version, part, format } = request.params;
+          const { version, format } = request.params;
+          const id = roleId(request.params);
           const number = Number(version);
-          if (
-            !/^\d+$/.test(version) ||
-            !Number.isSafeInteger(number) ||
-            (part !== "resume" && part !== "cover_letter") ||
-            (format !== "md" && format !== "tex" && format !== "pdf")
-          ) {
+          const part = partOf(request.params);
+          if (!/^\d+$/.test(version) || !Number.isSafeInteger(number) || part === undefined) {
             return refuse(reply, "not_found");
           }
-          const source = applier.exportText(roleId(request.params), number, part);
-          // The compiler gives a LaTeX version its PDF; the renderer below reads Markdown only.
-          const formats = source?.format === "latex" ? ["tex"] : ["md", "pdf"];
-          if (source === undefined || !formats.includes(format)) return refuse(reply, "not_found");
-          reply.header(
-            "content-disposition",
-            `attachment; filename="${part}-v${number}.${format}"`,
-          );
-          if (format !== "pdf") {
-            return reply.type(`${FILE_TYPES[format]}; charset=utf-8`).send(source.text);
+          const document = applier.document(id, number, part);
+          const send = (
+            kind: keyof typeof TEXT_TYPES | "pdf",
+            body: string | Buffer | undefined,
+          ) =>
+            body === undefined
+              ? refuse(reply, "not_found")
+              : sendFile(reply, `${FILE_NAMES[part]}-v${String(number)}`, kind, body);
+          if (format === "txt") return send("txt", applier.words(id, number, part));
+          if (document?.format === "latex") {
+            if (format === "tex") return send("tex", document.text);
+            if (format === "pdf") return send("pdf", applier.pdf(id, number, part));
           }
-          const { renderApplierPdf } = await import("./pdf.js");
-          return reply
-            .type("application/pdf")
-            .send(
-              await renderApplierPdf(source.text, part === "resume" ? "Resume" : "Cover letter"),
-            );
+          if (document?.format === "markdown") {
+            if (format === "md") return send("md", document.text);
+            if (format === "pdf") {
+              const { renderApplierPdf } = await import("./pdf.js");
+              const title = part === "resume" ? "Resume" : "Cover letter";
+              return send("pdf", await renderApplierPdf(document.text, title));
+            }
+          }
+          return refuse(reply, "not_found");
         },
       );
     },

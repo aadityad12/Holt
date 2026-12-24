@@ -29,6 +29,7 @@ import { createLogCapture, makeConfig, makeTempDir } from "../helpers.js";
 import { fakeClones, FakeSessionRunner, writeBriefing } from "../session-helpers.js";
 import { FakePtyFactory } from "../terminal-helpers.js";
 import { FakeChatLauncher } from "../chat-helpers.js";
+import { FakeLatexCompiler } from "../latex-helpers.js";
 import { BOUNDARY_PROVIDERS } from "./providers.js";
 
 export const ORIGIN = "https://holt.example.ts.net";
@@ -74,6 +75,8 @@ export interface FullApp {
   runner: FakeSessionRunner;
   /** The runners of the chat sessions. */
   chat: FakeChatLauncher;
+  /** Stands in for the LaTeX compiler's socket. */
+  latex: FakeLatexCompiler;
   clones: ReturnType<typeof fakeClones>;
   terminalPty: FakePtyFactory;
   ownerPty: FakePtyFactory;
@@ -201,6 +204,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
   const publishRuns = { inspected: [] as string[], owner: [] as string[] };
   const runner = new FakeSessionRunner();
   const chat = new FakeChatLauncher();
+  const latex = new FakeLatexCompiler();
   runner.transcriptDir = transcripts;
   const clones = fakeClones();
   const terminalPty = new FakePtyFactory();
@@ -236,6 +240,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     agentctl: clones.runner,
     sessionRunner: runner,
     chatLauncher: chat,
+    latexCompiler: latex,
     ...(options.priceCatalog === undefined ? {} : { priceCatalog: options.priceCatalog }),
     ...(options.approvalTimeoutMs === undefined
       ? {}
@@ -292,6 +297,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     agentSocket: config.listen.agent_socket,
     runner,
     chat,
+    latex,
     clones,
     terminalPty,
     ownerPty,

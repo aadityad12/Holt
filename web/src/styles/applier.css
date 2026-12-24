@@ -553,6 +553,17 @@ p.applier-verdict {
   overflow-wrap: anywhere;
 }
 
+.applier-files .applier-template {
+  flex-basis: 100%;
+  padding-top: 0.5rem;
+}
+
+.applier-file {
+  max-width: 100%;
+  font: inherit;
+  font-weight: 400;
+}
+
 /* The page of a role */
 .applier-back {
   align-self: flex-start;
@@ -672,21 +683,13 @@ p.applier-verdict {
   max-width: 22rem;
 }
 
-.applier-paper,
-.applier-source {
+.applier-paper {
   margin: 0;
   padding: 1.5rem;
   border: 1px solid var(--line);
   border-radius: 0.5rem;
   background: var(--surface);
   overflow-wrap: anywhere;
-}
-
-.applier-source {
-  max-height: 40rem;
-  overflow: auto;
-  font-size: 0.875rem;
-  white-space: pre-wrap;
 }
 
 .applier-paper h1 {

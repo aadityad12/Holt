@@ -4,6 +4,7 @@
  * wrote it, and it works the same for an edit by the owner. It flags; it never changes text.
  */
 import type { ApplierClaimFlag, ApplierFormat } from "@holt/shared";
+import { latexText } from "./latex/text.js";
 import { plain } from "./quotes.js";
 
 const FLAG_LIMIT = 40;
@@ -31,28 +32,13 @@ const COMMON = new Set(
   ).split(" "),
 );
 
-/** LaTeX without its commands, comments and preamble, so that only the words are left. */
-function latexText(source: string): string {
-  const start = source.indexOf("\\begin{document}");
-  return (start < 0 ? source : source.slice(start + "\\begin{document}".length))
-    .replace(/(^|[^\\])%.*$/gm, "$1")
-    .replace(/\\(?:begin|end)\{[^}]*\}(?:\[[^\]]*\])?/g, "\n")
-    .replace(/\\(?:section|subsection)\*?\{([^}]*)\}/g, "\n# $1\n")
-    .replace(/\\item\b/g, "\n- ")
-    .replace(/\\\\/g, "\n")
-    .replace(/\\([%$&#_{}])/g, "$1")
-    .replace(/\\[A-Za-z]+\*?(?:\[[^\]]*\])?/g, " ")
-    .replace(/[{}]/g, " ");
-}
-
-/** Markdown links keep their words; addresses are dropped with them. */
+/** Links keep their words; addresses are dropped, also where one is the text of its link. */
 function readable(source: string, format: ApplierFormat): string {
-  const text = format === "latex" ? latexText(source) : source;
-  return text
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>\n]*>/g, " ")
-    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, " ")
-    .replace(/\S+@\S+/g, " ");
+  const text =
+    format === "latex"
+      ? latexText(source).replace(/\b[a-z\d-]+(?:\.[a-z\d-]+)*\.(?!js\/)[a-z]{2,8}\/\S*/g, " ")
+      : source.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/<[^>\n]*>/g, " ");
+  return text.replace(/\b(?:https?:\/\/|www\.)\S+/gi, " ").replace(/\S+@\S+/g, " ");
 }
 
 /** One spelling of a word: "APIs" and "API", "Orchard's" and "orchard", "1,200" and "1200". */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SAMPLE_COVER_LETTER, SAMPLE_RESUME } from "../src/applier/latex/samples.js";
+import { readFileSync } from "node:fs";
+import { BUILT_IN_TEMPLATES } from "../src/applier/latex/samples.js";
 import {
   applyModelOutput,
   checkTemplate,
@@ -37,6 +38,7 @@ const CONTENT = tex`
 \listStart
   \item Fired 300 pots
 \listEnd
+\begin{entries}\item[] Sample\end{entries}
 \projHead{Kiln}{C}{2026}{\linkKiln}{Code}
 \begin{tabular*}{0.9\textwidth}{l@{\extracolsep{\fill}}r} a & b \\[2pt] \end{tabular*}
 \vskip 4pt
@@ -57,6 +59,9 @@ describe("the parts of a document", () => {
     });
     expect(splitDocument("\\begin{document} never ended")).toBeUndefined();
     expect(splitDocument("% \\begin{document}\n\\end{document}")).toBeUndefined();
+    const extra = tex`\newcommand{\example}{\begin{document}\end{document}}`;
+    expect(splitDocument(`${extra}\n${BASE}`)?.content).toBe(CONTENT);
+    expect(splitDocument(tex`\\begin{document} This is text \end{document}`)).toBeUndefined();
   });
 
   it("says what a template lacks", () => {
@@ -90,15 +95,16 @@ describe("a model's content", () => {
     expect(result).toEqual({
       ok: true,
       source: `${LAYOUT}\n\\section{Work}\nNew text\n\\end{document}\n% kept\n`,
-      warnings: [],
     });
   });
 
-  it("accepts the owner's own content, and the samples", () => {
-    for (const source of [BASE, SAMPLE_RESUME, SAMPLE_COVER_LETTER]) {
-      expect(applyModelOutput(source, source)).toMatchObject({ ok: true, warnings: [] });
+  it("accepts the owner's own content, and the built-in templates", () => {
+    const { resume, cover_letter } = BUILT_IN_TEMPLATES;
+    const own = readFileSync(new URL("fixtures/own-resume.tex", import.meta.url), "utf8");
+    for (const source of [BASE, own, resume, cover_letter]) {
+      expect(applyModelOutput(source, source)).toMatchObject({ ok: true });
       const content = splitDocument(source)?.content ?? "";
-      expect(applyModelOutput(source, content)).toMatchObject({ ok: true, warnings: [] });
+      expect(applyModelOutput(source, content)).toMatchObject({ ok: true });
     }
   });
 
@@ -116,11 +122,11 @@ describe("a model's content", () => {
 \begin{itemize} \item Four \end{itemize}
 \begin{entries}\item[] Five\end{entries}
 \href{mailto:wren@example.com}{Write} \url{\linkKiln/issues}`;
-    expect(applyModelOutput(BASE, content)).toMatchObject({ ok: true, warnings: [] });
+    expect(applyModelOutput(BASE, content)).toMatchObject({ ok: true });
   });
 
   it("takes a whole document when its layout is unchanged", () => {
-    const whole = `${LAYOUT.replaceAll("\n", "\r\n")}  \nNew text\n\\end{document}`;
+    const whole = `${LAYOUT.replaceAll("\n", "\r\n")}  \nNew text\n\\end{document}\n% kept\n`;
     const result = applyModelOutput(BASE, whole);
     expect(result).toMatchObject({ ok: true });
     expect(result.ok && result.source.startsWith(`${LAYOUT}\n`)).toBe(true);
@@ -152,6 +158,7 @@ describe("a model's content", () => {
       tex`\vskip -40pt x`,
       tex`\begin{multicols}{2}x\end{multicols}`,
       tex`\begin{itemize}[leftmargin=0pt]\item x\end{itemize}`,
+      tex`\begin{enumerate}\item x\end{enumerate}`,
       tex`\begin{tabular*}{2\textwidth}{l@{\extracolsep{\fill}}r} a & b \end{tabular*}`,
       tex`one \\[-30pt] two`,
       tex`one \\ [-30pt] two`,
@@ -161,15 +168,21 @@ describe("a model's content", () => {
     }
   });
 
-  it("keeps the owner's layout in place, and flags using it more often", () => {
+  it("accepts the template's formatting but refuses extra size switches", () => {
     expect(
-      applyModelOutput(BASE, tex`{\Huge Wren} \vspace{1pt} \vskip 4pt \bodysize x`),
-    ).toMatchObject({ ok: true, warnings: [] });
+      applyModelOutput(
+        BASE,
+        tex`\begin{center}{\Huge Wren} \vspace{1pt}\end{center} \vskip 4pt \bodysize x`,
+      ),
+    ).toMatchObject({ ok: true });
     const result = applyModelOutput(BASE, "\\bodysize a\n\\bodysize b\n\\bodysize c");
     const line = LAYOUT.split("\n").length + 2;
     expect(result).toMatchObject({
-      ok: true,
-      warnings: [{ line, message: expect.stringContaining("\\bodysize") }],
+      ok: false,
+      problems: [
+        { line, message: expect.stringContaining("\\bodysize") },
+        { line: line + 1, message: expect.stringContaining("\\bodysize") },
+      ],
     });
   });
 
@@ -214,12 +227,57 @@ describe("a model's content", () => {
     expect(contentProblems("\\\\\\input{x}")).toContain("\\input is not allowed in content.");
   });
 
-  it("lets a line of the owner's stay, whatever it does", () => {
+  it("refuses body commands that can change what later text means even on a copied line", () => {
     const base = BASE.replace("\\vskip 4pt", "\\ifx\\a\\b x\\fi % odd");
     const line = "\\ifx\\a\\b x\\fi % odd";
     expect(contentProblems(line)).not.toEqual([]);
-    expect(problemsOf(applyModelOutput(base, `  ${line}`))).toEqual([]);
-    expect(problemsOf(applyModelOutput(base, `${line} more`))).not.toEqual([]);
+    expect(problemsOf(applyModelOutput(base, `  ${line}`))).toContain(
+      "\\ifx is not allowed in content.",
+    );
+    expect(problemsOf(applyModelOutput(base, `${line} more`))).toContain(
+      "\\fi is not allowed in content.",
+    );
+  });
+
+  it("refuses changed spacing in custom command arguments and list options", () => {
+    const base = BASE.replace(
+      "\\begin{document}",
+      tex`\newcommand{\gap}[1]{\vspace{#1}}
+\newcommand{\spaceThen}[2]{\gap{#1} #2}
+\begin{document}`,
+    ).replace("\\section{Work}", tex`\section{Work} \spaceThen{1pt}{Work}`);
+    expect(applyModelOutput(base, tex`\spaceThen{1pt}{New text}`).ok).toBe(true);
+    for (const content of [
+      tex`\spaceThen{10pt}{New text}`,
+      tex`\begin{entries}[label=*]\item Text\end{entries}`,
+      tex`\begin{entries}\item[New label] Text\end{entries}`,
+      tex`$$x$$`,
+      tex`\Huge Text`,
+      tex`\vskip 4pt plus 9pt Text`,
+    ]) {
+      expect(applyModelOutput(base, content).ok, content).toBe(false);
+    }
+    expect(applyModelOutput(BASE, BASE.replace("% kept", "% changed")).ok).toBe(false);
+    const box = BASE.replace("\\section{Work}", tex`\hbox to 10pt {Fixed text}`);
+    expect(applyModelOutput(box, tex`\hbox to 5pt {Fixed text}`).ok).toBe(false);
+    expect(applyModelOutput(box, tex`\hbox to 10pt {Fixed text}`).ok).toBe(true);
+  });
+
+  it("reads past a comment to find the option or length that LaTeX would take", () => {
+    for (const content of [
+      "one \\\\%\n[-30pt] two",
+      "one \\\\ %\n*[-30pt] two",
+      "\\begin{itemize}\\item%\n[Big] x\\end{itemize}",
+      "\\vskip%\n40pt x",
+    ]) {
+      expect(applyModelOutput(BASE, content).ok, content).toBe(false);
+    }
+    // A length that the owner only uses inside another command cannot be set on its own.
+    const ruled = BASE.replace("\\vskip 4pt", "\\rule{\\linewidth}{1pt}");
+    expect(applyModelOutput(ruled, "\\linewidth%\n=9in x").ok).toBe(false);
+    const raised = BASE.replace("\\vskip 4pt", "\\raisebox{1pt}[2pt]{x}");
+    expect(applyModelOutput(raised, "\\raisebox{1pt}[2pt]{y}").ok).toBe(true);
+    expect(applyModelOutput(raised, "\\raisebox{1pt}[2pt][9in]{y}").ok).toBe(false);
   });
 
   it("refuses links that are not plain web or mail addresses", () => {
@@ -252,6 +310,7 @@ describe("a model's content", () => {
     const result = applyModelOutput(BASE, "Fine\nCut costs by 30% in R&D for C# and a_b\n");
     expect(result).toEqual({
       ok: false,
+      refused: expect.stringContaining("Fine\nCut costs"),
       problems: [
         {
           line: first + 1,

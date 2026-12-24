@@ -7,10 +7,7 @@ import {
   applierFitLabel,
   applierFitScore,
   applierIndexSchema,
-  type ApplierApplication,
-  type ChatModelChoice,
 } from "@holt/shared";
-import type { InjectOptions } from "fastify";
 import { describe, expect, it, vi } from "vitest";
 import { Applier } from "../src/applier/applier.js";
 import { flagClaims, vocabulary } from "../src/applier/claims.js";
@@ -18,157 +15,21 @@ import { inPosting, inProfile, plain } from "../src/applier/quotes.js";
 import { openDatabase } from "../src/db.js";
 import { loadMigrations, migrate } from "../src/migrate.js";
 import type { DocumentSessions } from "../src/sessions/private-documents.js";
-import { startFullApp } from "./boundaries/full-app.js";
-import type { FakeChatProcess } from "./chat-helpers.js";
+import {
+  ABOUT,
+  CHECK,
+  CITIZEN,
+  DRAFT,
+  FACTS,
+  fixture,
+  HAIKU,
+  POSTING,
+  ROLE,
+  SCORE,
+  SONNET,
+} from "./applier-helpers.js";
 import { makeTempDir } from "./helpers.js";
-
-const API = "/api/applier";
-const ABOUT = {
-  name: "about me.md",
-  text: "# Quarry Finch\n\n- Built a wind-powered seed sorter in **Python** at Glass Orchard.\n- Tutored statistics for 2 years.",
-  use: "about",
-};
-const FACTS = {
-  work_authorization: "Needs visa sponsorship",
-  degree: "BSc Applied Botany",
-  graduation: "2027-05",
-};
-const POSTING = [
-  "Brindle Comet is hiring a Cloud Orchard Technician.",
-  "• You must be a US citizen; we cannot sponsor visas.",
-  "You need Python. Kubernetes is a plus.",
-].join("\n");
-const ROLE = {
-  company: "Brindle Comet",
-  role: "Cloud Orchard Technician",
-  link: "https://jobs.example/orchard/7?utm_source=feed",
-  date: "2026-12-20",
-  posting: POSTING,
-};
-const CLEAR = { verdict: "clear", quote: "", reason: "Nothing stands in the way." };
-const CHECK = {
-  work_authorization: CLEAR,
-  degree: CLEAR,
-  company: "Brindle Comet",
-  role: "Cloud Orchard Technician",
-};
-const CITIZEN = {
-  verdict: "dealbreaker",
-  quote: "You must be a US citizen; we cannot sponsor visas.",
-  reason: "You need sponsorship and they do not offer it.",
-};
-const SCORE = {
-  requirements: [
-    { text: "Python", kind: "must", mark: "met", proof: "seed sorter in Python" },
-    { text: "Kubernetes", kind: "nice", mark: "missing", proof: "" },
-  ],
-};
-const DRAFT = {
-  resume: "# Quarry Finch\n\n- Built a seed sorter in Python.\n- Ran it on Kubernetes.",
-  cover_letter: "Dear Brindle Comet,\n\nI tutored statistics for 2 years.",
-  choices: [{ document: ABOUT.name, item: "Seed sorter", reason: "They ask for Python." }],
-};
-const SONNET: ChatModelChoice = { provider: "orchard", model: "sonnet", effort: "high" };
-const HAIKU: ChatModelChoice = { provider: "orchard", model: "haiku", effort: null };
-
-async function fixture({ profile = true, maxSessions = 4 } = {}) {
-  const app = await startFullApp({
-    sessions: { max_sessions: maxSessions },
-    providers: {
-      orchard: {
-        prompt: "",
-        supports_read_only: false,
-        read_only_args: [],
-        argv: ["claude"],
-        models: [
-          {
-            id: "sonnet",
-            display_name: "Sonnet",
-            overflow: false,
-            supported_efforts: ["low", "high"],
-          },
-          { id: "haiku", display_name: "Haiku", overflow: false, supported_efforts: [] },
-          {
-            id: "sonnet[1m]",
-            display_name: "Sonnet 1M",
-            overflow: false,
-            supported_efforts: ["low"],
-          },
-        ],
-      },
-    },
-  });
-  const { cookie } = await app.pair();
-  const inject = (
-    method: NonNullable<InjectOptions["method"]>,
-    path: string,
-    payload?: Record<string, unknown>,
-  ) =>
-    app.inject({ method, url: API + path, ...(payload === undefined ? {} : { payload }) }, cookie);
-  if (profile) {
-    expect((await inject("PUT", "/context", ABOUT)).statusCode).toBe(200);
-    expect((await inject("PUT", "/profile", FACTS)).statusCode).toBe(200);
-  }
-  const index = async () => applierIndexSchema.parse((await inject("GET", "")).json());
-  const add = async (over: Record<string, unknown> = {}) => {
-    const response = await inject("POST", "/applications", { ...ROLE, ...over });
-    expect(response.statusCode).toBe(201);
-    return applierApplicationSchema.parse(response.json()).id;
-  };
-  const get = async (id: string) =>
-    applierApplicationSchema.parse((await inject("GET", `/applications/${id}`)).json());
-  const prepare = (id: string, over: Record<string, unknown> = {}) =>
-    inject("POST", `/applications/${id}/runs`, { choice: SONNET, ...over });
-  const patch = (id: string, body: Record<string, unknown>) =>
-    inject("PATCH", `/applications/${id}`, body);
-  /** The nth model call, once it has its request. */
-  const call = async (nth: number): Promise<FakeChatProcess> => {
-    await vi.waitFor(() =>
-      expect(app.chat.processes[nth]?.sent("document_request")).toHaveLength(1),
-    );
-    return app.chat.processes[nth]!;
-  };
-  const answer = (process: FakeChatProcess, reply: unknown) => {
-    process.say({
-      type: "document_result",
-      text: typeof reply === "string" ? reply : JSON.stringify(reply),
-    });
-    process.say({ type: "document_cleaned" });
-    process.exit(0);
-  };
-  const until = async (id: string, test: (role: ApplierApplication) => void) => {
-    let role!: ApplierApplication;
-    await vi.waitFor(async () => {
-      role = await get(id);
-      test(role);
-    });
-    return role;
-  };
-  const ended = (id: string, state = "completed") =>
-    until(id, (role) => expect(role.latest_run?.state).toBe(state));
-  /** Answers one whole run, from model call `from`. */
-  const runAll = async (id: string, from = 0, replies: unknown[] = [CHECK, SCORE, DRAFT]) => {
-    for (const [offset, reply] of replies.entries()) answer(await call(from + offset), reply);
-    return ended(id);
-  };
-  const files = (process: FakeChatProcess) =>
-    (process.sent("document_request")[0]?.["files"] ?? []) as { name: string; text: string }[];
-  return {
-    app,
-    inject,
-    index,
-    add,
-    get,
-    prepare,
-    patch,
-    call,
-    answer,
-    until,
-    ended,
-    runAll,
-    files,
-  };
-}
+import { FakeLatexCompiler } from "./latex-helpers.js";
 
 describe("the fit score", () => {
   const marks = (text: string) =>
@@ -240,7 +101,8 @@ describe("claims", () => {
     flagClaims({ resume, cover_letter: letter, format }, known, posting).map(({ name }) => name);
 
   it("flags names and figures that the profile does not hold, and says where", () => {
-    expect(flagClaims({ ...DRAFT, format: "markdown" }, known, posting)).toEqual([
+    const resume = "# Quarry Finch\n\n- Built a seed sorter in Python.\n- Ran it on Kubernetes.";
+    expect(flagClaims({ resume, cover_letter: "ok", format: "markdown" }, known, posting)).toEqual([
       { part: "resume", name: "Kubernetes", line: "Ran it on Kubernetes.", in_posting: true },
     ]);
     expect(names("- Led the Velvet Harbor rebuild and cut waste by 40%")).toEqual([
@@ -365,20 +227,21 @@ describe("Prepare", () => {
     expect(role.versions[0]?.flags).toEqual([
       { part: "resume", name: "Kubernetes", line: "Ran it on Kubernetes.", in_posting: true },
     ]);
-    expect(role.versions[0]).toMatchObject({ format: "markdown", model: "sonnet" });
+    expect(role.versions[0]).toMatchObject({ format: "latex", model: "sonnet" });
   });
 
   it("clears a flag once My profile holds the fact, and gives the letter the same check", async () => {
-    const { add, prepare, runAll, inject, get } = await fixture();
+    const { add, prepare, runAll, inject, get, edit } = await fixture();
     const id = await add();
     await prepare(id);
     await runAll(id);
     const text = `${ABOUT.text}\n- Ran a Kubernetes cluster.`;
     await inject("PUT", "/context", { ...ABOUT, text });
     expect((await get(id)).versions[0]?.flags).toEqual([]);
-    const edited = await inject("POST", `/applications/${id}/versions`, {
-      ...DRAFT,
-      cover_letter: "I also know Terraform well.",
+    const { cover_letter } = (await get(id)).versions[0]!;
+    const edited = await edit(id, "versions", {
+      part: "cover_letter",
+      source: cover_letter.replace("I tutored", "I also know Terraform well. I tutored"),
     });
     expect(edited.json()).toMatchObject({
       versions: [{ version: 2, flags: [{ part: "cover_letter", name: "Terraform" }] }, {}],
@@ -483,6 +346,7 @@ describe("Prepare", () => {
       dataDir,
       db,
       sessions,
+      latex: new FakeLatexCompiler(),
       audit: () => ({ ok: false }),
       capacityPollMs: 5,
     })!;
@@ -594,6 +458,8 @@ describe("Prepare", () => {
       "exact-facts.md",
       `about/${ABOUT.name}`,
       "instructions/tone.md",
+      "templates/resume.tex.md",
+      "templates/cover_letter.tex.md",
       "requirements.md",
     ]);
     // The posting is a file in every step and never part of an instruction.
@@ -618,7 +484,7 @@ describe("Prepare", () => {
 
 describe("the tracker", () => {
   it("records the version sent once, and nothing changes that record later", async () => {
-    const { app, add, prepare, runAll, patch, inject, get } = await fixture();
+    const { app, add, prepare, runAll, patch, inject, get, edit } = await fixture();
     const id = await add();
     await prepare(id);
     await runAll(id);
@@ -635,7 +501,9 @@ describe("the tracker", () => {
     );
     expect(applied).toMatchObject({ status: "applied", sent });
 
-    await inject("POST", `/applications/${id}/versions`, { ...DRAFT, resume: "# Rewritten" });
+    const [first] = applied.versions;
+    const rewritten = first!.resume.replace("Kubernetes", "a laptop");
+    expect((await edit(id, "compile", { source: rewritten })).json()).toMatchObject({ version: 2 });
     expect((await patch(id, { sent: { version: 2, date: "2026-12-22" } })).json()).toEqual({
       error: "sent_recorded",
     });
@@ -645,8 +513,12 @@ describe("the tracker", () => {
     const later = await get(id);
     expect(later).toMatchObject({ status: "interview", latest_version: 2 });
     expect(later.sent).toEqual(applied.sent);
-    expect((await inject("GET", `/applications/${id}/versions/1/resume/md`)).body).toBe(
-      DRAFT.resume,
+    // The first PDF the fake compiler made, and the third, for the edit.
+    const pdf = async (version: number) =>
+      (await inject("GET", `/applications/${id}/versions/${version}/resume/pdf`)).body;
+    expect([await pdf(1), await pdf(2)]).toEqual(["%PDF-1.5 made-up 1", "%PDF-1.5 made-up 3"]);
+    expect((await inject("GET", `/applications/${id}/versions/1/resume/tex`)).body).toBe(
+      first?.resume,
     );
     // The database holds to it too.
     const { db } = app.server;
@@ -655,6 +527,8 @@ describe("the tracker", () => {
       "DELETE FROM applier_sent",
       "UPDATE applier_versions SET resume = 'x'",
       "DELETE FROM applier_versions",
+      "UPDATE applier_pdfs SET pdf = x'00'",
+      "DELETE FROM applier_pdfs",
     ]) {
       expect(() => db.exec(change), change).toThrow(/does not change/);
     }
@@ -928,7 +802,13 @@ describe("a restart", () => {
       hasCapacity: () => true,
       run: vi.fn<DocumentSessions["run"]>(),
     };
-    Applier.open({ dataDir, db, sessions, audit: () => ({ ok: false }) });
+    Applier.open({
+      dataDir,
+      db,
+      sessions,
+      latex: new FakeLatexCompiler(),
+      audit: () => ({ ok: false }),
+    });
     expect(db.prepare("SELECT id, status FROM applier_applications ORDER BY id").all()).toEqual([
       { id: "a", status: "dealbreaker" },
       { id: "b", status: "queued" },
@@ -1013,7 +893,13 @@ describe("the tracker migration", () => {
       hasCapacity: () => true,
       run: vi.fn<DocumentSessions["run"]>(),
     };
-    const applier = Applier.open({ dataDir, db, sessions, audit: () => ({ ok: false }) })!;
+    const applier = Applier.open({
+      dataDir,
+      db,
+      sessions,
+      latex: new FakeLatexCompiler(),
+      audit: () => ({ ok: false }),
+    })!;
     const { applications } = applierIndexSchema.parse(applier.index());
     expect(Object.fromEntries(applications.map(({ role, status }) => [role, status]))).toEqual({
       "Role 1": "queued",

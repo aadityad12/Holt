@@ -1,10 +1,10 @@
-import { chmodSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { LATEX_SOURCE_BYTES } from "@holt/shared";
 import { afterEach, describe, expect, it } from "vitest";
 import { createLatexCompiler } from "../src/applier/latex/compiler.js";
-import { SAMPLE_COVER_LETTER, SAMPLE_RESUME } from "../src/applier/latex/samples.js";
+import { BUILT_IN_TEMPLATES } from "../src/applier/latex/samples.js";
 import { applyModelOutput, escapeLatex } from "../src/applier/latex/template.js";
 import { makeTempDir } from "./helpers.js";
 
@@ -158,21 +158,22 @@ const live = process.env["HOLT_LATEX_SOCKET"];
 describe.skipIf(live === undefined)("the real compiler", () => {
   const compiler = createLatexCompiler({ socketPath: live ?? "" });
 
-  it("compiles both samples to one page", async () => {
-    for (const source of [SAMPLE_RESUME, SAMPLE_COVER_LETTER]) {
+  it("compiles the built-in templates and one of the owner's kind to one page each", async () => {
+    const own = readFileSync(new URL("fixtures/own-resume.tex", import.meta.url), "utf8");
+    for (const source of [BUILT_IN_TEMPLATES.resume, BUILT_IN_TEMPLATES.cover_letter, own]) {
       const result = await compiler.compile(source, { synctex: true });
       expect(result).toMatchObject({ ok: true, pages: 1 });
       expect(result.ok && result.synctex?.subarray(0, 2)).toEqual(Buffer.from([0x1f, 0x8b]));
     }
   }, 60_000);
 
-  it("prints escaped text, and content built on the sample", async () => {
+  it("prints escaped text, and content built on a template", async () => {
     let text = 'He said "R&D" -- 50% <x> |y| [z] `q` {a} \\b • … – — ‘ ’ “ ” € ™ ° → ← ≈ ≠ ≤ ≥ −';
     for (let code = 0x20; code < 0x7f; code += 1) text += ` ${String.fromCharCode(code)}`;
     text += " àéîõüçñ ÀÉÎÕÜÇÑ ß ø å æ œ ł š ž";
     const built = applyModelOutput(
-      SAMPLE_RESUME,
-      `\\section{Test}\n\\cvItemsStart\n\\cvItem{${escapeLatex(text)}}\n\\cvItemsEnd`,
+      BUILT_IN_TEMPLATES.resume,
+      `\\section{Test}\n\\begin{itemize}\n\\item ${escapeLatex(text)}\n\\end{itemize}`,
     );
     expect(built).toMatchObject({ ok: true });
     expect(built.ok && (await compiler.compile(built.source))).toMatchObject({
@@ -182,7 +183,7 @@ describe.skipIf(live === undefined)("the real compiler", () => {
   }, 60_000);
 
   it("names the line of an error", async () => {
-    const source = SAMPLE_RESUME.replace("\\section{Skills}", "\\sektion{Skills}");
+    const source = BUILT_IN_TEMPLATES.resume.replace("\\section{Skills}", "\\sektion{Skills}");
     const line = source.split("\n").findIndex((text) => text.startsWith("\\sektion")) + 1;
     expect(await compiler.compile(source)).toEqual({
       ok: false,

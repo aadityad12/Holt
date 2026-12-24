@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { ApplierApplication, ApplierContext, ApplierIndex } from "@holt/shared";
+import { fileURLToPath } from "node:url";
+import type { ApplierApplication, ApplierContext, ApplierIndex, ApplierPart } from "@holt/shared";
 import { expect, test, type Page, type Route } from "@playwright/test";
 import {
   checkRequest,
@@ -13,7 +14,11 @@ import {
   roleId,
   run,
   TRACKER,
+  version,
 } from "../tests/fixtures/applier.js";
+
+/** A real PDF of the built-in template, whatever the source says. */
+const PDF = fileURLToPath(new URL("latex/public/resume.pdf", import.meta.url));
 
 /** Applier's API over made-up roles: what a request changes, the next answer shows. */
 async function mockApplier(
@@ -35,6 +40,16 @@ async function mockApplier(
     const [, , id, action] = path.split("/");
     const found = roles.find((entry) => entry.id === id);
 
+    if (path.endsWith("/pdf")) {
+      return route.fulfill({ path: PDF, contentType: "application/pdf" });
+    }
+    if (path.endsWith("/txt")) return route.fulfill({ body: `Words of ${path}` });
+    if (path.startsWith("/templates/")) {
+      const part = path.split("/")[2] as ApplierPart;
+      const own = body as { name: string; source: string };
+      context.templates[part] = { ...own, pages: 1, error: null };
+      return route.fulfill({ json: context });
+    }
     if (path === "/context" || path === "/profile") {
       if (method === "PUT" && path === "/profile") Object.assign(context.facts, body);
       else if (method === "PUT") {
@@ -90,6 +105,19 @@ async function mockApplier(
         created_at: "2026-12-18T10:00:00.000Z",
       });
       found.question_run = run({ state: "running", check: null });
+    } else if (action === "compile") {
+      const { part, source } = body as { part: ApplierPart; source: string };
+      if (source.includes("\\sektion")) {
+        const message = "Undefined control sequence.";
+        return route.fulfill({ json: { ok: false, error: { code: "tex", message, line: 3 } } });
+      }
+      const number = found.versions.length + 1;
+      const base = found.versions[0]!;
+      found.versions.unshift(
+        version({ ...base, version: number, source: "owner", [part]: source }),
+      );
+      found.latest_version = number;
+      return route.fulfill({ json: { ok: true, version: number, application: found } });
     } else if (method === "PATCH") {
       const { sent: record, cells, ...fields } = body as Partial<ApplierApplication>;
       Object.assign(found, fields);
@@ -136,7 +164,7 @@ for (const width of [1280, 390]) {
       await page.getByRole("button", { name: "Choose model: Sonnet" }).click();
       await page.getByRole("option", { name: "Opus" }).click();
       await page.getByRole("button", { name: "Prepare: this role" }).click();
-      await expect(page.getByText("Step 1 of 3: looking for dealbreakers…")).toBeVisible();
+      await expect(page.getByText("Step 1 of 4: looking for dealbreakers…")).toBeVisible();
       expect(sent.at(-1)!.body).toEqual({
         choice: { provider: "claude", model: "opus", effort: "high" },
         anyway: false,
@@ -159,6 +187,88 @@ for (const width of [1280, 390]) {
       await expectNoSidewaysScroll(page);
       await expect(page.locator("img[src='/test-image']")).toHaveCount(0);
       expect(await page.evaluate(() => Reflect.has(window, "hostile"))).toBe(false);
+    });
+
+    test("an edit keeps the last PDF, asks before it is lost, and becomes a version", async ({
+      page,
+    }) => {
+      const sent = await mockApplier(page, [preparedRole(3)]);
+      const asked: string[] = [];
+      page.on("dialog", (dialog) => {
+        asked.push(dialog.message());
+        void dialog.dismiss();
+      });
+      await page.goto("/applier");
+      const violations: string[] = [];
+      await page.exposeFunction("recordApplierPolicyViolation", (directive: string) => {
+        violations.push(directive);
+      });
+      await page.evaluate(() => {
+        const record = Reflect.get(window, "recordApplierPolicyViolation") as (
+          directive: string,
+        ) => void;
+        document.addEventListener("securitypolicyviolation", (event) =>
+          record(event.violatedDirective),
+        );
+      });
+      await page.getByRole("link", { name: "Cloud Orchard Technician" }).click();
+      const canvas = page.getByRole("img", { name: "Resume, page 1 of 1" });
+      await expect(canvas).toHaveAttribute("data-drawn", "true");
+      await expect(page.getByRole("region", { name: "Resume PDF" })).toContainText(
+        "Fernhollow Institute of Technology",
+      );
+      await page.getByRole("tab", { name: "LaTeX" }).click();
+      const source = page.getByLabel("LaTeX source of the resume");
+      await source.fill("\\documentclass{article}\n\\begin{document}\n\\sektion{Work}");
+      await expect(page.getByText("Your changes are not saved yet.")).toBeVisible();
+
+      await page.goBack();
+      await expect.poll(() => asked.length).toBe(1);
+      await expect(page).toHaveURL(/\/applier\/roles\//);
+      await page.getByRole("link", { name: "← All roles" }).click();
+      await expect.poll(() => asked.length).toBe(2);
+      await expect(source).toHaveValue(/sektion/);
+
+      await page.getByRole("button", { name: "Compile" }).click();
+      await expect(page.getByRole("alert")).toContainText("This does not compile (line 3).");
+      await expectNoSidewaysScroll(page);
+      await page.getByRole("tab", { name: "PDF" }).click();
+      await expect(canvas).toBeVisible();
+      await page.getByRole("button", { name: "Cover letter", exact: true }).click();
+      await page.getByRole("button", { name: "Resume", exact: true }).click();
+      await page.getByRole("tab", { name: "LaTeX" }).click();
+      await expect(source).toHaveValue(/sektion/);
+      await source.fill("\\documentclass{article}\n\\begin{document}\n\\section{Work}");
+      await source.press("Control+Enter");
+      await expect(page.getByText("Saved as version 2.")).toBeVisible();
+      await expect(canvas).toHaveAttribute("data-drawn", "true");
+      expect(sent.at(-1)!.body).toMatchObject({ version: 1, part: "resume" });
+      await expectNoSidewaysScroll(page);
+      await page.goBack();
+      await expect(page).toHaveURL(/\/applier$/);
+      expect(asked).toHaveLength(2);
+      expect(violations).toEqual([]);
+    });
+
+    test("My profile takes a template of the owner's own", async ({ page }) => {
+      const sent = await mockApplier(page, []);
+      await page.goto("/applier/profile");
+      await page.getByRole("button", { name: "Use my own resume template" }).click();
+      await page.getByLabel("Choose a .tex file").setInputFiles({
+        name: "Quarry (2026).tex",
+        mimeType: "text/x-tex",
+        buffer: Buffer.from("\\documentclass{article}"),
+      });
+      await expect(page.getByLabel("Or paste the LaTeX")).toHaveValue("\\documentclass{article}");
+      await expectNoSidewaysScroll(page);
+      await page.getByRole("button", { name: "Save template" }).click();
+      await expect(page.getByText("Quarry -2026-.tex, 1 page")).toBeVisible();
+      await expect(page.getByRole("img", { name: "Resume template, page 1 of 1" })).toHaveAttribute(
+        "data-drawn",
+        "true",
+      );
+      expect(sent.at(-1)!.path).toBe("/templates/resume");
+      await expectNoSidewaysScroll(page);
     });
 
     test("menus, columns and the role page work from the keyboard", async ({ page }) => {
@@ -248,6 +358,10 @@ if (process.env["HOLT_APPLIER_SCREENSHOTS"]) {
         await shot("tracker-columns");
         await page.goto(`/applier/roles/${roleId(3)}`);
         await expect(page.getByText("Check these before you send it")).toBeVisible();
+        await expect(page.getByRole("img", { name: "Resume, page 1 of 1" })).toHaveAttribute(
+          "data-drawn",
+          "true",
+        );
         await shot("role");
         for (const tab of ["Fit", "Posting", "Chat"]) {
           await page.getByRole("tab", { name: tab }).click();

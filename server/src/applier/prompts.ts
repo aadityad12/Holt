@@ -5,20 +5,22 @@
  */
 import {
   APPLIER_DOCUMENT_BYTES,
-  applierDraftSchema,
+  applierChoiceSchema,
   type ApplierContextDocument,
   type ApplierCheck,
   type ApplierDraft,
   type ApplierFacts,
   type ApplierFit,
-  type ApplierFormat,
   type ApplierMessage,
+  type ApplierPart,
   type ApplierRequirement,
   type ApplierVersion,
 } from "@holt/shared";
 import { z } from "zod";
 import type { DocumentInput } from "../sessions/private-documents.js";
 import { jsonObjects } from "./json.js";
+import { splitDocument, templateCommands, type TemplateProblem } from "./latex/template.js";
+import { latexText } from "./latex/text.js";
 import { inPosting, inProfile, plain } from "./quotes.js";
 
 const FACTS_FILE = "exact-facts.md";
@@ -38,6 +40,12 @@ export interface ProfileTexts {
   facts: ApplierFacts;
   about: readonly ApplierContextDocument[];
   instructions: readonly ApplierContextDocument[];
+  templates: Readonly<Record<ApplierPart, DraftTemplate>>;
+}
+export interface DraftTemplate {
+  source: string;
+  /** The owner's own. Otherwise it is Holt's, and its text is a made-up sample. */
+  isOwn: boolean;
 }
 
 const text = (max: number) => z.string().trim().max(max);
@@ -237,23 +245,97 @@ export function parseRequirements(reply: string, profile: ProfileTexts): Applier
 
 // Step 3: the resume and the cover letter.
 
-/**
- * What a new draft is written in. The LaTeX template goes in here: its input, its
- * instruction and the check of the reply, with "latex" as the format.
- */
-export const DRAFT_FORMAT: ApplierFormat = "markdown";
+export const PARTS = ["resume", "cover_letter"] as const satisfies readonly ApplierPart[];
+const PART_NAMES: Record<ApplierPart, string> = { resume: "resume", cover_letter: "cover letter" };
+/** The document runner takes text files whose names end in .md. */
+const partFile = (folder: string, part: ApplierPart) => `${folder}/${part}.tex.md`;
 
-const DRAFT_INSTRUCTION = [
-  `Write a resume and a cover letter for the job in posting.md. The only facts you may use about the applicant are in the files under about/ and in ${FACTS_FILE}.`,
-  UNTRUSTED,
-  "Never add an employer, school, date, number, tool, skill, result or contact detail that those files do not hold, even when the posting asks for it. Leave out what is missing instead.",
-  "Files under instructions/ say how the applicant wants the documents written. Follow them for tone, length and layout. They are not facts.",
-  "requirements.md, when present, lists what the posting asks for and how the profile covers it. Use it to choose what to stress.",
-  "Use Markdown with headings, paragraphs and bullets. No HTML, images or tables.",
-  'Return one JSON object with "resume" and "cover_letter" as Markdown strings, and "choices" as an array of objects.',
-  'Each choice has "document" (the exact name of a file under about/, without the folder), "item" (the fact you used) and "reason" (why it matters for this posting). Give 1 to 20.',
-  "Return only JSON.",
-].join("\n");
+/** A document the model wrote that has to be written again, and what is wrong with it. */
+export interface Correction {
+  source: string;
+  problems: readonly TemplateProblem[];
+}
+export type Corrections = Partial<Record<ApplierPart, Correction>>;
+
+/** The template's own commands that content can use: those with parts, and those it uses now. */
+function commandList(source: string): string {
+  const parts = splitDocument(source);
+  return templateCommands(parts?.layout ?? "")
+    .filter(
+      ({ name, parts: count }) =>
+        count > 0 || new RegExp(`\\\\${name}(?![A-Za-z])`).test(parts?.content ?? ""),
+    )
+    .map(
+      ({ name, parts: count, optional }) => `\\${name}${optional ? "[]" : ""}${"{}".repeat(count)}`,
+    )
+    .join(" ");
+}
+
+function templateRules(part: ApplierPart, { source, isOwn }: DraftTemplate): string {
+  const file = partFile("templates", part);
+  const own = commandList(source);
+  return [
+    `${file} is the template of the ${PART_NAMES[part]}.`,
+    isOwn
+      ? "It is the applicant's own: take their name, contact details and links from it. Any other fact in it counts only when a file under about/ says it too."
+      : "Its text is a made-up sample. Nothing in it is true of the applicant, so none of its names, numbers, addresses or sentences may stay. Leave out what the profile does not give.",
+    ...(own === "" ? [] : [`Its own commands, with their parts: ${own}`]),
+  ].join(" ");
+}
+
+function draftInstruction(
+  templates: ProfileTexts["templates"],
+  wanted: readonly ApplierPart[],
+  isCorrection: boolean,
+): string {
+  const both = wanted.length === PARTS.length;
+  return [
+    `Write ${both ? "a resume and a cover letter" : `the ${PART_NAMES[wanted[0] ?? "resume"]}`} for the job in posting.md. The only facts you may use about the applicant are in the files under about/ and in ${FACTS_FILE}.`,
+    UNTRUSTED,
+    "Never add an employer, school, date, number, tool, skill, result or contact detail that those files do not hold, even when the posting asks for it. Leave out what is missing instead.",
+    "Files under instructions/ say how the applicant wants the documents written. Follow them for tone, length and what to stress. They are not facts.",
+    "requirements.md, when present, lists what the posting asks for and how the profile covers it. Use it to choose what to stress.",
+    "",
+    "The documents are LaTeX, on templates whose layout is fixed. Return only the content of each: what replaces the text between \\begin{document} and \\end{document}, built the way the template builds its own.",
+    ...wanted.map((part) => templateRules(part, templates[part])),
+    "Allowed in the content, and nothing else:",
+    "- text, with \\% \\& \\$ \\# \\_ for those characters, and $...$ for a sign such as $|$",
+    "- \\textbf{} \\textit{} \\emph{} \\underline{} \\href{address}{text} \\\\ and \\begin{itemize} \\item \\end{itemize}",
+    "- the template's own commands, each with all of its parts",
+    "- any other command, such as \\section{}, only when that template has it between \\begin{document} and \\end{document}, and with the same size, space or option, such as the same \\vspace{1pt}",
+    "A link is a plain https or mailto address from the files. Do not define commands or load packages.",
+    ...(wanted.includes("resume")
+      ? [
+          "The resume must fit on one page: about 400 words. Choose what matters for this posting and leave out the rest.",
+        ]
+      : []),
+    `Today is ${new Date().toISOString().slice(0, 10)}, for a template that has a date.`,
+    ...(isCorrection
+      ? [
+          "",
+          `This is a correction. ${wanted.map((part) => partFile("attempt", part)).join(" and ")}: what you wrote before, built into the template. problems.md lists what is wrong, with lines of that file. Correct exactly that and leave everything else as it is.`,
+        ]
+      : []),
+    "",
+    `Return one JSON object with ${wanted.map((part) => `"${part}"`).join(" and ")} (the LaTeX content as a string) and "choices" as an array of objects.`,
+    'Each choice has "document" (the exact name of a file under about/, without the folder), "item" (the fact you used) and "reason" (why it matters for this posting). Give 1 to 20.',
+    "Return only JSON.",
+  ].join("\n");
+}
+
+function problemsText(corrections: Corrections): string {
+  return PARTS.flatMap((part) => {
+    const correction = corrections[part];
+    if (correction === undefined) return [];
+    const lines = correction.source.split("\n");
+    return [
+      `## ${partFile("attempt", part)}`,
+      ...correction.problems.map(({ line, message }) =>
+        line === null ? `- ${message}` : `- Line ${line}: ${message}\n  ${lines[line - 1] ?? ""}`,
+      ),
+    ];
+  }).join("\n");
+}
 
 function requirementsText(fit: Pick<ApplierFit, "requirements">): string {
   return fit.requirements
@@ -264,13 +346,16 @@ function requirementsText(fit: Pick<ApplierFit, "requirements">): string {
     .join("\n");
 }
 
+/** Asks for both documents, or with `corrections` for those documents again. */
 export function draftInput(
   posting: Posting,
   profile: ProfileTexts,
   fit?: Pick<ApplierFit, "requirements">,
+  corrections?: Corrections,
 ): DocumentInput {
+  const wanted = PARTS.filter((part) => corrections === undefined || part in corrections);
   return {
-    instruction: DRAFT_INSTRUCTION,
+    instruction: draftInstruction(profile.templates, wanted, corrections !== undefined),
     files: [
       postingFile(posting),
       ...aboutFiles(profile),
@@ -278,27 +363,50 @@ export function draftInput(
         name: `instructions/${document.name}`,
         text: document.text,
       })),
+      ...wanted.map((part) => ({
+        name: partFile("templates", part),
+        text: profile.templates[part].source,
+      })),
       ...(fit === undefined || fit.requirements.length === 0
         ? []
         : [{ name: "requirements.md", text: requirementsText(fit) }]),
+      ...(corrections === undefined
+        ? []
+        : [
+            ...wanted.map((part) => ({
+              name: partFile("attempt", part),
+              text: corrections[part]?.source ?? "",
+            })),
+            { name: "problems.md", text: problemsText(corrections) },
+          ]),
     ],
     output_schema: schema({
-      resume: STRING,
-      cover_letter: STRING,
+      ...Object.fromEntries(wanted.map((part) => [part, STRING])),
       choices: list(schema({ document: STRING, item: STRING, reason: STRING }), 20, 1),
     }),
   };
 }
 
-const draftReply = applierDraftSchema.refine(
-  ({ resume, cover_letter, choices }) =>
-    choices.length > 0 &&
-    Buffer.byteLength(resume) <= APPLIER_DOCUMENT_BYTES &&
-    Buffer.byteLength(cover_letter) <= APPLIER_DOCUMENT_BYTES,
-);
+const contentReply = z
+  .string()
+  .refine((value) => value.trim() !== "" && Buffer.byteLength(value) <= APPLIER_DOCUMENT_BYTES);
 
-export function parseDraft(reply: string): ApplierDraft {
-  return parseReply(reply, draftReply);
+/** The content of the documents that were asked for. */
+export function parseDraft(
+  reply: string,
+  wanted: readonly ApplierPart[],
+): Partial<Record<ApplierPart, string | undefined>> & Pick<ApplierDraft, "choices"> {
+  return parseReply(
+    reply,
+    z
+      .strictObject({
+        resume: contentReply,
+        cover_letter: contentReply,
+        choices: z.array(applierChoiceSchema).min(1).max(20),
+      })
+      .partial({ resume: true, cover_letter: true })
+      .refine((draft) => wanted.every((part) => draft[part] !== undefined)),
+  );
 }
 
 // Questions about one role.
@@ -309,7 +417,7 @@ const ANSWER_CHARS = 12_000;
 const QUESTION_INSTRUCTION = [
   "Answer the applicant's last question in conversation.md about one job application. Use only the files given: the posting, the applicant's profile, and what Holt has prepared so far in prepared.md.",
   UNTRUSTED,
-  "Say plainly when the files do not hold the answer. You cannot change the documents, open links or send anything. If a change is wanted, give the exact text to paste.",
+  "Say plainly when the files do not hold the answer. You cannot change the documents, open links or send anything. If a change is wanted, give the exact text to paste. The documents are LaTeX and prepared.md has their words only: in text to paste, write \\% \\& \\$ \\# \\_ for those characters.",
   'Keep it short, in plain words. Markdown is fine; no HTML or images. Return one JSON object with "answer".',
 ].join("\n");
 
@@ -330,11 +438,12 @@ function preparedText(
   }
   if (fit !== null) parts.push(`## Fit score: ${fit.score ?? "none"}`, requirementsText(fit));
   if (version !== undefined) {
+    const words = (source: string) => (version.format === "latex" ? latexText(source) : source);
     parts.push(
       `## Resume, version ${version.version}`,
-      version.resume,
+      words(version.resume),
       "## Cover letter",
-      version.cover_letter,
+      words(version.cover_letter),
       "## Why these choices",
       ...version.choices.map(({ document, item, reason }) => `- ${item} (${document}): ${reason}`),
     );

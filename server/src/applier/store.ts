@@ -7,20 +7,24 @@ import {
   type ApplierCreate,
   type ApplierDraft,
   type ApplierDuplicate,
+  type ApplierEdit,
   type ApplierFacts,
   type ApplierFit,
   type ApplierFormat,
   type ApplierMessage,
+  type ApplierPart,
+  type ApplierPdf,
   type ApplierRequirement,
   type ApplierRun,
   type ApplierRunReason,
   type ApplierStatus,
   type ApplierUpdate,
   type ApplierVersion,
-  type ApplierVersionCreate,
   type ChatModelChoice,
 } from "@holt/shared";
 import type { Db } from "../db.js";
+import type { FinishedDraft } from "./drafts.js";
+import type { LatexResult } from "./latex/compiler.js";
 import { plain } from "./quotes.js";
 
 export type RunKind = "prepare" | "question";
@@ -45,6 +49,12 @@ export type StoredVersion = Omit<ApplierVersion, "missing_documents" | "flags"> 
   source_documents: string[];
 };
 
+export interface StoredTemplate extends ApplierPdf {
+  name: string;
+  source: string;
+}
+type PdfRow = { pages: number | null; error: string | null };
+
 /** The stages in which Prepare moves the role; in any other the owner's stage stays. */
 const HOLT_STAGES = "('queued', 'ready', 'dealbreaker')";
 const ACTIVE = "state IN ('queued', 'running')";
@@ -68,6 +78,17 @@ function runOf({ check_result, ...row }: RunRow): ApplierRun {
     check: check_result === null ? null : (JSON.parse(check_result) as ApplierCheck),
   };
 }
+
+const NO_PDF: ApplierPdf = { pages: null, error: null };
+const pdfOf = ({ pages, error }: PdfRow): ApplierPdf => ({
+  pages,
+  error: error === null ? null : (JSON.parse(error) as ApplierPdf["error"]),
+});
+/** What a compile gives, as columns. */
+const pdfColumns = (result: LatexResult) =>
+  result.ok
+    ? { pdf: result.pdf, pages: result.pages, synctex: result.synctex, error: null }
+    : { pdf: null, pages: null, synctex: null, error: JSON.stringify(result.error) };
 
 /** A link without what only says where it was clicked, so that the same job reads the same. */
 function sameLink(link: string): string {
@@ -289,6 +310,37 @@ export class ApplierStore {
       .run(name);
   }
 
+  // The owner's templates.
+
+  template(part: ApplierPart): StoredTemplate | undefined {
+    const row = this.db
+      .prepare("SELECT name, source, pages, error FROM applier_templates WHERE part = ?")
+      .get(part) as (PdfRow & { name: string; source: string }) | undefined;
+    return row === undefined ? undefined : { ...row, ...pdfOf(row) };
+  }
+
+  templatePdf(part: ApplierPart): Buffer | undefined {
+    return (this.db.prepare("SELECT pdf FROM applier_templates WHERE part = ?").pluck().get(part) ??
+      undefined) as Buffer | undefined;
+  }
+
+  /** A source that does not compile keeps the PDF of the last one that did. */
+  saveTemplate(part: ApplierPart, name: string, source: string, result: LatexResult): void {
+    const { pdf, pages, error } = pdfColumns(result);
+    this.db
+      .prepare(
+        "INSERT INTO applier_templates (part, name, source, saved_at, pdf, pages, error) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET name = excluded.name, " +
+          "source = excluded.source, saved_at = excluded.saved_at, pdf = COALESCE(excluded.pdf, pdf), " +
+          "pages = COALESCE(excluded.pages, pages), error = excluded.error",
+      )
+      .run(part, name, source, now(), pdf, pages, error);
+  }
+
+  removeTemplate(part: ApplierPart): boolean {
+    return this.db.prepare("DELETE FROM applier_templates WHERE part = ?").run(part).changes > 0;
+  }
+
   // Runs.
 
   /** Queues a run, or answers undefined when one of its kind is already under way. */
@@ -455,15 +507,25 @@ export class ApplierStore {
           "v.source_documents FROM applier_versions v LEFT JOIN applier_runs r ON r.id = v.run_id " +
           "WHERE v.application_id = ? ORDER BY v.version DESC",
       )
-      .all(id) as (Omit<StoredVersion, "choices" | "source_documents"> & {
+      .all(id) as (Omit<StoredVersion, "choices" | "source_documents" | "pdfs"> & {
       choices: string;
       source_documents: string;
     })[];
-    return rows.map((row) => ({
-      ...row,
-      choices: JSON.parse(row.choices) as ApplierDraft["choices"],
-      source_documents: JSON.parse(row.source_documents) as string[],
-    }));
+    const pdfs = this.db
+      .prepare("SELECT version, part, pages, error FROM applier_pdfs WHERE application_id = ?")
+      .all(id) as (PdfRow & { version: number; part: ApplierPart })[];
+    return rows.map((row) => {
+      const pdf = (part: ApplierPart) => {
+        const found = pdfs.find((entry) => entry.version === row.version && entry.part === part);
+        return found === undefined ? NO_PDF : pdfOf(found);
+      };
+      return {
+        ...row,
+        pdfs: { resume: pdf("resume"), cover_letter: pdf("cover_letter") },
+        choices: JSON.parse(row.choices) as ApplierDraft["choices"],
+        source_documents: JSON.parse(row.source_documents) as string[],
+      };
+    });
   }
 
   hasVersion(id: string, version: number): boolean {
@@ -474,47 +536,94 @@ export class ApplierStore {
     );
   }
 
-  save(id: string, draft: ApplierVersionCreate, names: readonly string[], runId?: string): void {
-    this.db
-      .prepare(
-        "INSERT INTO applier_versions (application_id, version, created_at, source, run_id, format, resume, " +
-          "cover_letter, choices, source_documents) " +
-          "SELECT ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ? FROM applier_versions WHERE application_id = ?",
-      )
-      .run(
-        id,
-        now(),
-        runId === undefined ? "owner" : "agent",
-        runId ?? null,
-        draft.format,
-        draft.resume,
-        draft.cover_letter,
-        JSON.stringify(draft.choices),
-        JSON.stringify(names),
-        id,
-      );
-  }
-
-  /** Saves the draft and ends its run in one step. */
-  finish(runId: string, id: string, draft: ApplierVersionCreate, names: readonly string[]): void {
+  /** Saves the draft with its PDFs and ends its run in one step. */
+  finish(
+    runId: string,
+    id: string,
+    { documents, choices }: FinishedDraft,
+    names: readonly string[],
+  ): void {
     this.db.transaction(() => {
       this.complete(runId, "ready");
-      this.save(id, draft, names, runId);
+      const version = this.db
+        .prepare(
+          "INSERT INTO applier_versions (application_id, version, created_at, source, run_id, format, resume, " +
+            "cover_letter, choices, source_documents) SELECT ?, COALESCE(MAX(version), 0) + 1, ?, 'agent', ?, " +
+            "'latex', ?, ?, ?, ? FROM applier_versions WHERE application_id = ? RETURNING version",
+        )
+        .pluck()
+        .get(
+          id,
+          now(),
+          runId,
+          documents.resume.source,
+          documents.cover_letter.source,
+          JSON.stringify(choices),
+          JSON.stringify(names),
+          id,
+        ) as number;
+      this.savePdf(id, version, "resume", documents.resume.result);
+      this.savePdf(id, version, "cover_letter", documents.cover_letter.result);
     })();
   }
 
-  exportText(
+  /**
+   * Saves the owner's edit of one document as a new version, with its PDF when there is one.
+   * The other document, its PDF and the choices are those of the version it started from.
+   */
+  saveEdit(id: string, { version, part, source }: ApplierEdit, result?: LatexResult): number {
+    const other = part === "resume" ? "cover_letter" : "resume";
+    return this.db.transaction(() => {
+      const added = this.db
+        .prepare(
+          `INSERT INTO applier_versions (application_id, version, created_at, source, format, ${part}, ${other}, ` +
+            "choices, source_documents) SELECT application_id, (SELECT MAX(version) + 1 FROM applier_versions " +
+            `WHERE application_id = v.application_id), ?, 'owner', format, ?, ${other}, choices, source_documents ` +
+            "FROM applier_versions v WHERE application_id = ? AND version = ? RETURNING version",
+        )
+        .pluck()
+        .get(now(), source, id, version) as number;
+      this.db
+        .prepare(
+          "INSERT INTO applier_pdfs (application_id, version, part, pdf, pages, synctex, error) " +
+            "SELECT application_id, ?, part, pdf, pages, synctex, error FROM applier_pdfs " +
+            "WHERE application_id = ? AND version = ? AND part = ?",
+        )
+        .run(added, id, version, other);
+      if (result !== undefined) this.savePdf(id, added, part, result);
+      return added;
+    })();
+  }
+
+  /** Gives a document its PDF, or the reason it has none. A PDF that is there stays. */
+  savePdf(id: string, version: number, part: ApplierPart, result: LatexResult): void {
+    const { pdf, pages, synctex, error } = pdfColumns(result);
+    this.db
+      .prepare(
+        "INSERT INTO applier_pdfs (application_id, version, part, pdf, pages, synctex, error) " +
+          "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET pdf = excluded.pdf, " +
+          "pages = excluded.pages, synctex = excluded.synctex, error = excluded.error WHERE pdf IS NULL",
+      )
+      .run(id, version, part, pdf, pages, synctex, error);
+  }
+
+  document(
     id: string,
     version: number,
-    part: "resume" | "cover_letter",
+    part: ApplierPart,
   ): { text: string; format: ApplierFormat } | undefined {
-    const row = this.db
+    return this.db
       .prepare(
-        "SELECT resume, cover_letter, format FROM applier_versions WHERE application_id = ? AND version = ?",
+        `SELECT ${part} AS text, format FROM applier_versions WHERE application_id = ? AND version = ?`,
       )
-      .get(id, version) as
-      (Pick<ApplierDraft, "resume" | "cover_letter"> & { format: ApplierFormat }) | undefined;
-    return row === undefined ? undefined : { text: row[part], format: row.format };
+      .get(id, version) as { text: string; format: ApplierFormat } | undefined;
+  }
+
+  pdf(id: string, version: number, part: ApplierPart): Buffer | undefined {
+    return (this.db
+      .prepare("SELECT pdf FROM applier_pdfs WHERE application_id = ? AND version = ? AND part = ?")
+      .pluck()
+      .get(id, version, part) ?? undefined) as Buffer | undefined;
   }
 
   // Questions.

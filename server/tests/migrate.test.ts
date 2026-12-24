@@ -369,8 +369,9 @@ describe("migrations", () => {
         "0025_chat_permission.sql",
         "0026_applier_tracker.sql",
         "0027_chat_continue.sql",
+        "0028_applier_latex.sql",
       ]);
-      expect(result.version).toBe(27);
+      expect(result.version).toBe(28);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -386,9 +387,11 @@ describe("migrations", () => {
         { name: "applier_fit" },
         { name: "applier_instruction_files" },
         { name: "applier_messages" },
+        { name: "applier_pdfs" },
         { name: "applier_profile" },
         { name: "applier_runs" },
         { name: "applier_sent" },
+        { name: "applier_templates" },
         { name: "applier_versions" },
         { name: "approvals" },
         { name: "arena_matches" },
@@ -449,11 +452,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(27);
+      expect(migrate(db).applied).toHaveLength(28);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(27);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 27 });
+      expect(second.version).toBe(28);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 28 });
     } finally {
       db.close();
     }
@@ -667,6 +670,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0025_chat_permission.sql",
       "0026_applier_tracker.sql",
       "0027_chat_continue.sql",
+      "0028_applier_latex.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -719,6 +723,7 @@ describe("the projects migration", () => {
         "0025_chat_permission.sql",
         "0026_applier_tracker.sql",
         "0027_chat_continue.sql",
+        "0028_applier_latex.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

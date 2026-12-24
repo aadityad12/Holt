@@ -3,6 +3,7 @@ import { useImperativeHandle, useRef, type KeyboardEvent, type Ref } from "react
 export interface LatexEditorHandle {
   /** Puts the cursor in a line, selects it and brings it into view. */
   goToLine: (line: number) => void;
+  hasFocus: () => boolean;
 }
 
 /**
@@ -32,6 +33,7 @@ export function LatexEditor({
   const lines = value.split("\n");
 
   useImperativeHandle(ref, () => ({
+    hasFocus: () => document.activeElement === area.current,
     goToLine: (line) => {
       const text = area.current;
       if (text === null) return;
