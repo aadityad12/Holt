@@ -71,7 +71,12 @@ describe("whether an issue is still free", () => {
     ["a mention", { mentions: [mention(pull(9, "OPEN", "ann"))] }, "maybe", /mentions it/],
     ["a mention elsewhere", { mentions: [mention(pull(9, "OPEN", "a", "x/y"))] }, "free", /./],
     ["a mention by an issue", { mentions: [mention({})] }, "free", /./],
-    ["a claim", { comments: [comment("Hi, can I work on this?")] }, "maybe", /@ann said on 2026-12-20/],
+    [
+      "a claim",
+      { comments: [comment("Hi, can I work on this?")] },
+      "maybe",
+      /@ann said on 2026-12-20/,
+    ],
     ["a command", { comments: [comment("/take")] }, "maybe", /@ann said on/],
     ["talk", { comments: [comment("This takes a while to work on slow disks")] }, "free", /./],
     ["an old claim", { comments: [comment("/take", "ann", "2026-08-01T00:00:00Z")] }, "free", /./],
