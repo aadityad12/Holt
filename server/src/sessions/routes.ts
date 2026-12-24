@@ -1,4 +1,6 @@
 import {
+  changeIdSchema,
+  changesScopeSchema,
   cleanupRequestSchema,
   cleanupResponseSchema,
   historyResponseSchema,
@@ -15,6 +17,8 @@ import {
   type SessionsResponse,
   type TranscriptResponse,
 } from "@holt/shared";
+import { z } from "zod";
+import type { createChangesInspector } from "../publish/inspect.js";
 import type { FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import { isAgentSocketRequest } from "./channel.js";
@@ -40,6 +44,11 @@ export interface SessionServices {
   history: Pick<HistoryStore, "list" | "transcript">;
   /** Whether the owner shell is enabled on this server. */
   ownerShellEnabled?: boolean;
+  changes?: {
+    folder: SessionManager["folder"];
+    inspect: ReturnType<typeof createChangesInspector>;
+    base?: (id: string) => Promise<string | null>;
+  };
   evaluationTaskKinds?: readonly string[];
   runningExperiments?: () => RunningExperimentSummaryDto[];
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
@@ -54,6 +63,14 @@ export interface SessionApiDependencies extends SessionServices {
 const START_BODY_LIMIT = CHAT_MAX_USER_MESSAGE_BYTES * 6 + 1024;
 const STOP_BODY_LIMIT = 1024;
 const CLEANUP_BODY_LIMIT = 1024;
+const changesSelectionSchema = z.union([
+  z.strictObject({ scope: changesScopeSchema }),
+  z.strictObject({
+    scope: changesScopeSchema,
+    file: changeIdSchema,
+    view: z.enum(["diff", "whole"]),
+  }),
+]);
 const NOT_JSON = Symbol("not JSON");
 
 /** Who is asking: the signed-in session and the peer, never anything the request says. */
@@ -146,6 +163,53 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
     return undefined;
   };
   const historyHooks = [onRequest, refuseAgentRead];
+
+  const changes = deps.changes;
+  if (changes !== undefined) {
+    api.get<{ Params: { id: string } }>(
+      "/sessions/:id/changes",
+      { onRequest: historyHooks },
+      async (request, reply) => {
+        reply.header("cache-control", "no-store");
+        const { id } = request.params;
+        const query = changesSelectionSchema.safeParse(request.query);
+        if (!isSessionId(id) || !query.success) {
+          return reply.code(400).send({ error: "Bad changes request." });
+        }
+        const session = deps.manager.get(id);
+        if (session === undefined) return reply.code(404).send({ error: "No such session." });
+        const folder = changes.folder(id);
+        if (folder === undefined || folder.plain === true) {
+          return reply.code(404).send({ error: "This session has no clone." });
+        }
+        const { data } = query;
+        try {
+          const base = data.scope === "everything" ? await changes.base?.(id) : undefined;
+          const result = await changes.inspect(
+            folder.dir,
+            data.scope,
+            "file" in data ? { id: data.file, view: data.view } : undefined,
+            base,
+          );
+          if (result.state === "clone_missing") {
+            return reply.code(404).send({ error: "The clone is gone." });
+          }
+          if (result.state === "file_missing") {
+            return reply
+              .code(404)
+              .send({ error: "This file is no longer changed. Refresh the list." });
+          }
+          if (result.state === "base_missing") {
+            return reply.code(409).send({ error: "The base branch could not be found." });
+          }
+          return result;
+        } catch (error) {
+          request.log.warn({ err: error }, "could not read session changes");
+          return reply.code(502).send({ error: "Unable to read changes from the clone." });
+        }
+      },
+    );
+  }
 
   api.get(
     "/history",

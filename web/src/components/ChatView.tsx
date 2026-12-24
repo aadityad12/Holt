@@ -77,6 +77,8 @@ export interface ChatViewProps {
   onStatus?: (status: ConnectionStatus) => void;
   /** Told whenever the agent's state or the connection changes, for the page header. */
   onLiveState?: (state: ChatLiveState) => void;
+  /** A newly received result ends a turn. */
+  onTurnFinished?: () => void;
   /** The model controls to show before the history arrives. */
   initialModelState?: ChatModelState | null;
   /** What the chat is about and its rules, which say what permission it may have. */
@@ -376,6 +378,7 @@ export function ChatView({
   wsPath,
   onStatus,
   onLiveState,
+  onTurnFinished,
   initialModelState = null,
   session = null,
   notice,
@@ -405,8 +408,8 @@ export function ChatView({
   const input = useRef<HTMLTextAreaElement | null>(null);
   const follow = useRef(true);
   // The latest callbacks, so the socket is made once.
-  const callbacks = useRef({ onStatus, onUnauthorized, onLiveState });
-  callbacks.current = { onStatus, onUnauthorized, onLiveState };
+  const callbacks = useRef({ onStatus, onUnauthorized, onLiveState, onTurnFinished });
+  callbacks.current = { onStatus, onUnauthorized, onLiveState, onTurnFinished };
   const unauthorized = useCallback(() => callbacks.current.onUnauthorized?.(), []);
   const connected = shown === "connected";
   const ended = shown === "disconnected" || agent === "ended" || agent === "error";
@@ -443,6 +446,7 @@ export function ChatView({
           if (type === "assistant_text" || type === "result" || type === "error") {
             setStreaming(null);
           }
+          if (type === "result") callbacks.current.onTurnFinished?.();
           const next = message.event;
           setEvents((current) => [...current, next].slice(-CHAT_MAX_STORED_EVENTS));
         }

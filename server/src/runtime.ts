@@ -41,7 +41,12 @@ import { createLimitAlerts } from "./limits/alerts.js";
 import { NtfyNotifier } from "./notify/ntfy.js";
 import { OwnerShellChecks } from "./owner-shell/checks.js";
 import { OwnerShellHub } from "./owner-shell/hub.js";
-import { createCloneInspector, type CloneInspector } from "./publish/inspect.js";
+import { readPublishBase } from "./publish/briefing.js";
+import {
+  createChangesInspector,
+  createCloneInspector,
+  type CloneInspector,
+} from "./publish/inspect.js";
 import { createOwnerctlRunner, type OwnerctlRunner } from "./publish/runner.js";
 import { ProjectService } from "./projects/service.js";
 import { PublishService } from "./publish/service.js";
@@ -796,6 +801,16 @@ export async function startServer(
       },
       sessions: {
         manager: sessions,
+        changes: {
+          folder: (id) => sessions.folder(id),
+          inspect: createChangesInspector(),
+          base: async (id) => {
+            const info = sessions.publishInfo(id);
+            return info?.mode === "draft" && info.briefingDir !== null
+              ? readPublishBase(info.briefingDir)
+              : null;
+          },
+        },
         cleanup,
         history,
         evaluationTaskKinds: config.evaluations.task_kinds,

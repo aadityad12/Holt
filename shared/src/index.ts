@@ -308,3 +308,5 @@ export * from "./arena.js";
 export * from "./evaluations.js";
 export * from "./inbox.js";
 export * from "./latex.js";
+
+export * from "./changes.js";

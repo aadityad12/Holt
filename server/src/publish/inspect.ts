@@ -7,6 +7,12 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
+import {
+  changeDetailSchema,
+  changesListSchema,
+  changesUnavailableSchema,
+  type ChangesScope,
+} from "@holt/shared";
 import { redactText } from "../redact.js";
 import { AGENTCTL_PATH, SUDO_PATH, type ExecFileFn } from "../workspaces/agentctl.js";
 
@@ -126,5 +132,49 @@ export function createCloneInspector(options: { execFile?: ExecFileFn } = {}): C
       }
       return parsed.data;
     },
+  };
+}
+
+/** The Changes reader uses the same read-only bridge as Publish. */
+export function createChangesInspector(exec: ExecFileFn = runFile) {
+  return async (
+    dir: string,
+    scope: ChangesScope,
+    selection?: { id: string; view: "diff" | "whole" },
+    base?: string | null,
+  ) => {
+    if (!dir.startsWith("/") || /[\0\n]/.test(dir)) throw new InspectError("bad directory");
+    const args = ["-n", "-u", "agent", AGENTCTL_PATH, "changes", dir, scope];
+    if (base != null) args.push(`--base=${base}`);
+    if (selection !== undefined) args.push(selection.id, selection.view);
+    try {
+      const { stdout } = await exec(SUDO_PATH, args, {
+        timeout: PREVIEW_TIMEOUT_MS,
+        maxBuffer: MAX_OUTPUT_BYTES,
+        env: { PATH: "/usr/bin:/bin" },
+      });
+      const json: unknown = JSON.parse(stdout);
+      const unavailable = changesUnavailableSchema.safeParse(json);
+      if (unavailable.success) return unavailable.data;
+      if (selection === undefined) {
+        const list = changesListSchema.parse(json);
+        return {
+          ...list,
+          files: list.files.map((file) => ({
+            ...file,
+            path: redactText(file.path),
+            old_path: file.old_path === null ? null : redactText(file.old_path),
+          })),
+        };
+      }
+      const detail = changeDetailSchema.parse(json);
+      return {
+        ...detail,
+        patch: redactText(detail.patch),
+        text: detail.text === null ? null : redactText(detail.text),
+      };
+    } catch (error) {
+      throw new InspectError(`agentctl changes failed: ${reason(error)}`, { cause: error });
+    }
   };
 }
