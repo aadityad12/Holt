@@ -49,6 +49,7 @@ const jsonBodies = {
       schema: "ok",
     },
   },
+  "/api/scout/availability": { items: [] },
   "/api/runs": {
     runs: [],
     workflows: { act: [], nightly: [], track: [] },

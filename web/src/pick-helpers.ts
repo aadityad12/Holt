@@ -4,6 +4,7 @@ import {
   isValidScoutSlug,
   resolveProjectMode,
   type InboxItem,
+  type PickAvailability,
   type PendingActionDto,
   type SessionDto,
   type SessionMode,
@@ -498,6 +499,21 @@ export function collectPickGroups(
     }
   }
   return groups;
+}
+
+/** The picks whose issue is closed or somebody else's, apart from the ones still worth a look. */
+export function splitTaken(
+  groups: readonly PickGroup[],
+  availability: ReadonlyMap<string, PickAvailability>,
+): { groups: PickGroup[]; taken: InboxItem[] } {
+  const isTaken = (item: InboxItem): boolean =>
+    item.key !== "" && availability.get(canonicalItemKey(item.key))?.state === "taken";
+  return {
+    groups: groups
+      .map((group) => ({ ...group, items: group.items.filter((item) => !isTaken(item)) }))
+      .filter((group) => group.items.length > 0),
+    taken: groups.flatMap((group) => group.items.filter(isTaken)),
+  };
 }
 
 export function collectPickItems(

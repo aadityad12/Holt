@@ -2,6 +2,7 @@ import type {
   ChatModelChoice,
   ChatModelsResponse,
   InboxItem,
+  PickAvailability,
   PendingActionDto,
   ScoutSummaryResponse,
   SessionsResponse,
@@ -28,6 +29,7 @@ import {
   canonicalItemKey,
   claimedSessionNote,
   collectPickGroups,
+  splitTaken,
   githubIssueUrl,
   itemHeadline,
   itemRepo,
@@ -48,6 +50,7 @@ import {
   workButtonLabel,
   type PickGroupId,
 } from "../pick-helpers.js";
+import { refusedAvailability } from "../use-availability.js";
 import { ItemRow } from "./ItemRow.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
@@ -63,6 +66,8 @@ export interface PicksListProps {
   /** Chat model catalog and default choice for pre-chat selection. */
   chatModels?: ChatModelsResponse | null;
   onChangeChatPreference?: (choice: ChatModelChoice) => void;
+  /** What GitHub says of the issues, by canonical key. */
+  availability?: ReadonlyMap<string, PickAvailability>;
   onRefreshPending?: () => Promise<void>;
   onRefreshScout?: () => Promise<void>;
   onRefreshSessions?: () => Promise<void>;
@@ -76,7 +81,7 @@ export interface PicksListProps {
     provider: string,
     signal: AbortSignal,
     kind?: "terminal" | "chat",
-    options?: { task_kind?: string; skip_experiment?: boolean },
+    options?: { task_kind?: string; skip_experiment?: boolean; start_anyway?: boolean },
   ) => ReturnType<typeof postSession>;
 }
 
@@ -122,6 +127,13 @@ function timeEstimate(item: InboxItem): string | undefined {
   );
 }
 
+const NOTHING_KNOWN: ReadonlyMap<string, PickAvailability> = new Map();
+
+function agoLabel(at: string): string {
+  const minutes = Math.floor((Date.now() - Date.parse(at)) / 60_000);
+  return minutes < 1 ? "just now" : `${minutes} min ago`;
+}
+
 interface ExpandedState {
   loading: boolean;
   error: string | null;
@@ -137,6 +149,7 @@ function PickCard({
   sessions,
   sessionsError,
   chatProviderName,
+  availability,
   snoozeDays,
   enabledActions,
   onLater,
@@ -147,13 +160,14 @@ function PickCard({
   onActionDone,
 }: {
   item: InboxItem;
-  groupId: PickGroupId;
+  groupId: PickGroupId | "taken";
   scout: ScoutSummaryResponse;
   pending: readonly PendingActionDto[];
   sessions: SessionsResponse | null;
   sessionsError: boolean;
   /** The provider the owner chose for new chats. */
   chatProviderName?: string | undefined;
+  availability?: PickAvailability | undefined;
   snoozeDays: number;
   enabledActions: readonly string[] | undefined;
   onLater?: PicksListProps["onLater"];
@@ -172,6 +186,9 @@ function PickCard({
   const [skipExperiment, setSkipExperiment] = useState(false);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  /** The last start was refused because of this, and may be repeated all the same. */
+  const [refused, setRefused] = useState<PickAvailability | null>(null);
+  const [refusedKind, setRefusedKind] = useState<"terminal" | "chat" | null>(null);
 
   const mountedRef = useRef(true);
   const activeControllersRef = useRef<Set<AbortController>>(new Set());
@@ -326,7 +343,7 @@ function PickCard({
   );
 
   const startWork = useCallback(
-    async (kind: "terminal" | "chat") => {
+    async (kind: "terminal" | "chat", anyway = false) => {
       if (activeSession !== undefined) {
         navigate(sessionWorkPath(activeSession));
         return;
@@ -341,13 +358,14 @@ function PickCard({
       setActionError(null);
       try {
         const extra =
-          chosenTaskKind === ""
+          chosenTaskKind === "" && !anyway
             ? undefined
             : {
-                task_kind: chosenTaskKind,
+                ...(chosenTaskKind === "" ? {} : { task_kind: chosenTaskKind }),
                 ...(matchingExperiment !== undefined && skipExperiment
                   ? { skip_experiment: true }
                   : {}),
+                ...(anyway ? { start_anyway: true } : {}),
               };
         const runner =
           onStartWork ??
@@ -359,6 +377,7 @@ function PickCard({
                     key,
                     provider: prov,
                     ...(startExtra?.task_kind ? { task_kind: startExtra.task_kind } : {}),
+                    ...(startExtra?.start_anyway === true ? { start_anyway: true } : {}),
                   },
               { signal },
             ));
@@ -380,6 +399,12 @@ function PickCard({
         }
         if (error instanceof UnauthorizedError) {
           onUnauthorized?.();
+          return;
+        }
+        const reason = refusedAvailability(error);
+        if (reason !== undefined) {
+          setRefused(reason);
+          setRefusedKind(kind);
           return;
         }
         if (error instanceof ApiResponseError) {
@@ -432,6 +457,22 @@ function PickCard({
   const failedRunUrl =
     pendingState?.kind === "failed" ? safeGithubRunUrl(pendingState.action.run_url) : null;
 
+  // A refusal is newer than what the list was loaded with.
+  const known = refused ?? availability;
+  const taken = availability?.state === "taken" && refused === null;
+  const doubt = known !== undefined && (known.state !== "free" || refused !== null);
+  const startKind = chatProvider !== undefined ? "chat" : "terminal";
+  const startAnyway = (
+    <button
+      type="button"
+      className="btn-secondary"
+      disabled={buttonsLocked || (chatProvider ?? provider) === undefined}
+      onClick={() => void startWork(refusedKind ?? startKind, true)}
+    >
+      Start anyway
+    </button>
+  );
+
   const meta: ReactNode[] = [];
   if (pendingState?.kind === "running") {
     meta.push(
@@ -465,6 +506,23 @@ function PickCard({
   const notice = (
     <>
       {workNote !== undefined ? <p className="item-row-notice">{workNote}</p> : null}
+      {doubt && (refused !== null || known.state !== "unknown") ? (
+        <div
+          className="item-row-notice pick-availability"
+          data-state={known.state}
+          role={refused !== null ? "alert" : undefined}
+        >
+          <p>
+            {known.reason}{" "}
+            {known.url === null ? null : (
+              <a href={known.url} target="_blank" rel="noopener noreferrer nofollow">
+                See it on GitHub
+              </a>
+            )}
+          </p>
+          {refused !== null && showWork ? startAnyway : null}
+        </div>
+      ) : null}
       {pendingState?.kind === "failed" ? (
         <div className="item-row-notice error-text" role="alert">
           <p>{pendingState.action.error ?? "The action failed."}</p>
@@ -493,14 +551,14 @@ function PickCard({
       <Link to={sessionWorkPath(activeSession)} className="btn-secondary">
         {activeSession.kind === "chat" ? "Open chat" : "Open work view"}
       </Link>
-    ) : showWork && mode !== undefined ? (
+    ) : showWork && mode !== undefined && !taken && refused === null ? (
       <button
         type="button"
         className="btn-secondary"
         disabled={buttonsLocked || (chatProvider ?? provider) === undefined}
-        onClick={() => void startWork(chatProvider !== undefined ? "chat" : "terminal")}
+        onClick={() => void startWork(startKind)}
       >
-        {workButtonLabel(mode)}
+        {busy ? "Checking the issue…" : workButtonLabel(mode)}
       </button>
     ) : null;
 
@@ -518,8 +576,9 @@ function PickCard({
       action={mainAction}
       onOpen={() => setOpened(true)}
     >
-      {submitUrl !== null || showLater || showSkip || showTerminal ? (
+      {submitUrl !== null || showLater || showSkip || showTerminal || (taken && showWork) ? (
         <div className="pick-actions">
+          {taken && showWork ? startAnyway : null}
           {submitUrl !== null ? (
             <a
               href={submitUrl}
@@ -599,6 +658,13 @@ function PickCard({
         </div>
       ) : null}
 
+      {known !== undefined && (known.state === "free" || known.state === "unknown") ? (
+        <p className="pick-note">
+          {known.state === "free"
+            ? `Checked on GitHub ${agoLabel(known.checked_at)}. ${known.reason}`
+            : `${known.reason} Holt checks again when you start.`}
+        </p>
+      ) : null}
       {modeNote !== undefined ? <p className="pick-note">{modeNote}</p> : null}
       {claimedNote !== undefined ? <p className="pick-note">{claimedNote}</p> : null}
       {fieldWhy !== undefined ? <p className="pick-note">{fieldWhy}</p> : null}
@@ -697,6 +763,7 @@ export function PicksList({
   sessions,
   sessionsError = false,
   chatModels = null,
+  availability = NOTHING_KNOWN,
   onChangeChatPreference,
   onRefreshPending,
   onRefreshScout,
@@ -709,7 +776,16 @@ export function PicksList({
 }: PicksListProps) {
   const listId = useId();
   const hasData = scout.generated_at !== null;
-  const groups = useMemo(() => collectPickGroups(scout.inbox), [scout.inbox]);
+  const { groups, taken } = useMemo(
+    () => splitTaken(collectPickGroups(scout.inbox), availability),
+    [scout.inbox, availability],
+  );
+  const sections = [
+    ...groups,
+    ...(taken.length > 0
+      ? [{ id: "taken" as const, label: "No longer available", items: taken }]
+      : []),
+  ];
   const snoozeDays = scout.snooze_days ?? 3;
   const enabledActions = scout.enabled_actions;
 
@@ -727,11 +803,11 @@ export function PicksList({
           effort: firstChatProvider.default_effort,
         });
 
-  if (scout.not_connected !== undefined && groups.length === 0) {
+  if (scout.not_connected !== undefined && sections.length === 0) {
     return <ScoutNotConnected {...scout.not_connected} />;
   }
 
-  if (groups.length === 0) {
+  if (sections.length === 0) {
     let emptyTitle = "No picks right now";
     let emptyLead =
       "When scout sync finds ready items, pairing queue entries, briefings, or snoozed suggestions, they show up here.";
@@ -779,7 +855,7 @@ export function PicksList({
           />
         </div>
       ) : null}
-      {groups.map((group) => {
+      {sections.map((group) => {
         const groupHeadingId = `${listId}-${group.id}`;
         return (
           <section key={group.id} className="feed-section" aria-labelledby={groupHeadingId}>
@@ -799,6 +875,7 @@ export function PicksList({
                   }
                   item={item}
                   groupId={group.id}
+                  availability={availability.get(canonicalItemKey(item.key || "-"))}
                   scout={scout}
                   pending={pending}
                   sessions={sessions}

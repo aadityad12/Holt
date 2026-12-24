@@ -31,6 +31,7 @@ import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
+import { useAvailability } from "../use-availability.js";
 import { SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
 import { WorkBriefing } from "./WorkBriefing.js";
@@ -227,6 +228,8 @@ export function ChatPage({
     return () => controller.abort();
   }, [slug]);
 
+  const availability = useAvailability(slug != null, slug ?? undefined);
+  const issue = [...availability.values()][0];
   const active = session !== null && isActiveSessionStatus(session.status);
   useEffect(() => {
     if (!active) return undefined;
@@ -581,6 +584,18 @@ export function ChatPage({
           {session.own_banner}
         </p>
       )}
+      {issue?.state === "taken" || issue?.state === "maybe" ? (
+        <p className="chat-banner chat-banner--warn" role="status">
+          <span>
+            {issue.reason}{" "}
+            {issue.url === null ? null : (
+              <a href={issue.url} target="_blank" rel="noopener noreferrer nofollow">
+                See it on GitHub
+              </a>
+            )}
+          </span>
+        </p>
+      ) : null}
       {active && session.unattended_since !== null ? (
         <p className="chat-banner chat-banner--warn" role="status">
           Unattended since {new Date(session.unattended_since).toLocaleTimeString()}. A{" "}

@@ -1,4 +1,6 @@
 import {
+  availabilityResponseSchema,
+  type AvailabilityResponse,
   arenaCreateMatchRequestSchema,
   arenaEstimateRequestSchema,
   arenaEstimateResponseSchema,
@@ -283,6 +285,18 @@ export async function fetchScout(options: FetchStatusOptions = {}): Promise<Scou
   });
 }
 
+/** Whether the issues of the picks are still free, or of one item. */
+export async function fetchAvailability(
+  slug?: string,
+  options: FetchStatusOptions = {},
+): Promise<AvailabilityResponse> {
+  const query = slug === undefined ? "" : `?slug=${encodeURIComponent(slug)}`;
+  return apiRequest(`/api/scout/availability${query}`, {
+    schema: availabilityResponseSchema,
+    ...options,
+  });
+}
+
 export async function fetchRuns(options: FetchStatusOptions = {}): Promise<RunsResponse> {
   return apiRequest("/api/runs", {
     schema: runsResponseSchema,
@@ -473,6 +487,7 @@ export interface PostSessionBody {
   effort?: ChatEffort | null;
   task_kind?: string;
   skip_experiment?: boolean;
+  start_anyway?: boolean;
 }
 
 export async function postSession(

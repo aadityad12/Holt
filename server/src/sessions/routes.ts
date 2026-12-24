@@ -84,7 +84,10 @@ function historyId(value: string): number | undefined {
 function answer(reply: FastifyReply, outcome: SessionOutcome, created = false) {
   reply.header("cache-control", "no-store");
   if (!outcome.ok) {
-    return reply.code(outcome.status).send({ error: outcome.error });
+    return reply.code(outcome.status).send({
+      error: outcome.error,
+      ...(outcome.availability === undefined ? {} : { availability: outcome.availability }),
+    });
   }
   const body: SessionResponse = sessionResponseSchema.parse({ session: outcome.session });
   return reply.code(created ? 201 : 200).send(body);

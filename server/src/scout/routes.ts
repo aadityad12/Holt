@@ -1,8 +1,15 @@
-import { isValidScoutSlug, type NightlyDispatchDto, type ScoutNotConnected } from "@holt/shared";
+import {
+  availabilityResponseSchema,
+  isValidScoutSlug,
+  type AvailabilityResponse,
+  type NightlyDispatchDto,
+  type ScoutNotConnected,
+} from "@holt/shared";
 import type { FastifyInstance } from "fastify";
 import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
 import { SCOUT_NOT_CONNECTED_ERROR } from "../config.js";
+import { LIST_MAX_AGE_MS, type AvailabilityService } from "./availability.js";
 import { mergeScoutItem } from "./item-extras.js";
 import type { RunsPoller } from "./runs.js";
 import type { ScoutSync } from "./sync.js";
@@ -47,6 +54,8 @@ export interface ScoutServices {
   dataRepo: string;
   /** Set when Holt runs without Scout. */
   notConnected?: ScoutNotConnected | undefined;
+  /** Whether the issues of the picks are still free. Absent without Scout. */
+  availability?: AvailabilityService;
   /** `submit_url` from the config. */
   submitUrl?: string;
   /** Contract and config for the Picks screen. */
@@ -60,6 +69,10 @@ export interface ScoutApiDependencies extends ScoutServices {
   /** `public_origin` from the config. Without it, every `Origin` is foreign. */
   publicOrigin?: string;
 }
+
+/** The groups of the Picks page. */
+const PICK_GROUPS = new Set(["ready", "pairing", "briefings", "snoozed"]);
+const MAX_CHECKED = 100;
 
 /** `POST /api/sync` takes nothing, so a larger body is refused unread. */
 const SYNC_BODY_LIMIT = 1024;
@@ -117,6 +130,34 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
         pub === undefined ? undefined : { featured: pub.featured, summary: pub.summary },
       );
       return { item, sync: deps.sync.status() };
+    },
+  );
+
+  api.get<{ Querystring: { slug?: unknown } }>(
+    "/scout/availability",
+    { onRequest },
+    async (request, reply): Promise<AvailabilityResponse | undefined> => {
+      reply.header("cache-control", "no-store");
+      const { slug } = request.query;
+      let keys: string[];
+      if (slug === undefined) {
+        const groups = deps.sync.summary().inbox.filter((group) => PICK_GROUPS.has(group.id));
+        keys = [...new Set(groups.flatMap((group) => group.items.map((item) => item.key)))];
+      } else {
+        if (typeof slug !== "string" || !isValidScoutSlug(slug))
+          return reply.code(400).send({ error: "invalid slug" });
+        const found = deps.sync.item(slug);
+        if (found === undefined) return reply.code(404).send({ error: "item not found" });
+        keys = [found.key];
+      }
+      const items =
+        deps.availability === undefined
+          ? []
+          : await deps.availability.check(
+              keys.filter(Boolean).slice(0, MAX_CHECKED),
+              LIST_MAX_AGE_MS,
+            );
+      return availabilityResponseSchema.parse({ items });
     },
   );
 

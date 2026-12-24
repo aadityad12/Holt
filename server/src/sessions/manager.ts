@@ -30,6 +30,7 @@ import {
   slugOfKey,
   type ChatEffort,
   type ChatPermission,
+  type PickAvailability,
   type SessionDto,
   type SessionExperimentDto,
   type SessionKind,
@@ -60,6 +61,7 @@ import {
 import { evaluationName } from "../eval/fields.js";
 import { SessionTokens } from "../events/tokens.js";
 import { redactText } from "../redact.js";
+import { START_MAX_AGE_MS, type AvailabilityService } from "../scout/availability.js";
 import type { SessionRegistry } from "../workspaces/active-work.js";
 import { CHAT_SCRATCH_ROOT, type AgentctlRunner } from "../workspaces/agentctl.js";
 import { copyIdOf } from "../projects/store.js";
@@ -76,6 +78,7 @@ import {
   CONTRIBUTE_SKILL_PATH,
   describeProvider,
   modeProblem,
+  type Provider,
   type Providers,
 } from "./providers.js";
 import type { SessionRunner } from "./runner.js";
@@ -83,7 +86,14 @@ import type { SessionRunner } from "./runner.js";
 export type SessionErrorStatus = 400 | 403 | 404 | 409 | 413 | 429 | 500 | 502 | 503;
 
 export type SessionOutcome =
-  { ok: true; session: SessionDto } | { ok: false; status: SessionErrorStatus; error: string };
+  | { ok: true; session: SessionDto }
+  | {
+      ok: false;
+      status: SessionErrorStatus;
+      error: string;
+      /** Set when only this stands in the way: the owner may start anyway. */
+      availability?: PickAvailability;
+    };
 
 /** Who asked: from the session or the operating system, never from the request. */
 export interface SessionContext {
@@ -170,6 +180,8 @@ export interface SessionManagerOptions {
   };
   /** The owner's GitHub name from the synced data; undefined or empty until it is known. */
   ownerLogin?: () => string | undefined;
+  /** Whether a pick's issue is still free. Without it, work starts unchecked. */
+  availability?: AvailabilityService;
   exporter: BriefingExporter;
   audit: AuditFn;
   config: HoltConfig["sessions"];
@@ -796,6 +808,7 @@ export class SessionManager {
       effort?: unknown;
       task_kind?: unknown;
       skip_experiment?: unknown;
+      start_anyway?: unknown;
       arm?: unknown;
     },
     context: SessionContext,
@@ -946,6 +959,13 @@ export class SessionManager {
     let assignedExperiment: { experimentId: number; armId: number } | undefined;
     let at = "";
     try {
+      // Asked now, whatever the list showed: before a clone, a token or the owner's time is spent.
+      if (this.options.availability !== undefined && request.start_anyway !== true) {
+        const [found] = await this.options.availability.check([key], START_MAX_AGE_MS);
+        if (found !== undefined && found.state !== "free") {
+          return { ...this.refuse(409, found.reason, context, detail), availability: found };
+        }
+      }
       // The briefing goes out before the clone is made or `pair` is sent to
       // GitHub, so a briefing that cannot be exported leaves nothing behind.
       try {
@@ -1283,9 +1303,14 @@ export class SessionManager {
           };
     try {
       if (chat !== undefined && launch?.ok === true) {
+        const opening = (from: Provider, key: string): string | undefined => {
+          const prompt = chatInitialPrompt(from, key);
+          const note = this.options.availability?.note(key);
+          return prompt === undefined || note === undefined ? prompt : `${prompt}\n\n${note}`;
+        };
         const initialPrompt =
           row.initial_prompt_sent === 0 && pick !== undefined
-            ? chatInitialPrompt(provider, pick.key)
+            ? opening(provider, pick.key)
             : undefined;
         await chat.start({
           id,
@@ -1324,7 +1349,7 @@ export class SessionManager {
                   : { initialPrompt, initialPromptLabel: `Started on ${pick.key}` }),
                 openingFor: (name: string) => {
                   const other = this.options.providers.get(name);
-                  return other === undefined ? undefined : chatInitialPrompt(other, pick.key);
+                  return other === undefined ? undefined : opening(other, pick.key);
                 },
                 about: (cli: "claude" | "codex") =>
                   [

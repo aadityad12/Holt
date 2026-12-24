@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openRows } from "./rows.js";
+import { ApiResponseError } from "../src/api.js";
 import { PicksList } from "../src/components/PicksList.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -1140,4 +1141,69 @@ describe("PicksList", () => {
       expect(readFileSync(path, "utf8"), path).not.toContain("60 days");
     }
   });
+});
+
+describe("whether the issue is still free", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const answer = (state: "free" | "maybe" | "taken" | "unknown", reason: string) => ({
+    key: "o/r#1",
+    state,
+    reason,
+    url: state === "unknown" ? null : "https://github.com/o/r/issues/1",
+    checked_at: new Date().toISOString(),
+  });
+  const known = (entry: ReturnType<typeof answer>) => new Map([["o/r#1", entry]]);
+
+  it("moves a taken pick under No longer available, with the reason and no Work button", () => {
+    renderPicks({
+      sessions: chatSessionsFixture(),
+      items: [
+        item({ key: "o/r#1", slug: "o__r__1", headline: "Gone" }),
+        item({ key: "o/r#2", slug: "o__r__2", headline: "Still here" }),
+      ],
+      availability: known(answer("taken", "It is assigned to @ann.")),
+    });
+    const section = screen
+      .getByRole("heading", { name: /No longer available/ })
+      .closest("section")!;
+    expect(within(section).getByText("Gone")).toBeTruthy();
+    expect(within(section).queryByText("Still here")).toBeNull();
+    expect(within(section).getByText(/assigned to @ann/)).toBeTruthy();
+    expect(within(section).getByRole("link", { name: "See it on GitHub" })).toBeTruthy();
+    expect(within(section).queryByRole("button", { name: /^Work/ })).toBeNull();
+    expect(within(section).getByRole("button", { name: "Start anyway" })).toBeTruthy();
+  });
+
+  it("keeps a doubtful pick in its place and says why", () => {
+    renderPicks({ availability: known(answer("maybe", "@ann asked to work on it.")) });
+    expect(screen.queryByRole("heading", { name: /No longer available/ })).toBeNull();
+    expect(screen.getByText(/@ann asked to work on it/)).toBeTruthy();
+  });
+
+  it.each([
+    ["chat", chatSessionsFixture, /^Work/],
+    ["terminal", chatSessionsFixture, "Open in terminal"],
+  ] as const)(
+    "shows a refused %s start, and starts the same kind anyway",
+    async (kind, sessions, button) => {
+      const refusal = answer("taken", "The issue was closed.");
+      const onStartWork = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new ApiResponseError(409, refusal.reason, [], { availability: refusal }),
+        )
+        .mockResolvedValueOnce(JSON.parse(sessionJson("holt-1", kind)));
+      renderPicks({ sessions: sessions(), onStartWork });
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect((await screen.findByRole("alert")).textContent).toContain("The issue was closed.");
+      fireEvent.click(screen.getByRole("button", { name: "Start anyway" }));
+      await screen.findByTestId(kind === "chat" ? "chat-route" : "work-route");
+      const last = onStartWork.mock.calls[1]!;
+      expect(last[3]).toBe(kind === "chat" ? "chat" : undefined);
+      expect(last[4]).toEqual({ start_anyway: true });
+    },
+  );
 });

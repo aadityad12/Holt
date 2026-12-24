@@ -487,6 +487,26 @@ GitHub over 2 MiB is refused and the cached runs stay. `GET /api/scout`,
 `GET /api/scout/item/:slug` and `GET /api/runs` answer `403` to a request whose
 `Origin` header is not `public_origin`.
 
+### Is the issue still free?
+
+The scout data is hours old, so Holt asks GitHub itself whether the issue of a
+pick is still free, with the `github-read` token and GraphQL:
+
+| State     | When                                                                                                          |
+| --------- | ------------------------------------------------------------------------------------------------------------- |
+| `taken`   | the issue is closed, gone or assigned to someone else, or someone else has an open pull request that fixes it |
+| `maybe`   | a fix was merged, an open pull request mentions it, or someone recently asked to work on it                   |
+| `free`    | none of these                                                                                                 |
+| `unknown` | GitHub could not be asked                                                                                     |
+
+`GET /api/scout/availability` checks the picks (at most 100), and `?slug=` one
+item. Its answers are at most 10 minutes old. Picks shows a `taken` one under "No
+longer available". `POST /api/sessions` checks again (at most 1 minute old)
+before it clones, dispatches or starts anything. Unless the issue is `free` it
+answers `409` with the reason in `availability`, and the page offers "Start
+anyway", which sends `"start_anyway": true`. The agent is told the result, so it
+does not have to ask GitHub without a login.
+
 The dashboard feed and the picks link to the scout's web page, as
 `<submit_url>/#<slug>`, under the name of its host. With `submit_url` empty the
 links are not shown. `GET /api/scout` passes the configured
