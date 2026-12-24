@@ -29,6 +29,7 @@ export interface SessionServices {
     | "startGeneral"
     | "rename"
     | "stop"
+    | "continueChat"
     | "list"
     | "get"
     | "providers"
@@ -198,7 +199,7 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
     const refuseNonInteractive = (
       request: FastifyRequest,
       reply: FastifyReply,
-      action: "started" | "stopped" | "renamed",
+      action: "started" | "stopped" | "renamed" | "continued",
     ) => {
       if (isAgentRequest(request)) {
         return answer(
@@ -320,6 +321,24 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
           return answer(reply, { ok: false, status: 400, error: "bad session id" });
         }
         return answer(reply, await deps.manager.stop(id, contextOf(request)));
+      },
+    );
+
+    scope.post<{ Params: { id: string } }>(
+      "/sessions/:id/continue",
+      {
+        bodyLimit: STOP_BODY_LIMIT,
+        onRequest: (request, reply, done) => {
+          if (refuseNonInteractive(request, reply, "continued") === undefined) done();
+        },
+        config: { auditRefusals: true },
+      },
+      async (request, reply) => {
+        const { id } = request.params;
+        if (!isSessionId(id)) {
+          return answer(reply, { ok: false, status: 400, error: "bad session id" });
+        }
+        return answer(reply, await deps.manager.continueChat(id, contextOf(request)));
       },
     );
 

@@ -8,11 +8,16 @@
  * It drives the unmodified `claude` CLI (chat-claude.mjs) or `codex` CLI (chat-codex.mjs)
  * (docs/decisions/chat-auth.md) and holds no SDK, no credential and no dependency: Node's
  * built-ins only. The first stdin line is its startup config,
- * `{"mode","command","args","env","permission","provider?","model?","effort?"}`; no prompt is ever
+ * `{"mode","command","args","env","permission","provider?","model?","effort?","resume?"}`; no prompt is ever
  * an argument. Later lines are `user_message`, `permission_response`, `cancel`, `initialize`,
  * `set_model_choice`, `set_permission`, and `shutdown`. Each stdout line is one normalized event
  * (shared/src/events.ts) or one internal control line (`permission_cancelled`, `assistant_delta`,
- * `models`, `model_applied`, `model_rejected`, `permission_applied`).
+ * `models`, `model_applied`, `model_rejected`, `permission_applied`, `conversation`,
+ * `conversation_resumed`).
+ *
+ * `conversation` names the CLI's own conversation once it holds what was said, so Holt can hand it
+ * back as `resume` when a chat that ended is continued. `conversation_resumed` says, before the
+ * first `idle`, whether the CLI picked it up; one that cannot starts afresh.
  *
  * `permission` is the chat's level (`read`, `edit`, `full`); a missing or unknown one is `read`.
  * The runner says which level it holds as it starts, which is how Holt knows that it holds one.
@@ -30,6 +35,7 @@ import {
   kindOf,
   MODES,
   plain,
+  RESUME_ID_RE,
   validateChoice,
   validAttachmentsDir,
 } from "./chat-common.mjs";
@@ -40,6 +46,8 @@ export { compactTail, EFFORTS, MODEL_RE, RESUME_ID_RE, validateChoice } from "./
 
 /** Shorter than Holt's wait for a change, so Holt and the runner never disagree on what runs. */
 const SWITCH_LIMIT_MS = 75_000;
+/** What a CLI says once it has taken the message, and with it all Holt told it. */
+const TAKEN = ["assistant_text", "tool_use", "result"];
 const ENV_KEY = /^(?:OSS_[A-Z0-9_]+|HOLT_SESSION_ID|HOLT_SESSION_TOKEN)$/;
 
 /** Why the config is refused, or undefined. @param {any} config */
@@ -61,6 +69,11 @@ export function refusal(config) {
   }
   const choiceWhy = validateChoice(config, false);
   if (choiceWhy !== undefined) return choiceWhy;
+  if (
+    config.resume !== undefined &&
+    (typeof config.resume !== "string" || !RESUME_ID_RE.test(config.resume))
+  )
+    return "bad conversation id";
   // A provider may have any name, but never the other CLI's.
   if (config.provider === (kind === "claude" ? "codex" : "claude")) return "unknown provider";
   // A chat in a project's folder keeps the project's mode, so any mode may be general.
@@ -101,6 +114,8 @@ function main() {
   const held = [];
   /** The conversation each provider had, to pick it up again. */
   const conversations = new Map();
+  /** The conversation Holt was last told of. */
+  let named;
   let stopping = false;
 
   /** Ends the chat: every CLI first, so none outlives the runner. What one still says goes out. */
@@ -116,7 +131,12 @@ function main() {
     const host = {
       brokered,
       emit: (event) => {
-        if (made === driver) emit(event);
+        if (made !== driver) return;
+        emit(event);
+        const id = driver.resumeId;
+        if (!TAKEN.includes(event.type) || id === named || !RESUME_ID_RE.test(id ?? "")) return;
+        named = id;
+        emit({ type: "conversation", provider: providerOf(config), id });
       },
       /** @param {{ code?: number | null; message?: string }} end */
       gone: ({ code, message }) => {
@@ -254,9 +274,15 @@ function main() {
     emit({ type: "permission_applied", level: msg.permission, queued: false });
     driver
       .start({
-        announce: true,
+        // With a conversation to pick up, the CLI must first say whether it has it.
+        ...(msg.resume === undefined ? { announce: true } : { resume: msg.resume }),
         ...(typeof msg.model === "string" ? { model: msg.model } : {}),
         ...(typeof msg.effort === "string" ? { effort: msg.effort } : {}),
+      })
+      .then(({ resumed }) => {
+        if (msg.resume === undefined || stopping) return;
+        emit({ type: "conversation_resumed", resumed });
+        emit({ type: "status", state: "idle" });
       })
       .catch((error) => {
         if (stopping) return;

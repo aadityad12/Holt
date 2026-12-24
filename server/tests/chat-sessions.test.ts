@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createChatLauncher } from "../src/chat/process.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createAudit } from "../src/audit.js";
 import { createLogger } from "../src/logger.js";
 import { ChatService } from "../src/chat/service.js";
@@ -252,4 +252,121 @@ it("returns 502 when the chat CLI cannot start", async () => {
       },
     },
   );
+});
+
+describe("continuing a chat that ended", () => {
+  const open = (s: ChatSetup, id: string) =>
+    s.service.open({ sessionId: id, sink: new FakeSink(), deviceLabel: "phone", peer: "p" });
+  const send = (s: ChatSetup, id: string, text: string) =>
+    s.service.sendMessageWithAttachments(id, text, [], OWNER);
+
+  /** A `pair` chat with one turn behind it, stopped because nobody watched it. */
+  async function leftAlone(s: ChatSetup, conversation?: string) {
+    s.addItem(KEY, { mode: "pair" });
+    const { id } = await start(s);
+    const opened = await open(s, id);
+    s.chat.last.say({ type: "assistant_text", text: "The bug is in least.cpp." });
+    if (conversation !== undefined)
+      s.chat.last.say({ type: "conversation", provider: "claude", id: conversation });
+    s.chat.last.say({ type: "result", duration: 1, turns: 1 });
+    if (opened.ok) opened.viewer.leave();
+    s.h.advance(31 * 60_000);
+    await s.chatManager.tick();
+    expect(s.chatManager.get(id)).toMatchObject({ end_reason: "unattended", can_continue: true });
+    return id;
+  }
+
+  it("goes on in the same session and folder, and tells the agent what was said", async () => {
+    await withChat(async (s) => {
+      const id = await leftAlone(s);
+      const outcome = await s.chatManager.continueChat(id, OWNER);
+      expect(outcome).toMatchObject({
+        ok: true,
+        session: { id, status: "running", end_reason: null, can_continue: false },
+      });
+      expect(s.chat.processes).toHaveLength(2);
+      expect(s.chat.last.dir).toBe(s.chat.processes[0]!.dir);
+      expect(s.chat.last.config.resume).toBeUndefined();
+      expect(await send(s, id, "go on")).toEqual({ ok: true, queued: false });
+      // The opening prompt is not repeated.
+      const sent = s.chat.last.sent("user_message").map((m) => String(m["text"]));
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("The bug is in least.cpp.");
+      expect(sent[0]).toMatch(/go on$/);
+      expect(s.rows("session.continue")).toHaveLength(1);
+      // Still a pair chat: left alone again, it stops again.
+      s.h.advance(31 * 60_000);
+      await s.chatManager.tick();
+      expect(s.chatManager.get(id)?.end_reason).toBe("unattended");
+    });
+  });
+
+  it("hands the CLI its own conversation, and repeats nothing when it has it", async () => {
+    await withChat(async (s) => {
+      const id = await leftAlone(s, "5f0c1d2e-aaaa-bbbb-cccc-0123456789ab");
+      s.chat.autoIdle = false;
+      const going = s.chatManager.continueChat(id, OWNER);
+      await vi.waitFor(() => expect(s.chat.processes).toHaveLength(2));
+      expect(s.chat.last.config.resume).toBe("5f0c1d2e-aaaa-bbbb-cccc-0123456789ab");
+      s.chat.last.say({ type: "conversation_resumed", resumed: true });
+      s.chat.last.say({ type: "status", state: "idle" });
+      expect((await going).ok).toBe(true);
+      await send(s, id, "go on");
+      expect(s.chat.last.sent("user_message")).toMatchObject([{ text: "go on" }]);
+    });
+  });
+
+  it("tells the whole record to a CLI that no longer has its conversation", async () => {
+    await withChat(async (s) => {
+      const id = await leftAlone(s, "5f0c1d2e-aaaa-bbbb-cccc-0123456789ab");
+      s.chat.autoIdle = false;
+      const going = s.chatManager.continueChat(id, OWNER);
+      await vi.waitFor(() => expect(s.chat.processes).toHaveLength(2));
+      s.chat.last.say({ type: "conversation_resumed", resumed: false });
+      s.chat.last.say({ type: "status", state: "idle" });
+      await going;
+      await send(s, id, "go on");
+      expect(s.chat.last.sent("user_message")[0]!["text"]).toContain("The bug is in least.cpp.");
+    });
+  });
+
+  it("can be tried again when the agent does not start", async () => {
+    await withChat(async (s) => {
+      const id = await leftAlone(s);
+      s.chat.failStart = "not signed in";
+      expect(await s.chatManager.continueChat(id, OWNER)).toMatchObject({ ok: false, status: 502 });
+      expect(s.chatManager.get(id)).toMatchObject({ status: "ended", can_continue: true });
+      s.chat.failStart = undefined;
+      expect((await s.chatManager.continueChat(id, OWNER)).ok).toBe(true);
+    });
+  });
+
+  it("starts one agent for two taps, and none beside another session on the item", async () => {
+    await withChat(async (s) => {
+      const id = await leftAlone(s);
+      const both = await Promise.all([
+        s.chatManager.continueChat(id, OWNER),
+        s.chatManager.continueChat(id, OWNER),
+      ]);
+      expect(both.map((outcome) => outcome.ok)).toEqual([true, true]);
+      expect(s.chat.processes).toHaveLength(2);
+      await s.chatManager.stop(id, OWNER);
+      await start(s);
+      expect(await s.chatManager.continueChat(id, OWNER)).toMatchObject({ ok: false, status: 409 });
+    });
+  });
+
+  it("refuses a chat that was cleaned up", async () => {
+    await withChat(async (s) => {
+      const id = await leftAlone(s);
+      s.h.db
+        .prepare(
+          "INSERT INTO session_history (session_id, title, mode, provider, started_at, outcome_note, created_at) " +
+            "VALUES (?, 'x', 'pair', 'claude', 'x', '', 'x')",
+        )
+        .run(id);
+      expect(s.chatManager.get(id)?.can_continue).toBe(false);
+      expect(await s.chatManager.continueChat(id, OWNER)).toMatchObject({ ok: false, status: 409 });
+    });
+  });
 });

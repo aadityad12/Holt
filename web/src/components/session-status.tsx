@@ -10,6 +10,22 @@ export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
   ended: "Ended",
 };
 
+/** Ended without the owner asking for it, and a message continues it. */
+export function isPaused(session: Pick<SessionDto, "can_continue" | "end_reason">): boolean {
+  return session.can_continue === true && ["unattended", "lost"].includes(session.end_reason ?? "");
+}
+
+export function sessionStatusLabel(
+  session: Pick<SessionDto, "status" | "can_continue" | "end_reason">,
+): string {
+  return isPaused(session) ? "Paused" : SESSION_STATUS_LABELS[session.status];
+}
+
+const PAUSE_REASON_LABELS: Record<string, string> = {
+  unattended: "Nobody was watching",
+  lost: "Holt restarted",
+};
+
 const END_REASON_LABELS: Record<string, string> = {
   stopped: "Stopped",
   attach_timeout: "Timed out waiting to be opened",
@@ -29,8 +45,9 @@ export function formatRuntime(seconds: number): string {
 
 /** Human-readable exit code and/or end reason for an ended session, or null if neither is present. */
 export function formatSessionEndDetail(
-  session: Pick<SessionDto, "status" | "exit_code" | "end_reason">,
+  session: Pick<SessionDto, "status" | "exit_code" | "end_reason" | "can_continue">,
 ): string | null {
+  if (isPaused(session)) return PAUSE_REASON_LABELS[session.end_reason ?? ""] ?? null;
   const rawReason = session.end_reason?.trim() ?? "";
   const exitCode = session.exit_code;
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import type { ChatEvent, ChatServerMessage, StoredChatEvent } from "@holt/shared";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { ChatEvent, ChatServerMessage, SessionDto, StoredChatEvent } from "@holt/shared";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatView } from "../src/components/ChatView.js";
 import type { SocketLike } from "../src/terminal/connection.js";
@@ -347,6 +347,95 @@ describe("ChatView", () => {
     setup([], "ended");
     expect(screen.getByText("This chat has ended.")).toBeTruthy();
     expect(screen.queryByLabelText("Message")).toBeNull();
+  });
+
+  it("continues a paused chat with the next message, and keeps the text when it cannot", async () => {
+    const sockets: Socket[] = [];
+    const factory = () => {
+      const socket = new Socket();
+      sockets.push(socket);
+      return socket;
+    };
+    const running: SessionDto = {
+      id,
+      key: "o/r#7",
+      slug: "o__r__7",
+      repo: "o/r",
+      title: null,
+      mode: "pair",
+      kind: "chat",
+      provider: "claude",
+      tmux_name: id,
+      status: "running",
+      started_at: "2026-12-16T00:00:00Z",
+      agent_started_at: null,
+      ended_at: null,
+      exit_code: null,
+      end_reason: null,
+      started_by: "owner",
+      unattended_since: null,
+      own_changed: false,
+      own_changed_at: null,
+      own_banner: null,
+      viewers: 0,
+    };
+    const calls: [string, unknown][] = [];
+    let refuse = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init: { body: string }) => {
+        calls.push([url, JSON.parse(init.body)]);
+        const json = (status: number, body: object) =>
+          Promise.resolve(
+            new Response(JSON.stringify(body), {
+              status,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        if (refuse) return json(429, { error: "3 sessions are active already; stop one first" });
+        if (url.endsWith("/continue")) return json(200, { session: running });
+        return json(202, { ok: true, queued: false });
+      }),
+    );
+    render(
+      <ChatView
+        sessionId={id}
+        session={{ key: "o/r#7", mode: "pair", permission: "edit", can_continue: true }}
+        socketFactory={factory}
+      />,
+    );
+    const ended = {
+      type: "replay" as const,
+      session_id: id,
+      events: [],
+      status: "ended",
+      queued_count: 0,
+    };
+    act(() => {
+      sockets[0]!.message(ended);
+      sockets[0]!.onclose?.({ code: 4410, reason: "session ended" });
+    });
+    expect(screen.queryByText("This chat has ended.")).toBeNull();
+    expect(screen.getByText(/This chat is paused/)).toBeTruthy();
+    const input = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    fireEvent.change(input, { target: { value: "go on" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("stop one first");
+    expect(input.value).toBe("go on");
+    expect(sockets).toHaveLength(1);
+
+    refuse = false;
+    calls.length = 0;
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(sockets).toHaveLength(2));
+    expect(calls).toEqual([
+      [`/api/sessions/${id}/continue`, {}],
+      [`/api/sessions/${id}/messages`, { text: "go on", attachment_ids: [] }],
+    ]);
+    act(() => sockets[1]!.message({ ...ended, status: "working" }));
+    expect(screen.queryByText(/This chat is paused/)).toBeNull();
+    expect(input.value).toBe("");
+    vi.unstubAllGlobals();
   });
 
   it("sends on Enter on desktop, newlines on Shift+Enter, and does not send on Enter on touch keyboards", () => {

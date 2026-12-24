@@ -1,7 +1,7 @@
 import { isActiveSessionStatus, type SessionDto, type SessionStatus } from "@holt/shared";
 import { Link } from "react-router-dom";
 import { sessionWorkPath } from "../pick-helpers.js";
-import { formatSessionEndDetail, SESSION_STATUS_LABELS, SessionRuntime } from "./session-status.js";
+import { formatSessionEndDetail, SessionRuntime, sessionStatusLabel } from "./session-status.js";
 
 /** The agent does nothing more until the owner opens or answers it. */
 export function needsOwner(status: SessionStatus): boolean {
@@ -27,7 +27,7 @@ export function SessionRow({
   showProject?: boolean;
 }) {
   const endDetail = isActiveSessionStatus(session.status) ? null : formatSessionEndDetail(session);
-  const label = SESSION_STATUS_LABELS[session.status];
+  const label = sessionStatusLabel(session);
   return (
     <article className="card session-row">
       <div className="session-row-main">

@@ -202,6 +202,16 @@ const permissionAppliedSchema = z.object({
   level: chatPermissionSchema,
   queued: z.boolean(),
 });
+/** The CLI's own conversation. Holt only stores the id and hands it back to the runner. */
+const conversationSchema = z.object({
+  type: z.literal("conversation"),
+  provider: z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/),
+  id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$/),
+});
+const conversationResumedSchema = z.object({
+  type: z.literal("conversation_resumed"),
+  resumed: z.boolean(),
+});
 const modelRejectedSchema = z.object({ type: z.literal("model_rejected"), message: z.string() });
 
 export type RunnerLine =
@@ -213,6 +223,10 @@ export type RunnerLine =
   | { kind: "models"; provider: string; models: ChatModelOption[] }
   /** The model or effort change took effect. */
   | { kind: "model_applied"; resumed: boolean }
+  /** The CLI's own conversation, to continue the chat with after it ended. */
+  | { kind: "conversation"; provider: string; id: string }
+  /** Whether the CLI of a continued chat picked its conversation up. */
+  | { kind: "conversation_resumed"; resumed: boolean }
   /** The CLI refused the change and runs what it ran before. `message` is cleaned. */
   | { kind: "model_rejected"; message: string }
   /** The runner withdrew a request for permission (`id` is the runner's request id). */
@@ -267,6 +281,18 @@ export function parseRunnerLine(line: string): RunnerLine {
     const applied = permissionAppliedSchema.safeParse(value);
     return applied.success
       ? { kind: "permission_applied", level: applied.data.level, queued: applied.data.queued }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "conversation") {
+    const named = conversationSchema.safeParse(value);
+    return named.success
+      ? { kind: "conversation", provider: named.data.provider, id: named.data.id }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "conversation_resumed") {
+    const answered = conversationResumedSchema.safeParse(value);
+    return answered.success
+      ? { kind: "conversation_resumed", resumed: answered.data.resumed }
       : { kind: "unknown", type: shown };
   }
   if (name === "model_rejected") {

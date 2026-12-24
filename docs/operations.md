@@ -998,6 +998,17 @@ the session is unattended: a viewer who attaches again before
 stopped. The server code calls `attachViewer(id, viewer)` and
 `detachViewer(id, viewer)` on the session manager; the terminal (#16) uses them.
 
+**A chat that ended can be continued.** Its page keeps the message box, and shows
+**Paused** when nobody watched it or Holt restarted. The next message starts the agent
+again in the same session, folder, mode and permission level
+(`POST /api/sessions/:id/continue`, then the message). The runner names the CLI's own
+conversation while it runs (`agent_sessions.conversation_id`), and hands it back to
+the CLI; when that is not there any more, the agent gets the stored conversation as
+after a [switch of provider](#chat-sessions). Only the owner's message continues a chat,
+so a `pair` or `own` agent still never runs unwatched. It is refused when the chat was
+cleaned up or archived, when another session is on the item or in the folder, and when
+`max_sessions` are active.
+
 An `own` session needs a provider with `supports_read_only = true`, and Holt
 records the clone's state (`agentctl workspace-status`) when the agent starts
 (a start fails when that cannot be read) and every `own_check_interval_ms`
@@ -1049,6 +1060,7 @@ All routes are behind sign-in and the Origin check, and none is cached.
 | `GET /api/sessions/:id`            | `{session}`; `400` for a bad id, `404` for an unknown one                                                        |
 | `PUT /api/sessions/:id/permission` | the [permission](#chat-sessions) of a chat: `{"permission"}`; `409` when it has ended or may not have that level |
 | `POST /api/sessions/:id/stop`      | `{session}`; stopping a session that has ended changes nothing                                                   |
+| `POST /api/sessions/:id/continue`  | `{session}`; starts the agent of an ended chat again. `409` when it cannot be continued, `429` at the limit      |
 | `POST /api/sessions/:id/cleanup`   | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up)         |
 | `GET /api/history`                 | past sessions, newest first                                                                                      |
 | `GET /api/history/:id/transcript`  | the redacted transcript as JSON `{transcript}` or `text/plain`                                                   |
@@ -1607,7 +1619,7 @@ briefing, or anything the agent wrote:
 | unattended warning | `Unattended session will stop in 5 minutes` |
 | disk               | `Disk almost full`                          |
 
-The unattended warning is given once, when an unattended `pair` or `own` session
+The unattended warning is given once, when an unattended `pair` or `own` terminal session
 has 5 minutes left of `pair_unattended_stop_minutes` (not at all when that is 5
 or less), and again after a viewer came back and left. `Send failed` and
 `Disk almost full` are for the features that send them (#19, #28).
@@ -2126,6 +2138,7 @@ for what Holt does by itself:
 | --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)       | `key`, `mode`, `provider`, `session_id`                                                            |
 | `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)            | `key`, `reason`, `status`, `mode`, `provider`                                                      |
+| `session.continue`    | an ended chat was started again by the owner's next message            | `key`, `session_id`, `mode`, `provider`                                                            |
 | `session.stop`        | a session was stopped, or timed out waiting for a viewer or unattended | `key`, `session_id`, `reason`                                                                      |
 | `session.exit`        | the agent ended by itself, was lost, or could not be started           | `key`, `session_id`, `exit_code`, `reason`                                                         |
 | `session.own_changed` | the clone of an `own` session changed                                  | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |

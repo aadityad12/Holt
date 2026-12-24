@@ -99,6 +99,8 @@ interface SessionRow {
   title: string | null;
   pending_message: string | null;
   start_request_id: string | null;
+  conversation_id: string | null;
+  conversation_provider: string | null;
   mode: SessionMode;
   kind: SessionKind;
   provider: string;
@@ -125,6 +127,8 @@ interface SessionRow {
   project_id: string | null;
   project_name: string | null;
   project_repo: string | null;
+  /** 1 once it was cleaned up or archived: its folder is no longer its own. */
+  cleaned_up: number;
 }
 
 /** What an `own` session compares the clone's state with. */
@@ -205,7 +209,8 @@ export interface SessionManagerOptions {
 // `waiting` is set by the agent's hook events (events/service.ts).
 const ACTIVE = "('pending_attach', 'starting', 'running', 'waiting')";
 const SELECT_ROW =
-  "SELECT s.*, p.name AS project_name, p.repo AS project_repo " +
+  "SELECT s.*, p.name AS project_name, p.repo AS project_repo, " +
+  "EXISTS (SELECT 1 FROM session_history h WHERE h.session_id = s.id) AS cleaned_up " +
   "FROM agent_sessions s LEFT JOIN projects p ON p.id = s.project_id";
 const MODES: readonly SessionMode[] = ["draft", "pair", "own"];
 const MAX_AUDIT_TEXT_CHARS = 140;
@@ -1294,6 +1299,10 @@ export class SessionManager {
           ...(row.effort !== null ? { effort: row.effort } : {}),
           // Read again: the owner may have changed it while the clone was looked at.
           permission: limitPermission(this.row(id)?.permission ?? "read", row),
+          ...(row.initial_prompt_sent === 1 ? { continued: true } : {}),
+          ...(row.conversation_id !== null && row.conversation_provider === row.provider
+            ? { conversation: row.conversation_id }
+            : {}),
           ...(pick === undefined
             ? {
                 general: true,
@@ -1496,6 +1505,88 @@ export class SessionManager {
 
   // --- stop ----------------------------------------------------------------
 
+  /** Why an ended chat cannot be continued, or undefined. */
+  private continueProblem(row: SessionRow): string | undefined {
+    if (row.kind !== "chat") return "only a chat can be continued";
+    if (row.status !== "ended" && row.status !== "exited") return "the chat is running already";
+    if (row.cleaned_up === 1) return "this chat was cleaned up; start a new one";
+    // Nothing is left of a start that failed at once. One that a viewer began kept its folder.
+    if (row.end_reason === "start_failed" && row.initial_prompt_sent === 0 && row.mode === "draft")
+      return "this chat never started; start a new one";
+    return undefined;
+  }
+
+  /**
+   * Continues a chat that ended, whatever ended it: left alone, stopped, or lost with a
+   * restart of Holt. The same session goes on in the same folder. Only the owner's own
+   * message leads here, so a `pair` or `own` agent still never runs by itself.
+   */
+  async continueChat(id: string, context: SessionContext): Promise<SessionOutcome> {
+    const row = this.row(id);
+    if (row === undefined) return { ok: false, status: 404, error: "no such session" };
+    const detail = {
+      ...(row.key === null ? {} : { key: row.key }),
+      mode: row.mode,
+      provider: row.provider,
+    };
+    if (row.kind === "chat" && !["ended", "exited"].includes(row.status)) {
+      // Two devices, or a second tap: the first one does the work.
+      await this.launching.get(id)?.catch(() => undefined);
+      const now = this.get(id)!;
+      return now.status === "ended" || now.status === "exited"
+        ? { ok: false, status: 502, error: "the agent could not be started" }
+        : { ok: true, session: now };
+    }
+    const problem = this.continueProblem(row);
+    if (problem !== undefined) return this.refuse(409, problem, context, detail);
+    if (this.stopping.has(id))
+      return this.refuse(409, "the session is being stopped", context, detail);
+    if (row.key !== null) {
+      const slot = canonicalItemKey(row.key);
+      const other = this.activeOn(row.key, row.slug ?? "");
+      if (other !== undefined || this.starting.has(slot))
+        return this.refuse(409, `${row.key} has another active session`, context, detail);
+      if (this.held.has(slot))
+        return this.refuse(409, `${row.key} is being cleaned up`, context, detail);
+    }
+    if (this.atCapacity()) {
+      return this.refuse(
+        429,
+        `${this.options.config.max_sessions} sessions are active already; stop one first`,
+        context,
+        detail,
+      );
+    }
+    const busy = "another chat is working in this folder; stop it first";
+    if (row.key !== null && row.repo !== null) {
+      const work = { id, key: row.key, repo: row.repo, dir: row.dir };
+      if (!this.options.registry.register(work)) return this.refuse(409, busy, context, detail);
+    }
+    try {
+      this.options.db
+        .prepare(
+          "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
+            "exit_code = NULL, unattended_since = NULL WHERE id = ? AND status IN ('ended', 'exited')",
+        )
+        .run(id);
+    } catch (error) {
+      if (row.key !== null) this.options.registry.release(row.key, id);
+      if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE")
+        return this.refuse(409, busy, context, detail);
+      throw error;
+    }
+    try {
+      await this.launch(id);
+    } catch (error) {
+      const reason = `the agent could not be started: ${plainReason(error)}`;
+      // As it ended before, so it can be tried again.
+      this.finish(id, "ended", row.end_reason ?? "stopped", null);
+      return this.refuse(502, reason, context, detail);
+    }
+    this.record("session.continue", context, "ok", id, { ...detail, session_id: id });
+    return { ok: true, session: this.get(id)! };
+  }
+
   /** Stops a session. Stopping one that has ended changes nothing. */
   async stop(id: string, context: SessionContext, reason = "stopped"): Promise<SessionOutcome> {
     const first = this.row(id);
@@ -1652,6 +1743,8 @@ export class SessionManager {
   /** Tells the owner, once, that an unattended session is about to be stopped. */
   private warnUnattended(row: SessionRow, unattendedFor: number, limit: number): void {
     if (
+      // Nothing is lost when a chat stops: the next message continues it.
+      row.kind === "chat" ||
       limit <= UNATTENDED_WARNING_MS ||
       unattendedFor < limit - UNATTENDED_WARNING_MS ||
       this.warned.has(row.id)
@@ -1902,6 +1995,7 @@ export class SessionManager {
     action:
       | "session.start"
       | "session.rename"
+      | "session.continue"
       | "session.stop"
       | "session.exit"
       | "session.own_changed"
@@ -2030,6 +2124,7 @@ export class SessionManager {
       ended_at: row.ended_at,
       exit_code: row.exit_code,
       end_reason: row.end_reason,
+      ...(row.kind === "chat" ? { can_continue: this.continueProblem(row) === undefined } : {}),
       started_by: row.started_by,
       unattended_since: row.unattended_since,
       own_changed: changed,

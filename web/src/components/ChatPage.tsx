@@ -31,7 +31,7 @@ import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
-import { SESSION_STATUS_LABELS, SessionRuntime } from "./session-status.js";
+import { SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
 import { WorkBriefing } from "./WorkBriefing.js";
 
@@ -294,7 +294,7 @@ export function ChatPage({
 
   const [state, kind] =
     session !== null && !active
-      ? [SESSION_STATUS_LABELS[session.status], "ended"]
+      ? [sessionStatusLabel(session), "ended"]
       : liveState.connection === "reconnecting"
         ? ["Reconnecting", "warn"]
         : liveState.connection !== "connected"
@@ -584,7 +584,7 @@ export function ChatPage({
       {active && session.unattended_since !== null ? (
         <p className="chat-banner chat-banner--warn" role="status">
           Unattended since {new Date(session.unattended_since).toLocaleTimeString()}. A{" "}
-          {session.mode} session left unwatched is stopped.
+          {session.mode} chat nobody watches is paused; your next message continues it.
         </p>
       ) : null}
       {note === "" ? null : (
