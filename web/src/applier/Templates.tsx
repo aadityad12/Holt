@@ -197,6 +197,10 @@ function ViewTemplate({
         title={`${title} template`}
         source={template.source}
         stored={pages === null ? null : pdf(pages)}
+        isCurrent={template.error === null}
+        previousPdfHint={
+          template.error === null ? null : "The PDF is from the last version that compiled."
+        }
         firstError={template.error}
         maxPages={part === "resume" ? 1 : null}
         compileLabel="Save and compile"

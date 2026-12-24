@@ -321,18 +321,20 @@ export function layoutUse(
     parts =
       customParts ??
       (Object.hasOwn(ENVIRONMENT_PARTS, environment) ? ENVIRONMENT_PARTS[environment]! : 0);
-  } else if (text[end] === "*") {
-    end += 1;
+  } else if (text[skipSpace(text, end)] === "*") {
+    end = skipSpace(text, end) + 1;
   }
   const option = (): void => {
-    end = groupEnd(text, skipSpace(text, end), "[") ?? end;
+    for (let close; (close = groupEnd(text, skipSpace(text, end), "[")) !== undefined;) end = close;
   };
   option();
   for (; parts > 0; parts -= 1) {
     end = groupEnd(text, skipSpace(text, end)) ?? end;
     option();
   }
-  if (TAKES_LENGTH.test(name)) end += LENGTH.exec(text.slice(end))?.[0].length ?? 0;
+  // A comment may stand between a command and its length.
+  if (TAKES_LENGTH.test(name))
+    end += LENGTH.exec(withoutComments(text.slice(end)))?.[0].length ?? 0;
   return { key: withoutComments(text.slice(index, end)).trimEnd(), end };
 }
 
@@ -735,7 +737,7 @@ function checkContent(owner: DocumentParts, text: string): TemplateProblem[] {
       toggleMath(at);
     } else if (
       !TEXT_COMMANDS.has(name) ||
-      ((name === "\\" || name === "item") && /^\s*[*[]/.test(text.slice(end)))
+      ((name === "\\" || name === "item") && /[*[]/.test(text[skipSpace(text, end)] ?? ""))
     ) {
       at = useLayout(at, name);
       continue;

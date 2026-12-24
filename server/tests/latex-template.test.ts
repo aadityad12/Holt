@@ -263,6 +263,23 @@ describe("a model's content", () => {
     expect(applyModelOutput(box, tex`\hbox to 10pt {Fixed text}`).ok).toBe(true);
   });
 
+  it("reads past a comment to find the option or length that LaTeX would take", () => {
+    for (const content of [
+      "one \\\\%\n[-30pt] two",
+      "one \\\\ %\n*[-30pt] two",
+      "\\begin{itemize}\\item%\n[Big] x\\end{itemize}",
+      "\\vskip%\n40pt x",
+    ]) {
+      expect(applyModelOutput(BASE, content).ok, content).toBe(false);
+    }
+    // A length that the owner only uses inside another command cannot be set on its own.
+    const ruled = BASE.replace("\\vskip 4pt", "\\rule{\\linewidth}{1pt}");
+    expect(applyModelOutput(ruled, "\\linewidth%\n=9in x").ok).toBe(false);
+    const raised = BASE.replace("\\vskip 4pt", "\\raisebox{1pt}[2pt]{x}");
+    expect(applyModelOutput(raised, "\\raisebox{1pt}[2pt]{y}").ok).toBe(true);
+    expect(applyModelOutput(raised, "\\raisebox{1pt}[2pt][9in]{y}").ok).toBe(false);
+  });
+
   it("refuses links that are not plain web or mail addresses", () => {
     for (const address of [
       "javascript:alert(1)",

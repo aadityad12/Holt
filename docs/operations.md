@@ -2869,7 +2869,8 @@ a link.
   one for each. **Use my own** takes a `.tex` file or pasted text, up to 64 KB, in one
   file. Put your name and contact details in it: Prepare takes them from there. Holt
   compiles it when you save it and shows the PDF, the number of pages, or the error with
-  its line. If the template fails to compile, open it here to fix, replace or remove it
+  its line. A change that does not compile is kept, and the PDF of the last one that did
+  stays beside it. If the template fails to compile, open it here to fix, replace or remove it
   before preparing a role. Until you add your own template, Holt uses its built-in one.
   Templates are kept in Holt's database.
 

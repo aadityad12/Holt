@@ -466,6 +466,21 @@ describe("templates in My profile", () => {
     expect((await holt.prepare(id)).statusCode).toBe(202);
   });
 
+  it("keep the last PDF when a new source does not compile", async () => {
+    const holt = await fixture();
+    const save = (source: string) =>
+      holt.inject("PUT", "/templates/resume", { name: "mine.tex", source });
+    await save(OWN);
+    holt.app.latex.answer = () => refused("tex", 12);
+    await save(`${OWN}% changed\n`);
+    expect((await context(holt)).resume).toMatchObject({
+      source: `${OWN}% changed\n`,
+      pages: 1,
+      error: { line: 12 },
+    });
+    expect((await holt.inject("GET", "/templates/resume/pdf")).body).toBe("%PDF-1.5 made-up 1");
+  });
+
   it("refuses to remove a template while a save is compiling it", async () => {
     const holt = await fixture();
     let finish: (() => void) | undefined;

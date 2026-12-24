@@ -511,6 +511,19 @@ it("takes a template of the owner's own, says what is wrong with it, and removes
   expect(sent.at(-1)!.method).toBe("DELETE");
 });
 
+it("shows the last PDF of a template whose new source does not compile", async () => {
+  const context = profile();
+  const error = { code: "tex" as const, message: "Undefined control sequence.", line: 4 };
+  const source = context.templates.resume.source;
+  context.templates.resume = { name: "mine.tex", source, pages: 1, error };
+  serve({ context });
+  page("/applier/profile");
+  fireEvent.click(await screen.findByRole("button", { name: "View the resume template" }));
+  expect(await screen.findByText(`Resume template PDF: /templates/resume/pdf`)).toBeTruthy();
+  expect(screen.getByText("The PDF is from the last version that compiled.")).toBeTruthy();
+  expect(screen.getByRole("alert").textContent).toContain("This does not compile (line 4).");
+});
+
 it("asks about the role, and asks again after a failure without a second copy", async () => {
   const shown = preparedRole(3);
   const asked = {

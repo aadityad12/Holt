@@ -46,11 +46,12 @@ CREATE TABLE applier_templates (
   name TEXT NOT NULL,
   source TEXT NOT NULL,
   saved_at TEXT NOT NULL,
-  -- the PDF of the template itself, or the compiler's error as JSON
+  -- the PDF of the last save that compiled, and the compiler's error as JSON when the
+  -- saved source did not
   pdf BLOB,
   pages INTEGER,
   error TEXT,
-  CHECK ((pdf IS NULL) = (pages IS NULL) AND (pdf IS NULL) = (error IS NOT NULL))
+  CHECK ((pdf IS NULL) = (pages IS NULL) AND (pdf IS NOT NULL OR error IS NOT NULL))
 ) STRICT;
 
 -- The PDF of one document of a version, or why the last try gave none (JSON). No row: Holt

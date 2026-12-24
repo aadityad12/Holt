@@ -324,14 +324,15 @@ export class ApplierStore {
       undefined) as Buffer | undefined;
   }
 
+  /** A source that does not compile keeps the PDF of the last one that did. */
   saveTemplate(part: ApplierPart, name: string, source: string, result: LatexResult): void {
     const { pdf, pages, error } = pdfColumns(result);
     this.db
       .prepare(
         "INSERT INTO applier_templates (part, name, source, saved_at, pdf, pages, error) " +
           "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET name = excluded.name, " +
-          "source = excluded.source, saved_at = excluded.saved_at, pdf = excluded.pdf, " +
-          "pages = excluded.pages, error = excluded.error",
+          "source = excluded.source, saved_at = excluded.saved_at, pdf = COALESCE(excluded.pdf, pdf), " +
+          "pages = COALESCE(excluded.pages, pages), error = excluded.error",
       )
       .run(part, name, source, now(), pdf, pages, error);
   }
