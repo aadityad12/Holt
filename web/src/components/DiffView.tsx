@@ -1,14 +1,14 @@
 /** A unified diff as lines of text, coloured by their first character. Nothing is parsed as HTML. */
-export function DiffView({ diff }: { diff: string }) {
+export function DiffView({ diff, label = "Diff" }: { diff: string; label?: string }) {
   return (
-    <pre className="chat-diff" aria-label="Diff">
+    <pre className="chat-diff" tabIndex={0} aria-label={label}>
       {diff.split("\n").map((line, index, lines) => {
         // The two lines that name the file, which a request's card shows above.
         const file =
           index < 2 &&
           lines[0]?.startsWith("--- ") === true &&
           lines[1]?.startsWith("+++ ") === true;
-        const kind = /^(\+\+\+|---)/.test(line)
+        const kind = /^(\+\+\+ |--- |diff --git )/.test(line)
           ? "head"
           : line.startsWith("+")
             ? "add"

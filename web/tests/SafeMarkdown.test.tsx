@@ -18,6 +18,27 @@ describe("SafeMarkdown", () => {
     }
   });
 
+  it("renders tables, and keeps what is inside their cells as safe as the rest", () => {
+    const table =
+      "| Check | Result |\n| --- | --- |\n| <img src=x onerror=alert(1)> `lint` | [x](javascript:alert(1)) ok |";
+    for (const showHtml of [false, true]) {
+      const { container } = render(<SafeMarkdown showHtml={showHtml}>{table}</SafeMarkdown>);
+      expect(container.querySelectorAll("table th")).toHaveLength(2);
+      expect(container.querySelectorAll("table td")).toHaveLength(2);
+      expect(container.querySelector("td code")?.textContent).toBe("lint");
+      expect(container.textContent).not.toContain("---");
+      expect(container.querySelector("img, a, [onerror]")).toBeNull();
+      // As text where HTML is shown, and nowhere else.
+      expect(container.textContent?.includes("<img src=x onerror=alert(1)>")).toBe(showHtml);
+    }
+  });
+
+  it("strikes out with two tildes and leaves one alone, as in ~5 minutes", () => {
+    const { container } = render(<SafeMarkdown>{"~~old~~ takes ~5~ minutes"}</SafeMarkdown>);
+    expect([...container.querySelectorAll("del")].map((part) => part.textContent)).toEqual(["old"]);
+    expect(container.textContent).toContain("~5~");
+  });
+
   it("strips data: links and renders no <a> tag", () => {
     const { container } = render(
       <SafeMarkdown>

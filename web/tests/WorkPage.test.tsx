@@ -269,7 +269,7 @@ describe("work sessions list (/work)", () => {
     expect(screen.getByLabelText("1 active, 1 waiting for you")).toBeTruthy();
   });
 
-  it("names sessions after the scout's headlines, in the list and under Work in the rail", async () => {
+  it("names sessions after the scout's headlines, in the list and in the rail", async () => {
     const scout = {
       generated_at: "2026-12-03T00:00:00Z",
       to_do: 1,
@@ -304,6 +304,7 @@ describe("work sessions list (/work)", () => {
         loadSessions={async () => ({
           sessions: [
             makeSession({ kind: "chat", status: "waiting" }),
+            makeSession({ id: "holt-3333cccc", key: "x/y#2", slug: "x__y__2", status: "exited" }),
             makeSession({ id: "holt-2222bbbb", key: "x/y#1", slug: "x__y__1" }),
           ],
           providers: [],
@@ -315,14 +316,15 @@ describe("work sessions list (/work)", () => {
     const row = await within(list).findByRole("link", { name: "Fix the crash" });
     expect(row.getAttribute("href")).toBe(`/work/${FIRST}/chat`);
     expect(list.textContent).toContain("o/r#7 · claude");
-    const rail = screen.getByRole("list", { name: "Active sessions" });
+    const rail = screen.getByRole("list", { name: "Chats" });
     expect(
       within(rail)
         .getAllByRole("link")
         .map((link) => [link.textContent, link.getAttribute("href")]),
     ).toEqual([
       ["Fix the crash, waiting for you", `/work/${FIRST}/chat`],
-      ["x/y#1", "/work/holt-2222bbbb"],
+      ["x/y#1, running", "/work/holt-2222bbbb"],
+      ["x/y#2", "/work/holt-3333cccc"],
     ]);
   });
 

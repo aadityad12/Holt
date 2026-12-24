@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openRows } from "./rows.js";
 import { ApiResponseError } from "../src/api.js";
 import { PicksList } from "../src/components/PicksList.js";
@@ -1140,6 +1140,105 @@ describe("PicksList", () => {
     for (const path of files) {
       expect(readFileSync(path, "utf8"), path).not.toContain("60 days");
     }
+  });
+});
+
+describe("PicksList on a wide screen", () => {
+  beforeEach(() => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query.includes("min-width"),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const items = [
+    item({ key: "o/r#1", slug: "o__r__1", headline: "First pick" }),
+    item({ key: "o/r#2", slug: "o__r__2", headline: "Second pick" }),
+  ];
+  const open = (name: string) => screen.getByRole("button", { name });
+  const pane = () => screen.getByRole("region", { name: /pick$/ });
+
+  it("reads one pick beside the whole list, the first until another is chosen", () => {
+    renderPicks({ items });
+    expect(open("First pick").getAttribute("aria-current")).toBe("true");
+    expect(within(pane()).getByRole("heading", { level: 2 }).textContent).toBe("First pick");
+    expect(within(pane()).getByRole("button", { name: "Work on it" }).className).toBe(
+      "btn-primary",
+    );
+
+    fireEvent.click(open("Second pick"));
+    expect(open("First pick").getAttribute("aria-current")).toBe("false");
+    expect(open("Second pick").getAttribute("aria-current")).toBe("true");
+    expect(within(pane()).getByRole("heading", { level: 2 }).textContent).toBe("Second pick");
+  });
+
+  it("reads only what was opened, and keeps an unanswered question while another is read", () => {
+    const loadItem = vi.fn(() => new Promise<never>(() => undefined));
+    renderPicks({ items, loadItem });
+    expect(loadItem.mock.calls.map(([slug]: unknown[]) => slug)).toEqual(["o__r__1"]);
+    fireEvent.click(within(pane()).getByRole("button", { name: "Skip" }));
+    fireEvent.click(open("Second pick"));
+    expect(within(pane()).queryByRole("group", { name: "Confirm skip" })).toBeNull();
+    fireEvent.click(open("First pick"));
+    expect(within(pane()).getByRole("group", { name: "Confirm skip" })).toBeTruthy();
+    expect(loadItem).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the pick the address names, and the first for a name it does not know", () => {
+    const at = (path: string) =>
+      render(
+        <MemoryRouter initialEntries={[path]}>
+          <PicksList
+            scout={makeScout(items)}
+            pending={[]}
+            sessions={sessionsFixture()}
+            loadItem={() => new Promise<never>(() => undefined)}
+          />
+        </MemoryRouter>,
+      );
+    at("/picks#o__r__2");
+    expect(open("Second pick").getAttribute("aria-current")).toBe("true");
+    cleanup();
+    at("/picks#gone");
+    expect(open("First pick").getAttribute("aria-current")).toBe("true");
+  });
+
+  it("puts sending first for a finished draft", () => {
+    renderPicks({
+      items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready", headline: "A pick" })],
+    });
+    const actions = [...pane().querySelectorAll(".btn-primary, .btn-secondary")];
+    expect(actions[0]!.textContent).toBe("Submit on scout.example.com");
+    expect(pane().querySelectorAll(".btn-primary")).toHaveLength(1);
+    expect(actions[0]!.className).toBe("btn-primary");
+  });
+
+  it("flags in the list what needs the owner, and explains it once, in the pane", () => {
+    renderPicks({
+      items,
+      pending: [
+        {
+          id: 1,
+          key: "o/r#1",
+          action: "later",
+          dispatched_at: "2026-12-03T00:00:00Z",
+          run_id: null,
+          run_url: null,
+          status: "failed",
+          finished_at: "2026-12-03T00:00:00Z",
+          error: "GitHub said no.",
+        },
+      ],
+    });
+    expect(screen.getByText("The last action failed").closest(".pick-column")).not.toBeNull();
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
+      "GitHub said no.",
+    ]);
   });
 });
 

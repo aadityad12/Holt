@@ -58,6 +58,33 @@ describe("history list", () => {
     expect(screen.getByText("No history yet")).toBeTruthy();
   });
 
+  it("finds an entry by the words of its title, issue or outcome", () => {
+    const entries: HistoryEntryDto[] = [
+      ENTRY,
+      { ...ENTRY, id: 2, key: null, title: "Plan the balcony garden", outcome_note: "" },
+      { ...ENTRY, id: 3, key: "acme/widget#42", outcome_note: "Opened a pull request" },
+    ];
+    render(<HistoryPage entries={entries} onView={vi.fn()} />);
+    const titles = () =>
+      screen.queryAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+    const search = (value: string) =>
+      fireEvent.change(screen.getByRole("searchbox", { name: "Search history" }), {
+        target: { value },
+      });
+    expect(titles()).toHaveLength(3);
+    search("garden PLAN");
+    expect(titles()).toEqual(["Plan the balcony garden"]);
+    search("widget#42");
+    expect(titles()).toEqual(["acme/widget#42"]);
+    search("pull request");
+    expect(titles()).toEqual(["acme/widget#42"]);
+    search("garden widget");
+    expect(titles()).toEqual([]);
+    expect(screen.getByRole("status").textContent).toContain("garden widget");
+    search(" ");
+    expect(titles()).toHaveLength(3);
+  });
+
   it("shows the transcript's own loading and error state, and hides it again", () => {
     const onView = vi.fn();
     const view = render(<HistoryPage entries={[ENTRY]} onView={onView} />);

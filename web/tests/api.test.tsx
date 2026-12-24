@@ -143,7 +143,9 @@ describe("API client", () => {
     const loadStatus = (signal: AbortSignal) =>
       fetchStatus({ signal, fetchFn: fetchSpy, onUnauthorized });
 
-    const { container, rerender } = render(<App initialEntries={["/"]} loadStatus={loadStatus} />);
+    const { container, rerender } = render(
+      <App initialEntries={["/dashboard"]} loadStatus={loadStatus} />,
+    );
     await waitFor(() => {
       expect(screen.getByText("9.9.9-live")).toBeTruthy();
     });
@@ -151,7 +153,7 @@ describe("API client", () => {
     // Trigger a fresh status load (new loader identity) that hits 401.
     const nextLoadStatus = (signal: AbortSignal) =>
       fetchStatus({ signal, fetchFn: fetchSpy, onUnauthorized });
-    rerender(<App initialEntries={["/"]} loadStatus={nextLoadStatus} />);
+    rerender(<App initialEntries={["/dashboard"]} loadStatus={nextLoadStatus} />);
 
     await waitFor(() => {
       expect(onUnauthorized).toHaveBeenCalledOnce();

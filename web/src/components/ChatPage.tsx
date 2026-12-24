@@ -1,7 +1,8 @@
 /**
  * The chat page of a pick: a slim header, the conversation with its composer, and
- * the briefing beside it (a sheet on a phone, closed until asked for). What acts
- * on the session (stop, drop, publish, clean up) and its usage are in one menu.
+ * the briefing beside it (a sheet on a phone, closed until asked for). Publish is in
+ * the header; the rest that acts on the session (stop, drop, clean up) and its usage
+ * are in one menu.
  */
 import {
   isActiveSessionStatus,
@@ -31,7 +32,7 @@ import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
-import { PublishSheet, type PublishState } from "./PublishSheet.js";
+import { PublishSheet } from "./PublishSheet.js";
 import { useAvailability } from "../use-availability.js";
 import { SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
@@ -99,23 +100,23 @@ function useEscape(active: boolean, onEscape: () => void): void {
 
 function Modal({
   title,
-  wide = false,
+  size,
   onClose,
   children,
 }: {
   title: string;
-  wide?: boolean;
+  size?: "publish" | "shell";
   onClose: () => void;
   children: ReactNode;
 }) {
   const close = useRef<HTMLButtonElement | null>(null);
   useEffect(() => close.current?.focus(), []);
   // A terminal inside needs Escape for itself.
-  useEscape(!wide, onClose);
+  useEscape(size !== "shell", onClose);
   return (
     <div className="chat-modal-backdrop">
       <div
-        className={wide ? "chat-modal chat-modal--wide" : "chat-modal"}
+        className={size === undefined ? "chat-modal" : `chat-modal chat-modal--${size}`}
         role="dialog"
         aria-modal="true"
         aria-label={title}
@@ -172,7 +173,6 @@ export function ChatPage({
   const [actionError, setActionError] = useState("");
   const [note, setNote] = useState("");
   const [dropAsked, setDropAsked] = useState(false);
-  const [publishState, setPublishState] = useState<PublishState>("unknown");
   const [cleanupError, setCleanupError] = useState("");
   const [renameTitle, setRenameTitle] = useState("");
   const view = useRef(new AbortController());
@@ -410,6 +410,16 @@ export function ChatPage({
             Changes{changes.files === null ? "" : ` (${changes.files.length})`}
           </Link>
         ) : null}
+        {itemKey === null ? null : (
+          <button
+            type="button"
+            className="btn-secondary chat-publish"
+            disabled={session === null}
+            onClick={() => setSheet("publish")}
+          >
+            Publish…
+          </button>
+        )}
         <div className="chat-menu" ref={menu}>
           <button
             type="button"
@@ -456,24 +466,7 @@ export function ChatPage({
                   >
                     Rename…
                   </button>
-                ) : (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className="chat-menu-item"
-                    onClick={() => {
-                      closeMenu();
-                      setSheet("publish");
-                    }}
-                  >
-                    Publish…
-                    {publishState === "ready"
-                      ? " (ready)"
-                      : publishState === "blocked"
-                        ? " (blocked)"
-                        : ""}
-                  </button>
-                )}
+                ) : null}
                 {itemKey === null || onDrop === undefined || dropAsked ? null : (
                   <button
                     type="button"
@@ -679,12 +672,11 @@ export function ChatPage({
       </div>
 
       {itemKey !== null && session !== null && sheet === "publish" ? (
-        <Modal title="Publish" onClose={() => setSheet(null)}>
+        <Modal title="Publish" size="publish" onClose={() => setSheet(null)}>
           <PublishSheet
             key={session.id}
             sessionId={session.id}
             onUnauthorized={onUnauthorized}
-            onState={setPublishState}
             onClose={() => setSheet(null)}
           />
         </Modal>
@@ -806,7 +798,7 @@ export function ChatPage({
         </Modal>
       ) : null}
       {session !== null && ownerShell && sheet === "shell" ? (
-        <Modal title="Owner shell" wide onClose={() => setSheet(null)}>
+        <Modal title="Owner shell" size="shell" onClose={() => setSheet(null)}>
           <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
         </Modal>
       ) : null}

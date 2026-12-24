@@ -130,6 +130,23 @@ describe("the project of a new chat", () => {
     expect(posted[1]!.body["project_id"]).toBe(ALPHA);
   });
 
+  it("sends on Enter, and keeps Shift and Enter for a new line", async () => {
+    const posted = serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    await open();
+    const box = screen.getByRole("textbox", { name: "Message" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await settle();
+    expect(posted, "an empty message is not sent").toEqual([]);
+    fireEvent.change(box, { target: { value: "Hello" } });
+    fireEvent.keyDown(box, { key: "Enter", shiftKey: true });
+    fireEvent.keyDown(box, { key: "Enter", isComposing: true });
+    await settle();
+    expect(posted).toEqual([]);
+    fireEvent.keyDown(box, { key: "Enter" });
+    await settle();
+    expect(posted.map(({ body }) => body["message"])).toEqual(["Hello"]);
+  });
+
   it("asks for a new request id when only the project changed", async () => {
     const posted = serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
     await open();

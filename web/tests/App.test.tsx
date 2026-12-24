@@ -59,7 +59,7 @@ describe("App without Scout", () => {
     });
     render(
       <App
-        initialEntries={["/"]}
+        initialEntries={["/dashboard"]}
         loadStatus={okStatus}
         loadScout={loadScout}
         loadSessions={noSessions}
@@ -78,7 +78,7 @@ describe("App without Scout", () => {
       ...(await okScout()),
       not_connected: { missing, had_data: true },
     });
-    render(<App initialEntries={["/"]} loadStatus={okStatus} loadScout={loadScout} />);
+    render(<App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={loadScout} />);
     expect(await screen.findByRole("heading", { name: "Scout is not connected" })).toBeTruthy();
     expect(screen.getByText("Nothing needs you")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
@@ -93,7 +93,7 @@ describe("App shell layout, routing, and styles", () => {
 
   it("renders Holt shell, navigation tabs, and direct <a href='/audit'> link", () => {
     const html = renderToStaticMarkup(
-      <App initialEntries={["/"]} loadStatus={okStatus} loadScout={okScout} />,
+      <App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={okScout} />,
     );
     expect(html).toContain("Holt");
     expect(html).toContain("Dashboard");
@@ -102,9 +102,20 @@ describe("App shell layout, routing, and styles", () => {
     expect(html).toMatch(/<a href="\/audit" class="nav-item[^"]*">.*?<span>Audit<\/span><\/a>/);
   });
 
-  it("routes /, /picks, /work, /work/:id, and fallback * (no client /pair route)", async () => {
+  it("opens into a new chat, with the dashboard one step away", async () => {
+    render(<App initialEntries={["/"]} loadStatus={okStatus} loadScout={okScout} />);
+    expect(screen.getByRole("heading", { name: "New chat" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Dashboard" })).toBeNull();
+    expect(screen.getByRole("link", { name: "New chat" }).className).toContain("active");
+
+    fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "New chat" }).className).not.toContain("active");
+  });
+
+  it("routes /dashboard, /picks, /work, /work/:id, and fallback * (no client /pair route)", async () => {
     const loadSpy = vi.fn(okStatus);
-    render(<App initialEntries={["/"]} loadStatus={loadSpy} loadScout={okScout} />);
+    render(<App initialEntries={["/dashboard"]} loadStatus={loadSpy} loadScout={okScout} />);
     expect(screen.getByRole("heading", { name: "Dashboard" })).toBeTruthy();
     await waitFor(() => {
       expect(loadSpy).toHaveBeenCalledTimes(1);
@@ -179,7 +190,7 @@ describe("App shell layout, routing, and styles", () => {
       .mockRejectedValueOnce(new UnauthorizedError());
 
     const { container } = render(
-      <App initialEntries={["/"]} loadStatus={loadSpy} loadScout={okScout} />,
+      <App initialEntries={["/dashboard"]} loadStatus={loadSpy} loadScout={okScout} />,
     );
     await waitFor(() => {
       expect(screen.getByText("0.1.0")).toBeTruthy();
@@ -195,7 +206,7 @@ describe("App shell layout, routing, and styles", () => {
     const onApplyUpdate = vi.fn();
     render(
       <App
-        initialEntries={["/"]}
+        initialEntries={["/dashboard"]}
         loadStatus={okStatus}
         loadScout={okScout}
         updateAvailable={true}
@@ -307,7 +318,7 @@ describe("App shell layout, routing, and styles", () => {
     const replaceSpy = vi.fn();
     vi.stubGlobal("location", { ...window.location, replace: replaceSpy });
     try {
-      const { container } = render(<App initialEntries={["/"]} />);
+      const { container } = render(<App initialEntries={["/dashboard"]} />);
       await waitFor(() => {
         expect(container.innerHTML).toBe("");
       });
@@ -339,7 +350,7 @@ describe("App shell layout, routing, and styles", () => {
     }));
     render(
       <App
-        initialEntries={["/"]}
+        initialEntries={["/dashboard"]}
         loadStatus={okStatus}
         loadScout={loadScout}
         loadSessions={loadSessions}
@@ -425,7 +436,7 @@ describe("App shell layout, routing, and styles", () => {
       throw new Error(`Unexpected fetch URL: ${url}`);
     });
 
-    render(<App initialEntries={["/"]} />);
+    render(<App initialEntries={["/dashboard"]} />);
     await waitFor(() => {
       expect(screen.getByText("Dashboard item")).toBeTruthy();
     });
@@ -459,7 +470,7 @@ describe("App shell layout, routing, and styles", () => {
       const loadRuns = vi.fn(async () => okRuns);
       const { container } = render(
         <App
-          initialEntries={["/"]}
+          initialEntries={["/dashboard"]}
           loadStatus={okStatus}
           loadScout={loadScout}
           loadRuns={loadRuns}
@@ -509,7 +520,7 @@ describe("App shell layout, routing, and styles", () => {
       if (url === "/api/runs") return jsonResponse(okRuns);
       return jsonResponse({ pending: [] });
     });
-    render(<App initialEntries={["/"]} />);
+    render(<App initialEntries={["/dashboard"]} />);
     const button = screen.getByRole("button", { name: "Run again" }) as HTMLButtonElement;
     await waitFor(() => {
       expect(button.disabled).toBe(false);
@@ -538,7 +549,7 @@ describe("App shell layout, routing, and styles", () => {
     const loadRuns = vi.fn(async () => okRuns);
     const { container } = render(
       <App
-        initialEntries={["/"]}
+        initialEntries={["/dashboard"]}
         loadStatus={okStatus}
         loadScout={okScout}
         loadRuns={loadRuns}
@@ -597,7 +608,7 @@ describe("App shell layout, routing, and styles", () => {
       );
       const { container } = render(
         <App
-          initialEntries={["/"]}
+          initialEntries={["/dashboard"]}
           loadStatus={okStatus}
           loadScout={okScout}
           loadRuns={loadRuns}
@@ -633,7 +644,7 @@ describe("App shell layout, routing, and styles", () => {
     const pending = hanging();
     const view = render(
       <App
-        initialEntries={["/"]}
+        initialEntries={["/dashboard"]}
         loadStatus={status.load}
         loadScout={scout.load}
         loadRuns={runs.load}
@@ -659,7 +670,7 @@ describe("App shell layout, routing, and styles", () => {
     const loadRuns = vi.fn(async () => okRuns);
     const view = render(
       <App
-        initialEntries={["/"]}
+        initialEntries={["/dashboard"]}
         loadStatus={okStatus}
         loadScout={okScout}
         loadRuns={loadRuns}
@@ -687,7 +698,7 @@ describe("App shell layout, routing, and styles", () => {
       );
       const view = render(
         <App
-          initialEntries={["/"]}
+          initialEntries={["/dashboard"]}
           loadStatus={okStatus}
           loadScout={loadScout}
           loadRuns={async () => okRuns}
@@ -714,7 +725,7 @@ describe("App shell layout, routing, and styles", () => {
     render(
       <StrictMode>
         <App
-          initialEntries={["/"]}
+          initialEntries={["/dashboard"]}
           loadStatus={(signal) => {
             signals.push(signal);
             return okStatus();

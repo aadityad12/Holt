@@ -202,22 +202,31 @@ test("subscription burn-up charts render under Holt's CSP with no foreign reques
 test("hostile Markdown stays inert on the dashboard", async ({ page }) => {
   const seen = await watch(page);
   await useFixture(page, "hostile");
-  await page.goto("/");
+  await page.goto("/dashboard");
   await expect(page.getByRole("heading", { name: "Dashboard", exact: true })).toBeVisible();
   await openRows(page);
   await expectInert(page, ["comment"]);
   expectQuiet(seen);
 });
 
-test("hostile briefings stay inert on the picks page", async ({ page }) => {
-  const seen = await watch(page);
-  await useFixture(page, "hostile");
-  await page.goto("/picks");
-  await openRows(page);
-  // The list's own title, then the briefing it fetched.
-  await expectInert(page, ["ready-title", "work-summary", "work-why", "work-risk"]);
-  expectQuiet(seen);
-});
+for (const width of [1280, 390]) {
+  test(`hostile briefings stay inert on the picks page at ${width}px`, async ({ page }) => {
+    const seen = await watch(page);
+    await useFixture(page, "hostile");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/picks");
+    if (width === 390) {
+      await openRows(page);
+    } else {
+      // Every pick is read in turn, and stays in the page once it was.
+      await expect(page.locator(".pick-item-open").first()).toBeVisible();
+      for (const pick of await page.locator(".pick-item-open").all()) await pick.click();
+    }
+    // The list's own title, then the briefing it fetched.
+    await expectInert(page, ["ready-title", "work-summary", "work-why", "work-risk"]);
+    expectQuiet(seen);
+  });
+}
 
 test("hostile briefings stay inert beside a terminal", async ({ page }) => {
   const seen = await watch(page);

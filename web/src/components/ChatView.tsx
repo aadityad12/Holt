@@ -110,6 +110,12 @@ const STARTERS = [
 const isTouchDevice = (): boolean =>
   typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
 
+/** Enter sends, and with Shift or Alt it is a new line. On a phone it is always a new line. */
+export function isSendKey(event: ReactKeyboardEvent): boolean {
+  if (event.key !== "Enter" || event.nativeEvent.isComposing) return false;
+  return event.ctrlKey || event.metaKey || (!isTouchDevice() && !event.shiftKey && !event.altKey);
+}
+
 /** One thing in the log: an event, or a tool's use joined with its result. */
 type Tool = {
   kind: "tool";
@@ -687,12 +693,9 @@ export function ChatView({
   };
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-    if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-    // On a phone, Enter is a new line and the button sends.
-    if (event.ctrlKey || event.metaKey || (!isTouchDevice() && !event.shiftKey && !event.altKey)) {
-      event.preventDefault();
-      send();
-    }
+    if (!isSendKey(event)) return;
+    event.preventDefault();
+    send();
   };
 
   return (

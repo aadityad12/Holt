@@ -9,15 +9,17 @@ import {
   type RunAgainResponse,
   type RunsResponse,
   type ScoutSummaryResponse,
+  type SessionDto,
   type SessionsResponse,
   type StatusResponse,
   type UsageResponse,
 } from "@holt/shared";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   BrowserRouter,
   Link,
   MemoryRouter,
+  Navigate,
   Route,
   Routes,
   useLocation,
@@ -49,7 +51,7 @@ import { InboxPage } from "./components/InboxPage.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
 import { ArenaPage } from "./arena/ArenaPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
-import { PrimaryNav } from "./components/PrimaryNav.js";
+import { PrimaryNav, type NavSession } from "./components/PrimaryNav.js";
 import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./components/SessionRow.js";
 import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
@@ -107,8 +109,10 @@ function formatUptime(seconds: number): string {
   return `${hours}h ${minutes % 60}m`;
 }
 
+const DASHBOARD_PATH = "/dashboard";
 const ACTIVE_POLL_INTERVAL_MS = 15_000;
 const IDLE_POLL_INTERVAL_MS = 60_000;
+const RAIL_ENDED_CHATS = 12;
 
 function hasActiveNightlyRun(runs: RunsResponse | null): boolean {
   if (runs === null) {
@@ -130,6 +134,28 @@ function hasActivePendingActions(pending: PendingResponse | null): boolean {
   return pending.pending.some(
     (entry) => entry.status === "dispatched" || entry.status === "running",
   );
+}
+
+/** The chats of the rail: the active ones, those waiting for the owner first, then the newest ended. */
+function navSessionsOf(
+  sessions: readonly SessionDto[],
+  titles: ReadonlyMap<string, string>,
+): NavSession[] {
+  const ended = sessions
+    .filter((session) => !isActiveSessionStatus(session.status))
+    .slice(0, RAIL_ENDED_CHATS);
+  return [...activeSessionsFirstWaiting(sessions), ...ended].map((session) => ({
+    id: session.id,
+    to: sessionWorkPath(session),
+    title:
+      session.title ??
+      (session.key === null ? "Chat" : (titles.get(canonicalItemKey(session.key)) ?? session.key)),
+    state: !isActiveSessionStatus(session.status)
+      ? "ended"
+      : needsOwner(session.status)
+        ? "waiting"
+        : "active",
+  }));
 }
 
 /** A controller of its own that also aborts when `parent` does. */
@@ -604,10 +630,15 @@ function NotFoundPage() {
       </h1>
       <p className="page-lead">That view does not exist in Holt.</p>
       <Link to="/" className="btn-link">
-        Back to Dashboard
+        Back to Holt
       </Link>
     </section>
   );
+}
+
+/** Holt opens into a new chat. A link to an item of the feed (`/#slug`) still finds it. */
+function HomeRoute({ hash, children }: { hash: string; children: ReactNode }) {
+  return hash === "" ? children : <Navigate replace to={`${DASHBOARD_PATH}${hash}`} />;
 }
 
 function SyncBadge({ syncState }: { syncState: SyncState }) {
@@ -840,7 +871,7 @@ function AppShell({
       return undefined;
     }
     const controller = requestController();
-    const showsScout = pathname === "/" || pathname === "/picks";
+    const showsScout = pathname === DASHBOARD_PATH || pathname === "/picks";
     // Once on the other pages too: sessions are named after the scout's headlines.
     if (showsScout || !scoutLoadedRef.current) void refreshScout(controller.signal);
     if (showsScout) void refreshPending(controller.signal);
@@ -854,7 +885,7 @@ function AppShell({
         () => undefined,
       );
     }
-    if (pathname === "/") {
+    if (pathname === DASHBOARD_PATH) {
       void refreshRuns(controller.signal);
     }
     void refreshSessions(controller.signal);
@@ -875,16 +906,7 @@ function AppShell({
 
   const titles = useMemo(() => headlinesByKey(scout?.inbox ?? []), [scout]);
   const navSessions = useMemo(
-    () =>
-      activeSessionsFirstWaiting(sessions?.sessions ?? []).map((session) => ({
-        id: session.id,
-        to: sessionWorkPath(session),
-        title:
-          session.key === null
-            ? (session.title ?? "Chat")
-            : (titles.get(canonicalItemKey(session.key)) ?? session.key),
-        waiting: needsOwner(session.status),
-      })),
+    () => navSessionsOf(sessions?.sessions ?? [], titles),
     [sessions, titles],
   );
 
@@ -893,7 +915,11 @@ function AppShell({
     const was = wasActiveRef.current;
     wasActiveRef.current = { nightly: nightlyActive, pending: pendingActive };
     const ended = (was.nightly && !nightlyActive) || (was.pending && !pendingActive);
-    if (ended && (pathname === "/" || pathname === "/picks") && !unauthorizedRef.current) {
+    if (
+      ended &&
+      (pathname === DASHBOARD_PATH || pathname === "/picks") &&
+      !unauthorizedRef.current
+    ) {
       // Not aborted by the next change: only unmounting or a 401 discards it.
       const controller = requestController();
       void refreshScout(controller.signal).finally(() => controller.abort());
@@ -908,10 +934,10 @@ function AppShell({
     const controller = requestController();
     const timer = window.setInterval(
       () => {
-        if (pathname === "/") {
+        if (pathname === DASHBOARD_PATH) {
           void refreshRuns(controller.signal);
         }
-        if (pathname === "/" || pathname === "/picks") {
+        if (pathname === DASHBOARD_PATH || pathname === "/picks") {
           void refreshPending(controller.signal);
         }
         void refreshSessions(controller.signal);
@@ -1016,6 +1042,15 @@ function AppShell({
       ))}
     </div>
   );
+  const newChat = (
+    <NewChatPage
+      catalog={chatModels}
+      sessions={sessions?.sessions ?? []}
+      onPreference={handleChangeChatPreference}
+      onStarted={refreshSessionsForPicks}
+      onUnauthorized={handleUnauthorized}
+    />
+  );
   // Picks an earlier setup synced are still worth a look.
   const picks = scout?.not_connected === undefined || scout.not_connected.had_data;
   const isChatRoute = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/.test(pathname);
@@ -1029,7 +1064,6 @@ function AppShell({
         </Link>
         <div className="topbar-controls">
           <SyncBadge syncState={syncState} />
-          <div className="topbar-theme">{themeSwitch}</div>
         </div>
       </header>
 
@@ -1051,10 +1085,20 @@ function AppShell({
           themeSwitch={themeSwitch}
         />
 
-        <main className={isChatRoute ? "main-content main-content--chat" : "main-content"}>
+        <main
+          className={
+            isChatRoute
+              ? "main-content main-content--chat"
+              : pathname === "/picks"
+                ? "main-content main-content--wide"
+                : "main-content"
+          }
+        >
           <Routes>
+            <Route path="/" element={<HomeRoute hash={hash}>{newChat}</HomeRoute>} />
+            <Route path="/new" element={newChat} />
             <Route
-              path="/"
+              path={DASHBOARD_PATH}
               element={
                 <DashboardPage
                   status={status}
@@ -1086,18 +1130,6 @@ function AppShell({
                   onRefreshScout={refreshScoutForPicks}
                   onRefreshPending={refreshPendingForPicks}
                   onRefreshSessions={refreshSessionsForPicks}
-                  onUnauthorized={handleUnauthorized}
-                />
-              }
-            />
-            <Route
-              path="/new"
-              element={
-                <NewChatPage
-                  catalog={chatModels}
-                  sessions={sessions?.sessions ?? []}
-                  onPreference={handleChangeChatPreference}
-                  onStarted={refreshSessionsForPicks}
                   onUnauthorized={handleUnauthorized}
                 />
               }

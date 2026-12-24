@@ -38,6 +38,12 @@ function formatDuration(seconds: number | null): string {
  */
 export function HistoryPage({ entries, transcript = null, error = "", onView }: HistoryPageProps) {
   const [openId, setOpenId] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = entries?.filter((entry) => {
+    const text = `${entry.title ?? ""} ${entry.key ?? ""} ${entry.outcome_note}`.toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
 
   return (
     <section aria-labelledby="history-heading">
@@ -62,61 +68,76 @@ export function HistoryPage({ entries, transcript = null, error = "", onView }: 
           <p className="page-lead">Cleaned-up sessions will be listed here.</p>
         </div>
       ) : (
-        <ul className="history-list">
-          {entries.map((entry) => {
-            const open = openId === entry.id;
-            return (
-              <li key={entry.id} className="card history-item">
-                <div className="history-head">
-                  <div>
-                    <h2 className="feed-card-title">{entry.title ?? entry.key ?? "Chat"}</h2>
-                    <p className="feed-meta">
-                      <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
-                      {entry.provider} · {entry.key === null ? "" : `${entry.mode} · `}
-                      {formatDuration(entry.duration_seconds)}
-                      {entry.exit_code === null || entry.exit_code === 0
-                        ? ""
-                        : ` · exit code ${entry.exit_code}`}
-                      {entry.transcript_available ? "" : " · no transcript"}
-                    </p>
-                    {entry.outcome_note === "cleaned up" ||
-                    entry.outcome_note === "Chat archived" ? null : (
-                      <p className="history-note">{entry.outcome_note}</p>
-                    )}
+        <>
+          <input
+            type="search"
+            className="text-field history-search"
+            aria-label="Search history"
+            placeholder="Search by title, repository or issue"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          {found?.length === 0 ? (
+            <p className="page-lead" role="status">
+              Nothing in your history matches “{search.trim()}”.
+            </p>
+          ) : null}
+          <ul className="history-list row-list">
+            {found?.map((entry) => {
+              const open = openId === entry.id;
+              return (
+                <li key={entry.id} className="card history-item">
+                  <div className="history-head">
+                    <div>
+                      <h2 className="feed-card-title">{entry.title ?? entry.key ?? "Chat"}</h2>
+                      <p className="feed-meta">
+                        <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
+                        {entry.provider} · {entry.key === null ? "" : `${entry.mode} · `}
+                        {formatDuration(entry.duration_seconds)}
+                        {entry.exit_code === null || entry.exit_code === 0
+                          ? ""
+                          : ` · exit code ${entry.exit_code}`}
+                        {entry.transcript_available ? "" : " · no transcript"}
+                      </p>
+                      {entry.outcome_note === "cleaned up" ||
+                      entry.outcome_note === "Chat archived" ? null : (
+                        <p className="history-note">{entry.outcome_note}</p>
+                      )}
+                    </div>
+                    {entry.transcript_available ? (
+                      <button
+                        type="button"
+                        className="btn-quiet"
+                        aria-expanded={open}
+                        onClick={() => {
+                          if (open) {
+                            setOpenId(null);
+                            return;
+                          }
+                          setOpenId(entry.id);
+                          onView(entry.id);
+                        }}
+                      >
+                        {open ? "Hide transcript" : "View transcript"}
+                      </button>
+                    ) : null}
                   </div>
-                  {entry.transcript_available ? (
-                    <button
-                      type="button"
-                      className="btn-quiet"
-                      aria-expanded={open}
-                      onClick={() => {
-                        if (open) {
-                          setOpenId(null);
-                          return;
-                        }
-                        setOpenId(entry.id);
-                        onView(entry.id);
-                      }}
-                    >
-                      {open ? "Hide transcript" : "View transcript"}
-                    </button>
-                  ) : null}
-                </div>
-                {!open ? null : transcript !== null ? (
-                  <pre className="transcript">{transcript}</pre>
-                ) : error !== "" ? (
-                  <p className="error-text" role="alert">
-                    {error}
-                  </p>
-                ) : (
-                  <p className="feed-meta" role="status">
-                    Loading transcript…
-                  </p>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  {!open ? null : transcript !== null ? (
+                    <pre className="transcript">{transcript}</pre>
+                  ) : error !== "" ? (
+                    <p className="error-text" role="alert">
+                      {error}
+                    </p>
+                  ) : (
+                    <p className="feed-meta" role="status">
+                      Loading transcript…
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </>
       )}
     </section>
   );

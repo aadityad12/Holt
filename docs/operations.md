@@ -1320,7 +1320,8 @@ starts in that folder or on that item while it runs.
 submodules, and one where git holds `index.lock` or `HEAD.lock`.
 
 `GET /api/history` lists those rows newest first. `GET /api/history/:id/transcript`
-returns the redacted text. The History page shows it as escaped plain text.
+returns the redacted text. The History page shows it as escaped plain text, and
+searches the titles, issues and outcomes.
 
 Raw transcripts live in `/srv/holt/transcripts` (mode `0700`, owner `agent`),
 not `/home/agent/transcripts`. `holt.service` sets `ProtectHome=yes`, so
@@ -1403,8 +1404,8 @@ the [audit log](#what-is-recorded): only `owner_shell.open`,
 
 ## Publish
 
-The Work page has a **Publish** button. It shows what a session's clone would
-send, takes the pull request's title and text, runs the scout's own text checks
+**Publish** is at the top of a pick's chat, and on the page of a terminal session.
+It shows what a session's clone would send, takes the pull request's title and text, runs the scout's own text checks
 on them, and, after you have read the exact commands, pushes the branch to your
 fork and opens the pull request. Holt holds no GitHub write token: the push and
 the pull request are made by `ownerctl publish`, which runs as you, with your own
@@ -2643,8 +2644,10 @@ check above, because `sudo agentctl` has to keep working.
 
 ## Chat sessions
 
-Choose **New chat** from the navigation, select Claude Code or Codex, and
-send a message. The chat starts immediately, uses the same approvals as a
+Holt opens into a new chat (`/`). Select Claude Code or Codex, write a message and
+press Enter; Shift and Enter makes a new line, and on a phone the **Send** button
+sends. The navigation lists the active chats and the last 12 that ended. The
+activity feed and the server's state are on **Dashboard** (`/dashboard`). The chat starts immediately, uses the same approvals as a
 draft pick, and keeps running when the browser leaves. Its title starts with the
 first line of the message. Use **Rename** in the session menu to change it.
 
@@ -2687,7 +2690,7 @@ Archiving or cleaning up a chat removes its attachments through the broker after
 the same file-deletion confirmation used for workspace files; archived
 transcripts list attached file names and sizes.
 
-A pick's main button opens a chat page (`/work/<id>/chat`); **Open in terminal** starts the same work in tmux instead, and a pick that already has a session opens it. A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat page. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI (streaming JSON) or Codex CLI (`codex app-server`, see [Codex chats](#codex-chats)) and translates its output into the same structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). When the agent asks before it acts, the owner answers from the phone: see [Phone approvals](#phone-approvals).
+On a wide screen Picks shows the list with the chosen pick beside it, and the address names that pick (`/picks#<slug>`). A pick's main button opens a chat page (`/work/<id>/chat`); **Open in terminal** starts the same work in tmux instead, and a pick that already has a session opens it. A draft chat starts immediately; a pair or own chat starts when its first viewer opens the chat page. The server invokes `agentctl chat-start`, which connects to the private socket of `holt-chat.service`. The broker starts the root-installed runner as the agent user in the session clone, in a separate cgroup and mount namespace with access to the agent home. Closing the connection ends the chat. The dependency-free runner drives the unmodified Claude Code CLI (streaming JSON) or Codex CLI (`codex app-server`, see [Codex chats](#codex-chats)) and translates its output into the same structured events. Authentication follows [the Path A decision](decisions/chat-auth.md). When the agent asks before it acts, the owner answers from the phone: see [Phone approvals](#phone-approvals).
 
 **The opening prompt.** A pick chat begins with the provider's `prompt` (`/contribute {key}`), so the agent reads the briefing and opens with a summary. The history shows `Started on <key>`, not the prompt. Holt claims `agent_sessions.initial_prompt_sent` before it sends, so it goes out at most once in the life of a session: not on a reconnect, for a second viewer, after a model change or after the CLI restarts. A Claude Code provider with an empty `prompt` starts with the owner's first message; a Codex provider with an empty `prompt` gets a built-in one, since Codex has no `/contribute` command: it is told to read `/home/agent/.claude/skills/contribute/SKILL.md` and follow it in Holt mode for the key, and to say so and stop if it cannot.
 

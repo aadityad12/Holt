@@ -8,7 +8,8 @@ import type {
   SessionsResponse,
 } from "@holt/shared";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { createPortal } from "react-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   checkActionText,
@@ -51,11 +52,13 @@ import {
   type PickGroupId,
 } from "../pick-helpers.js";
 import { refusedAvailability } from "../use-availability.js";
+import { useMediaQuery } from "../use-media-query.js";
 import { ItemRow } from "./ItemRow.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
 import { ScoutNotConnected } from "./ScoutNotConnected.js";
+import { needsOwner } from "./SessionRow.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
 export interface PicksListProps {
@@ -127,6 +130,14 @@ function timeEstimate(item: InboxItem): string | undefined {
   );
 }
 
+/** From this width a pick is read beside the list; under it, in its own row. */
+const PANE_BESIDE = "(min-width: 1100px)";
+
+/** What names a pick in the list, and in the address when it is the one being read. */
+function pickId(item: InboxItem): string {
+  return item.slug !== "" ? item.slug.toLowerCase() : canonicalItemKey(item.key);
+}
+
 const NOTHING_KNOWN: ReadonlyMap<string, PickAvailability> = new Map();
 
 function agoLabel(at: string): string {
@@ -158,6 +169,7 @@ function PickCard({
   loadItem,
   onUnauthorized,
   onActionDone,
+  beside,
 }: {
   item: InboxItem;
   groupId: PickGroupId | "taken";
@@ -176,9 +188,12 @@ function PickCard({
   loadItem?: PicksListProps["loadItem"];
   onUnauthorized?: (() => void) | undefined;
   onActionDone: () => Promise<void>;
+  /** Set when picks are read in a pane beside the list; `pane` is null until it is there. */
+  beside?: { pane: HTMLElement | null; selected: boolean; onSelect: () => void } | undefined;
 }) {
   const navigate = useNavigate();
   const taskKindId = useId();
+  const titleId = useId();
   const [opened, setOpened] = useState(false);
   const [expandedState, setExpandedState] = useState<ExpandedState | null>(null);
   const [skipConfirm, setSkipConfirm] = useState(false);
@@ -189,6 +204,12 @@ function PickCard({
   /** The last start was refused because of this, and may be repeated all the same. */
   const [refused, setRefused] = useState<PickAvailability | null>(null);
   const [refusedKind, setRefusedKind] = useState<"terminal" | "chat" | null>(null);
+
+  const selected = beside?.selected === true;
+  useEffect(() => {
+    // The body stays once opened, as in a row: an unsent draft is not dropped.
+    if (selected) setOpened(true);
+  }, [selected]);
 
   const mountedRef = useRef(true);
   const activeControllersRef = useRef<Set<AbortController>>(new Set());
@@ -473,17 +494,19 @@ function PickCard({
     </button>
   );
 
+  const facts = [difficulty, estimate].filter((fact) => fact !== undefined);
+  const snoozed =
+    (groupId === "snoozed" || status === "snoozed") && snoozedUntil !== undefined
+      ? snoozedUntilLabel(snoozedUntil)
+      : undefined;
   const meta: ReactNode[] = [];
   if (pendingState?.kind === "running") {
     meta.push(
       <span className="badge badge--pending">{waitingForGithubLabel(pendingState.action)}</span>,
     );
   }
-  if ((groupId === "snoozed" || status === "snoozed") && snoozedUntil !== undefined) {
-    meta.push(snoozedUntilLabel(snoozedUntil));
-  }
-  if (difficulty !== undefined) meta.push(difficulty);
-  if (estimate !== undefined) meta.push(estimate);
+  if (snoozed !== undefined) meta.push(snoozed);
+  meta.push(...facts);
   if (fieldLabel !== undefined) meta.push(fieldLabel);
   if (issueUrl !== null) {
     meta.push(
@@ -546,15 +569,18 @@ function PickCard({
     </>
   );
 
+  // A finished draft is there to be sent; anything else to be worked on.
+  const submitFirst = beside !== undefined && submitUrl !== null;
+  const mainClass = beside === undefined || submitFirst ? "btn-secondary" : "btn-primary";
   const mainAction =
     activeSession !== undefined ? (
-      <Link to={sessionWorkPath(activeSession)} className="btn-secondary">
+      <Link to={sessionWorkPath(activeSession)} className={mainClass}>
         {activeSession.kind === "chat" ? "Open chat" : "Open work view"}
       </Link>
     ) : showWork && mode !== undefined && !taken && refused === null ? (
       <button
         type="button"
-        className="btn-secondary"
+        className={mainClass}
         disabled={buttonsLocked || (chatProvider ?? provider) === undefined}
         onClick={() => void startWork(startKind)}
       >
@@ -562,33 +588,41 @@ function PickCard({
       </button>
     ) : null;
 
+  const submitLink =
+    submitUrl === null ? null : (
+      <a
+        href={submitUrl}
+        className={submitFirst ? "btn-primary" : "btn-secondary"}
+        target="_blank"
+        rel="noopener noreferrer nofollow"
+      >
+        Submit on {linkHost(submitUrl)}
+      </a>
+    );
+
   const showTerminal = showWork && mode !== undefined && chatProvider !== undefined;
 
-  return (
-    <ItemRow
-      title={headline}
-      meta={meta.map((part, index) => (
-        <span key={index} className="meta-part">
-          {part}
-        </span>
-      ))}
-      notice={notice}
-      action={mainAction}
-      onOpen={() => setOpened(true)}
-    >
-      {submitUrl !== null || showLater || showSkip || showTerminal || (taken && showWork) ? (
+  const metaLine = meta.map((part, index) => (
+    <span key={index} className="meta-part">
+      {part}
+    </span>
+  ));
+  const firstAction = beside === undefined ? null : mainAction;
+  const BriefingTitle = beside === undefined ? "h4" : "h3";
+
+  const body = (
+    <>
+      {firstAction !== null ||
+      submitUrl !== null ||
+      showLater ||
+      showSkip ||
+      showTerminal ||
+      (taken && showWork) ? (
         <div className="pick-actions">
+          {submitFirst ? submitLink : null}
+          {firstAction}
           {taken && showWork ? startAnyway : null}
-          {submitUrl !== null ? (
-            <a
-              href={submitUrl}
-              className="btn-secondary"
-              target="_blank"
-              rel="noopener noreferrer nofollow"
-            >
-              Submit on {linkHost(submitUrl)}
-            </a>
-          ) : null}
+          {submitFirst ? null : submitLink}
           {showLater ? (
             <button
               type="button"
@@ -719,7 +753,7 @@ function PickCard({
         ) : (
           expandedState?.sections.map((section) => (
             <section key={section.title} className="pick-briefing-section">
-              <h4 className="pick-briefing-title">{section.title}</h4>
+              <BriefingTitle className="pick-briefing-title">{section.title}</BriefingTitle>
               <SafeMarkdown>{section.markdown}</SafeMarkdown>
             </section>
           ))
@@ -753,7 +787,76 @@ function PickCard({
           />
         ) : null}
       </div>
-    </ItemRow>
+    </>
+  );
+
+  if (beside === undefined) {
+    return (
+      <ItemRow
+        title={headline}
+        meta={metaLine}
+        notice={notice}
+        action={mainAction}
+        onOpen={() => setOpened(true)}
+      >
+        {body}
+      </ItemRow>
+    );
+  }
+
+  // In the list, only what tells picks apart and what has changed; the pane says the rest.
+  const flag: { kind: string; text: string } | undefined =
+    pendingState?.kind === "failed"
+      ? { kind: "error", text: "The last action failed" }
+      : pendingState?.kind === "running"
+        ? { kind: "warn", text: waitingForGithubLabel(pendingState.action) }
+        : activeSession !== undefined
+          ? needsOwner(activeSession.status)
+            ? { kind: "warn", text: "The agent is waiting for you" }
+            : { kind: "ok", text: "The agent is on it" }
+          : known !== undefined && (known.state === "taken" || known.state === "maybe")
+            ? { kind: known.state === "taken" ? "error" : "warn", text: known.reason }
+            : undefined;
+  return (
+    <article className="pick-item" data-selected={selected}>
+      <h3 className="feed-card-title">
+        <button
+          type="button"
+          className="pick-item-open"
+          aria-current={selected}
+          onClick={beside.onSelect}
+        >
+          {headline}
+        </button>
+      </h3>
+      <p className="item-row-meta">
+        {[snoozed, ...facts, item.key !== "" ? item.key : repo]
+          .filter((part) => part !== undefined)
+          .map((part) => (
+            <span key={part} className="meta-part">
+              {part}
+            </span>
+          ))}
+      </p>
+      {flag === undefined ? null : (
+        <p className="pick-flag" data-kind={flag.kind}>
+          {flag.text}
+        </p>
+      )}
+      {opened && beside.pane !== null
+        ? createPortal(
+            <section className="pick-detail" aria-labelledby={titleId} hidden={!selected}>
+              <h2 id={titleId} className="pick-detail-title">
+                {headline}
+              </h2>
+              <p className="item-row-meta">{metaLine}</p>
+              {notice}
+              {body}
+            </section>,
+            beside.pane,
+          )
+        : null}
+    </article>
   );
 }
 
@@ -775,6 +878,10 @@ export function PicksList({
   onStartWork,
 }: PicksListProps) {
   const listId = useId();
+  const navigate = useNavigate();
+  const { hash } = useLocation();
+  const wide = useMediaQuery(PANE_BESIDE);
+  const [pane, setPane] = useState<HTMLElement | null>(null);
   const hasData = scout.generated_at !== null;
   const { groups, taken } = useMemo(
     () => splitTaken(collectPickGroups(scout.inbox), availability),
@@ -786,6 +893,12 @@ export function PicksList({
       ? [{ id: "taken" as const, label: "No longer available", items: taken }]
       : []),
   ];
+  // The address names the pick that is read, so that coming back from its chat finds it again.
+  const ids = sections.flatMap((section) => section.items.map(pickId));
+  const chosen = ids.find((id) => id !== "" && hash === `#${encodeURIComponent(id)}`) ?? ids[0];
+  useEffect(() => {
+    if (pane !== null) pane.scrollTop = 0;
+  }, [pane, chosen]);
   const snoozeDays = scout.snooze_days ?? 3;
   const enabledActions = scout.enabled_actions;
 
@@ -809,8 +922,7 @@ export function PicksList({
 
   if (sections.length === 0) {
     let emptyTitle = "No picks right now";
-    let emptyLead =
-      "When scout sync finds ready items, pairing queue entries, briefings, or snoozed suggestions, they show up here.";
+    let emptyLead = "Issues that Scout finds for you show up here.";
     if (!hasData) {
       if (scout.sync.last_error !== null) {
         emptyTitle = "Scout sync failed";
@@ -834,6 +946,53 @@ export function PicksList({
     );
   }
 
+  const list = sections.map((group) => {
+    const groupHeadingId = `${listId}-${group.id}`;
+    return (
+      <section key={group.id} className="feed-section" aria-labelledby={groupHeadingId}>
+        <div className="feed-section-head">
+          <h2 id={groupHeadingId} className="feed-section-title">
+            {group.label}
+          </h2>
+          <span className="feed-section-count">{group.items.length}</span>
+        </div>
+        <div className="row-list">
+          {group.items.map((item, index) => (
+            <PickCard
+              key={pickId(item) || `${group.id}-${index}`}
+              item={item}
+              groupId={group.id}
+              availability={availability.get(canonicalItemKey(item.key || "-"))}
+              scout={scout}
+              pending={pending}
+              sessions={sessions}
+              sessionsError={sessionsError}
+              chatProviderName={chatModels?.last_choice?.provider}
+              snoozeDays={snoozeDays}
+              enabledActions={enabledActions}
+              {...(onUnauthorized !== undefined ? { onUnauthorized } : {})}
+              {...(loadItem !== undefined ? { loadItem } : {})}
+              {...(onLater !== undefined ? { onLater } : {})}
+              {...(onSkip !== undefined ? { onSkip } : {})}
+              {...(onStartWork !== undefined ? { onStartWork } : {})}
+              onActionDone={afterAction}
+              beside={
+                wide
+                  ? {
+                      pane,
+                      selected: pickId(item) === chosen,
+                      onSelect: () =>
+                        navigate({ hash: encodeURIComponent(pickId(item)) }, { replace: true }),
+                    }
+                  : undefined
+              }
+            />
+          ))}
+        </div>
+      </section>
+    );
+  });
+
   return (
     <div className="pick-list">
       {scout.not_connected !== undefined ? (
@@ -855,46 +1014,14 @@ export function PicksList({
           />
         </div>
       ) : null}
-      {sections.map((group) => {
-        const groupHeadingId = `${listId}-${group.id}`;
-        return (
-          <section key={group.id} className="feed-section" aria-labelledby={groupHeadingId}>
-            <div className="feed-section-head">
-              <h2 id={groupHeadingId} className="feed-section-title">
-                {group.label}
-              </h2>
-              <span className="feed-section-count">{group.items.length}</span>
-            </div>
-            <div className="row-list">
-              {group.items.map((item, index) => (
-                <PickCard
-                  key={
-                    item.slug !== ""
-                      ? item.slug.toLowerCase()
-                      : canonicalItemKey(item.key) || `${group.id}-${index}`
-                  }
-                  item={item}
-                  groupId={group.id}
-                  availability={availability.get(canonicalItemKey(item.key || "-"))}
-                  scout={scout}
-                  pending={pending}
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  chatProviderName={chatModels?.last_choice?.provider}
-                  snoozeDays={snoozeDays}
-                  enabledActions={enabledActions}
-                  {...(onUnauthorized !== undefined ? { onUnauthorized } : {})}
-                  {...(loadItem !== undefined ? { loadItem } : {})}
-                  {...(onLater !== undefined ? { onLater } : {})}
-                  {...(onSkip !== undefined ? { onSkip } : {})}
-                  {...(onStartWork !== undefined ? { onStartWork } : {})}
-                  onActionDone={afterAction}
-                />
-              ))}
-            </div>
-          </section>
-        );
-      })}
+      {wide ? (
+        <div className="pick-columns">
+          <div className="pick-column">{list}</div>
+          <div ref={setPane} className="pick-pane" />
+        </div>
+      ) : (
+        list
+      )}
     </div>
   );
 }

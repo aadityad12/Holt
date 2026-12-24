@@ -142,6 +142,20 @@ describe("publish sheet: what will be sent", () => {
     expect(showHidden("plain\ntext\ttabs")).toBe("plain\ntext\ttabs");
   });
 
+  it("marks added, removed and header lines of the diff, and writes out what hides in them", async () => {
+    const diff =
+      "diff --git a/q.sql b/q.sql\n--- a/q.sql\n+++ b/q.sql\n@@ -1 +1 @@\n---gone\n+new\u202e";
+    serve({ preview: () => answer(200, preview({ diff })) });
+    await open();
+    const block = screen.getByLabelText("Full diff");
+    const lines = (kind: string) =>
+      [...block.querySelectorAll(`.chat-diff-${kind}`)].map((line) => line.textContent?.trim());
+    expect(lines("add")).toEqual([`+${showHidden("new\u202e")}`]);
+    expect(lines("del")).toEqual(["---gone"]);
+    expect(lines("head")).toEqual(["diff --git a/q.sql b/q.sql", "--- a/q.sql", "+++ b/q.sql"]);
+    expect(block.textContent).not.toContain("\u202e");
+  });
+
   it("says when the diff was cut", async () => {
     serve({ preview: () => answer(200, preview({ diff_truncated: true })) });
     await open();

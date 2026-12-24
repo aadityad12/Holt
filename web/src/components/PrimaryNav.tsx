@@ -1,8 +1,9 @@
 /**
- * The app's navigation: a rail beside the page, and on a phone a bar of the
- * daily pages with everything else (and the theme) behind "More".
+ * The app's navigation: a rail beside the page, with the chats and the theme under
+ * the pages, and on a phone a bar of the daily pages with everything else (and the
+ * theme) behind "More".
  */
-import { Fragment, useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import {
   ApplierIcon,
@@ -34,7 +35,7 @@ function navPages(apps: readonly string[], picks: boolean): NavPage[] {
   return [
     { to: "/new", label: "New chat", Icon: PlusIcon, daily: true },
     { to: "/inbox", label: "Inbox", Icon: InboxIcon, daily: true },
-    { to: "/", label: "Dashboard", Icon: DashboardIcon, daily: true },
+    { to: "/dashboard", label: "Dashboard", Icon: DashboardIcon, daily: true },
     { to: "/picks", label: "Picks", Icon: PicksIcon, daily: picks },
     { to: "/work", label: "Work", Icon: WorkIcon, daily: true, also: "/projects" },
     { to: "/usage", label: "Usage", Icon: UsageIcon, also: "/evaluations" },
@@ -57,6 +58,9 @@ function NavEntry({
 }) {
   const { pathname } = useLocation();
   const { to, label, Icon, external, also } = page;
+  // Holt opens into a new chat.
+  const here =
+    (to === "/new" && pathname === "/") || (also !== undefined && pathname.startsWith(also));
   const base = `nav-item${to === "/new" ? " nav-new-chat" : ""}${className === "" ? "" : ` ${className}`}`;
   if (external === true) {
     return (
@@ -67,13 +71,7 @@ function NavEntry({
     );
   }
   return (
-    <NavLink
-      to={to}
-      end={to === "/"}
-      className={({ isActive }) =>
-        `${base}${isActive || (also !== undefined && pathname.startsWith(also)) ? " active" : ""}`
-      }
-    >
+    <NavLink to={to} className={({ isActive }) => `${base}${isActive || here ? " active" : ""}`}>
       <Icon />
       <span>{label}</span>
       {badge}
@@ -81,12 +79,13 @@ function NavEntry({
   );
 }
 
-/** An active session, as the rail lists it under Work. */
+/** A chat or terminal session, as the rail lists it. */
 export interface NavSession {
   id: string;
   to: string;
   title: string;
-  waiting: boolean;
+  /** `waiting`: the agent does nothing more until the owner answers. */
+  state: "waiting" | "active" | "ended";
 }
 
 export function PrimaryNav({
@@ -104,8 +103,8 @@ export function PrimaryNav({
   themeSwitch: ReactNode;
 }) {
   const { pathname } = useLocation();
-  const activeSessions = sessions.length;
-  const waitingSessions = sessions.filter((session) => session.waiting).length;
+  const activeSessions = sessions.filter(({ state }) => state !== "ended").length;
+  const waitingSessions = sessions.filter(({ state }) => state === "waiting").length;
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
@@ -130,56 +129,36 @@ export function PrimaryNav({
     <>
       <nav className="nav-rail" aria-label="Primary">
         {pages.map((page) => (
-          <Fragment key={page.to}>
-            <NavEntry
-              page={page}
-              {...(page.daily === true ? {} : { className: "nav-item--more" })}
-              {...(page.to === "/inbox" && inboxCount > 0
+          <NavEntry
+            key={page.to}
+            page={page}
+            {...(page.daily === true ? {} : { className: "nav-item--more" })}
+            {...(page.to === "/inbox" && inboxCount > 0
+              ? {
+                  badge: (
+                    <span className="nav-badge" aria-label={`${inboxCount} unhandled`}>
+                      {inboxCount}
+                    </span>
+                  ),
+                }
+              : page.to === "/work" && activeSessions > 0
                 ? {
                     badge: (
-                      <span className="nav-badge" aria-label={`${inboxCount} unhandled`}>
-                        {inboxCount}
+                      <span
+                        className="nav-badge"
+                        data-waiting={waitingSessions > 0}
+                        aria-label={
+                          waitingSessions > 0
+                            ? `${activeSessions} active, ${waitingSessions} waiting for you`
+                            : `${activeSessions} active`
+                        }
+                      >
+                        {activeSessions}
                       </span>
                     ),
                   }
-                : page.to === "/work" && activeSessions > 0
-                  ? {
-                      badge: (
-                        <span
-                          className="nav-badge"
-                          data-waiting={waitingSessions > 0}
-                          aria-label={
-                            waitingSessions > 0
-                              ? `${activeSessions} active, ${waitingSessions} waiting for you`
-                              : `${activeSessions} active`
-                          }
-                        >
-                          {activeSessions}
-                        </span>
-                      ),
-                    }
-                  : {})}
-            />
-            {page.to === "/work" && sessions.length > 0 ? (
-              <ul className="nav-sessions" aria-label="Active sessions">
-                {sessions.map((session) => (
-                  <li key={session.id}>
-                    <NavLink to={session.to} className="nav-session" title={session.title}>
-                      <span
-                        className="nav-session-dot"
-                        data-waiting={session.waiting}
-                        aria-hidden="true"
-                      />
-                      <span className="nav-session-title">{session.title}</span>
-                      {session.waiting ? (
-                        <span className="visually-hidden">, waiting for you</span>
-                      ) : null}
-                    </NavLink>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </Fragment>
+                : {})}
+          />
         ))}
         <button
           ref={toggle}
@@ -192,6 +171,33 @@ export function PrimaryNav({
           <MoreIcon />
           <span>More</span>
         </button>
+        {sessions.length > 0 ? (
+          <div className="nav-chats">
+            <h2 id="nav-chats-heading" className="nav-heading">
+              Chats
+            </h2>
+            <ul className="nav-sessions" aria-labelledby="nav-chats-heading">
+              {sessions.map((session) => (
+                <li key={session.id}>
+                  <NavLink to={session.to} className="nav-session" title={session.title}>
+                    <span
+                      className="nav-session-dot"
+                      data-state={session.state}
+                      aria-hidden="true"
+                    />
+                    <span className="nav-session-title">{session.title}</span>
+                    {session.state === "ended" ? null : (
+                      <span className="visually-hidden">
+                        {session.state === "waiting" ? ", waiting for you" : ", running"}
+                      </span>
+                    )}
+                  </NavLink>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <div className="nav-theme">{themeSwitch}</div>
       </nav>
       {open ? (
         <>
