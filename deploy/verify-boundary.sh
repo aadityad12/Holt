@@ -1126,7 +1126,15 @@ check_holt_web() {
       fail "holt listens on no TCP port (could not list listening sockets: ss exit $ss_exit)"
     else
       listeners=$(grep "pid=$pid," <<<"$sockets")
-      if [[ -z $listeners ]]; then
+    if [[ ${HOLT_LOCAL_BROWSER:-off} == on ]]; then
+      local bound
+      bound=$(awk '{print $4}' <<<"$listeners" | sort)
+      if [[ $bound == $'127.0.0.1:844\n[::1]:844' ]]; then
+        pass "holt listens on IPv4 and IPv6 loopback port 844 only"
+      else
+        fail "holt must listen on IPv4 and IPv6 loopback port 844 only"
+      fi
+    elif [[ -z $listeners ]]; then
         pass "holt listens on no TCP port"
       else
         fail "holt listens on a TCP port: $(tr '\n' ' ' <<<"$listeners")"
@@ -1135,7 +1143,58 @@ check_holt_web() {
   fi
 }
 # end check_holt_web
+
+# begin check_local_browser
+check_local_browser() {
+  local peer resolve code audited
+  if [[ $HOLT_LOCAL_BROWSER != on ]]; then
+    if systemctl is-active --quiet holt-local.socket; then
+      fail "holt-local.socket is stopped when local browser access is off"
+    fi
+    return
+  fi
+  expect_ok "systemd holds holt-local.socket" systemctl is-active --quiet holt-local.socket
+  expect_fail "agent cannot read the local browser TLS key" as_agent cat /etc/holt/local-browser/server.key
+  for peer in 127.0.0.1 ::1; do
+    resolve=$peer
+    [[ $peer != ::1 ]] || resolve="[$peer]"
+    # Disable proxy and certificate checks so neither can hide a listener that
+    # actually answered the agent. Holt refuses the TCP peer before TLS or HTTP.
+    as_agent curl -q -ksS --noproxy '*' --max-time 5 --output /dev/null \
+      --resolve "holt.internal:844:$resolve" https://holt.internal:844/healthz >/dev/null 2>&1
+    code=$?
+    if [[ $code != 35 && $code != 56 ]]; then
+      fail "Holt closes agent's local browser connection on $peer before TLS (curl exit $code)"
+      continue
+    fi
+    # Only a local_uid audit row can establish that Holt refused the agent;
+    # a broken TLS endpoint or a closed port is insufficient. Allow for dedup.
+    if audited=$(as_holt sqlite3 -readonly "$HOLT_DB" \
+      "SELECT 1 FROM audit WHERE action = 'request.refused' AND peer = '$peer' AND json_extract(detail, '\$.reason') = 'local_uid' AND ts >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds') LIMIT 1" 2>/dev/null) &&
+      [[ $audited == 1 ]]; then
+      pass "Holt refused agent's UID on $peer"
+    else
+      fail "Holt audited agent's local browser refusal on $peer (no recent local_uid row)"
+    fi
+  done
+}
+# end check_local_browser
+
+if ! HOLT_LOCAL_BROWSER=$(sudo /usr/bin/python3 -I - /etc/holt/config.toml <<'EOF'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as file:
+    enabled = tomllib.load(file).get("local_browser", {}).get("enabled", False)
+if type(enabled) is not bool:
+    sys.exit("local_browser.enabled must be true or false")
+print("on" if enabled else "off")
+EOF
+); then
+  fail "can read local_browser.enabled from /etc/holt/config.toml"
+fi
 check_holt_web
+check_local_browser
 
 # --- the agent hook socket and the hook (#18) --------------------------------
 # begin check_agent_hooks

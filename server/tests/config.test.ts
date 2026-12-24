@@ -107,6 +107,7 @@ describe("config parsing", () => {
         oss_scout_dir: "/opt/oss-scout",
         ownerctl_path: "/usr/local/libexec/holt/ownerctl",
       },
+      local_browser: { enabled: false },
       providers: {},
       evaluations: { task_kinds: ["bugfix", "test", "docs", "build", "refactor", "feature"] },
     });
@@ -539,6 +540,41 @@ describe("[scout]", () => {
     const example = readFileSync(new URL("../config.example.toml", import.meta.url), "utf8");
     expect(example).toContain("[scout]");
     expect(parseConfig(example, {}).scout).toEqual(parseConfig(BASE_SCOUT, {}).scout);
+  });
+});
+
+describe("[local_browser]", () => {
+  const enabled = `public_origin = "https://holt.example.ts.net"
+[local_browser]
+enabled = true`;
+
+  it("requires an existing owner login setting when enabled", () => {
+    expect(problemsOf(enabled)).toEqual([
+      "local_browser.enabled: requires the owner login in publish.unix_user or owner_shell.unix_user",
+    ]);
+    for (const table of ["publish", "owner_shell"]) {
+      expect(accepted(`${enabled}\n[${table}]\nunix_user = "owner"`).local_browser.enabled).toBe(
+        true,
+      );
+    }
+  });
+
+  it("keeps the local cookie host separate from public_origin", () => {
+    expect(
+      problemsOf(
+        `${enabled.replace("holt.example.ts.net", "holt.internal:8443")}\n[publish]\nunix_user = "owner"`,
+      ),
+    ).toEqual(["public_origin: must use a different hostname from the local browser"]);
+  });
+
+  it("requires one owner login when both settings name a user", () => {
+    expect(
+      problemsOf(
+        `${enabled}\n[publish]\nunix_user = "publisher"\n[owner_shell]\nunix_user = "owner"`,
+      ),
+    ).toEqual([
+      "local_browser.enabled: publish.unix_user and owner_shell.unix_user must agree when both are set",
+    ]);
   });
 });
 

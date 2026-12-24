@@ -205,11 +205,10 @@ again.
 
 ## Holt over Tailscale
 
-Holt's web app listens only on the Unix socket `/run/holt/web.sock` (mode `0600`,
-owned by `holt`); the only other socket is `/run/holt/agent.sock`, which the agent
-sessions use for their hooks and which `tailscale serve` never publishes. Never on `0.0.0.0`, never through Funnel, and the server does not
-embed Tailscale (no `tsnet`). `tailscaled` runs as root, so it can connect to
-the socket and publish it on the tailnet only:
+Holt serves tailnet requests on the Unix socket `/run/holt/web.sock` (mode
+`0600`, owned by `holt`). Agent sessions use `/run/holt/agent.sock` for their
+hooks. `tailscaled` runs as root, so it can connect to the web socket and
+publish it on the tailnet:
 
 ```bash
 sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock
@@ -219,15 +218,11 @@ tailscale serve status
 Check first that your Tailscale version accepts `unix:` targets:
 `tailscale serve --help` must mention `unix:`. Do not use `tailscale funnel`.
 
-Production needs `unix:` support. If `tailscale serve --help` does not mention
-`unix:`, upgrade Tailscale; do not look for a loopback workaround. A
-`127.0.0.1:<port>` listener is refused in production (`listen.dev_tcp` is
-rejected under `NODE_ENV=production`, which the unit sets), and
-`verify-boundary.sh` fails when `holt` listens on any TCP port. Any local
-process on the box, the `agent` user included, can reach loopback and send its
-own `X-Forwarded-For`, so the identity check would prove nothing there, and the
-pairing cookie alone would be left. See `docs/operations.md`, "Who counts as the
-owner".
+Production requires `unix:` support. A local process can send any
+`X-Forwarded-For` over a TCP listener, so the production service refuses
+`listen.dev_tcp`. The separate [local browser listener](../docs/operations.md#use-a-browser-on-this-computer)
+uses the kernel's client UID and is off by default. Keep the Unix socket
+as the Tailscale Serve target.
 
 Tag every subnet router and exit node on your tailnet (for example
 `tag:router`), backups included. Holt refuses requests that come from a node

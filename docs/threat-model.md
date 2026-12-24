@@ -78,12 +78,21 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
 
 ## 3. Trust boundaries
 
-The Unix-socket deployment (production requires `tailscale serve` with `unix:` support; a `127.0.0.1` listener is refused in production because local processes could forge the identity headers there and only the pairing cookie would remain). Dashed arrows mark what the untrusted `agent` user starts: the hook and permission request socket (`agent.sock`) and the outbound network (`Internet`) are both built. They do not mean planned. Only a label that says planned (the per-session Podman runtime, #29) is not built. The `__Host-holt_session` cookie uses `SameSite=Lax` (with `HttpOnly`, `Secure`, and `Path=/`) rather than `Strict` so installed Android home-screen launches still send it on top-level `GET /` navigations, while exact `Origin` checks on every non-GET request and WebSocket upgrade keep CSRF blocked (`server/src/auth/sessions.ts`, `server/tests/boundaries/auth.test.ts`).
+Production uses `tailscale serve` with `unix:` support. The development TCP
+listener is refused in production because a local process could forge forwarded
+identity headers. The optional local HTTPS listener gets its identity from
+the kernel. Dashed arrows mark what the untrusted `agent` user starts.
+The `__Host-holt_session` cookie uses `SameSite=Lax` with `HttpOnly`,
+`Secure`, and `Path=/` so installed Android home-screen launches send it
+on top-level `GET /` navigations. An exact `Origin` is required on every
+non-GET request and WebSocket upgrade (`server/src/auth/sessions.ts`,
+`server/tests/boundaries/auth.test.ts`).
 
 ```mermaid
 flowchart TD
   Browser["Browser (laptop / phone)"] -->|"HTTPS"| TS["Tailscale (tailscale serve, peer address)"]
   TS -->|"Unix socket /run/holt/web.sock (0600); holt checks whois, Origin on non-GET/WS, cookie"| Holt["holt user (server, LoadCredential tokens, SQLite, audit)"]
+  Local["Browser on the box (owner user)"] -->|"Opt-in HTTPS over loopback; client UID, Host, Origin, cookie"| Holt
   Holt -->|"sudo agentctl"| Agent["agent user (tmux, CLIs, guard hook, clones)"]
   Agent -.->|"hook events and permission requests /run/holt/agent.sock (0660, session token)"| Holt
   Agent -->|"usage-read /srv/holt/usage/sock (0600)"| Usage["holt-usage.service (agent user, allowlist extractor)"]
@@ -92,6 +101,33 @@ flowchart TD
   Holt -->|"/run/holt-latex/sock (0600), one document"| Latex["holt-latex@.service (user of its own, no network, no files; pdfLaTeX)"]
   Holt -->|"github-dispatch"| Act["act.yml (Holt dispatch target; SUBMIT_TOKEN in Actions secrets)"]
 ```
+
+**Local browser access** is off by default. `holt-local.socket` holds
+`127.0.0.1:844` and `[::1]:844` across Holt restarts. Preflight requires
+port 844 to be privileged. The HTTPS listener uses the root-configured
+Publish or owner-shell login and refuses UID 0, aliases of the agent or
+service UID, and any client whose UID differs from the owner's. For each
+accepted TCP connection, Holt reads the client row by both addresses and
+ports in Linux's TCP table. It then checks the accepted socket's inode
+in the reverse row to rule out a stale lookup after a disconnect and tuple
+reuse. Both rows must be unambiguous and established. Missing or unreadable
+rows close the connection before TLS. A successful lookup applies for the
+lifetime of that socket, including keep-alive and upgrades. Admissions and
+refusals are audited with repeated events bounded by time windows
+(`server/src/identity/loopback.ts`, `server/tests/local-browser.test.ts`,
+`deploy/verify-boundary.sh`).
+
+Local TLS uses `holt.internal`, resolved by root's `/etc/hosts`, with a
+certificate whose key only root and Holt can read. Browser trust is set up
+locally and the authority's signing key is discarded. A separate host keeps
+local and tailnet cookies apart. With HTTPS on this host, an HTTP dev server
+on another port cannot receive its Secure cookie. Chromium and Firefox treat
+`http://*.localhost` as an exception and sends Secure cookies to other HTTP
+ports of that hostname. Holt checks the exact local `Host` and the local
+`Origin` for writes and WebSockets. Forwarding headers play no role. The
+usual pairing still applies. The trust boundary assumes that processes with
+the owner's UID, including any owner-run proxy given access to the browser,
+are trusted. An agent can still consume local connection capacity.
 
 Holt collects usage counts through `sudo agentctl usage-read` (#34). The command contacts
 `holt-usage.service` over `/srv/holt/usage/sock` (`0600 agent:agent`). The broker runs
@@ -273,7 +309,7 @@ Enforcement is **never a prompt** — two mechanical barriers stop an agent sess
 - **Owner shell is as powerful as the owner (and `holt` is high-trust)**: when `[owner_shell] enabled = true`, it opens an interactive shell as the owner with the owner's `gh` login and SSH keys; Publish (#23) has no enable flag and runs a fixed `ownerctl publish` flow as the owner (`deploy/tests/test_publish.py`, `deploy/verify-boundary.sh`), reading the clone only as bytes through folders it holds open and never writing in it (`agentctl publish-record` does that, as `agent`). Because `holt` holds sudoers bridges to `ownerctl`, a compromised `holt` process could invoke any installed `ownerctl` rule. `provision.sh` installs the shell's sudoers rule and unit only while the shell is enabled and removes the rule once it is turned off, so until it has run again only the server's `enabled = false` check stands between `holt` and a shell that was on before. The shell has whatever the owner's login has, `sudo` included. Web callers of the shell are gated by default-off config, a sign-in less than 12 hours old and the `.git` workspace audit; Publish adds text checks, an explicit confirmation and a check against GitHub's real default branch (`server/tests/publish.test.ts`, `deploy/tests/test_publish.py`).
 - **Changes shows repository text only to the signed-in owner** ([operations](operations.md#reading-changes-in-a-chat)). The session's stored clone location selects the folder. The agent socket has no access. As in Publish, Git runs as `agent` with a private Git directory, offline and without the clone's program settings. Changes builds its own tree and reads working files through pinned descriptors without following symlinks. The browser requests only IDs from the comparison and renders the returned text, including highlighted tokens, as text nodes. Holt's redactor removes known credential shapes and loaded secrets.
 - **A tap approves one call, and the owner reads what the agent chose to write**: the card shows the command or the diff as text, cleaned of credentials and cut to a size, but a long or disguised command can still mislead. An approval lets that one tool call run as the `agent` user inside its clone, under the Unix split and the guard, and is not remembered.
-- **Compromised tailnet login or stolen paired device**: protected routes in the Unix-socket deployment require both the allow-listed Tailscale login and a valid `__Host-holt_session` cookie (a loopback listener is not allowed in production, because there the cookie alone would defend against local forgery). A compromised Tailscale login still needs a valid cookie (and must be secured separately in Tailscale), whereas a stolen paired owner device satisfies both checks until revoked via `holt-admin revoke`; a 12-hour cookie age limit gates the owner shell, and gates Publish (`server/tests/publish.test.ts`; the three Publish routes are in `server/tests/boundaries/auth.test.ts`).
+- **Compromised tailnet login or stolen paired device**: protected tailnet routes require both the allow-listed Tailscale login and a valid `__Host-holt_session` cookie. A stolen paired owner device satisfies both checks until revoked via `holt-admin revoke`. The local listener requires the kernel UID and a valid session cookie. A 12-hour cookie age limit gates the owner shell and Publish (`server/tests/publish.test.ts`, `server/tests/boundaries/auth.test.ts`).
 - **The `holt` service runs with group `agent`** (`SupplementaryGroups=agent`, #18) so that it can give `agent.sock` to that group: a compromised `holt` process can read what is group-`agent` and not private (nothing today beyond the public agent CLIs in `/opt/holt/agent-cli`; `/home` is hidden by `ProtectHome=yes`, the clones are group `contrib` and `/srv/holt/tmux` is `0700 agent`). It does not widen what `agent` can reach: `agent` can still only open `agent.sock`, which serves `POST /internal/agent-event` and `POST /internal/permission-request` alone.
 - **Hook tokens are readable by every session of the agent user** (#18, #14): each `HOLT_SESSION_TOKEN` is in its session's environment, and concurrent host sessions share the `agent` UID, so one can read another's and post events (waiting, finished, activity) in its name, until Podman isolation (planned, #29). Events only move a session between `running` and `waiting` and can send the owner the fixed notification texts, rate limited to 1 per session and kind a minute and 30 an hour; they carry no briefing text and start nothing.
 - **Unrestricted outbound network from agent sessions**: a prompt-injected agent can still exfiltrate anything it can read (cloned code, exported briefings, its model login) to any host reachable over outbound network (accepted; the Podman runtime planned in #29 keeps default outbound access and no allow-list proxy is planned).

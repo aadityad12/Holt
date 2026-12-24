@@ -34,6 +34,12 @@ import { SessionTokens } from "./events/tokens.js";
 import { buildApp, rejectClientError, type HoltApp } from "./http.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import { createTailnetIdentity } from "./identity/tailscale.js";
+import {
+  checkLocalBrowser,
+  createLocalBrowserListeners,
+  listenOnLocalBrowser,
+  localBrowserFds,
+} from "./local-browser.js";
 import { createHoltMetrics, isoTimestampToUnixSeconds } from "./holt-metrics.js";
 import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
@@ -393,6 +399,9 @@ export async function startServer(
   const env = options.env ?? process.env;
   assertDevTcpAllowed(config, env);
   assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
+  const localBrowser = config.local_browser.enabled
+    ? { fds: localBrowserFds(env), settings: checkLocalBrowser(config) }
+    : undefined;
   // What needs Scout is given this one value, and does nothing when it is undefined.
   const scout = scoutSource(config.scout);
   // Before the lock or the database: a missing credential must not create either.
@@ -785,7 +794,12 @@ export async function startServer(
       db,
       logger,
       startedAtMs,
-      signIn: { publicOrigin: config.public_origin, identity, audit },
+      signIn: {
+        publicOrigin: config.public_origin,
+        identity,
+        audit,
+        localBrowserEnabled: localBrowser !== undefined,
+      },
       credentialStatus,
       scout: {
         sync: scoutSync,
@@ -895,6 +909,21 @@ export async function startServer(
       ...(agentGroup === undefined ? {} : { group: agentGroup }),
     });
     logger.info({ socket: config.listen.agent_socket }, "listening on the agent unix socket");
+
+    if (localBrowser !== undefined) {
+      const listeners = createLocalBrowserListeners(app, localBrowser.settings, audit);
+      extraServers.push(...listeners);
+      const addresses = new Set<string>();
+      for (const [index, server] of listeners.entries()) {
+        addresses.add(await listenOnLocalBrowser(server, localBrowser.fds[index]!));
+      }
+      if (addresses.size !== listeners.length) {
+        throw new ConfigError([
+          "local_browser: holt-local.socket must listen on IPv4 and IPv6 loopback",
+        ]);
+      }
+      logger.info("listening on the local browser sockets");
+    }
 
     let devTcpAddress: string | undefined;
     if (config.listen.dev_tcp !== "") {

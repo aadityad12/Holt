@@ -1503,6 +1503,21 @@ class VerifyBoundaryWebTest(unittest.TestCase):
             any(line.startswith("FAIL  holt is running") for line in run_holt_web(MAIN_PID="0"))
         )
 
+    def test_local_browser_allows_only_its_two_loopback_listeners(self) -> None:
+        expected = 'LISTEN 0 511 {} *:* users:(("node",pid=1234,fd=4))'
+        ipv4 = expected.format("127.0.0.1:844")
+        ipv6 = expected.format("[::1]:844")
+        self.assertIn(
+            "PASS  holt listens on IPv4 and IPv6 loopback port 844 only",
+            run_holt_web(HOLT_LOCAL_BROWSER="on", SS_OUTPUT="\n".join([ipv4, ipv6])),
+        )
+        for listeners in [ipv4, "\n".join([ipv4, ipv6, expected.format("*:844")])]:
+            with self.subTest(listeners=listeners):
+                self.assertIn(
+                    "FAIL  holt must listen on IPv4 and IPv6 loopback port 844 only",
+                    run_holt_web(HOLT_LOCAL_BROWSER="on", SS_OUTPUT=listeners),
+                )
+
     def test_stops_when_the_socket_is_missing(self) -> None:
         lines = run_holt_web(SOCKET_EXISTS="1")
         self.assertEqual(
@@ -1518,6 +1533,57 @@ class VerifyBoundaryWebTest(unittest.TestCase):
         )
         readme = (DEPLOY / "README.md").read_text()
         self.assertIn("sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock", readme)
+
+
+class VerifyLocalBrowserTest(unittest.TestCase):
+    def run_check(self, enabled: str, active: str, curl_exit: str, audit_answer: str) -> str:
+        text = VERIFY_BOUNDARY.read_text()
+        check = text.split("# begin check_local_browser\n")[1].split("# end check_local_browser")[0]
+        script = """
+set -uo pipefail
+pass() { echo "PASS $1"; }
+fail() { echo "FAIL $1"; }
+expect_ok() { local name=$1; shift; "$@" || fail "$name"; }
+expect_fail() { local name=$1; shift; if "$@"; then fail "$name"; fi; }
+systemctl() { return "$ACTIVE"; }
+as_agent() {
+  if [[ $1 == curl ]]; then return "$CURL_EXIT"; fi
+  return 1
+}
+as_holt() { echo "$AUDIT_ANSWER"; }
+HOLT_DB=/ignored
+""" + check + "\ncheck_local_browser\n"
+        result = subprocess.run(
+            ["bash", "-c", script],
+            env={**os.environ, "HOLT_LOCAL_BROWSER": enabled, "ACTIVE": active,
+                 "CURL_EXIT": curl_exit, "AUDIT_ANSWER": audit_answer},
+            check=True, capture_output=True, text=True,
+        )
+        return result.stdout
+
+    def test_requires_a_tls_refusal_and_kernel_uid_audit_on_both_loopback_addresses(self) -> None:
+        self.assertEqual(
+            self.run_check("on", "0", "35", "1").splitlines(),
+            ["PASS Holt refused agent's UID on 127.0.0.1", "PASS Holt refused agent's UID on ::1"],
+        )
+        self.assertIn("no recent local_uid row", self.run_check("on", "0", "35", ""))
+        self.assertIn("curl exit 0", self.run_check("on", "0", "0", "1"))
+        self.assertIn("curl exit 7", self.run_check("on", "0", "7", "1"))
+
+    def test_requires_the_socket_to_be_inactive_when_turned_off(self) -> None:
+        self.assertEqual(self.run_check("off", "3", "98", ""), "")
+        self.assertIn("socket is stopped", self.run_check("off", "0", "98", ""))
+
+    def test_systemd_owns_the_port_for_holt_restart(self) -> None:
+        unit = (DEPLOY / "systemd/holt-local.socket").read_text()
+        self.assertEqual(
+            re.findall(r"^ListenStream=(.*)$", unit, re.MULTILINE),
+            ["127.0.0.1:844", "[::1]:844"],
+        )
+        for directive in ["BindIPv6Only=ipv6-only", "Service=holt.service",
+                          "FileDescriptorName=holt-local", "WantedBy=sockets.target"]:
+            self.assertIn(directive, unit)
+        self.assertNotIn("PartOf=holt.service", unit)
 
 
 def run_askpass(

@@ -72,9 +72,10 @@ being on:
 | `/home/agent/.claude/skills/contribute`           | `root`    | symlink | points to `/opt/oss-scout/.claude/skills/contribute` for agent Claude Code sessions   |
 | `/etc/systemd/system/holt-oss-scout-update.timer` | `root`    | `0644`  | updates that checkout weekly, with `holt-oss-scout-update.service`                    |
 
-The server listens on Unix sockets only. In production it opens no TCP port.
-`tailscaled` runs as root, so it can still connect to a socket owned by `holt`
-with mode `0600`. The `agent` user cannot.
+By default the server listens on Unix sockets only. `tailscaled` runs as
+root, so it can connect to the web socket owned by `holt` with mode `0600`.
+The `agent` user cannot. [Local browser access](#use-a-browser-on-this-computer)
+adds two loopback TCP sockets when enabled.
 
 ## Install
 
@@ -1965,7 +1966,7 @@ ExecMainStatus=78
 
 ## Sign-in
 
-Holt checks every request three ways: the tailnet peer must be the login in
+Holt checks protected tailnet requests three ways: the peer must be the login in
 `owner.tailscale_login` (asked of the local `tailscaled`), the browser must
 hold the `__Host-holt_session` cookie, and every request that is not `GET`
 (`HEAD` included) and every WebSocket upgrade must carry an `Origin` equal to
@@ -2033,19 +2034,82 @@ owner. Holt refuses the owner's own routers either way, so a laptop that is
 also a subnet router cannot open Holt: use a different device, or stop
 advertising routes from it.
 
-**No loopback fallback in production.** Holt needs a Tailscale whose
+Holt needs a Tailscale whose
 `tailscale serve` accepts `unix:` targets (`tailscale serve --help` mentions
-`unix:`); if yours does not, upgrade Tailscale. Serving a `127.0.0.1:<port>`
-listener instead is not possible: `listen.dev_tcp` is refused under
-`NODE_ENV=production` (the unit sets it), and `deploy/verify-boundary.sh` fails
-when `holt` listens on any TCP port. The reason is that any local process (the
-`agent` user included) can connect to loopback and send an `X-Forwarded-For` of
-its own, so the forwarded address would prove nothing and the `owner` login
-check would be forgeable. Only the pairing cookie would still stop it (a local
-process cannot get one without a pairing code), which leaves one wall where the
-socket gives two. The development listener (`HOLT_DEV=1`) therefore removes
-`X-Forwarded-For` from every request it receives, and so refuses everything
-but `/healthz`.
+`unix:`); if yours does not, upgrade Tailscale. A local process can send any
+`X-Forwarded-For` it likes over TCP. For development, `listen.dev_tcp` strips
+that header and only `/healthz` succeeds. Production refuses that setting.
+The optional local browser uses its own listener and a kernel UID check.
+
+### Use a browser on this computer
+
+Local access is off by default. The usual tailnet address still refuses the
+mini PC itself. From the box, a browser opening that address sees a short
+explanation and a link to the local address when it is enabled.
+
+1. Install a Holt release that includes the local browser listener. In
+   `sudoedit /etc/holt/config.toml`, add:
+
+   ```toml
+   [local_browser]
+   enabled = true
+   ```
+
+   Holt uses `[publish].unix_user` if set, otherwise `[owner_shell].unix_user`.
+   Set one of those to the Linux login you use for your desktop browser if
+   neither is set. If both are set, they must name the same login. The owner
+   shell can stay off.
+
+2. Run `sudoedit /etc/hosts` and add these entries on the mini PC:
+
+   ```text
+   127.0.0.1 holt.internal
+   ::1 holt.internal
+   ```
+
+3. Run these from the matching release checkout:
+
+   ```bash
+   sudo deploy/provision.sh
+   sudo -u holt holt-admin check
+   sudo systemctl stop holt
+   sudo systemctl enable --now holt-local.socket
+   sudo systemctl start holt
+   ```
+
+4. Copy the public certificate to a file your browser can import:
+
+   ```bash
+   sudo install -m 0644 -o "$(id -un)" -g "$(id -gn)" \
+     /etc/holt/local-browser/ca.crt "$HOME/holt-local-ca.crt"
+   ```
+
+   Import that file as a certificate authority trusted for websites in your
+   browser. In Firefox, use **Settings → Privacy & Security → Certificates →
+   View Certificates → Authorities → Import**. In Chromium, use the
+   certificate manager's local trusted certificates. Open
+   `https://holt.internal:844/healthz` as your desktop login to check that
+   the browser connects without a certificate warning.
+
+5. Run `sudo -u holt holt-admin pair` and enter the new code at
+   `https://holt.internal:844/pair`. The local browser needs its own pairing.
+   Use the exact address, including HTTPS and port 844. The browser must
+   connect directly from the owner login, so bypass any browser proxy for
+   `holt.internal`.
+
+Run `deploy/verify-boundary.sh` after setup. It checks that systemd holds the
+port, that Holt listens only on these two loopback addresses, and that
+`agent` cannot establish TLS on either address. `sudo systemctl restart holt`
+leaves `holt-local.socket` listening. The local certificate and authority
+are kept across provisioning runs. To replace them at expiry, stop Holt and
+its local socket, move the root-owned `/etc/holt/local-browser` directory
+aside, run provisioning again and import the new authority.
+
+To turn access off, set `enabled = false`, run
+`sudo systemctl disable --now holt-local.socket`, then
+`sudo systemctl restart holt`. Revoke the local browser's session with
+`holt-admin revoke` if you want it to pair again on re-enable. Pairing and
+notification links for other devices still use `public_origin`.
 
 A browser that was signed out loses its open WebSockets within a second of
 `holt-admin revoke`. When the server cannot read the sessions table, it closes
@@ -2355,18 +2419,19 @@ See [measurements.md](measurements.md) for the latency and reconnect benchmark s
 `/etc/holt/config.toml`, or the file named by `$HOLT_CONFIG`. Unknown keys are
 an error. A bad file prints one line per problem and exits with `78`.
 
-| Key                     | Default                 | Notes                                                                                    |
-| ----------------------- | ----------------------- | ---------------------------------------------------------------------------------------- |
-| `public_origin`         | required                | exact origin browsers use: `https`, no path, no trailing slash                           |
-| `submit_url`            | `""`                    | exact `https` origin of the scout's web page, no path, no trailing slash. Empty: no link |
-| `data_dir`              | `/var/lib/holt`         | absolute path. Holds `holt.db`                                                           |
-| `log_level`             | `info`                  | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                     |
-| `listen.web_socket`     | `/run/holt/web.sock`    | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)                    |
-| `listen.agent_socket`   | `/run/holt/agent.sock`  | same limit. Must differ from `web_socket` and from its `.lock` file. `0660 holt:agent`   |
-| `listen.dev_tcp`        | `""`                    | development only, see below                                                              |
-| `owner.tailscale_login` | `""`                    | the one Tailscale login allowed to sign in. Empty refuses every sign-in                  |
-| `ntfy.base_url`         | `http://127.0.0.1:2586` | loopback http, or an https origin. No path, user or query                                |
-| `ntfy.topic`            | `""`                    | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it          |
+| Key                     | Default                 | Notes                                                                                            |
+| ----------------------- | ----------------------- | ------------------------------------------------------------------------------------------------ |
+| `public_origin`         | required                | exact tailnet origin: `https`, no path, no trailing slash                                        |
+| `submit_url`            | `""`                    | exact `https` origin of the scout's web page, no path, no trailing slash. Empty: no link         |
+| `data_dir`              | `/var/lib/holt`         | absolute path. Holds `holt.db`                                                                   |
+| `log_level`             | `info`                  | `fatal`, `error`, `warn`, `info`, `debug` or `trace`                                             |
+| `listen.web_socket`     | `/run/holt/web.sock`    | absolute path, at most 107 bytes on Linux (103 on macOS and the BSDs)                            |
+| `listen.agent_socket`   | `/run/holt/agent.sock`  | same limit. Must differ from `web_socket` and from its `.lock` file. `0660 holt:agent`           |
+| `listen.dev_tcp`        | `""`                    | development only, see below                                                                      |
+| `local_browser.enabled` | `false`                 | enables [owner-only local HTTPS](#use-a-browser-on-this-computer) on `https://holt.internal:844` |
+| `owner.tailscale_login` | `""`                    | the one Tailscale login allowed to sign in. Empty refuses every sign-in                          |
+| `ntfy.base_url`         | `http://127.0.0.1:2586` | loopback http, or an https origin. No path, user or query                                        |
+| `ntfy.topic`            | `""`                    | topic name from `/etc/holt/ntfy-topic`. Empty until set. `--send-test` needs it                  |
 
 The `[scout]` section (see [Scout data](#scout-data)):
 

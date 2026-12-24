@@ -15,6 +15,9 @@ export type IdentityRefusal =
   | "bad_peer"
   /** The peer is this box's own node, so a local process could be posing as the owner. */
   | "own_node"
+  | "local_host"
+  | "local_uid"
+  | "local_unverified"
   /** The peer is a subnet router or exit node, which can forward other hosts' traffic as itself. */
   | "routing_node"
   /** The network does not know the peer. */

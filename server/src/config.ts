@@ -13,6 +13,10 @@ import { ACT_CONTRACT } from "./dispatch/contract.js";
 import { MAX_SOCKET_PATH_BYTES } from "./socket-path.js";
 
 export const DEFAULT_CONFIG_PATH = "/etc/holt/config.toml";
+export const LOCAL_BROWSER_HOSTNAME = "holt.internal";
+export const LOCAL_BROWSER_PORT = 844;
+export const LOCAL_BROWSER_HOST = `${LOCAL_BROWSER_HOSTNAME}:${LOCAL_BROWSER_PORT}`;
+export const LOCAL_BROWSER_ORIGIN = `https://${LOCAL_BROWSER_HOST}`;
 
 /** Exit status for a bad config file (EX_CONFIG in sysexits.h). */
 export const EXIT_CONFIG = 78;
@@ -475,6 +479,7 @@ export const configSchema = z
     terminal: terminalSchema.prefault({}),
     owner_shell: ownerShellSchema.prefault({}),
     publish: publishSchema.prefault({}),
+    local_browser: z.strictObject({ enabled: z.boolean().default(false) }).prefault({}),
     providers: providersSchema.default(() => ({})),
     evaluations: z
       .strictObject({
@@ -494,6 +499,35 @@ export const configSchema = z
   // `<socket>.lock` file next to each socket, so a socket may not be the other
   // one's lock file either.
   .superRefine((config, context) => {
+    if (config.local_browser.enabled && publishOwnerUser(config) === "") {
+      context.addIssue({
+        code: "custom",
+        path: ["local_browser", "enabled"],
+        message: "requires the owner login in publish.unix_user or owner_shell.unix_user",
+      });
+    }
+    if (
+      config.local_browser.enabled &&
+      config.publish.unix_user !== "" &&
+      config.owner_shell.unix_user !== "" &&
+      config.publish.unix_user !== config.owner_shell.unix_user
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["local_browser", "enabled"],
+        message: "publish.unix_user and owner_shell.unix_user must agree when both are set",
+      });
+    }
+    if (
+      config.local_browser.enabled &&
+      URL.parse(config.public_origin)?.hostname.replace(/\.$/, "") === LOCAL_BROWSER_HOSTNAME
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["public_origin"],
+        message: "must use a different hostname from the local browser",
+      });
+    }
     const web = config.listen.web_socket;
     const agent = config.listen.agent_socket;
     if (web === agent) {

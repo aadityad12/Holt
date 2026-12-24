@@ -832,6 +832,89 @@ step_holt_service() {
   ensure_file "$SCRIPT_DIR/bin/holt-askpass" /usr/local/libexec/holt/holt-askpass root holt 0750
 }
 
+# Create one browser trust anchor for this machine. Only the leaf key is kept.
+mint_local_browser_certificate() (
+  local stage
+  stage=$(mktemp -d /etc/holt/.local-browser.XXXXXX)
+  trap 'rm -rf -- "$stage"' EXIT
+  umask 077
+  openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -days 3650 -subj '/CN=Holt local browser CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign' \
+    -addext 'nameConstraints=critical,permitted;DNS:holt.internal' \
+    -keyout "$stage/ca.key" -out "$stage/ca.crt"
+  openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -subj '/CN=holt.internal' -keyout "$stage/server.key" -out "$stage/server.csr"
+  cat >"$stage/server.ext" <<'EOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:holt.internal
+EOF
+  openssl x509 -req -in "$stage/server.csr" -CA "$stage/ca.crt" -CAkey "$stage/ca.key" \
+    -days 3650 -extfile "$stage/server.ext" -out "$stage/server.crt"
+  rm -- "$stage/ca.key" "$stage/server.csr" "$stage/server.ext"
+  chgrp holt "$stage" "$stage/server.key" "$stage/server.crt"
+  chmod 0750 "$stage"
+  chmod 0640 "$stage/server.key" "$stage/server.crt"
+  chmod 0644 "$stage/ca.crt"
+  mv -T -- "$stage" /etc/holt/local-browser
+)
+
+step_local_browser() {
+  local unit=/etc/systemd/system/holt-local.socket reload=0 setting
+  refuse_symlink "$unit"
+  cmp -s "$SYSTEMD_FILES_DIR/holt-local.socket" "$unit" || reload=1
+  ensure_file "$SYSTEMD_FILES_DIR/holt-local.socket" "$unit" root root 0644
+  ((reload == 0)) || systemctl daemon-reload
+
+  setting=off
+  if [[ -f $HOLT_CONFIG ]]; then
+    if ! setting=$(/usr/bin/python3 -I - "$HOLT_CONFIG" <<'EOF'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as file:
+    enabled = tomllib.load(file).get("local_browser", {}).get("enabled", False)
+if type(enabled) is not bool:
+    sys.exit("local_browser.enabled must be true or false")
+print("on" if enabled else "off")
+EOF
+    ); then
+      die "cannot read local_browser.enabled in $HOLT_CONFIG"
+    fi
+  fi
+  if [[ $setting == off ]]; then
+    if systemctl is-enabled --quiet holt-local.socket || systemctl is-active --quiet holt-local.socket; then
+      systemctl disable --now holt-local.socket >/dev/null
+      changed
+    fi
+    return
+  fi
+
+  local port_start
+  port_start=$(</proc/sys/net/ipv4/ip_unprivileged_port_start)
+  if [[ ! $port_start =~ ^[0-9]+$ ]] || ((port_start <= 844)); then
+    die "local browser access requires TCP port 844 to be privileged"
+  fi
+  refuse_symlink /etc/holt/local-browser
+  if [[ ! -e /etc/holt/local-browser ]]; then
+    apt_install openssl
+    mint_local_browser_certificate
+    changed
+  fi
+  ensure_dir /etc/holt/local-browser root holt 750
+  ensure_mode /etc/holt/local-browser/server.key root holt 640
+  ensure_mode /etc/holt/local-browser/server.crt root holt 640
+  ensure_mode /etc/holt/local-browser/ca.crt root root 644
+  # Starting the socket for the first time needs Holt stopped. Leave that
+  # service interruption to the operator; updates leave the socket running.
+  if ! systemctl is-active --quiet holt-local.socket; then
+    WARNINGS+=("local browser enabled: follow docs/operations.md to enable holt-local.socket and trust its certificate")
+  fi
+}
+
 # The compiler for LaTeX documents, which are hostile (docs/threat-model.md, "Compiling
 # LaTeX"). holt.service has no TeX: it connects to a socket that starts one short-lived,
 # closed-off service for each document. Nothing runs while there is nothing to compile.
@@ -1460,6 +1543,7 @@ step agentctl-bridge step_bridge
 step codex-chat step_codex_chat
 step workspaces step_workspaces
 step holt-service step_holt_service
+step local-browser step_local_browser
 step latex step_latex
 step guard step_guard
 step claude-settings step_claude_settings

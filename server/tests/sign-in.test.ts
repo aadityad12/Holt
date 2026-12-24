@@ -53,7 +53,10 @@ interface SignIn {
   failingAudit: Set<string>;
 }
 
-async function withSignIn(test: (s: SignIn) => Promise<void>): Promise<void> {
+async function withSignIn(
+  test: (s: SignIn) => Promise<void>,
+  localBrowserEnabled = false,
+): Promise<void> {
   const fake = await startFakeLocalApi({
     nodes: {
       [`${PHONE}:0`]: whoisBody(OWNER_LOGIN),
@@ -75,7 +78,11 @@ async function withSignIn(test: (s: SignIn) => Promise<void>): Promise<void> {
     socketPath: fake.socketPath,
     now,
   });
-  const app = buildApp({ db, logger, signIn: { publicOrigin: ORIGIN, identity, audit, now } });
+  const app = buildApp({
+    db,
+    logger,
+    signIn: { publicOrigin: ORIGIN, identity, audit, now, localBrowserEnabled },
+  });
   const request: SignIn["request"] = (options) =>
     app.inject({
       ...options,
@@ -117,6 +124,33 @@ async function withSignIn(test: (s: SignIn) => Promise<void>): Promise<void> {
 }
 
 describe("identity", () => {
+  it.each([false, true])(
+    "explains own-node navigations when local access is enabled=%s",
+    async (enabled) => {
+      await withSignIn(async ({ app }) => {
+        const headers = { "x-forwarded-for": BOX, "sec-fetch-mode": "navigate" };
+        const page = await app.inject({ url: "/work/example?q=private", headers });
+        expect(page.statusCode).toBe(403);
+        expect(page.headers["cache-control"]).toBe("no-store");
+        expect(page.headers["content-type"]).toContain("text/html");
+        expect(page.body).toContain("This is the computer Holt runs on");
+        expect(page.body).toContain(enabled ? "https://holt.internal:844/" : "another device");
+        expect(page.body).not.toContain("q=private");
+        expect(page.body).not.toContain(BOX);
+        for (const url of ["/api/status", "/ws/chat/example", "/metrics", "/sw.js"]) {
+          const response = await app.inject({ url, headers });
+          expect(response.statusCode).toBe(403);
+          expect(response.json()).toEqual({ error: "forbidden" });
+        }
+        const other = await app.inject({
+          url: "/",
+          headers: { ...headers, "x-forwarded-for": OTHER },
+        });
+        expect(other.json()).toEqual({ error: "forbidden" });
+      }, enabled);
+    },
+  );
+
   it("lets the owner's login through to the cookie check", async () => {
     await withSignIn(async (s) => {
       const response = await s.request({ url: "/api/status" });
