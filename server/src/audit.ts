@@ -132,6 +132,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "applier.run.finish": ["reason"],
   "session.start": ["key", "mode", "provider", "session_id"],
   "session.refused": ["key", "reason", "status", "mode", "provider"],
+  "session.continue": ["key", "session_id", "mode", "provider"],
   "session.stop": ["key", "session_id", "reason"],
   "session.exit": ["key", "session_id", "exit_code", "reason"],
   "session.own_changed": [

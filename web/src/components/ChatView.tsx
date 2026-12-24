@@ -34,7 +34,13 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ApiResponseError, postChatMessage, putChatPermission, UnauthorizedError } from "../api.js";
+import {
+  ApiResponseError,
+  postChatMessage,
+  postContinueSession,
+  putChatPermission,
+  UnauthorizedError,
+} from "../api.js";
 import { ChatConnection, socketUrl } from "../chat/connection.js";
 import type { ConnectionStatus, SocketLike, TimerApi } from "../terminal/connection.js";
 import { ApprovalCard } from "./ApprovalCard.js";
@@ -74,7 +80,7 @@ export interface ChatViewProps {
   /** The model controls to show before the history arrives. */
   initialModelState?: ChatModelState | null;
   /** What the chat is about and its rules, which say what permission it may have. */
-  session?: Pick<SessionDto, "key" | "mode" | "permission"> | null;
+  session?: Pick<SessionDto, "key" | "mode" | "permission" | "can_continue"> | null;
   /** A line shown above the conversation, such as what the session's mode means. */
   notice?: string | undefined;
   /** The sign-in ended. */
@@ -404,6 +410,7 @@ export function ChatView({
   const unauthorized = useCallback(() => callbacks.current.onUnauthorized?.(), []);
   const connected = shown === "connected";
   const ended = shown === "disconnected" || agent === "ended" || agent === "error";
+  const paused = ended && session?.can_continue === true;
   const attachments = useAttachments({
     sessionId,
     disabled: !connected || ended || sending,
@@ -560,17 +567,48 @@ export function ChatView({
   );
   const provider = providers.find((group) => group.provider === modelState?.active.provider)?.label;
   const canSend =
-    connected &&
-    !ended &&
+    (paused || (connected && !ended)) &&
     !sending &&
     !tooBig &&
     !attachments.hasFailed &&
     (draft.trim() !== "" || attachments.items.length > 0);
 
+  /** Starts the agent of an ended chat again, then gives it the message. */
+  const continueWith = async (text: string): Promise<void> => {
+    const options = { onUnauthorized: unauthorized };
+    setSending(true);
+    setProblem("");
+    try {
+      await postContinueSession(sessionId, options);
+      try {
+        await postChatMessage(sessionId, { text, attachment_ids: [] }, options);
+        setDraft("");
+        follow.current = true;
+        setAway(false);
+      } finally {
+        // The chat runs again, whatever became of the message.
+        connection.current?.connect();
+      }
+    } catch (failure: unknown) {
+      if (failure instanceof UnauthorizedError) return unauthorized();
+      setProblem(
+        failure instanceof ApiResponseError && failure.detail
+          ? failure.detail
+          : "The chat could not be continued.",
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
   const send = (event?: FormEvent): void => {
     event?.preventDefault();
     const text = draft.trim();
     if (!canSend) return;
+    if (paused) {
+      if (text !== "") void continueWith(text);
+      return;
+    }
     if (attachments.items.length === 0) {
       if (text === "") return;
       if (connection.current?.send({ type: "user_message", text }) === true) {
@@ -777,7 +815,14 @@ export function ChatView({
               {permission === "read" ? "; press Stop to end it now." : "."}
             </p>
           )}
-          {ended ? (
+          {paused ? (
+            <p className="chat-hint" role="status">
+              {sending
+                ? "Starting the agent again…"
+                : "This chat is paused. Send a message to pick up where you left off."}
+            </p>
+          ) : null}
+          {ended && !paused ? (
             <p className="chat-ended" role="status">
               This chat has ended.
             </p>
@@ -803,18 +848,27 @@ export function ChatView({
                 rows={1}
                 value={draft}
                 readOnly={sending}
-                placeholder={working ? "Queue a message…" : "Message the agent…"}
+                placeholder={
+                  paused
+                    ? "Message the agent to continue…"
+                    : working
+                      ? "Queue a message…"
+                      : "Message the agent…"
+                }
                 onChange={(event) => setDraft(event.target.value)}
                 onKeyDown={onKeyDown}
                 onPaste={attachments.onPaste}
               />
               <div className="chat-composer-bar">
-                <AttachButton disabled={!connected || sending} onFiles={attachments.addFiles} />
+                <AttachButton
+                  disabled={!connected || ended || sending}
+                  onFiles={attachments.addFiles}
+                />
                 {modelState !== null && choice !== undefined ? (
                   <ModelPicker
                     providers={providers}
                     choice={choice}
-                    disabled={!connected}
+                    disabled={!connected || ended}
                     onSelect={select}
                   />
                 ) : null}
@@ -823,7 +877,7 @@ export function ChatView({
                     level={permission}
                     mode={session.mode}
                     fullProblem={fullAccessProblem(session)}
-                    disabled={!connected}
+                    disabled={!connected || ended}
                     onSelect={selectPermission}
                   />
                 )}

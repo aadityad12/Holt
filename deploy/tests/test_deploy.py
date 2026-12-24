@@ -6861,7 +6861,7 @@ class ChatRunnerTest(unittest.TestCase):
                 self.assertEqual(events[0]["type"], "error")
                 self.assertEqual(log, [])
 
-    def test_takes_a_long_context_model_and_no_resume_id_from_holt(self) -> None:
+    def test_takes_a_long_context_model_and_ignores_an_unknown_key(self) -> None:
         _, _, _, log = run_chat_runner(
             self.dir,
             self.config("pair", model="sonnet[1m]", resume_session_id="abcdefgh-1234"),
@@ -7007,6 +7007,54 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
             [e for e in events if e["type"] == "assistant_text"],
             [{"type": "assistant_text", "text": "hi there", "model": "claude-sonnet-5-5"}],
         )
+
+    def test_names_the_conversation_once_the_cli_holds_the_message(self) -> None:
+        self.fake_cli()
+        message = {"type": "user_message", "text": "hi"}
+        _, events, _, _ = run_chat_runner(self.dir, self.config(), [message, message], pause=0.5)
+        named = [e for e in events if e["type"] == "conversation"]
+        self.assertEqual(
+            named, [{"type": "conversation", "provider": "claude", "id": "sess-12345678"}]
+        )
+        self.assertEqual([e for e in events if e["type"] == "conversation_resumed"], [])
+        self.assertLess(
+            next(i for i, e in enumerate(events) if e["type"] == "assistant_text"),
+            events.index(named[0]),
+        )
+
+    def test_a_continued_chat_picks_its_conversation_up_or_says_it_could_not(self) -> None:
+        for effort, resumed in [("low", True), ("high", False)]:
+            with self.subTest(resumed=resumed):
+                (self.dir / "claude.log").unlink(missing_ok=True)
+                self.fake_cli(restart_fails=True)
+                _, events, _, log = run_chat_runner(
+                    self.dir,
+                    self.config(model="sonnet", effort=effort, resume="sess-12345678"),
+                    [{"type": "user_message", "text": "hi"}],
+                    pause=1.0,
+                )
+                first = self.spawns(log)[0]
+                self.assertEqual(first[first.index("--resume") + 1], "sess-12345678")
+                self.assertEqual(len(self.spawns(log)), 1 if resumed else 2)
+                if not resumed:
+                    self.assertNotIn("--resume", self.spawns(log)[1])
+                types = [e["type"] for e in events]
+                self.assertIn({"type": "conversation_resumed", "resumed": resumed}, events)
+                self.assertLess(
+                    types.index("conversation_resumed"),
+                    events.index({"type": "status", "state": "idle"}),
+                )
+                self.assertIn("assistant_text", types)
+                self.assertNotIn("error", types)
+
+    def test_refuses_a_conversation_id_that_could_be_an_argument(self) -> None:
+        self.fake_cli()
+        for bad in ["--dangerously-skip-permissions", "a b", "", 7]:
+            with self.subTest(bad=bad):
+                code, events, _, log = run_chat_runner(self.dir, self.config(resume=bad), [])
+                self.assertEqual(code, 2)
+                self.assertEqual(events[0]["message"], "bad conversation id")
+                self.assertEqual(log, [])
 
     def test_a_model_the_cli_does_not_have_or_a_bad_choice_is_rejected(self) -> None:
         self.fake_cli()

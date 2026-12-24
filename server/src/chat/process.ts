@@ -29,6 +29,8 @@ export interface RunnerConfig {
   effort?: string | null;
   /** The permission level of a chat. The runner holds the strictest one without it. */
   permission?: string;
+  /** The CLI's own conversation, for a chat that is continued. */
+  resume?: string;
 }
 
 export interface ChatProcess {

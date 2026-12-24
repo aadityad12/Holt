@@ -267,8 +267,11 @@ export class ChatService implements ChatBackend {
 
   async start(request: ChatStartRequest): Promise<void> {
     const { id } = request;
-    if (this.live.has(id)) {
-      throw new Error("the chat is running already");
+    const before = this.live.get(id);
+    if (before !== undefined) {
+      if (!before.dead) throw new Error("the chat is running already");
+      // Continued before the ended runner was forgotten.
+      this.forget(before);
     }
     const provider = request.provider ?? "claude";
     const proc = this.options.launcher.launch({
@@ -284,8 +287,10 @@ export class ChatService implements ChatBackend {
         ...(request.model === undefined ? {} : { model: request.model }),
         ...(request.effort === undefined ? {} : { effort: request.effort }),
         permission: request.permission,
+        ...(request.conversation === undefined ? {} : { resume: request.conversation }),
       },
     });
+    const said = request.continued === true ? this.store.lastSeq(id) : 0;
     const live: Live = {
       id,
       proc,
@@ -304,7 +309,8 @@ export class ChatService implements ChatBackend {
       openingFor: request.openingFor,
       choice: { provider, model: request.model ?? "default", effort: request.effort ?? null },
       seen: new Map(),
-      handoff: null,
+      // Told whole, unless the CLI picks its own conversation up (`conversation_resumed`).
+      handoff: said > 0 ? { after: 0, upTo: said } : null,
       pendingChoice: null,
       switchingFrom: null,
       switchTimer: undefined,
@@ -362,6 +368,7 @@ export class ChatService implements ChatBackend {
       throw new Error(reason, { cause: error });
     }
     live.started = true;
+    if (request.continued === true) this.record(live, { type: "note", text: "Continued" });
     // Ask the CLI for its own model and effort list.
     if (this.options.models !== undefined) {
       live.proc.write({ type: "initialize" });
@@ -502,6 +509,19 @@ export class ChatService implements ChatBackend {
       if (parsed.kind === "permission_applied") {
         type = parsed.kind;
         this.permissionApplied(live, parsed.level, parsed.queued);
+        return;
+      }
+      if (parsed.kind === "conversation") {
+        type = parsed.kind;
+        this.options.db
+          .prepare(
+            "UPDATE agent_sessions SET conversation_id = ?, conversation_provider = ? WHERE id = ?",
+          )
+          .run(parsed.id, parsed.provider, live.id);
+        return;
+      }
+      if (parsed.kind === "conversation_resumed") {
+        if (parsed.resumed) live.handoff = null;
         return;
       }
       if (parsed.kind === "models") {

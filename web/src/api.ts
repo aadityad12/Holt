@@ -362,6 +362,19 @@ export async function postCleanup(
   });
 }
 
+/** Starts the agent of a chat that ended again, in the same folder. */
+export async function postContinueSession(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<SessionResponse> {
+  return apiRequest(`/api/sessions/${id}/continue`, {
+    method: "POST",
+    json: {},
+    schema: sessionResponseSchema,
+    ...options,
+  });
+}
+
 export async function postStopSession(
   id: string,
   options: FetchStatusOptions = {},

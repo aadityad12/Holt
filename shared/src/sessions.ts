@@ -205,6 +205,8 @@ export const sessionSchema = z.object({
   exit_code: z.number().int().nullable(),
   /** Why the session ended, such as `stopped`, `attach_timeout` or `unattended`. */
   end_reason: z.string().nullable(),
+  /** It ended, and a new message continues it. Absent in an answer of an older server. */
+  can_continue: z.boolean().optional(),
   started_by: z.string(),
   /** Since when nobody watches a `pair` or `own` session that is running. */
   unattended_since: z.string().nullable(),

@@ -122,6 +122,7 @@ const ROUTES = [
   "POST /api/sessions",
   "POST /api/sessions/:id/cleanup",
   "POST /api/sessions/:id/messages",
+  "POST /api/sessions/:id/continue",
   "POST /api/sessions/:id/stop",
   "POST /api/sync",
   "POST /api/usage/ingest",

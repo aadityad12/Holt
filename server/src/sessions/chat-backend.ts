@@ -29,6 +29,10 @@ export interface ChatStartRequest {
   general?: true;
   /** A general chat that works in a project's folder, not in a private one. */
   project?: true;
+  /** The chat ran before and ended: the agent is given what was said, with the next message. */
+  continued?: true;
+  /** The provider's own conversation to pick up instead, when it is known. */
+  conversation?: string;
   /** Short note shown in the log for the automatic start turn. */
   initialPromptLabel?: string;
   /** The opening prompt of another provider, for a chat switched before it went out. */
