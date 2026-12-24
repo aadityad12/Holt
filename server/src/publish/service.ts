@@ -18,16 +18,11 @@ import {
   type SessionStatus,
 } from "@holt/shared";
 import { textFingerprint, type AuditFn } from "../audit.js";
-import {
-  isSafeBranchName,
-  publishMaxSessionAgeHours,
-  publishOwnerUser,
-  type HoltConfig,
-} from "../config.js";
+import { publishMaxSessionAgeHours, publishOwnerUser, type HoltConfig } from "../config.js";
 import { redactText } from "../redact.js";
 import { auditClone, cleanAuditText, type CloneAudit } from "../workspaces/audit-clone.js";
 import { DEFAULT_CONTRIB_DIR } from "../workspaces/repo.js";
-import { readPublishBriefing, type PublishBriefing } from "./briefing.js";
+import { readPublishBriefing, safePublishBranch, type PublishBriefing } from "./briefing.js";
 import { type ClonePreview, type CloneInspector } from "./inspect.js";
 import type { OwnerctlRunner } from "./runner.js";
 import { checkPublishText } from "./text-check.js";
@@ -37,7 +32,6 @@ import { z } from "zod";
 const CLOCK_SKEW_MS = 60_000;
 const MAX_LISTED = 20;
 const MAX_REASON_CHARS = 300;
-const BRANCH_PATTERN = /^[A-Za-z0-9._/-]{1,200}$/;
 
 export interface PublishSessionInfo {
   id: string;
@@ -122,10 +116,6 @@ function plain(text: string, max = MAX_REASON_CHARS): string {
     .slice(0, max);
 }
 
-function safeBase(value: string | null): string | null {
-  return value !== null && BRANCH_PATTERN.test(value) && isSafeBranchName(value) ? value : null;
-}
-
 export class PublishService {
   private readonly now: () => number;
   private readonly audit: (dir: string, repo: string) => Promise<CloneAudit>;
@@ -192,7 +182,7 @@ export class PublishService {
     const briefing = await this.briefingOf(info.briefingDir, info.mode);
     const [findings, clone] = await Promise.all([
       this.findings(info.dir, info.repo),
-      this.options.inspector.preview(info.dir, safeBase(briefing.base)),
+      this.options.inspector.preview(info.dir, safePublishBranch(briefing.base)),
     ]);
     const blockers: string[] = [];
     if (this.ownerUser === "") {
@@ -204,7 +194,7 @@ export class PublishService {
     const { branch, base } = clone;
     if (branch === null) {
       blockers.push("The clone is on a detached HEAD. Check out your fix branch first.");
-    } else if (!BRANCH_PATTERN.test(branch) || !isSafeBranchName(branch)) {
+    } else if (safePublishBranch(branch) === null) {
       blockers.push("The branch name cannot be published. Rename the branch first.");
     } else if (branch === base || branch === clone.default_branch) {
       blockers.push(

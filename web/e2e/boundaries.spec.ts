@@ -242,6 +242,28 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
     await route.fulfill({ response, json: { session: { ...body.session, kind: "chat" } } });
   });
   const long = "x".repeat(300);
+  // The names of changed files are the agent's to choose.
+  await page.route(`**/api/sessions/${SESSION}/changes?*`, (route) =>
+    route.fulfill({
+      json: {
+        state: "ok",
+        files: [
+          {
+            id: "a".repeat(64),
+            version: "b".repeat(64),
+            path: `MARK-path ${PAYLOAD}${long}`,
+            old_path: null,
+            status: "A",
+            added: 1,
+            removed: 0,
+            binary: false,
+            link: false,
+            submodule: false,
+          },
+        ],
+      },
+    }),
+  );
   const events = [
     { type: "note", text: "MARK-note <script>window.__xss='note'</script>" },
     { type: "user_message", text: `MARK-mine\n${PAYLOAD}` },
@@ -293,6 +315,9 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
     ),
   ]);
   expect(Math.max(...widths)).toBe(390);
+  await page.getByRole("link", { name: "Changes (1)" }).click();
+  await expectInert(page, ["path"]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   expectQuiet(seen);
 });
 

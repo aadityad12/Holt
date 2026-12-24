@@ -1,0 +1,235 @@
+.changes-layout {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.changes-open > .chat-page {
+  flex: 1 1 0;
+}
+
+.changes-toggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.25rem;
+  padding-inline: 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+  color: var(--blue);
+  font-size: 0.8125rem;
+  text-decoration: none;
+}
+
+.changes-toggle:is(:hover, [aria-expanded="true"]) {
+  background: var(--blue-bg);
+}
+
+.changes-panel {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+  border-inline-start: 1px solid var(--line);
+}
+
+.changes-header,
+.changes-toolbar,
+.changes-file-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.85rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.changes-header {
+  min-height: 3.5rem;
+  justify-content: space-between;
+}
+
+.changes-header h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.changes-header a {
+  color: var(--blue);
+  padding-block: 0.35rem;
+}
+
+.changes-panel :is(button, select) {
+  font: inherit;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: 0.3rem;
+  padding: 0.25rem 0.45rem;
+}
+
+.changes-panel button:not(:disabled),
+.changes-panel summary {
+  cursor: pointer;
+}
+
+.changes-panel button:disabled {
+  color: var(--muted);
+}
+
+.changes-panel :focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+
+.changes-scroll {
+  flex: 1 1 auto;
+  overflow: auto;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+.changes-message {
+  margin: 0;
+  padding: 0.85rem;
+}
+
+.changes-files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.changes-file {
+  border-bottom: 1px solid var(--line);
+}
+
+.changes-file-row {
+  padding: 0.65rem 0.85rem;
+}
+
+.changes-file-row:hover {
+  background: var(--surface-alt);
+}
+
+.changes-file-path {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font:
+    0.825rem ui-monospace,
+    monospace;
+}
+
+.changes-file-status,
+.changes-counts,
+.changes-read {
+  margin-inline-start: 0.6rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.changes-read,
+.changes-added {
+  color: var(--green);
+}
+
+.changes-removed {
+  color: var(--red);
+}
+
+.changes-file-actions {
+  font-size: 0.85rem;
+  background: var(--surface-alt);
+}
+
+.changes-file-actions label {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.changes-code {
+  font:
+    0.8125rem/1.55 ui-monospace,
+    monospace;
+  tab-size: 4;
+}
+
+.changes-line {
+  display: grid;
+  grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr);
+}
+
+.changes-line code {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-inline-end: 0.5rem;
+}
+
+.changes-number {
+  color: var(--muted);
+  text-align: right;
+  padding-inline-end: 0.35em;
+  border-inline-end: 1px solid var(--line);
+  user-select: none;
+}
+
+.changes-sign {
+  text-align: center;
+  user-select: none;
+}
+
+.changes-line[data-kind="add"] {
+  background: var(--green-bg);
+}
+
+.changes-line[data-kind="remove"] {
+  background: var(--red-bg);
+}
+
+.changes-line[data-kind="add"] .changes-sign {
+  color: var(--green);
+}
+
+.changes-line[data-kind="remove"] .changes-sign {
+  color: var(--red);
+}
+
+.changes-line[data-kind="hunk"],
+.changes-line[data-kind="note"] {
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.changes-line :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) {
+  color: var(--blue);
+}
+.changes-line :is(.hljs-string, .hljs-regexp) {
+  color: var(--green);
+}
+.changes-line :is(.hljs-number, .hljs-literal, .hljs-type) {
+  color: var(--amber);
+}
+.changes-line :is(.hljs-title, .hljs-built_in) {
+  color: var(--blue);
+}
+.changes-line :is(.hljs-comment, .hljs-quote) {
+  color: var(--muted);
+  font-style: italic;
+}
+
+@media (max-width: 899px) {
+  .changes-open > .chat-page {
+    display: none;
+  }
+  .changes-panel {
+    border-inline-start: 0;
+  }
+  .changes-line {
+    grid-template-columns: 2.75em 2.75em 1em minmax(0, 1fr);
+  }
+}

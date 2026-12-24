@@ -24,6 +24,7 @@ import {
   postStopSession,
   UnauthorizedError,
 } from "../api.js";
+import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
 import { projectPagePath } from "../use-projects.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
@@ -159,6 +160,8 @@ export function ChatPage({
     agent: "starting",
     connection: "connecting",
   });
+  const hasClone = session?.repo != null || session?.project?.repo != null;
+  const changes = useChanges(sessionId, hasClone, session?.status, onUnauthorized);
   const [loadError, setLoadError] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(
     () => typeof window.matchMedia === "function" && window.matchMedia(BRIEFING_BESIDE).matches,
@@ -327,7 +330,7 @@ export function ChatPage({
           providers: catalog.providers,
         };
 
-  return (
+  const page = (
     <div className="chat-page">
       <header className="chat-header">
         <Link to="/work" className="chat-icon-btn" aria-label="Back to work">
@@ -389,14 +392,24 @@ export function ChatPage({
             className="chat-icon-btn"
             aria-label="Briefing"
             title="Briefing"
-            aria-expanded={briefingOpen}
+            aria-expanded={briefingOpen && !changes.open}
             aria-controls="chat-briefing"
             disabled={session === null}
-            onClick={() => setBriefingOpen((open) => !open)}
+            onClick={() => {
+              if (changes.open) {
+                navigate(changes.to);
+                setBriefingOpen(true);
+              } else setBriefingOpen((open) => !open);
+            }}
           >
             <BriefingIcon />
           </button>
         )}
+        {hasClone ? (
+          <Link className="changes-toggle" to={changes.to} aria-expanded={changes.open}>
+            Changes{changes.files === null ? "" : ` (${changes.files.length})`}
+          </Link>
+        ) : null}
         <div className="chat-menu" ref={menu}>
           <button
             type="button"
@@ -642,9 +655,10 @@ export function ChatPage({
           }
           onStatus={load}
           onLiveState={setLiveState}
+          onTurnFinished={changes.reload}
           onUnauthorized={onUnauthorized}
         />
-        {session !== null && session.slug !== null && briefingOpen ? (
+        {session !== null && session.slug !== null && briefingOpen && !changes.open ? (
           <>
             <div
               className="chat-briefing-backdrop"
@@ -795,6 +809,14 @@ export function ChatPage({
         <Modal title="Owner shell" wide onClose={() => setSheet(null)}>
           <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
         </Modal>
+      ) : null}
+    </div>
+  );
+  return (
+    <div className={changes.open ? "changes-layout changes-open" : "changes-layout"}>
+      {page}
+      {changes.open ? (
+        <ChangesPanel id={sessionId} changes={changes} onUnauthorized={onUnauthorized} />
       ) : null}
     </div>
   );

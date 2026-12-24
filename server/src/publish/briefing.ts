@@ -4,8 +4,10 @@
  * folder is Holt's own copy, which `agent` can read and cannot write.
  */
 import { join } from "node:path";
+import { isSafeBranchName } from "../config.js";
 import { readBoundedFile } from "../scout/dashboard-file.js";
 
+const BRANCH_PATTERN = /^[A-Za-z0-9._/-]{1,200}$/;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_FACTS = 50;
 const MAX_FACT_CHARS = 1000;
@@ -43,6 +45,16 @@ async function readObject(dir: string, name: string): Promise<Record<string, unk
 
 function text(value: unknown, max: number): string | null {
   return typeof value === "string" && value.length <= max && !value.includes("\0") ? value : null;
+}
+
+export function safePublishBranch(value: string | null): string | null {
+  return value !== null && BRANCH_PATTERN.test(value) && isSafeBranchName(value) ? value : null;
+}
+
+/** The comparison base a draft pick explicitly names, if any. */
+export async function readPublishBase(briefingDir: string): Promise<string | null> {
+  const pr = await readObject(briefingDir, "pr.json");
+  return safePublishBranch(text(pr["base"], 200));
 }
 
 export async function readPublishBriefing(

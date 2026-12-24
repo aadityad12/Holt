@@ -1259,6 +1259,27 @@ active and runs as `agent`.
 The sessions' audit rows (`target` is the session id) are in
 [What is recorded](#what-is-recorded).
 
+### Reading changes in a chat
+
+Open **Changes** in a pick or repository project's chat. Its link opens the
+reader beside the chat on a wide screen and on its own on a phone. The reader
+works with paused and ended chats while their clone is still there. **Everything**
+compares the working files with the merge base of the pick's named base branch
+or the clone's default branch.
+**Not committed yet** compares them with HEAD. Both include staged and unstaged
+changes as a combined result, plus untracked files that Git does not ignore.
+Refresh reads the current files without closing open diffs. A finished turn also
+refreshes the list. Read marks are stored on the browser and reset when the
+file's changes differ.
+
+`GET /api/sessions/:id/changes` requires the owner session and uses
+`agentctl changes` as `agent`. Changes shows link targets as text and submodule
+references as entries. It compares up to 4,000 changed files and captures up to
+512 MiB of changed working data for one comparison. It can display
+files up to 256 KiB and patches up to 768 KiB, each with up to 12,000 lines.
+An upgrade adding or changing this command needs `deploy/provision.sh` to
+install the matching `agentctl` before restarting Holt.
+
 ### Clean up
 
 `POST /api/sessions/:id/cleanup` needs a signed-in browser, the same Origin

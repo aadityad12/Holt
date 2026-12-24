@@ -49,6 +49,8 @@ Subcommands:
                                     no_new_privs set first)
     export-transcript <id8>         stream <id8>.raw to stdout; exit 3 if absent
     delete-transcript <id8>         unlink <id8>.raw (fine when it is gone)
+    changes <dir> <scope> [<id> <view>]
+                                    print the clone's changes as JSON
     publish-preview <dir> [<base>]  print, as JSON, what Publish would send from
                                     that clone: branch, commits and diff
                                     against origin's base branch. Reads only
@@ -110,6 +112,7 @@ USAGE = (
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
+    "agentctl changes <dir> <scope> [<file id> <view>] | "
     "agentctl publish-record <dir> <owner/repo> <login> <branch> <head> | "
     "agentctl usage-read <id8> <cursor>"
 )
@@ -274,6 +277,10 @@ class Failure(Exception):
     """The command could not be carried out. The message is printed."""
 
 
+class CloneMissing(Failure):
+    """The recorded clone is no longer available."""
+
+
 def git_env(home: str | None = None, offline: bool = False) -> dict[str, str]:
     """The whole environment of a git command: nothing is inherited.
 
@@ -306,6 +313,8 @@ def run_command(
     offline: bool = False,
     pass_fds: tuple[int, ...] = (),
     env: dict[str, str] | None = None,
+    stdin_file=None,
+    preserve_newlines: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Runs one argument list, never through a shell, in the working folder.
 
@@ -318,11 +327,9 @@ def run_command(
         env=git_env(home, offline) if env is None else env,
         cwd=".",
         pass_fds=pass_fds,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_file is None else stdin_file,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        encoding="utf-8",
-        errors="replace",
     )
     previous = signal.signal(signal.SIGTERM, lambda _signum, _frame: process.terminate())
     try:
@@ -338,7 +345,12 @@ def run_command(
             raise Failure("the command did not finish in time") from error
     finally:
         signal.signal(signal.SIGTERM, previous)
-    return subprocess.CompletedProcess(argv, process.returncode, out, err)
+
+    def decode(data: bytes) -> str:
+        text = data.decode("utf-8", "replace")
+        return text if preserve_newlines else text.replace("\r\n", "\n").replace("\r", "\n")
+
+    return subprocess.CompletedProcess(argv, process.returncode, decode(out), decode(err))
 
 
 def fail(message: str) -> int:
@@ -867,7 +879,8 @@ class Clone:
     """
 
     def __init__(
-        self, path: str, work_fd: int, shadow: str, pinned: tuple[int, ...], home: str, runner
+        self, path: str, work_fd: int, shadow: str, pinned: tuple[int, ...], home: str, runner,
+        *, preserve_newlines: bool = False
     ) -> None:
         self.path = path
         self.work_fd = work_fd
@@ -875,19 +888,21 @@ class Clone:
         self.pinned = pinned
         self.home = home
         self.runner = runner
+        self.preserve_newlines = preserve_newlines
         # Set by dirty() when a submodule is in a merge conflict, and so was not
         # set aside: git status must not run then, as it would open its config.
         self.unsafe_to_status = False
         self._porcelain = ""
 
     def run(
-        self, *args: str, accept: tuple[int, ...] = (0,), config: tuple[str, ...] = ()
+        self, *args: str, accept: tuple[int, ...] = (0,), config: tuple[str, ...] = (), stdin_file=None
     ) -> subprocess.CompletedProcess[str]:
         """`config` holds more `name=value` settings; `args` starts with the command."""
         argv = [
             GIT,
             *STATUS_SETTINGS,
             *[word for setting in config for word in ("-c", setting)],
+            "--no-pager",
             "--no-optional-locks",
             f"--git-dir={self.shadow}",
             "--work-tree=.",
@@ -900,6 +915,8 @@ class Clone:
                 home=self.home,
                 offline=True,
                 pass_fds=self.pinned,
+                **({} if stdin_file is None else {"stdin_file": stdin_file}),
+                **({"preserve_newlines": True} if self.preserve_newlines else {}),
             )
         if result.returncode not in accept:
             sys.stderr.write(result.stderr or "")
@@ -1410,7 +1427,7 @@ def session_directory(root: str, path: str) -> str:
         raise ArgumentError("bad directory")
     root_fd = open_directory(root, root)
     if root_fd is None:
-        raise Failure(f"{root} does not exist (run deploy/provision.sh)")
+        raise CloneMissing(f"{root} does not exist (run deploy/provision.sh)")
     held = [root_fd]
     try:
         walked = root
@@ -1418,7 +1435,7 @@ def session_directory(root: str, path: str) -> str:
             walked = os.path.join(walked, part)
             fd = open_directory(walked, part, held[-1])
             if fd is None:
-                raise Failure(f"{walked} does not exist")
+                raise CloneMissing(f"{walked} does not exist")
             held.append(fd)
         resolved = os.readlink(f"/proc/self/fd/{held[-1]}")
     finally:
@@ -1954,6 +1971,26 @@ def preview_clone(path: str, clone_fd: int, git_fd: int, base: str | None, home:
         return answer
 
 
+@contextlib.contextmanager
+def inspection_directory(root: str, path: str):
+    directory = session_directory(root, path)
+    with held_directory(directory, directory) as clone_fd:
+        if clone_fd is None:
+            raise CloneMissing(f"{directory} does not exist")
+        missing = f"{directory} has no real .git directory"
+        try:
+            git_fd = open_directory(directory, ".git", clone_fd)
+        except Failure as error:
+            raise CloneMissing(missing) from error
+        if git_fd is None:
+            raise CloneMissing(missing)
+        try:
+            with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
+                yield directory, clone_fd, git_fd, home
+        finally:
+            os.close(git_fd)
+
+
 def cmd_publish_preview(args: list[str], runner, root: str) -> int:
     if len(args) not in (1, 2):
         return fail("publish-preview takes <dir> [<base>]")
@@ -1961,24 +1998,327 @@ def cmd_publish_preview(args: list[str], runner, root: str) -> int:
     if base is not None and (len(base) > 200 or not safe_switch_branch(base)):
         return fail("bad base branch name")
     try:
-        directory = session_directory(root, args[0])
+        with inspection_directory(root, args[0]) as (directory, clone_fd, git_fd, home):
+            answer = preview_clone(directory, clone_fd, git_fd, base, home, runner)
     except ArgumentError as error:
         return fail(str(error))
-    with held_directory(directory, directory) as clone_fd:
-        if clone_fd is None:
-            raise Failure(f"{directory} does not exist")
-        missing = f"{directory} has no real .git directory"
+    print(json.dumps(answer))
+    return 0
+
+
+# --- changes ------------------------------------------------------------------
+
+MAX_CHANGE_BLOB = 256 * 1024
+MAX_CHANGE_PATCH = 768 * 1024
+MAX_CHANGE_LINES = 12_000
+MAX_CHANGE_FILES = 4000
+MAX_CHANGE_SNAPSHOT = 512 * 1024 * 1024
+CHANGE_DIFF = (
+    "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames",
+    "-l1000", "--ignore-submodules=none", "--submodule=short",
+)
+INDEX_STAT = re.compile(
+    r"  ctime: (\d+):(\d+)\n  mtime: (\d+):(\d+)\n"
+    r"  dev: \d+\tino: \d+\n  uid: \d+\tgid: \d+\n  size: (\d+)\tflags: [0-9a-f]+\n"
+)
+
+
+def change_path(path: str) -> list[str]:
+    parts = path.split("/")
+    if "\0" in path or "\ufffd" in path or any(
+        part.lower() in ("", ".", "..", ".git") for part in parts
+    ):
+        raise Failure("git reported a path that cannot be read safely")
+    return parts
+
+
+@contextlib.contextmanager
+def change_entry(clone_fd: int, path: str):
+    """Pin each ancestor and the final inode. Read a symlink through its own fd."""
+    parts = change_path(path)
+    fd = os.dup(clone_fd)
+    try:
         try:
-            git_fd = open_directory(directory, ".git", clone_fd)
-        except Failure as error:
-            raise Failure(missing) from error
-        if git_fd is None:
-            raise Failure(missing)
+            for part in parts[:-1]:
+                child = os.open(part, DIRECTORY_FLAGS, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            child = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=fd)
+        except (FileNotFoundError, NotADirectoryError):
+            yield None
+            return
         try:
-            with tempfile.TemporaryDirectory(prefix="agentctl-home-") as home:
-                answer = preview_clone(directory, clone_fd, git_fd, base, home, runner)
+            yield child
         finally:
-            os.close(git_fd)
+            os.close(child)
+    finally:
+        os.close(fd)
+
+
+def change_index(clone: Clone) -> dict:
+    entries = {}
+    listing = clone.run("ls-files", "--stage", "--debug", "-z").stdout
+    offset = 0
+    while offset < len(listing):
+        end = listing.index("\0", offset)
+        header, path = listing[offset:end].split("\t", 1)
+        mode, oid, stage = header.split()
+        details = INDEX_STAT.match(listing, end + 1)
+        if details is None:
+            raise Failure("could not read index metadata")
+        offset = details.end()
+        change_path(path)
+        if path not in entries or stage in ("0", "2"):
+            entries[path] = (mode, oid, stage, tuple(map(int, details.groups())))
+    return entries
+
+
+def change_snapshot(
+    clone: Clone, source: Clone, scratch: str, previous_index: int, filemode: bool, symlinks: bool
+) -> str:
+    """Build a tree from index paths and non-ignored untracked paths. Git never
+    opens a working file to populate it. Unchanged index entries reuse their blob.
+    """
+    indexed = change_index(source)
+    others = source.run("ls-files", "--others", "--exclude-standard", "-z").stdout
+    # git lists embedded repositories with a trailing slash. Leave them closed.
+    paths = indexed.keys() | {path for path in others.split("\0") if path and not path.endswith("/")}
+    entries = []
+    writes = []
+    copied = 0
+    for path in sorted(paths):
+        prior = indexed.get(path)
+        if prior is not None and prior[0] == "160000":
+            entries.append((prior[0], prior[1], path))
+            continue
+        with change_entry(source.work_fd, path) as fd:
+            if fd is None:
+                continue
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode):
+                mode = "100755" if info.st_mode & stat.S_IXUSR and filemode else "100644"
+                if prior is not None and not filemode and prior[0] == "100755":
+                    mode = "100755"
+                if prior is not None and not symlinks and prior[0] == "120000":
+                    mode = "120000"
+                if prior is not None and prior[2] == "0" and mode == prior[0]:
+                    csec, cnsec, msec, mnsec, size = prior[3]
+                    if (
+                        info.st_size == size
+                        and info.st_ctime_ns == csec * 10**9 + cnsec
+                        and info.st_mtime_ns == msec * 10**9 + mnsec
+                        and info.st_mtime_ns < previous_index
+                    ):
+                        entries.append((mode, prior[1], path))
+                        continue
+            elif stat.S_ISLNK(info.st_mode):
+                mode = "120000"
+            elif stat.S_ISDIR(info.st_mode):
+                continue
+            else:
+                raise Failure("a changed path is neither a regular file nor a link")
+            name = os.path.join(scratch, str(len(writes)))
+            with open(name, "xb") as target:
+                if stat.S_ISLNK(info.st_mode):
+                    data = os.fsencode(os.readlink("", dir_fd=fd))
+                    target.write(data)
+                    copied += len(data)
+                else:
+                    with open(f"/proc/self/fd/{fd}", "rb") as content:
+                        while data := content.read(COPY_CHUNK_BYTES):
+                            copied += len(data)
+                            if copied > MAX_CHANGE_SNAPSHOT:
+                                raise Failure("the changed files are too large to compare")
+                            target.write(data)
+            writes.append((name, mode, path))
+    for start in range(0, len(writes), PATHS_PER_COMMAND):
+        batch = writes[start : start + PATHS_PER_COMMAND]
+        hashes = clone.run("hash-object", "-w", "--no-filters", "--", *(row[0] for row in batch))
+        for (_, mode, path), oid in zip(batch, hashes.stdout.splitlines(), strict=True):
+            entries.append((mode, oid, path))
+    index = os.path.join(clone.shadow, "index")
+    if os.path.exists(index):
+        os.unlink(index)
+    with tempfile.TemporaryFile() as records:
+        for mode, oid, path in entries:
+            records.write(f"{mode} {oid}\t{path}\0".encode())
+        records.seek(0)
+        clone.run("update-index", "-z", "--index-info", stdin_file=records)
+    return clone.run("write-tree", "--missing-ok").stdout.strip()
+
+
+def change_base(clone: Clone, scope: str, head: str | None, named: str | None) -> str | None:
+    if head is None:
+        return clone.run("mktree").stdout.strip()
+    if scope == "uncommitted":
+        return head
+    if named is not None:
+        refs = [f"refs/remotes/origin/{named}"]
+    else:
+        default = clone.default_branch()
+        refs = ([f"refs/remotes/origin/{default}"] if default else []) + [
+            "refs/heads/main", "refs/heads/master"
+        ]
+    for ref in refs:
+        found = clone.run("rev-parse", "--verify", "--quiet", ref, accept=(0, 1))
+        if found.returncode == 0:
+            base = clone.run("merge-base", head, found.stdout.strip(), accept=(0, 1))
+            return base.stdout.strip() if base.returncode == 0 else None
+    return None
+
+
+def change_files(clone: Clone, base: str, tree: str, counts: bool) -> dict:
+    result = clone.run(
+        "diff", *CHANGE_DIFF, "--raw", *(("--numstat",) if counts else ()),
+        "--no-abbrev", "-z", base, tree, "--",
+    )
+    fields = iter(result.stdout.split("\0"))
+    files = {}
+    by_path = {}
+    for field in fields:
+        if not field:
+            break
+        if field.startswith(":"):
+            old_mode, new_mode, old_oid, new_oid, status = field[1:].split()
+            old = next(fields)
+            path = next(fields) if status.startswith(("R", "C")) else old
+            change_path(path)
+            change_path(old)
+            identifier = hashlib.sha256(path.encode()).hexdigest()
+            version = hashlib.sha256(f"{field}\0{old}\0{path}".encode()).hexdigest()
+            entry = {
+                "id": identifier,
+                "version": version,
+                "path": path,
+                "old_path": old if old != path else None,
+                "status": status[0],
+                "added": 0,
+                "removed": 0,
+                "binary": False,
+                "link": "120000" in (old_mode, new_mode),
+                "submodule": "160000" in (old_mode, new_mode),
+            }
+            files[identifier] = (entry, old_oid, new_oid)
+            by_path[path] = entry
+            if len(files) > MAX_CHANGE_FILES:
+                raise Failure("too many files to read in Changes")
+        else:
+            added, removed, path = field.split("\t", 2)
+            if not path:
+                next(fields)
+                path = next(fields)
+            entry = by_path[path]
+            entry.update(
+                added=0 if added == "-" else int(added),
+                removed=0 if removed == "-" else int(removed),
+                binary=added == "-",
+            )
+    return files
+
+
+def change_detail(clone: Clone, base: str, tree: str, picked, whole: bool, scratch: str) -> dict:
+    entry, old_oid, new_oid = picked
+    answer = {"version": entry["version"], "state": "ok", "patch": "", "text": None}
+    if entry["submodule"]:
+        return {**answer, "state": "binary"}
+    oids = {oid for oid in (old_oid, new_oid) if oid.strip("0")}
+    if any(int(clone.run("cat-file", "-s", oid).stdout) > MAX_CHANGE_BLOB for oid in oids):
+        return {**answer, "state": "too_large"}
+    paths = [entry["path"]]
+    if entry["old_path"] is not None:
+        paths.append(entry["old_path"])
+    target = os.path.join(scratch, "patch")
+    clone.run(
+        "diff", *CHANGE_DIFF, "--patch", f"--output={target}", base, tree, "--",
+        *(f":(literal){path}" for path in paths),
+    )
+    patch, cut = read_capped(target, MAX_CHANGE_PATCH)
+    if cut or patch.count("\n") > MAX_CHANGE_LINES:
+        return {**answer, "state": "too_large"}
+    if any(line.startswith("Binary files ") and line.endswith(" differ") for line in patch.split("\n")):
+        return {**answer, "state": "binary"}
+    answer["patch"] = patch
+    if whole:
+        oid = new_oid if new_oid.strip("0") else old_oid
+        content = clone.run("cat-file", "blob", oid).stdout
+        if content.count("\n") > MAX_CHANGE_LINES:
+            return {**answer, "state": "too_large", "patch": ""}
+        answer["text"] = content
+    return answer
+
+
+def inspect_changes(
+    directory: str, clone_fd: int, git_fd: int, home: str, runner,
+    scope: str, identifier: str | None, whole: bool, named_base: str | None,
+) -> dict:
+    git_dir = os.path.join(directory, ".git")
+    settings = read_settings(git_fd, git_dir)
+    storage = dict(settings)
+    filemode = git_bool(storage.get("core.filemode")) is not False
+    symlinks = git_bool(storage.get("core.symlinks")) is not False
+    with shadow_git_dir(git_fd, git_dir, settings) as (shadow, pinned):
+        # Attributes and grafts from the original info directory have no place in
+        # a review. The original objects are read through an alternate. New blobs
+        # and the tree only exist in this temporary git directory.
+        info = os.path.join(shadow, "info")
+        if os.path.islink(info):
+            os.unlink(info)
+        os.mkdir(info)
+        with held_directory(os.path.join(git_dir, "info"), "info", git_fd) as info_fd:
+            if info_fd is not None:
+                copy_git_file(
+                    info_fd, os.path.join(git_dir, "info"), "exclude",
+                    os.path.join(info, "exclude"), MAX_CONFIG_BYTES,
+                )
+        objects = os.path.join(shadow, "objects")
+        alternate = os.readlink(objects)
+        os.unlink(objects)
+        os.makedirs(os.path.join(objects, "info"))
+        with open(os.path.join(objects, "info", "alternates"), "w", encoding="ascii") as file:
+            file.write(alternate + "\n")
+        source = Clone(directory, clone_fd, shadow, pinned, home, runner, preserve_newlines=True)
+        with tempfile.TemporaryDirectory(prefix="agentctl-changes-") as scratch:
+            with held_directory(scratch, scratch) as scratch_fd:
+                clone = Clone(directory, scratch_fd, shadow, pinned, home, runner, preserve_newlines=True)
+                base = change_base(clone, scope, clone.head(), named_base)
+                if base is None:
+                    return {"state": "base_missing"}
+                index = os.path.join(shadow, "index")
+                stamp = os.stat(index).st_mtime_ns if os.path.exists(index) else 0
+                tree = change_snapshot(clone, source, scratch, stamp, filemode, symlinks)
+                files = change_files(clone, base, tree, counts=identifier is None)
+                if identifier is None:
+                    return {"state": "ok", "files": [entry[0] for entry in files.values()]}
+                picked = files.get(identifier)
+                if picked is None:
+                    return {"state": "file_missing"}
+                return change_detail(clone, base, tree, picked, whole, scratch)
+
+
+def cmd_changes(args: list[str], runner, root: str) -> int:
+    named_base = None
+    if len(args) >= 3 and args[2].startswith("--base="):
+        named_base = args[2].removeprefix("--base=")
+        if len(named_base) > 200 or not safe_switch_branch(named_base):
+            return fail("bad base branch name")
+        args = args[:2] + args[3:]
+    if len(args) not in (2, 4) or args[1] not in ("everything", "uncommitted"):
+        return fail("changes takes <dir> <everything|uncommitted> [<file id> <diff|whole>]")
+    identifier = args[2] if len(args) == 4 else None
+    whole = len(args) == 4 and args[3] == "whole"
+    if identifier is not None and (
+        not re.fullmatch("[0-9a-f]{64}", identifier) or args[3] not in ("diff", "whole")
+    ):
+        return fail("bad file request")
+    try:
+        with inspection_directory(root, args[0]) as (directory, clone_fd, git_fd, home):
+            answer = inspect_changes(
+                directory, clone_fd, git_fd, home, runner, args[1], identifier, whole, named_base
+            )
+    except ArgumentError as error:
+        return fail(str(error))
+    except CloneMissing:
+        answer = {"state": "clone_missing"}
     print(json.dumps(answer))
     return 0
 
@@ -2774,6 +3114,7 @@ COMMANDS = {
     "delete-transcript": cmd_delete_transcript,
     "switch-default": cmd_switch_default,
     "publish-preview": cmd_publish_preview,
+    "changes": cmd_changes,
     "publish-record": cmd_publish_record,
     "usage-read": cmd_usage_read,
 }
