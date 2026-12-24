@@ -199,7 +199,7 @@ export function judge(
     const day = new Date(claim.createdAt).toISOString().slice(0, 10);
     return {
       state: "maybe",
-      reason: `${name(claim.author?.login)} asked to work on it on ${day}.`,
+      reason: `${name(claim.author?.login)} said on ${day} that they want to work on it.`,
       url: page,
     };
   }
