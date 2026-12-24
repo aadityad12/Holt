@@ -214,7 +214,9 @@ export function repoModesOf(data: {
   const modes = new Map<string, unknown[]>();
   const add = (repo: string, mode: unknown): void => {
     const name = repo.toLowerCase();
-    modes.set(name, [...(modes.get(name) ?? []), mode]);
+    const existing = modes.get(name);
+    if (existing === undefined) modes.set(name, [mode]);
+    else existing.push(mode);
   };
   for (const entry of data.projects?.repos ?? []) {
     if (isRecord(entry) && typeof entry["repo"] === "string") add(entry["repo"], entry["ai_mode"]);
