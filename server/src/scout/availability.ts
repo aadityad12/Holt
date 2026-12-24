@@ -36,6 +36,9 @@ const CLAIM = [
   /\bi(?:'ll| will| can) (?:work on|take|tackle|pick|fix) (?:this|it)\b/i,
   /\bi(?:'m| am) (?:currently |already )?(?:working on|taking|looking into fixing)\b/i,
   /\b(?:can|could|may) i (?:please )?(?:work on|take|tackle|pick|be assigned|get assigned)\b/i,
+  /\bbefore i open (?:a |the )?(?:pull request|pr)\b/i,
+  /\bi(?:'m| am) (?:going|planning) to (?:open|submit) (?:a |the )?(?:pull request|pr)\b/i,
+  /\bi(?:'ll| will) (?:open|submit) (?:a |the )?(?:pull request|pr)\b/i,
   /\bassign (?:this |it |the issue )?(?:to )?me\b/i,
   /^\s*[./]?(?:take|assign)\s*$/im,
 ];
@@ -45,7 +48,11 @@ const pull = z.object({
   number: z.number().int().positive(),
   state: z.string(),
   author: actor,
-  repository: z.object({ nameWithOwner: z.string() }),
+  repository: z.object({
+    nameWithOwner: z.string().regex(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/),
+    isFork: z.boolean().optional(),
+    parent: z.object({ nameWithOwner: z.string() }).nullable().optional(),
+  }),
 });
 const issueSchema = z.object({
   state: z.string(),
@@ -83,10 +90,11 @@ const ownerSchema = z.object({
   name: z.string().nullable(),
 });
 
-const PULL = "number state author { login } repository { nameWithOwner }";
+const PULL =
+  "number state author { login } repository { nameWithOwner isFork parent { nameWithOwner } }";
 const ISSUE = `state stateReason
   assignees(first: 10) { nodes { login } }
-  comments(last: 30) { nodes { author { login __typename } createdAt bodyText } }
+  comments(last: 30) { nodes { author { login __typename } createdAt bodyText: body } }
   closedByPullRequestsReferences(first: 10, includeClosedPrs: true) { nodes { ${PULL} } }
   timelineItems(last: 50, itemTypes: [CROSS_REFERENCED_EVENT]) {
     nodes { ... on CrossReferencedEvent { willCloseTarget source { ... on PullRequest { ${PULL} } } } }
@@ -110,6 +118,7 @@ export function judge(
   issue: Issue,
   owner: string,
   now: number,
+  parent?: string,
 ): Found {
   const page = `https://github.com/${repo}/issues/${number}`;
   if (issue.state !== "OPEN") {
@@ -124,7 +133,12 @@ export function judge(
     return { state: "taken", reason: `The issue was closed${why}.`, url: page };
   }
   const here = (found: Pull): boolean => same(found.repository.nameWithOwner, repo);
-  const link = (found: Pull): string => `https://github.com/${repo}/pull/${found.number}`;
+  const link = (found: Pull): string =>
+    `https://github.com/${found.repository.nameWithOwner}/pull/${found.number}`;
+  const relatedFork = (found: Pull): boolean =>
+    found.repository.isFork === true &&
+    (same(found.repository.parent?.nameWithOwner, repo) ||
+      (parent !== undefined && same(found.repository.parent?.nameWithOwner, parent)));
   const theirs = (found: Pull): boolean => here(found) && !same(found.author?.login, owner);
   const mentions = issue.timelineItems.nodes.flatMap((node) => {
     const parsed = pull.safeParse(node.source);
@@ -154,7 +168,12 @@ export function judge(
       url: link(merged),
     };
   }
-  const mention = mentions.find((found) => theirs(found.pull) && found.pull.state === "OPEN")?.pull;
+  const mention = mentions.find(
+    (found) =>
+      (here(found.pull) || relatedFork(found.pull)) &&
+      !same(found.pull.author?.login, owner) &&
+      found.pull.state === "OPEN",
+  )?.pull;
   if (mention !== undefined) {
     return {
       state: "maybe",
@@ -167,7 +186,14 @@ export function judge(
       author?.__typename !== "Bot" &&
       !same(author?.login, owner) &&
       now - Date.parse(createdAt) < CLAIM_MAX_AGE_MS &&
-      CLAIM.some((pattern) => pattern.test(bodyText.slice(0, 4000))),
+      CLAIM.some((pattern) =>
+        pattern.test(
+          bodyText
+            .slice(0, 4000)
+            .replace(/```[\s\S]*?(?:```|$)/g, "")
+            .replace(/^\s*>.*$|"[^"\n]*"/gm, ""),
+        ),
+      ),
   );
   if (claim !== undefined) {
     const day = new Date(claim.createdAt).toISOString().slice(0, 10);
@@ -288,7 +314,7 @@ export class IssueAvailability {
       variables[`n${index}`] = Number(part[3]);
       declared.push(`$o${index}: String!, $r${index}: String!, $n${index}: Int!`);
       fields.push(
-        `i${index}: repository(owner: $o${index}, name: $r${index}) { issue(number: $n${index}) { ${ISSUE} } }`,
+        `i${index}: repository(owner: $o${index}, name: $r${index}) { parent { nameWithOwner } issue(number: $n${index}) { ${ISSUE} } }`,
       );
     });
     if (known && !same(this.owner?.login, login)) {
@@ -317,14 +343,15 @@ export class IssueAvailability {
     keys.forEach((key, index) => {
       const part = parts[index];
       if (part == null) return this.keep(this.unknown(key, "This is not a GitHub issue."));
-      const holder = answer.data?.[`i${index}`] as { issue?: unknown } | null | undefined;
+      const holder = answer.data?.[`i${index}`] as
+        { issue?: unknown; parent?: { nameWithOwner?: string } | null } | null | undefined;
       const gone = answer.errors?.some(
         ({ type, path }) => type === "NOT_FOUND" && path?.join("/") === `i${index}/issue`,
       );
       const issue = issueSchema.safeParse(holder?.issue);
       const repo = `${part[1]!}/${part[2]!}`;
       const found: Found | undefined = issue.success
-        ? judge(repo, Number(part[3]), issue.data, login, this.now())
+        ? judge(repo, Number(part[3]), issue.data, login, this.now(), holder?.parent?.nameWithOwner)
         : gone === true
           ? { state: "taken", reason: "The issue is no longer in this repository.", url: null }
           : undefined;

@@ -492,12 +492,12 @@ GitHub over 2 MiB is refused and the cached runs stay. `GET /api/scout`,
 The scout data is hours old, so Holt asks GitHub itself whether the issue of a
 pick is still free, with the `github-read` token and GraphQL:
 
-| State     | When                                                                                                          |
-| --------- | ------------------------------------------------------------------------------------------------------------- |
-| `taken`   | the issue is closed, gone or assigned to someone else, or someone else has an open pull request that fixes it |
-| `maybe`   | a fix was merged, an open pull request mentions it, or someone recently asked to work on it                   |
-| `free`    | none of these                                                                                                 |
-| `unknown` | GitHub could not be asked                                                                                     |
+| State     | When                                                                                                                            |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `taken`   | the issue is closed, gone or assigned to someone else, or someone else has an open pull request that fixes it                   |
+| `maybe`   | a fix was merged, an open pull request in the repository or a related fork mentions it, or someone recently asked to work on it |
+| `free`    | none of these                                                                                                                   |
+| `unknown` | GitHub could not be asked                                                                                                       |
 
 `GET /api/scout/availability` checks the picks (at most 100), and `?slug=` one
 item. Its answers are at most 10 minutes old. Picks shows a `taken` one under "No
