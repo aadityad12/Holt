@@ -22,7 +22,7 @@ export const BACKUP_DIR_NAME = "backups";
 /** How many backups `backup` keeps. The oldest beyond this are removed. */
 export const BACKUPS_KEPT = 7;
 
-const BACKUP_NAME = /^holt-\d{8}T\d{6}Z\.db$/;
+const BACKUP_NAME = /^holt-\d{8}T\d{6}\.\d{3}Z\.db$/;
 /**
  * What a backup or a restore leaves behind when it is cut off: a copy not yet in
  * place. Each cleans up only its own, as a restore makes a backup while its copy waits.
@@ -32,13 +32,13 @@ type TempKind = keyof typeof TEMP_NAME;
 const FILE_MODE = 0o600;
 const DIR_MODE = 0o700;
 
-/** `holt-20261224T153000Z.db`: sorts by time, and says it is UTC. */
+/**
+ * `holt-20261224T153000.123Z.db`: sorts by time and says it is UTC. The
+ * milliseconds let a restore back up the database it replaces in the same
+ * second as the backup it restores was made.
+ */
 export function backupName(now: Date): string {
-  const stamp = now
-    .toISOString()
-    .replace(/[-:]/g, "")
-    .replace(/\.\d{3}Z$/, "Z");
-  return `holt-${stamp}.db`;
+  return `holt-${now.toISOString().replace(/[-:]/g, "")}.db`;
 }
 
 function isMissing(error: unknown): boolean {
@@ -145,7 +145,7 @@ export async function backupDatabase(dataDir: string, now: Date): Promise<string
   removeLeftovers(dir, "backup");
   const target = join(dir, backupName(now));
   if (lstatSync(target, { throwIfNoEntry: false }) !== undefined) {
-    throw new Error(`${target} already exists: wait a second and run it again`);
+    throw new Error(`${target} already exists: run it again`);
   }
   const temp = join(dir, tempName("backup"));
   // Made here with mode 0600, so the copy is never readable by anyone else, whatever the umask.

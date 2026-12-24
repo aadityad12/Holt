@@ -71,12 +71,12 @@ describe("holt-admin backup", () => {
   it("copies the database into backups/, 0600 in a 0700 folder, and prints only its path", async () => {
     const { root, env } = await migratedRoot();
     const result = await run(["backup"], env);
-    const path = join(root, "backups", "holt-20261224T153000Z.db");
+    const path = join(root, "backups", "holt-20261224T153000.000Z.db");
     expect(result).toEqual({ code: 0, stdout: `${path}\n`, stderr: "" });
     expect(mode(join(root, "backups"))).toBe(0o700);
     expect(mode(path)).toBe(0o600);
     expect(markers(path)).toEqual(["before"]);
-    expect(readdirSync(join(root, "backups"))).toEqual(["holt-20261224T153000Z.db"]);
+    expect(readdirSync(join(root, "backups"))).toEqual(["holt-20261224T153000.000Z.db"]);
   });
 
   it("includes what is only in the write-ahead log of a database that is open", async () => {
@@ -100,19 +100,19 @@ describe("holt-admin backup", () => {
       expect((await run(["backup"], env, { now })).code).toBe(0);
     }
     expect(readdirSync(join(root, "backups"))).toEqual(
-      [3, 4, 5, 6, 7, 8, 9].map((day) => `holt-2026120${day}T030000Z.db`),
+      [3, 4, 5, 6, 7, 8, 9].map((day) => `holt-2026120${day}T030000.000Z.db`),
     );
   });
 
-  it("leaves a backup of the same second alone and keeps nothing half-written", async () => {
+  it("leaves a backup of the same moment alone and keeps nothing half-written", async () => {
     const { root, env } = await migratedRoot();
     expect((await run(["backup"], env)).code).toBe(0);
     addMarker(root, "after");
     const again = await run(["backup"], env);
     expect(again.code).toBe(1);
     expect(again.stderr).toContain("already exists");
-    expect(readdirSync(join(root, "backups"))).toEqual(["holt-20261224T153000Z.db"]);
-    expect(markers(join(root, "backups", "holt-20261224T153000Z.db"))).toEqual(["before"]);
+    expect(readdirSync(join(root, "backups"))).toEqual(["holt-20261224T153000.000Z.db"]);
+    expect(markers(join(root, "backups", "holt-20261224T153000.000Z.db"))).toEqual(["before"]);
   });
 
   it("removes what a backup that was cut off left behind", async () => {
@@ -123,7 +123,7 @@ describe("holt-admin backup", () => {
     writeFileSync(join(root, "backups", "notes.txt"), "mine");
     expect((await run(["backup"], env)).code).toBe(0);
     expect(readdirSync(join(root, "backups")).sort()).toEqual([
-      "holt-20261224T153000Z.db",
+      "holt-20261224T153000.000Z.db",
       "notes.txt",
     ]);
   });
@@ -164,7 +164,7 @@ describe("holt-admin restore", () => {
     addMarker(root, "after");
     const later = new Date("2026-12-24T16:00:00Z");
     const result = await run(["restore", backup], env, { now: later });
-    const previous = join(root, "backups", "holt-20261224T160000Z.db");
+    const previous = join(root, "backups", "holt-20261224T160000.000Z.db");
     expect(result).toEqual({
       code: 0,
       stdout: `restored ${backup}\nthe database it replaced is in ${previous}\n`,
@@ -180,8 +180,8 @@ describe("holt-admin restore", () => {
     db.close();
     expect(row).toMatchObject({ action: "admin.restore", result: "ok" });
     expect(JSON.parse(row.detail)).toMatchObject({
-      file: "holt-20261224T153000Z.db",
-      previous: "holt-20261224T160000Z.db",
+      file: "holt-20261224T153000.000Z.db",
+      previous: "holt-20261224T160000.000Z.db",
     });
   });
 
@@ -208,7 +208,7 @@ describe("holt-admin restore", () => {
     expect(result.code).toBe(0);
     expect(existsSync(join(root, "holt.db-wal"))).toBe(false);
     expect(markers(join(root, "holt.db"))).toEqual(["before"]);
-    expect(markers(join(root, "backups", "holt-20261224T160000Z.db"))).toEqual([
+    expect(markers(join(root, "backups", "holt-20261224T160000.000Z.db"))).toEqual([
       "before",
       "only in the log",
     ]);
@@ -229,7 +229,7 @@ describe("holt-admin restore", () => {
       lock.release();
     }
     expect(markers(join(root, "holt.db"))).toEqual(["before", "after"]);
-    expect(readdirSync(join(root, "backups"))).toEqual(["holt-20261224T153000Z.db"]);
+    expect(readdirSync(join(root, "backups"))).toEqual(["holt-20261224T153000.000Z.db"]);
   });
 
   it("refuses a file that is not a sound Holt database, and changes nothing", async () => {
