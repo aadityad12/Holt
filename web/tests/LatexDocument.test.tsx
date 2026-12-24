@@ -13,7 +13,7 @@ vi.mock("../src/applier/latex/PdfView.js", () => ({
 }));
 
 const SOURCE = "one\ntwo\nthree";
-const FIRST = { pdf: new Uint8Array([1]), pages: 1 };
+const FIRST = { pdf: new Uint8Array([1]), pages: 1, fileName: "resume-v1.pdf" };
 const undefinedCommand: LatexOutcome = {
   ok: false,
   error: { code: "tex", message: "Undefined <b>control</b> sequence.", line: 2 },
@@ -22,14 +22,7 @@ const undefinedCommand: LatexOutcome = {
 function show(props: Partial<LatexDocumentProps> = {}) {
   const compile = vi.fn<LatexDocumentProps["compile"]>();
   const view = render(
-    <LatexDocument
-      title="Resume"
-      source={SOURCE}
-      compiled={FIRST}
-      fileName="resume.pdf"
-      compile={compile}
-      {...props}
-    />,
+    <LatexDocument title="Resume" source={SOURCE} compiled={FIRST} compile={compile} {...props} />,
   );
   return { compile, ...view };
 }
@@ -68,7 +61,12 @@ describe("LatexDocument", () => {
   it("compiles the edited source and shows the new PDF", async () => {
     const onEdit = vi.fn();
     const { compile } = show({ onEdit });
-    compile.mockResolvedValue({ ok: true, pdf: new Uint8Array([2]), pages: 1 });
+    compile.mockResolvedValue({
+      ok: true,
+      pdf: new Uint8Array([2]),
+      pages: 1,
+      fileName: "resume-v2.pdf",
+    });
     edit("four");
     expect(onEdit).toHaveBeenCalledWith("four");
     expect(screen.getByText(/does not have your latest changes/)).toBeTruthy();
@@ -76,6 +74,30 @@ describe("LatexDocument", () => {
     expect(compile).toHaveBeenCalledWith("four", expect.any(AbortSignal));
     expect(screen.getByText("PDF 2")).toBeTruthy();
     expect(screen.queryByText(/latest changes/)).toBeNull();
+  });
+
+  it("keeps the editor and its newer text when the pending PDF arrives", async () => {
+    const { compile } = show();
+    let finish: (outcome: LatexOutcome) => void = () => undefined;
+    compile.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    fireEvent.click(screen.getByRole("tab", { name: "LaTeX" }));
+    edit("submitted");
+    await press("Compile");
+    edit("still writing");
+    await act(async () => {
+      finish({ ok: true, ...FIRST, pdf: new Uint8Array([2]) });
+    });
+    expect(selectedTab()).toBe("LaTeX");
+    expect(editor().value).toBe("still writing");
+    expect(screen.getByText(/does not have your latest changes/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "PDF" }));
+    expect(screen.getByText("PDF 2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "LaTeX" }));
+    expect(editor().value).toBe("still writing");
   });
 
   it("keeps the last PDF when a compile fails, and goes to the line of the error", async () => {
@@ -100,7 +122,12 @@ describe("LatexDocument", () => {
     expect(editor().value.slice(editor().selectionStart, editor().selectionEnd)).toBe("\\tow");
     expect(document.querySelector('.latex-lines [data-error="true"]')?.textContent).toBe("\\tow");
 
-    compile.mockResolvedValue({ ok: true, pdf: new Uint8Array([3]), pages: 1 });
+    compile.mockResolvedValue({
+      ok: true,
+      pdf: new Uint8Array([3]),
+      pages: 1,
+      fileName: "resume-v2.pdf",
+    });
     edit(SOURCE);
     await press("Compile");
     expect(screen.queryByRole("alert")).toBeNull();
@@ -119,7 +146,12 @@ describe("LatexDocument", () => {
 
   it("warns about a document longer than allowed", async () => {
     const { compile, unmount } = show();
-    compile.mockResolvedValue({ ok: true, pdf: new Uint8Array([2]), pages: 2 });
+    compile.mockResolvedValue({
+      ok: true,
+      pdf: new Uint8Array([2]),
+      pages: 2,
+      fileName: "resume-v2.pdf",
+    });
     expect(screen.queryByText(/pages long/)).toBeNull();
     await press("Compile");
     expect(screen.getByText("This resume is 2 pages long. Keep it to one page.")).toBeTruthy();
@@ -146,6 +178,29 @@ describe("LatexDocument", () => {
     expect(compile).toHaveBeenCalledTimes(1);
     unmount();
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("offers to keep text that does not compile, once it was tried", async () => {
+    const onSave = vi.fn(async () => true);
+    const { compile } = show({ onSave });
+    compile.mockResolvedValue(undefinedCommand);
+    edit("mine");
+    expect(screen.queryByRole("button", { name: "Save without a PDF" })).toBeNull();
+    await press("Compile");
+    onSave.mockResolvedValueOnce(false);
+    await press("Save without a PDF");
+    // It was not saved, so it is still offered.
+    await press("Save without a PDF");
+    expect(onSave).toHaveBeenCalledWith("mine");
+    expect(screen.queryByRole("button", { name: "Save without a PDF" })).toBeNull();
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByText("PDF 1")).toBeTruthy();
+  });
+
+  it("starts with the reason why there is no PDF", () => {
+    show({ compiled: null, firstError: { code: "tex", message: "Bad.", line: 3 } });
+    expect(screen.getByRole("alert").textContent).toContain("This does not compile (line 3).");
+    expect(document.querySelector('.latex-lines [data-error="true"]')?.textContent).toBe("three");
   });
 
   it("only shows a document that may not be changed", () => {

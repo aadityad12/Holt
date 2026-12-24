@@ -24,6 +24,7 @@ import { startFullApp } from "./boundaries/full-app.js";
 import { FakeChatLauncher } from "./chat-helpers.js";
 import { Applier } from "../src/applier/applier.js";
 import { jsonObjects } from "../src/applier/json.js";
+import { BUILT_IN_TEMPLATES } from "../src/applier/latex/samples.js";
 import { ContextLibrary } from "../src/applier/library.js";
 import { fontRuns, registerFonts, renderApplierPdf } from "../src/applier/pdf.js";
 import { openDatabase } from "../src/db.js";
@@ -36,6 +37,7 @@ import {
 import { loadProviders } from "../src/sessions/providers.js";
 import { parsePriceCatalog } from "../src/usage/prices.js";
 import { makeTempDir } from "./helpers.js";
+import { FakeLatexCompiler } from "./latex-helpers.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -58,8 +60,14 @@ const APPLICATION = {
   posting: "Maintain a floating orchard. Experience sorting cloud seeds preferred.",
 };
 const DRAFT: ApplierDraft = {
-  resume:
-    "# Quarry Finch\n\n## Projects\n\n- Designed the **cloud seed sorter**.\n- Calibrated the spring gauge.",
+  resume: [
+    "\\cvHeader{Quarry Finch}{}",
+    "\\section{Projects}",
+    "\\begin{itemize}",
+    "  \\item Designed the \\textbf{cloud seed sorter}.",
+    "  \\item Calibrated the spring gauge.",
+    "\\end{itemize}",
+  ].join("\n"),
   cover_letter:
     "Hello Brindle Comet Cartography,\n\nI would enjoy helping tend your floating orchard.",
   choices: [
@@ -343,6 +351,8 @@ it("runs the selected fake provider on pasted text and context and stores all th
         { name: "posting.md", text: expect.stringContaining(APPLICATION.posting) },
         { name: "exact-facts.md", text: expect.stringContaining("Degree: not given") },
         { name: `about/${DOCUMENT.name}`, text: DOCUMENT.text },
+        { name: "templates/resume.tex.md", text: BUILT_IN_TEMPLATES.resume },
+        { name: "templates/cover_letter.tex.md", text: BUILT_IN_TEMPLATES.cover_letter },
         { name: "requirements.md", text: "- Seed sorting (must have: met)" },
       ],
       output_schema: expect.objectContaining({ type: "object" }),
@@ -351,7 +361,10 @@ it("runs the selected fake provider on pasted text and context and stores all th
   const application = await finish(DRAFT);
   expect(application.versions).toEqual([
     expect.objectContaining({
-      ...DRAFT,
+      resume: expect.stringContaining(DRAFT.resume),
+      cover_letter: expect.stringContaining(DRAFT.cover_letter),
+      choices: DRAFT.choices,
+      format: "latex",
       source: "agent",
       version: 1,
       missing_documents: [],
@@ -419,35 +432,38 @@ it("flags citations outside the run snapshot and citations to a file removed fro
   expect((await detail()).versions[0]?.missing_documents).toEqual([DOCUMENT.name, missing]);
 });
 
-it("appends an owner edit as version 2, keeps version 1, and exports each artifact locally", async () => {
-  const { inject, path, start, finish } = await fixture();
-  await start();
-  await finish(DRAFT);
-  const response = await inject("POST", `${path}/versions`, {
-    ...DRAFT,
-    resume:
-      "# Quarry Finch\n\nDesigned the cloud seed sorter.\n\n![Sky](https://orchard.invalid/tracker.png)",
-  });
-  expect(response.statusCode).toBe(201);
-  const edited = applierApplicationSchema.parse(response.json());
-  expect(edited.versions.map(({ version, source }) => ({ version, source }))).toEqual([
-    { version: 2, source: "owner" },
-    { version: 1, source: "agent" },
+it("keeps the Markdown versions of before readable and downloadable, and not editable", async () => {
+  const { app, inject, path, initial, detail } = await fixture();
+  const resume =
+    "# Quarry Finch\n\nDesigned the **cloud seed sorter**.\n\n![Sky](https://orchard.invalid/tracker.png)";
+  app.server.db
+    .prepare(
+      "INSERT INTO applier_versions (application_id, version, created_at, source, resume, cover_letter, " +
+        "choices, source_documents, format) VALUES (?, 1, '2026-12-01T10:00:00.000Z', 'owner', ?, ?, '[]', '[]', 'markdown')",
+    )
+    .run(initial.id, resume, "Dear orchard");
+  expect((await detail()).versions).toMatchObject([
+    { format: "markdown", resume, pdfs: { resume: { pages: null, error: null } } },
   ]);
-  expect(edited.versions[1]?.resume).toBe(DRAFT.resume);
 
   const md = await inject("GET", `${path}/versions/1/resume/md`);
-  expect(md.body).toBe(DRAFT.resume);
+  expect(md.body).toBe(resume);
   expect(md.headers["cache-control"]).toContain("no-store");
   expect(md.headers["content-disposition"]).toBe('attachment; filename="resume-v1.md"');
   for (const part of ["resume", "cover_letter"]) {
-    const pdf = await inject("GET", `${path}/versions/2/${part}/pdf`);
+    const pdf = await inject("GET", `${path}/versions/1/${part}/pdf`);
     expect(pdf.statusCode).toBe(200);
     expect(pdf.headers["content-type"]).toBe("application/pdf");
     expect(pdf.headers["cache-control"]).toContain("no-store");
     expect(pdf.rawPayload.subarray(0, 5).toString()).toBe("%PDF-");
     expect(pdf.rawPayload.toString()).not.toContain("/URI");
   }
+  expect((await inject("GET", `${path}/versions/1/resume/tex`)).statusCode).toBe(404);
+  for (const to of ["versions", "compile"]) {
+    const edit = { version: 1, part: "resume", source: "# Other" };
+    expect((await inject("POST", `${path}/${to}`, edit)).statusCode).toBe(404);
+  }
+  expect(app.latex.sources).toEqual([]);
 });
 
 it("requires the broker's cleanup acknowledgement before saving a draft and allows retry", async () => {
@@ -477,7 +493,10 @@ it("accepts a draft wrapped in prose or a code fence", async () => {
   const { start, finish } = await fixture();
   await start();
   const fenced = `Here is the draft you asked for:\n\n\x60\x60\x60json\n${JSON.stringify(DRAFT, null, 2)}\n\x60\x60\x60\nGood luck {with it}.`;
-  expect((await finish(fenced)).versions[0]).toMatchObject({ resume: DRAFT.resume, version: 1 });
+  expect((await finish(fenced)).versions[0]).toMatchObject({
+    resume: expect.stringContaining(DRAFT.resume),
+    version: 1,
+  });
   await start();
   const prose = `{"note": "not a draft"} Then the answer: ${JSON.stringify(DRAFT)} -- done`;
   expect((await finish(prose)).versions[0]).toMatchObject({ version: 2 });
@@ -563,7 +582,13 @@ it("records a run that Holt's shutdown ends as interrupted", async () => {
     () => false,
     () => undefined,
   );
-  const applier = Applier.open({ dataDir, db, sessions, audit: () => ({ ok: false }) });
+  const applier = Applier.open({
+    dataDir,
+    db,
+    sessions,
+    latex: new FakeLatexCompiler(),
+    audit: () => ({ ok: false }),
+  });
   if (applier === undefined) throw new Error("Applier is migrated");
   expect(applier.saveContext(DOCUMENT, "test")).toBe(true);
   const created = applier.create({ ...APPLICATION, link: null, allow_duplicate: false }, "test");

@@ -2865,6 +2865,13 @@ a link.
 - **About me:** your facts in one or more Markdown files. Prepare may only claim
   what is written here.
 - **Instructions:** how to write. Never used as a fact about you.
+- **Templates:** the LaTeX layout of the resume and of the cover letter. Holt has a plain
+  one for each. **Use my own** takes a `.tex` file or pasted text, up to 64 KB, in one
+  file. Put your name and contact details in it: Prepare takes them from there. Holt
+  compiles it when you save it and shows the PDF, the number of pages, or the error with
+  its line. If the template fails to compile, open it here to fix, replace or remove it
+  before preparing a role. Until you add your own template, Holt uses its built-in one.
+  Templates are kept in Holt's database.
 
 The files live at `<data_dir>/applier-context`, normally
 `/var/lib/holt/applier-context`; which of them are instructions is in Holt's
@@ -2883,7 +2890,7 @@ Symbolic links in the folder are ignored: they are never read, listed or removed
 from the panel. Remove them on disk.
 
 Protect the data directory and its backups. It holds the profile, pasted
-postings, every prepared version, your questions, and `applier-audit.key`, the
+postings, your templates, every prepared version with its PDFs, your questions, and `applier-audit.key`, the
 per-box secret that keys the filename digests in the audit log. If the key is
 lost, Holt creates a new one on the next start, and earlier audit digests can no
 longer be matched to filenames. A crash while the key is first created can leave
@@ -2909,7 +2916,7 @@ run keeps the model it started with. Only configured Claude Code providers that
 take `--model` and `--effort` are offered. **Prepare** works on one role;
 **⋯ → Prepare all** says how many queued roles and which model before it starts.
 Two roles run at a time, and a role waits when Holt is at `max_sessions`. One role
-takes up to three requests:
+takes three requests, and up to two more when a document has to be corrected:
 
 1. **Dealbreakers.** The chosen model, at its lowest effort, compares the posting
    with the exact facts. It does not get your files. A dealbreaker counts only if
@@ -2921,8 +2928,17 @@ takes up to three requests:
    and a nice-to-have 1; met counts 1, partly met 0.5 and missing 0; the score is
    the weighted share times 100, rounded. **Strong** is 75 or more, **Possible** 50
    to 74, **Long shot** below 50. You can set your own score; Holt's stays beside it.
-3. **Resume and cover letter.** Written from About me. Holt then flags names and
-   numbers in them that your profile does not have. It does not check links, and it checks
+3. **Resume and cover letter.** Written from About me, in LaTeX, on your templates. The
+   model writes the content only. Holt refuses a reply that changes the layout, uses a
+   command the template does not have, or keeps the made-up text of Holt's own template.
+4. **PDF.** Holt compiles both documents. A document that was refused, does not compile,
+   or is a resume of more than one page goes back to the model with the reason, at most
+   twice. After that, one that does not compile is saved without a PDF and with the error,
+   and a long resume is saved with a warning. When the compiler is missing or busy, the
+   version is saved without a PDF, and you can press **Compile** later.
+
+   Holt then flags names and numbers in the documents that neither your profile nor your
+   own template has. It does not check links, and it checks
    words, not their meaning: read the text before you send it.
 
 **Chat** on a role's page answers questions about it in the same private way, one
@@ -2939,7 +2955,9 @@ them again. A run that did not finish keeps only one of these reasons: `timeout`
 (5 minutes for one request), `cleanup_unconfirmed` (the broker did not confirm the
 folder was removed), `parse` (the reply was not in the expected form), `provider`
 (the CLI failed), `too_large`, `context` (My profile is empty or has a flagged
-file), `interrupted`, or `stopped` (you stopped it). Trying again starts from the
+file), `layout` (the model did not keep to a template after two corrections; nothing is
+saved), `template_broken` (the template needs attention in My profile),
+`interrupted`, or `stopped` (you stopped it). Trying again starts from the
 first step. The broker logs a folder it could not remove with the error number
 only. The provider's token counts appear under `applier` in **Usage → Cost**, in
 both the **Apps** and the **Projects** groups.
@@ -2947,10 +2965,23 @@ both the **Apps** and the **Projects** groups.
 Models whose name ends in `[1m]` need the document runner of this version; run
 `deploy/provision.sh` again when you update.
 
-Edits save as a new version, and **Compare versions** shows what changed. PDF and
-Markdown downloads use the chosen version. PDF export covers Latin scripts,
-including Latin Extended. Other scripts, such as Vietnamese, Greek and Cyrillic,
-print as missing-glyph boxes.
+### Documents
+
+A role's page shows each document as its **PDF** or its **LaTeX**. You can change the whole
+source, the layout too. **Compile** saves a changed text as a new version with its PDF; the
+other document comes along as it was. When it does not compile, nothing is saved, the last
+PDF stays, and **Save without a PDF** keeps the text. When you reopen that version, Holt
+labels the preview with the older version it came from. **Compare versions** compares the words
+of two versions, without the LaTeX commands. Each version keeps its own PDFs, so the one you
+sent can always be downloaded again.
+
+Versions from before migration 0028 are Markdown. They can be read, compared and downloaded
+as before, and not edited: **Prepare again** makes one in LaTeX. Their PDF export covers Latin
+scripts, including Latin Extended; other scripts print as missing-glyph boxes.
+
+The audit log holds `applier.version.save`, `applier.version.pdf`, `applier.template.save` and
+`applier.template.remove` with the document, its size and the number of pages, never its text
+or file name.
 
 ### LaTeX
 
@@ -3012,7 +3043,7 @@ On a provisioned box with a signed-in Claude Code provider, fill in My profile
 and add a role with a real posting. Pick a model, run **Prepare**, and check the
 fit, the resume, the cover letter and the flagged claims against those inputs.
 Download the resume PDF and open it locally. Check the characters, page breaks,
-headings, and bullets. Save an edit and compare the two versions. Ask a question
+headings, and bullets. Compile an edit and compare the two versions. Ask a question
 in **Chat**. Run `deploy/verify-boundary.sh` after installing to verify the
 library permissions, broker isolation, and root-owned document runner.
 

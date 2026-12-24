@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { Applier } from "./applier/applier.js";
+import { createLatexCompiler, type LatexCompiler } from "./applier/latex/compiler.js";
 import { ArenaService } from "./arena/match.js";
 import { InboxService } from "./inbox/service.js";
 import type { ArenaRunner } from "./arena/runner.js";
@@ -174,6 +175,8 @@ export interface StartOptions {
   sessionRunner?: SessionRunner;
   /** Replaces the runner process of a chat session. Tests inject one. */
   chatLauncher?: ChatLauncher;
+  /** Compiles LaTeX. Defaults to the socket of holt-latex.socket; tests inject one. */
+  latexCompiler?: LatexCompiler;
   /** Replaces the wait for an answer to a request for approval, in milliseconds. Tests only. */
   approvalTimeoutMs?: number;
   /** Replaces the PTY that attaches a terminal to a tmux session. Tests inject one. */
@@ -571,7 +574,13 @@ export async function startServer(
       },
       () => chatModels.providers(),
     );
-    const applier = Applier.open({ dataDir, db, sessions: documentSessions, audit });
+    const applier = Applier.open({
+      dataDir,
+      db,
+      sessions: documentSessions,
+      latex: options.latexCompiler ?? createLatexCompiler(),
+      audit,
+    });
     const inbox = InboxService.open({ db, sessions: documentSessions, audit });
     const chatModels = new ChatModelRegistry(db, providers);
     const chatAttachments = new ChatAttachmentService({

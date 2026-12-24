@@ -19,6 +19,7 @@ import {
   type AuthProps,
 } from "./data.js";
 import { Loading } from "./parts.js";
+import { Templates, type ChangeProfile } from "./Templates.js";
 
 const USES: Record<ApplierDocumentUse, { title: string; hint: string; file: string }> = {
   about: {
@@ -368,17 +369,21 @@ function Documents({
 export function ProfilePage({ onUnauthorized }: AuthProps) {
   const page = useApplierData(`${API}/context`, applierContextSchema, onUnauthorized);
   if (page.data === undefined) return <Loading error={page.error} retry={page.reload} />;
-  const { facts, documents, size } = page.data;
+  const { facts, documents, templates, size } = page.data;
+  const change: ChangeProfile = async (method, path, json, signal) => {
+    const next = await apiRequest(`${API}${path}`, {
+      method,
+      json,
+      schema: applierContextSchema,
+      onUnauthorized,
+      ...(signal === undefined ? {} : { signal }),
+    });
+    page.setData(next);
+    return next;
+  };
   const save: Save = async (method, path, json) => {
     try {
-      page.setData(
-        await apiRequest(`${API}${path}`, {
-          method,
-          json,
-          schema: applierContextSchema,
-          onUnauthorized,
-        }),
-      );
+      await change(method, path, json);
       return undefined;
     } catch (failure) {
       return errorText(failure);
@@ -403,6 +408,7 @@ export function ProfilePage({ onUnauthorized }: AuthProps) {
       <Facts facts={facts} save={save} />
       <Documents use="about" documents={documents} save={save} />
       <Documents use="instructions" documents={documents} save={save} />
+      <Templates templates={templates} change={change} onUnauthorized={onUnauthorized} />
     </div>
   );
 }

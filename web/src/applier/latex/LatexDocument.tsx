@@ -7,6 +7,8 @@ import "./latex.css";
 export interface CompiledPdf {
   pdf: Uint8Array;
   pages: number;
+  /** The name of the downloaded file, such as "resume.pdf". */
+  fileName: string;
 }
 
 export type LatexOutcome = ({ ok: true } & CompiledPdf) | { ok: false; error: LatexError };
@@ -20,8 +22,13 @@ export interface LatexDocumentProps {
   compiled: CompiledPdf | null;
   /** Whether `compiled` was made from `source`. */
   isCurrent?: boolean;
-  /** The name of the downloaded file, such as "resume.pdf". */
-  fileName: string;
+  previousPdfHint?: string | null;
+  /** Why `source` has no PDF, when somebody tried before. */
+  firstError?: LatexError | null;
+  /** What the main button says, when it does more than compile. */
+  compileLabel?: string;
+  /** What to do about changes that are in no PDF yet. */
+  changedHint?: string;
   /** Compiles and answers with a PDF or an error. A rejection means Holt was not reached. */
   compile: (source: string, signal: AbortSignal) => Promise<LatexOutcome>;
   /** Warn when the PDF is longer than this. Null for no warning. */
@@ -29,6 +36,11 @@ export interface LatexDocumentProps {
   readOnly?: boolean;
   /** Every edit, so that the page can keep it or ask before it is lost. */
   onEdit?: (source: string) => void;
+  /**
+   * Keeps text that does not compile. Offered after a failed compile; answers whether it is
+   * saved, and says itself what went wrong when it is not.
+   */
+  onSave?: (source: string) => Promise<boolean>;
 }
 
 const VIEWS = ["pdf", "latex"] as const;
@@ -41,11 +53,15 @@ export function LatexDocument({
   source,
   compiled,
   isCurrent = true,
-  fileName,
+  previousPdfHint = null,
+  firstError = null,
+  compileLabel = "Compile",
+  changedHint = "The PDF does not have your latest changes. Compile to update it.",
   compile,
   maxPages = 1,
   readOnly = false,
   onEdit,
+  onSave,
 }: LatexDocumentProps) {
   const id = useId();
   const [view, setView] = useState<View>(compiled === null ? "latex" : "pdf");
@@ -54,8 +70,11 @@ export function LatexDocument({
   const [shown, setShown] = useState(compiled);
   /** The source `shown` was made from. Null when that is not known. */
   const [shownSource, setShownSource] = useState(isCurrent ? source : null);
-  const [error, setError] = useState<LatexError | null>(null);
+  const [error, setError] = useState(firstError);
+  const [savedSource, setSavedSource] = useState(source);
+  const [isSaving, setIsSaving] = useState(false);
   const [isCompiling, setIsCompiling] = useState(false);
+  const latestDraft = useRef(source);
   const running = useRef<AbortController>(null);
   const editor = useRef<LatexEditorHandle>(null);
   const tabs = useRef<HTMLDivElement>(null);
@@ -77,7 +96,7 @@ export function LatexDocument({
   };
 
   const run = async (): Promise<void> => {
-    if (isCompiling) return;
+    if (running.current !== null || isSaving) return;
     const controller = new AbortController();
     running.current = controller;
     setIsCompiling(true);
@@ -89,17 +108,27 @@ export function LatexDocument({
       outcome = { ok: false, error: { code: "unavailable", message, line: null } };
     }
     if (controller.signal.aborted) return;
+    running.current = null;
     setIsCompiling(false);
     if (!outcome.ok) {
       setError(outcome.error);
       return;
     }
     setError(null);
-    setShown({ pdf: outcome.pdf, pages: outcome.pages });
+    setShown({ pdf: outcome.pdf, pages: outcome.pages, fileName: outcome.fileName });
     setShownSource(draft);
+    setSavedSource(draft);
     // The editor is about to be hidden, and the focus with it.
-    const wasEditing = document.activeElement instanceof HTMLTextAreaElement;
-    show("pdf", wasEditing);
+    if (latestDraft.current === draft) {
+      show("pdf", editor.current?.hasFocus());
+    }
+  };
+
+  const save = async (): Promise<void> => {
+    if (onSave === undefined || isSaving || isCompiling) return;
+    setIsSaving(true);
+    if (await onSave(draft)) setSavedSource(draft);
+    setIsSaving(false);
   };
 
   const changeTab = (event: KeyboardEvent): void => {
@@ -119,6 +148,8 @@ export function LatexDocument({
   };
 
   const isStale = shown !== null && draft !== shownSource;
+  /** The one main action: to compile, or to take the PDF that is ready. */
+  const needsCompile = !readOnly && (shown === null || isStale);
   const isTooLong = shown !== null && maxPages !== null && shown.pages > maxPages;
   const name = title.toLowerCase();
   return (
@@ -146,19 +177,19 @@ export function LatexDocument({
           {!readOnly && (
             <button
               type="button"
-              className="btn-primary"
+              className={needsCompile ? "btn-primary" : "btn-secondary"}
               aria-disabled={isCompiling}
               aria-keyshortcuts="Control+Enter Meta+Enter"
               onClick={() => void run()}
             >
-              {isCompiling ? "Compiling…" : "Compile"}
+              {isCompiling ? "Compiling…" : compileLabel}
             </button>
           )}
           <button
             type="button"
-            className="btn-secondary"
+            className={needsCompile ? "btn-secondary" : "btn-primary"}
             disabled={shown === null}
-            onClick={() => shown !== null && download(shown.pdf, fileName)}
+            onClick={() => shown !== null && download(shown)}
           >
             Download PDF
           </button>
@@ -183,6 +214,16 @@ export function LatexDocument({
               Go to line {error.line}
             </button>
           )}
+          {onSave !== undefined && draft !== savedSource && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={isSaving || isCompiling}
+              onClick={() => void save()}
+            >
+              Save without a PDF
+            </button>
+          )}
         </div>
       )}
       <div role="status">
@@ -194,9 +235,11 @@ export function LatexDocument({
         )}
         {isStale && (
           <p className="latex-note latex-note--info">
-            {error === null
-              ? "The PDF does not have your latest changes. Compile to update it."
-              : "The PDF is from the last version that compiled."}
+            {shownSource === null && previousPdfHint !== null
+              ? previousPdfHint
+              : error === null
+                ? changedHint
+                : "The PDF is from the last version that compiled."}
           </p>
         )}
       </div>
@@ -208,7 +251,9 @@ export function LatexDocument({
         hidden={view !== "pdf"}
       >
         {shown === null ? (
-          <p className="latex-empty">There is no PDF yet. Compile the document to see it.</p>
+          <p className="latex-empty">
+            There is no PDF yet.{!readOnly && " Compile the document to see it."}
+          </p>
         ) : (
           pdfWasShown && <PdfView data={shown.pdf} label={title} />
         )}
@@ -226,6 +271,7 @@ export function LatexDocument({
           readOnly={readOnly}
           errorLine={error?.line ?? null}
           onChange={(next) => {
+            latestDraft.current = next;
             setDraft(next);
             onEdit?.(next);
           }}
@@ -236,7 +282,7 @@ export function LatexDocument({
   );
 }
 
-function download(pdf: Uint8Array, fileName: string): void {
+function download({ pdf, fileName }: CompiledPdf): void {
   const address = URL.createObjectURL(new Blob([pdf.slice()], { type: "application/pdf" }));
   const link = document.createElement("a");
   link.href = address;

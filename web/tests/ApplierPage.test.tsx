@@ -11,6 +11,7 @@ import {
   dealbreakerRole,
   HOSTILE,
   index as indexOf,
+  markdownVersion,
   preparedRole,
   profile,
   role,
@@ -19,13 +20,27 @@ import {
   version,
 } from "./fixtures/applier.js";
 
+// jsdom draws nothing. web/e2e/latex.spec.ts shows a real PDF in a real browser.
+vi.mock("../src/applier/latex/PdfView.js", () => ({
+  PdfView: ({ data, label }: { data: Uint8Array; label: string }) => (
+    <p>
+      {label} PDF: {new TextDecoder().decode(data)}
+    </p>
+  ),
+}));
+
 const API = "/api/applier";
 type Body = Record<string, unknown>;
 type Answer = unknown;
 
 /** Answers Applier's GETs, and hands every change to `onChange`. */
 function serve(
-  data: { index?: ApplierIndex; role?: ApplierApplication; context?: ApplierContext },
+  data: {
+    index?: ApplierIndex;
+    role?: ApplierApplication;
+    context?: ApplierContext;
+    file?: (path: string) => Response | undefined;
+  },
   onChange: (method: string, path: string, body: Body) => Answer = () => ({}),
 ) {
   const sent: { method: string; path: string; body: Body }[] = [];
@@ -39,6 +54,10 @@ function serve(
         sent.push({ method, path: path.slice(API.length), body });
         const answer = onChange(method, path.slice(API.length), body);
         return answer instanceof Response ? answer : Response.json(answer);
+      }
+      // Files say which address they came from.
+      if (/\/(?:pdf|tex|txt)$/.test(path)) {
+        return data.file?.(path) ?? new Response(path.slice(API.length));
       }
       if (path === `${API}/context`) return Response.json(data.context ?? profile());
       if (path === API) return Response.json(data.index ?? indexOf([]));
@@ -239,6 +258,7 @@ it("moves, hides and adds columns, and edits a cell in place", async () => {
 
 it("flags a claim that is not in the profile, and shows documents and posting as text", async () => {
   const shown = preparedRole(3, { posting: HOSTILE });
+  shown.versions = [markdownVersion({ flags: shown.versions[0]!.flags })];
   shown.versions[0]!.resume += "\n\n![Sky](https://orchard.invalid/pixel)";
   shown.versions[0]!.missing_documents = ["about-me.md"];
   serve({ index: indexOf([shown]), role: shown });
@@ -255,48 +275,240 @@ it("flags a claim that is not in the profile, and shows documents and posting as
   expect(screen.getByText(/Holt could not find its proof/)).toBeTruthy();
 });
 
-it("shows a LaTeX version as its source and never as Markdown", async () => {
-  const shown = preparedRole(3, {
-    versions: [version({ format: "latex", resume: "\\section{Projects} # not a heading" })],
+/** A role page over a server that keeps versions, as Holt's does. */
+function rolePage(over: Partial<ApplierApplication> = {}, failure?: { line: number }) {
+  const shown = preparedRole(3, { latest_run: run(), ...over });
+  const state = { role: shown, failure };
+  const data = { index: indexOf([shown]), role: shown };
+  const sent = serve(data, (_method, path, body) => {
+    const { part, source } = body as { part: "resume" | "cover_letter"; source: string };
+    const isCompile = path.endsWith("/compile");
+    if (isCompile && state.failure !== undefined) {
+      const message = "Undefined control sequence.";
+      return { ok: false, error: { code: "tex", message, line: state.failure.line } };
+    }
+    const base = state.role.versions.find((entry) => entry.version === body["version"])!;
+    const number = state.role.versions.length + 1;
+    const pdf = { pages: isCompile ? 1 : null, error: null };
+    const added = version({
+      ...base,
+      version: number,
+      source: "owner",
+      [part]: source,
+      pdfs: { ...base.pdfs, [part]: pdf },
+    });
+    state.role = {
+      ...state.role,
+      latest_version: number,
+      versions: [added, ...state.role.versions],
+    };
+    data.role = state.role;
+    return isCompile ? { ok: true, version: number, application: state.role } : state.role;
   });
-  serve({ index: indexOf([shown]), role: shown });
   page(`/applier/roles/${shown.id}`);
-  expect((await screen.findByLabelText("LaTeX source")).textContent).toContain("\\section");
-  expect(screen.getByRole("link", { name: "Download the resume as LaTeX" })).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "Download the resume as PDF" })).toBeNull();
+  return { sent, state, data, id: shown.id };
+}
+const sourceBox = (name: string) =>
+  screen.getByLabelText<HTMLTextAreaElement>(`LaTeX source of the ${name}`);
+const type = (name: string, value: string) =>
+  fireEvent.change(sourceBox(name), { target: { value } });
+const versionBox = () => screen.getByLabelText<HTMLSelectElement>("Version");
+
+it("shows the PDF of each document, compiles an edit into a new version, and compares words", async () => {
+  const { sent, id } = rolePage();
+  const file = (number: number, part: string) => `/applications/${id}/versions/${number}/${part}`;
+  expect(await screen.findByText(`Resume PDF: ${file(1, "resume")}/pdf`)).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "Download the resume as LaTeX" }).getAttribute("href"),
+  ).toBe(`${API}${file(1, "resume")}/tex`);
+  expect(screen.queryByText("Compare versions")).toBeNull();
+  click("Cover letter");
+  expect(await screen.findByText(`Cover letter PDF: ${file(1, "cover_letter")}/pdf`)).toBeTruthy();
+  click("Resume");
+
+  const edited = sourceBox("resume").value.replace("Python", "Rust");
+  type("resume", edited);
+  expect(screen.getByText(/Your changes are not saved yet\./)).toBeTruthy();
+  click("Compile");
+  expect(await screen.findByText(`Resume PDF: ${file(2, "resume")}/pdf`)).toBeTruthy();
+  expect(sent).toEqual([
+    {
+      method: "POST",
+      path: `/applications/${id}/compile`,
+      body: { version: 1, part: "resume", source: edited },
+    },
+  ]);
+  expect(screen.getByText("Saved as version 2.")).toBeTruthy();
+  expect(versionBox().value).toBe("2");
+  expect(screen.queryByText(/not saved yet/)).toBeNull();
+
+  const compare = screen.getByText("Compare versions").closest("details")!;
+  compare.open = true;
+  fireEvent(compare, new Event("toggle"));
+  // The words come from Holt, without the commands.
+  const diff = await screen.findByLabelText("Diff");
+  expect(within(diff).getByText(`-${file(1, "resume")}/txt`)).toBeTruthy();
+  expect(within(diff).getByText(`+${file(2, "resume")}/txt`)).toBeTruthy();
+  click("Cover letter");
+  expect(await screen.findByText("The cover letter is the same in both.")).toBeTruthy();
 });
 
-it("saves an edit as a new version and compares the two", async () => {
-  const shown = preparedRole(3);
-  const sent = serve({ index: indexOf([shown]), role: shown }, (_method, _path, body) => ({
-    ...shown,
+it("keeps the last PDF and the text when an edit does not compile, and saves it only when asked", async () => {
+  const { sent, state, id } = rolePage({}, { line: 2 });
+  const old = await screen.findByText(/^Resume PDF:/);
+  type("resume", "\\broken");
+  click("Compile");
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "This does not compile (line 2).",
+  );
+  expect(old.isConnected).toBe(true);
+  expect(sourceBox("resume").value).toBe("\\broken");
+  expect(versionBox().value).toBe("1");
+  click("Save without a PDF");
+  expect(await screen.findByText("Saved as version 2.")).toBeTruthy();
+  expect(sent.at(-1)).toMatchObject({
+    path: `/applications/${id}/versions`,
+    body: { version: 1, part: "resume", source: "\\broken" },
+  });
+  expect(screen.queryByRole("button", { name: "Save without a PDF" })).toBeNull();
+  expect(sourceBox("resume").value).toBe("\\broken");
+  // The next compile starts from the version that was saved.
+  state.failure = undefined;
+  type("resume", "\\mended");
+  click("Compile");
+  await screen.findByText("Saved as version 3.");
+  expect(sent.at(-1)!.body["version"]).toBe(2);
+});
+
+it("says why a prepared version has no PDF", async () => {
+  const error = { code: "tex" as const, message: "Undefined control sequence.", line: 3 };
+  const latex = version({ pdfs: { ...version().pdfs, resume: { pages: null, error } } });
+  rolePage({ versions: [latex] });
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "This does not compile (line 3).",
+  );
+  expect(screen.getByRole("tab", { name: "LaTeX" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("button", { name: "Save without a PDF" })).toBeNull();
+});
+
+it("opens the last working PDF after reopening a newer version without a PDF", async () => {
+  const first = version();
+  const edited = version({
+    version: 2,
+    resume: "saved without a PDF",
+    pdfs: { ...first.pdfs, resume: { pages: null, error: null } },
+  });
+  const { id } = rolePage({ latest_version: 2, versions: [edited, first] });
+  expect(
+    await screen.findByText(`Resume PDF: /applications/${id}/versions/1/resume/pdf`),
+  ).toBeTruthy();
+  expect(screen.getByText("The PDF is from version 1.")).toBeTruthy();
+  expect(sourceBox("resume").value).toBe(edited.resume);
+  expect(versionBox().value).toBe("2");
+});
+
+it("asks before unsaved text is lost, and keeps it when a new version arrives", async () => {
+  const answer = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { data, state } = rolePage({
+    versions: [version({ version: 2 }), version()],
     latest_version: 2,
-    versions: [
-      version({ ...(body as object), version: 2, source: "owner", model: null }),
-      ...shown.versions,
-    ],
-  }));
-  page(`/applier/roles/${shown.id}`);
-  fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
-  fireEvent.change(screen.getByLabelText("Resume (Markdown)"), {
-    target: { value: "# Quarry Finch\n\nRebuilt it." },
+    latest_run: run({ state: "running", step: "pdf" }),
   });
-  click("Cover letter");
-  fireEvent.change(screen.getByLabelText("Cover letter (Markdown)"), { target: { value: " " } });
-  click("Save as a new version");
-  expect(screen.getByRole("alert").textContent).toContain("The cover letter is empty");
-  expect(sent).toEqual([]);
-  fireEvent.change(screen.getByLabelText("Cover letter (Markdown)"), { target: { value: "Hi." } });
-  click("Save as a new version");
-  await screen.findByText("Compare versions");
-  expect(sent[0]!.body).toMatchObject({
-    resume: "# Quarry Finch\n\nRebuilt it.",
-    cover_letter: "Hi.",
-    format: "markdown",
-    choices: shown.versions[0]!.choices,
+  expect(await screen.findByText("Step 4 of 4: making the PDF…")).toBeTruthy();
+  await screen.findByText(/^Resume PDF:/);
+  type("resume", "mine");
+  const leave = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(leave);
+  expect(leave.defaultPrevented).toBe(true);
+  fireEvent.change(versionBox(), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("link", { name: "← All roles" }));
+  expect(answer).toHaveBeenCalledTimes(2);
+  expect(sourceBox("resume").value).toBe("mine");
+
+  // Prepare finishes meanwhile.
+  data.role = {
+    ...state.role,
+    latest_run: run(),
+    latest_version: 3,
+    versions: [version({ version: 3, resume: "new" }), ...state.role.versions],
+  };
+  expect(await screen.findByText(/Version 3 is ready\./, {}, { timeout: 4000 })).toBeTruthy();
+  expect(sourceBox("resume").value).toBe("mine");
+  answer.mockReturnValue(true);
+  fireEvent.change(versionBox(), { target: { value: "3" } });
+  await waitFor(() => expect(sourceBox("resume").value).toBe("new"));
+  answer.mockClear();
+  fireEvent.click(screen.getByRole("link", { name: "← All roles" }));
+  expect(answer).not.toHaveBeenCalled();
+  answer.mockRestore();
+});
+
+it("shows and compares a Markdown version of before, and does not edit it", async () => {
+  const versions = [
+    markdownVersion({ version: 2, resume: "# Quarry Finch\n\nRebuilt it." }),
+    markdownVersion(),
+  ];
+  rolePage({ versions, latest_version: 2 });
+  expect(await screen.findByRole("heading", { name: "Quarry Finch" })).toBeTruthy();
+  expect(screen.getByText(/from before Holt wrote LaTeX/)).toBeTruthy();
+  expect(screen.queryByRole("textbox", { name: /LaTeX source/ })).toBeNull();
+  for (const format of ["PDF", "Markdown"]) {
+    expect(screen.getByRole("link", { name: `Download the resume as ${format}` })).toBeTruthy();
+  }
+  const compare = screen.getByText("Compare versions").closest("details")!;
+  compare.open = true;
+  fireEvent(compare, new Event("toggle"));
+  expect(within(await screen.findByLabelText("Diff")).getByText("+Rebuilt it.")).toBeTruthy();
+});
+
+it("takes a template of the owner's own, says what is wrong with it, and removes it", async () => {
+  const context = profile();
+  const builtIn = context.templates.resume;
+  let answer: Response | undefined = Response.json(
+    { error: "invalid_template", problems: ["There is no \\begin{document}."] },
+    { status: 400 },
+  );
+  const sent = serve({ context }, (method, _path, body) => {
+    if (answer !== undefined) return answer;
+    const { name, source } = body as { name: string; source: string };
+    const error = { code: "tex", message: "Undefined control sequence.", line: 4 };
+    const own = { name, source, pages: null, error };
+    const resume = method === "DELETE" ? builtIn : own;
+    return { ...context, templates: { ...context.templates, resume } };
   });
-  click("Resume");
-  expect(within(screen.getByLabelText("Diff")).getByText("+Rebuilt it.")).toBeTruthy();
+  page("/applier/profile");
+  const templates = await screen.findByRole("region", { name: "Templates" });
+  expect(within(templates).getAllByText(/Choose Use my own to add a .tex file/)).toHaveLength(2);
+  click("Use my own resume template");
+  const file = new File(["Hello"], "Mein Lebenslauf (neu).tex");
+  fireEvent.change(screen.getByLabelText("Choose a .tex file"), { target: { files: [file] } });
+  const box = screen.getByLabelText<HTMLTextAreaElement>("Or paste the LaTeX");
+  await waitFor(() => expect(box.value).toBe("Hello"));
+  click("Save template");
+  expect((await screen.findByRole("alert")).textContent).toBe("There is no \\begin{document}.");
+  const broken = new File([new Uint8Array([0x63, 0xe9])], "latin.tex");
+  fireEvent.change(screen.getByLabelText("Choose a .tex file"), { target: { files: [broken] } });
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("UTF-8"));
+  expect(box.value).toBe("Hello");
+
+  answer = undefined;
+  click("Save template");
+  expect(
+    await screen.findByText(/does not compile \(line 4\)\. Edit, replace or remove/),
+  ).toBeTruthy();
+  expect(sent.at(-1)).toEqual({
+    method: "PUT",
+    path: "/templates/resume",
+    body: { name: "Mein Lebenslauf -neu-.tex", source: "Hello" },
+  });
+  expect(sourceBox("resume template").value).toBe("Hello");
+  expect(screen.getByRole("button", { name: "Save and compile" })).toBeTruthy();
+  click("Remove");
+  click("Remove");
+  await waitFor(() =>
+    expect(within(templates).getAllByText(/Choose Use my own to add a .tex file/)).toHaveLength(2),
+  );
+  expect(sent.at(-1)!.method).toBe("DELETE");
 });
 
 it("asks about the role, and asks again after a failure without a second copy", async () => {

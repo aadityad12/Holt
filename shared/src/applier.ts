@@ -1,12 +1,15 @@
 import { z } from "zod";
 import { chatModelChoiceSchema, chatProviderModelsSchema } from "./events.js";
 import { safeHttpUrl } from "./inbox.js";
+import { latexErrorSchema } from "./latex.js";
 
 export const APPLIER_CONTEXT_LIMIT = 32;
 /** One file of My profile. All of them together must fit one model request (`size.limit`). */
 export const APPLIER_PROFILE_FILE_BYTES = 256 * 1024;
-/** A posting, or one part of a draft. */
+/** A posting, a LaTeX template, or the content a model writes for one document. */
 export const APPLIER_DOCUMENT_BYTES = 64 * 1024;
+/** One whole LaTeX document of a role: a template's layout and its content. */
+export const APPLIER_LATEX_BYTES = 2 * APPLIER_DOCUMENT_BYTES;
 export const APPLIER_BODY_LIMIT = 768 * 1024;
 export const APPLIER_COLUMN_LIMIT = 20;
 export const APPLIER_COLUMN_LABEL_CHARS = 40;
@@ -17,8 +20,9 @@ export const APPLIER_QUESTION_CHARS = 4000;
 export const APPLIER_PARALLEL = 2;
 export const applierDocumentNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.md$/);
 export const applierIdSchema = z.string().uuid();
-const markdown = z.string().max(APPLIER_DOCUMENT_BYTES);
-const draftText = markdown.refine((text) => text.trim() !== "");
+const isNotBlank = (text: string) => text.trim() !== "";
+const postingText = z.string().max(APPLIER_DOCUMENT_BYTES).refine(isNotBlank);
+const documentText = z.string().max(APPLIER_LATEX_BYTES).refine(isNotBlank);
 const date = z.iso.date();
 
 /** `about`: facts, the only ones a model may use. `instructions`: how to write. */
@@ -45,9 +49,30 @@ export const applierFactsSchema = z.strictObject({
   degree: z.string().trim().max(APPLIER_FACT_CHARS),
   graduation: z.union([z.literal(""), z.string().regex(/^\d{4}-(?:0[1-9]|1[0-2])$/)]),
 });
+/** The two documents of a version. */
+export const applierPartSchema = z.enum(["resume", "cover_letter"]);
+export const applierTemplateNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.tex$/);
+export const applierTemplateSaveSchema = z.strictObject({
+  name: applierTemplateNameSchema,
+  source: z.string().max(APPLIER_DOCUMENT_BYTES).refine(isNotBlank),
+});
+/** The PDF of one document. `pages` is null when there is none, and `error` then says why. */
+export const applierPdfSchema = z.object({
+  pages: z.number().int().positive().nullable(),
+  /** The last try, when it failed. null when nobody has tried. */
+  error: latexErrorSchema.nullable(),
+});
+export const applierTemplateSchema = applierPdfSchema.extend({
+  /** The owner's own file; null while Holt's built-in template is in use. */
+  name: z.string().nullable(),
+  source: z.string(),
+});
 export const applierContextSchema = z.object({
   facts: applierFactsSchema,
   documents: z.array(applierContextEntrySchema),
+  templates: z.object({ resume: applierTemplateSchema, cover_letter: applierTemplateSchema }),
   /** The bytes a draft request needs for the library with an empty posting, and its cap. */
   size: z.object({ bytes: z.number().int().nonnegative(), limit: z.number().int().positive() }),
 });
@@ -82,7 +107,7 @@ export const applierCreateSchema = z.strictObject({
   role: name.default(""),
   link: link.default(null),
   date,
-  posting: draftText,
+  posting: postingText,
   /** The owner saw the role this looks like and adds it all the same. */
   allow_duplicate: z.boolean().default(false),
 });
@@ -107,7 +132,7 @@ export const applierUpdateSchema = z
     company: name,
     role: name,
     link,
-    posting: draftText,
+    posting: postingText,
     source: z.string().trim().max(APPLIER_CELL_CHARS),
     location: z.string().trim().max(APPLIER_CELL_CHARS),
     deadline: date.nullable(),
@@ -166,6 +191,9 @@ export const applierRunReasonSchema = z.enum([
   "interrupted",
   "stopped",
   "context",
+  /** The model did not keep to the template, or left its sample text in. */
+  "layout",
+  "template_broken",
 ]);
 /**
  * `dealbreaker`: the posting rules the owner out, and `quote` is its own line. `unclear`:
@@ -184,7 +212,7 @@ export const applierRunSchema = z.object({
   id: applierIdSchema,
   state: z.enum(["queued", "running", "completed", "failed", "interrupted", "stopped"]),
   /** What it is doing; null before it starts. */
-  step: z.enum(["check", "score", "draft"]).nullable(),
+  step: z.enum(["check", "score", "draft", "pdf", "repair"]).nullable(),
   provider: z.string(),
   /** null for runs from before Holt recorded it. */
   model: z.string().nullable(),
@@ -274,18 +302,24 @@ export const applierChoiceSchema = z.strictObject({
   reason: z.string().trim().min(1).max(1200),
 });
 export const applierDraftSchema = z.strictObject({
-  resume: draftText,
-  cover_letter: draftText,
+  resume: documentText,
+  cover_letter: documentText,
   choices: z.array(applierChoiceSchema).max(20),
 });
-/** What the text of a version is written in. */
+/** What the text of a version is written in. Markdown versions are from before the templates. */
 export const applierFormatSchema = z.enum(["markdown", "latex"]);
-export const applierVersionCreateSchema = applierDraftSchema.extend({
-  format: applierFormatSchema.default("markdown"),
+/**
+ * An edit of one document, to save or to compile: the whole LaTeX source, and the version it
+ * started from, whose other document stays as it is.
+ */
+export const applierEditSchema = z.strictObject({
+  version: z.number().int().positive(),
+  part: applierPartSchema,
+  source: documentText,
 });
 /** Something a document names that "About me" does not. */
 export const applierClaimFlagSchema = z.object({
-  part: z.enum(["resume", "cover_letter"]),
+  part: applierPartSchema,
   name: z.string(),
   /** The line that names it. */
   line: z.string(),
@@ -298,6 +332,7 @@ export const applierVersionSchema = applierDraftSchema.extend({
   created_at: z.iso.datetime(),
   source: z.enum(["agent", "owner"]),
   model: z.string().nullable(),
+  pdfs: z.object({ resume: applierPdfSchema, cover_letter: applierPdfSchema }),
   missing_documents: z.array(z.string()),
   flags: z.array(applierClaimFlagSchema),
 });
@@ -308,12 +343,21 @@ export const applierMessageSchema = z.object({
   created_at: z.iso.datetime(),
 });
 export const applierApplicationSchema = applierApplicationSummarySchema.extend({
-  posting: draftText,
+  posting: postingText,
   versions: z.array(applierVersionSchema),
   fit: applierFitSchema.nullable(),
   messages: z.array(applierMessageSchema),
   question_run: applierRunSchema.nullable(),
 });
+/** `version` holds the PDF: a new one, or the one the owner started from. */
+export const applierCompileResponseSchema = z.discriminatedUnion("ok", [
+  z.object({
+    ok: z.literal(true),
+    version: z.number().int().positive(),
+    application: applierApplicationSchema,
+  }),
+  z.object({ ok: z.literal(false), error: latexErrorSchema }),
+]);
 
 export type ApplierApplication = z.infer<typeof applierApplicationSchema>;
 export type ApplierApplicationSummary = z.infer<typeof applierApplicationSummarySchema>;
@@ -325,8 +369,10 @@ export type ApplierContextEntry = z.infer<typeof applierContextEntrySchema>;
 export type ApplierContextFlagged = z.infer<typeof applierContextFlaggedSchema>;
 export type ApplierContextIssue = z.infer<typeof applierContextIssueSchema>;
 export type ApplierContext = z.infer<typeof applierContextSchema>;
+export type ApplierCompileResponse = z.infer<typeof applierCompileResponseSchema>;
 export type ApplierDocumentUse = z.infer<typeof applierDocumentUseSchema>;
 export type ApplierDuplicate = z.infer<typeof applierDuplicateSchema>["duplicate"];
+export type ApplierEdit = z.infer<typeof applierEditSchema>;
 export type ApplierFacts = z.infer<typeof applierFactsSchema>;
 export type ApplierFit = z.infer<typeof applierFitSchema>;
 export type ApplierFormat = z.infer<typeof applierFormatSchema>;
@@ -335,10 +381,13 @@ export type ApplierCreate = z.infer<typeof applierCreateSchema>;
 export type ApplierDraft = z.infer<typeof applierDraftSchema>;
 export type ApplierIndex = z.infer<typeof applierIndexSchema>;
 export type ApplierMessage = z.infer<typeof applierMessageSchema>;
+export type ApplierPart = z.infer<typeof applierPartSchema>;
+export type ApplierPdf = z.infer<typeof applierPdfSchema>;
 export type ApplierRequirement = z.infer<typeof applierRequirementSchema>;
 export type ApplierRun = z.infer<typeof applierRunSchema>;
 export type ApplierStatus = z.infer<typeof applierStatusSchema>;
+export type ApplierTemplate = z.infer<typeof applierTemplateSchema>;
+export type ApplierTemplateSave = z.infer<typeof applierTemplateSaveSchema>;
 export type ApplierUpdate = z.infer<typeof applierUpdateSchema>;
 export type ApplierVerdict = z.infer<typeof applierVerdictSchema>;
 export type ApplierVersion = z.infer<typeof applierVersionSchema>;
-export type ApplierVersionCreate = z.infer<typeof applierVersionCreateSchema>;

@@ -881,14 +881,14 @@ describe("holt-admin records its commands", () => {
       });
       expect(JSON.parse(first?.detail ?? "")).toEqual({
         command: "migrate",
-        applied: 27,
-        schema_version: 27,
+        applied: 28,
+        schema_version: 28,
         sudo_user: "aadi",
       });
       expect(JSON.parse(second?.detail ?? "")).toEqual({
         command: "migrate",
         applied: 0,
-        schema_version: 27,
+        schema_version: 28,
       });
     } finally {
       db.close();
@@ -906,8 +906,8 @@ describe("holt-admin records its commands", () => {
       expect(all).toHaveLength(1);
       expect(JSON.parse(all[0]?.detail ?? "")).toEqual({
         command: "check",
-        applied: 27,
-        schema_version: 27,
+        applied: 28,
+        schema_version: 28,
       });
     } finally {
       db.close();
@@ -966,7 +966,7 @@ describe("opening restored databases", () => {
 
   it.each([
     { command: ["audit", "verify"], stdout: "ok: 1 rows\n" },
-    { command: ["migrate"], stdout: "applied 0 migration(s), schema version 27\n" },
+    { command: ["migrate"], stdout: "applied 0 migration(s), schema version 28\n" },
   ])("secures a retained rollback journal before SQLite opens during $command", async (entry) => {
     const { root, config } = dataDirWithRows(1);
     const path = join(root, "holt.db");
@@ -1038,8 +1038,8 @@ describe("server start and stop", () => {
     });
     expect(rowsAtReady.map((row) => row.action)).toEqual(["server.start"]);
     expect(JSON.parse(rowsAtReady[0]?.detail ?? "")).toMatchObject({
-      schema_version: 27,
-      migrations_applied: 27,
+      schema_version: 28,
+      migrations_applied: 28,
     });
     await server.close({ signal: "SIGTERM" });
 

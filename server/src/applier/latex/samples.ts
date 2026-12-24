@@ -1,168 +1,130 @@
 /**
- * Made-up documents that show a template and serve as test data. The layout is Holt's own work.
- * It needs the same packages as the well-known resume template by Jake Gutierrez, and copies
- * nothing from it. People, companies and links are invented.
+ * Holt's built-in templates, used until the owner sets their own. The layout is Holt's own
+ * work: one column of real text, which application systems can read. The people, companies,
+ * numbers and links are invented, so none of the content may end up in a draft:
+ * `../sample-text.ts` looks for it. Keep the layout free of anything that says something about a person, and
+ * keep the sentences unlike what an applicant would write.
  */
+import type { ApplierPart } from "@holt/shared";
 
-const RESUME_LAYOUT = String.raw`% Sample resume layout for Holt. Everything above \begin{document} is the layout:
-% a model may not change it, and may use the commands it defines.
-\RequirePackage{fix-cm}
-\documentclass[letterpaper,11pt]{article}
-
-\usepackage{latexsym}
-\usepackage[empty]{fullpage}
-\usepackage{titlesec}
-\usepackage{marvosym}
-\usepackage[usenames,dvipsnames]{color}
-\usepackage{verbatim}
-\usepackage{enumitem}
-\usepackage[hidelinks]{hyperref}
-\usepackage{fancyhdr}
+const SHARED_LAYOUT = String.raw`\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
 \usepackage[english]{babel}
-\usepackage{tabularx}
+\usepackage[hidelinks]{hyperref}
 
 % Keeps the text of the PDF readable for application systems.
 \input{glyphtounicode}
 \pdfgentounicode=1
 
-\pagestyle{fancy}
-\fancyhf{}
-\renewcommand{\headrulewidth}{0pt}
-\setlength{\footskip}{5pt}
-\addtolength{\oddsidemargin}{-0.45in}
-\addtolength{\evensidemargin}{-0.45in}
-\addtolength{\textwidth}{0.9in}
-\addtolength{\topmargin}{-0.45in}
-\addtolength{\textheight}{0.9in}
+\pagestyle{empty}
 \setlength{\parindent}{0pt}
-\raggedbottom
+`;
+
+const RESUME_LAYOUT = String.raw`% Holt's built-in resume. Everything above \begin{document} is the layout.
+\documentclass[letterpaper,10pt]{article}
+\usepackage[margin=0.7in]{geometry}
+\usepackage{titlesec}
+\usepackage{enumitem}
+\usepackage{tabularx}
+${SHARED_LAYOUT}\raggedbottom
 \raggedright
 
-\titleformat{\section}{\color{MidnightBlue}\bfseries\large}{}{0em}{}[{\titlerule[0.6pt]}]
+\titleformat{\section}{\large\bfseries}{}{0em}{}[{\titlerule[0.6pt]}]
 \titlespacing*{\section}{0pt}{9pt}{5pt}
+\setlist[itemize]{leftmargin=0.18in,topsep=1pt,itemsep=1pt,parsep=0pt,after=\vspace{4pt}}
 
-% Text sizes.
-\newcommand{\namesize}{\fontsize{24}{28}\selectfont}
-\newcommand{\bodysize}{\fontsize{10.3}{12.6}\selectfont}
+% \cvHeader{name}{phone, mail and links, with $|$ between them}
+\newcommand{\cvHeader}[2]{%
+  \begin{center}{\fontsize{22}{26}\selectfont\bfseries #1}\par\vspace{4pt}#2\end{center}}
 
-% Addresses, kept in one place.
-\newcommand{\linkCode}{https://code.example.com/junipermarlowe}
-\newcommand{\linkTidewatch}{https://code.example.com/junipermarlowe/tidewatch}
-\newcommand{\linkLantern}{https://code.example.com/junipermarlowe/lantern}
-
-% \cvEntry{role}{dates}{organisation}{place}
+% \cvEntry{role or degree}{dates}{company or school}{place}
 \newcommand{\cvEntry}[4]{%
   \begin{tabularx}{\linewidth}{@{}Xr@{}}
     \textbf{#1} & #2 \\
     \textit{#3} & \textit{#4}
   \end{tabularx}\par}
 
-% \cvEntryLink{role}{dates}{organisation}{place}{address}
-\newcommand{\cvEntryLink}[5]{%
+% \cvProject{name, which may be a link}{tools}{dates}
+\newcommand{\cvProject}[3]{%
   \begin{tabularx}{\linewidth}{@{}Xr@{}}
-    \textbf{#1} & #2 \\
-    \href{#5}{\textit{#3}} & \textit{#4}
+    \textbf{#1} $|$ \textit{#2} & #3
   \end{tabularx}\par}
 
-% \cvProject{name}{tools}{dates}{address}{text of the link}
-\newcommand{\cvProject}[5]{%
-  \begin{tabularx}{\linewidth}{@{}Xr@{}}
-    \textbf{#1} $|$ \emph{#2} $|$ \href{#4}{\underline{#5}} & #3
-  \end{tabularx}\par}
-
-\newcommand{\cvItemsStart}{\begin{itemize}[leftmargin=0.18in,topsep=1pt,itemsep=1pt,parsep=0pt]}
-\newcommand{\cvItemsEnd}{\end{itemize}\vspace{4pt}}
-\newcommand{\cvItem}[1]{\item #1}
+% \cvSkill{group}{skills}
 \newcommand{\cvSkill}[2]{\textbf{#1:} #2\par}
 
 `;
 
-const RESUME_CONTENT = String.raw`\begin{center}
-  {\namesize\bfseries Juniper Marlowe} \\ \vspace{3pt}
-  555-0142 $|$ \href{mailto:juniper@example.com}{\underline{juniper@example.com}} $|$
-  \href{\linkCode}{\underline{code.example.com/junipermarlowe}}
-\end{center}
-\bodysize
+const RESUME_CONTENT = String.raw`\cvHeader{Juniper Marlowe}{555-0142 $|$
+  \href{mailto:juniper@example.com}{juniper@example.com} $|$
+  \href{https://code.example.com/junipermarlowe}{code.example.com/junipermarlowe}}
 
 \section{Education}
-\cvEntry{Fernhollow Institute of Technology}{Sep 2023 -- May 2027}
-  {B.S.\ in Computer Science, GPA 3.8}{Fernhollow, OR}
+\cvEntry{Bachelor of Science in Tidal Computing}{Sep 2023 -- May 2027}
+  {Fernhollow Institute of Technology}{Fernhollow, OR}
 
 \section{Experience}
-\cvEntryLink{Software Engineering Intern}{Jun 2026 -- Aug 2026}
-  {Brindle Comet}{Portland, OR}{https://brindlecomet.example.com}
-\cvItemsStart
-  \cvItem{Rebuilt the queue that schedules 40 weather balloons, and cut missed launches by 35\%.}
-  \cvItem{Wrote the replay tool the team uses to test a launch day against recorded wind data.}
-  \cvItem{Found and fixed a race between two C++ services that had dropped 1 in 900 readings.}
-\cvItemsEnd
+\cvEntry{Balloon Software Intern}{Jun 2026 -- Aug 2026}
+  {Pellwick Weather Works}{Pellwick, OR}
+\begin{itemize}
+  \item Rebuilt the queue that schedules 40 weather balloons, and cut missed launches by 35\%.
+  \item Wrote the replay tool the team uses to test a launch day against recorded wind data.
+  \item Traced 1 in 900 lost balloon readings to two C++ services racing for one buffer.
+\end{itemize}
 
 \cvEntry{Undergraduate Research Assistant}{Sep 2025 -- May 2026}
   {Fernhollow Tidal Robotics Lab}{Fernhollow, OR}
-\cvItemsStart
-  \cvItem{Built a Python pipeline that labels 12,000 sonar images a night on one shared GPU.}
-  \cvItem{Measured four path planners on the lab's rover and published the data set with the code.}
-\cvItemsEnd
+\begin{itemize}
+  \item Built a Python pipeline that labels 12,000 sonar images a night on one shared GPU.
+  \item Measured four path planners on a tidal rover and put the sonar data set online.
+\end{itemize}
 
 \section{Projects}
-\cvProject{Tidewatch}{Rust, SQLite, React}{2026}{\linkTidewatch}{Code}
-\cvItemsStart
-  \cvItem{Predicts harbor water levels from three public gauges and warns 25 boat owners by text.}
-  \cvItem{Runs on a \$15 board with less than 30 MB of memory, and has been up for 200 days.}
-\cvItemsEnd
-\cvProject{Lantern}{Go, WebAssembly}{2025}{\linkLantern}{Code}
-\cvItemsStart
-  \cvItem{A reading app for low light that renders a 600-page book in under half a second.}
-\cvItemsEnd
+\cvProject{\href{https://code.example.com/junipermarlowe/tidewatch}{Tidewatch}}{Rust, SQLite, React}{2026}
+\begin{itemize}
+  \item Predicts harbor water levels from three public gauges and warns 25 boat owners by text.
+  \item Runs on a \$15 board with less than 30 MB of memory, and has been up for 200 days.
+\end{itemize}
+\cvProject{Mothlight}{Go, WebAssembly}{2025}
+\begin{itemize}
+  \item A reading app for low light that renders a 600-page book in under half a second.
+\end{itemize}
 
 \section{Skills}
 \cvSkill{Languages}{C++, Python, Rust, Go, TypeScript, SQL}
 \cvSkill{Tools}{Linux, Git, Docker, PostgreSQL, React, PyTorch}`;
 
-const LETTER_LAYOUT = String.raw`% Sample cover letter layout for Holt.
-\RequirePackage{fix-cm}
+const LETTER_LAYOUT = String.raw`% Holt's built-in cover letter. Everything above \begin{document} is the layout.
 \documentclass[letterpaper,11pt]{article}
-
-\usepackage[empty]{fullpage}
-\usepackage[usenames,dvipsnames]{color}
-\usepackage[hidelinks]{hyperref}
-\usepackage[english]{babel}
-
-\input{glyphtounicode}
-\pdfgentounicode=1
-
-\setlength{\parindent}{0pt}
-\setlength{\parskip}{9pt}
+\usepackage[margin=1in]{geometry}
+${SHARED_LAYOUT}\setlength{\parskip}{9pt}
+\linespread{1.1}
 \raggedright
 
-\newcommand{\bodysize}{\fontsize{11}{15}\selectfont}
+% \letterHead{name}{phone, mail and links, with $|$ between them}
+\newcommand{\letterHead}[2]{%
+  {\fontsize{20}{24}\selectfont\bfseries #1}\par #2\par\vspace{10pt}}
 
-% \letterHead{name}{phone}{email}
-\newcommand{\letterHead}[3]{%
-  {\color{MidnightBlue}\fontsize{20}{24}\selectfont\bfseries #1}\par
-  #2 $|$ \href{mailto:#3}{#3}\par\vspace{12pt}}
-
-% \letterTo{date}{company}{role}
-\newcommand{\letterTo}[3]{#1\par #2\\ Application for #3\par}
+% \letterTo{company}{job title}
+\newcommand{\letterTo}[2]{\textbf{#1}\\ Application for #2\par}
 
 `;
 
-const LETTER_CONTENT = String.raw`\letterHead{Juniper Marlowe}{555-0142}{juniper@example.com}
-\bodysize
-\letterTo{12 January 2027}{Saltmarsh Signals}{Junior Systems Engineer}
+const LETTER_CONTENT = String.raw`\letterHead{Juniper Marlowe}{555-0142 $|$ \href{mailto:juniper@example.com}{juniper@example.com}}
+\letterTo{Saltmarsh Signals}{Junior Buoy Engineer}
 
 Dear hiring team,
 
-Your posting asks for someone who can keep small devices running where nobody can reach them.
-That is what I like most. Last year I built Tidewatch, which predicts harbor water levels on a
-\$15 board. It has been up for 200 days, and 25 boat owners rely on its warnings.
+Keeping small devices alive where nobody can reach them is the work I like most. Last year I
+built Tidewatch, which predicts harbor water levels on a \$15 board. It has been up for 200 days,
+and 25 boat owners rely on its warnings.
 
-At Brindle Comet I rebuilt the queue that schedules 40 weather balloons. Missed launches fell by
-35\%. The hard part was not the queue but the proof: I wrote a replay tool so that the team could
-test a launch day against recorded wind before trusting the change.
+At Pellwick Weather Works I rebuilt the queue that schedules 40 weather balloons, and missed
+launches fell by 35\%. The proof was harder than the queue: my replay tool runs a whole launch day
+against recorded wind, so nobody had to take the change on faith.
 
-I would like to bring that habit to your buoys. I finish my degree in May 2027 and can start in
-June.
+Your buoys deserve the same habit. My degree in Tidal Computing ends in May 2027, and I could be
+on the dock in June.
 
 Sincerely,
 
@@ -171,5 +133,7 @@ Juniper Marlowe`;
 const build = (layout: string, content: string): string =>
   `${layout}\\begin{document}\n\n${content}\n\n\\end{document}\n`;
 
-export const SAMPLE_RESUME = build(RESUME_LAYOUT, RESUME_CONTENT);
-export const SAMPLE_COVER_LETTER = build(LETTER_LAYOUT, LETTER_CONTENT);
+export const BUILT_IN_TEMPLATES: Readonly<Record<ApplierPart, string>> = {
+  resume: build(RESUME_LAYOUT, RESUME_CONTENT),
+  cover_letter: build(LETTER_LAYOUT, LETTER_CONTENT),
+};

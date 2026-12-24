@@ -1,11 +1,11 @@
 /**
  * A page for the browser tests of the LaTeX components (web/e2e/latex.spec.ts). It is built and
  * served by e2e/server.mjs only, under Holt's real security headers, and is no part of the app.
- * Both PDFs were made from the made-up sample by the real compiler.
+ * Both PDFs were made from the built-in template by the real compiler.
  */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { SAMPLE_RESUME } from "../../../server/src/applier/latex/samples.js";
+import { BUILT_IN_TEMPLATES } from "../../../server/src/applier/latex/samples.js";
 import {
   LatexDocument,
   type CompiledPdf,
@@ -18,7 +18,7 @@ initTheme();
 
 async function sample(name: string, pages: number): Promise<CompiledPdf> {
   const response = await fetch(`/latex-harness/${name}.pdf`);
-  return { pdf: new Uint8Array(await response.arrayBuffer()), pages };
+  return { pdf: new Uint8Array(await response.arrayBuffer()), pages, fileName: "resume.pdf" };
 }
 
 /** Stands in for the server: \sektion is an error, "Second page" makes a long document. */
@@ -36,16 +36,19 @@ async function compile(source: string): Promise<LatexOutcome> {
 
 const state = new URLSearchParams(location.search).get("state");
 const compiled =
-  state === "new" ? null : state === "broken" ? { pdf: new Uint8Array(9), pages: 1 } : undefined;
+  state === "new"
+    ? null
+    : state === "broken"
+      ? { pdf: new Uint8Array(9), pages: 1, fileName: "resume.pdf" }
+      : undefined;
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <main className="main-content">
       <LatexDocument
         title="Resume"
-        source={SAMPLE_RESUME}
+        source={BUILT_IN_TEMPLATES.resume}
         compiled={compiled === undefined ? await sample("resume", 1) : compiled}
-        fileName="resume.pdf"
         compile={compile}
       />
     </main>

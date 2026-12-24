@@ -234,7 +234,6 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
   const role = page.data;
   const actions = useRoleActions(role, choice, page.setData, onUnauthorized);
   // Each has its own errors, shown where the owner is looking.
-  const documentActions = useRoleActions(role, choice, page.setData, onUnauthorized);
   const postingActions = useRoleActions(role, choice, page.setData, onUnauthorized);
   const questionActions = useRoleActions(role, choice, page.setData, onUnauthorized);
 
@@ -338,7 +337,12 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
         />
         {panel(
           "documents",
-          <DocumentsPanel role={role} models={models} actions={documentActions} />,
+          <DocumentsPanel
+            role={role}
+            models={models}
+            onChange={page.setData}
+            onUnauthorized={onUnauthorized}
+          />,
         )}
         {panel("fit", <FitPanel role={role} actions={actions} />)}
         {panel("posting", <PostingPanel role={role} actions={postingActions} />)}

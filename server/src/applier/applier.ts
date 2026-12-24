@@ -20,15 +20,18 @@ import {
   type ApplierApplication,
   type ApplierContext,
   type ApplierContextDocument,
+  type ApplierCompileResponse,
   type ApplierContextEntry,
   type ApplierCreate,
   type ApplierDuplicate,
+  type ApplierEdit,
   type ApplierFacts,
   type ApplierIndex,
+  type ApplierPart,
   type ApplierRun,
   type ApplierRunReason,
+  type ApplierTemplateSave,
   type ApplierUpdate,
-  type ApplierVersionCreate,
   type ChatEffort,
   type ChatModelChoice,
 } from "@holt/shared";
@@ -42,15 +45,19 @@ import {
   type DocumentSessions,
 } from "../sessions/private-documents.js";
 import { flagClaims, vocabulary } from "./claims.js";
+import { LayoutError, writeDocuments } from "./drafts.js";
+import type { LatexCompiler, LatexResult } from "./latex/compiler.js";
+import { BUILT_IN_TEMPLATES } from "./latex/samples.js";
+import { checkTemplate } from "./latex/template.js";
+import { latexText, templateText } from "./latex/text.js";
 import { ContextLibrary } from "./library.js";
 import {
   checkInput,
-  DRAFT_FORMAT,
   draftInput,
   isDealbreaker,
+  PARTS,
   parseAnswer,
   parseCheck,
-  parseDraft,
   parseRequirements,
   questionInput,
   ReplyError,
@@ -69,7 +76,8 @@ type StartError =
   | "busy"
   | "empty_context"
   | "context_invalid"
-  | "context_too_large";
+  | "context_too_large"
+  | "template_broken";
 type UpdateError =
   | "not_found"
   | "busy"
@@ -83,6 +91,7 @@ interface ApplierOptions {
   dataDir: string;
   db: Db;
   sessions: DocumentSessions;
+  latex: LatexCompiler;
   audit: AuditFn;
   /** How often a waiting run looks for a free session. Tests only. */
   capacityPollMs?: number;
@@ -100,13 +109,18 @@ interface Job {
 
 /** The library or the posting cannot be used for a run as it is now. */
 class ContextError extends Error {
-  constructor(readonly code: "empty_context" | "context_invalid" | "context_too_large") {
+  constructor(
+    readonly code: "empty_context" | "context_invalid" | "context_too_large" | "template_broken",
+  ) {
     super(code);
   }
 }
 
 const CAPACITY_POLL_MS = 2000;
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** One kind of line end, so that a text compares equal after a browser had it. */
+const withLineFeeds = (text: string): string => text.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n");
 
 function syncDir(dir: string): void {
   const fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY);
@@ -190,10 +204,14 @@ export class Applier {
   private readonly waiting: Job[] = [];
   private preparing = 0;
   private closed = false;
+  private readonly closing = new AbortController();
+  /** The roles and templates a PDF is being made for: one at a time for each. */
+  private readonly compiling = new Set<string>();
+  private readonly builtInPdfs = new Map<ApplierPart, Promise<LatexResult>>();
 
   static open(options: ApplierOptions): Applier | undefined {
     const migrated = options.db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'applier_sent'")
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'applier_pdfs'")
       .get();
     return migrated === undefined ? undefined : new Applier(options);
   }
@@ -207,6 +225,7 @@ export class Applier {
 
   async drain(): Promise<void> {
     this.closed = true;
+    this.closing.abort();
     this.waiting.length = 0;
     for (const job of this.live.values()) {
       job.abort.abort();
@@ -240,6 +259,7 @@ export class Applier {
     return {
       facts: texts.facts,
       documents: profile,
+      templates: { resume: this.template("resume"), cover_letter: this.template("cover_letter") },
       size: { bytes, limit: DOCUMENT_REQUEST_LIMIT },
     };
   }
@@ -265,6 +285,69 @@ export class Applier {
     this.audit("profile.save", "", peer);
   }
 
+  private template(part: ApplierPart): ApplierContext["templates"][ApplierPart] {
+    const builtIn = { name: null, source: BUILT_IN_TEMPLATES[part], pages: null, error: null };
+    return this.store.template(part) ?? builtIn;
+  }
+
+  /**
+   * Saves the owner's template with its PDF, or with the error when it does not compile: they
+   * may be mending it. Answers what is missing when the file cannot be a template at all.
+   */
+  async saveTemplate(
+    part: ApplierPart,
+    { name, source }: ApplierTemplateSave,
+    peer: string,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    const text = withLineFeeds(source);
+    const [problem] = checkTemplate(text);
+    if (problem !== undefined) return problem.message;
+    const key = `template ${part}`;
+    if (this.compiling.has(key)) return "Holt is still saving this template.";
+    const result = await this.makePdf(key, text, signal);
+    signal.throwIfAborted();
+    this.store.saveTemplate(part, name, text, result);
+    this.audit("template.save", part, peer, "ok", { bytes: Buffer.byteLength(text) });
+    return undefined;
+  }
+
+  removeTemplate(part: ApplierPart, peer: string): "busy" | "not_found" | undefined {
+    if (this.compiling.has(`template ${part}`)) return "busy";
+    if (!this.store.removeTemplate(part)) return "not_found";
+    this.audit("template.remove", part, peer);
+  }
+
+  /** The PDF of the template in use. Holt's own is made when it is first asked for. */
+  async templatePdf(part: ApplierPart): Promise<Buffer | undefined> {
+    if (this.store.template(part) !== undefined) return this.store.templatePdf(part);
+    const made =
+      this.builtInPdfs.get(part) ??
+      this.options.latex.compile(BUILT_IN_TEMPLATES[part], { signal: this.closing.signal });
+    this.builtInPdfs.set(part, made);
+    const result = await made.catch(() => undefined);
+    if (result?.ok) return result.pdf;
+    this.builtInPdfs.delete(part);
+    return undefined;
+  }
+
+  /** Compiles for the owner, one document at a time for each `key`. */
+  private async makePdf(key: string, source: string, signal: AbortSignal): Promise<LatexResult> {
+    if (this.compiling.has(key)) {
+      const message = "Holt is already making a PDF here. Try again in a moment.";
+      return { ok: false, error: { code: "busy", message, line: null } };
+    }
+    this.compiling.add(key);
+    try {
+      return await this.options.latex.compile(source, {
+        synctex: true,
+        signal: AbortSignal.any([signal, this.closing.signal]),
+      });
+    } finally {
+      this.compiling.delete(key);
+    }
+  }
+
   private entries(): ApplierContextEntry[] {
     const instructions = this.store.instructionFiles();
     return this.library
@@ -274,20 +357,33 @@ export class Applier {
 
   private texts(entries: readonly ApplierContextEntry[]): ProfileTexts {
     const documents = entries.filter(isText);
+    const template = (part: ApplierPart) => {
+      const { name, source } = this.template(part);
+      return { source, isOwn: name !== null };
+    };
     return {
       facts: this.store.facts(),
       about: documents.filter(({ use }) => use === "about"),
       instructions: documents.filter(({ use }) => use === "instructions"),
+      templates: { resume: template("resume"), cover_letter: template("cover_letter") },
     };
   }
 
   /** The profile a run may use, or why there is none. */
-  private profileFor(posting: Posting): ProfileTexts {
+  private profileFor(posting: Posting, kind: RunKind): ProfileTexts {
     const entries = this.entries();
     if (entries.some((entry) => "error" in entry)) throw new ContextError("context_invalid");
     const texts = this.texts(entries);
     if (!texts.about.some(({ text }) => text.trim() !== ""))
       throw new ContextError("empty_context");
+    if (
+      kind === "prepare" &&
+      PARTS.some((part) => {
+        const code = this.template(part).error?.code;
+        return code === "tex" || code === "timeout" || code === "limit";
+      })
+    )
+      throw new ContextError("template_broken");
     if (documentRequestBytes(draftInput(posting, texts)) >= DOCUMENT_REQUEST_LIMIT) {
       throw new ContextError("context_too_large");
     }
@@ -371,6 +467,9 @@ export class Applier {
     const known = vocabulary([
       ...Object.values(profile.facts),
       ...profile.about.map(({ text }) => text),
+      ...Object.values(profile.templates).flatMap(({ source, isOwn }) =>
+        isOwn ? [templateText(source)] : [],
+      ),
       role.company,
       role.role,
     ]);
@@ -432,18 +531,68 @@ export class Applier {
     return undefined;
   }
 
-  edit(id: string, draft: ApplierVersionCreate, peer: string): boolean {
-    if (this.store.role(id) === undefined) return false;
-    this.store.save(id, draft, this.library.names());
-    this.audit("version.save", id, peer, "ok", {
-      resume_bytes: Buffer.byteLength(draft.resume),
-      cover_letter_bytes: Buffer.byteLength(draft.cover_letter),
-    });
+  /** Saves the owner's edit of a LaTeX document without making a PDF. */
+  edit(id: string, edit: ApplierEdit, peer: string): boolean {
+    if (this.store.document(id, edit.version, edit.part)?.format !== "latex") return false;
+    this.saveEdit(id, { ...edit, source: withLineFeeds(edit.source) }, peer);
     return true;
   }
 
-  exportText(id: string, version: number, part: "resume" | "cover_letter") {
-    return this.store.exportText(id, version, part);
+  private saveEdit(id: string, edit: ApplierEdit, peer: string, result?: LatexResult): number {
+    const version = this.store.saveEdit(id, edit, result);
+    this.audit("version.save", id, peer, "ok", {
+      version,
+      part: edit.part,
+      bytes: Buffer.byteLength(edit.source),
+      pages: result?.ok ? result.pages : null,
+    });
+    return version;
+  }
+
+  /**
+   * Makes the PDF of the owner's text. A changed text becomes a new version, an unchanged one
+   * gives its version the PDF it lacks, and a failure stores nothing. Undefined: no such text.
+   */
+  async compile(
+    id: string,
+    edit: ApplierEdit,
+    peer: string,
+    signal: AbortSignal,
+  ): Promise<ApplierCompileResponse | undefined> {
+    const { version, part } = edit;
+    const base = this.store.document(id, version, part);
+    if (base?.format !== "latex") return undefined;
+    const source = withLineFeeds(edit.source);
+    const isChanged = source !== base.text;
+    let saved = version;
+    if (isChanged || this.store.pdf(id, version, part) === undefined) {
+      const result = await this.makePdf(id, source, signal);
+      signal.throwIfAborted();
+      if (!result.ok) return result;
+      if (isChanged) saved = this.saveEdit(id, { version, part, source }, peer, result);
+      else {
+        this.store.savePdf(id, version, part, result);
+        this.audit("version.pdf", id, peer, "ok", { version, part, pages: result.pages });
+      }
+    }
+    const application = this.get(id);
+    return application === undefined ? undefined : { ok: true, version: saved, application };
+  }
+
+  document(id: string, version: number, part: ApplierPart) {
+    return this.store.document(id, version, part);
+  }
+
+  /** The words of a document, as "Compare versions" shows them. */
+  words(id: string, version: number, part: ApplierPart): string | undefined {
+    const document = this.store.document(id, version, part);
+    if (document?.format !== "latex") return document?.text;
+    // A dash at the start of a line would read as part of a comparison.
+    return latexText(document.text).replace(/^- /gm, "• ");
+  }
+
+  pdf(id: string, version: number, part: ApplierPart): Buffer | undefined {
+    return this.store.pdf(id, version, part);
   }
 
   // Runs.
@@ -516,7 +665,7 @@ export class Applier {
     if (role === undefined) return "not_found";
     if (this.closed || !this.offers(choice)) return "provider_unavailable";
     try {
-      this.profileFor(role);
+      this.profileFor(role, kind);
     } catch (error) {
       if (error instanceof ContextError) return error.code;
       throw error;
@@ -567,7 +716,7 @@ export class Applier {
       const role = this.store.role(job.roleId);
       if (role === undefined) throw new Error("the role is gone");
       // One reading of the profile for every step, so that the score and the draft agree.
-      const profile = this.profileFor(role);
+      const profile = this.profileFor(role, job.kind);
       if (job.kind === "question") await this.runQuestion(job, role, profile);
       else await this.runPrepare(job, role, profile);
       this.audit("run.finish", job.runId, job.peer);
@@ -575,8 +724,14 @@ export class Applier {
       let reason: ApplierRunReason = "provider";
       if (error instanceof DocumentRunError) reason = error.reason;
       else if (error instanceof ReplyError) reason = "parse";
+      else if (error instanceof LayoutError) reason = "layout";
       else if (error instanceof ContextError) {
-        reason = error.code === "context_too_large" ? "too_large" : "context";
+        reason =
+          error.code === "context_too_large"
+            ? "too_large"
+            : error.code === "template_broken"
+              ? "template_broken"
+              : "context";
       }
       this.end(job, reason);
     }
@@ -602,13 +757,21 @@ export class Applier {
       profile,
     );
     this.store.saveFit(runId, applierFitScore(requirements), requirements);
-    let input = draftInput(posting, profile, { requirements });
-    if (documentRequestBytes(input) >= DOCUMENT_REQUEST_LIMIT) input = draftInput(posting, profile);
-    const draft = parseDraft(await this.call(job, "draft", input));
+    const draft = await writeDocuments(
+      posting,
+      profile,
+      { requirements },
+      (input, isCorrection) => this.call(job, isCorrection ? "repair" : "draft", input),
+      (source) => {
+        this.store.step(runId, "pdf");
+        return this.options.latex.compile(source, { synctex: true, signal: job.abort.signal });
+      },
+    );
+    if (job.abort.signal.aborted) throw new DocumentRunError("interrupted");
     this.store.finish(
       runId,
       job.roleId,
-      { ...draft, format: DRAFT_FORMAT },
+      draft,
       profile.about.map(({ name }) => name),
     );
   }

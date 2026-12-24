@@ -10,7 +10,7 @@ import {
 } from "@holt/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { z } from "zod";
-import { ApiResponseError, apiRequest } from "../api.js";
+import { ApiResponseError, apiRequest, UnauthorizedError } from "../api.js";
 import { formatEffortLabel, formatModelLabel } from "../components/ModelPicker.js";
 
 export type AuthProps = { onUnauthorized: () => void };
@@ -49,11 +49,14 @@ const ERRORS: Record<string, string> = {
   invalid_document: "Use letters, numbers, spaces, dots or dashes in the file name.",
   document_too_large:
     "This file is larger than 256 KB, so it was not saved. Split it into two files or shorten it.",
+  draft_too_large: "This document is larger than 128 KB, so it was not saved.",
+  template_too_large: "This template is larger than 64 KB, so it was not saved.",
+  invalid_template: "Choose a LaTeX file with some text, whose name ends in .tex.",
   body_too_large: "This text is too large to save. Nothing was changed.",
   posting_too_large: "This posting is longer than 64 KB. Paste only the job description.",
   invalid_application: "Something here could not be saved. Check that the link is a web address.",
   invalid_profile: "Keep each field under 300 characters.",
-  invalid_draft: "Each document needs some text, up to 64 KB.",
+  invalid_draft: "The document is empty, so it was not saved.",
   invalid_question: "Ask a question of up to 4,000 characters.",
   invalid_column: "Give the column a name of up to 40 characters.",
   invalid_date: "The day it was sent cannot be in the future.",
@@ -64,6 +67,7 @@ const ERRORS: Record<string, string> = {
   context_invalid: "A file in My profile cannot be used. Open My profile to replace or remove it.",
   context_too_large:
     "My profile and this posting are too large to send together. Shorten one of them. Nothing was cut.",
+  template_broken: "Open My profile to fix, replace or remove the template that did not compile.",
   busy: "Holt is already working on this role.",
   no_documents: "This role has no prepared documents yet.",
   sent_required: "Say which version you sent first.",
@@ -88,19 +92,44 @@ export const RUN_FAILURES: Record<ApplierRunReason, string> = {
   interrupted: "Holt restarted while it was working.",
   stopped: "You stopped it.",
   context: "My profile is empty or has a file that cannot be used.",
+  layout: "The model changed the layout or kept sample text. Check the template in My profile.",
+  template_broken: ERRORS["template_broken"]!,
 };
 
 export const STEPS = {
-  check: "Step 1 of 3: looking for dealbreakers",
-  score: "Step 2 of 3: comparing the posting with your profile",
-  draft: "Step 3 of 3: writing the resume and cover letter",
+  check: "Step 1 of 4: looking for dealbreakers",
+  score: "Step 2 of 4: comparing the posting with your profile",
+  draft: "Step 3 of 4: writing the resume and cover letter",
+  pdf: "Step 4 of 4: making the PDF",
+  repair: "Step 4 of 4: correcting the documents",
 };
 
 export function errorText(error: unknown): string {
   return (
-    (error instanceof ApiResponseError && error.detail && ERRORS[error.detail]) ||
+    // A template that lacks something: the server says what.
+    (error instanceof ApiResponseError &&
+      ((error.detail === "invalid_template" && error.problems[0]) ||
+        (error.detail && ERRORS[error.detail]))) ||
     "Holt could not do that. Check your connection and try again."
   );
+}
+
+/** A file of Applier's: a PDF, or the words of a document. */
+export async function fetchFile(
+  path: string,
+  onUnauthorized: () => void,
+  signal?: AbortSignal,
+): Promise<Response> {
+  const response = await fetch(path, {
+    credentials: "same-origin",
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (response.status === 401) {
+    onUnauthorized();
+    throw new UnauthorizedError();
+  }
+  if (!response.ok) throw new ApiResponseError(response.status);
+  return response;
 }
 
 const POLL_MS = 2000;
