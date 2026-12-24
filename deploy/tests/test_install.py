@@ -609,7 +609,7 @@ class VerifyBoundaryBackupsTest(unittest.TestCase):
         self.backups.mkdir(mode=0o700)
         self.credentials.mkdir(mode=0o700)
         self.owner = f"{pwd.getpwuid(os.getuid()).pw_name}:{grp.getgrgid(os.getgid()).gr_name}"
-        (self.credentials / "ntfy-token").write_text("tk_madeupmadeupmadeupmadeupmadeu\n\n")
+        (self.credentials / "ntfy-token").write_text("tk_" + "madeup" * 5 + "\n\n")
         (self.credentials / "github-read").write_text("plain-value-without-a-shape\n")
 
     def backup(self, name: str, text: str) -> Path:
