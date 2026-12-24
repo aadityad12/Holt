@@ -20,6 +20,7 @@ import { createTailnetIdentity } from "../../src/identity/tailscale.js";
 import { createLogger } from "../../src/logger.js";
 import { startServer, type RunningServer } from "../../src/runtime.js";
 import type { GitRunner } from "../../src/scout/git.js";
+import type { AvailabilityService } from "../../src/scout/availability.js";
 import { RunsPoller } from "../../src/scout/runs.js";
 import { ScoutSync } from "../../src/scout/sync.js";
 import type { PriceCatalog } from "../../src/usage/prices.js";
@@ -47,6 +48,8 @@ export interface FullAppOptions {
   /** What GitHub and ntfy answer. The default answers every call with 204. */
   fetch?: FetchLike;
   git?: GitRunner;
+  /** The check that an issue is still free. By default every issue is. */
+  availability?: AvailabilityService;
   /** Items the scout data holds, by slug. */
   items?: Record<string, Record<string, unknown>>;
   /** The mode in the briefing of an item, by slug. Without one, the project is `draft`. */
@@ -105,6 +108,18 @@ export interface FullApp {
   logs: () => string;
   audit: () => AuditRow[];
 }
+
+const EVERY_ISSUE_FREE: AvailabilityService = {
+  check: async (keys) =>
+    keys.map((key) => ({
+      key,
+      state: "free" as const,
+      reason: "Open.",
+      url: null,
+      checked_at: "2026-12-23T00:00:00.000Z",
+    })),
+  note: () => undefined,
+};
 
 const running: (() => Promise<void>)[] = [];
 
@@ -209,6 +224,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
 
   const server = await startServer(config, {
     env,
+    availability: options.availability ?? EVERY_ISSUE_FREE,
     logStream: capture.stream,
     identity: createTailnetIdentity({
       ownerLogin: OWNER_LOGIN,

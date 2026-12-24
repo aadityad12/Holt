@@ -67,6 +67,7 @@ import {
   headlinesByKey,
   sessionWorkPath,
 } from "./pick-helpers.js";
+import { refusedAvailability, useAvailability } from "./use-availability.js";
 import { useProjects } from "./use-projects.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
@@ -267,6 +268,11 @@ function DashboardPage({
                           onUnauthorized();
                           return;
                         }
+                        const refused = refusedAvailability(error);
+                        if (refused !== undefined) {
+                          setWorkError(`${refused.reason} You can start it anyway from Picks.`);
+                          return;
+                        }
                         if (error instanceof ApiResponseError && error.status === 409) {
                           try {
                             const latest = await fetchSessions({ onUnauthorized });
@@ -384,6 +390,9 @@ function PicksPage({
   onRefreshSessions: () => Promise<void>;
   onUnauthorized: () => void;
 }) {
+  const availability = useAvailability(
+    scout !== null && scout.not_connected === undefined && scout.inbox.length > 0,
+  );
   return (
     <section aria-labelledby="picks-heading">
       <h1 id="picks-heading" className="page-title">
@@ -402,6 +411,7 @@ function PicksPage({
             sessions={sessions}
             sessionsError={sessionsError}
             chatModels={chatModels}
+            availability={availability}
             onChangeChatPreference={onChangeChatPreference}
             onUnauthorized={onUnauthorized}
             onRefreshScout={() => onRefreshScout()}

@@ -133,6 +133,8 @@ export const startPickSessionRequestSchema = z.strictObject({
   effort: chatEffortSchema.nullable().optional(),
   task_kind: z.string().regex(EVALUATION_NAME_RE).optional(),
   skip_experiment: z.boolean().optional(),
+  /** The owner saw that the issue may be taken, and starts all the same. */
+  start_anyway: z.boolean().optional(),
 });
 
 export const SESSION_TITLE_LIMIT = 120;

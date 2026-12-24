@@ -47,6 +47,7 @@ import { ProjectService } from "./projects/service.js";
 import { PublishService } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
+import { IssueAvailability, type AvailabilityService } from "./scout/availability.js";
 import { RunsPoller } from "./scout/runs.js";
 import { scoutNotice } from "./scout/notice.js";
 import { DATA_REPO_DIR, hasScoutData, ScoutSync } from "./scout/sync.js";
@@ -160,6 +161,8 @@ export interface StartOptions {
   scoutSync?: ScoutSyncService;
   /** Replaces the runs poller. Tests inject one. */
   runsPoller?: RunsService;
+  /** Replaces the check that a pick's issue is still free. Tests inject one. */
+  availability?: AvailabilityService;
   /** Replaces the calls to `agentctl` for the clones. Tests inject one. */
   agentctl?: AgentctlRunner;
   /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
@@ -461,6 +464,15 @@ export async function startServer(
     const runsPoller =
       options.runsPoller ??
       new RunsPoller({ config: scout, credential: credentials?.githubDispatch, logger });
+    const availability =
+      options.availability ??
+      (scout === undefined || credentials?.githubRead === undefined
+        ? undefined
+        : new IssueAvailability({
+            credential: credentials.githubRead,
+            ownerLogin: () => scoutSync.summary().login,
+            logger,
+          }));
     const pendingStore = new PendingStore(db);
     const pendingTracker = new PendingTracker({
       store: pendingStore,
@@ -598,6 +610,7 @@ export async function startServer(
       agentctl: clones,
       items: scoutSync,
       ownerLogin: () => scoutSync.summary().login,
+      ...(availability === undefined ? {} : { availability }),
       exporter,
       audit,
       config: config.sessions,
@@ -765,6 +778,7 @@ export async function startServer(
         runs: runsPoller,
         dataRepo: config.scout.data_repo,
         notConnected,
+        ...(availability === undefined ? {} : { availability }),
         ...(config.submit_url === "" ? {} : { submitUrl: config.submit_url }),
         act: {
           snoozeDays: ACT_CONTRACT.snooze_days,

@@ -606,6 +606,14 @@ a {
   margin: 0 0 0.5rem;
 }
 
+.pick-availability[data-state="maybe"] {
+  color: var(--amber);
+}
+
+.pick-availability[data-state="taken"] {
+  color: var(--red);
+}
+
 .item-row-body {
   padding: 0.75rem 1rem 1.25rem 2.5rem;
 }

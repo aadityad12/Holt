@@ -191,6 +191,23 @@ export const scoutSummaryResponseSchema = z.object({
   not_connected: scoutNotConnectedSchema.optional(),
 });
 
+/** Whether the issue of a pick can still be worked on, as GitHub had it at `checked_at`. */
+export const pickAvailabilitySchema = z.object({
+  key: z.string(),
+  /** `maybe`: somebody may be on it. `unknown`: GitHub could not be asked. */
+  state: z.enum(["free", "maybe", "taken", "unknown"]),
+  /** One sentence in Holt's own words. */
+  reason: z.string(),
+  /** The issue or the pull request the reason is about. */
+  url: z.string().startsWith("https://github.com/").nullable(),
+  checked_at: z.string(),
+});
+export type PickAvailability = z.infer<typeof pickAvailabilitySchema>;
+
+/** `GET /api/scout/availability`, and with `?slug=` for one item. */
+export const availabilityResponseSchema = z.object({ items: z.array(pickAvailabilitySchema) });
+export type AvailabilityResponse = z.infer<typeof availabilityResponseSchema>;
+
 /** `GET /api/scout/item/:slug`. */
 export const scoutItemResponseSchema = z.object({
   item: inboxItemSchema,
