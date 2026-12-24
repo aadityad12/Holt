@@ -147,12 +147,17 @@ describe("ChatPage (/work/:id/chat)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close briefing" }));
     expect(screen.queryByRole("complementary", { name: "Briefing" })).toBeNull();
 
-    // Actions menu holds Stop, Drop, Publish, Clean up, usage, and omits Owner shell when disabled
+    // Publish needs no menu; it opens from the header.
+    fireEvent.click(screen.getByRole("button", { name: "Publish…" }));
+    expect(screen.getByRole("dialog", { name: "Publish" })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    // Actions menu holds Stop, Drop, Clean up, usage, and omits Owner shell when disabled
     fireEvent.click(screen.getByRole("button", { name: "Session menu" }));
     expect((await screen.findByTestId("work-usage-line")).textContent).toContain(
       "plus 1 message with unknown price",
     );
-    expect(screen.getByRole("menuitem", { name: "Publish…" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Stop session" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Drop it" })).toBeTruthy();
     expect(screen.getByRole("menuitem", { name: "Clean up…" })).toBeTruthy();

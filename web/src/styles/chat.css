@@ -15,13 +15,19 @@
   overflow: hidden;
 }
 
-.app-shell--chat > .topbar {
-  display: none;
+@media (max-width: 640px) {
+  .app-shell--chat > .topbar {
+    display: none;
+  }
 }
 
 .app-shell--chat .shell-body {
   min-height: 0;
   overflow: hidden;
+}
+
+.app-shell--chat .nav-rail {
+  height: auto;
 }
 
 .app-shell--chat .main-content--chat {
@@ -174,6 +180,13 @@ a.chat-key:hover {
 
 .chat-state[data-kind="error"] .chat-state-dot {
   background: var(--red);
+}
+
+.chat-header .chat-publish {
+  flex: none;
+  min-height: 2.25rem;
+  padding: 0 0.625rem;
+  font-size: 0.8125rem;
 }
 
 .chat-icon-btn {
@@ -1427,6 +1440,12 @@ a.chat-key:hover {
   background: var(--surface);
 }
 
+@media (min-width: 1100px) {
+  .picks-model-bar {
+    align-self: flex-start;
+  }
+}
+
 .picks-model-bar-label {
   color: var(--muted);
   font-size: 0.8125rem;
@@ -1511,8 +1530,57 @@ a.chat-key:hover {
   box-shadow: 0 18px 48px rgb(0 0 0 / 30%);
 }
 
-.chat-modal--wide {
+.chat-modal--shell {
   width: min(64rem, 100%);
+}
+
+/* The text the owner writes beside the change it is about. Each column scrolls by itself, so
+   that the button that sends stays in sight. */
+@media (min-width: 1000px) {
+  .chat-modal--publish {
+    display: flex;
+    flex-direction: column;
+    width: min(84rem, 100%);
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .chat-modal--publish .chat-modal-top {
+    position: absolute;
+    align-self: flex-end;
+  }
+
+  .chat-modal--publish .publish-sheet {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .chat-modal--publish .publish-columns {
+    display: grid;
+    flex: 1 1 0;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 2rem;
+    min-height: 0;
+  }
+
+  .chat-modal--publish .publish-columns > * {
+    padding: 0 0.25rem 1rem;
+    overflow-y: auto;
+  }
+
+  .chat-modal--publish .chat-diff {
+    max-height: none;
+  }
+
+  .chat-modal--publish .publish-foot {
+    flex: none;
+    max-height: 45%;
+    padding-top: 0.25rem;
+    overflow-y: auto;
+    border-top: 1px solid var(--line);
+  }
 }
 
 .chat-modal-top {
@@ -1657,6 +1725,12 @@ a.chat-key:hover {
   margin-inline: auto;
 }
 
+@media (min-width: 641px) {
+  .new-chat {
+    padding-top: 18vh;
+  }
+}
+
 .new-chat-composer {
   margin-top: 1rem;
 }
@@ -1664,7 +1738,8 @@ a.chat-key:hover {
 .new-chat-composer .chat-input {
   width: 100%;
   resize: vertical;
-  min-height: 7rem;
+  min-height: 5.5rem;
+  max-height: 45vh;
 }
 
 .new-chat-send {
@@ -1702,5 +1777,10 @@ a.chat-key:hover {
     font-weight: 600;
     text-decoration: none;
     white-space: nowrap;
+  }
+
+  /* Its icon says it; the title needs the room. */
+  .chat-header .chat-new-link > span {
+    display: none;
   }
 }

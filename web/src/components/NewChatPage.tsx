@@ -18,6 +18,7 @@ import {
 } from "../api.js";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { AttachButton, AttachmentList, useAttachments } from "./AttachmentComposer.js";
+import { isSendKey } from "./ChatView.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
@@ -231,11 +232,16 @@ export function NewChatPage({
             id="new-chat-message"
             ref={input}
             className="chat-input"
-            placeholder="Message"
-            rows={5}
+            placeholder="Ask a question or describe some work"
+            rows={3}
             value={message}
             readOnly={busy}
             onChange={(event) => setMessage(event.target.value)}
+            onKeyDown={(event) => {
+              if (!isSendKey(event)) return;
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }}
             onPaste={attachments.onPaste}
           />
           <div className="chat-composer-bar">

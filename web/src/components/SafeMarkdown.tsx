@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
 import Markdown from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
+
+/** One `~` is often "about", so only `~~` strikes text out. */
+const GFM: [typeof remarkGfm, { singleTilde: false }] = [remarkGfm, { singleTilde: false }];
 
 const DUMMY_BASE = "https://holt.invalid/base/";
 // eslint-disable-next-line no-control-regex
@@ -162,6 +166,7 @@ const INLINE_PARENTS = new Set([
   "delete",
   "link",
   "linkReference",
+  "tableCell",
 ]);
 
 /** Turns every piece of raw HTML in the Markdown into text that shows what was written. */
@@ -211,7 +216,8 @@ export function SafeMarkdown({ children, className, showHtml = false }: SafeMark
   return (
     <div className={className ? `safe-markdown ${className}` : "safe-markdown"}>
       <Markdown
-        remarkPlugins={showHtml ? [remarkHtmlAsText] : []}
+        // Tables, task lists and strikethrough, which models and GitHub write all the time.
+        remarkPlugins={showHtml ? [GFM, remarkHtmlAsText] : [GFM]}
         rehypePlugins={[
           rehypeStripImages,
           rehypeNormalizeHrefs,
