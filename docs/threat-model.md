@@ -105,8 +105,10 @@ flowchart TD
 **Local browser access** is off by default. `holt-local.socket` holds
 `127.0.0.1:844` and `[::1]:844` across Holt restarts. Preflight requires
 port 844 to be privileged. The HTTPS listener uses the root-configured
-Publish or owner-shell login and refuses UID 0, aliases of the agent or
-service UID, and any client whose UID differs from the owner's. For each
+Publish or owner-shell login. That login must have a UID of 1000 or more
+that is not `nobody` (65534, which the kernel also reports for a UID it
+cannot map) and not the UID of `agent` or `holt`. Any client whose UID
+differs from the owner's is refused. For each
 accepted TCP connection, Holt reads the client row by both addresses and
 ports in Linux's TCP table. It then checks the accepted socket's inode
 in the reverse row to rule out a stale lookup after a disconnect and tuple
@@ -115,19 +117,35 @@ rows close the connection before TLS. A successful lookup applies for the
 lifetime of that socket, including keep-alive and upgrades. Admissions and
 refusals are audited with repeated events bounded by time windows
 (`server/src/identity/loopback.ts`, `server/tests/local-browser.test.ts`,
-`deploy/verify-boundary.sh`).
+`deploy/verify-boundary.sh`). A peer on another loopback address, or an
+IPv4-mapped IPv6 client whose row sits in the other table, is refused as
+unverified. The Host check runs on every request of a kept-alive connection.
 
-Local TLS uses `holt.internal`, resolved by root's `/etc/hosts`, with a
-certificate whose key only root and Holt can read. Browser trust is set up
-locally and the authority's signing key is discarded. A separate host keeps
-local and tailnet cookies apart. With HTTPS on this host, an HTTP dev server
-on another port cannot receive its Secure cookie. Chromium and Firefox treat
-`http://*.localhost` as an exception and sends Secure cookies to other HTTP
-ports of that hostname. Holt checks the exact local `Host` and the local
+No child of Holt holds the two listening descriptors. Node marks inherited
+descriptors close-on-exec when it starts, and Holt removes `LISTEN_PID`,
+`LISTEN_FDS` and `LISTEN_FDNAMES` from its environment before it starts any
+child, so `sudo agentctl`, node-pty terminals and the other commands cannot
+accept the owner's connections (`server/tests/local-browser-fds.test.ts`).
+While the socket listens, a connection to port 844 starts a stopped Holt;
+the agent can do that, but every connection it makes is still refused.
+
+Local TLS uses `holt.internal`, which provisioning points at loopback in
+root's `/etc/hosts`, with a certificate whose key only root and Holt can
+read. Browser trust is set up locally, the authority may only sign for
+`holt.internal`, and its signing key is discarded. A separate host keeps
+local and tailnet cookies apart. Cookies ignore ports, so the name must not
+let another loopback port collect them. Over HTTPS it cannot: an agent's
+server on another port of `holt.internal` has no valid certificate, the
+Secure cookie is never sent over plain HTTP, and HSTS turns such a plain
+HTTP address into HTTPS. `http://holt.localhost` would not work: Chromium
+and Firefox both treat it as a secure context, keep a `__Host-` Secure
+cookie set over plain HTTP, and send it to every other port of that name,
+where an agent can listen. Both browsers were checked doing so. Holt checks the exact local `Host` and the local
 `Origin` for writes and WebSockets. Forwarding headers play no role. The
 usual pairing still applies. The trust boundary assumes that processes with
 the owner's UID, including any owner-run proxy given access to the browser,
-are trusted. An agent can still consume local connection capacity.
+are trusted. An agent can still consume local connection capacity, and
+each of its connections costs Holt two synchronous reads of the TCP table.
 
 Holt collects usage counts through `sudo agentctl usage-read` (#34). The command contacts
 `holt-usage.service` over `/srv/holt/usage/sock` (`0600 agent:agent`). The broker runs

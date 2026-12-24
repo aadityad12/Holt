@@ -1126,15 +1126,15 @@ check_holt_web() {
       fail "holt listens on no TCP port (could not list listening sockets: ss exit $ss_exit)"
     else
       listeners=$(grep "pid=$pid," <<<"$sockets")
-    if [[ ${HOLT_LOCAL_BROWSER:-off} == on ]]; then
-      local bound
-      bound=$(awk '{print $4}' <<<"$listeners" | sort)
-      if [[ $bound == $'127.0.0.1:844\n[::1]:844' ]]; then
-        pass "holt listens on IPv4 and IPv6 loopback port 844 only"
-      else
-        fail "holt must listen on IPv4 and IPv6 loopback port 844 only"
-      fi
-    elif [[ -z $listeners ]]; then
+      if [[ ${HOLT_LOCAL_BROWSER:-off} == on ]]; then
+        local bound
+        bound=$(awk '{print $4}' <<<"$listeners" | LC_ALL=C sort)
+        if [[ $bound == $'127.0.0.1:844\n[::1]:844' ]]; then
+          pass "holt listens on IPv4 and IPv6 loopback port 844 only"
+        else
+          fail "holt must listen on IPv4 and IPv6 loopback port 844 only: $(tr '\n' ' ' <<<"$listeners")"
+        fi
+      elif [[ -z $listeners ]]; then
         pass "holt listens on no TCP port"
       else
         fail "holt listens on a TCP port: $(tr '\n' ' ' <<<"$listeners")"

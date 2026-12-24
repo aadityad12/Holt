@@ -1200,9 +1200,10 @@ class HoltServiceProvisionTest(unittest.TestCase):
     def test_provision_does_not_start_or_enable_the_service(self) -> None:
         for line in PROVISION.read_text().splitlines():
             stripped = line.strip()
-            if stripped.startswith("#"):
+            # A warning may tell the owner to start it.
+            if stripped.startswith("#") or stripped.startswith("WARNINGS+="):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-usage|-owner-shell|-oss-scout-update|-latex\.socket)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-usage|-owner-shell|-oss-scout-update|-latex\.socket|-local\.socket)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()
@@ -1513,9 +1514,20 @@ class VerifyBoundaryWebTest(unittest.TestCase):
         )
         for listeners in [ipv4, "\n".join([ipv4, ipv6, expected.format("*:844")])]:
             with self.subTest(listeners=listeners):
-                self.assertIn(
-                    "FAIL  holt must listen on IPv4 and IPv6 loopback port 844 only",
-                    run_holt_web(HOLT_LOCAL_BROWSER="on", SS_OUTPUT=listeners),
+                self.assertTrue(
+                    any(
+                        line.startswith("FAIL  holt must listen on IPv4 and IPv6 loopback port 844 only: ")
+                        for line in run_holt_web(HOLT_LOCAL_BROWSER="on", SS_OUTPUT=listeners)
+                    )
+                )
+
+    def test_local_browser_turned_off_fails_while_holt_still_holds_the_port(self) -> None:
+        held = 'LISTEN 0 511 127.0.0.1:844 *:* users:(("node",pid=1234,fd=4))'
+        for setting in ["off", ""]:
+            with self.subTest(setting=setting):
+                lines = run_holt_web(HOLT_LOCAL_BROWSER=setting, SS_OUTPUT=held)
+                self.assertTrue(
+                    any(line.startswith("FAIL  holt listens on a TCP port: ") for line in lines)
                 )
 
     def test_stops_when_the_socket_is_missing(self) -> None:
@@ -1533,6 +1545,201 @@ class VerifyBoundaryWebTest(unittest.TestCase):
         )
         readme = (DEPLOY / "README.md").read_text()
         self.assertIn("sudo tailscale serve --bg --https=443 unix:/run/holt/web.sock", readme)
+
+
+class LocalBrowserProvisionTest(unittest.TestCase):
+    """step_local_browser with every system call stubbed; only temporary files change."""
+
+    ADDED = [
+        "127.0.0.1 holt.internal # added by Holt's provision.sh",
+        "::1 holt.internal # added by Holt's provision.sh",
+    ]
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(os.path.realpath(temporary.name))
+        self.config = self.tmp / "config.toml"
+        self.hosts = self.tmp / "hosts"
+        self.hosts.write_text("127.0.0.1 localhost\n::1 localhost ip6-localhost\n")
+        self.port_start = self.tmp / "ip_unprivileged_port_start"
+        self.port_start.write_text("1024\n")
+
+    def turn(self, setting: str) -> None:
+        self.config.write_text(f"[local_browser]\nenabled = {setting}\n")
+
+    def run_step(self, active: str = "", enabled: str = "") -> tuple[int, list[str]]:
+        stubs = r"""
+set -euo pipefail
+STATUS=unchanged
+WARNINGS=()
+die() { echo "die: $*"; exit 1; }
+changed() { [[ $STATUS == skipped ]] || STATUS=changed; }
+refuse_symlink() { [[ ! -L $1 ]] || die "symlink $1"; }
+ensure_file() { cmp -s "$1" "$2" || { cp "$1" "$2"; changed; }; }
+ensure_dir() { :; }
+ensure_mode() { :; }
+apt_install() { echo "apt_install $*"; }
+mint_local_browser_certificate() { mkdir "$LOCAL_BROWSER_DIR"; echo minted; }
+# The script sends what these print to /dev/null: record on a descriptor of their own.
+exec 3>&1
+systemctl() {
+  case $1 in
+    is-enabled) [[ " $STUB_ENABLED " == *" ${*: -1} "* ]] ;;
+    is-active) [[ " $STUB_ACTIVE " == *" ${*: -1} "* ]] ;;
+    *) echo "systemctl $*" >&3 ;;
+  esac
+}
+"""
+        variables = "".join(
+            f"{name}={value}\n"
+            for name, value in {
+                "HOLT_CONFIG": self.config,
+                "HOSTS_FILE": self.hosts,
+                "UNPRIVILEGED_PORT_START": self.port_start,
+                "LOCAL_SOCKET_UNIT": self.tmp / "holt-local.socket",
+                "LOCAL_BROWSER_DIR": self.tmp / "local-browser",
+                "SYSTEMD_FILES_DIR": DEPLOY / "systemd",
+            }.items()
+        )
+        source = PROVISION.read_text()
+        hosts_lines = re.search(r"^LOCAL_BROWSER_HOSTS=\(\n.*?^\)\n", source, re.MULTILINE | re.DOTALL)
+        assert hosts_lines is not None
+        functions = bash_functions(
+            PROVISION,
+            "foreign_local_browser_hosts",
+            "ensure_local_browser_hosts",
+            "remove_local_browser_hosts",
+            "step_local_browser",
+        )
+        script = (
+            stubs
+            + variables
+            + hosts_lines.group(0)
+            + functions
+            + 'step_local_browser\necho "status $STATUS"\n'
+            + 'for warning in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "warning: $warning"; done\n'
+        )
+        result = subprocess.run(
+            ["bash", "-c", script],
+            capture_output=True,
+            text=True,
+            check=False,
+            env={**os.environ, "STUB_ACTIVE": active, "STUB_ENABLED": enabled},
+        )
+        return result.returncode, [line.replace(str(self.tmp), "TMP") for line in result.stdout.splitlines()]
+
+    def test_is_a_step_after_the_holt_service(self) -> None:
+        source = PROVISION.read_text()
+        self.assertIn("step holt-service step_holt_service\nstep local-browser step_local_browser\n", source)
+        self.assertIn("HOSTS_FILE=/etc/hosts\n", source)
+        self.assertIn("LOCAL_BROWSER_DIR=/etc/holt/local-browser\n", source)
+
+    def test_turning_on_adds_both_names_once_and_starts_the_socket_while_holt_is_stopped(self) -> None:
+        self.turn("true")
+        code, lines = self.run_step()
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(
+            self.hosts.read_text().splitlines(),
+            ["127.0.0.1 localhost", "::1 localhost ip6-localhost", *self.ADDED],
+        )
+        self.assertIn("minted", lines)
+        self.assertIn("systemctl enable holt-local.socket", lines)
+        self.assertIn("systemctl start holt-local.socket", lines)
+        self.assertEqual(lines[-1], "status changed")
+
+        before = self.hosts.read_text()
+        code, lines = self.run_step(
+            active="holt holt-local.socket", enabled="holt-local.socket"
+        )
+        self.assertEqual((code, lines), (0, ["status unchanged"]))
+        self.assertEqual(self.hosts.read_text(), before)
+
+    def test_turning_on_while_holt_runs_leaves_holt_alone_and_says_what_to_run(self) -> None:
+        self.turn("true")
+        code, lines = self.run_step(active="holt")
+        self.assertEqual(code, 0, lines)
+        self.assertNotIn("systemctl start holt-local.socket", lines)
+        self.assertFalse(any(line.startswith("systemctl stop") for line in lines))
+        self.assertIn(
+            "warning: local browser turned on: 'sudo systemctl stop holt && "
+            "sudo systemctl start holt-local.socket holt' opens port 844",
+            lines,
+        )
+
+    def test_keeps_the_owners_own_loopback_lines_and_adds_only_what_is_missing(self) -> None:
+        self.turn("true")
+        self.hosts.write_text("127.0.0.1 localhost Holt.Internal  # mine\n::1 localhost")
+        code, lines = self.run_step()
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(
+            self.hosts.read_text(),
+            f"127.0.0.1 localhost Holt.Internal  # mine\n::1 localhost\n{self.ADDED[1]}\n",
+        )
+
+    def test_refuses_a_name_that_points_elsewhere_and_changes_nothing(self) -> None:
+        self.turn("true")
+        for line in ["192.168.1.20 holt.internal", "127.0.1.1 mini holt.internal"]:
+            with self.subTest(line=line):
+                self.hosts.write_text(f"127.0.0.1 localhost\n{line}\n")
+                code, lines = self.run_step()
+                self.assertEqual(code, 1)
+                address = line.split()[0]
+                self.assertEqual(
+                    lines[-1],
+                    f"die: TMP/hosts already points holt.internal to {address}. "
+                    "Remove that line, then run this again.",
+                )
+                self.assertEqual(self.hosts.read_text(), f"127.0.0.1 localhost\n{line}\n")
+                self.assertFalse((self.tmp / "local-browser").exists())
+
+    def test_refuses_a_symlinked_hosts_file(self) -> None:
+        self.turn("true")
+        target = self.tmp / "real-hosts"
+        self.hosts.rename(target)
+        self.hosts.symlink_to(target)
+        code, lines = self.run_step()
+        self.assertEqual((code, lines[-1]), (1, "die: symlink TMP/hosts"))
+
+    def test_refuses_an_unprivileged_port(self) -> None:
+        self.turn("true")
+        self.port_start.write_text("0\n")
+        code, lines = self.run_step()
+        self.assertEqual(
+            (code, lines[-1]), (1, "die: local browser access requires TCP port 844 to be privileged")
+        )
+        self.assertNotIn("holt.internal", self.hosts.read_text())
+
+    def test_turning_off_takes_out_only_the_added_lines_and_stops_the_socket(self) -> None:
+        self.turn("true")
+        self.run_step()
+        self.hosts.write_text(self.hosts.read_text() + "10.0.0.2 printer\n")
+        self.turn("false")
+        code, lines = self.run_step(active="holt holt-local.socket", enabled="holt-local.socket")
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(
+            self.hosts.read_text(),
+            "127.0.0.1 localhost\n::1 localhost ip6-localhost\n10.0.0.2 printer\n",
+        )
+        self.assertIn("systemctl disable --now holt-local.socket", lines)
+        self.assertIn(
+            "warning: local browser turned off: 'sudo systemctl restart holt' closes port 844", lines
+        )
+        # Off and already clean: nothing to do, and a missing setting means off.
+        self.config.unlink()
+        self.assertEqual(self.run_step(), (0, ["status unchanged"]))
+
+    def test_turning_on_again_adds_the_lines_back(self) -> None:
+        self.turn("true")
+        self.run_step()
+        self.turn("false")
+        self.run_step(enabled="holt-local.socket")
+        self.assertNotIn("holt.internal", self.hosts.read_text())
+        self.turn("true")
+        code, lines = self.run_step()
+        self.assertEqual(code, 0, lines)
+        self.assertEqual(self.hosts.read_text().splitlines()[-2:], self.ADDED)
+        self.assertNotIn("minted", lines)
 
 
 class VerifyLocalBrowserTest(unittest.TestCase):

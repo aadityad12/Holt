@@ -2057,41 +2057,67 @@ explanation and a link to the local address when it is enabled.
 
    Holt uses `[publish].unix_user` if set, otherwise `[owner_shell].unix_user`.
    Set one of those to the Linux login you use for your desktop browser if
-   neither is set. If both are set, they must name the same login. The owner
-   shell can stay off.
+   neither is set. If both are set, they must name the same login. That
+   login needs a UID of 1000 or more, and not the UID of `agent`, `holt` or
+   `nobody`. The owner shell can stay off.
 
-2. Run `sudoedit /etc/hosts` and add these entries on the mini PC:
-
-   ```text
-   127.0.0.1 holt.internal
-   ::1 holt.internal
-   ```
-
-3. Run these from the matching release checkout:
+2. Run provisioning from the matching release checkout, then the preflight:
 
    ```bash
    sudo deploy/provision.sh
    sudo -u holt holt-admin check
-   sudo systemctl stop holt
-   sudo systemctl enable --now holt-local.socket
-   sudo systemctl start holt
    ```
 
-4. Copy the public certificate to a file your browser can import:
+   Provisioning adds these two lines to `/etc/hosts`, once, and takes them
+   out again when access is turned off. It stops with a message instead if
+   `/etc/hosts` already gives `holt.internal` another address: remove that
+   line and run it again.
+
+   ```text
+   127.0.0.1 holt.internal # added by Holt's provision.sh
+   ::1 holt.internal # added by Holt's provision.sh
+   ```
+
+   It also makes the local certificate in `/etc/holt/local-browser` and
+   enables `holt-local.socket`. systemd cannot start that socket while Holt
+   runs, and provisioning never stops Holt, so the first time it prints the
+   one command to run. That restart leaves agent sessions running:
+
+   ```bash
+   sudo systemctl stop holt && sudo systemctl start holt-local.socket holt
+   ```
+
+3. Copy the public certificate to a file your browser can open:
 
    ```bash
    sudo install -m 0644 -o "$(id -un)" -g "$(id -gn)" \
      /etc/holt/local-browser/ca.crt "$HOME/holt-local-ca.crt"
    ```
 
-   Import that file as a certificate authority trusted for websites in your
-   browser. In Firefox, use **Settings → Privacy & Security → Certificates →
-   View Certificates → Authorities → Import**. In Chromium, use the
-   certificate manager's local trusted certificates. Open
-   `https://holt.internal:844/healthz` as your desktop login to check that
-   the browser connects without a certificate warning.
+   **Firefox on Ubuntu** (the snap that Ubuntu installs, and the `.deb` from
+   Mozilla, are the same here):
 
-5. Run `sudo -u holt holt-admin pair` and enter the new code at
+   1. Open **Settings**, then **Privacy & Security**.
+   2. Scroll to **Security → Certificates** and click **View Certificates…**.
+   3. Open the **Authorities** tab and click **Import…**.
+   4. Choose `holt-local-ca.crt` in your home folder. The snap can read
+      files in your home folder but not in hidden folders or `/etc`, which is
+      why the command above copies it there.
+   5. Tick **Trust this CA to identify websites** and click **OK**.
+
+   If **DNS over HTTPS** is set to **Max Protection** (Settings → Privacy &
+   Security), add `holt.internal` under **Manage Exceptions** so that Firefox
+   uses `/etc/hosts` for it.
+
+   **Chromium or Chrome:** open `chrome://certificate-manager`, choose
+   **Local certificates → Custom → Installed by you**, and import the file
+   under **Trusted certificates**.
+
+   The authority can only vouch for `holt.internal`, and its signing key was
+   deleted when it was made. Open `https://holt.internal:844/healthz` as your
+   desktop login: it should show `{"ok":true}` with no certificate warning.
+
+4. Run `sudo -u holt holt-admin pair` and enter the new code at
    `https://holt.internal:844/pair`. The local browser needs its own pairing.
    Use the exact address, including HTTPS and port 844. The browser must
    connect directly from the owner login, so bypass any browser proxy for
@@ -2100,14 +2126,18 @@ explanation and a link to the local address when it is enabled.
 Run `deploy/verify-boundary.sh` after setup. It checks that systemd holds the
 port, that Holt listens only on these two loopback addresses, and that
 `agent` cannot establish TLS on either address. `sudo systemctl restart holt`
-leaves `holt-local.socket` listening. The local certificate and authority
-are kept across provisioning runs. To replace them at expiry, stop Holt and
-its local socket, move the root-owned `/etc/holt/local-browser` directory
-aside, run provisioning again and import the new authority.
+leaves `holt-local.socket` listening. While the socket listens, any
+connection to port 844 starts a stopped Holt, so stop both
+(`sudo systemctl stop holt-local.socket holt`) when Holt must stay down.
+The local certificate and authority are kept across provisioning runs. To
+replace them at expiry, stop Holt and its local socket, move the root-owned
+`/etc/holt/local-browser` directory aside, run provisioning again and import
+the new authority.
 
-To turn access off, set `enabled = false`, run
-`sudo systemctl disable --now holt-local.socket`, then
-`sudo systemctl restart holt`. Revoke the local browser's session with
+To turn access off, set `enabled = false` and run `sudo deploy/provision.sh`.
+It stops and disables `holt-local.socket`, takes its two lines out of
+`/etc/hosts` and tells you to run `sudo systemctl restart holt`, which closes
+the port Holt still holds. Revoke the local browser's session with
 `holt-admin revoke` if you want it to pair again on re-enable. Pairing and
 notification links for other devices still use `public_origin`.
 

@@ -4,6 +4,7 @@ import { closeSync, openSync, readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { createServer, type Server } from "node:https";
 import type { Socket } from "node:net";
+import { join } from "node:path";
 import { createSecureContext, type SecureContextOptions } from "node:tls";
 import type { AuditFn } from "./audit.js";
 import { RefusalAudit } from "./auth/rules.js";
@@ -44,17 +45,33 @@ function unixUid(user: string): number {
   return uid;
 }
 
+/** Where provision.sh keeps the local certificate, its key and the authority. */
+export const LOCAL_BROWSER_TLS_DIR = "/etc/holt/local-browser";
+
+/** Ubuntu's first login UID. Below it are root and system users; 65534 is nobody. */
+const FIRST_LOGIN_UID = 1000;
+const NOBODY_UID = 65534;
+
 /** Shared by start-up and holt-admin check. The CLI does not receive systemd's descriptors. */
-export function checkLocalBrowser(config: HoltConfig): BrowserSettings {
+export function checkLocalBrowser(
+  config: HoltConfig,
+  options: { tlsDir?: string; uidOf?: (user: string) => number } = {},
+): BrowserSettings {
+  const { tlsDir = LOCAL_BROWSER_TLS_DIR, uidOf = unixUid } = options;
   let ownerUid: number;
   try {
-    ownerUid = unixUid(publishOwnerUser(config));
-    if (ownerUid === 0 || ownerUid === unixUid("agent") || ownerUid === unixUid("holt")) {
+    ownerUid = uidOf(publishOwnerUser(config));
+    if (
+      ownerUid < FIRST_LOGIN_UID ||
+      ownerUid === NOBODY_UID ||
+      ownerUid === uidOf("agent") ||
+      ownerUid === uidOf("holt")
+    ) {
       throw new Error("reserved uid");
     }
   } catch {
     throw new ConfigError([
-      "local_browser: the owner must exist and have a UID distinct from root, agent and holt",
+      "local_browser: the owner must be a login user with a UID of 1000 or more, other than nobody, agent and holt",
     ]);
   }
   try {
@@ -71,9 +88,9 @@ export function checkLocalBrowser(config: HoltConfig): BrowserSettings {
     throw new ConfigError(["local_browser: cannot read the Linux IPv4 and IPv6 TCP tables"]);
   }
   try {
-    const ca = new X509Certificate(readFileSync("/etc/holt/local-browser/ca.crt"));
-    const cert = readFileSync("/etc/holt/local-browser/server.crt");
-    const key = readFileSync("/etc/holt/local-browser/server.key");
+    const ca = new X509Certificate(readFileSync(join(tlsDir, "ca.crt")));
+    const cert = readFileSync(join(tlsDir, "server.crt"));
+    const key = readFileSync(join(tlsDir, "server.key"));
     const leaf = new X509Certificate(cert);
     if (
       leaf.checkHost(LOCAL_BROWSER_HOSTNAME, { subject: "never", wildcards: false }) ===
@@ -94,9 +111,25 @@ export function checkLocalBrowser(config: HoltConfig): BrowserSettings {
     return { ownerUid, tls };
   } catch {
     throw new ConfigError([
-      "local_browser: missing or invalid TLS files in /etc/holt/local-browser; run provision.sh",
+      `local_browser: missing or invalid TLS files in ${tlsDir}; run provision.sh`,
     ]);
   }
+}
+
+const LISTEN_VARIABLES = ["LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"] as const;
+
+/**
+ * Moves systemd's socket variables out of `env`, as sd_listen_fds(1) does, so
+ * that no child takes descriptors 3 and 4 for its own. Node already marks
+ * inherited descriptors close-on-exec at start-up (local-browser-fds.test.ts).
+ */
+export function takeListenVariables(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const taken: NodeJS.ProcessEnv = {};
+  for (const name of LISTEN_VARIABLES) {
+    taken[name] = env[name];
+    delete env[name];
+  }
+  return taken;
 }
 
 /** Only PID 1 supplies these descriptors to the service. Never bind the port from Node. */

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Agent, request as httpsRequest } from "node:https";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,7 +9,12 @@ import { WebSocket } from "ws";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createAudit, type AuditRow } from "../src/audit.js";
 import { createPairingCode } from "../src/auth/pairing.js";
-import { LOCAL_BROWSER_HOST, LOCAL_BROWSER_HOSTNAME, LOCAL_BROWSER_ORIGIN } from "../src/config.js";
+import {
+  LOCAL_BROWSER_HOST,
+  LOCAL_BROWSER_HOSTNAME,
+  LOCAL_BROWSER_ORIGIN,
+  parseConfig,
+} from "../src/config.js";
 import { openDatabase } from "../src/db.js";
 import { buildApp } from "../src/http.js";
 import {
@@ -17,7 +22,12 @@ import {
   lookupLoopbackClientUid,
   type ClientUidLookup,
 } from "../src/identity/loopback.js";
-import { createLocalBrowserListeners, localBrowserFds } from "../src/local-browser.js";
+import {
+  checkLocalBrowser,
+  createLocalBrowserListeners,
+  localBrowserFds,
+  takeListenVariables,
+} from "../src/local-browser.js";
 import { createLogger } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
 import { closeServer } from "../src/sockets.js";
@@ -311,6 +321,16 @@ describe("the local HTTPS listener", () => {
     }
   });
 
+  it("takes the systemd variables out of the environment", () => {
+    const env = { PATH: "/usr/bin", LISTEN_PID: "7", LISTEN_FDS: "2", LISTEN_FDNAMES: "a:b" };
+    expect(takeListenVariables(env)).toEqual({
+      LISTEN_PID: "7",
+      LISTEN_FDS: "2",
+      LISTEN_FDNAMES: "a:b",
+    });
+    expect(env).toEqual({ PATH: "/usr/bin" });
+  });
+
   it("requires the two systemd-owned socket descriptors", () => {
     const env = {
       LISTEN_PID: String(process.pid),
@@ -323,6 +343,136 @@ describe("the local HTTPS listener", () => {
     expect(() => localBrowserFds({ ...env, LISTEN_FDNAMES: "other:holt-local" })).toThrow(
       "start holt-local.socket",
     );
+  });
+});
+
+describe("the local browser preflight", () => {
+  const config = parseConfig(
+    `public_origin = "${TAILNET}"\n[local_browser]\nenabled = true\n[publish]\nunix_user = "owner"`,
+    {},
+  );
+  const uids: Record<string, number> = { owner: OWNER, agent: AGENT, holt: 999 };
+  const uidOf = (user: string): number => {
+    const uid = uids[user];
+    if (uid === undefined) throw new Error("no such user");
+    return uid;
+  };
+  let root: string;
+
+  /** Mints a CA and a leaf the way provision.sh does, with overrides for refusals. */
+  function mint(name: string, leaf: { host?: string; notAfter?: string; ownCa?: boolean } = {}) {
+    const dir = join(root, name);
+    mkdirSync(dir);
+    const openssl = (...args: string[]) => execFileSync("openssl", args, { stdio: "ignore" });
+    const ec = ["-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes"];
+    openssl(
+      "req",
+      "-x509",
+      ...ec,
+      "-days",
+      "1",
+      "-subj",
+      "/CN=Test CA",
+      "-addext",
+      "basicConstraints=critical,CA:TRUE,pathlen:0",
+      "-addext",
+      "keyUsage=critical,keyCertSign",
+      "-addext",
+      `nameConstraints=critical,permitted;DNS:${LOCAL_BROWSER_HOSTNAME}`,
+      "-keyout",
+      join(dir, "ca.key"),
+      "-out",
+      join(dir, "ca.crt"),
+    );
+    openssl(
+      "req",
+      "-new",
+      ...ec,
+      "-subj",
+      "/CN=leaf",
+      "-keyout",
+      join(dir, "server.key"),
+      "-out",
+      join(dir, "server.csr"),
+    );
+    writeFileSync(
+      join(dir, "server.ext"),
+      `basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:${leaf.host ?? LOCAL_BROWSER_HOSTNAME}\n`,
+    );
+    const issuer =
+      leaf.ownCa === true
+        ? ["-key", join(dir, "server.key")]
+        : ["-CA", join(dir, "ca.crt"), "-CAkey", join(dir, "ca.key")];
+    openssl(
+      "x509",
+      "-req",
+      "-in",
+      join(dir, "server.csr"),
+      ...issuer,
+      "-extfile",
+      join(dir, "server.ext"),
+      ...(leaf.notAfter === undefined
+        ? ["-days", "1"]
+        : ["-not_before", "20200101000000Z", "-not_after", leaf.notAfter]),
+      "-out",
+      join(dir, "server.crt"),
+    );
+    rmSync(join(dir, "ca.key"));
+    return dir;
+  }
+
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), "holt-local-preflight-"));
+    return () => rmSync(root, { recursive: true, force: true });
+  });
+
+  it("returns the owner UID and the certificate from the TLS folder", () => {
+    const tlsDir = mint("good");
+    const settings = checkLocalBrowser(config, { tlsDir, uidOf });
+    expect(settings.ownerUid).toBe(OWNER);
+    expect(settings.tls.cert).toEqual(readFileSync(join(tlsDir, "server.crt")));
+  });
+
+  it.each([
+    ["an unknown owner", "nobody-here"],
+    ["root", 0],
+    ["a system user", 998],
+    ["nobody", 65534],
+    ["the agent's UID", AGENT],
+    ["holt's UID", 999],
+  ] as const)("refuses %s as the owner", (_name, owner) => {
+    const tlsDir = join(root, "good");
+    const lookup = (user: string): number =>
+      user === "owner" ? (typeof owner === "number" ? owner : uidOf(owner)) : uidOf(user);
+    expect(() => checkLocalBrowser(config, { tlsDir, uidOf: lookup })).toThrow(
+      "the owner must be a login user",
+    );
+  });
+
+  it("refuses holt's UID even when holt is a login-range user", () => {
+    const tlsDir = join(root, "good");
+    const lookup = (user: string): number => (user === "holt" ? OWNER : uidOf(user));
+    expect(() => checkLocalBrowser(config, { tlsDir, uidOf: lookup })).toThrow(
+      "the owner must be a login user",
+    );
+  });
+
+  it("refuses a missing, foreign, expired or mismatched certificate", () => {
+    const missing = join(root, "missing");
+    mkdirSync(missing);
+    const mismatched = mint("mismatched");
+    copyFileSync(join(mint("other-key"), "server.key"), join(mismatched, "server.key"));
+    for (const tlsDir of [
+      missing,
+      mint("other-host", { host: "holt.example" }),
+      mint("self-signed", { ownCa: true }),
+      mint("expired", { notAfter: "20210101000000Z" }),
+      mismatched,
+    ]) {
+      expect(() => checkLocalBrowser(config, { tlsDir, uidOf })).toThrow(
+        `missing or invalid TLS files in ${tlsDir}`,
+      );
+    }
   });
 });
 

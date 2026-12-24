@@ -39,6 +39,7 @@ import {
   createLocalBrowserListeners,
   listenOnLocalBrowser,
   localBrowserFds,
+  takeListenVariables,
 } from "./local-browser.js";
 import { createHoltMetrics, isoTimestampToUnixSeconds } from "./holt-metrics.js";
 import { createLogger } from "./logger.js";
@@ -399,8 +400,9 @@ export async function startServer(
   const env = options.env ?? process.env;
   assertDevTcpAllowed(config, env);
   assertDistinctSocketFiles(config.listen.web_socket, config.listen.agent_socket);
+  const listenVariables = takeListenVariables(env);
   const localBrowser = config.local_browser.enabled
-    ? { fds: localBrowserFds(env), settings: checkLocalBrowser(config) }
+    ? { fds: localBrowserFds(listenVariables), settings: checkLocalBrowser(config) }
     : undefined;
   // What needs Scout is given this one value, and does nothing when it is undefined.
   const scout = scoutSource(config.scout);
