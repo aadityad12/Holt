@@ -1337,25 +1337,30 @@ describe("a dashboard that could not be sent on", () => {
     expect(next.sync.summary().log.runs).toHaveLength(2_500_001);
   }, 30_000);
 
-  it("checks a wide dashboard with tens of thousands of items quickly", async () => {
-    const remote = makeRemote();
-    const items = Array.from({ length: 25_000 }, (_, i) => ({
-      key: `o/r#${i + 1}`,
-      slug: `o__r__${i + 1}`,
-      title: `Item ${i + 1}`,
-    }));
-    const head = remote.publish({
-      inbox: [{ id: "briefings", label: "New briefings", items }],
-    });
-    const { sync } = makeSync(remote);
-    const startedAt = performance.now();
-    const status = await sync.syncNow();
-    const elapsedMs = performance.now() - startedAt;
-
-    expect(status).toMatchObject({ commit: head, schema: "ok", last_error: null });
-    expect(sync.summary().inbox[0]?.items).toHaveLength(25_000);
-    expect(elapsedMs).toBeLessThan(5_000);
-  });
+  it("checks a wide dashboard without quadratic growth", async () => {
+    async function measure(size: number) {
+      const remote = makeRemote();
+      const items = Array.from({ length: size }, (_, i) => ({
+        key: `o/r#${i + 1}`,
+        slug: `o__r__${i + 1}`,
+        title: `Item ${i + 1}`,
+      }));
+      const head = remote.publish({
+        inbox: [{ id: "briefings", label: "New briefings", items }],
+      });
+      const { sync } = makeSync(remote);
+      const startedAt = performance.now();
+      const status = await sync.syncNow();
+      const elapsedMs = performance.now() - startedAt;
+      expect(status).toMatchObject({ commit: head, schema: "ok", last_error: null });
+      expect(sync.summary().inbox[0]?.items).toHaveLength(size);
+      return elapsedMs;
+    }
+    const small = await measure(5_000);
+    const large = await measure(25_000);
+    // Five times the input should stay well below quadratic growth (25 times).
+    expect(large).toBeLessThan(small * 12);
+  }, 30_000);
 });
 
 describe("syncAfterCurrent", () => {

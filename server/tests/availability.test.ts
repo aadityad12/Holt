@@ -71,8 +71,13 @@ describe("whether an issue is still free", () => {
     ["a mention", { mentions: [mention(pull(9, "OPEN", "ann"))] }, "maybe", /mentions it/],
     ["a mention elsewhere", { mentions: [mention(pull(9, "OPEN", "a", "x/y"))] }, "free", /./],
     ["a mention by an issue", { mentions: [mention({})] }, "free", /./],
-    ["a claim", { comments: [comment("Hi, can I work on this?")] }, "maybe", /@ann asked .*12-20/],
-    ["a command", { comments: [comment("/take")] }, "maybe", /@ann asked/],
+    [
+      "a claim",
+      { comments: [comment("Hi, can I work on this?")] },
+      "maybe",
+      /@ann said on 2026-12-20/,
+    ],
+    ["a command", { comments: [comment("/take")] }, "maybe", /@ann said on/],
     ["talk", { comments: [comment("This takes a while to work on slow disks")] }, "free", /./],
     ["an old claim", { comments: [comment("/take", "ann", "2026-08-01T00:00:00Z")] }, "free", /./],
     ["the owner's claim", { comments: [comment("/take", "me")] }, "free", /./],
@@ -82,6 +87,58 @@ describe("whether an issue is still free", () => {
     expect(found.state).toBe(state);
     expect(found.reason).toMatch(reason);
     expect(found.url).toMatch(/^https:\/\/github\.com\/o\/r\/(issues\/7|pull\/9)$/);
+  });
+
+  it("treats related fork pull requests as hints, including closing references", async () => {
+    const fork = (state = "OPEN", login = "ann", parent = "o/r", isFork = true) => ({
+      ...pull(65, state, login, "ann/r"),
+      repository: { nameWithOwner: "ann/r", isFork, parent: { nameWithOwner: parent } },
+    });
+    const c = checker({
+      data: {
+        i0: {
+          parent: { nameWithOwner: "upstream/r" },
+          issue: issue({ mentions: [mention(fork(), true)] }),
+        },
+      },
+    });
+    expect((await c.service.check(["o/r#7"], 1000))[0]).toMatchObject({
+      state: "maybe",
+      reason: expect.stringContaining("@ann"),
+      url: "https://github.com/ann/r/pull/65",
+    });
+    expect(c.service.note("o/r#7")).toContain("@ann");
+    for (const pr of [
+      fork("CLOSED"),
+      fork("MERGED"),
+      fork("OPEN", "me"),
+      fork("OPEN", "ann", "other/r"),
+      fork("OPEN", "ann", "o/r", false),
+    ]) {
+      expect((await one(issue({ mentions: [mention(pr, true)] }))).state).toBe("free");
+    }
+    const sibling = checker({
+      data: {
+        i0: {
+          parent: { nameWithOwner: "upstream/r" },
+          issue: issue({ mentions: [mention(fork("OPEN", "ann", "upstream/r"))] }),
+        },
+      },
+    });
+    expect((await sibling.service.check(["o/r#7"], 1000))[0]?.state).toBe("maybe");
+  });
+
+  it.each([
+    ["Before I open a PR for this: which design?", "maybe"],
+    ["I'm planning to submit a pull request", "maybe"],
+    ["I'll open a PR", "maybe"],
+    ["Please open a PR", "free"],
+    ["Someone should open a PR", "free"],
+    ["> Before I open a PR for this", "free"],
+    ['He said "Before I open a PR for this"', "free"],
+    ["```\nBefore I open a PR\n```", "free"],
+  ])("classifies comment %s", async (body, state) => {
+    expect((await one(issue({ comments: [comment(body)] }))).state).toBe(state);
   });
 
   it("never repeats what a stranger wrote", async () => {
