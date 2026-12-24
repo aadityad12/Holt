@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Removes a Holt that deploy/install.sh set up:
+#
+#     sudo /opt/holt/app/deploy/uninstall.sh            # keeps your data
+#     sudo /opt/holt/app/deploy/uninstall.sh --purge    # deletes it too, after asking
+#
+# Without --purge it stops and removes Holt's services and programs, and keeps
+# the database and its backups, the config and tokens, the agent's logins and
+# clones, and the users, so install.sh can put Holt back with all of it. Safe to
+# run again. docs/install.md, "Uninstall", lists what stays either way.
+set -euo pipefail
+umask 022
+
+PROG=uninstall
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=deploy/install-common.sh
+. "$SCRIPT_DIR/install-common.sh"
+cd /
+
+PURGE=0
+case ${1-} in
+'') ;;
+--purge) PURGE=1 ;;
+-h | --help)
+  echo "usage: sudo deploy/uninstall.sh [--purge]"
+  exit 0
+  ;;
+*) die "unknown option: $1 (usage: uninstall.sh [--purge])" ;;
+esac
+(($# <= 1)) || die "usage: uninstall.sh [--purge]"
+
+# Every unit provision.sh and install.sh install, timers and sockets before what they start.
+UNITS=(holt-backup.timer holt-backup.service holt-oss-scout-update.timer holt-oss-scout-update.service
+  holt-latex.socket holt-latex@.service holt.service holt-chat.service holt-usage.service
+  holt-owner-shell.service holt-tmux.service)
+# Programs and settings outside /opt/holt that only Holt uses.
+FILES=(/usr/local/bin/holt-admin /usr/local/bin/holtgit /usr/local/bin/holt-latex-check
+  /usr/local/libexec/holt /usr/local/lib/holt
+  /etc/sudoers.d/holt-agentctl /etc/sudoers.d/holt-ownerctl /etc/sudoers.d/holt-ownerctl-publish
+  /etc/claude-code/managed-settings.d/50-holt-guard.json /etc/holt/tmux.conf
+  "$APP_DIR" "$APP_DIR.new" "$APP_DIR.old" "$APP_DIR.failed" "$OPT_DIR/agent-cli" /opt/oss-scout)
+# What --purge deletes as well.
+DATA=(/var/lib/holt /etc/holt /srv/holt /srv/agent /opt/holt)
+
+remove() {
+  local path=$1
+  [[ -e $path || -L $path ]] || return 1
+  rm -rf -- "$path"
+}
+
+confirm_purge() {
+  cat <<EOF
+--purge deletes, for good:
+  - Holt's database and every backup of it (/var/lib/holt)
+  - the config and the tokens (/etc/holt)
+  - the agent's logins, clones and chat files (/home/agent, /srv/agent, /srv/holt)
+  - the users holt and agent, and the group contrib
+Copy what you want to keep first (docs/upgrade.md, "Back up and restore").
+EOF
+  local answer=''
+  if [[ -t 0 ]]; then
+    read -r -p "Type purge to delete all of it: " answer
+  else
+    read -r answer || true
+  fi
+  [[ $answer == purge ]] || die "nothing was changed"
+}
+
+step_services() {
+  local unit status=unchanged
+  for unit in "${UNITS[@]}"; do
+    [[ -e $UNIT_DIR/$unit ]] || continue
+    systemctl disable --now "$unit" >/dev/null 2>&1 || systemctl stop "$unit" 2>/dev/null || true
+    rm -f -- "${UNIT_DIR:?}/$unit"
+    status=changed
+  done
+  # The compiler's per-document services, if one is still running.
+  systemctl stop 'holt-latex@*.service' 2>/dev/null || true
+  [[ $status == unchanged ]] || systemctl daemon-reload
+  report services "$status"
+}
+
+step_files() {
+  local path status=unchanged
+  for path in "${FILES[@]}"; do
+    if remove "$path"; then status=changed; fi
+  done
+  # provision.sh makes it only when it is missing, as the mount point of Holt's Codex settings.
+  if [[ -d /etc/codex ]] && rmdir /etc/codex 2>/dev/null; then status=changed; fi
+  report programs "$status"
+}
+
+# Only what points at Holt; the address stays free for something else.
+step_tailscale() {
+  command -v tailscale >/dev/null || {
+    report tailscale-serve unchanged
+    return
+  }
+  local serve status=unchanged
+  serve=$(tailscale serve status --json 2>/dev/null || echo '{}')
+  if jq -e --arg s "unix:$WEB_SOCKET" '[.. | objects | .Proxy? // empty] | index($s)' <<<"$serve" >/dev/null; then
+    tailscale serve --https=443 off >/dev/null 2>&1 && status=changed
+  fi
+  if ((PURGE)) && jq -e '[.. | objects | .Proxy? // empty] | index("http://127.0.0.1:2586")' <<<"$serve" >/dev/null; then
+    tailscale serve --https=8443 off >/dev/null 2>&1 && status=changed
+  fi
+  report tailscale-serve "$status"
+}
+
+step_purge() {
+  local status=unchanged path user
+  # The ntfy accounts Holt made. ntfy itself is a package and stays.
+  if command -v ntfy >/dev/null && systemctl is-active --quiet ntfy; then
+    for user in holtpub phone; do
+      if runuser -u ntfy -- ntfy user list 2>/dev/null | grep -qE "^user $user "; then
+        runuser -u ntfy -- ntfy user del "$user" >/dev/null && status=changed
+      fi
+    done
+  fi
+  for user in agent holt; do
+    if id "$user" >/dev/null 2>&1; then
+      pkill -KILL -u "$user" 2>/dev/null || true
+      userdel -r "$user" 2>/dev/null || userdel "$user"
+      status=changed
+    fi
+  done
+  if getent group contrib >/dev/null; then
+    groupdel contrib
+    status=changed
+  fi
+  for path in "${DATA[@]}"; do
+    if remove "$path"; then status=changed; fi
+  done
+  report data "$status"
+}
+
+require_root_on_ubuntu
+take_lock
+require_managed_holt
+[[ ! -e $UPGRADE_STATE ]] ||
+  die "an upgrade did not finish: run deploy/upgrade.sh again first, which rolls it back"
+((!PURGE)) || confirm_purge
+trap 'echo; die "stopped. Run the same command again to finish."' INT TERM HUP
+
+step_services
+step_tailscale
+step_files
+if ((PURGE)); then
+  step_purge
+  echo
+  echo "Holt and its data are gone."
+else
+  report data "kept"
+  echo
+  echo "Holt is removed. Kept: the database and backups (/var/lib/holt), the config and"
+  echo "tokens (/etc/holt), the agent's logins and clones, and the users holt and agent."
+  echo "Run install.sh of any release to put Holt back with all of it."
+fi
+echo "Left in place, as other programs may use them: the packages provision.sh installed"
+echo "(Node.js, Tailscale, ntfy, TeX Live, gh, tmux), the firewall rules, and Tailscale's login."

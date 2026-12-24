@@ -58,6 +58,14 @@ cp -r shared/{package.json,dist} "$stage/shared/"
 cp -r web/{package.json,dist} "$stage/web/"
 rm -rf "$stage/deploy/tests" "$stage/agent-runner/node_modules"
 find "$stage/deploy" -name __pycache__ -prune -exec rm -rf {} +
+# What deploy/install.sh and upgrade.sh read, and what the server reports.
+printf '%s\n' "$version" >"$stage/RELEASE"
+node -e '
+  const fs = require("node:fs");
+  const [path, version] = process.argv.slice(1);
+  const pkg = JSON.parse(fs.readFileSync(path, "utf8"));
+  fs.writeFileSync(path, JSON.stringify({ ...pkg, version }, null, 2) + "\n");' \
+  "$stage/server/package.json" "$version"
 
 # Only what the server needs at run time. The side effects cache is off because it
 # would reuse a node-pty that another system compiled.

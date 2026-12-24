@@ -1,0 +1,29 @@
+# Copies the Holt database into /var/lib/holt/backups and keeps the newest 7
+# (`holt-admin backup`, docs/upgrade.md). Installed by deploy/install.sh. It runs
+# next to the server: SQLite's online backup needs no stop. It reads no token
+# and needs no network.
+[Unit]
+Description=Back up the Holt database
+Documentation=https://github.com/aadityad12/Holt
+
+[Service]
+Type=oneshot
+User=holt
+Group=holt
+UMask=0077
+Environment=HOLT_CONFIG=/etc/holt/config.toml
+ExecStart=/usr/bin/node /opt/holt/app/server/dist/cli.js backup
+ProtectSystem=strict
+ReadWritePaths=/var/lib/holt
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes

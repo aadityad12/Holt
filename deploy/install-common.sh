@@ -1,0 +1,164 @@
+# shellcheck shell=bash
+# What install.sh, upgrade.sh and uninstall.sh share. Sourced, never run.
+# Each script sets PROG (its name in messages) before sourcing this.
+# shellcheck disable=SC2034 # the scripts that source this use these
+
+OPT_DIR=/opt/holt
+APP_DIR=$OPT_DIR/app
+HOLT_ETC=/etc/holt
+CONFIG=$HOLT_ETC/config.toml
+CREDENTIALS_DIR=$HOLT_ETC/credentials
+# The installer's own record. Its presence says that install.sh set up this Holt,
+# so the three scripts may manage it. It holds the choices that upgrade.sh repeats.
+MARKER=$HOLT_ETC/install.conf
+DATA_DIR=/var/lib/holt
+UNIT_DIR=/etc/systemd/system
+# One install, upgrade or uninstall at a time.
+LOCK_FILE=/run/lock/holt-install.lock
+# Written by upgrade.sh while it changes things, so an upgrade cut off by a crash
+# or a power cut is rolled back by the next run.
+UPGRADE_STATE=$OPT_DIR/upgrade-state
+WEB_SOCKET=/run/holt/web.sock
+VERSION_PATTERN='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+# What provision.sh downloads from, besides Ubuntu's own archive.
+NETWORK_HOSTS=(deb.nodesource.com pkgs.tailscale.com archive.ntfy.sh registry.npmjs.org raw.githubusercontent.com)
+
+die() {
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit 1
+}
+
+say() { printf '%s: %s\n' "$PROG" "$*"; }
+
+# report NAME STATUS: one line per step, like provision.sh
+report() { printf '%-22s %s\n' "$1" "$2"; }
+
+require_root_on_ubuntu() {
+  [[ $EUID -eq 0 ]] || die "run it as root: sudo $0"
+  local id version
+  id=$(. /etc/os-release && printf '%s' "$ID")
+  version=$(. /etc/os-release && printf '%s' "$VERSION_ID")
+  [[ $id == ubuntu ]] || die "this is for Ubuntu, and this machine runs $id"
+  dpkg --compare-versions "$version" ge 24.04 || die "this needs Ubuntu 24.04 or newer, and this machine has $version"
+  [[ $(uname -m) == x86_64 ]] || die "this release is for x86-64 machines, and this one is $(uname -m)"
+}
+
+take_lock() {
+  exec 9>"$LOCK_FILE"
+  flock -n 9 || die "another install, upgrade or uninstall of Holt is running: wait for it to finish"
+}
+
+# The first sign of a Holt on this machine, or nothing when there is none.
+holt_evidence() {
+  local path
+  for path in "$APP_DIR/server" "$CONFIG" "$DATA_DIR/holt.db" "$UNIT_DIR/holt.service"; do
+    if [[ -e $path || -L $path ]]; then
+      printf '%s\n' "$path"
+      return
+    fi
+  done
+}
+
+# marker_get KEY: the value of KEY in the marker, or nothing
+marker_get() {
+  [[ -f $MARKER ]] || return 0
+  sed -n "s/^$1 = //p" "$MARKER" | tail -n1
+}
+
+# write_marker KEY=VALUE...: records the choices, root's alone (it names the login)
+write_marker() {
+  local tmp pair
+  tmp=$(mktemp "$HOLT_ETC/.install.conf.XXXXXX")
+  {
+    echo "# Written by deploy/install.sh: this Holt is managed by install.sh, upgrade.sh"
+    echo "# and uninstall.sh. Removing this file makes them refuse to touch it."
+    for pair in "$@"; do printf '%s = %s\n' "${pair%%=*}" "${pair#*=}"; done
+  } >"$tmp"
+  chmod 0600 "$tmp"
+  mv -f "$tmp" "$MARKER"
+}
+
+# require_managed_holt: stops unless install.sh set up this Holt
+require_managed_holt() {
+  [[ -f $MARKER && ! -L $MARKER ]] ||
+    die "this Holt was not set up by deploy/install.sh ($MARKER is missing), so this script leaves it alone. See docs/install.md, \"A Holt set up by hand\"."
+}
+
+# release_version DIR: the version of the release unpacked in DIR
+release_version() {
+  local file=$1/RELEASE version
+  [[ -f $file && ! -L $file ]] || return 1
+  version=$(head -n1 "$file")
+  [[ $version =~ $VERSION_PATTERN ]] || return 1
+  printf '%s\n' "$version"
+}
+
+# version_lt A B: true when release A is older than B (semantic versions: 1.0.0-rc1 < 1.0.0)
+version_lt() {
+  local a=$1 b=$2 a_core=${1%%-*} b_core=${2%%-*}
+  if [[ $a_core != "$b_core" ]]; then
+    [[ $(printf '%s\n' "$a_core" "$b_core" | sort -V | head -n1) == "$a_core" ]]
+    return
+  fi
+  [[ $a != "$b" ]] || return 1
+  [[ $a == *-* ]] || return 1
+  [[ $b == *-* ]] || return 0
+  [[ $(printf '%s\n' "$a" "$b" | sort -V | head -n1) == "$a" ]]
+}
+
+# free_mb PATH: megabytes free on the filesystem of PATH (or of its nearest parent)
+free_mb() {
+  local path=$1
+  while [[ ! -e $path ]]; do path=$(dirname "$path"); done
+  df -P -BM --output=avail "$path" | tail -n1 | tr -dc '0-9'
+}
+
+# need_space PATH MB WHAT
+need_space() {
+  local free
+  free=$(free_mb "$1")
+  ((free >= $2)) ||
+    die "$3 needs about $2 MB free on $(df -P --output=target "$1" 2>/dev/null | tail -n1), and only $free MB are free: make room (df -h shows where) and run this again"
+}
+
+# need_network: every host provision.sh downloads from answers
+need_network() {
+  local host
+  for host in "${NETWORK_HOSTS[@]}"; do
+    curl -sS -o /dev/null --max-time 15 "https://$host/" 2>/dev/null ||
+      die "cannot reach $host: check that this machine is online (and that DNS works), then run this again. Nothing was changed."
+  done
+}
+
+# prepare_app DIR: the modes an installed app has. root's, readable by all, and
+# the Arena tasks only by root and group holt (hidden tests and reference solutions).
+prepare_app() {
+  local dir=$1
+  chown -R root:root "$dir"
+  chmod -R u=rwX,go=rX "$dir"
+  if [[ -d $dir/arena ]]; then
+    chown -R root:holt "$dir/arena"
+    chmod -R u=rwX,g=rX,o= "$dir/arena"
+  fi
+}
+
+# holt_admin APP_DIR ARGS...: that app's holt-admin, as holt
+holt_admin() {
+  local app=$1
+  shift
+  (cd / && runuser -u holt -- env HOLT_CONFIG="$CONFIG" /usr/bin/node "$app/server/dist/cli.js" "$@")
+}
+
+# start_holt: starts the service and waits until it is ready (Type=notify)
+start_holt() {
+  systemctl reset-failed holt >/dev/null 2>&1 || true
+  if ! systemctl start holt; then
+    journalctl -u holt -n 20 --no-pager -o cat >&2 || true
+    return 1
+  fi
+}
+
+# run_provision DEPLOY_DIR LATEX OWNER: the release's own provision.sh
+run_provision() {
+  HOLT_LATEX=$2 HOLT_OWNER=$3 "$1/provision.sh"
+}

@@ -987,6 +987,11 @@ EOF
 # closed-off service for each document. Nothing runs while there is nothing to compile.
 step_latex() {
   local missing=() pkg name reload=0 restart=0
+  # Optional: only Applier's resumes need it (install.sh --no-latex sets this).
+  if [[ ${HOLT_LATEX:-yes} == no ]]; then
+    STATUS=skipped
+    return
+  fi
   for pkg in "${LATEX_PACKAGES[@]}"; do
     is_installed "$pkg" || missing+=("$pkg")
   done

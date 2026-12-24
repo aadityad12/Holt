@@ -77,6 +77,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "server.stop": ["signal", "forced", "uptime_seconds"],
   "admin.migrate": ["command", "applied", "schema_version", "sudo_user"],
   "admin.audit_verify": ["rows", "broken_id", "sudo_user"],
+  "admin.restore": ["file", "previous", "sudo_user"],
   "pair.create": ["expires_at", "sudo_user", "scope", "device_label"],
   "pair.ok": ["session_id", "device_label", "scope"],
   "pair.failed": ["reason", "locked"],

@@ -326,6 +326,15 @@ latex_answer() { # BODY: what the compiler says of a document with it
 }
 check_latex() {
   local name answer file
+  # Left out on purpose (install.sh --no-latex) only when no part of it is there.
+  for file in /etc/systemd/system/holt-latex.socket /usr/local/libexec/holt/holt-latex-compile "$LATEX_CHECK"; do
+    sudo test -e "$file" && break
+    file=''
+  done
+  if [[ -z $file ]]; then
+    printf 'SKIP  the LaTeX compiler is not installed\n'
+    return
+  fi
   if ! sudo systemctl is-active --quiet holt-latex.socket; then
     fail "the LaTeX compiler's socket is active"
     return
@@ -542,6 +551,43 @@ check_credentials() {
 }
 # end check_credentials
 check_credentials
+
+# --- database backups (#31) ---------------------------------------------------
+# begin check_backups
+# holt-admin backup writes holt-<time>.db, 0600 holt, into a folder only holt can
+# enter. Credentials are never in the database, so no backup may hold one: neither
+# the exact value of a credential file nor anything shaped like a token (the shapes
+# of server/src/redact.ts). The values
+# reach grep through a pipe, never as an argument.
+BACKUP_DIR=/var/lib/holt/backups
+TOKEN_SHAPES='gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|tk_[A-Za-z0-9]{20,}'
+check_backups() {
+  local metadata file cred found=0 leaked
+  if ! sudo test -d "$BACKUP_DIR"; then
+    printf 'SKIP  there is no backup yet (%s)\n' "$BACKUP_DIR"
+    return
+  fi
+  metadata=$(sudo stat -c '%F %a %U:%G' "$BACKUP_DIR" 2>/dev/null || true)
+  if [[ $metadata == "directory 700 holt:holt" ]]; then pass "$BACKUP_DIR is 0700 holt:holt"; else fail "$BACKUP_DIR is 0700 holt:holt (got ${metadata:-missing})"; fi
+  expect_fail "agent cannot list $BACKUP_DIR" as_agent ls "$BACKUP_DIR"
+  while IFS= read -r -d '' file; do
+    found=1
+    metadata=$(sudo stat -c '%F %a %U:%G' "$file" 2>/dev/null || true)
+    if [[ $metadata == "regular file 600 holt:holt" ]]; then pass "${file##*/} is 0600 holt:holt"; else fail "${file##*/} is 0600 holt:holt (got ${metadata:-missing})"; fi
+    leaked=''
+    while IFS= read -r -d '' cred; do
+      # shellcheck disable=SC2016 # $1 and $2 expand inside sh -c, not here
+      if sudo sh -c 'grep -v "^[[:space:]]*$" "$1" | grep -qaF -f - "$2"' _ "$cred" "$file"; then
+        leaked+=" ${cred##*/}"
+      fi
+    done < <(sudo find /etc/holt/credentials -maxdepth 1 -type f -size +0 -print0 2>/dev/null)
+    if sudo grep -qaE "$TOKEN_SHAPES" "$file"; then leaked+=" a token-shaped string"; fi
+    if [[ -z $leaked ]]; then pass "${file##*/} holds no credential"; else fail "${file##*/} holds no credential (found:$leaked)"; fi
+  done < <(sudo find "$BACKUP_DIR" -maxdepth 1 -name 'holt-*.db' -print0 2>/dev/null)
+  ((found)) || printf 'SKIP  there is no backup yet in %s\n' "$BACKUP_DIR"
+}
+# end check_backups
+check_backups
 
 # --- shared project clones (#13) ---------------------------------------------
 # begin holt_sandbox
