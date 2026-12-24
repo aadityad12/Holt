@@ -59,9 +59,9 @@ Copy what you want to keep first (docs/upgrade.md, "Back up and restore").
 EOF
   local answer=''
   if [[ -t 0 ]]; then
-    read -r -p "Type purge to delete all of it: " answer
+    IFS= read -r -p "Type purge to delete all of it: " answer
   else
-    read -r answer || true
+    IFS= read -r answer || true
   fi
   [[ $answer == purge ]] || die "nothing was changed"
 }

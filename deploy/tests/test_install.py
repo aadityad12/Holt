@@ -1,0 +1,679 @@
+"""Tests for install.sh, upgrade.sh, uninstall.sh, the backup units and check_backups.
+
+They run the scripts' own functions against temporary folders, with stand-ins for
+what needs root (systemctl, runuser, provision.sh). The whole scripts are run on
+a clean virtual machine instead (docs/install.md, "How this was tested").
+
+Run with: python3 -m unittest discover -s deploy/tests
+"""
+
+import grp
+import os
+import pwd
+import re
+import shutil
+import sqlite3
+import stat
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from pathlib import Path
+
+DEPLOY = Path(__file__).resolve().parent.parent
+ROOT = DEPLOY.parent
+COMMON = DEPLOY / "install-common.sh"
+INSTALL = DEPLOY / "install.sh"
+UPGRADE = DEPLOY / "upgrade.sh"
+UNINSTALL = DEPLOY / "uninstall.sh"
+PROVISION = DEPLOY / "provision.sh"
+VERIFY_BOUNDARY = DEPLOY / "verify-boundary.sh"
+CONFIG_EXAMPLE = ROOT / "server" / "config.example.toml"
+BACKUP_UNIT = DEPLOY / "systemd" / "holt-backup.service"
+BACKUP_TIMER = DEPLOY / "systemd" / "holt-backup.timer"
+HOLT_ADMIN = DEPLOY / "files" / "holt-admin"
+BUILD_RELEASE = ROOT / "scripts" / "build-release.sh"
+WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+
+
+def function(path: Path, name: str) -> str:
+    """The text of one shell function, from `name() {` to the `}` that closes it."""
+    text = path.read_text()
+    match = re.search(rf"^{name}\(\) \{{ .*\}}\n", text, re.MULTILINE) or re.search(
+        rf"^{name}\(\) \{{\n.*?^\}}\n", text, re.MULTILINE | re.DOTALL
+    )
+    assert match is not None, f"{path.name} has no function {name}"
+    return match.group(0)
+
+
+def bash(script: str, cwd: str | None = None, stdin: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, input=stdin, cwd=cwd, check=False)
+
+
+def common(overrides: str = "") -> str:
+    """install-common.sh, then the given paths set to temporary ones."""
+    return f"set -euo pipefail\nPROG=test\n. {COMMON}\n{overrides}\n"
+
+
+class VersionTest(unittest.TestCase):
+    def older(self, a: str, b: str) -> bool:
+        return bash(common() + f"version_lt '{a}' '{b}'").returncode == 0
+
+    def test_orders_releases_as_semantic_versions(self) -> None:
+        for a, b in [
+            ("0.1.0", "0.1.1"),
+            ("0.1.9", "0.1.10"),
+            ("0.9.0", "1.0.0"),
+            ("0.1.0-rc1", "0.1.0"),
+            ("0.1.0-rc1", "0.1.0-rc2"),
+            ("0.1.0", "0.1.1-test"),
+        ]:
+            with self.subTest(a=a, b=b):
+                self.assertTrue(self.older(a, b))
+                self.assertFalse(self.older(b, a))
+
+    def test_a_version_is_not_older_than_itself(self) -> None:
+        for version in ["0.1.0", "0.1.0-rc1"]:
+            self.assertFalse(self.older(version, version))
+
+    def test_release_version_reads_only_a_well_formed_release_file(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            release = Path(folder, "RELEASE")
+            for text, expected in [
+                ("0.1.0\n", "0.1.0"),
+                ("0.1.0-test.2\n", "0.1.0-test.2"),
+                ("0.1\n", None),
+                ("0.1.0; rm -rf /\n", None),
+                ("$(id)\n", None),
+            ]:
+                with self.subTest(text=text):
+                    release.write_text(text)
+                    result = bash(common() + f"release_version {folder}")
+                    if expected is None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                    else:
+                        self.assertEqual(result.stdout, expected + "\n")
+            release.unlink()
+            self.assertNotEqual(bash(common() + f"release_version {folder}").returncode, 0)
+
+
+class MarkerTest(unittest.TestCase):
+    def test_writes_what_it_reads_back_and_only_root_can_read_it(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            paths = f"HOLT_ETC={folder}; MARKER={folder}/install.conf"
+            result = bash(
+                common(paths)
+                + "write_marker latex=no owner=sam login=sam@example.com\n"
+                + "marker_get latex; marker_get owner; marker_get login; marker_get missing"
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "no\nsam\nsam@example.com\n")
+            self.assertEqual(stat.S_IMODE(os.stat(f"{folder}/install.conf").st_mode), 0o600)
+            self.assertEqual([p.name for p in Path(folder).iterdir()], ["install.conf"])
+
+    def test_a_holt_without_the_marker_is_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            result = bash(common(f"MARKER={folder}/install.conf") + "require_managed_holt; echo went-on")
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("went-on", result.stdout)
+            self.assertIn("was not set up by deploy/install.sh", result.stderr)
+
+
+class EvidenceTest(unittest.TestCase):
+    """What counts as a Holt on the machine, for install.sh's refusal."""
+
+    def evidence(self, folder: str) -> str:
+        paths = (
+            f"APP_DIR={folder}/opt/holt/app; CONFIG={folder}/etc/holt/config.toml; "
+            f"DATA_DIR={folder}/var/lib/holt; UNIT_DIR={folder}/etc/systemd/system"
+        )
+        return bash(common(paths) + "holt_evidence").stdout.strip()
+
+    def test_any_part_of_a_holt_is_found(self) -> None:
+        for part in [
+            "opt/holt/app/server",
+            "etc/holt/config.toml",
+            "var/lib/holt/holt.db",
+            "etc/systemd/system/holt.service",
+        ]:
+            with self.subTest(part=part), tempfile.TemporaryDirectory() as folder:
+                Path(folder, part).parent.mkdir(parents=True)
+                Path(folder, part).write_text("")
+                self.assertEqual(self.evidence(folder), f"{folder}/{part}")
+
+    def test_an_empty_machine_has_none(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            # provision.sh makes these folders, which hold no Holt yet.
+            Path(folder, "opt/holt/app/arena").mkdir(parents=True)
+            Path(folder, "var/lib/holt").mkdir(parents=True)
+            self.assertEqual(self.evidence(folder), "")
+
+
+class PreflightTest(unittest.TestCase):
+    """install.sh's step_preflight, with what needs root stood in for."""
+
+    def preflight(self, folder: str, adopt: int, marker: bool) -> subprocess.CompletedProcess[str]:
+        release = Path(folder, "release")
+        release.mkdir(exist_ok=True)
+        (release / "RELEASE").write_text("0.1.0\n")
+        Path(folder, "etc/holt").mkdir(parents=True, exist_ok=True)
+        if marker:
+            Path(folder, "etc/holt/install.conf").write_text("latex = yes\n")
+        paths = (
+            f"APP_DIR={folder}/opt/holt/app; CONFIG={folder}/etc/holt/config.toml; "
+            f"MARKER={folder}/etc/holt/install.conf; DATA_DIR={folder}/var/lib/holt; "
+            f"UNIT_DIR={folder}/etc/systemd/system; UPGRADE_STATE={folder}/opt/holt/upgrade-state; "
+            f"RELEASE_DIR={release}; ADOPT={adopt}; LATEX=yes\n"
+            f"take_lock() {{ :; }}\nneed_space() {{ echo need-space; }}\nneed_network() {{ echo need-network; }}\n"
+        )
+        return bash(common(paths) + function(INSTALL, "step_preflight") + "step_preflight")
+
+    def test_refuses_a_holt_it_did_not_set_up_and_changes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "etc/holt").mkdir(parents=True)
+            Path(folder, "etc/holt/config.toml").write_text("owner's config")
+            result = self.preflight(folder, adopt=0, marker=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("already has a Holt that install.sh did not set up", result.stderr)
+            self.assertIn("--adopt", result.stderr)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(Path(folder, "etc/holt/config.toml").read_text(), "owner's config")
+            self.assertFalse(Path(folder, "etc/holt/install.conf").exists())
+
+    def test_goes_on_with_adopt_or_with_its_own_marker(self) -> None:
+        for adopt, marker in [(1, False), (0, True)]:
+            with self.subTest(adopt=adopt, marker=marker), tempfile.TemporaryDirectory() as folder:
+                Path(folder, "etc/holt").mkdir(parents=True)
+                Path(folder, "etc/holt/config.toml").write_text("")
+                result = self.preflight(folder, adopt=adopt, marker=marker)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("preflight", result.stdout)
+
+    def test_checks_space_and_network_before_a_first_install_only(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIn("need-network", self.preflight(folder, adopt=0, marker=False).stdout)
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertNotIn("need-network", self.preflight(folder, adopt=0, marker=True).stdout)
+
+    def test_refuses_while_an_upgrade_is_unfinished(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "opt/holt").mkdir(parents=True)
+            Path(folder, "opt/holt/upgrade-state").write_text("stage=4\n")
+            result = self.preflight(folder, adopt=0, marker=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("an upgrade did not finish", result.stderr)
+
+    def test_refuses_a_folder_that_is_not_a_release(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.preflight(folder, adopt=0, marker=False)
+            Path(folder, "release", "RELEASE").unlink()
+            paths = f"RELEASE_DIR={folder}/release; ADOPT=0; LATEX=yes\ntake_lock() {{ :; }}\n"
+            result = bash(common(paths) + function(INSTALL, "step_preflight") + "step_preflight")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("is not a Holt release", result.stderr)
+
+
+class ArgumentTest(unittest.TestCase):
+    """The checks every value passes before it reaches the config or a command."""
+
+    def valid(self, kind: str, value: str) -> bool:
+        functions = "".join(function(INSTALL, f"valid_{name}") for name in ("login", "repo", "branch", "origin", "user"))
+        return subprocess.run(["bash", "-c", functions + f'valid_{kind} "$1"', "_", value], check=False).returncode == 0
+
+    def test_accepts_ordinary_values(self) -> None:
+        for kind, value in [
+            ("login", "you@example.com"),
+            ("login", "you@github"),
+            ("repo", "you/oss-scout-data"),
+            ("branch", "claude/scout-data"),
+            ("origin", "https://box.tail1234.ts.net"),
+            ("user", "sam"),
+        ]:
+            with self.subTest(kind=kind, value=value):
+                self.assertTrue(self.valid(kind, value))
+
+    def test_refuses_what_could_break_out_of_the_config_or_a_command(self) -> None:
+        for kind, value in [
+            ("login", 'you@example.com"\nlog_level = "trace'),
+            ("login", "$(id)@example.com"),
+            ("login", "you"),
+            ("repo", "you/../x"),
+            ("repo", "you/.."),
+            ("repo", "you/x y"),
+            ("repo", 'you/x"'),
+            ("branch", "a..b"),
+            ("branch", "/abs"),
+            ("branch", "a b"),
+            ("origin", "http://box.ts.net"),
+            ("origin", "https://box.ts.net/"),
+            ("origin", "https://box.ts.net/pair"),
+            ("origin", "https://box"),
+            ("user", "root"),
+            ("user", "holt"),
+            ("user", "agent"),
+            ("user", "Sam"),
+            ("user", "sam;id"),
+        ]:
+            with self.subTest(kind=kind, value=value):
+                self.assertFalse(self.valid(kind, value))
+
+
+class RenderConfigTest(unittest.TestCase):
+    def render(self, *pairs: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder, "config.toml")
+            script = function(INSTALL, "render_config") + 'render_config "$@"'
+            result = subprocess.run(
+                ["bash", "-c", script, "_", str(CONFIG_EXAMPLE), str(out), *pairs],
+                capture_output=True, text=True, check=False,
+            )
+            return result, out.read_text() if out.exists() else ""
+
+    def test_sets_the_values_and_keeps_the_rest_of_the_example(self) -> None:
+        result, text = self.render(
+            "top.public_origin=https://box.tail1234.ts.net",
+            "owner.tailscale_login=you@example.com",
+            "ntfy.topic=holt-0123456789abcdef",
+            "scout.data_repo=you/data",
+            "scout.data_branch=scout/data",
+            "scout.tool_repo=you/oss-scout",
+            "owner_shell.enabled=true",
+            "owner_shell.unix_user=sam",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = tomllib.loads(text)
+        example = tomllib.loads(CONFIG_EXAMPLE.read_text())
+        self.assertEqual(config["public_origin"], "https://box.tail1234.ts.net")
+        self.assertEqual(config["owner"]["tailscale_login"], "you@example.com")
+        self.assertEqual(config["ntfy"]["topic"], "holt-0123456789abcdef")
+        self.assertEqual(config["scout"]["data_branch"], "scout/data")
+        self.assertIs(config["owner_shell"]["enabled"], True)
+        self.assertEqual(config["owner_shell"]["unix_user"], "sam")
+        # Nothing else moved: same keys, same other values, the comments kept.
+        self.assertEqual(config["providers"], example["providers"])
+        self.assertEqual(config["actions"], example["actions"])
+        self.assertEqual(len(text.splitlines()), len(CONFIG_EXAMPLE.read_text().splitlines()))
+        self.assertIn('tailscale_login = "you@example.com" # used by the sign-in issue', text)
+
+    def test_writes_nothing_for_a_key_the_example_does_not_have(self) -> None:
+        result, text = self.render("owner.no_such_key=x")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("has no owner.no_such_key", result.stderr)
+        self.assertEqual(text, "")
+
+
+class ConfigValuesTest(unittest.TestCase):
+    def test_reads_back_what_install_compares(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder, "config.toml")
+            config.write_text(
+                'public_origin = "https://box.ts.net"\n[owner]\ntailscale_login = "a@b"\n'
+                '[owner_shell]\nenabled = true\n'
+            )
+            result = bash(f"CONFIG={config}\n" + function(INSTALL, "config_values") + "config_values")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.splitlines(),
+                [
+                    "top.public_origin=https://box.ts.net",
+                    "owner.tailscale_login=a@b",
+                    "scout.data_repo=",
+                    "scout.data_branch=",
+                    "scout.tool_repo=",
+                    "owner_shell.enabled=true",
+                ],
+            )
+
+
+class AppStepTest(unittest.TestCase):
+    """install.sh's step_app, into a temporary /opt/holt."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.release = Path(self.folder, "release")
+        (self.release / "server" / "dist").mkdir(parents=True)
+        (self.release / "RELEASE").write_text("0.2.0\n")
+        (self.release / "server" / "dist" / "index.js").write_text("")
+        self.app = Path(self.folder, "opt", "app")
+        (self.app / "arena").mkdir(parents=True)
+
+    def step(self) -> subprocess.CompletedProcess[str]:
+        paths = (
+            f"APP_DIR={self.app}; OPT_DIR={self.folder}/opt; RELEASE_DIR={self.release}\n"
+            "prepare_app() { :; }\nneed_space() { :; }\n"
+        )
+        return bash(common(paths) + function(INSTALL, "step_app") + "step_app; echo APP_CHANGED=${APP_CHANGED:-0}")
+
+    def test_puts_the_release_in_the_empty_folder_and_then_leaves_it(self) -> None:
+        first = self.step()
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("app                    changed (0.2.0)", first.stdout)
+        self.assertIn("APP_CHANGED=1", first.stdout)
+        self.assertEqual((self.app / "RELEASE").read_text(), "0.2.0\n")
+        self.assertFalse(Path(f"{self.app}.new").exists())
+        second = self.step()
+        self.assertIn("app                    unchanged (0.2.0)", second.stdout)
+        self.assertIn("APP_CHANGED=0", second.stdout)
+
+    def test_sends_another_installed_version_to_upgrade(self) -> None:
+        (self.app / "server").mkdir()
+        (self.app / "RELEASE").write_text("0.1.0\n")
+        result = self.step()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Holt 0.1.0 is in", result.stderr)
+        self.assertIn("upgrade.sh", result.stderr)
+        self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
+
+    def test_leaves_files_that_are_not_holts_alone(self) -> None:
+        (self.app / "notes.txt").write_text("mine")
+        result = self.step()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("holds files that are not Holt's", result.stderr)
+        self.assertEqual((self.app / "notes.txt").read_text(), "mine")
+
+    def test_a_copy_left_by_a_run_that_was_stopped_is_replaced(self) -> None:
+        Path(f"{self.app}.new").mkdir()
+        Path(f"{self.app}.new", "half").write_text("")
+        result = self.step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.app / "half").exists())
+
+
+class RollbackTest(unittest.TestCase):
+    """upgrade.sh's rollback, wherever the two moves of the app had got to."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.app = Path(self.folder, "app")
+        self.log = Path(self.folder, "log")
+
+    def make(self, path: Path, version: str) -> None:
+        (path / "deploy").mkdir(parents=True)
+        (path / "RELEASE").write_text(version + "\n")
+
+    def rollback(self, stage: int, backup: str = "/backups/holt-1.db") -> subprocess.CompletedProcess[str]:
+        app = self.app
+        stubs = f"""
+APP_DIR={app}; NEW_DIR={app}.new; OLD_DIR={app}.old; FAILED_DIR={app}.failed
+DATA_DIR={self.folder}/data; UPGRADE_STATE={self.folder}/state; MARKER={self.folder}/marker
+STAGE={stage}; BACKUP={backup}; OLD_VERSION=0.1.0
+log() {{ echo "$*" >>{self.log}; }}
+systemctl() {{ log systemctl "$@"; }}
+holt_admin() {{ log "holt_admin $(cat "$1/RELEASE") ${{*:2}}"; }}
+run_provision() {{ log "provision $(cat "$1/../RELEASE")"; }}
+start_holt() {{ log "start $(cat {app}/RELEASE)"; }}
+"""
+        Path(self.folder, "state").write_text("stage=4\n")
+        return bash(common() + stubs + function(UPGRADE, "rollback") + "rollback")
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines()
+
+    def test_after_both_moves_the_old_app_and_database_come_back(self) -> None:
+        self.make(self.app, "0.2.0")
+        self.make(Path(f"{self.app}.old"), "0.1.0")
+        result = self.rollback(4)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
+        self.assertEqual(Path(f"{self.app}.failed", "RELEASE").read_text(), "0.2.0\n")
+        self.assertFalse(Path(f"{self.app}.old").exists())
+        self.assertEqual(
+            self.calls(),
+            [
+                "systemctl stop holt",
+                "holt_admin 0.2.0 restore /backups/holt-1.db",
+                "provision 0.1.0",
+                "start 0.1.0",
+                "holt_admin 0.1.0 check",
+            ],
+        )
+        self.assertFalse(Path(self.folder, "state").exists())
+        self.assertIn("Holt 0.1.0 is running again", result.stdout)
+
+    def test_after_the_first_move_only(self) -> None:
+        self.make(Path(f"{self.app}.old"), "0.1.0")
+        self.make(Path(f"{self.app}.new"), "0.2.0")
+        result = self.rollback(4)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
+        self.assertIn("holt_admin 0.2.0 restore /backups/holt-1.db", self.calls())
+        self.assertFalse(Path(f"{self.app}.new").exists())
+
+    def test_before_the_moves_the_installed_app_stays(self) -> None:
+        self.make(self.app, "0.1.0")
+        self.make(Path(f"{self.app}.new"), "0.2.0")
+        result = self.rollback(4)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
+        self.assertFalse(Path(f"{self.app}.failed").exists())
+
+    def test_a_second_rollback_after_a_crash_in_the_first_ends_the_same(self) -> None:
+        self.make(self.app, "0.1.0")
+        self.make(Path(f"{self.app}.failed"), "0.2.0")
+        result = self.rollback(4)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
+        self.assertIn("holt_admin 0.2.0 restore /backups/holt-1.db", self.calls())
+
+    def test_before_the_new_app_ran_the_database_is_left_alone(self) -> None:
+        self.make(self.app, "0.1.0")
+        self.make(Path(f"{self.app}.new"), "0.2.0")
+        for stage, provision in [(1, False), (2, False), (3, True)]:
+            with self.subTest(stage=stage):
+                self.log.unlink(missing_ok=True)
+                if not Path(f"{self.app}.new").exists():
+                    self.make(Path(f"{self.app}.new"), "0.2.0")
+                self.assertEqual(self.rollback(stage).returncode, 0)
+                self.assertFalse(any("restore" in call for call in self.calls()))
+                self.assertEqual(any("provision" in call for call in self.calls()), provision)
+                self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
+
+    def test_with_no_database_before_it_removes_the_one_the_new_release_made(self) -> None:
+        self.make(self.app, "0.2.0")
+        self.make(Path(f"{self.app}.old"), "0.1.0")
+        data = Path(self.folder, "data")
+        data.mkdir()
+        (data / "holt.db").write_text("")
+        self.assertEqual(self.rollback(4, backup="none").returncode, 0)
+        self.assertFalse((data / "holt.db").exists())
+        self.assertFalse(any("restore" in call for call in self.calls()))
+
+    def test_says_so_and_keeps_the_state_when_the_database_did_not_come_back(self) -> None:
+        self.make(self.app, "0.2.0")
+        self.make(Path(f"{self.app}.old"), "0.1.0")
+        result = self.rollback(4, backup="")
+        self.assertIn("database               NOT restored", result.stdout)
+        self.assertIn("the rollback did not finish", result.stdout)
+        self.assertTrue(Path(self.folder, "state").exists())
+
+
+class UpgradeScriptTest(unittest.TestCase):
+    def test_every_failure_after_the_stop_rolls_back(self) -> None:
+        source = UPGRADE.read_text()
+        trap = source.index("trap on_exit EXIT")
+        self.assertLess(trap, source.index("systemctl stop holt\n"))
+        self.assertIn("trap 'echo; say \"stopped\"; exit 130' INT TERM HUP", source)
+        # The tarball is checked, and Holt keeps running, before the trap is set.
+        for check in ("sha256sum --check", "version_lt", "need_space", "need_network"):
+            self.assertLess(source.index(check), trap, check)
+
+    def test_rollback_cannot_be_stopped_halfway(self) -> None:
+        self.assertTrue(function(UPGRADE, "rollback").startswith("rollback() {\n  trap '' INT TERM HUP\n"))
+
+    def test_the_stages_come_in_order(self) -> None:
+        source = UPGRADE.read_text()
+        order = [
+            "set_stage 1", "systemctl stop holt\n", "backup) ||", "set_stage 2", "set_stage 3",
+            'run_provision "$NEW_DIR/deploy"', "set_stage 4", 'mv "$APP_DIR" "$OLD_DIR"',
+            "migrate ||", "start_holt ||", "check 2>&1)", 'rm -f "$UPGRADE_STATE"',
+        ]
+        positions = [source.index(item) for item in order[:-1]] + [source.rindex(order[-1])]
+        self.assertEqual(positions, sorted(positions))
+
+
+class PurgeTest(unittest.TestCase):
+    def ask(self, answer: str) -> subprocess.CompletedProcess[str]:
+        return bash(common() + function(UNINSTALL, "confirm_purge") + "confirm_purge; echo went-on", stdin=answer)
+
+    def test_goes_on_only_after_purge_is_typed(self) -> None:
+        self.assertIn("went-on", self.ask("purge\n").stdout)
+        for answer in ["", "y\n", "yes\n", "Purge\n", " purge\n"]:
+            with self.subTest(answer=answer):
+                result = self.ask(answer)
+                self.assertEqual(result.returncode, 1)
+                self.assertNotIn("went-on", result.stdout)
+                self.assertIn("nothing was changed", result.stderr)
+
+    def test_asks_before_it_changes_anything(self) -> None:
+        source = UNINSTALL.read_text()
+        main = source[source.index("require_root_on_ubuntu\n"):]
+        self.assertLess(main.index("confirm_purge"), main.index("step_services"))
+
+    def test_keeps_data_unless_purged(self) -> None:
+        files = re.search(r"^FILES=\((.*?)\)$", UNINSTALL.read_text(), re.MULTILINE | re.DOTALL)
+        assert files is not None
+        for kept in ("/var/lib/holt", "/etc/holt\"", "/etc/holt/credentials", "/srv/agent", "/home/agent"):
+            self.assertNotIn(kept, files.group(1))
+
+
+class ProvisionLatexTest(unittest.TestCase):
+    def test_no_latex_skips_the_step_and_installs_nothing(self) -> None:
+        script = (
+            "STATUS=unchanged\nLATEX_PACKAGES=(x)\n"
+            "is_installed() { echo called; }\nensure_dir() { echo called; }\n"
+            + function(PROVISION, "step_latex")
+            + "HOLT_LATEX=no step_latex; echo $STATUS"
+        )
+        self.assertEqual(bash(script).stdout, "skipped\n")
+
+
+class BackupUnitTest(unittest.TestCase):
+    def test_runs_the_installed_holt_admin_as_holt_with_no_network_and_one_writable_folder(self) -> None:
+        unit = BACKUP_UNIT.read_text()
+        for line in [
+            "User=holt", "Group=holt", "UMask=0077", "Type=oneshot",
+            "ExecStart=/usr/bin/node /opt/holt/app/server/dist/cli.js backup",
+            "ProtectSystem=strict", "ReadWritePaths=/var/lib/holt", "PrivateNetwork=yes",
+            "NoNewPrivileges=yes", "ProtectHome=yes", "Environment=HOLT_CONFIG=/etc/holt/config.toml",
+        ]:
+            self.assertIn(f"\n{line}\n", unit)
+        self.assertIn("/opt/holt/app/server/dist/cli.js", HOLT_ADMIN.read_text())
+        self.assertNotIn("LoadCredential", unit)
+
+    def test_the_timer_runs_daily_and_catches_up(self) -> None:
+        timer = BACKUP_TIMER.read_text()
+        self.assertIn("\nOnCalendar=daily\n", timer)
+        self.assertIn("\nPersistent=true\n", timer)
+
+
+class ReleaseWorkflowTest(unittest.TestCase):
+    def test_only_the_publish_job_may_write_and_only_for_a_tag(self) -> None:
+        text = WORKFLOW.read_text()
+        self.assertIn("\npermissions:\n  contents: read\n", text)
+        self.assertEqual(text.count("contents: write"), 1)
+        publish = text[text.index("  publish:"):]
+        self.assertIn("contents: write", publish)
+        self.assertIn("if: github.event_name == 'push' && github.ref_type == 'tag'", publish)
+        self.assertNotIn("actions/checkout", publish)
+        build = text[text.index("  build:"):text.index("  publish:")]
+        self.assertNotIn("contents: write", build)
+        self.assertIn("persist-credentials: false", build)
+
+    def test_the_tag_reaches_the_build_through_the_environment(self) -> None:
+        text = WORKFLOW.read_text()
+        run_lines = [line for line in text.splitlines() if "${{" in line and "run:" in line]
+        self.assertEqual(run_lines, [])
+        for block in re.findall(r"run: \|\n((?:          .*\n|\n)*)", text):
+            self.assertNotIn("${{", block)
+
+    def test_the_build_script_refuses_a_version_that_is_not_one(self) -> None:
+        for version in ["1.0", "v0.1.0", "0.1.0;id", "$(id)", "0.2.0"]:
+            with self.subTest(version=version):
+                result = subprocess.run([str(BUILD_RELEASE), version], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("build-release:", result.stderr)
+                self.assertFalse((ROOT / "release").exists() and any((ROOT / "release").glob(f"holt-{version}*")))
+
+
+class VerifyBoundaryBackupsTest(unittest.TestCase):
+    """check_backups of verify-boundary.sh, on temporary folders as the current user."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.backups = Path(self.folder, "backups")
+        self.credentials = Path(self.folder, "credentials")
+        self.backups.mkdir(mode=0o700)
+        self.credentials.mkdir(mode=0o700)
+        self.owner = f"{pwd.getpwuid(os.getuid()).pw_name}:{grp.getgrgid(os.getgid()).gr_name}"
+        (self.credentials / "ntfy-token").write_text("tk_madeupmadeupmadeupmadeupmadeu\n\n")
+        (self.credentials / "github-read").write_text("plain-value-without-a-shape\n")
+
+    def backup(self, name: str, text: str) -> Path:
+        path = self.backups / name
+        db = sqlite3.connect(path)
+        db.execute("CREATE TABLE t (x)")
+        db.execute("INSERT INTO t VALUES (?)", (text,))
+        db.commit()
+        db.close()
+        path.chmod(0o600)
+        return path
+
+    def check(self) -> list[str]:
+        text = VERIFY_BOUNDARY.read_text()
+        block = text[text.index("# begin check_backups"):text.index("# end check_backups")]
+        block = block.replace("/var/lib/holt/backups", str(self.backups))
+        block = block.replace("/etc/holt/credentials", str(self.credentials))
+        block = block.replace("holt:holt", self.owner)
+        script = (
+            "set -uo pipefail\n"
+            "pass() { printf 'PASS  %s\\n' \"$1\"; }\nfail() { printf 'FAIL  %s\\n' \"$1\"; }\n"
+            "expect_fail() { local n=$1; shift; if \"$@\" >/dev/null 2>&1; then fail \"$n\"; else pass \"$n\"; fi; }\n"
+            "as_agent() { return 1; }\nsudo() { \"$@\"; }\n" + block + "check_backups\n"
+        )
+        result = bash(script)
+        self.assertEqual(result.stderr, "")
+        return result.stdout.splitlines()
+
+    def failures(self) -> list[str]:
+        return [line for line in self.check() if not line.startswith(("PASS", "SKIP"))]
+
+    def test_clean_backups_pass(self) -> None:
+        self.backup("holt-20261224T030000Z.db", "an ordinary chat message")
+        self.backup("holt-20261225T030000Z.db", "another")
+        lines = self.check()
+        self.assertEqual(self.failures(), [])
+        self.assertEqual(sum("holds no credential" in line for line in lines), 2)
+
+    def test_a_backup_with_a_credential_value_fails(self) -> None:
+        self.backup("holt-20261224T030000Z.db", "pasted plain-value-without-a-shape here")
+        self.assertEqual(self.failures(), ["FAIL  holt-20261224T030000Z.db holds no credential (found: github-read)"])
+
+    def test_a_backup_with_a_token_shaped_string_fails(self) -> None:
+        self.backup("holt-20261224T030000Z.db", "ghp_" + "a" * 36)
+        self.assertEqual(
+            self.failures(), ["FAIL  holt-20261224T030000Z.db holds no credential (found: a token-shaped string)"]
+        )
+
+    def test_a_backup_others_can_read_fails(self) -> None:
+        self.backup("holt-20261224T030000Z.db", "x").chmod(0o644)
+        self.assertEqual(len(self.failures()), 1)
+        self.backups.chmod(0o755)
+        self.assertEqual(len(self.failures()), 2)
+
+    def test_no_backups_yet_is_a_skip(self) -> None:
+        self.assertEqual([line[:4] for line in self.check()], ["PASS", "PASS", "SKIP"])
+        self.backups.rmdir()
+        self.assertEqual([line[:4] for line in self.check()], ["SKIP"])
+
+    def test_runs_after_the_credential_checks(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn("\n# end check_backups\ncheck_backups\n", text)
+        self.assertLess(text.index("\ncheck_credentials\n"), text.index("\ncheck_backups\n"))
+
+
+if __name__ == "__main__":
+    unittest.main()
