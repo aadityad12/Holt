@@ -172,9 +172,14 @@ for (const width of [1280, 390]) {
       else await expect(chat).toBeHidden();
 
       const file = page.locator("summary").filter({ hasText: PATH });
+      // Two files are few enough to open straight away. The keyboard still closes and opens one.
+      const first = page.locator(".changes-file").filter({ hasText: PATH });
+      const diff = first.getByRole("region", { name: "Diff", exact: true });
+      await expect(diff).toBeVisible();
       await file.focus();
       await page.keyboard.press("Enter");
-      const diff = page.getByRole("region", { name: "Diff", exact: true });
+      await expect(diff).toBeHidden();
+      await page.keyboard.press("Enter");
       await expect(diff).toBeVisible();
       await expect(diff.getByText(NEEDLE, { exact: false })).toBeVisible();
       await expect(diff.locator("img")).toHaveCount(0);
@@ -187,10 +192,10 @@ for (const width of [1280, 390]) {
         mkdirSync(shots, { recursive: true });
         await page.screenshot({ path: join(shots, `changes-${width}-${colorScheme}.png`) });
       }
-      await page.getByRole("button", { name: "Whole file" }).click();
-      const whole = page.getByRole("region", { name: "File contents" });
+      await first.getByRole("button", { name: "Whole file" }).click();
+      const whole = first.getByRole("region", { name: "File contents" });
       await expect(whole.locator('[data-kind="add"] [aria-label="New line 9"]')).toBeVisible();
-      await page.getByRole("checkbox", { name: "Read" }).check();
+      await first.getByRole("checkbox", { name: "Read" }).check();
       await expect(file.getByText("Read", { exact: true })).toBeVisible();
       await page.getByRole("link", { name: "Back to chat" }).click();
       await expect(page).toHaveURL(new RegExp(`${CHAT}$`));
@@ -199,7 +204,6 @@ for (const width of [1280, 390]) {
       await page.getByRole("link", { name: "Changes (2)" }).click();
       await expect(file.getByText("Read", { exact: true })).toBeVisible();
 
-      await file.click();
       await expect(diff).toBeVisible();
       mock.finish();
       await expect(diff.getByText("3", { exact: true })).toBeVisible();
@@ -213,3 +217,165 @@ for (const width of [1280, 390]) {
     });
   }
 }
+
+const CPP = [
+  "/**",
+  " * @brief Total weight of a route.",
+  " *",
+  " * @param legs  Legs in travel order.",
+  " * @return      Sum of the weights, or zero.",
+  " */",
+  "double total(const std::vector<Leg>& legs) {",
+  "  return std::accumulate(legs.begin(), legs.end(), 0.0,",
+  "                         [](double sum, const Leg& leg) { return sum + leg.weight; });",
+  "}",
+];
+const PYTHON = [
+  "def total(legs: list[Leg]) -> float:",
+  '    """Total weight of a route.',
+  "",
+  "    Args:",
+  "        legs: Legs in travel order.",
+  "",
+  "    Returns:",
+  "        The sum of the weights, or zero.",
+  '    """',
+  "    return sum(leg.weight for leg in legs)",
+];
+
+function change(path: string, added: number) {
+  return {
+    id: [...path]
+      .map((character) => character.charCodeAt(0).toString(16))
+      .join("")
+      .padEnd(64, "0")
+      .slice(-64),
+    version: "b".repeat(64),
+    path,
+    old_path: null,
+    status: "A",
+    added,
+    removed: 0,
+    binary: false,
+    link: false,
+    submodule: false,
+  };
+}
+
+const added = (lines: string[]) =>
+  `@@ -0,0 +1,${lines.length} @@\n${lines.map((line) => `+${line}\n`).join("")}`;
+
+/** Serves made-up files. Returns what was asked for and the most requests in flight at once. */
+async function files(page: Page, sources: Record<string, string[]>, delay = 0) {
+  await fixture(page);
+  const list = Object.entries(sources).map(([path, lines]) => change(path, lines.length));
+  const seen = { asked: [] as string[], most: 0 };
+  let running = 0;
+  await page.route(`**/api/sessions/${ID}/changes?*`, async (route) => {
+    const { searchParams } = new URL(route.request().url());
+    const id = searchParams.get("file");
+    if (id === null) {
+      await route.fulfill({ json: { state: "ok", files: list } });
+      return;
+    }
+    const { path, version } = list.find((file) => file.id === id)!;
+    seen.asked.push(path);
+    seen.most = Math.max(seen.most, ++running);
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    running--;
+    const text = `${sources[path]!.join("\n")}\n`;
+    await route.fulfill({
+      json: {
+        state: "ok",
+        version,
+        patch: added(sources[path]!),
+        text: searchParams.get("view") === "whole" ? text : null,
+      },
+    });
+  });
+  return seen;
+}
+
+for (const width of [1280, 390]) {
+  for (const colorScheme of ["light", "dark"] as const) {
+    test(`colours comments that span lines at ${width}px in ${colorScheme}`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      await page.emulateMedia({ colorScheme });
+      await files(page, { "src/route.cpp": CPP, "tools/route.py": PYTHON });
+      await page.goto(`${CHAT}?changes=`);
+      const code = page.locator(".changes-code code");
+      await expect(code.filter({ hasText: "@param" }).locator(".hljs-comment")).toBeVisible();
+      await expect(
+        code.filter({ hasText: "legs: Legs in travel" }).locator(".hljs-string"),
+      ).toBeVisible();
+      await expect(page.getByText("2 files · +20 −0 · 0 read")).toBeVisible();
+
+      const shots = process.env["HOLT_CHANGES_SCREENSHOTS"];
+      if (shots) {
+        mkdirSync(shots, { recursive: true });
+        await page.screenshot({ path: join(shots, `reading-${width}-${colorScheme}.png`) });
+      }
+    });
+  }
+}
+
+test("reads many files with little clicking and few requests at once", async ({ page }) => {
+  const sources = Object.fromEntries(
+    Array.from({ length: 30 }, (_, index) => [
+      `src/file${String(index).padStart(2, "0")}.ts`,
+      Array.from({ length: 60 }, (_, line) => `export const value${line} = ${line};`),
+    ]),
+  );
+  const seen = await files(page, sources, 100);
+  await page.goto(`${CHAT}?changes=`);
+  const summaries = page.locator(".changes-file-row");
+  const open = page.locator(".changes-file > details[open]");
+  await expect(summaries).toHaveCount(30);
+  await expect(open).toHaveCount(0);
+  expect(seen.asked).toEqual([]);
+
+  await page.getByRole("button", { name: "Expand all" }).click();
+  await expect(open).toHaveCount(30);
+  await expect(page.getByRole("region", { name: "Diff" }).first()).toBeVisible();
+  await page.waitForTimeout(800);
+  expect(seen.most).toBeLessThanOrEqual(2);
+  expect(seen.asked.length).toBeLessThan(10);
+
+  // The name of the file being read stays at the top.
+  const scroller = page.locator(".changes-scroll");
+  await scroller.evaluate((element) => (element.scrollTop = 500));
+  const top = () => scroller.evaluate((element) => element.getBoundingClientRect().top);
+  const offset = async (index: number) =>
+    Math.abs((await summaries.nth(index).boundingBox())!.y - (await top()));
+  expect(await offset(0)).toBeLessThan(2);
+
+  await page.keyboard.press("j");
+  await expect(summaries.nth(1)).toBeFocused();
+  expect(await offset(1)).toBeLessThan(2);
+  await page.keyboard.press("j");
+  await expect(summaries.nth(2)).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(summaries.nth(1)).toBeFocused();
+  await page.getByRole("button", { name: "Next file" }).click();
+  await expect(summaries.nth(2)).toBeFocused();
+
+  const composer = page.getByRole("textbox").first();
+  await composer.click();
+  await page.keyboard.type("jk");
+  await expect(composer).toHaveValue("jk");
+  await expect(composer).toBeFocused();
+  expect(await offset(2)).toBeLessThan(2);
+
+  // Refreshing keeps the place and the open files.
+  const before = await scroller.evaluate((element) => element.scrollTop);
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  await expect(open).toHaveCount(30);
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(before);
+
+  await page.getByRole("button", { name: "Collapse all" }).click();
+  await expect(open).toHaveCount(0);
+  await page.getByRole("button", { name: "Next file" }).click();
+  await expect(open).toHaveCount(1);
+  await expect(page.getByText("30 files · +1800 −0 · 0 read")).toBeVisible();
+});

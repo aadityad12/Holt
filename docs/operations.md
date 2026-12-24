@@ -1272,6 +1272,17 @@ Refresh reads the current files without closing open diffs. A finished turn also
 refreshes the list. Read marks are stored on the browser and reset when the
 file's changes differ.
 
+A line above the list counts the files, the added and removed lines and the
+files marked as read. Three files or fewer open straight away. **Expand all** and
+**Collapse all** open and close every file, and a patch is only asked for when
+its file is in or near sight, two at a time. The arrow buttons, or `j` and `k`
+outside a text box, move to the next and previous file. Colours follow comments
+and strings across lines. A diff does not show what came before a hunk, so a hunk
+that starts inside a block comment or a Python docstring is recognised by
+guesswork, and one inside a template or raw string can be coloured wrongly;
+**Whole file** is exact. A file or diff over 300,000 characters is shown without
+colours.
+
 `GET /api/sessions/:id/changes` requires the owner session and uses
 `agentctl changes` as `agent`. Changes shows link targets as text and submodule
 references as entries. It compares up to 4,000 changed files and captures up to

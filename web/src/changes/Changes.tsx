@@ -5,13 +5,19 @@ import {
   type ChangeFile,
   type ChangesScope,
 } from "@holt/shared";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { ApiResponseError, apiRequest } from "../api.js";
+import { renderPiece, useColours } from "./code.js";
 import { diffLines, wholeLines } from "./lines.js";
+import { createQueue } from "./queue.js";
 import "./changes.css";
 
-type ColourLine = (path: string, text: string) => ReactNode;
+/** A patch takes about two seconds to make on a large repository. */
+const requests = createQueue(2);
+/** With this many files or fewer, they open straight away. */
+const FEW_FILES = 3;
 
 function message(error: unknown): string {
   return error instanceof ApiResponseError && error.detail
@@ -122,41 +128,32 @@ function readMarks(key: string): Record<string, string> {
   return {};
 }
 
-function ChangeCode({
-  file,
+const ChangeCode = memo(function ChangeCode({
+  path,
+  deleted,
+  submodule,
   detail,
   whole,
 }: {
-  file: ChangeFile;
+  path: string;
+  deleted: boolean;
+  submodule: boolean;
   detail: ChangeDetail;
   whole: boolean;
 }) {
-  const [colour, setColour] = useState<ColourLine>();
+  const text = whole ? detail.text : null;
   const lines = useMemo(() => {
     const diff = diffLines(detail.patch);
-    return whole && detail.text !== null
-      ? wholeLines(detail.text, diff, file.status === "D")
-      : diff;
-  }, [detail, whole, file.status]);
-  useEffect(() => {
-    let active = true;
-    void import("./code.js").then(
-      ({ colourLine }) => {
-        if (active) setColour(() => colourLine);
-      },
-      () => undefined,
-    );
-    return () => {
-      active = false;
-    };
-  }, []);
+    return text === null ? diff : wholeLines(text, diff, deleted);
+  }, [detail, text, deleted]);
+  const colours = useColours(path, lines, text);
 
   if (detail.state === "too_large")
     return <p className="changes-message">This {whole ? "file" : "diff"} is too large to show.</p>;
   if (detail.state === "binary")
     return (
       <p className="changes-message">
-        {file.submodule ? "Submodule reference changed." : "Binary file."}
+        {submodule ? "Submodule reference changed." : "Binary file."}
       </p>
     );
   if (lines.length === 0)
@@ -185,16 +182,12 @@ function ChangeCode({
           <span className="changes-sign" aria-hidden="true">
             {line.kind === "add" ? "+" : line.kind === "remove" ? "−" : ""}
           </span>
-          <code>
-            {line.kind === "hunk" || line.kind === "note" || colour === undefined
-              ? line.text
-              : colour(file.path, line.text)}
-          </code>
+          <code>{colours?.[index]?.map(renderPiece) ?? line.text}</code>
         </div>
       ))}
     </div>
   );
-}
+});
 
 function FileReader({
   id,
@@ -202,6 +195,9 @@ function FileReader({
   scope,
   read,
   mark,
+  expanded,
+  toggle,
+  scroller,
   onUnauthorized,
 }: {
   id: string;
@@ -209,9 +205,11 @@ function FileReader({
   scope: ChangesScope;
   read: boolean;
   mark: (value: boolean) => void;
+  expanded: boolean;
+  toggle: (value: boolean) => void;
+  scroller: RefObject<HTMLDivElement | null>;
   onUnauthorized: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const [whole, setWhole] = useState(false);
   const [response, setResponse] = useState<{ detail: ChangeDetail; whole: boolean } | null>(null);
   const [error, setError] = useState("");
@@ -219,37 +217,73 @@ function FileReader({
   const auth = useRef(onUnauthorized);
   auth.current = onUnauthorized;
   const [retryCount, setRetryCount] = useState(0);
+  const item = useRef<HTMLLIElement>(null);
+  const near = useRef(typeof IntersectionObserver === "undefined");
+  const loaded = useRef(response);
+  loaded.current = response;
+
+  useEffect(() => {
+    if (typeof IntersectionObserver === "undefined" || item.current === null) return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        near.current = entries.at(-1)?.isIntersecting ?? false;
+        requests.pump();
+      },
+      { root: scroller.current, rootMargin: "200px 0px" },
+    );
+    observer.observe(item.current);
+    return () => observer.disconnect();
+  }, [scroller]);
 
   useEffect(() => {
     if (!expanded) return undefined;
+    setError("");
+    if (loaded.current?.detail.version === file.version && loaded.current.whole === whole) {
+      setBusy(false);
+      return undefined;
+    }
     const controller = new AbortController();
     setBusy(true);
-    setError("");
     const url = `${sessionChanges(id, scope)}&file=${file.id}&view=${whole ? "whole" : "diff"}`;
-    void apiRequest(url, {
-      schema: changeDetailSchema,
-      signal: controller.signal,
-      onUnauthorized: auth.current,
-    }).then(
-      (detail) => {
-        if (controller.signal.aborted) return;
-        setResponse({ detail, whole });
-        setBusy(false);
-      },
-      (failure: unknown) => {
-        if (controller.signal.aborted) return;
-        setError(message(failure));
-        setBusy(false);
-      },
-    );
-    return () => controller.abort();
+    const load = () =>
+      apiRequest(url, {
+        schema: changeDetailSchema,
+        signal: controller.signal,
+        onUnauthorized: auth.current,
+      }).then(
+        (detail) => {
+          if (controller.signal.aborted) return;
+          setResponse({ detail, whole });
+          setBusy(false);
+        },
+        (failure: unknown) => {
+          if (controller.signal.aborted) return;
+          setError(message(failure));
+          setBusy(false);
+        },
+      );
+    const cancel = requests.add(load, () => near.current);
+    return () => {
+      cancel();
+      controller.abort();
+    };
   }, [expanded, file.id, file.version, id, retryCount, scope, whole]);
 
   const current = response?.detail.version === file.version;
   return (
-    <li className="changes-file">
-      <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-        <summary className="changes-file-row">
+    <li className="changes-file" data-id={file.id} ref={item}>
+      <details open={expanded} onToggle={(event) => toggle(event.currentTarget.open)}>
+        <summary
+          className="changes-file-row"
+          onClick={() => {
+            // Closing from the pinned name keeps the reader at this file.
+            const box = scroller.current;
+            if (!expanded || box === null || item.current === null) return;
+            const above =
+              item.current.getBoundingClientRect().top - box.getBoundingClientRect().top;
+            if (above < 0) box.scrollTop += above;
+          }}
+        >
           <span className="changes-file-path">
             {file.old_path === null ? null : (
               <>
@@ -307,13 +341,24 @@ function FileReader({
             )}
             {response === null ? (
               error === "" && (
-                <p className="changes-message" role="status">
+                <p
+                  className="changes-message"
+                  role="status"
+                  // Holds about the room the diff will take, so fewer files are in sight at once.
+                  style={{ minHeight: `${Math.min(file.added + file.removed + 6, 30) * 1.3}rem` }}
+                >
                   Loading file…
                 </p>
               )
             ) : (
               <div aria-busy={busy}>
-                <ChangeCode file={file} detail={response.detail} whole={response.whole} />
+                <ChangeCode
+                  path={file.path}
+                  deleted={file.status === "D"}
+                  submodule={file.submodule}
+                  detail={response.detail}
+                  whole={response.whole}
+                />
               </div>
             )}
           </div>
@@ -336,6 +381,78 @@ export function ChangesPanel({
   const [marks, setMarks] = useState(() => readMarks(storageKey));
   const { files, error, loading, scope, setScope, reload } = changes;
   const back = useRef<HTMLAnchorElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState<ReadonlySet<string> | null>(null);
+  // Chosen once for each list: a refresh leaves open files open and closed ones closed.
+  if (files === null) {
+    if (open !== null) setOpen(null);
+  } else if (open === null) {
+    setOpen(new Set(files.length <= FEW_FILES ? files.map((file) => file.id) : []));
+  }
+  const toggle = (fileId: string, value: boolean) =>
+    setOpen((previous) => {
+      if (previous === null || previous.has(fileId) === value) return previous;
+      const next = new Set(previous);
+      if (value) next.add(fileId);
+      else next.delete(fileId);
+      return next;
+    });
+
+  function fileItems() {
+    return [...(scroller.current?.querySelectorAll<HTMLElement>(".changes-file") ?? [])];
+  }
+
+  /** The file with the focus if it is in sight, else the one at the top. */
+  function currentFile(items: HTMLElement[]) {
+    const box = scroller.current!.getBoundingClientRect();
+    const focused = items.findIndex((item) => item.contains(document.activeElement));
+    const rect = items[focused]?.getBoundingClientRect();
+    if (rect && rect.bottom > box.top && rect.top < box.bottom) return focused;
+    return Math.max(
+      0,
+      items.findIndex((item) => item.getBoundingClientRect().bottom > box.top + 1),
+    );
+  }
+
+  function showAtTop(item: HTMLElement) {
+    const box = scroller.current!;
+    box.scrollTop += item.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  }
+
+  function step(by: 1 | -1) {
+    const items = fileItems();
+    const item = items[Math.min(items.length - 1, Math.max(0, currentFile(items) + by))];
+    if (item === undefined) return;
+    flushSync(() => toggle(item.dataset["id"]!, true));
+    showAtTop(item);
+    item.querySelector("summary")?.focus({ preventScroll: true });
+  }
+  const stepRef = useRef(step);
+  stepRef.current = step;
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented) return;
+      if (event.key !== "j" && event.key !== "k") return;
+      const typing =
+        event.target instanceof Element &&
+        event.target.closest(
+          'textarea, select, input:not([type="checkbox"]), [contenteditable], dialog, [role="dialog"]',
+        ) !== null;
+      if (typing) return;
+      event.preventDefault();
+      stepRef.current(event.key === "j" ? 1 : -1);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  function setAll(value: boolean) {
+    const items = fileItems();
+    const item = items[currentFile(items)];
+    flushSync(() => setOpen(new Set(value ? files?.map((file) => file.id) : [])));
+    if (item !== undefined) showAtTop(item);
+  }
   useEffect(() => {
     back.current?.focus({ preventScroll: true });
   }, []);
@@ -384,7 +501,35 @@ export function ChangesPanel({
           Refresh
         </button>
       </div>
-      <div className="changes-scroll" aria-busy={loading}>
+      {files === null || files.length === 0 ? null : (
+        <div className="changes-toolbar">
+          <p className="changes-summary">
+            {files.length} {files.length === 1 ? "file" : "files"} ·{" "}
+            <span className="changes-added">
+              +{files.reduce((total, file) => total + file.added, 0)}
+            </span>{" "}
+            <span className="changes-removed">
+              −{files.reduce((total, file) => total + file.removed, 0)}
+            </span>{" "}
+            · {files.filter((file) => marks[file.id] === file.version).length} read
+          </p>
+          <button type="button" onClick={() => setAll(true)}>
+            Expand all
+          </button>
+          <button type="button" onClick={() => setAll(false)}>
+            Collapse all
+          </button>
+          <button type="button" onClick={() => step(-1)} title="Previous file (k)">
+            <span aria-hidden="true">↑</span>
+            <span className="changes-sr"> Previous file</span>
+          </button>
+          <button type="button" onClick={() => step(1)} title="Next file (j)">
+            <span aria-hidden="true">↓</span>
+            <span className="changes-sr"> Next file</span>
+          </button>
+        </div>
+      )}
+      <div className="changes-scroll" ref={scroller} aria-busy={loading}>
         {error === "" ? null : (
           <p className="changes-message" role="alert">
             {error}
@@ -408,6 +553,9 @@ export function ChangesPanel({
                     id={id}
                     file={file}
                     scope={scope}
+                    expanded={open?.has(file.id) ?? false}
+                    toggle={(value) => toggle(file.id, value)}
+                    scroller={scroller}
                     read={marks[file.id] === file.version}
                     mark={(value) =>
                       setMarks((previous) => {
