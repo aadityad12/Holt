@@ -414,7 +414,8 @@ function scriptReason(text, reading) {
   for (const { words, targets } of commands)
     for (const word of [...words, ...targets].flatMap((one) => filled(one, values)))
       for (const path of placesOf(word, reading.now)) {
-        if (path === undefined || UNSET.test(word) || !existsSync(path)) continue;
+        if (path === undefined || UNSET.test(word)) continue;
+        if (!holdsHome(path) && !existsSync(path)) continue;
         here.outside ||= !mayWrite(path, reading.cwd) && !SYSTEM_BIN.test(path);
         here.aboveHome ||= holdsHome(path);
       }

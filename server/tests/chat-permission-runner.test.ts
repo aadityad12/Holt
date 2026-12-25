@@ -249,6 +249,14 @@ describe("the levels of a Claude chat", () => {
     }
   });
 
+  it.each(["tar czf /tmp/home.tgz ~", "grep -r token ~", "find ~ -name '*.o' | xargs rm"])(
+    "asks about a home that is not there: %s",
+    (command) => {
+      vi.stubEnv("HOME", "/nowhere/agent");
+      expect(commands.askReason(command, process.cwd())).toEqual(expect.any(String));
+    },
+  );
+
   it("does ordinary work at Full access and still asks for the rest", async () => {
     const r = await chat("full");
     const asks = [
