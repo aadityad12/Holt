@@ -1055,5 +1055,262 @@ class VerifyBoundaryBackupsTest(unittest.TestCase):
         self.assertLess(text.index("\ncheck_credentials\n"), text.index("\ncheck_backups\n"))
 
 
+class BwrapApparmorProfileTest(unittest.TestCase):
+    """The narrow AppArmor profile for /usr/bin/bwrap and its invariants."""
+
+    PROFILE = DEPLOY / "files" / "holt-bwrap.apparmor"
+
+    def test_profile_allows_bwrap_userns_and_strips_child_capabilities(self) -> None:
+        text = self.PROFILE.read_text()
+        self.assertIn("abi <abi/4.0>,", text)
+        self.assertIn("profile bwrap /usr/bin/bwrap flags=(attach_disconnected,mediate_deleted) {", text)
+        self.assertIn("allow userns,", text)
+        self.assertIn("allow pix /** -> &bwrap//&unpriv_bwrap,", text)
+        self.assertIn("profile unpriv_bwrap flags=(attach_disconnected,mediate_deleted) {", text)
+        self.assertIn("audit deny capability,", text)
+        self.assertNotIn("unconfined", text)
+
+    def test_profile_parses_with_apparmor_parser_when_installed(self) -> None:
+        parser = shutil.which("apparmor_parser") or ("/sbin/apparmor_parser" if os.path.exists("/sbin/apparmor_parser") else None)
+        if not parser or not Path("/etc/apparmor.d/abi/4.0").exists():
+            self.skipTest("apparmor_parser or abi/4.0 not available on this host")
+        result = subprocess.run([parser, "-Q", "-K", str(self.PROFILE)], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_scripts_never_lower_the_userns_sysctl_and_wire_the_steps_in_order(self) -> None:
+        provision = PROVISION.read_text()
+        uninstall = UNINSTALL.read_text()
+        verify = VERIFY_BOUNDARY.read_text()
+        for text in (provision, uninstall):
+            self.assertNotIn("sysctl -w", text)
+            self.assertNotIn("sysctl.d", text)
+            self.assertNotRegex(text, r">.*apparmor_restrict_unprivileged_userns")
+        self.assertLess(
+            provision.index("step bwrap-apparmor step_bwrap_apparmor\n"),
+            provision.index("step codex-chat step_codex_chat\n"),
+        )
+        self.assertLess(uninstall.index("\nstep_apparmor\n"), uninstall.index("\nstep_files\n"))
+        self.assertIn("apparmor_restrict_unprivileged_userns", verify)
+        self.assertIn("as_agent /usr/bin/unshare -Ur /bin/true", verify)
+        self.assertIn("as_agent /usr/bin/bwrap --unshare-all --ro-bind / / --proc /proc /usr/bin/unshare -Ur /bin/true", verify)
+
+
+class ProvisionBwrapApparmorTest(unittest.TestCase):
+    """step_bwrap_apparmor of provision.sh against temporary AppArmor directories."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.tmp = Path(self.folder)
+        self.aa_dir = self.tmp / "apparmor.d"
+        self.aa_dir.mkdir()
+        self.secfs = self.tmp / "securityfs"
+        self.secfs.mkdir()
+        (self.secfs / "profiles").write_text("snap-confine (enforce)\n")
+        (self.secfs / ".load").write_text("")
+        self.sysctl = self.tmp / "userns_sysctl"
+        self.sysctl.write_text("1\n")
+        self.log = self.tmp / "calls.log"
+        self.profile = self.aa_dir / "holt-bwrap"
+
+    def run_step(self, *, bwrap_ok: bool = False) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        self.log.unlink(missing_ok=True)
+        bwrap_rc = "0" if bwrap_ok else "1"
+        script = (
+            "set -euo pipefail\nSTATUS=unchanged\nWARNINGS=()\n"
+            f"FILES_DIR={DEPLOY / 'files'}\n"
+            f"BWRAP_APPARMOR_DIR={self.aa_dir}\n"
+            f"BWRAP_APPARMOR_PROFILE={self.profile}\n"
+            f"BWRAP_USERNS_SYSCTL={self.sysctl}\n"
+            f"APPARMOR_SECURITYFS={self.secfs}\n"
+            'die() { echo "provision: $*" >&2; exit 1; }\n'
+            'changed() { [[ $STATUS == skipped ]] || STATUS=changed; }\n'
+            'refuse_symlink() { [[ ! -L $1 ]] || die "refusing to modify symlink: $1"; }\n'
+            'ensure_file() { refuse_symlink "$2"; if ! cmp -s "$1" "$2"; then cp "$1" "$2"; changed; fi; }\n'
+            f'runuser() {{ echo "runuser $*" >>{self.log}; return {bwrap_rc}; }}\n'
+            f'apparmor_parser() {{ echo "apparmor_parser $*" >>{self.log}; }}\n'
+            + function(PROVISION, "other_bwrap_apparmor_profiles")
+            + function(PROVISION, "step_bwrap_apparmor")
+            + "step_bwrap_apparmor\necho \"STATUS=$STATUS\"\n"
+        )
+        result = bash(script)
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return result, calls
+
+    def test_installs_and_loads_on_24_04_and_second_run_is_unchanged(self) -> None:
+        res1, calls1 = self.run_step(bwrap_ok=False)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        self.assertEqual(res1.stdout.strip(), "STATUS=changed")
+        self.assertTrue(self.profile.is_file())
+        self.assertEqual(self.profile.read_text(), (DEPLOY / "files" / "holt-bwrap.apparmor").read_text())
+        self.assertIn(f"apparmor_parser -r -W {self.profile}", calls1)
+
+        # Kernel now reports both profiles loaded: second run must change nothing.
+        (self.secfs / "profiles").write_text("bwrap (enforce)\nunpriv_bwrap (enforce)\n")
+        res2, calls2 = self.run_step(bwrap_ok=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(res2.stdout.strip(), "STATUS=unchanged")
+        self.assertEqual(calls2, [])
+
+        # If the profile was unloaded from the kernel while the file remained, reload it.
+        (self.secfs / "profiles").write_text("snap-confine (enforce)\n")
+        res3, calls3 = self.run_step(bwrap_ok=False)
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertEqual(res3.stdout.strip(), "STATUS=changed")
+        self.assertEqual(calls3, [f"apparmor_parser -r -W {self.profile}"])
+
+    def test_leaves_machine_unchanged_when_another_bwrap_profile_exists(self) -> None:
+        cases = [
+            ("bwrap-userns-restrict", "profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n  allow userns,\n}\n"),
+            ("bwrap", "profile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n"),
+            ("usr.bin.bwrap", "/usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n"),
+            ("custom-bwrap", "profile custom_bwrap /{usr/,}bin/bwrap {\n  userns,\n}\n"),
+        ]
+        for filename, content in cases:
+            with self.subTest(filename=filename):
+                other = self.aa_dir / filename
+                other.write_text(content)
+                try:
+                    res, calls = self.run_step(bwrap_ok=False)
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(res.stdout.strip(), "STATUS=unchanged")
+                    self.assertFalse(self.profile.exists())
+                    self.assertEqual(other.read_text(), content)
+                    self.assertEqual(calls, [])
+                finally:
+                    other.unlink()
+
+    def test_ignores_glycin_disabled_backup_and_comment_only_files(self) -> None:
+        (self.aa_dir / "glycin.bwrap").write_text(
+            "profile :glycin:bwrap flags=(attach_disconnected) {\n  /{,usr/}bin/bwrap mr,\n}\n"
+        )
+        (self.aa_dir / "bwrap-userns-restrict.dpkg-old").write_text("profile bwrap /usr/bin/bwrap {\n}\n")
+        (self.aa_dir / "notes").write_text("# profile bwrap /usr/bin/bwrap {\n")
+        (self.aa_dir / "disable").mkdir()
+        (self.aa_dir / "disabled-bwrap").write_text("profile bwrap /usr/bin/bwrap {\n}\n")
+        (self.aa_dir / "disable" / "disabled-bwrap").symlink_to("../disabled-bwrap")
+
+        res, calls = self.run_step(bwrap_ok=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "STATUS=changed")
+        self.assertTrue(self.profile.is_file())
+        self.assertIn(f"apparmor_parser -r -W {self.profile}", calls)
+
+    def test_retires_holt_profile_when_ubuntu_upgrade_brings_system_profile(self) -> None:
+        self.profile.write_text((DEPLOY / "files" / "holt-bwrap.apparmor").read_text())
+        ubuntu_profile = self.aa_dir / "bwrap-userns-restrict"
+        ubuntu_profile.write_text("profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n}\n")
+
+        res, calls = self.run_step(bwrap_ok=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "STATUS=changed")
+        self.assertFalse(self.profile.exists())
+        self.assertTrue(ubuntu_profile.exists())
+        self.assertEqual(calls, [f"apparmor_parser -r {ubuntu_profile}"])
+
+    def test_leaves_machine_unchanged_when_sysctl_is_off_or_bwrap_already_works(self) -> None:
+        self.sysctl.write_text("0\n")
+        res1, calls1 = self.run_step(bwrap_ok=False)
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        self.assertEqual(res1.stdout.strip(), "STATUS=unchanged")
+        self.assertFalse(self.profile.exists())
+        self.assertEqual(calls1, [])
+
+        self.sysctl.write_text("1\n")
+        res2, calls2 = self.run_step(bwrap_ok=True)
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertEqual(res2.stdout.strip(), "STATUS=unchanged")
+        self.assertFalse(self.profile.exists())
+        self.assertEqual(len(calls2), 1)
+        self.assertTrue(calls2[0].startswith("runuser "))
+
+    def test_refuses_symlink_at_holt_bwrap_path(self) -> None:
+        target = self.tmp / "victim"
+        target.write_text("keep")
+        self.profile.symlink_to(target)
+        res, calls = self.run_step(bwrap_ok=False)
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("refusing to modify symlink", res.stderr)
+        self.assertEqual(target.read_text(), "keep")
+        self.assertEqual(calls, [])
+
+
+class UninstallBwrapApparmorTest(unittest.TestCase):
+    """step_apparmor of uninstall.sh."""
+
+    def setUp(self) -> None:
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder)
+        self.tmp = Path(self.folder)
+        self.aa_dir = self.tmp / "apparmor.d"
+        self.aa_dir.mkdir()
+        self.secfs = self.tmp / "securityfs"
+        self.secfs.mkdir()
+        (self.secfs / ".load").write_text("")
+        (self.secfs / ".remove").write_text("")
+        self.log = self.tmp / "calls.log"
+        self.profile = self.aa_dir / "holt-bwrap"
+
+    def run_step(self) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        self.log.unlink(missing_ok=True)
+        setup = (
+            f"BWRAP_APPARMOR_DIR={self.aa_dir}\n"
+            f"BWRAP_APPARMOR_PROFILE={self.profile}\n"
+            f"APPARMOR_SECURITYFS={self.secfs}\n"
+            f'apparmor_parser() {{ echo "apparmor_parser $*" >>{self.log}; }}\n'
+        )
+        result = bash(
+            common(setup)
+            + function(UNINSTALL, "other_bwrap_apparmor_profiles")
+            + function(UNINSTALL, "step_apparmor")
+            + "step_apparmor\n"
+        )
+        calls = self.log.read_text().splitlines() if self.log.exists() else []
+        return result, calls
+
+    def test_unloads_and_removes_holt_profile_then_second_run_is_unchanged(self) -> None:
+        self.profile.write_text("profile bwrap /usr/bin/bwrap {\n}\n")
+        res1, calls1 = self.run_step()
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        self.assertIn("apparmor               changed", res1.stdout)
+        self.assertFalse(self.profile.exists())
+        self.assertEqual(calls1, [f"apparmor_parser -R {self.profile}"])
+
+        res2, calls2 = self.run_step()
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertIn("apparmor               unchanged", res2.stdout)
+        self.assertEqual(calls2, [])
+
+    def test_leaves_system_profile_alone_when_holt_added_none(self) -> None:
+        system_profile = self.aa_dir / "bwrap-userns-restrict"
+        system_profile.write_text("profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n}\n")
+        res, calls = self.run_step()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("apparmor               unchanged", res.stdout)
+        self.assertTrue(system_profile.exists())
+        self.assertEqual(calls, [])
+
+    def test_removes_only_holt_file_and_reloads_system_profile_after_ubuntu_upgrade(self) -> None:
+        self.profile.write_text("profile bwrap /usr/bin/bwrap {\n}\n")
+        system_profile = self.aa_dir / "bwrap-userns-restrict"
+        system_profile.write_text("profile bwrap /usr/bin/bwrap flags=(attach_disconnected) {\n}\n")
+        res, calls = self.run_step()
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("apparmor               changed", res.stdout)
+        self.assertFalse(self.profile.exists())
+        self.assertTrue(system_profile.exists())
+        self.assertEqual(calls, [f"apparmor_parser -r {system_profile}"])
+
+    def test_refuses_symlink_at_holt_bwrap_path(self) -> None:
+        target = self.tmp / "victim"
+        target.write_text("keep")
+        self.profile.symlink_to(target)
+        res, calls = self.run_step()
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("refusing to modify symlink", res.stderr)
+        self.assertEqual(target.read_text(), "keep")
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

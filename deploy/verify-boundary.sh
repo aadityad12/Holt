@@ -315,6 +315,17 @@ expect_ok "the Codex guard lets a harmless command through" codex_guard "true"
 expect_fail "the Codex guard refuses a push" codex_guard "git push"
 expect_ok "agent can make a sandbox with bwrap (Codex chats need it)" \
   as_agent /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true
+if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+  if [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null) == 1 ]]; then
+    pass "AppArmor still restricts unprivileged user namespaces (sysctl = 1)"
+  else
+    fail "AppArmor still restricts unprivileged user namespaces (sysctl = 1)"
+  fi
+  expect_fail "agent cannot gain user-namespace capabilities outside bwrap" \
+    as_agent /usr/bin/unshare -Ur /bin/true
+  expect_fail "agent cannot gain user-namespace capabilities inside bwrap" \
+    as_agent /usr/bin/bwrap --unshare-all --ro-bind / / --proc /proc /usr/bin/unshare -Ur /bin/true
+fi
 
 # begin check_latex
 # The LaTeX compiler, with documents such as a job posting could make a model write. An

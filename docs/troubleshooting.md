@@ -53,12 +53,15 @@ rules.
 ## verify-boundary.sh on a new machine
 
 **`FAIL agent can make a sandbox with bwrap` and `FAIL agent can create the Arena
-grading namespaces`.** Ubuntu 24.04 limits user namespaces for unprivileged
-programs through AppArmor (`sysctl kernel.apparmor_restrict_unprivileged_userns`
-prints `1`). Codex chats and Arena runs need one, and are refused without it;
-everything else works. Holt does not lift that limit for you, because it applies
-to every program on the machine. See [operations.md, "Codex
-chats"](operations.md#codex-chats).
+grading namespaces`.** Ubuntu 24.04 restricts unprivileged user namespaces
+through AppArmor (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints
+`1`) and ships no active profile for `/usr/bin/bwrap`. `provision.sh` installs
+a narrow profile at `/etc/apparmor.d/holt-bwrap` automatically when no other
+profile covers `/usr/bin/bwrap`, while keeping the sysctl at `1`. If these
+checks still fail, run `sudo /opt/holt/app/deploy/provision.sh` again and check
+`sudo aa-status` and `/etc/apparmor.d/` for an existing or conflicting profile
+for `/usr/bin/bwrap` (Holt leaves machines with an existing `bwrap` profile
+alone). See [operations.md, "Codex chats"](operations.md#codex-chats).
 
 **`FAIL /home/<you> is 0700 and owned by <you>`.** Run `chmod 700 ~`.
 
