@@ -46,6 +46,7 @@ import { createLogger } from "./logger.js";
 import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
 import { createLimitAlerts } from "./limits/alerts.js";
+import { QuotaSaver } from "./limits/quota.js";
 import { NtfyNotifier } from "./notify/ntfy.js";
 import { ChatWork, endedNote, type WorkSpawn, type WorkStopFn } from "./chat/work.js";
 import { OwnerShellChecks } from "./owner-shell/checks.js";
@@ -76,7 +77,7 @@ import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
 import { SessionManager } from "./sessions/manager.js";
 import { PrivateDocumentSessions } from "./sessions/private-documents.js";
-import { describeProvider, loadProviders, type Providers } from "./sessions/providers.js";
+import { chatKind, describeProvider, loadProviders, type Providers } from "./sessions/providers.js";
 import { listRunningExperiments, markExperimentSettingChanged } from "./eval/experiments.js";
 import { rebuildOutcomes } from "./eval/outcomes.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
@@ -112,6 +113,9 @@ export const SHUTDOWN_TIMEOUT_MS = 10_000;
 
 /** The part of the total kept for closing sockets and the database after the drain. */
 export const CLEANUP_RESERVE_MS = 1_000;
+
+/** How often jobs that wait for room in a subscription are looked at again. */
+const QUOTA_CHECK_MS = 60_000;
 
 /**
  * Splits a total shutdown budget into the time open requests may take and the
@@ -623,6 +627,15 @@ export async function startServer(
       },
       () => chatModels.providers(),
     );
+    const quota = QuotaSaver.open({
+      db,
+      audit,
+      kindOf: (name) => {
+        const provider = providers.get(name);
+        return provider === undefined ? undefined : chatKind(provider);
+      },
+      logger,
+    });
     const applier = Applier.open({
       dataDir,
       db,
@@ -630,8 +643,9 @@ export async function startServer(
       latex: options.latexCompiler ?? createLatexCompiler(),
       readPage: options.publicFetch ?? createPublicFetch(),
       audit,
+      quota,
     });
-    const inbox = InboxService.open({ db, sessions: documentSessions, audit });
+    const inbox = InboxService.open({ db, sessions: documentSessions, audit, quota });
     const chatModels = new ChatModelRegistry(db, providers);
     const chatAttachments = new ChatAttachmentService({
       db,
@@ -702,6 +716,7 @@ export async function startServer(
       audit,
       config: config.sessions,
       providers,
+      ...(quota === undefined ? {} : { reserveFor: (id) => quota.reserveFor(id) }),
       onUnattendedLong: (session, progress) => {
         notifier.notifyInBackground({
           kind: "unattended",
@@ -844,6 +859,7 @@ export async function startServer(
       catalog: priceCatalog,
       audit,
       hasCapacity: () => sessions.hasCapacity(),
+      quota,
       logger,
       ...(options.createArenaRunner === undefined
         ? {}
@@ -860,7 +876,10 @@ export async function startServer(
     // Local only until a runs poll happens, so it runs with or without the background work.
     pendingTracker.start();
     runAgainTracker.start();
+    const quotaTimer = setInterval(() => quota?.tick(), QUOTA_CHECK_MS);
+    quotaTimer.unref();
     stopBackground = () => {
+      clearInterval(quotaTimer);
       chatWork.close();
       usageCollector.stop();
       sessions.stopBackground();
@@ -941,6 +960,7 @@ export async function startServer(
         db,
         catalog: priceCatalog,
         audit,
+        ...(quota === undefined ? {} : { quota }),
         onLimits: limitAlerts,
         onIngest: (summary) => {
           metrics.recordUsageIngest(summary);

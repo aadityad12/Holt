@@ -6,6 +6,8 @@ z.config({ jitless: true });
 export const ARENA_DEFAULT_REPEATS = 3;
 export const ARENA_MAX_REPEATS = 50;
 export const ARENA_MAX_SETUPS_PER_MATCH = 16;
+/** The matches that may wait for left over quota at a time. */
+export const ARENA_MAX_WAITING = 10;
 
 export const ARENA_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 export const ARENA_MATCH_ID_RE = /^match-[0-9a-f]{16}$/;
@@ -244,8 +246,25 @@ export const arenaMatchDetailSchema = z.strictObject({
 });
 export type ArenaMatchDetailDto = z.infer<typeof arenaMatchDetailSchema>;
 
+/** A confirmed match that starts when quota is left over. */
+export const arenaWaitingMatchSchema = z.strictObject({
+  id: z.string().regex(ARENA_MATCH_ID_RE),
+  task_id: z.string().regex(ARENA_ID_RE),
+  setup_count: z.number().int().min(2),
+  repeats: z.number().int().min(1),
+  created_at: z.string().min(1),
+  /** What stood in the way when Holt last looked; null when nothing did or it has not looked. */
+  reason: z
+    .enum(["no_reading", "no_room", "no_estimate", "too_big", "too_long", "changed"])
+    .nullable(),
+});
+export type ArenaWaitingMatchDto = z.infer<typeof arenaWaitingMatchSchema>;
+
 export const arenaMatchesResponseSchema = z.strictObject({
   matches: z.array(arenaMatchSummarySchema),
+  waiting: z.array(arenaWaitingMatchSchema).optional(),
+  /** Whether the owner lets Holt use quota that is left over. */
+  leftover: z.boolean().optional(),
 });
 export type ArenaMatchesResponse = z.infer<typeof arenaMatchesResponseSchema>;
 

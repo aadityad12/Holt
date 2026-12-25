@@ -85,7 +85,13 @@ import {
   type Providers,
 } from "./providers.js";
 import type { SessionRunner } from "./runner.js";
-import { freshQuota, judgeUnattended, unattendedSettings, type QuotaLeft } from "./unattended.js";
+import {
+  freshQuota,
+  judgeUnattended,
+  unattendedSettings,
+  type QuotaLeft,
+  type ReserveOf,
+} from "./unattended.js";
 
 /** What the chats left running (chat/work.ts). */
 export interface SessionWork {
@@ -239,6 +245,8 @@ export interface SessionManagerOptions {
   onUnattended?: (session: SessionDto) => void;
   /** Called once when a session has worked unwatched for as long as the owner's settings say. */
   onUnattendedLong?: (session: SessionDto, progress: UnattendedProgress) => void;
+  /** How much of a subscription a session leaves, if not always the owner's number. */
+  reserveFor?: (sessionId: string) => ReserveOf;
   /** Called when the work of a chat was paused. */
   onPaused?: (session: SessionDto, reason: PauseReason) => void;
   /** Called when a session genuinely exits (`status === "exited"`) with no viewer attached. */
@@ -1872,7 +1880,11 @@ export class SessionManager {
       }
       if (row.paused_reason !== null) continue;
       const quota = this.quotaOf(row.provider);
-      const verdict = judgeUnattended({ unattendedMs, quota }, settings);
+      const verdict = judgeUnattended(
+        { unattendedMs, quota },
+        settings,
+        this.options.reserveFor?.(row.id),
+      );
       if (verdict === "go_on") continue;
       // Holt cannot pause a terminal, nor a command that was left running: the owner is told.
       if (chat !== undefined && working && verdict !== "tell")

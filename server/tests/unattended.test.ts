@@ -203,6 +203,7 @@ describe("the rule", () => {
     window: "5h",
     left_percent: percent,
     resets_at: 0,
+    reset_inferred: 0,
   });
   const judge = (hours: number, quota: QuotaLeft[]) =>
     judgeUnattended({ unattendedMs: hours * HOUR, quota }, UNATTENDED_DEFAULTS);

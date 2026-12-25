@@ -1,8 +1,19 @@
 /** `/arena`: which setup wins, then the matches, the running one first. */
-import type { ArenaMatchDetailDto, ArenaMatchSummaryDto } from "@holt/shared";
+import type {
+  ArenaMatchDetailDto,
+  ArenaMatchesResponse,
+  ArenaMatchSummaryDto,
+  ArenaWaitingMatchDto,
+} from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { fetchArenaMatch, fetchArenaMatches, fetchArenaResults } from "../api.js";
+import {
+  fetchArenaMatch,
+  fetchArenaMatches,
+  fetchArenaResults,
+  removeWaitingArenaMatch,
+  UnauthorizedError,
+} from "../api.js";
 import { relativeTime } from "../relative-time.js";
 import {
   LoadFailure,
@@ -74,6 +85,93 @@ function MatchRow({
 const anyRunning = ({ matches }: { matches: readonly ArenaMatchSummaryDto[] }) =>
   matches.some((match) => match.status === "running");
 
+const WHY_WAITING: Record<NonNullable<ArenaWaitingMatchDto["reason"]>, string> = {
+  no_reading: "Holt has no recent reading of a limit it uses",
+  no_room: "Too much of the limit is used already",
+  no_estimate: "No earlier run shows how much of the limit it uses, so it cannot start by itself",
+  too_big: "It may not fit in what is left",
+  too_long: "It may not end before the reset",
+  changed: "The task or a setup has changed since. Remove it and set it up again",
+};
+
+/** The matches that start when quota is left over. */
+function WaitingMatches({
+  waiting,
+  isOn,
+  catalog,
+  onUnauthorized,
+  onChange,
+}: AuthProps & {
+  waiting: readonly ArenaWaitingMatchDto[];
+  isOn: boolean;
+  catalog: Catalog;
+  onChange: (answer: ArenaMatchesResponse) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const remove = (id: string) => {
+    setBusy(true);
+    setError("");
+    void removeWaitingArenaMatch(id, { onUnauthorized })
+      .then(onChange, (failure: unknown) => {
+        if (!(failure instanceof UnauthorizedError))
+          setError(refusalText(failure, "Unable to remove the match."));
+      })
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="feed-section" aria-labelledby="arena-waiting">
+      <div className="feed-section-head">
+        <h2 id="arena-waiting" className="feed-section-title">
+          Waiting for left over quota
+        </h2>
+        <span className="feed-section-count">{waiting.length}</span>
+      </div>
+      {isOn ? null : (
+        <p className="arena-note">
+          These do not start while using quota before it resets is off.{" "}
+          <Link to="/usage/limits">Turn it on in Limits</Link>
+        </p>
+      )}
+      {error === "" ? null : (
+        <p className="error-text" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="row-list">
+        {waiting.map((match) => {
+          const title = taskTitle(match.task_id, catalog.tasks);
+          return (
+            <article key={match.id} className="card session-row">
+              <div className="session-row-main">
+                <h3 className="feed-card-title">{title}</h3>
+                <p className="item-row-meta">
+                  <span className="meta-part">
+                    {match.setup_count} setups, {plural(match.repeats, "run")} each
+                  </span>
+                  <span className="meta-part">Added {relativeTime(match.created_at)}</span>
+                  {match.reason === null ? null : (
+                    <span className="meta-part">{WHY_WAITING[match.reason]}</span>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn-secondary"
+                disabled={busy}
+                aria-label={`Remove “${title}”`}
+                onClick={() => remove(match.id)}
+              >
+                Remove
+              </button>
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function Overview({ catalog, onUnauthorized }: AuthProps & { catalog: Catalog }) {
   const [all, setAll] = useState(false);
   const loadMatches = useCallback(
@@ -126,6 +224,15 @@ export function Overview({ catalog, onUnauthorized }: AuthProps & { catalog: Cat
         )}
       </div>
 
+      {(list.data?.waiting ?? []).length === 0 ? null : (
+        <WaitingMatches
+          waiting={list.data!.waiting!}
+          isOn={list.data!.leftover === true}
+          catalog={catalog}
+          onUnauthorized={onUnauthorized}
+          onChange={list.setData}
+        />
+      )}
       {matches === undefined ? (
         list.failure === undefined ? (
           <Loading>Loading matches…</Loading>

@@ -14,6 +14,7 @@ import {
 import type { AuditFn } from "../audit.js";
 import { scrub } from "../chat/sanitize.js";
 import type { Db } from "../db.js";
+import type { QuotaSaver } from "../limits/quota.js";
 import { DocumentRunError, type DocumentSessions } from "../sessions/private-documents.js";
 import { InboxStore } from "./store.js";
 import {
@@ -27,17 +28,26 @@ export interface InboxServiceOptions {
   db: Db;
   sessions: DocumentSessions;
   audit: AuditFn;
+  /** Picks the subscription of the summaries Holt starts by itself. */
+  quota?: QuotaSaver | undefined;
   now?: () => number;
   summaryTimeoutMs?: number;
 }
 
 export type RetrySummaryError = "not_found" | "in_progress" | "provider_unavailable" | "busy";
 
+interface QueueEntry {
+  id: string;
+  peer: string;
+  /** Holt started it by itself; the owner did not press "Try again". */
+  auto: boolean;
+}
+
 export class InboxService {
   private readonly store: InboxStore;
   private readonly now: () => number;
   private readonly summaryTimeoutMs: number;
-  private readonly queue: { id: string; peer: string }[] = [];
+  private readonly queue: QueueEntry[] = [];
   private readonly queued = new Set<string>();
   private processing = false;
   private closed = false;
@@ -56,6 +66,12 @@ export class InboxService {
     this.summaryTimeoutMs = options.summaryTimeoutMs ?? INBOX_SUMMARY_TIMEOUT_MS;
     // Previous runs cannot resume after a restart; leave them retryable without auto-retrying.
     this.store.interruptPending(this.now());
+    options.quota?.register("inbox", {
+      first: () => options.sessions.providers()[0],
+      offered: () => options.sessions.providers(),
+      waiting: () => this.queue.filter(({ auto }) => auto).length,
+      wake: () => this.process(),
+    });
   }
 
   async drain(): Promise<void> {
@@ -83,10 +99,12 @@ export class InboxService {
     const ts = this.now();
     const items = this.store.list(status, ts);
     const counts = this.store.counts(ts);
+    const isHeld = this.options.quota?.heldUntil("inbox") !== undefined;
     return {
       items,
       counts,
       summarizer_available: this.options.sessions.providers().length > 0,
+      held: isHeld ? this.queue.flatMap(({ id, auto }) => (auto ? [id] : [])) : [],
     };
   }
 
@@ -132,7 +150,7 @@ export class InboxService {
       has_url: item.url !== null,
     });
     if (hasProvider) {
-      this.enqueue(item.id, peer);
+      this.enqueue({ id: item.id, peer, auto: true });
     }
     return { ok: true, item, counts: this.store.counts(ts) };
   }
@@ -171,6 +189,7 @@ export class InboxService {
     if (this.queued.delete(id)) {
       const idx = this.queue.findIndex((entry) => entry.id === id);
       if (idx !== -1) this.queue.splice(idx, 1);
+      if (!this.queue.some(({ auto }) => auto)) this.options.quota?.forget("inbox");
     }
     if (!this.store.remove(id)) return undefined;
     this.audit("delete", id, peer, "ok");
@@ -194,36 +213,64 @@ export class InboxService {
       return { ok: false, error: reset.reason };
     }
     this.audit("summarize", id, peer, "ok");
-    this.enqueue(id, peer);
+    this.enqueue({ id, peer, auto: false });
     return { ok: true, item: reset.item };
   }
 
-  private enqueue(id: string, peer: string): void {
-    if (this.closed || this.queued.has(id)) return;
-    this.queued.add(id);
-    this.queue.push({ id, peer });
-    if (!this.processing) {
-      this.processing = true;
-      // A database error must not take the server down: the item stays unfinished until a restart.
-      this.activeJob = this.runQueue().catch(() => {
-        this.processing = false;
-      });
-    }
+  private enqueue(entry: QueueEntry): void {
+    if (this.closed || this.queued.has(entry.id)) return;
+    this.queued.add(entry.id);
+    this.queue.push(entry);
+    this.process();
+  }
+
+  private process(): void {
+    if (this.closed || this.processing || this.queue.length === 0) return;
+    this.processing = true;
+    // A database error must not take the server down: the item stays unfinished until a restart.
+    this.activeJob = this.runQueue().catch(() => {
+      this.processing = false;
+    });
   }
 
   private async runQueue(): Promise<void> {
-    while (!this.closed && this.queue.length > 0) {
-      const entry = this.queue.shift();
-      if (entry === undefined) break;
-      this.queued.delete(entry.id);
-      await this.summarizeOne(entry.id, entry.peer);
+    while (!this.closed) {
+      const next = this.nextEntry();
+      if (next === undefined) break;
+      this.queued.delete(next.entry.id);
+      await this.summarizeOne(next.entry, next.provider);
     }
     // In the same step as the last look at the queue, so an item added now starts a new run.
     this.processing = false;
   }
 
-  private async summarizeOne(id: string, peer: string): Promise<void> {
-    const provider = this.options.sessions.providers()[0];
+  /** The first item that may start, and on which provider. The others wait for room. */
+  private nextEntry(): { entry: QueueEntry; provider: string | undefined } | undefined {
+    const { quota, sessions } = this.options;
+    const first = sessions.providers()[0];
+    let isHeld = false;
+    for (const [at, entry] of this.queue.entries()) {
+      let provider = first;
+      if (entry.auto && quota !== undefined && first !== undefined) {
+        if (isHeld) continue;
+        // Without a free session a new item fails, as it says, and one that waits goes on waiting.
+        if (sessions.hasCapacity()) provider = quota.route("inbox", first, entry.id);
+        else if (quota.heldUntil("inbox") !== undefined) provider = undefined;
+        if (provider === undefined) {
+          isHeld = true;
+          continue;
+        }
+      }
+      this.queue.splice(at, 1);
+      return { entry, provider };
+    }
+    return undefined;
+  }
+
+  private async summarizeOne(
+    { id, peer }: QueueEntry,
+    provider: string | undefined,
+  ): Promise<void> {
     if (provider === undefined) {
       this.store.markSummaryFailed(id, "unavailable", "unavailable", this.now());
       this.audit("summary", id, peer, "error", { reason: "unavailable" });

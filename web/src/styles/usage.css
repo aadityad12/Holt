@@ -433,6 +433,55 @@ th > .usage-warning {
   margin-top: 0.375rem;
 }
 
+.usage-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+}
+
+.usage-checks {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.usage-checks legend {
+  padding: 0;
+  color: var(--muted);
+}
+
+/* The jobs Holt starts: one line each. */
+.quota-jobs {
+  margin: 0 0 1rem;
+}
+
+.quota-jobs > div {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) 1fr;
+  gap: 0 1rem;
+  padding: 0.375rem 0;
+}
+
+.quota-jobs dt {
+  font-weight: 600;
+}
+
+.quota-jobs dd {
+  margin: 0;
+}
+
+.quota-readings {
+  display: block;
+}
+
+@media (max-width: 40rem) {
+  .quota-jobs > div {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Limits: all four at once. */
 .limit-tiles,
 .limit-items {

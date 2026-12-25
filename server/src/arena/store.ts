@@ -10,6 +10,7 @@ import {
   type ArenaRunDto,
   type ArenaRunStatus,
   type ArenaRunUsageDto,
+  type ArenaSetupRef,
   type LimitProvider,
   type LimitWindow,
 } from "@holt/shared";
@@ -62,6 +63,16 @@ export interface ArenaRunRow {
   limit_7d_after: number | null;
   limit_7d_delta: number | null;
   limit_7d_blank_reason: ArenaLimitBlankReason | null;
+}
+
+/** A match the owner confirmed, to be started when quota is left over. */
+export interface WaitingMatch {
+  id: string;
+  task_id: string;
+  task_version: string;
+  setups: ArenaSetupRef[];
+  repeats: number;
+  created_at: string;
 }
 
 export interface NewArenaRun {
@@ -587,6 +598,27 @@ export class ArenaStore {
       ArenaMatchRow | undefined;
   }
 
+  waiting(): WaitingMatch[] {
+    const rows = this.db
+      .prepare("SELECT * FROM arena_waiting ORDER BY created_at, rowid")
+      .all() as (Omit<WaitingMatch, "setups"> & { setups: string })[];
+    return rows.map((row) => ({ ...row, setups: JSON.parse(row.setups) as ArenaSetupRef[] }));
+  }
+
+  addWaiting(match: WaitingMatch): void {
+    this.db
+      .prepare(
+        "INSERT INTO arena_waiting (id, task_id, task_version, setups, repeats, created_at) " +
+          "VALUES (@id, @task_id, @task_version, @setups, @repeats, @created_at)",
+      )
+      .run({ ...match, setups: JSON.stringify(match.setups) });
+  }
+
+  removeWaiting(id: string): boolean {
+    return this.db.prepare("DELETE FROM arena_waiting WHERE id = ?").run(id).changes === 1;
+  }
+
+  /** A match that waited under the same id does so no longer. */
   createMatch(match: ArenaMatchRow, runs: readonly NewArenaRun[]): void {
     const insertMatch = this.db.prepare(
       "INSERT INTO arena_matches (id, task_id, task_version, repeats, status, estimate_hash, " +
@@ -601,6 +633,7 @@ export class ArenaStore {
     );
     this.db
       .transaction(() => {
+        this.removeWaiting(match.id);
         insertMatch.run(match);
         for (const run of runs) {
           insertRun.run({

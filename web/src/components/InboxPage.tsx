@@ -110,6 +110,7 @@ export function InboxPage({
 
   const [tab, setTab] = useState<InboxEntryStatus>("new");
   const [items, setItems] = useState<InboxEntry[] | null>(null);
+  const [held, setHeld] = useState<readonly string[]>([]);
   const [counts, setCounts] = useState<InboxCounts>({ new: 0, kept: 0, done: 0, archived: 0 });
   const [loadError, setLoadError] = useState("");
   const [text, setText] = useState("");
@@ -156,6 +157,7 @@ export function InboxPage({
         });
         if (signal?.aborted) return;
         setItems(response.items);
+        setHeld(response.held ?? []);
         updateCounts(response.counts);
         setLoadError("");
       } catch (failure: unknown) {
@@ -514,7 +516,13 @@ export function InboxPage({
                     {item.summary_status === "ready" && item.suggested_action !== null ? (
                       <span className="meta-part">{ACTION_LABELS[item.suggested_action]}</span>
                     ) : null}
-                    {summaryBusy ? <span className="meta-part">Summarizing…</span> : null}
+                    {summaryBusy ? (
+                      <span className="meta-part">
+                        {held.includes(item.id)
+                          ? "Summary waits for room in your subscription"
+                          : "Summarizing…"}
+                      </span>
+                    ) : null}
                     {item.summary_status === "failed" ? (
                       <span className="meta-part meta-alert">Summary failed</span>
                     ) : null}

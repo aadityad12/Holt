@@ -12,17 +12,23 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   ARENA_ID_RE,
+  ARENA_MAX_WAITING,
+  LIMIT_WINDOWS,
   type ArenaCreateMatchRequest,
   type ArenaEstimateRequest,
   type ArenaEstimateResponse,
   type ArenaMatchDetailDto,
   type ArenaMatchSummaryDto,
+  type ArenaMatchesResponse,
   type ArenaResultsResponse,
   type ArenaSetupEstimateDto,
   type ArenaTaskSummaryDto,
+  type ArenaWaitingMatchDto,
+  type LimitProvider,
 } from "@holt/shared";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
+import type { MatchNeed, QuotaSaver } from "../limits/quota.js";
 import type { PriceCatalog } from "../usage/prices.js";
 import { ArenaRecipeError, RecipeStore, type StoredRecipe } from "./recipes.js";
 import { queryArenaResults } from "./results.js";
@@ -31,6 +37,7 @@ import {
   ArenaStore,
   captureBeforeLimits,
   emptyRunUsage,
+  limitProviderOf,
   queryRunsUsage,
   recipeAccounts,
   resolveRunLimits,
@@ -49,6 +56,8 @@ export const DEFAULT_ARENA_TASKS_DIR = existsSync(REPO_ARENA_TASKS_DIR)
 const DEFAULT_CAPACITY_POLL_MS = 250;
 const CANCEL_SETTLE_TIMEOUT_MS = 2_000;
 const MAX_FAILURE_CODE_CHARS = 64;
+/** Readings are whole percents, so a run that moved none may still have used most of one. */
+const LEAST_RUN_PERCENT = 1;
 const SAFE_FAILURE_CODE_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
 
 export interface ArenaActorContext {
@@ -69,6 +78,8 @@ export interface ArenaServiceOptions {
   hasCapacity?: () => boolean;
   /** Interval in ms between capacity re-checks while waiting for a free slot. */
   capacityPollMs?: number;
+  /** Says when quota is left over. Without it no match waits for that. */
+  quota?: QuotaSaver | undefined;
   now?: () => number;
   logger?: { warn: (fields: object, message: string) => void };
 }
@@ -89,6 +100,15 @@ const MATCH_IN_PROGRESS: ArenaErrorResult = {
   error: "match_in_progress",
   message: "Another Arena match is already running.",
 };
+
+const AUDIT_UNAVAILABLE: ArenaErrorResult = {
+  ok: false,
+  status: 503,
+  error: "audit_unavailable",
+  message: "Unable to record audit entry.",
+};
+
+const newMatchId = (): string => `match-${randomBytes(8).toString("hex")}`;
 
 interface PlannedRun extends NewArenaRun {
   recipe: StoredRecipe;
@@ -177,6 +197,11 @@ export class ArenaService {
   private readonly now: () => number;
   private readonly logger: { warn: (fields: object, message: string) => void } | undefined;
   private activeMatch: ActiveMatchState | undefined;
+  private readonly quota: QuotaSaver | undefined;
+  /** Why each waiting match did not start when Holt last looked. */
+  private readonly refusals = new Map<string, ArenaWaitingMatchDto["reason"]>();
+  private isLooking = false;
+  private closed = false;
 
   static open(options: ArenaServiceOptions): ArenaService | undefined {
     const migrated = options.db
@@ -195,6 +220,13 @@ export class ArenaService {
     this.capacityPollMs = options.capacityPollMs ?? DEFAULT_CAPACITY_POLL_MS;
     this.now = options.now ?? Date.now;
     this.logger = options.logger;
+    this.quota = options.quota;
+    if (this.quota !== undefined) {
+      this.quota.matches = {
+        count: () => this.store.waiting().length,
+        wake: () => void this.startLeftover(),
+      };
+    }
     this.recipes = new RecipeStore(options.dataDir, { now: this.now });
     this.store = new ArenaStore(options.db);
     // Any match or run left in progress before this server started cannot resume.
@@ -215,6 +247,7 @@ export class ArenaService {
 
   /** Stops any running match on server shutdown, marking remaining work interrupted. */
   async shutdown(): Promise<void> {
+    this.closed = true;
     const state = this.activeMatch;
     if (state === undefined) return;
     state.stopReason = "interrupted";
@@ -525,6 +558,22 @@ export class ArenaService {
     return this.store.listMatches();
   }
 
+  overview(): ArenaMatchesResponse {
+    if (this.quota === undefined) return { matches: this.listMatches() };
+    return {
+      matches: this.listMatches(),
+      waiting: this.store.waiting().map(({ id, task_id, setups, repeats, created_at }) => ({
+        id,
+        task_id,
+        setup_count: setups.length,
+        repeats,
+        created_at,
+        reason: this.refusals.get(id) ?? null,
+      })),
+      leftover: this.quota.settings().leftover,
+    };
+  }
+
   getMatch(id: string): ArenaMatchDetailDto | undefined {
     const match = this.store.getMatch(id);
     if (match === undefined) return undefined;
@@ -547,10 +596,10 @@ export class ArenaService {
     return this.activeMatch !== undefined || this.store.getActiveMatch() !== undefined;
   }
 
-  async createMatch(
+  /** The match the owner confirmed, if it can still run as they saw it. */
+  private async confirmed(
     request: ArenaCreateMatchRequest,
-    context: ArenaActorContext,
-  ): Promise<ArenaOutcome<{ match: ArenaMatchDetailDto }>> {
+  ): Promise<ArenaOutcome<{ task: LoadedArenaTask; recipes: StoredRecipe[] }>> {
     if (this.runner === undefined) {
       return {
         ok: false,
@@ -559,13 +608,8 @@ export class ArenaService {
         message: "No Arena runner is configured.",
       };
     }
-    if (this.matchInProgress()) return MATCH_IN_PROGRESS;
-
     const resolved = await this.resolveMatchInputs(request);
     if (!resolved.ok) return resolved;
-    // Another request may have started a match while the task was read. Nothing below awaits.
-    if (this.matchInProgress()) return MATCH_IN_PROGRESS;
-
     const estimate = this.buildEstimate(resolved.task, resolved.recipes, request.repeats);
     if (estimate.estimate_hash !== request.estimate_hash) {
       return {
@@ -587,8 +631,28 @@ export class ArenaService {
       };
     }
 
+    return resolved;
+  }
+
+  async createMatch(
+    request: ArenaCreateMatchRequest,
+    context: ArenaActorContext,
+  ): Promise<ArenaOutcome<{ match: ArenaMatchDetailDto }>> {
+    if (this.matchInProgress()) return MATCH_IN_PROGRESS;
+    const resolved = await this.confirmed(request);
+    if (!resolved.ok) return resolved;
+    // Another request may have started a match while the task was read. Nothing below awaits.
+    if (this.matchInProgress()) return MATCH_IN_PROGRESS;
+    return this.startMatch(newMatchId(), resolved, request, context);
+  }
+
+  private startMatch(
+    matchId: string,
+    resolved: { task: LoadedArenaTask; recipes: StoredRecipe[] },
+    request: Pick<ArenaCreateMatchRequest, "repeats" | "estimate_hash">,
+    context: ArenaActorContext,
+  ): ArenaOutcome<{ match: ArenaMatchDetailDto }> {
     const nowIso = new Date(this.now()).toISOString();
-    const matchId = `match-${randomBytes(8).toString("hex")}`;
     const plannedRuns: PlannedRun[] = [];
     const usedSessionIds = new Set<string>();
     const nextSessionId = (): string => {
@@ -638,14 +702,7 @@ export class ArenaService {
         run_count: plannedRuns.length,
       },
     });
-    if (!audited.ok) {
-      return {
-        ok: false,
-        status: 503,
-        error: "audit_unavailable",
-        message: "Unable to record audit entry.",
-      };
-    }
+    if (!audited.ok) return AUDIT_UNAVAILABLE;
 
     this.store.createMatch(
       {
@@ -654,7 +711,7 @@ export class ArenaService {
         task_version: resolved.task.version,
         repeats: request.repeats,
         status: "running",
-        estimate_hash: estimate.estimate_hash,
+        estimate_hash: request.estimate_hash,
         created_at: nowIso,
         started_at: nowIso,
         ended_at: null,
@@ -686,6 +743,138 @@ export class ArenaService {
       throw new Error(`Arena match ${matchId} disappeared after creation`);
     }
     return { ok: true, match };
+  }
+
+  // --- matches that wait for quota that is left over -------------------------
+
+  /** Keeps a confirmed match, with the versions the owner saw, until quota is left over. */
+  async waitForLeftover(
+    request: ArenaCreateMatchRequest,
+    context: ArenaActorContext,
+  ): Promise<ArenaOutcome<object>> {
+    const isOff = () => this.quota?.settings().leftover !== true;
+    const off: ArenaErrorResult = {
+      ok: false,
+      status: 409,
+      error: "leftover_off",
+      message: "Using quota before it resets is off. Turn it on in Usage, under Limits.",
+    };
+    if (isOff()) return off;
+    const resolved = await this.confirmed(request);
+    if (!resolved.ok) return resolved;
+    if (isOff()) return off;
+    if (this.store.waiting().length >= ARENA_MAX_WAITING) {
+      return {
+        ok: false,
+        status: 409,
+        error: "waiting_full",
+        message: `${ARENA_MAX_WAITING} matches are waiting already. Remove one first.`,
+      };
+    }
+    const { task, recipes } = resolved;
+    const id = newMatchId();
+    const audited = this.audit({
+      ...context,
+      action: "arena.match_wait",
+      target: id,
+      result: "ok",
+      detail: {
+        task_id: task.id,
+        task_version: task.version,
+        setup_count: recipes.length,
+        repeats: request.repeats,
+      },
+    });
+    if (!audited.ok) return AUDIT_UNAVAILABLE;
+    this.store.addWaiting({
+      id,
+      task_id: task.id,
+      task_version: task.version,
+      setups: recipes.map((recipe) => ({ recipe_id: recipe.id, recipe_version: recipe.version })),
+      repeats: request.repeats,
+      created_at: new Date(this.now()).toISOString(),
+    });
+    return { ok: true };
+  }
+
+  removeWaiting(id: string, context: ArenaActorContext): boolean {
+    if (!this.store.removeWaiting(id)) return false;
+    this.refusals.delete(id);
+    this.audit({ ...context, action: "arena.match_unwait", target: id, result: "ok" });
+    return true;
+  }
+
+  /** Starts the first waiting match that quota is left over for. */
+  async startLeftover(): Promise<void> {
+    const { quota } = this;
+    if (quota?.settings().leftover !== true || this.runner === undefined || this.isLooking) return;
+    this.isLooking = true;
+    try {
+      for (const { id, task_version, ...request } of this.store.waiting()) {
+        const resolved = await this.resolveMatchInputs(request);
+        // The owner may have started or removed one while the task was read. Nothing below awaits.
+        if (this.closed || !this.db.open || this.matchInProgress()) return;
+        if (!this.store.waiting().some((one) => one.id === id)) continue;
+        const estimate = resolved.ok
+          ? this.buildEstimate(resolved.task, resolved.recipes, request.repeats)
+          : undefined;
+        if (
+          !resolved.ok ||
+          estimate === undefined ||
+          resolved.task.version !== task_version ||
+          estimate.setups.some((setup) => setup.unavailable_reason !== null)
+        ) {
+          this.refusals.set(id, "changed");
+          continue;
+        }
+        const refusal = quota.refuseMatch(id, this.needsOf(resolved, estimate));
+        if (refusal === undefined) {
+          this.refusals.delete(id);
+          const { estimate_hash } = estimate;
+          const context = { actor: "system", peer: "" };
+          this.startMatch(id, resolved, { repeats: request.repeats, estimate_hash }, context);
+          return;
+        }
+        this.refusals.set(id, refusal === "not_now" ? null : refusal);
+      }
+    } catch (error) {
+      this.logger?.warn({ err: error }, "a waiting Arena match could not be looked at");
+    } finally {
+      this.isLooking = false;
+    }
+  }
+
+  /**
+   * What a match needs of each subscription, by the most that one earlier run of each setup was
+   * measured to use. Undefined when an account is on none that Holt can read.
+   */
+  private needsOf(
+    { task, recipes }: { task: LoadedArenaTask; recipes: StoredRecipe[] },
+    { repeats, setups }: ArenaEstimateResponse,
+  ): Map<LimitProvider, MatchNeed> | undefined {
+    const needs = new Map<LimitProvider, MatchNeed>();
+    const sum = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+    for (const [index, recipe] of recipes.entries()) {
+      const runs = this.store.listFinishedRunsForEstimate(
+        task.id,
+        task.version,
+        recipe.id,
+        recipe.version,
+      );
+      const durationMs = setups[index]?.estimated_duration_ms ?? null;
+      for (const kind of new Set(recipeAccounts(recipe).map(limitProviderOf))) {
+        if (kind === null) return undefined;
+        const before = needs.get(kind) ?? { percent: { "5h": 0, "7d": 0 }, durationMs: 0 };
+        const percent = { ...before.percent };
+        for (const window of LIMIT_WINDOWS) {
+          const used = runs.flatMap((run) => run[`limit_${window}_delta`] ?? []);
+          const most = used.length === 0 ? null : Math.max(LEAST_RUN_PERCENT, ...used) * repeats;
+          percent[window] = sum(percent[window], most);
+        }
+        needs.set(kind, { percent, durationMs: sum(before.durationMs, durationMs) });
+      }
+    }
+    return needs;
   }
 
   async cancelMatch(

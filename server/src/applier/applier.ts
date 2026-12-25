@@ -20,6 +20,7 @@ import {
   applierFitScore,
   CHAT_EFFORTS,
   type ApplierApplication,
+  type ApplierApplicationSummary,
   type ApplierContext,
   type ApplierContextDocument,
   type ApplierCompileResponse,
@@ -41,9 +42,11 @@ import {
   type ApplierUpdate,
   type ChatEffort,
   type ChatModelChoice,
+  type ChatProviderModelsDto,
 } from "@holt/shared";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
+import type { QuotaSaver } from "../limits/quota.js";
 import {
   DOCUMENT_REQUEST_LIMIT,
   DocumentRunError,
@@ -109,6 +112,8 @@ interface ApplierOptions {
   /** Loads a public page of a job posting. */
   readPage: ReadPage;
   audit: AuditFn;
+  /** Picks the subscription of the roles prepared in bulk. */
+  quota?: QuotaSaver | undefined;
   /** How often a waiting run looks for a free session. Tests only. */
   capacityPollMs?: number;
 }
@@ -119,6 +124,8 @@ interface Job {
   roleId: string;
   choice: ChatModelChoice;
   anyway: boolean;
+  /** One of "Prepare all", whose provider is picked when its turn comes. */
+  bulk: boolean;
   peer: string;
   abort: AbortController;
 }
@@ -240,6 +247,13 @@ export class Applier {
     this.library = new ContextLibrary(join(options.dataDir, "applier-context"));
     this.key = auditKey(options.dataDir);
     this.store.interruptRuns();
+    options.quota?.register("applier", {
+      first: () =>
+        (this.waiting.find(({ bulk }) => bulk) ?? { choice: this.choice() }).choice?.provider,
+      offered: () => options.sessions.providers(),
+      waiting: () => this.waiting.filter(({ bulk }) => bulk).length,
+      wake: () => this.pump(),
+    });
   }
 
   async drain(): Promise<void> {
@@ -257,7 +271,7 @@ export class Applier {
     const facts = this.store.facts();
     const instructions = this.store.instructionFiles();
     return {
-      applications: this.store.list(),
+      applications: this.store.list().map((role) => this.withHeld(role)),
       columns: this.store.columns(),
       models: this.options.sessions.models(),
       choice: this.choice(),
@@ -416,9 +430,12 @@ export class Applier {
     const saved = this.store.choice();
     if (saved !== undefined && this.offers(saved)) return saved;
     const first = this.options.sessions.models()[0];
-    if (first === undefined) return null;
-    const usual = { provider: first.provider, model: first.default_model };
-    const withEffort = { ...usual, effort: first.default_effort };
+    return first === undefined ? null : this.usual(first);
+  }
+
+  private usual(group: ChatProviderModelsDto): ChatModelChoice {
+    const usual = { provider: group.provider, model: group.default_model };
+    const withEffort = { ...usual, effort: group.default_effort };
     return this.offers(withEffort) ? withEffort : { ...usual, effort: null };
   }
 
@@ -535,9 +552,10 @@ export class Applier {
   }
 
   get(id: string): ApplierApplication | undefined {
-    const summary = this.store.summary(id);
+    const found = this.store.summary(id);
     const role = this.store.role(id);
-    if (summary === undefined || role === undefined) return undefined;
+    if (found === undefined || role === undefined) return undefined;
+    const summary = this.withHeld(found);
     const profile = this.texts(this.entries());
     const names = new Set(this.library.names());
     const known = vocabulary([
@@ -568,6 +586,21 @@ export class Applier {
       messages: this.store.messages(id),
       question_run: this.store.latestRun(id, "question"),
     };
+  }
+
+  /** Marks the run of a role that waits for room in a subscription. */
+  private withHeld<T extends ApplierApplicationSummary>(role: T): T {
+    const run = role.latest_run;
+    const job = run === null ? undefined : this.live.get(run.id);
+    if (
+      run === null ||
+      job === undefined ||
+      !job.bulk ||
+      !this.waiting.includes(job) ||
+      this.options.quota?.heldUntil("applier") === undefined
+    )
+      return role;
+    return { ...role, latest_run: { ...run, held: true } };
   }
 
   update(id: string, input: ApplierUpdate, peer: string): UpdateError | undefined {
@@ -768,7 +801,7 @@ export class Applier {
     let started = 0;
     for (const id of new Set(ids)) {
       if (this.store.role(id)?.status !== "queued") continue;
-      const error = this.start("prepare", id, choice, false, peer);
+      const error = this.start("prepare", id, choice, false, peer, { bulk: true });
       if (error === undefined) started += 1;
       else refused ??= error;
     }
@@ -787,9 +820,10 @@ export class Applier {
     if (selection !== undefined && this.highlight(id, selection) === undefined) {
       return "invalid_selection";
     }
-    return this.start("question", id, choice, false, peer, () => {
+    const onStart = () => {
       if (text !== undefined) this.store.addMessage(id, "owner", text, selection);
-    });
+    };
+    return this.start("question", id, choice, false, peer, { onStart });
   }
 
   stop(id: string, kind: RunKind, peer: string): boolean {
@@ -803,6 +837,7 @@ export class Applier {
       if (at >= 0) {
         this.waiting.splice(at, 1);
         this.live.delete(runId);
+        if (!this.waiting.some(({ bulk }) => bulk)) this.options.quota?.forget("applier");
       }
     }
     return true;
@@ -814,7 +849,7 @@ export class Applier {
     choice: ChatModelChoice,
     anyway: boolean,
     peer: string,
-    onStart: () => void = () => undefined,
+    { onStart, bulk = false }: { onStart?: () => void; bulk?: boolean } = {},
   ): StartError | undefined {
     const role = this.store.role(id);
     if (role === undefined) return "not_found";
@@ -828,7 +863,7 @@ export class Applier {
     }
     const runId = this.store.start(id, kind, choice, anyway);
     if (runId === undefined) return "busy";
-    onStart();
+    onStart?.();
     this.audit("run.start", runId, peer, "ok", {
       application_id: id,
       kind,
@@ -837,7 +872,8 @@ export class Applier {
       effort: choice.effort ?? null,
       anyway,
     });
-    const job = { runId, kind, roleId: id, choice, anyway, peer, abort: new AbortController() };
+    const abort = new AbortController();
+    const job: Job = { runId, kind, roleId: id, choice, anyway, bulk, peer, abort };
     this.live.set(runId, job);
     // A question is one short call the owner is waiting for, so it does not queue behind roles.
     if (kind === "question") this.launch(job);
@@ -848,7 +884,7 @@ export class Applier {
 
   private pump(): void {
     while (!this.closed && this.preparing < APPLIER_PARALLEL) {
-      const job = this.waiting.shift();
+      const job = this.nextJob();
       if (job === undefined) return;
       this.preparing += 1;
       this.launch(job, () => {
@@ -856,6 +892,31 @@ export class Applier {
         this.pump();
       });
     }
+  }
+
+  /** The first job that may start. One the owner asked for by itself does not wait for room. */
+  private nextJob(): Job | undefined {
+    let isHeld = false;
+    const at = this.waiting.findIndex((job) => {
+      if (!job.bulk) return true;
+      isHeld ||= !this.pickProvider(job);
+      return !isHeld;
+    });
+    return at < 0 ? undefined : this.waiting.splice(at, 1)[0];
+  }
+
+  /** Settles which provider a role of "Prepare all" goes to. False: it has to wait. */
+  private pickProvider(job: Job): boolean {
+    const { quota, sessions } = this.options;
+    if (quota === undefined) return true;
+    const provider = quota.route("applier", job.choice.provider, job.runId);
+    if (provider === undefined) return false;
+    if (provider === job.choice.provider) return true;
+    const group = sessions.models().find((entry) => entry.provider === provider);
+    if (group === undefined) return false;
+    job.choice = this.usual(group);
+    this.store.setChoice(job.runId, job.choice);
+    return true;
   }
 
   private launch(job: Job, done: () => void = () => undefined): void {

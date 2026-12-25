@@ -122,6 +122,10 @@ import {
   type UsageDevicesResponse,
   type UsageResponse,
   type UsageSessionResponse,
+  quotaResponseSchema,
+  type QuotaResponse,
+  type QuotaRule,
+  type QuotaSettings,
 } from "@holt/shared";
 import { z } from "zod";
 
@@ -822,6 +826,22 @@ export async function saveLimit(
   });
 }
 
+export function fetchQuota(options: FetchStatusOptions = {}): Promise<QuotaResponse> {
+  return apiRequest("/api/usage/quota", { schema: quotaResponseSchema, ...options });
+}
+
+export function saveQuota(
+  change: QuotaSettings | QuotaRule,
+  options: FetchStatusOptions = {},
+): Promise<QuotaResponse> {
+  return apiRequest(`/api/usage/quota${"app" in change ? "/apps" : ""}`, {
+    ...options,
+    method: "PUT",
+    json: change,
+    schema: quotaResponseSchema,
+  });
+}
+
 export type LimitChange =
   | { path: "snapshots"; input: ManualLimitRequest }
   | { path: "plan"; input: LimitPlanRequest }
@@ -882,6 +902,30 @@ export function startArenaMatch(
 
 export function fetchArenaMatches(options: FetchStatusOptions = {}): Promise<ArenaMatchesResponse> {
   return apiRequest("/api/arena/matches", { schema: arenaMatchesResponseSchema, ...options });
+}
+
+/** Keeps a confirmed match until quota is left over. */
+export function waitArenaMatch(
+  request: ArenaCreateMatchRequest,
+  options: FetchStatusOptions = {},
+): Promise<ArenaMatchesResponse> {
+  return apiRequest("/api/arena/waiting", {
+    ...options,
+    method: "POST",
+    json: arenaCreateMatchRequestSchema.parse(request),
+    schema: arenaMatchesResponseSchema,
+  });
+}
+
+export function removeWaitingArenaMatch(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaMatchesResponse> {
+  return apiRequest(`/api/arena/waiting/${encodeURIComponent(id)}`, {
+    ...options,
+    method: "DELETE",
+    schema: arenaMatchesResponseSchema,
+  });
 }
 
 export function fetchArenaMatch(
