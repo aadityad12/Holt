@@ -13,6 +13,7 @@ import {
   TASKS,
   WON,
 } from "../tests/fixtures/arena.js";
+import { expectFits } from "./fits.js";
 import { PAYLOAD } from "./hostile.mjs";
 
 const BASE = "http://127.0.0.1:4173";
@@ -182,4 +183,33 @@ test("a match starts from More, with the keyboard, after the cost is confirmed",
   await expect(page).toHaveURL(new RegExp(`/arena/${RUNNING.id}$`));
   await expect(page.getByRole("progressbar", { name: "Runs finished" })).toBeVisible();
   expect(posted).toEqual(["/api/arena/estimate", "/api/arena/matches"]);
+});
+
+test("waiting for left over quota fits 360px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const waiting = {
+    id: "match-00000000000000aa",
+    task_id: TASKS[0]!.id,
+    setup_count: 2,
+    repeats: 3,
+    created_at: new Date().toISOString(),
+    reason: "no_estimate",
+  };
+  await serve(page, {
+    "GET /api/arena/tasks": { tasks: TASKS },
+    "GET /api/arena/recipes": { recipes: RECIPES },
+    "GET /api/arena/matches": { matches: [], waiting: [waiting], leftover: true },
+    "GET /api/arena/results": WON,
+    "POST /api/arena/estimate": ESTIMATE,
+  });
+  await page.goto("/arena/new");
+  await page.getByRole("checkbox", { name: /Opus/ }).check();
+  await page.getByRole("checkbox", { name: /Sonnet/ }).check();
+  await page.getByRole("button", { name: "See the cost" }).click();
+  await expect(page.getByRole("button", { name: "Start when quota is left over" })).toBeVisible();
+  await expectFits(page);
+
+  await page.goto("/arena");
+  await expect(page.getByRole("button", { name: /^Remove/ })).toBeVisible();
+  await expectFits(page);
 });

@@ -172,6 +172,9 @@ test.describe("on a phone", () => {
     await page.goto(`${demo.origin}/usage/limits`);
     await page.getByText("Work while you are away").tap();
     await expect(page.getByLabel("Pause below % left")).toBeVisible();
+    await page.getByText("Last choices").tap();
+    await page.getByText("Rules for these jobs").tap();
+    await expect(page.getByLabel("Full at % used")).toBeVisible();
     await expectFits(page);
 
     await page.goto(`${demo.origin}/picks`);
