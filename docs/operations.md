@@ -3047,7 +3047,7 @@ recognizes removed. The audit log records sizes and choices, never the text.
 
 Applier has three screens: **Roles** (the tracker), a page for each role, and
 **My profile**. It never submits an application, signs in to a job site or opens
-a link.
+a link. On a phone the link to a role's posting and **Edit details** are in its **Posting** tab.
 
 ### My profile
 
