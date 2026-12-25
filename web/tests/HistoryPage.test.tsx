@@ -27,6 +27,20 @@ describe("history transcript", () => {
     cleanup();
   });
 
+  it("says how a session went before the rest, without the word for its mode", () => {
+    render(
+      <HistoryPage
+        onRetry={() => undefined}
+        entries={[{ ...ENTRY, outcome_note: "Pull request #8 opened." }]}
+        transcript={null}
+        onView={() => undefined}
+      />,
+    );
+    const note = screen.getByText("Pull request #8 opened.");
+    expect(note.nextElementSibling?.textContent).toMatch(/· Claude · 5m/);
+    expect(screen.queryByText(/draft/)).toBeNull();
+  });
+
   it("renders a transcript containing a script tag as escaped text", () => {
     const hostile = "<script>alert(1)</script>";
     const { container } = render(

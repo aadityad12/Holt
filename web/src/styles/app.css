@@ -2977,6 +2977,16 @@ button.page-tab {
   padding-block: 0 0.875rem;
 }
 
+@media (max-width: 640px) {
+  .inbox-summary {
+    padding-left: 1rem;
+  }
+
+  .item-row-head:has([aria-expanded="false"]) + .inbox-summary {
+    padding-left: 2.25rem;
+  }
+}
+
 .inbox-raw-text {
   margin: 0 0 0.5rem;
   padding: 0.5rem 0.75rem;
