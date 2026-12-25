@@ -239,7 +239,10 @@ export const sessionSchema = z.object({
   /** It ended, and a new message continues it. Absent in an answer of an older server. */
   can_continue: z.boolean().optional(),
   /** Holt paused its work, which goes on when the owner says so. */
-  paused: z.object({ reason: z.enum(PAUSE_REASONS), at: z.string() }).nullable().optional(),
+  paused: z
+    .object({ reason: z.enum(PAUSE_REASONS), at: z.string() })
+    .nullable()
+    .optional(),
   started_by: z.string(),
   /** Since when nobody watches a session that is running. */
   unattended_since: z.string().nullable(),
