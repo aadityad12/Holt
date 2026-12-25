@@ -142,10 +142,14 @@ function navSessionsOf(
   sessions: readonly SessionDto[],
   titles: ReadonlyMap<string, string>,
 ): NavSession[] {
+  const hasWork = (session: SessionDto): boolean => (session.work?.length ?? 0) > 0;
+  const endedWithWork = sessions.filter(
+    (session) => !isActiveSessionStatus(session.status) && hasWork(session),
+  );
   const ended = sessions
-    .filter((session) => !isActiveSessionStatus(session.status))
+    .filter((session) => !isActiveSessionStatus(session.status) && !hasWork(session))
     .slice(0, RAIL_ENDED_CHATS);
-  return [...activeSessionsFirstWaiting(sessions), ...ended].map((session) => ({
+  return [...activeSessionsFirstWaiting(sessions), ...endedWithWork, ...ended].map((session) => ({
     id: session.id,
     to: sessionWorkPath(session),
     title:
@@ -156,6 +160,7 @@ function navSessionsOf(
       : needsOwner(session.status)
         ? "waiting"
         : "active",
+    ...(hasWork(session) ? { runningWork: true } : {}),
   }));
 }
 
@@ -909,7 +914,10 @@ function AppShell({
     () =>
       sessions === null
         ? 0
-        : sessions.sessions.filter((session) => isActiveSessionStatus(session.status)).length,
+        : sessions.sessions.filter(
+            (session) =>
+              isActiveSessionStatus(session.status) || (session.work?.length ?? 0) > 0,
+          ).length,
     [sessions],
   );
 

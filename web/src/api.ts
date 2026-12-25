@@ -401,6 +401,19 @@ export async function postStopSession(
   });
 }
 
+export async function postStopWork(
+  id: string,
+  workId: string,
+  options: FetchStatusOptions = {},
+): Promise<SessionResponse> {
+  return apiRequest(`/api/sessions/${encodeURIComponent(id)}/work/${encodeURIComponent(workId)}/stop`, {
+    method: "POST",
+    json: {},
+    schema: sessionResponseSchema,
+    ...options,
+  });
+}
+
 export type OwnerShellPreflight =
   | { ok: true; shell: OwnerShellResponse }
   | { ok: false; status: number; refusal: OwnerShellRefusal | undefined };
