@@ -9,7 +9,7 @@ import type {
 } from "@holt/shared";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   checkActionText,
@@ -49,6 +49,7 @@ import {
   unavailableProviderNote,
   waitingForGithubLabel,
   workButtonLabel,
+  type PickGroup,
   type PickGroupId,
 } from "../pick-helpers.js";
 import { refusedAvailability } from "../use-availability.js";
@@ -63,7 +64,16 @@ import { isIdle } from "./session-status.js";
 import { needsOwner } from "./SessionRow.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
+/** Picks still to be decided on, or the ones that are being worked on. */
+export type PickStage = "find" | "work";
+
+export const STAGE_PATHS: Readonly<Record<PickStage, string>> = {
+  find: "/picks",
+  work: "/picks/work",
+};
+
 export interface PicksListProps {
+  stage: PickStage;
   scout: ScoutSummaryResponse;
   pending: readonly PendingActionDto[];
   sessions: SessionsResponse | null;
@@ -880,6 +890,7 @@ function PickCard({
 }
 
 export function PicksList({
+  stage,
   scout,
   pending,
   sessions,
@@ -902,9 +913,25 @@ export function PicksList({
   const wide = useMediaQuery(PANE_BESIDE);
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const hasData = scout.generated_at !== null;
+  const known = sessions?.sessions;
+  const stages = useMemo(() => {
+    const all = collectPickGroups(scout.inbox);
+    const inWork = (group: PickGroup, item: InboxItem): boolean =>
+      group.id === "pairing" ||
+      (known !== undefined && activeSessionForKey(item.key, item.slug, known) !== undefined);
+    const only = (work: boolean) =>
+      all
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) => inWork(group, item) === work),
+        }))
+        .filter((group) => group.items.length > 0);
+    return { find: only(false), work: only(true) };
+  }, [scout.inbox, known]);
   const { groups, taken } = useMemo(
-    () => splitTaken(collectPickGroups(scout.inbox), availability),
-    [scout.inbox, availability],
+    () =>
+      stage === "find" ? splitTaken(stages.find, availability) : { groups: stages.work, taken: [] },
+    [stage, stages, availability],
   );
   const sections = [
     ...groups,
@@ -914,7 +941,12 @@ export function PicksList({
   ];
   // The address names the pick that is read, so that coming back from its chat finds it again.
   const ids = sections.flatMap((section) => section.items.map(pickId));
-  const chosen = ids.find((id) => id !== "" && hash === `#${encodeURIComponent(id)}`) ?? ids[0];
+  const named = (id: string): boolean => id !== "" && hash === `#${encodeURIComponent(id)}`;
+  const chosen = ids.find(named) ?? ids[0];
+  // A pick that moved on since its address was kept is found on the other list.
+  const other = stage === "find" ? "work" : "find";
+  const moved =
+    !ids.some(named) && stages[other].some(({ items }) => items.map(pickId).some(named));
   useEffect(() => {
     if (pane !== null) pane.scrollTop = 0;
   }, [pane, chosen]);
@@ -935,13 +967,18 @@ export function PicksList({
           effort: firstChatProvider.default_effort,
         });
 
+  if (moved) return <Navigate replace to={`${STAGE_PATHS[other]}${hash}`} />;
+
   if (scout.not_connected !== undefined && sections.length === 0) {
     return <ScoutNotConnected {...scout.not_connected} />;
   }
 
   if (sections.length === 0) {
-    let emptyTitle = "No picks right now";
-    let emptyLead = "Issues that Scout finds for you show up here.";
+    let emptyTitle = stage === "find" ? "No picks right now" : "Nothing in the works";
+    let emptyLead =
+      stage === "find"
+        ? "Issues that Scout finds for you show up here."
+        : "A pick moves here once you start to work on it.";
     if (!hasData) {
       if (scout.sync.last_error !== null) {
         emptyTitle = "Scout sync failed";

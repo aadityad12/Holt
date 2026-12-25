@@ -6,7 +6,8 @@ own, and nothing is ever passed to a shell by this file:
 
     ownerctl attach     attach to the owner's shell (sudoers.d/holt-ownerctl)
     ownerctl publish    push one reviewed commit to the owner's fork and open a
-                        pull request (sudoers.d/holt-ownerctl-publish)
+                        pull request, or add it to one that is open already
+                        (sudoers.d/holt-ownerctl-publish)
 
 `attach` reads nothing from the caller but the name of its terminal. It attaches
 to the tmux session "owner-shell" of the server that holt-owner-shell.service
@@ -186,7 +187,7 @@ GITHUB_URL = re.compile(
 )
 AI_TRAILER = re.compile(r"(?im)^\s*(?:co-authored-by|assisted-by|generated-by)\s*:")
 REQUEST_KEYS = frozenset(
-    ("key", "repo", "branch", "base", "head", "clone_path", "title", "body", "disclosure")
+    ("key", "repo", "branch", "base", "head", "clone_path", "title", "body", "disclosure", "pull")
 )
 
 # The settings a fresh clone, `agentctl publish-record` (the fork remote and the
@@ -286,7 +287,11 @@ def read_request(stream) -> dict:
         raise PublishFailure("the request is not JSON") from error
     if not isinstance(request, dict) or not set(request) <= REQUEST_KEYS:
         raise PublishFailure("the request is not an object of the known fields")
-    for name in REQUEST_KEYS - {"disclosure"}:
+    # The number of the open pull request the commit is for. Without it, one is opened.
+    pull = request.pop("pull", None)
+    if pull is not None and (type(pull) is not int or not 0 < pull < 10**9):
+        raise PublishFailure("pull is not the number of a pull request")
+    for name in REQUEST_KEYS - {"disclosure", "pull"}:
         value = request.get(name)
         if not isinstance(value, str):
             raise PublishFailure(f"{name} is missing or is not text")
@@ -312,6 +317,10 @@ def read_request(stream) -> dict:
         raise PublishFailure("publish needs a fix branch, not the default branch")
     if not OID.fullmatch(request["head"]):
         raise PublishFailure("head must be a commit id")
+    if pull is not None:
+        if request["title"] or request["body"] or request["disclosure"] is not None:
+            raise PublishFailure("commits for an open pull request are sent without a text")
+        return {**request, "pull": pull}
     title = request["title"]
     if not title.strip() or len(title) > MAX_TITLE_CHARS or TITLE_CONTROL.search(title):
         raise PublishFailure(f"the title must be one line of 1-{MAX_TITLE_CHARS} characters")
@@ -320,7 +329,7 @@ def read_request(stream) -> dict:
     disclosure = request["disclosure"]
     if disclosure is not None and not 0 < len(disclosure) <= MAX_DISCLOSURE_CHARS:
         raise PublishFailure("the disclosure sentence is empty or too long")
-    return request
+    return {**request, "pull": None}
 
 
 def check_clone_path(path: str, repo: str, root: str) -> str:
@@ -887,6 +896,9 @@ def ensure_fork(request: dict, base_sha: str, home: str, runner) -> str:
         raise PublishFailure(
             f"publish needs a fix branch, not {repo}'s default branch ({default})"
         )
+    if request["pull"] is not None:
+        check_pull_request(request, login, gh)
+        return login
     if login.lower() == owner.lower():
         # Their own project: the branch goes straight to it, so it must be new,
         # or be the very commit that is pushed already (a retry after a failed
@@ -923,13 +935,38 @@ def ensure_fork(request: dict, base_sha: str, home: str, runner) -> str:
     return login
 
 
+def check_pull_request(request: dict, login: str, gh) -> None:
+    """GitHub is asked whether the pull request is open, the owner's own, and made
+    from this branch of their copy of the project. A push then only adds to it:
+    it is never forced, so GitHub refuses anything else."""
+    repo, number = request["repo"], request["pull"]
+    fields = ".state, .user.login, .head.repo.full_name, .head.ref, .base.repo.full_name, .base.ref"
+    found = require(
+        gh("api", f"repos/{repo}/pulls/{number}", "--jq", fields),
+        f"asking GitHub for pull request #{number}",
+    ).splitlines()
+    if len(found) != 6:
+        raise PublishFailure(f"GitHub did not describe pull request #{number}")
+    state, author, head_repo, head_ref, base_repo, base_ref = found
+    if state != "open":
+        raise PublishFailure(f"pull request #{number} is not open")
+    if author.lower() != login.lower():
+        raise PublishFailure(f"pull request #{number} is not yours")
+    fork = f"{login}/{repo.split('/')[1]}"
+    if head_repo.lower() != fork.lower() or head_ref != request["branch"]:
+        raise PublishFailure(f"pull request #{number} is not from {request['branch']} of {fork}")
+    if base_repo.lower() != repo.lower() or base_ref != request["base"]:
+        raise PublishFailure(f"pull request #{number} does not go into {request['base']}")
+
+
 def publish(request: dict, root: str, runner) -> dict:
     check_scout_dir(SCOUT_DIR)
     path = check_clone_path(request["clone_path"], request["repo"], root)
     repo, branch, base = request["repo"], request["branch"], request["base"]
     with tempfile.TemporaryDirectory(prefix="ownerctl-publish-") as home:
         local = git_env(home)
-        check_text(runner, local, home, request)
+        if request["pull"] is None:
+            check_text(runner, local, home, request)
         with held_clone(path, root) as held:
             private, base_sha = check_repository(held, request, local, home, runner)
             login = ensure_fork(request, base_sha, home, runner)
@@ -962,6 +999,15 @@ def publish(request: dict, root: str, runner) -> dict:
                 ),
                 "git push",
             )
+            if request["pull"] is not None:
+                pr_url = f"https://github.com/{repo}/pull/{request['pull']}"
+                return {
+                    "ok": True,
+                    "pr_url": pr_url,
+                    "branch": branch,
+                    "base": base,
+                    "login": login,
+                }
             try:
                 pr_url = open_pull_request(request, login, home, runner)
             except PublishFailure as error:

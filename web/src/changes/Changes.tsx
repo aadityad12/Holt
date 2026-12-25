@@ -5,12 +5,22 @@ import {
   type ChangeFile,
   type ChangesScope,
 } from "@holt/shared";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { flushSync } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { ApiResponseError, apiRequest } from "../api.js";
 import { renderPiece, useColours } from "./code.js";
-import { diffLines, wholeLines } from "./lines.js";
+import { diffLines, wholeLines, type ChangeLine } from "./lines.js";
 import { createQueue } from "./queue.js";
 import "./changes.css";
 
@@ -128,7 +138,52 @@ function readMarks(key: string): Record<string, string> {
   return {};
 }
 
-const ChangeCode = memo(function ChangeCode({
+/** Lines of code with their numbers and colours. `after` puts something below a line. */
+export const CodeLines = memo(function CodeLines({
+  path,
+  lines,
+  text = null,
+  label,
+  after,
+}: {
+  path: string;
+  lines: ChangeLine[];
+  /** The whole file, when that is what the lines are of. */
+  text?: string | null;
+  label: string;
+  after?: (line: ChangeLine) => ReactNode;
+}) {
+  const colours = useColours(path, lines, text);
+  return (
+    <div className="changes-code" role="region" aria-label={label} tabIndex={0}>
+      {lines.map((line, index) => (
+        <Fragment key={index}>
+          <div className="changes-line" data-kind={line.kind}>
+            <span
+              className="changes-number"
+              aria-label={line.old === null ? undefined : `Old line ${line.old}`}
+            >
+              {line.old}
+            </span>
+            <span
+              className="changes-number"
+              aria-label={line.new === null ? undefined : `New line ${line.new}`}
+            >
+              {line.new}
+            </span>
+            <span className="changes-sign" aria-hidden="true">
+              {line.kind === "add" ? "+" : line.kind === "remove" ? "−" : ""}
+            </span>
+            <code>{colours?.[index]?.map(renderPiece) ?? line.text}</code>
+          </div>
+          {after?.(line)}
+        </Fragment>
+      ))}
+    </div>
+  );
+});
+
+function ChangeCode({
   path,
   deleted,
   submodule,
@@ -146,7 +201,6 @@ const ChangeCode = memo(function ChangeCode({
     const diff = diffLines(detail.patch);
     return text === null ? diff : wholeLines(text, diff, deleted);
   }, [detail, text, deleted]);
-  const colours = useColours(path, lines, text);
 
   if (detail.state === "too_large")
     return <p className="changes-message">This {whole ? "file" : "diff"} is too large to show.</p>;
@@ -159,35 +213,9 @@ const ChangeCode = memo(function ChangeCode({
   if (lines.length === 0)
     return <p className="changes-message">{whole ? "Empty file." : "No lines changed."}</p>;
   return (
-    <div
-      className="changes-code"
-      role="region"
-      aria-label={whole ? "File contents" : "Diff"}
-      tabIndex={0}
-    >
-      {lines.map((line, index) => (
-        <div className="changes-line" data-kind={line.kind} key={index}>
-          <span
-            className="changes-number"
-            aria-label={line.old === null ? undefined : `Old line ${line.old}`}
-          >
-            {line.old}
-          </span>
-          <span
-            className="changes-number"
-            aria-label={line.new === null ? undefined : `New line ${line.new}`}
-          >
-            {line.new}
-          </span>
-          <span className="changes-sign" aria-hidden="true">
-            {line.kind === "add" ? "+" : line.kind === "remove" ? "−" : ""}
-          </span>
-          <code>{colours?.[index]?.map(renderPiece) ?? line.text}</code>
-        </div>
-      ))}
-    </div>
+    <CodeLines path={path} lines={lines} text={text} label={whole ? "File contents" : "Diff"} />
   );
-});
+}
 
 function FileReader({
   id,

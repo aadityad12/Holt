@@ -7,12 +7,13 @@ import {
   type ChatPermission,
   type SessionDto,
 } from "@holt/shared";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ApiResponseError,
   fetchChatModels,
   patchInboxItem,
+  postPull,
   postSession,
   UnauthorizedError,
 } from "../api.js";
@@ -45,21 +46,38 @@ function rememberProject(id: string | null): void {
   }
 }
 
+function pullOfState(value: unknown): { key: string; number: number; material: string } | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { key, number, material } = value as Record<string, unknown>;
+  return typeof key === "string" && typeof number === "number" && typeof material === "string"
+    ? { key, number, material }
+    : null;
+}
+
 export function NewChatPage({
   catalog,
   sessions = [],
   onPreference,
   onStarted,
   onUnauthorized,
+  children,
 }: {
   catalog: ChatModelsResponse | null;
   sessions?: readonly SessionDto[];
   onPreference: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
+  /** Shown below the message. */
+  children?: ReactNode;
 }) {
   const location = useLocation();
-  const navState = location.state as { prefillMessage?: unknown; inboxItemId?: unknown } | null;
+  const navState = location.state as {
+    prefillMessage?: unknown;
+    inboxItemId?: unknown;
+    pull?: unknown;
+  } | null;
+  /** The pull request the chat is for, with what was written on it as a file. */
+  const [pull] = useState(() => pullOfState(navState?.pull));
   const inboxItemId = useRef<string | undefined>(
     isInboxId(navState?.inboxItemId) ? navState.inboxItemId : undefined,
   );
@@ -100,6 +118,16 @@ export function NewChatPage({
   const attachments = useAttachments({ disabled: busy, onUnauthorized });
 
   useEffect(() => input.current?.focus(), []);
+  const { addFiles } = attachments;
+  useEffect(() => {
+    if (pull === null) return undefined;
+    const name = `pull-request-${pull.number}.txt`;
+    const timer = setTimeout(() =>
+      addFiles([new File([pull.material], name, { type: "text/plain" })]),
+    );
+    return () => clearTimeout(timer);
+    // Once: the owner may take the file off again.
+  }, []);
   useEffect(() => {
     if (catalog !== null) return;
     const abort = new AbortController();
@@ -181,6 +209,13 @@ export function NewChatPage({
                 await patchInboxItem(
                   inboxItemId.current,
                   { status: "done", chat_session_id: session.id },
+                  { onUnauthorized },
+                ).catch(() => undefined);
+              }
+              if (pull !== null) {
+                await postPull(
+                  "/chats",
+                  { key: pull.key, session_id: session.id },
                   { onUnauthorized },
                 ).catch(() => undefined);
               }
@@ -323,6 +358,7 @@ export function NewChatPage({
           />
         ) : null}
       </form>
+      {children}
     </section>
   );
 }

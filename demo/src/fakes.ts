@@ -18,11 +18,14 @@ import type { ClonePreview, CloneInspector } from "../../server/src/publish/insp
 import type { OwnerctlRunner } from "../../server/src/publish/runner.js";
 import type { PublishServiceOptions } from "../../server/src/publish/service.js";
 import type { AvailabilityService } from "../../server/src/scout/availability.js";
+import { GithubProblem, type PullSource } from "../../server/src/scout/pulls/reader.js";
 import type { SessionRunner } from "../../server/src/sessions/runner.js";
 import type { PtyFactory } from "../../server/src/terminal/pty.js";
 import type { UsageReader } from "../../server/src/usage/ingest.js";
 import type { AgentctlRunner } from "../../server/src/workspaces/agentctl.js";
+import type { Clock } from "./clock.js";
 import { LOOPBACK } from "./listener.js";
+import type { SeedPull } from "./seed.js";
 
 /** What every refused outside call says, so the screens show it. */
 export const NOTHING_SENT =
@@ -213,6 +216,73 @@ export function demoAvailability(
         checked_at: checkedAt,
       })),
     note: () => undefined,
+  };
+}
+
+/** What GitHub says of the followed pull requests, as the seed has them. */
+export function demoPullReader(
+  pulls: readonly SeedPull[],
+  author: string,
+  clock: Clock,
+): PullSource {
+  const found = (key: string): SeedPull => {
+    const pull = pulls.find((entry) => entry.key.toLowerCase() === key.toLowerCase());
+    if (pull === undefined) throw new GithubProblem("missing", NOTHING_SENT);
+    return pull;
+  };
+  return {
+    read: async (key) => {
+      const pull = found(key);
+      const [repo, number] = pull.key.split("#") as [string, string];
+      const url = `https://github.com/${repo}/pull/${number}`;
+      const threads = new Map<string, string>();
+      return {
+        // Nothing changes there, so what is shown is never old.
+        get readAt() {
+          return new Date().toISOString();
+        },
+        title: pull.title,
+        state: pull.merged === undefined ? "open" : "merged",
+        finishedAt: pull.merged === undefined ? null : clock.iso(pull.merged),
+        author,
+        draft: false,
+        conflict: false,
+        head: { ref: pull.branch, sha: "e".repeat(40), repo: `${author}/${repo.split("/")[1]}` },
+        base: { ref: "main", sha: "b".repeat(40) },
+        messages: pull.message.map((message, index) => {
+          const { path, line } = message;
+          const place = `${path}:${line}`;
+          const id = `${path === undefined ? "comment" : "line"}-${index + 1}`;
+          if (path !== undefined && !threads.has(place)) threads.set(place, id);
+          return {
+            id,
+            kind:
+              path !== undefined ? "line" : message.verdict === undefined ? "comment" : "review",
+            by: message.by,
+            who: message.bot ? "bot" : "person",
+            at: clock.iso(message.at),
+            body: message.body.trim(),
+            cut: false,
+            url,
+            verdict: message.verdict ?? null,
+            code:
+              path === undefined
+                ? null
+                : { path, line: line ?? null, side: "new", hunk: "", thread: threads.get(place)! },
+          };
+        }),
+        messagesCut: false,
+        failing: pull.failing,
+        running: 0,
+        committedAt: clock.iso(pull.committed),
+      };
+    },
+    files: async (key) => ({
+      files: found(key).file.map((file) => ({ ...file, old_path: null })),
+      cut: false,
+    }),
+    forget: () => undefined,
+    close: () => undefined,
   };
 }
 

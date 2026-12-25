@@ -540,7 +540,8 @@ class SchemaTest(unittest.TestCase):
         return result.stdout.strip()
 
     def test_reads_the_newest_migration_of_a_release(self) -> None:
-        self.assertEqual(self.schema("release_schema", str(ROOT)), str(len(list((ROOT / "server" / "migrations").glob("*.sql")))))
+        newest = max(int(path.name[:4]) for path in (ROOT / "server" / "migrations").glob("*.sql"))
+        self.assertEqual(self.schema("release_schema", str(ROOT)), str(newest))
 
     def test_reads_the_schema_of_a_kept_database_and_zero_without_one(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

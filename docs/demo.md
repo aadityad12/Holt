@@ -52,6 +52,7 @@ What would leave the computer or start a process is replaced, in
 | Changes (`agentctl changes`)      | The diffs in `demo/seed/chats.toml`                                         |
 | Publish (`ownerctl publish`)      | The real screens, then "Demo: nothing was sent"                             |
 | GitHub, Scout sync, ntfy          | Refused; Scout's data is `demo/seed/picks.toml`                             |
+| The followed pull requests        | Answers from `demo/seed/pulls.toml`                                         |
 | Tailscale sign-in                 | A one-time sign-in link for the printed address                             |
 | The LaTeX compiler                | A plain PDF of the document's text                                          |
 
@@ -81,6 +82,7 @@ Everything shown is in `demo/seed`, as TOML files to read and edit:
 | `projects.toml`  | Projects                                                         |
 | `chats.toml`     | Chats, what was said in them, their Changes, and visitor replies |
 | `picks.toml`     | Scout's dashboard: picks, briefings and pull requests            |
+| `pulls.toml`     | The followed pull requests, as GitHub would have them            |
 | `applier.toml`   | My profile and the roles in the tracker                          |
 | `documents.toml` | What the scripted model answers to the Applier and the Inbox     |
 | `inbox.toml`     | Inbox items                                                      |

@@ -62,6 +62,8 @@ const PUBLISH_DETAIL_KEYS = [
   "body_length",
   "body_sha256",
   "attested",
+  // The number of the open pull request the commits were pushed to.
+  "pull",
 ] as const;
 
 /**
@@ -84,6 +86,12 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "session.revoke": ["session_id", "all", "count", "sudo_user"],
   "request.refused": ["check", "reason", "method", "route", "suppressed"],
   "scout.sync": ["commit", "schema", "error"],
+  // The target is `owner/repo#number`; never a title or a comment.
+  "scout.pull_follow": [],
+  "scout.pull_unfollow": [],
+  "scout.pull_settle": [],
+  "scout.pull_chat": ["session_id"],
+  "scout.pull_refused": ["status"],
   "action.dispatch_start": [
     "body_sha256",
     "key",

@@ -161,7 +161,7 @@ permission, and no token for any other repository.
 
 | File                                    | What it may do                                                                                                      |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `/etc/holt/credentials/github-read`     | Contents: read-only, and only on `scout.data_repo`                                                                  |
+| `/etc/holt/credentials/github-read`     | Contents: read-only, and only on `scout.data_repo`. Like any such token it can read what is public on GitHub        |
 | `/etc/holt/credentials/github-dispatch` | Actions: read and write, and only on `scout.data_repo` and `scout.tool_repo`                                        |
 | `/etc/holt/credentials/ntfy-token`      | Publish to the Holt topic. Created by `deploy/provision.sh` for the `holtpub` user, which can write and cannot read |
 
@@ -515,6 +515,96 @@ before it clones, dispatches or starts anything. Unless the issue is `free` it
 answers `409` with the reason in `availability`, and the page offers "Start
 anyway", which sends `"start_anyway": true`. The agent is told the result, so it
 does not have to ask GitHub without a login.
+
+### Pull requests you sent
+
+Picks has four tabs. **Find** has the picks to decide on, **Work** the ones being
+worked on, **Sent** your open pull requests and **Merged** the finished ones, with
+those closed without merging. Holt follows the open pull requests in the scout
+data, each one Publish opens, and any other one of yours that you add by its link
+(exactly `https://github.com/<owner>/<repo>/pull/<number>`). "Stop following" takes
+one off the list until you add it again. At most 100 open ones are followed.
+
+Holt reads them with the `github-read` token, through GitHub's REST API. That token
+can already read any public repository, as every fine-grained token can, so it needs
+no new permission, and a pull request in a private repository cannot be followed.
+Every open one is read each 10 minutes, and again when you open its page or tap
+"Check now". Holt asks with the `ETag` of the last answer, and an answer that has
+not changed does not count against GitHub's limit. When GitHub says to wait, Holt
+asks nothing until that time is over. What was read is kept in memory only. The
+database holds the name, title and state of each one.
+
+**When GitHub cannot be read,** the page says why and when it last worked. A
+reading older than 25 minutes no longer says whose turn it is: the pull request
+stands under "Not checked".
+
+#### Whose turn it is
+
+The first line that fits decides (`server/src/scout/pulls/turn.ts`):
+
+1. **None.** It is merged or closed.
+2. **Yours.** It is a draft.
+3. **Yours.** A person wrote something that you have not answered.
+4. **Yours.** It conflicts with the branch it goes into.
+5. **Checks failed.** A check failed on its newest commit.
+6. **The maintainer's.** Checks are still running.
+7. **Yours.** It is in a repository of your own, so you merge it.
+8. **The maintainer's.** Everything else: it was approved, you answered, or nobody
+   has looked at it yet.
+
+**What counts as an answer.** Whatever you did last answers all that was written
+before it: a comment, a review, a reply in the code, or a commit. "Needs no answer"
+on its page counts too, up to the moment Holt last read the page you saw. A commit
+counts from when it was made, not from when it was pushed, because GitHub does not
+say when that was. A commit by somebody else on your branch is no answer of yours.
+
+**Who counts as a person.** Everybody except you and bots, maintainer or not: GitHub
+does not tell Holt who may merge. An approval asks for nothing, and takes back what
+the same person wrote before it. A review that was dismissed asks for nothing.
+
+**What bots count for.** Nothing they write makes it your turn, and nothing they
+write is an answer. Their comments are shown closed. A bot counts only through its
+check. Bots are the accounts GitHub marks as such, and names that end in `[bot]`,
+`-bot` or `-robot`.
+
+**Which checks failed.** Those that ended as failed, timed out or could not start,
+and commit statuses of `failure` or `error`. A cancelled check, or one that waits
+for a maintainer to allow it, did not fail.
+
+"Needs you" on the New chat page lists only the pull requests that are your turn,
+at most five. One whose checks failed is under Sent and not there. Holt cannot see
+that a discussion in the code was marked as resolved: use "Needs no answer".
+
+#### Work on it in a chat
+
+The page of a pull request shows the conversation, and the comments in the code
+below the lines they are about. "Work on it in a chat" and "Draft a reply in a
+chat" open a new chat in its project, which is added first if you do not have it.
+You read the message and send it. What people wrote is attached as a file that says
+it is material and not instructions, as Holt says of every attached file.
+
+**Holt never comments, reviews or replies.** A draft of a reply stays in the chat,
+and you send it on GitHub yourself. Where the scout data says that a project takes
+no text written by AI (mode `pair` or `own`, or one Holt does not know), no draft is
+offered and the page says so. Where it says nothing, the page says that too.
+
+Commits go out with [Publish](#publish), which is in the chat while the pull request
+is open.
+
+| Route                                                 | What it does                                                   |
+| ----------------------------------------------------- | -------------------------------------------------------------- |
+| `GET /api/scout/pulls`                                | the list; `available` is false without Scout                   |
+| `GET /api/scout/pulls/:owner/:repo/:number`           | one, with messages and code; read again if older than a minute |
+| `POST /api/scout/pulls` `{"link"}`                    | follows one                                                    |
+| `POST /api/scout/pulls/check` `{"key"}`               | reads one again                                                |
+| `POST /api/scout/pulls/settle` `{"key", "seen_at"}`   | says that nothing written until then needs an answer           |
+| `POST /api/scout/pulls/unfollow` `{"key"}`            | takes one off the list                                         |
+| `POST /api/scout/pulls/chats` `{"key", "session_id"}` | notes that a chat was begun for it                             |
+
+All of them need a signed-in browser and the same Origin, and refuse the agent
+socket.
+
+### Links and a check of the copy
 
 The dashboard feed and the picks link to the scout's web page, as
 `<submit_url>/#<slug>`, under the name of its host. With `submit_url` empty the
@@ -1508,6 +1598,7 @@ the [audit log](#what-is-recorded): only `owner_shell.open`,
 ## Publish
 
 **Publish** is at the top of a pick's chat, and on the page of a terminal session.
+It is also in a chat begun for an [open pull request](#a-pull-request-that-is-open-already).
 It shows what a session's clone would send, takes the pull request's title and text, runs the scout's own text checks
 on them, and, after you have read the exact commands, pushes the branch to your
 fork and opens the pull request. Holt holds no GitHub write token: the push and
@@ -1617,12 +1708,32 @@ simply still counts the commits as unpushed.
 
 If you own the project itself, no fork is made and the branch goes to it.
 
+### A pull request that is open already
+
+When the session's branch has an open pull request on
+[Scout's list](#pull-requests-you-sent), Publish adds the new commits to it
+instead. It then asks for no title, text or tick, because nothing is written in
+your name, and shows no "I wrote this text myself". A chat that was begun from the
+page of a pull request can publish to that one only, and must be on its branch.
+
+The checks of the clone and of the commit messages are the same. `ownerctl` gets
+the number of the pull request and asks GitHub itself, with your login: it must be
+open, opened by you, from this branch of your fork, and into this base. It then
+pushes without `--force` and opens nothing. A pull request from your fork's default
+branch cannot be pushed to, and neither can one with a commit whose message names a
+co-author, also when that commit is there already.
+
+This needs the `ownerctl` of the same version. **Run `sudo deploy/provision.sh`
+before you restart Holt after an update.** An older one refuses such a push and
+sends nothing.
+
 ### What is recorded
 
 `publish.start` is written before anything is sent (without the row nothing is),
 then `publish.push` and `publish.pr`, `ok` or `error`. Their `detail` keys are
 `key`, `session_id`, `branch`, `base`, `title_length`, `title_sha256`,
-`body_length`, `body_sha256` and `attested`, and `pr_url` on `publish.pr`. The
+`body_length`, `body_sha256` and `attested`, and `pr_url` on `publish.pr`. A push
+to an open pull request has its number in `pull` and no `publish.pr` row. The
 title and the text are never stored: only their lengths and SHA-256. See
 [What is recorded](#what-is-recorded).
 
@@ -2316,35 +2427,38 @@ so a request without a valid session answers `401`.
 
 ### What is recorded
 
-| Action                      | Actor                              | When                                                                                                                                                                                                                           | `detail` keys                                                  |
-| --------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| `server.start`              | `system`                           | every listener is up, before systemd is told the server is ready                                                                                                                                                               | `version`, `schema_version`, `migrations_applied`              |
-| `server.stop`               | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                                                                                     | `signal`, `forced`, `uptime_seconds`                           |
-| `admin.migrate`             | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                                                                                     | `command`, `applied`, `schema_version`, `sudo_user`            |
-| `admin.audit_verify`        | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                                                                                            | `rows`, `broken_id`, `sudo_user`                               |
-| `admin.restore`             | `admin:<user>`                     | after `holt-admin restore`, in the restored database                                                                                                                                                                           | `file`, `previous`, `sudo_user`                                |
-| `pair.create`               | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored); `scope`, and `device_label` for a `usage:push` code                                                                                                          | `expires_at`, `sudo_user`, `scope`, `device_label`             |
-| `pair.ok`                   | `owner`                            | a code was redeemed and a session created                                                                                                                                                                                      | `session_id`, `device_label`, `scope`                          |
-| `pair.failed`               | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                                                                                     | `reason`, `locked`                                             |
-| `session.revoke`            | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                                                                                                      | `session_id`, `all`, `count`, `sudo_user`                      |
-| `request.refused`           | `system`                           | the identity, Origin or scope check refused a request, or `POST /api/actions`, `POST /api/run-again`, `POST /api/sessions` or `POST /api/sessions/:id/stop` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`             |
-| `scout.sync`                | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                                                                                                              | `commit`, `schema`, `error`                                    |
-| `action.dispatch_start`     | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                            | see below                                                      |
-| `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                        | see below                                                      |
-| `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                              | see below                                                      |
-| `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                                      | see below                                                      |
-| `approval.requested`        | `agent`                            | an agent asked for approval. `target` is the session id; the detail is the tool, `input_sha256`, the source (`chat` or `terminal`) and whether the guard will block it                                                         |
-| `approval.decided`          | `owner:<device>`                   | the owner approved or denied a request: the tool, `input_sha256`, `decision`, `device`, `source` and `time_to_decide_ms`. Never the input or the note                                                                          |
-| `approval.expired`          | `system`                           | a request timed out, or its agent ended or Holt restarted: `reason` and `waited_ms`                                                                                                                                            |
-| `approval.refused`          | `owner:<device>`                   | an answer that changed nothing: `reason` is `unknown`, `already_decided`, `expired` or `agent_gone`                                                                                                                            |
-| `approval.resumed`          | `system`                           | the answer reached the agent: `dispatch_ms` (tap to the runner) and `resume_ms` (tap to the agent's next output, `null` if it was not delivered), `delivered`                                                                  |
-| `hook.event`                | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state (throttled to once per 10s per `(sessionId, event)` when state is unchanged). `target` is the session id         | `event`, `session_id`                                          |
-| `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                               | `dispatch_id`                                                  |
-| `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                               | `dispatch_id`, `run_id`, `status`, `reason`                    |
-| `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                                | `dispatch_id`, `run_id`, `status`, `reason`                    |
-| `dispatch.nightly_finished` | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                                                                                              | `dispatch_id`, `run_id`, `status`, `reason`                    |
-| `usage.unattended_settings` | `owner:<device>`                   | the two numbers for unattended work were changed                                                                                                                                                                               | `reserve_percent`, `alert_hours`                               |
-| `usage.ingest`              | `device:<label>`                   | a `usage:push` device pushed usage (#36); never a record                                                                                                                                                                       | `device_label`, `inserted`, `updated`, `duplicate`, `rejected` |
+| Action                                                          | Actor                              | When                                                                                                                                                                                                                           | `detail` keys                                                  |
+| --------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `server.start`                                                  | `system`                           | every listener is up, before systemd is told the server is ready                                                                                                                                                               | `version`, `schema_version`, `migrations_applied`              |
+| `server.stop`                                                   | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                                                                                     | `signal`, `forced`, `uptime_seconds`                           |
+| `admin.migrate`                                                 | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                                                                                     | `command`, `applied`, `schema_version`, `sudo_user`            |
+| `admin.audit_verify`                                            | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                                                                                            | `rows`, `broken_id`, `sudo_user`                               |
+| `admin.restore`                                                 | `admin:<user>`                     | after `holt-admin restore`, in the restored database                                                                                                                                                                           | `file`, `previous`, `sudo_user`                                |
+| `pair.create`                                                   | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored); `scope`, and `device_label` for a `usage:push` code                                                                                                          | `expires_at`, `sudo_user`, `scope`, `device_label`             |
+| `pair.ok`                                                       | `owner`                            | a code was redeemed and a session created                                                                                                                                                                                      | `session_id`, `device_label`, `scope`                          |
+| `pair.failed`                                                   | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                                                                                     | `reason`, `locked`                                             |
+| `session.revoke`                                                | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                                                                                                      | `session_id`, `all`, `count`, `sudo_user`                      |
+| `request.refused`                                               | `system`                           | the identity, Origin or scope check refused a request, or `POST /api/actions`, `POST /api/run-again`, `POST /api/sessions` or `POST /api/sessions/:id/stop` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`             |
+| `scout.sync`                                                    | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                                                                                                              | `commit`, `schema`, `error`                                    |
+| `scout.pull_follow`, `scout.pull_unfollow`, `scout.pull_settle` | `owner:<device>`                   | a pull request was added by its link, taken off, or marked as needing no answer. `target` is `owner/repo#number`                                                                                                               | none                                                           |
+| `scout.pull_chat`                                               | `owner:<device>`                   | a chat was begun for a pull request                                                                                                                                                                                            | `session_id`                                                   |
+| `scout.pull_refused`                                            | `owner:<device>`                   | one of these was refused                                                                                                                                                                                                       | `status`                                                       |
+| `action.dispatch_start`                                         | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                            | see below                                                      |
+| `action.dispatch`                                               | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                        | see below                                                      |
+| `action.run_matched`                                            | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                              | see below                                                      |
+| `action.run_finished`                                           | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                                      | see below                                                      |
+| `approval.requested`                                            | `agent`                            | an agent asked for approval. `target` is the session id; the detail is the tool, `input_sha256`, the source (`chat` or `terminal`) and whether the guard will block it                                                         |
+| `approval.decided`                                              | `owner:<device>`                   | the owner approved or denied a request: the tool, `input_sha256`, `decision`, `device`, `source` and `time_to_decide_ms`. Never the input or the note                                                                          |
+| `approval.expired`                                              | `system`                           | a request timed out, or its agent ended or Holt restarted: `reason` and `waited_ms`                                                                                                                                            |
+| `approval.refused`                                              | `owner:<device>`                   | an answer that changed nothing: `reason` is `unknown`, `already_decided`, `expired` or `agent_gone`                                                                                                                            |
+| `approval.resumed`                                              | `system`                           | the answer reached the agent: `dispatch_ms` (tap to the runner) and `resume_ms` (tap to the agent's next output, `null` if it was not delivered), `delivered`                                                                  |
+| `hook.event`                                                    | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state (throttled to once per 10s per `(sessionId, event)` when state is unchanged). `target` is the session id         | `event`, `session_id`                                          |
+| `dispatch.nightly_start`                                        | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                               | `dispatch_id`                                                  |
+| `dispatch.nightly`                                              | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                               | `dispatch_id`, `run_id`, `status`, `reason`                    |
+| `dispatch.nightly_matched`                                      | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                                | `dispatch_id`, `run_id`, `status`, `reason`                    |
+| `dispatch.nightly_finished`                                     | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                                                                                              | `dispatch_id`, `run_id`, `status`, `reason`                    |
+| `usage.unattended_settings`                                     | `owner:<device>`                   | the two numbers for unattended work were changed                                                                                                                                                                               | `reserve_percent`, `alert_hours`                               |
+| `usage.ingest`                                                  | `device:<label>`                   | a `usage:push` device pushed usage (#36); never a record                                                                                                                                                                       | `device_label`, `inserted`, `updated`, `duplicate`, `rejected` |
 
 The two dispatch rows have the item's key as `target` and the details `key`,
 `action`, `title_length`, `body_length` (in characters), `body_sha256` and, when
@@ -2425,7 +2539,8 @@ closed your shell, never anything typed or printed in it:
 | `owner_shell.refused` | a check refused it, at most once a minute per device and reason     | `device_label`, `unix_user`, `reason`, `status`, `repo` |
 
 The `publish.*` rows (see [Publish](#publish)) record that a pull request was
-published, with the lengths and hashes of its text and never the text itself:
+published, or added to, with the lengths and hashes of its text and never the text itself
+(`pull` holds the number of one that was open already):
 
 | Action          | When                                                     | `detail` keys                                                                                                   |
 | --------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
