@@ -237,6 +237,12 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     webDistDir: fakeWebDist(root),
     scoutSync,
     runsPoller,
+    pullReader: {
+      read: () => Promise.reject(new Error("there is no GitHub in this test")),
+      files: () => Promise.reject(new Error("there is no GitHub in this test")),
+      forget: () => undefined,
+      close: () => undefined,
+    },
     agentctl: clones.runner,
     sessionRunner: runner,
     chatLauncher: chat,

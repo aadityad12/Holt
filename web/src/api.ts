@@ -35,6 +35,10 @@ import {
   projectResponseSchema,
   projectsResponseSchema,
   publishPreviewSchema,
+  pullDetailResponseSchema,
+  pullKeyParts,
+  pullResponseSchema,
+  pullsResponseSchema,
   publishResponseSchema,
   publishTextResponseSchema,
   runAgainResponseSchema,
@@ -96,6 +100,9 @@ import {
   type ProjectDto,
   type RemoveProjectRequest,
   type PublishPreview,
+  type PullDetailResponse,
+  type PullDto,
+  type PullsResponse,
   type PublishResponse,
   type PublishTextResponse,
   type RunAgainResponse,
@@ -952,6 +959,50 @@ export function postInboxItem(
     method: "POST",
     json: body,
     schema: inboxEntryResponseSchema,
+    ...options,
+  });
+}
+
+export function fetchPulls(options: FetchStatusOptions = {}): Promise<PullsResponse> {
+  return apiRequest("/api/scout/pulls", { schema: pullsResponseSchema, ...options });
+}
+
+export function fetchPull(
+  key: string,
+  options: FetchStatusOptions = {},
+): Promise<PullDetailResponse> {
+  const parts = pullKeyParts(key);
+  if (parts === undefined) return Promise.reject(new Error("Not a pull request."));
+  return apiRequest(`/api/scout/pulls/${parts.repo}/${parts.number}`, {
+    schema: pullDetailResponseSchema,
+    ...options,
+  });
+}
+
+/** Everything the owner does to a followed pull request, except to stop following it. */
+export async function postPull(
+  action: "" | "/check" | "/settle" | "/chats",
+  json: object,
+  options: FetchStatusOptions = {},
+): Promise<PullDto> {
+  return (
+    await apiRequest(`/api/scout/pulls${action}`, {
+      method: "POST",
+      json,
+      schema: pullResponseSchema,
+      ...options,
+    })
+  ).pull;
+}
+
+export async function postPullUnfollow(
+  key: string,
+  options: FetchStatusOptions = {},
+): Promise<void> {
+  await apiRequest("/api/scout/pulls/unfollow", {
+    method: "POST",
+    json: { key },
+    schema: z.object({ ok: z.literal(true) }),
     ...options,
   });
 }

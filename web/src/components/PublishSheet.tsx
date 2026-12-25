@@ -199,13 +199,14 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
   const checked = check.kind === "done" && check.ok;
   const reasons: string[] = [];
   if (!found.ready) reasons.push("the clone is not ready (see above)");
-  if (title.trim() === "") reasons.push("the title is empty");
-  if (body.trim() === "") reasons.push("the text is empty");
+  const { pull } = found;
+  if (pull === undefined && title.trim() === "") reasons.push("the title is empty");
+  if (pull === undefined && body.trim() === "") reasons.push("the text is empty");
   if (disclosureMissing !== null) reasons.push("the text must keep the disclosure sentence");
   if (found.diff_truncated && !diffRead)
     reasons.push("tick that you have reviewed the full change");
   if (found.requires_attestation && !attested) reasons.push('tick "I wrote this text myself"');
-  if (!checked) reasons.push("the text check has not passed");
+  if (pull === undefined && !checked) reasons.push("the text check has not passed");
   const canReview = reasons.length === 0 && found.head !== null;
   // What is shown to be sent is what is sent: from Review on, the text and the ticks
   // stay as they are, and "Back" is the way to change them.
@@ -244,12 +245,13 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
     );
   };
 
+  const pullUrl = pull === undefined ? undefined : safeGithubUrl(pull.url);
   const url = sent.kind === "done" ? safeGithubUrl(sent.result.pr_url) : undefined;
 
   return (
     <div className="card publish-sheet">
       <div className="publish-head">
-        <h2>Publish</h2>
+        <h2>{pull === undefined ? "Publish" : `Push to pull request #${pull.number}`}</h2>
         <span className="publish-state" data-ready={found.ready} role="status">
           {found.ready ? "Ready" : "Blocked"}
         </span>
@@ -282,90 +284,110 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
               </ul>
             </section>
           )}
-          <section aria-label="Pull request text" className="publish-text">
-            <h3>Pull request</h3>
-            <label htmlFor="publish-title">Title</label>
-            <input
-              id="publish-title"
-              value={title}
-              disabled={locked}
-              autoComplete="off"
-              spellCheck
-              onChange={(event) => setTitle(event.target.value)}
-            />
-            <Count length={title.length} limit={MAX_TITLE_CHARS} />
-            <label htmlFor="publish-body">Text</label>
-            <textarea
-              id="publish-body"
-              rows={10}
-              value={body}
-              disabled={locked}
-              spellCheck
-              onChange={(event) => setBody(event.target.value)}
-            />
-            <Count length={body.length} limit={MAX_BODY_CHARS} />
-            {found.disclosure === null ? null : (
-              <div
-                className={disclosureMissing === null ? "publish-disclosure" : "work-notice"}
-                data-testid="disclosure"
-              >
-                <p>This project asks for an AI-use disclosure. The text must keep this sentence:</p>
-                <blockquote>{found.disclosure}</blockquote>
-                {disclosureMissing === null ? (
+          {pull !== undefined ? (
+            <section aria-label="Pull request">
+              <h3>{showHidden(pull.title)}</h3>
+              <p>
+                It is open already, so its title and text stay as they are. The commits below are
+                added to it.
+              </p>
+              {pullUrl === undefined ? null : (
+                <p>
+                  <a href={pullUrl} target="_blank" rel="noopener noreferrer">
+                    {pullUrl}
+                  </a>
+                </p>
+              )}
+            </section>
+          ) : (
+            <section aria-label="Pull request text" className="publish-text">
+              <h3>Pull request</h3>
+              <label htmlFor="publish-title">Title</label>
+              <input
+                id="publish-title"
+                value={title}
+                disabled={locked}
+                autoComplete="off"
+                spellCheck
+                onChange={(event) => setTitle(event.target.value)}
+              />
+              <Count length={title.length} limit={MAX_TITLE_CHARS} />
+              <label htmlFor="publish-body">Text</label>
+              <textarea
+                id="publish-body"
+                rows={10}
+                value={body}
+                disabled={locked}
+                spellCheck
+                onChange={(event) => setBody(event.target.value)}
+              />
+              <Count length={body.length} limit={MAX_BODY_CHARS} />
+              {found.disclosure === null ? null : (
+                <div
+                  className={disclosureMissing === null ? "publish-disclosure" : "work-notice"}
+                  data-testid="disclosure"
+                >
+                  <p>
+                    This project asks for an AI-use disclosure. The text must keep this sentence:
+                  </p>
+                  <blockquote>{found.disclosure}</blockquote>
+                  {disclosureMissing === null ? (
+                    <p className="publish-ok">
+                      <CheckIcon />
+                      The sentence is in the text.
+                    </p>
+                  ) : (
+                    <>
+                      <p role="alert">The sentence is missing from the text.</p>
+                      <button type="button" className="btn-secondary" onClick={addDisclosure}>
+                        Add the sentence
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+              {found.disclosure_note === null ||
+              found.disclosure_note === found.disclosure ? null : (
+                <p className="publish-count">Policy note: {found.disclosure_note}</p>
+              )}
+              {found.requires_attestation ? (
+                <label className="publish-attest">
+                  <input
+                    type="checkbox"
+                    checked={attested}
+                    disabled={locked}
+                    onChange={(event) => setAttested(event.target.checked)}
+                  />{" "}
+                  I wrote this text myself
+                </label>
+              ) : null}
+
+              <div aria-live="polite" className="publish-check">
+                {check.kind === "checking" ? <p>Checking the text…</p> : null}
+                {check.kind === "error" ? (
+                  <p className="error-text" role="alert">
+                    {check.message}
+                  </p>
+                ) : null}
+                {check.kind === "done" && check.ok ? (
                   <p className="publish-ok">
                     <CheckIcon />
-                    The sentence is in the text.
+                    The text check passed.
                   </p>
-                ) : (
-                  <>
-                    <p role="alert">The sentence is missing from the text.</p>
-                    <button type="button" className="btn-secondary" onClick={addDisclosure}>
-                      Add the sentence
-                    </button>
-                  </>
-                )}
+                ) : null}
+                {check.kind === "done" && !check.ok ? (
+                  <div className="error-text" role="alert">
+                    <p>The text check found:</p>
+                    <ul>
+                      {check.problems.map((problem, index) => (
+                        <li key={index}>{problem}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </div>
-            )}
-            {found.disclosure_note === null || found.disclosure_note === found.disclosure ? null : (
-              <p className="publish-count">Policy note: {found.disclosure_note}</p>
-            )}
-            {found.requires_attestation ? (
-              <label className="publish-attest">
-                <input
-                  type="checkbox"
-                  checked={attested}
-                  disabled={locked}
-                  onChange={(event) => setAttested(event.target.checked)}
-                />{" "}
-                I wrote this text myself
-              </label>
-            ) : null}
-
-            <div aria-live="polite" className="publish-check">
-              {check.kind === "checking" ? <p>Checking the text…</p> : null}
-              {check.kind === "error" ? (
-                <p className="error-text" role="alert">
-                  {check.message}
-                </p>
-              ) : null}
-              {check.kind === "done" && check.ok ? (
-                <p className="publish-ok">
-                  <CheckIcon />
-                  The text check passed.
-                </p>
-              ) : null}
-              {check.kind === "done" && !check.ok ? (
-                <div className="error-text" role="alert">
-                  <p>The text check found:</p>
-                  <ul>
-                    {check.problems.map((problem, index) => (
-                      <li key={index}>{problem}</li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </div>
-          </section>
+            </section>
+          )}
         </div>
         <section aria-label="What will be sent" className="publish-changes">
           <h3>Branch</h3>
@@ -421,7 +443,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
               disabled={!canReview}
               onClick={() => setSent({ kind: "confirm" })}
             >
-              Review and publish
+              {pull === undefined ? "Review and publish" : "Review and push"}
             </button>
           </div>
         ) : null}
@@ -450,8 +472,11 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
             <div className="publish-buttons">
               <p>
                 The commit <code>{found.head?.slice(0, 12)}</code> you reviewed is pushed to your
-                fork and a pull request is opened with the title and text above. Nothing is ever
-                force pushed.
+                fork{" "}
+                {pull === undefined
+                  ? "and a pull request is opened with the title and text above."
+                  : `and shows up on pull request #${pull.number}.`}{" "}
+                Nothing is ever force pushed.
               </p>
               {sent.kind === "sending" ? <p role="status">Publishing…</p> : null}
               <button
@@ -468,14 +493,22 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
                 disabled={sent.kind === "sending" || !canReview}
                 onClick={send}
               >
-                {sent.kind === "failed" ? "Try again" : "Publish now"}
+                {sent.kind === "failed"
+                  ? "Try again"
+                  : pull === undefined
+                    ? "Publish now"
+                    : "Push now"}
               </button>
             </div>
           </section>
         ) : null}
         {sent.kind === "done" ? (
           <div role="status" className="publish-done">
-            <p>The pull request is open.</p>
+            <p>
+              {pull === undefined
+                ? "The pull request is open."
+                : "The commits are on the pull request."}
+            </p>
             {url === undefined ? (
               <p>Look for it on GitHub: it was not given a safe address.</p>
             ) : (

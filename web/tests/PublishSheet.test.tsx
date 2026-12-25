@@ -433,3 +433,30 @@ describe("publish sheet: publishing", () => {
     }
   });
 });
+
+describe("publish sheet: an open pull request", () => {
+  const pull = { number: 9, url: "https://github.com/o/r/pull/9", title: `Guard ${SCRIPT}` };
+  const open9 = { title: "", body: "", disclosure: null, disclosure_note: null, pull };
+
+  it("asks for no text and pushes the commits only", async () => {
+    const server = serve({ preview: () => answer(200, preview(open9)) });
+    await open();
+    expect(screen.getByRole("heading", { name: "Push to pull request #9" })).toBeTruthy();
+    expect(screen.getByText(`Guard ${SCRIPT}`)).toBeTruthy();
+    expect(screen.queryByLabelText("Title")).toBeNull();
+    expect(screen.queryByLabelText("Text")).toBeNull();
+    expect(server.checks).toEqual([]);
+
+    fireEvent.click(button("Review and push"));
+    expect(server.publishes).toEqual([]);
+    fireEvent.click(button("Push now"));
+    expect(await screen.findByText("The commits are on the pull request.")).toBeTruthy();
+    expect(server.publishes).toEqual([{ session_id: ID, title: "", body: "", head: HEAD }]);
+  });
+
+  it("does not push a clone that is not ready", async () => {
+    serve({ preview: () => answer(200, preview({ ...open9, ready: false, blockers: ["No."] })) });
+    await open();
+    expect(button("Review and push").disabled).toBe(true);
+  });
+});

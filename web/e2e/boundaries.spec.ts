@@ -214,7 +214,8 @@ for (const width of [1280, 390]) {
     const seen = await watch(page);
     await useFixture(page, "hostile");
     await page.setViewportSize({ width, height: 900 });
-    await page.goto("/picks");
+    // Its session is running, so it is listed under Work.
+    await page.goto("/picks/work");
     if (width === 390) {
       await openRows(page);
     } else {
@@ -224,6 +225,29 @@ for (const width of [1280, 390]) {
     }
     // The list's own title, then the briefing it fetched.
     await expectInert(page, ["ready-title", "work-summary", "work-why", "work-risk"]);
+    expectQuiet(seen);
+  });
+}
+
+for (const width of [1280, 390]) {
+  test(`a hostile pull request stays inert at ${width}px`, async ({ page }) => {
+    const seen = await watch(page);
+    await useFixture(page, "hostile");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/picks/sent");
+    await expectInert(page, ["pull-title"]);
+    await page.goto("/picks/pull/owner/repo/12");
+    await expect(page.locator(".pull-thread").first()).toBeVisible();
+    await expectInert(page, [
+      "pull-title",
+      "pull-comment",
+      "pull-line",
+      "pull-gone",
+      "pull-path",
+      "pull-code",
+      "pull-check",
+    ]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     expectQuiet(seen);
   });
 }

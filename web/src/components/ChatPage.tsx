@@ -9,6 +9,7 @@ import {
   SESSION_TITLE_LIMIT,
   type ChatModelsResponse,
   type ChatModelState,
+  type PullDto,
   type SessionDto,
   type UsageSessionResponse,
 } from "@holt/shared";
@@ -27,6 +28,7 @@ import {
 } from "../api.js";
 import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
+import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
@@ -49,6 +51,8 @@ export interface ChatPageProps {
   onDrop?: (key: string) => Promise<unknown>;
   onSessionsChanged?: () => Promise<void>;
   ownerShellEnabled?: boolean | undefined;
+  /** The pull request the chat was begun for. */
+  pull?: PullDto | undefined;
 }
 
 function messageOf(error: unknown, fallback: string): string {
@@ -147,6 +151,7 @@ export function ChatPage({
   onDrop,
   onSessionsChanged,
   ownerShellEnabled: ownerShellProp,
+  pull,
 }: ChatPageProps) {
   const navigate = useNavigate();
   const { hash } = useLocation();
@@ -307,6 +312,7 @@ export function ChatPage({
   const ownerShell = ownerShellFromSession ?? ownerShellProp ?? false;
   const itemKey = session?.key ?? null;
   const issueUrl = itemKey === null ? null : githubIssueUrl(itemKey);
+  const canPublish = itemKey !== null || pull?.state === "open";
   const title = session?.title ?? pickTitle ?? itemKey ?? "Chat";
   const confirmFiles = cleanupError === "confirm deletion of the files in this chat's workspace";
 
@@ -379,6 +385,11 @@ export function ChatPage({
                 <span>{session.project.name}</span>
               </Link>
             )}
+            {pull === undefined ? null : (
+              <Link to={pullPath(pull)} className="chat-key">
+                <span>Pull request #{pull.number}</span>
+              </Link>
+            )}
             {session === null || session.mode === "draft" ? null : (
               <span className="chat-mode-tag">{session.mode}</span>
             )}
@@ -435,7 +446,7 @@ export function ChatPage({
             Changes{changes.files === null ? "" : ` (${changes.files.length})`}
           </Link>
         ) : null}
-        {itemKey === null ? null : (
+        {!canPublish ? null : (
           <button
             type="button"
             className="btn-secondary chat-publish"
@@ -752,7 +763,7 @@ export function ChatPage({
         ) : null}
       </div>
 
-      {itemKey !== null && session !== null && sheet === "publish" ? (
+      {canPublish && session !== null && sheet === "publish" ? (
         <Modal title="Publish" size="publish" onClose={() => setSheet(null)}>
           <PublishSheet
             key={session.id}

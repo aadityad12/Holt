@@ -20,6 +20,7 @@ import {
   Link,
   MemoryRouter,
   Navigate,
+  NavLink,
   Route,
   Routes,
   useLocation,
@@ -54,7 +55,7 @@ import { ArenaPage } from "./arena/ArenaPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PrimaryNav, type NavSession } from "./components/PrimaryNav.js";
 import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./components/SessionRow.js";
-import { PicksList } from "./components/PicksList.js";
+import { PicksList, STAGE_PATHS, type PickStage } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
 import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
 import { UsagePage } from "./components/UsagePage.js";
@@ -72,6 +73,9 @@ import {
 } from "./pick-helpers.js";
 import { refusedAvailability, useAvailability } from "./use-availability.js";
 import { useProjects } from "./use-projects.js";
+import { NeedsYou, PullLists } from "./pulls/PullLists.js";
+import { PullPage } from "./pulls/PullPage.js";
+import { pullOfChat, usePulls, type PullsState } from "./pulls/use-pulls.js";
 import { useTheme, type ThemePreference } from "./theme.js";
 
 export type SyncState = "syncing" | "synced" | "error";
@@ -112,6 +116,7 @@ function formatUptime(seconds: number): string {
 }
 
 const DASHBOARD_PATH = "/dashboard";
+const CHAT_PATH = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/;
 const ACTIVE_POLL_INTERVAL_MS = 15_000;
 const IDLE_POLL_INTERVAL_MS = 60_000;
 const RAIL_ENDED_CHATS = 12;
@@ -400,7 +405,37 @@ function DashboardPage({
   );
 }
 
-function PicksPage({
+/** Scout's four steps: found, worked on, sent, merged. */
+function PicksPage({ pulls, children }: { pulls: PullsState; children: ReactNode }) {
+  const mine = pulls.failed
+    ? 0
+    : (pulls.data?.pulls.filter(({ turn }) => turn === "you").length ?? 0);
+  return (
+    <section className="picks-page" aria-labelledby="picks-heading">
+      <h1 id="picks-heading" className="page-title">
+        Picks
+      </h1>
+      <nav className="page-tabs" aria-label="Picks">
+        <NavLink to={STAGE_PATHS.find} end className="page-tab">
+          Find
+        </NavLink>
+        <NavLink to={STAGE_PATHS.work} className="page-tab">
+          Work
+        </NavLink>
+        <NavLink to="/picks/sent" className="page-tab">
+          Sent {mine === 0 ? null : <span className="tab-count">{mine} for you</span>}
+        </NavLink>
+        <NavLink to="/picks/merged" className="page-tab">
+          Merged
+        </NavLink>
+      </nav>
+      {children}
+    </section>
+  );
+}
+
+function PicksRoute({
+  stage,
   scout,
   scoutError,
   pending,
@@ -413,6 +448,7 @@ function PicksPage({
   onRefreshSessions,
   onUnauthorized,
 }: {
+  stage: PickStage;
   scout: ScoutSummaryResponse | null;
   scoutError: boolean;
   pending: PendingResponse | null;
@@ -428,42 +464,36 @@ function PicksPage({
   const availability = useAvailability(
     scout !== null && scout.not_connected === undefined && scout.inbox.length > 0,
   );
-  return (
-    <section className="picks-page" aria-labelledby="picks-heading">
-      <h1 id="picks-heading" className="page-title">
-        Picks
-      </h1>
-      {scout !== null ? (
-        <>
-          {scoutError ? (
-            <div className="feed-notice" role="status">
-              <p>Couldn&apos;t refresh picks.</p>
-            </div>
-          ) : null}
-          <PicksList
-            scout={scout}
-            pending={pending?.pending ?? []}
-            sessions={sessions}
-            sessionsError={sessionsError}
-            chatModels={chatModels}
-            availability={availability}
-            onChangeChatPreference={onChangeChatPreference}
-            onUnauthorized={onUnauthorized}
-            onRefreshScout={() => onRefreshScout()}
-            onRefreshPending={() => onRefreshPending()}
-            onRefreshSessions={() => onRefreshSessions()}
-          />
-        </>
-      ) : scoutError ? (
-        <div className="card">
-          <LoadError message="Unable to load picks." onRetry={() => void onRefreshScout()} />
+  return scout !== null ? (
+    <>
+      {scoutError ? (
+        <div className="feed-notice" role="status">
+          <p>Couldn&apos;t refresh picks.</p>
         </div>
-      ) : (
-        <div className="card">
-          <p className="page-lead">Loading picks…</p>
-        </div>
-      )}
-    </section>
+      ) : null}
+      <PicksList
+        stage={stage}
+        scout={scout}
+        pending={pending?.pending ?? []}
+        sessions={sessions}
+        sessionsError={sessionsError}
+        chatModels={chatModels}
+        availability={availability}
+        onChangeChatPreference={onChangeChatPreference}
+        onUnauthorized={onUnauthorized}
+        onRefreshScout={() => onRefreshScout()}
+        onRefreshPending={() => onRefreshPending()}
+        onRefreshSessions={() => onRefreshSessions()}
+      />
+    </>
+  ) : scoutError ? (
+    <div className="card">
+      <LoadError message="Unable to load picks." onRetry={() => void onRefreshScout()} />
+    </div>
+  ) : (
+    <div className="card">
+      <p className="page-lead">Loading picks…</p>
+    </div>
   );
 }
 
@@ -490,6 +520,7 @@ function WorkPage({
   onSessionsChanged,
   picks = true,
   chat = false,
+  pulls = null,
 }: {
   sessions: SessionsResponse | null;
   sessionsError: boolean;
@@ -500,6 +531,7 @@ function WorkPage({
   picks?: boolean;
   /** `/work/:id/chat`: renders the full-height chat page. */
   chat?: boolean;
+  pulls?: PullsState["data"];
 }) {
   const { id } = useParams<{ id?: string }>();
   const sessionId = id !== undefined && isSessionId(id) ? id : undefined;
@@ -510,6 +542,7 @@ function WorkPage({
         sessionId={sessionId}
         onUnauthorized={handleUnauthorized}
         ownerShellEnabled={ownerShellEnabled}
+        pull={pullOfChat(pulls, sessionId)}
         onDrop={(key) => postAction({ key, action: "unpair" })}
         {...(onSessionsChanged === undefined ? {} : { onSessionsChanged })}
       />
@@ -697,6 +730,10 @@ function AppShell({
   // Aborted on unmount and on a 401; every request's signal follows it.
   const lifetimeRef = useRef(new AbortController());
   const scoutLoadedRef = useRef(false);
+  const isChatRoute = CHAT_PATH.test(pathname);
+  /** The two lists of picks, and all that is shown under Picks. */
+  const onPicks = pathname === STAGE_PATHS.find || pathname === STAGE_PATHS.work;
+  const underPicks = pathname === "/picks" || pathname.startsWith("/picks/");
   const requestController = useCallback(() => linkedController(lifetimeRef.current.signal), []);
 
   // Declared first, so the effects below find a live signal.
@@ -722,6 +759,12 @@ function AppShell({
     setUnauthorized(true);
     setSyncState("error");
   }, []);
+
+  const pulls = usePulls(
+    !unauthorized && (pathname === "/" || pathname === "/new" || underPicks || isChatRoute),
+    handleUnauthorized,
+  );
+  const { refresh: refreshPulls } = pulls;
 
   const refreshScout = useCallback(
     (signal: AbortSignal) => {
@@ -884,11 +927,11 @@ function AppShell({
       return undefined;
     }
     const controller = requestController();
-    const showsScout = pathname === DASHBOARD_PATH || pathname === "/picks";
+    const showsScout = pathname === DASHBOARD_PATH || onPicks;
     // Once on the other pages too: sessions are named after the scout's headlines.
     if (showsScout || !scoutLoadedRef.current) void refreshScout(controller.signal);
     if (showsScout) void refreshPending(controller.signal);
-    if (pathname === "/picks") {
+    if (onPicks) {
       void fetchChatModels({ signal: controller.signal }).then(
         (catalog) => {
           if (!controller.signal.aborted && !unauthorizedRef.current) {
@@ -905,7 +948,15 @@ function AppShell({
     return () => {
       controller.abort();
     };
-  }, [pathname, refreshPending, refreshRuns, refreshScout, refreshSessions, requestController]);
+  }, [
+    onPicks,
+    pathname,
+    refreshPending,
+    refreshRuns,
+    refreshScout,
+    refreshSessions,
+    requestController,
+  ]);
 
   const nightlyActive = hasActiveNightlyRun(runs);
   const pendingActive = hasActivePendingActions(pending);
@@ -930,16 +981,12 @@ function AppShell({
     const was = wasActiveRef.current;
     wasActiveRef.current = { nightly: nightlyActive, pending: pendingActive };
     const ended = (was.nightly && !nightlyActive) || (was.pending && !pendingActive);
-    if (
-      ended &&
-      (pathname === DASHBOARD_PATH || pathname === "/picks") &&
-      !unauthorizedRef.current
-    ) {
+    if (ended && (pathname === DASHBOARD_PATH || onPicks) && !unauthorizedRef.current) {
       // Not aborted by the next change: only unmounting or a 401 discards it.
       const controller = requestController();
       void refreshScout(controller.signal).finally(() => controller.abort());
     }
-  }, [nightlyActive, pathname, pendingActive, refreshScout, requestController]);
+  }, [nightlyActive, onPicks, pathname, pendingActive, refreshScout, requestController]);
 
   // Faster while something runs, but runs started elsewhere must show too.
   useEffect(() => {
@@ -952,12 +999,12 @@ function AppShell({
         if (pathname === DASHBOARD_PATH) {
           void refreshRuns(controller.signal);
         }
-        if (pathname === DASHBOARD_PATH || pathname === "/picks") {
+        if (pathname === DASHBOARD_PATH || onPicks) {
           void refreshPending(controller.signal);
         }
         void refreshSessions(controller.signal);
       },
-      pathname === "/picks" || activeSessionCount > 0 || nightlyActive || pendingActive
+      onPicks || activeSessionCount > 0 || nightlyActive || pendingActive
         ? ACTIVE_POLL_INTERVAL_MS
         : IDLE_POLL_INTERVAL_MS,
     );
@@ -968,6 +1015,7 @@ function AppShell({
   }, [
     activeSessionCount,
     nightlyActive,
+    onPicks,
     pathname,
     pendingActive,
     refreshPending,
@@ -1062,13 +1110,42 @@ function AppShell({
       catalog={chatModels}
       sessions={sessions?.sessions ?? []}
       onPreference={handleChangeChatPreference}
-      onStarted={refreshSessionsForPicks}
+      onStarted={() => {
+        refreshPulls();
+        return refreshSessionsForPicks();
+      }}
       onUnauthorized={handleUnauthorized}
-    />
+    >
+      <NeedsYou pulls={pulls} />
+    </NewChatPage>
+  );
+  const pickList = (stage: PickStage) => (
+    <PicksPage pulls={pulls}>
+      <PicksRoute
+        // A list of its own for each: nothing carries over.
+        key={stage}
+        stage={stage}
+        scout={scout}
+        scoutError={scoutError}
+        pending={pending}
+        sessions={sessions}
+        sessionsError={sessionsError}
+        chatModels={chatModels}
+        onChangeChatPreference={handleChangeChatPreference}
+        onRefreshScout={refreshScoutForPicks}
+        onRefreshPending={refreshPendingForPicks}
+        onRefreshSessions={refreshSessionsForPicks}
+        onUnauthorized={handleUnauthorized}
+      />
+    </PicksPage>
+  );
+  const pullLists = (view: "sent" | "merged") => (
+    <PicksPage pulls={pulls}>
+      <PullLists view={view} pulls={pulls} scout={scout} onUnauthorized={handleUnauthorized} />
+    </PicksPage>
   );
   // Picks an earlier setup synced are still worth a look.
   const picks = scout?.not_connected === undefined || scout.not_connected.had_data;
-  const isChatRoute = /^\/work\/holt-[0-9a-f]{8}\/chat\/?$/.test(pathname);
 
   return (
     <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
@@ -1104,7 +1181,7 @@ function AppShell({
           className={
             isChatRoute
               ? "main-content main-content--chat"
-              : pathname === "/picks"
+              : underPicks
                 ? "main-content main-content--wide"
                 : "main-content"
           }
@@ -1132,23 +1209,13 @@ function AppShell({
                 />
               }
             />
+            <Route path={STAGE_PATHS.find} element={pickList("find")} />
+            <Route path={STAGE_PATHS.work} element={pickList("work")} />
+            <Route path="/picks/sent" element={pullLists("sent")} />
+            <Route path="/picks/merged" element={pullLists("merged")} />
             <Route
-              path="/picks"
-              element={
-                <PicksPage
-                  scout={scout}
-                  scoutError={scoutError}
-                  pending={pending}
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  chatModels={chatModels}
-                  onChangeChatPreference={handleChangeChatPreference}
-                  onRefreshScout={refreshScoutForPicks}
-                  onRefreshPending={refreshPendingForPicks}
-                  onRefreshSessions={refreshSessionsForPicks}
-                  onUnauthorized={handleUnauthorized}
-                />
-              }
+              path="/picks/pull/:owner/:repo/:number"
+              element={<PullPage onChanged={refreshPulls} onUnauthorized={handleUnauthorized} />}
             />
             <Route
               path="/inbox"
@@ -1196,6 +1263,7 @@ function AppShell({
                   handleUnauthorized={handleUnauthorized}
                   ownerShellEnabled={status?.owner_shell_enabled}
                   onSessionsChanged={refreshSessionsForPicks}
+                  pulls={pulls.data}
                   chat
                 />
               }

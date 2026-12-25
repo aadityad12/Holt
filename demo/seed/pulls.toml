@@ -1,0 +1,137 @@
+# The pull requests Scout follows, as GitHub would have them. Scout's own are also in
+# picks.toml, under dashboard.in_flight.
+
+[[pull]]
+key = "lumenfield/tilecraft#401"
+title = "Serve tiles with a strong ETag"
+branch = "fix/strong-etag"
+committed = "1d 3h"
+
+[[pull.message]]
+by = "hollis-wren"
+at = "22h"
+body = """
+Thank you, this is a clear fix. The tests cover a direct request only.
+
+Many people run tilecraft behind a proxy that compresses, and a proxy may turn a strong
+ETag into a weak one. Could you add a test with `Accept-Encoding: gzip`?
+"""
+
+[[pull.message]]
+by = "lumen-ci[bot]"
+bot = true
+at = "21h"
+body = "Coverage: **91.4 %** (+0.2 %). No file lost coverage."
+
+[[pull.message]]
+by = "hollis-wren"
+at = "5h"
+verdict = "changes"
+body = "One question in the code, and the proxy test from above. The rest looks good to me."
+
+[[pull.message]]
+by = "hollis-wren"
+at = "5h"
+path = "src/server/etag.ts"
+line = 9
+body = "Is `mtime` still needed here? Two builds of the same tile would then get different tags."
+
+[[pull.message]]
+by = "ines-calder"
+at = "4h"
+path = "src/server/etag.ts"
+line = 9
+body = "I would leave it out: the hash alone is enough."
+
+[[pull.file]]
+path = "src/server/etag.ts"
+added = 6
+removed = 2
+patch = """
+@@ -4,8 +4,12 @@ import type { Tile } from "../tile";
+ 
+ /** The tag a browser sends back to ask whether its tile is still good. */
+ export function etagOf(tile: Tile): string {
+-  const stamp = tile.mtime.toString(36);
+-  return `W/"${stamp}"`;
++  const hash = createHash("sha256");
++  hash.update(tile.mtime.toString(36));
++  hash.update(tile.bytes);
++  const tag = hash.digest("base64url").slice(0, 27);
++  // Strong: the same bytes always get the same tag.
++  return `"${tag}"`;
+ }
+"""
+
+[[pull.file]]
+path = "tests/etag.test.ts"
+added = 5
+removed = 0
+patch = """
+@@ -11,3 +11,8 @@ describe("etagOf", () => {
+   it("changes with the bytes", () => {
+     expect(etagOf(tile("a"))).not.toBe(etagOf(tile("b")));
+   });
++
++  it("is strong", () => {
++    expect(etagOf(tile("a"))).toMatch(/^"[\\\\w-]{27}"$/);
++  });
++
+"""
+
+[[pull]]
+key = "otterpoint/tidecal#82"
+title = "Keep RRULE UNTIL in UTC"
+branch = "fix/until-utc"
+committed = "1d 2h"
+
+[[pull.file]]
+path = "tidecal/rrule.py"
+added = 1
+removed = 1
+patch = """
+@@ -41,3 +41,3 @@ def format_until(until):
+     if until.tzinfo is None:
+         return until.strftime("%Y%m%dT%H%M%S")
+-    return until.strftime("%Y%m%dT%H%M%SZ")
++    return until.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+"""
+
+[[pull]]
+key = "saltmarsh-dev/ferry#131"
+title = "Stop the retry loop on a closed socket"
+branch = "fix/closed-socket"
+committed = "9h"
+failing = ["test (windows)"]
+
+[[pull.message]]
+by = "tamsin-roe"
+at = "7h"
+verdict = "approved"
+body = "Good catch. I will merge it once the checks are green."
+
+[[pull.file]]
+path = "src/transport/socket.ts"
+added = 1
+removed = 1
+patch = """
+@@ -88,4 +88,4 @@ export class SocketTransport {
+       try {
+         return await this.write(frame);
+       } catch (error) {
+-        await this.waitBeforeRetry(error);
++        if (isClosed(error)) throw error;
+"""
+
+[[pull]]
+key = "lumenfield/tilecraft#377"
+title = "Read the tile size from the style"
+branch = "fix/tile-size"
+committed = "12d"
+merged = "9d"
+
+[[pull.message]]
+by = "hollis-wren"
+at = "9d"
+verdict = "approved"
+body = "Thank you!"

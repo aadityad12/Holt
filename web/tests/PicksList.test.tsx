@@ -116,6 +116,7 @@ function renderPicks(
           path="/picks"
           element={
             <PicksList
+              stage="find"
               scout={scout}
               pending={props.pending ?? []}
               sessions={props.sessions === undefined ? sessionsFixture() : props.sessions}
@@ -692,6 +693,7 @@ describe("PicksList", () => {
       ],
     });
     renderPicks({
+      stage: "work",
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
       sessions: active("chat"),
     });
@@ -702,6 +704,7 @@ describe("PicksList", () => {
     cleanup();
 
     renderPicks({
+      stage: "work",
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready" })],
       sessions: active("terminal"),
     });
@@ -979,6 +982,7 @@ describe("PicksList", () => {
 
   it("shows Open work view when a session is active, matching keys case-insensitively", () => {
     renderPicks({
+      stage: "work",
       items: [item({ key: "Owner/Repo#1", slug: "Owner__Repo__1" })],
       sessions: {
         ...sessionsFixture(),
@@ -1013,7 +1017,7 @@ describe("PicksList", () => {
     );
   });
 
-  it("renders all 4 groups with headings, deduplicates items, and shows snoozed until tag", () => {
+  it("shows the groups to decide on under Find and the one in the works under Work, without doubles", () => {
     const scout = makeScout([], {
       inbox: [
         {
@@ -1050,13 +1054,47 @@ describe("PicksList", () => {
     renderPicks({ scout });
 
     expect(screen.getByRole("heading", { level: 2, name: "Ready" })).toBeTruthy();
-    expect(screen.getByRole("heading", { level: 2, name: "Pairing" })).toBeTruthy();
+    expect(screen.queryByText("Pairing item")).toBeNull();
     expect(screen.getByRole("heading", { level: 2, name: "Briefings" })).toBeTruthy();
     expect(screen.getByRole("heading", { level: 2, name: "Snoozed" })).toBeTruthy();
 
     expect(screen.getByRole("heading", { level: 3, name: "Ready item" })).toBeTruthy();
     expect(screen.queryByText("Duplicate in snoozed")).toBeNull();
     expect(screen.getByText("Snoozed until Dec 10")).toBeTruthy();
+
+    cleanup();
+    renderPicks({ scout, stage: "work" });
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([
+      "Pairing",
+    ]);
+    expect(screen.getByText("Pairing item")).toBeTruthy();
+  });
+
+  it("finds a pick that moved on under Work, and says when nothing is in the works", async () => {
+    const scout = makeScout([], {
+      inbox: [
+        { id: "pairing", label: "Pairing", items: [item({ key: "o/r#2", slug: "o__r__2" })] },
+      ],
+    });
+    const list = (stage: "find" | "work", scoutData = scout) => (
+      <PicksList stage={stage} scout={scoutData} pending={[]} sessions={sessionsFixture()} />
+    );
+    render(
+      <MemoryRouter initialEntries={["/picks#o__r__2"]}>
+        <Routes>
+          <Route path="/picks" element={list("find")} />
+          <Route path="/picks/work" element={list("work")} />
+        </Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByRole("heading", { level: 2, name: "Pairing" })).toBeTruthy();
+    cleanup();
+    render(
+      <MemoryRouter>
+        {list("work", makeScout([item({ key: "o/r#1", slug: "o__r__1" })]))}
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("heading", { name: "Nothing in the works" })).toBeTruthy();
   });
 
   it("shows sync-unavailable and schema-warning states instead of No picks right now", () => {
@@ -1206,6 +1244,7 @@ describe("PicksList on a wide screen", () => {
       render(
         <MemoryRouter initialEntries={[path]}>
           <PicksList
+            stage="find"
             scout={makeScout(items)}
             pending={[]}
             sessions={sessionsFixture()}

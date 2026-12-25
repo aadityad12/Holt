@@ -126,7 +126,8 @@ describe("App shell layout, routing, and styles", () => {
       expect(loadSpy).toHaveBeenCalledTimes(2);
     });
 
-    fireEvent.click(screen.getByRole("link", { name: "Work" }));
+    // Picks has a tab of that name too; the page of all sessions is in the main navigation.
+    fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
     await waitFor(() => {
       expect(loadSpy).toHaveBeenCalledTimes(3);

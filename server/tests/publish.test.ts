@@ -26,7 +26,12 @@ import {
   type PublishRecord,
 } from "../src/publish/inspect.js";
 import { createOwnerctlRunner, type OwnerctlCall } from "../src/publish/runner.js";
-import { PublishService, type PublishSessionInfo } from "../src/publish/service.js";
+import {
+  PublishService,
+  type PublishServiceOptions,
+  type PublishSessionInfo,
+} from "../src/publish/service.js";
+import type { PushTarget } from "../src/scout/pulls/service.js";
 import type { CloneAudit } from "../src/workspaces/audit-clone.js";
 import { OWNER_LOGIN, startFakeLocalApi, whoisBody } from "./fake-localapi.js";
 import { createLogCapture, makeTempDir } from "./helpers.js";
@@ -78,6 +83,9 @@ interface Options {
   recordFails?: boolean;
   /** The session's folder, when it is not the project's main clone. */
   dir?: string;
+  /** A chat that is not of a pick. */
+  plain?: boolean;
+  pulls?: PublishServiceOptions["pulls"];
 }
 
 /** A service over fakes: nothing here runs git, sudo or gh. */
@@ -115,7 +123,14 @@ function build(options: Options = {}) {
         socket_dir: "/srv/holt/owner-tmux",
       },
     },
-    sessions: { publishInfo: (id) => (id === SESSION ? info : undefined) },
+    sessions: {
+      publishInfo: (id) =>
+        id !== SESSION
+          ? undefined
+          : options.plain === true
+            ? { ...info, key: null, repo: null, briefingDir: null }
+            : info,
+    },
     inspector: {
       preview: async (dir, base) => {
         inspected.push({ dir, base });
@@ -166,6 +181,7 @@ function build(options: Options = {}) {
       return { ok: problems.length === 0, problems };
     },
     contribDir: CONTRIB,
+    pulls: options.pulls,
     logger: { warn: (_fields, message) => warnings.push(message) },
     ...(options.now === undefined ? {} : { now: options.now }),
   });
@@ -552,6 +568,157 @@ describe("publishing", () => {
     expect(await t.service.publish(request(), context())).toMatchObject({ ok: true });
     expect(t.warnings).toContain("the clone could not be told about the publish");
     expect(t.rows("publish.pr")[0]?.result).toBe("ok");
+  });
+});
+
+describe("a push to an open pull request", () => {
+  const target: PushTarget = {
+    key: "octo/widgets#7",
+    repo: "octo/widgets",
+    number: 7,
+    url: PR_URL,
+    title: "Fix the widget",
+    branch: "fix/widget",
+    base: "main",
+    head: "c".repeat(40),
+  };
+  const follower = (
+    answer: PushTarget | string | undefined = target,
+    keyOfChat: string | undefined = "octo/widgets#7",
+  ) => {
+    const asked: unknown[][] = [];
+    const listed: unknown[][] = [];
+    return {
+      asked,
+      listed,
+      keyOfChat: () => keyOfChat,
+      pushTarget: async (...args: unknown[]) => {
+        asked.push(args);
+        return answer;
+      },
+      published: (...args: unknown[]) => void listed.push(args),
+    };
+  };
+  const commits = { title: "", body: "" };
+
+  it("asks for no text and no attestation, and names the pull request", async () => {
+    const pulls = follower();
+    const shown = await preview({ mode: "own", pulls });
+    expect(shown).toMatchObject({
+      ready: true,
+      title: "",
+      body: "",
+      requires_attestation: false,
+      disclosure: null,
+      pr_facts: [],
+      pull: { number: 7, url: PR_URL, title: "Fix the widget" },
+    });
+    expect(shown.commands.join("\n")).toContain("repos/octo/widgets/pulls/7");
+    expect(shown.commands.join("\n")).not.toContain("gh pr create");
+    expect(pulls.asked).toEqual([[SESSION, "octo/widgets", "octo/widgets#1", "fix/widget"]]);
+  });
+
+  it("sends ownerctl the number and no text, and records no new pull request", async () => {
+    const pulls = follower();
+    const t = build({ pulls });
+    expect(await t.service.publish(request(commits), context())).toMatchObject({ ok: true });
+    expect(JSON.parse(t.calls[0]!.stdin)).toMatchObject({
+      title: "",
+      body: "",
+      disclosure: null,
+      pull: 7,
+    });
+    expect(JSON.parse(t.rows("publish.push")[0]!.detail)).toMatchObject({ pull: 7 });
+    expect(t.rows("publish.pr")).toEqual([]);
+    expect(pulls.listed).toEqual([["octo/widgets#7", "octo/widgets#1", SESSION]]);
+  });
+
+  it("works from a chat that was begun for the pull request and not for a pick", async () => {
+    const pulls = follower();
+    const t = build({ plain: true, pulls });
+    expect(await t.service.publish(request(commits), context())).toMatchObject({ ok: true });
+    expect(pulls.asked[0]).toEqual([SESSION, "octo/widgets", null, "fix/widget"]);
+    expect(pulls.listed).toEqual([["octo/widgets#7", null, SESSION]]);
+  });
+
+  it("refuses any other chat without a pick", async () => {
+    const t = build({ plain: true, pulls: { ...follower(), keyOfChat: () => undefined } });
+    expect(await t.service.preview(SESSION)).toMatchObject({ ok: false, status: 409 });
+    const gone = build({
+      plain: true,
+      pulls: { ...follower(), pushTarget: async () => undefined },
+    });
+    expect(await gone.service.publish(request(commits), context())).toMatchObject({
+      ok: false,
+      status: 409,
+      reason: "This chat has no open pull request to push to.",
+    });
+    expect(gone.calls).toEqual([]);
+  });
+
+  it.each([
+    ["the follower's reason", follower("Pull request #7 is closed already."), "closed already"],
+    ["a commit it has", follower({ ...target, head: HEAD }), "has this commit already"],
+    ["a base Holt cannot name", follower({ ...target, base: "../main" }), "cannot use"],
+  ])("is blocked by %s", async (_name, pulls, reason) => {
+    const t = build({ pulls });
+    const outcome = await t.service.publish(request(commits), context());
+    expect(outcome).toMatchObject({ ok: false, status: 409 });
+    expect(outcome.ok ? "" : outcome.reason).toContain(reason);
+    expect(t.calls).toEqual([]);
+  });
+
+  it("compares with the branch the pull request goes into", async () => {
+    const t = build({ pulls: follower({ ...target, base: "release-2" }) });
+    await t.service.preview(SESSION);
+    expect(t.inspected.map(({ base }) => base)).toEqual(["main", "release-2"]);
+  });
+
+  it("does not drop a text written for a new pull request", async () => {
+    const t = build({ pulls: follower() });
+    expect(await t.service.publish(request(), context())).toMatchObject({ ok: false, status: 409 });
+    expect(t.calls).toEqual([]);
+  });
+
+  it("does not open one without a text when the pull request is gone", async () => {
+    const t = build({ pulls: { ...follower(), pushTarget: async () => undefined } });
+    expect(await t.service.publish(request(commits), context())).toMatchObject({
+      ok: false,
+      status: 422,
+    });
+    expect(t.calls).toEqual([]);
+  });
+
+  it("does not trust the address of another pull request", async () => {
+    const answer = JSON.stringify({
+      ok: true,
+      pr_url: "https://github.com/octo/widgets/pull/8",
+      branch: "b",
+      base: "m",
+      login: "me",
+    });
+    const pulls = follower();
+    const t = build({ pulls, answer });
+    expect(await t.service.publish(request(commits), context())).toMatchObject({ status: 502 });
+    expect(pulls.listed).toEqual([]);
+  });
+
+  it("puts a new pull request on Scout's list, and is a success when that fails", async () => {
+    const pulls = { ...follower(), pushTarget: async () => undefined };
+    expect(await build({ pulls }).service.publish(request(), context())).toMatchObject({
+      ok: true,
+    });
+    expect(pulls.listed).toEqual([["octo/widgets#7", "octo/widgets#1", SESSION]]);
+    const broken = build({
+      pulls: {
+        ...pulls,
+        published: () => {
+          throw new Error("disk full");
+        },
+      },
+    });
+    expect(await broken.service.publish(request(), context())).toMatchObject({ ok: true });
+    expect(broken.warnings).toHaveLength(1);
   });
 });
 

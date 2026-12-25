@@ -1,0 +1,573 @@
+/**
+ * The sent pull requests Scout follows until they are merged or closed. Which ones is in the
+ * database; what GitHub says of them is read in the background and kept in memory with the time
+ * it was read. A reading that is too old names no turn: the page says that it does not know.
+ * Nothing here writes to GitHub.
+ */
+import {
+  pullKeyOfLink,
+  pullKeyParts,
+  type PullDetailResponse,
+  type PullDto,
+  type PullsResponse,
+} from "@holt/shared";
+import type { AuditFn } from "../../audit.js";
+import type { Db } from "../../db.js";
+import { chatStartOf } from "./material.js";
+import { GithubProblem, type PullFiles, type PullReading, type PullSource } from "./reader.js";
+import { turnOf } from "./turn.js";
+
+const INTERVAL_MS = 10 * 60_000;
+/** After a round in which GitHub could not be reached. */
+const RETRY_MS = 2 * 60_000;
+/** Older than this, a reading says nothing about whose turn it is now: two rounds were missed. */
+export const STALE_MS = 25 * 60_000;
+/** A page that is opened, a check that is asked for and Publish read again after this. */
+const OPEN_MAX_AGE_MS = 60_000;
+const ASKED_MAX_AGE_MS = 10_000;
+/** So many open ones are followed at once. */
+const MAX_OPEN = 100;
+const MAX_FINISHED_SHOWN = 100;
+
+interface Row {
+  key: string;
+  item_key: string | null;
+  state: PullDto["state"];
+  title: string;
+  finished_at: string | null;
+  settled_at: string | null;
+}
+
+export interface PullContext {
+  actor: string;
+  peer: string;
+}
+
+/** What Publish needs of a pull request to add commits to it. */
+export interface PushTarget {
+  key: string;
+  repo: string;
+  number: number;
+  url: string;
+  title: string;
+  branch: string;
+  base: string;
+  /** The newest commit GitHub has. */
+  head: string;
+}
+
+export type PullRefusal = { ok: false; status: 404 | 409 | 422 | 429 | 502; error: string };
+export type PullOutcome = { ok: true; pull: PullDto } | PullRefusal;
+
+/** What the scout data has of pull requests. */
+export interface ScoutPulls {
+  in_flight: readonly Record<string, unknown>[];
+  public_prs?: readonly { key: string; title: string; status: string }[] | undefined;
+}
+
+export interface PullFollowerOptions {
+  db: Db;
+  reader: PullSource;
+  audit: AuditFn;
+  ownerLogin: () => string;
+  scout: () => ScoutPulls;
+  /** The modes the scout data gives a repository; undefined before a first sync. */
+  modes: (repo: string) => readonly unknown[] | undefined;
+  /** The repository a session works in. */
+  sessionRepo: (id: string) => string | undefined;
+  now?: () => number;
+  logger?: { warn: (fields: object, message: string) => void };
+}
+
+const same = (a: string | null | undefined, b: string): boolean =>
+  a != null && b !== "" && a.toLowerCase() === b.toLowerCase();
+
+export class PullFollower {
+  private readonly readings = new Map<string, PullReading>();
+  private readonly problems = new Map<string, string>();
+  /** The code of the pull request that was opened last: it can be large. */
+  private code: { key: string; version: string; files: PullFiles } | undefined;
+  /** One reading at a time: a second asker finds the answer of the first. */
+  private queue: Promise<unknown> = Promise.resolve();
+  private pausedUntil = 0;
+  private timer: NodeJS.Timeout | undefined;
+  private closed = false;
+
+  constructor(private readonly options: PullFollowerOptions) {}
+
+  start(): void {
+    void this.loop();
+  }
+
+  async stop(): Promise<void> {
+    this.closed = true;
+    clearTimeout(this.timer);
+    this.options.reader.close();
+    await this.queue;
+  }
+
+  private async loop(): Promise<void> {
+    let failed = true;
+    try {
+      failed = await this.round();
+    } catch (error) {
+      this.options.logger?.warn({ err: error }, "the pull requests could not be checked");
+    }
+    if (this.closed) return;
+    this.timer = setTimeout(() => void this.loop(), failed ? RETRY_MS : INTERVAL_MS);
+    this.timer.unref();
+  }
+
+  /** Reads every open one once. True when GitHub could not be asked about one of them. */
+  async round(): Promise<boolean> {
+    this.adopt();
+    let failed = false;
+    for (const { key } of this.rows("state = 'open'")) {
+      if (this.closed) break;
+      const problem = await this.refresh(key, INTERVAL_MS / 2);
+      if (problem?.kind === "limited") return true;
+      failed ||= problem?.kind === "failed";
+    }
+    return failed;
+  }
+
+  /** Puts what the scout data has on the list. One the owner took off stays off. */
+  private adopt(): void {
+    const { in_flight, public_prs } = this.options.scout();
+    const insert = this.options.db.prepare(
+      "INSERT INTO scout_pulls (key, item_key, state, title, added_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
+    );
+    let open = this.rows("state = 'open'").length;
+    for (const row of in_flight) {
+      if (row["kind"] !== "open_pr" || open >= MAX_OPEN) continue;
+      const key = `${String(row["repo"])}#${String(row["number"])}`;
+      if (pullKeyParts(key) === undefined) continue;
+      const item = typeof row["key"] === "string" && !same(row["key"], key) ? row["key"] : null;
+      const title = typeof row["title"] === "string" ? row["title"].slice(0, 300) : "";
+      open += insert.run(key, item, "open", title, this.at()).changes;
+    }
+    for (const { key, title, status } of public_prs ?? []) {
+      if (status !== "merged" || pullKeyParts(key) === undefined) continue;
+      insert.run(key, null, "merged", title.slice(0, 300), this.at());
+    }
+  }
+
+  list(): PullsResponse {
+    this.adopt();
+    return {
+      available: true,
+      pulls: [
+        ...this.rows("state = 'open' ORDER BY added_at, key"),
+        ...this.rows(
+          `state <> 'open' ORDER BY coalesce(finished_at, '') DESC, added_at DESC, key LIMIT ${MAX_FINISHED_SHOWN}`,
+        ),
+      ].map((row) => this.dto(row)),
+    };
+  }
+
+  async detail(key: string): Promise<PullDetailResponse | undefined> {
+    if (this.row(key) === undefined) return undefined;
+    await this.refresh(key, OPEN_MAX_AGE_MS);
+    const row = this.row(key);
+    if (row === undefined) return undefined;
+    const reading = this.readings.get(key.toLowerCase());
+    const files = reading === undefined ? undefined : await this.filesOf(row.key, reading);
+    const { repo, number } = pullKeyParts(row.key)!;
+    const pull = this.dto(row);
+    return {
+      pull,
+      messages: reading?.messages ?? [],
+      messages_cut: reading?.messagesCut ?? false,
+      files: files?.files ?? null,
+      files_cut: files?.cut ?? false,
+      failing: reading?.failing ?? [],
+      chat:
+        reading === undefined || row.state !== "open"
+          ? null
+          : chatStartOf(row.key, number, reading, this.options.modes(repo), this.isOwn(repo)),
+    };
+  }
+
+  /** Follows the pull request behind a link, which has to be the owner's own. */
+  async follow(link: string, context: PullContext): Promise<PullOutcome> {
+    const key = pullKeyOfLink(link.trim());
+    if (key === undefined) {
+      return this.refuse(
+        422,
+        "Paste the link of a pull request, such as https://github.com/owner/project/pull/12.",
+        context,
+      );
+    }
+    const login = this.options.ownerLogin();
+    if (login === "") {
+      return this.refuse(
+        409,
+        "Holt does not know your GitHub name until Scout has synced once. Try again after that.",
+        context,
+      );
+    }
+    if (this.row(key)?.state !== "open" && this.rows("state = 'open'").length >= MAX_OPEN) {
+      return this.refuse(409, `Holt follows at most ${MAX_OPEN} open pull requests.`, context);
+    }
+    let reading: PullReading;
+    try {
+      reading = await this.inTurn(() => this.ask(key));
+    } catch (error) {
+      if (!(error instanceof GithubProblem)) throw error;
+      return this.refuse(
+        error.kind === "failed" ? 502 : error.kind === "limited" ? 429 : 404,
+        error.message,
+        context,
+      );
+    }
+    if (!same(reading.author, login)) {
+      this.options.reader.forget(key);
+      return this.refuse(
+        409,
+        `${reading.author === null ? "Somebody else" : `@${reading.author}`} opened this pull request. Holt follows only your own.`,
+        context,
+      );
+    }
+    this.put(key, null);
+    this.keep(key, reading);
+    this.record("scout.pull_follow", key, context);
+    return { ok: true, pull: this.dto(this.row(key)!) };
+  }
+
+  /** Follows one that Publish has just opened from a chat, or reads it again after a push. */
+  published(key: string, itemKey: string | null, sessionId: string): void {
+    if (pullKeyParts(key) === undefined) return;
+    this.put(key, itemKey);
+    this.addChat(key, sessionId);
+    void this.refresh(key, 0).catch((error: unknown) => {
+      this.options.logger?.warn({ err: error }, "a pull request could not be checked");
+    });
+  }
+
+  unfollow(key: string, context: PullContext): boolean {
+    const removed = this.options.db
+      .prepare("UPDATE scout_pulls SET removed_at = ? WHERE key = ? AND removed_at IS NULL")
+      .run(this.at(), key).changes;
+    if (removed === 0) return false;
+    this.drop(key);
+    this.record("scout.pull_unfollow", key, context);
+    return true;
+  }
+
+  /** Nothing written until `seenAt`, which the owner has read, needs an answer. */
+  settle(key: string, seenAt: string, context: PullContext): PullOutcome {
+    const row = this.row(key);
+    if (row === undefined) return this.refuse(404, NOT_FOLLOWED, context);
+    const at = Math.min(Date.parse(seenAt), this.now());
+    this.options.db
+      .prepare("UPDATE scout_pulls SET settled_at = max(coalesce(settled_at, ''), ?) WHERE key = ?")
+      .run(new Date(at).toISOString(), key);
+    this.record("scout.pull_settle", key, context);
+    return { ok: true, pull: this.dto(this.row(key)!) };
+  }
+
+  async check(key: string): Promise<PullOutcome> {
+    if (this.row(key) === undefined) return { ok: false, status: 404, error: NOT_FOLLOWED };
+    await this.refresh(key, ASKED_MAX_AGE_MS);
+    const row = this.row(key);
+    return row === undefined
+      ? { ok: false, status: 404, error: NOT_FOLLOWED }
+      : { ok: true, pull: this.dto(row) };
+  }
+
+  /** Remembers that a chat is about a pull request of the repository it works in. */
+  linkChat(key: string, sessionId: string, context: PullContext): PullOutcome {
+    const row = this.row(key);
+    if (row === undefined) return this.refuse(404, NOT_FOLLOWED, context);
+    if (!same(this.options.sessionRepo(sessionId), pullKeyParts(key)!.repo)) {
+      return this.refuse(409, "That chat works in another project.", context);
+    }
+    this.addChat(row.key, sessionId);
+    this.record("scout.pull_chat", row.key, context, { session_id: sessionId });
+    return { ok: true, pull: this.dto(row) };
+  }
+
+  /** The pull request a chat was begun for. */
+  keyOfChat(sessionId: string): string | undefined {
+    const row = this.options.db
+      .prepare("SELECT pull_key FROM scout_pull_chats WHERE session_id = ?")
+      .get(sessionId) as { pull_key: string } | undefined;
+    return row?.pull_key;
+  }
+
+  /**
+   * The open pull request that `branch` of a session's clone belongs to, for Publish. Undefined
+   * when there is none; a string says why a push must not go on.
+   */
+  async pushTarget(
+    sessionId: string,
+    repo: string,
+    itemKey: string | null,
+    branch: string | null,
+  ): Promise<PushTarget | string | undefined> {
+    const linked = this.keyOfChat(sessionId);
+    const candidates = this.rows("state = 'open'").filter(({ key }) =>
+      same(pullKeyParts(key)?.repo, repo),
+    );
+    // Also one that is closed by now: the owner is told so.
+    const about = linked === undefined ? undefined : this.row(linked);
+    if (about !== undefined && !candidates.some(({ key }) => same(key, about.key))) {
+      candidates.push(about);
+    }
+    let blocker: string | undefined;
+    for (const { key, item_key } of candidates) {
+      const mine = same(key, linked ?? "") || (itemKey !== null && same(item_key, itemKey));
+      const problem = await this.refresh(key, OPEN_MAX_AGE_MS);
+      const reading = this.readings.get(key.toLowerCase());
+      const { number } = pullKeyParts(key)!;
+      if (problem !== undefined || reading === undefined) {
+        // The branch may be that of another one of the project: not knowing is no reason to go on,
+        // unless GitHub says that there is no such pull request.
+        if (!mine && problem?.kind === "missing") continue;
+        blocker = `Pull request #${number} could not be checked: ${problem?.message ?? "GitHub has not answered."}`;
+        continue;
+      }
+      if (reading.state !== "open") {
+        // A new branch of the same chat may become a pull request of its own.
+        if (reading.head.ref === branch)
+          blocker = `Pull request #${number} is ${reading.state} already.`;
+        continue;
+      }
+      if (reading.head.ref !== branch) {
+        if (mine) {
+          blocker = `This chat is about pull request #${number}. Switch to its branch, ${reading.head.ref}, first.`;
+        }
+        continue;
+      }
+      const fork = `${this.options.ownerLogin()}/${repo.slice(repo.indexOf("/") + 1)}`;
+      if (!same(reading.head.repo, fork)) {
+        return `The branch of pull request #${number} is not in your fork ${fork}, so Holt cannot push to it.`;
+      }
+      return {
+        key,
+        repo,
+        number,
+        url: urlOf(key),
+        title: reading.title,
+        branch: reading.head.ref,
+        base: reading.base.ref,
+        head: reading.head.sha,
+      };
+    }
+    return blocker;
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  private at(): string {
+    return new Date(this.now()).toISOString();
+  }
+
+  private isOwn(repo: string): boolean {
+    return same(repo.slice(0, repo.indexOf("/")), this.options.ownerLogin());
+  }
+
+  private rows(where: string): Row[] {
+    return this.options.db
+      .prepare(
+        `SELECT key, item_key, state, title, finished_at, settled_at FROM scout_pulls WHERE removed_at IS NULL AND ${where}`,
+      )
+      .all() as Row[];
+  }
+
+  private row(key: string): Row | undefined {
+    return this.options.db
+      .prepare(
+        "SELECT key, item_key, state, title, finished_at, settled_at FROM scout_pulls WHERE key = ? AND removed_at IS NULL",
+      )
+      .get(key) as Row | undefined;
+  }
+
+  /** Puts one on the list, also after it was taken off or was closed. */
+  private put(key: string, itemKey: string | null): void {
+    this.options.db
+      .prepare(
+        "INSERT INTO scout_pulls (key, item_key, added_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET state = 'open', finished_at = NULL, removed_at = NULL, item_key = coalesce(excluded.item_key, item_key)",
+      )
+      .run(key, itemKey, this.at());
+  }
+
+  private addChat(key: string, sessionId: string): void {
+    this.options.db
+      .prepare(
+        "INSERT INTO scout_pull_chats (session_id, pull_key) VALUES (?, ?) ON CONFLICT (session_id) DO UPDATE SET pull_key = excluded.pull_key",
+      )
+      .run(sessionId, key);
+  }
+
+  private inTurn<T>(work: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(work);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  private async ask(key: string): Promise<PullReading> {
+    if (this.now() < this.pausedUntil) {
+      throw new GithubProblem(
+        "limited",
+        "GitHub asked Holt to wait before it asks again.",
+        this.pausedUntil,
+      );
+    }
+    try {
+      return await this.options.reader.read(key);
+    } catch (error) {
+      if (error instanceof GithubProblem && error.until !== null) this.pausedUntil = error.until;
+      throw error;
+    }
+  }
+
+  /** Reads one again unless its reading is younger than `maxAgeMs`. Returns why it could not. */
+  private refresh(key: string, maxAgeMs: number): Promise<GithubProblem | undefined> {
+    const slot = key.toLowerCase();
+    return this.inTurn(async () => {
+      const known = this.readings.get(slot);
+      if (
+        known !== undefined &&
+        !this.problems.has(slot) &&
+        this.now() - Date.parse(known.readAt) < maxAgeMs
+      ) {
+        return undefined;
+      }
+      try {
+        const reading = await this.ask(key);
+        // It may have been taken off the list while GitHub was asked.
+        if (this.row(key) !== undefined) this.keep(key, reading);
+        return undefined;
+      } catch (error) {
+        if (!(error instanceof GithubProblem)) throw error;
+        this.problems.set(slot, error.message);
+        return error;
+      }
+    });
+  }
+
+  private keep(key: string, reading: PullReading): void {
+    const slot = key.toLowerCase();
+    this.readings.set(slot, reading);
+    this.problems.delete(slot);
+    if (reading.state !== "open") this.options.reader.forget(key);
+    this.options.db
+      .prepare("UPDATE scout_pulls SET state = ?, title = ?, finished_at = ? WHERE key = ?")
+      .run(reading.state, reading.title, reading.finishedAt, key);
+  }
+
+  private drop(key: string): void {
+    const slot = key.toLowerCase();
+    this.readings.delete(slot);
+    this.problems.delete(slot);
+    if (this.code?.key === slot) this.code = undefined;
+    this.options.reader.forget(key);
+  }
+
+  private async filesOf(key: string, reading: PullReading): Promise<PullFiles | undefined> {
+    const slot = key.toLowerCase();
+    const version = `${reading.head.sha} ${reading.base.sha}`;
+    if (this.code?.key === slot && this.code.version === version) return this.code.files;
+    if (this.now() < this.pausedUntil) return undefined;
+    try {
+      const files = await this.options.reader.files(key);
+      this.code = { key: slot, version, files };
+      return files;
+    } catch (error) {
+      if (!(error instanceof GithubProblem)) throw error;
+      if (error.until !== null) this.pausedUntil = error.until;
+      return undefined;
+    }
+  }
+
+  private dto(row: Row): PullDto {
+    const { repo, number } = pullKeyParts(row.key)!;
+    const slot = row.key.toLowerCase();
+    const reading = this.readings.get(slot);
+    const problem = this.problems.get(slot) ?? null;
+    const chats = this.options.db
+      .prepare("SELECT session_id FROM scout_pull_chats WHERE pull_key = ? ORDER BY rowid DESC")
+      .pluck()
+      .all(row.key) as string[];
+    const base = {
+      key: row.key,
+      repo,
+      number,
+      url: urlOf(row.key),
+      title: row.title === "" ? row.key : row.title,
+      item_key: row.item_key,
+      state: row.state,
+      finished_at: row.finished_at,
+      checked_at: reading?.readAt ?? null,
+      problem,
+      chats,
+    };
+    const without = { since: null, can_settle: false };
+    if (row.state !== "open") {
+      return {
+        ...base,
+        ...without,
+        problem: null,
+        turn: null,
+        reason: row.state === "merged" ? "Merged." : "Closed without being merged.",
+      };
+    }
+    if (reading === undefined) {
+      return {
+        ...base,
+        ...without,
+        turn: "unknown",
+        reason: problem ?? "Holt has not checked it yet.",
+      };
+    }
+    if (this.now() - Date.parse(reading.readAt) >= STALE_MS) {
+      return {
+        ...base,
+        ...without,
+        turn: "unknown",
+        reason: problem ?? "The last check is too long ago to say whose turn it is.",
+      };
+    }
+    const { turn, reason, since, asked } = turnOf({
+      draft: reading.draft,
+      conflict: reading.conflict,
+      base: reading.base.ref,
+      own: this.isOwn(repo),
+      failing: reading.failing,
+      running: reading.running,
+      messages: reading.messages,
+      committedAt: reading.committedAt,
+      settledAt: row.settled_at,
+    });
+    return { ...base, turn, reason, since, can_settle: asked };
+  }
+
+  private refuse(status: PullRefusal["status"], error: string, context: PullContext): PullRefusal {
+    this.options.audit({
+      ...context,
+      action: "scout.pull_refused",
+      result: status === 502 ? "error" : "refused",
+      detail: { status },
+    });
+    return { ok: false, status, error };
+  }
+
+  private record(
+    action: "scout.pull_follow" | "scout.pull_unfollow" | "scout.pull_settle" | "scout.pull_chat",
+    key: string,
+    context: PullContext,
+    detail: Record<string, string> = {},
+  ): void {
+    this.options.audit({ ...context, action, target: key, result: "ok", detail });
+  }
+}
+
+const NOT_FOLLOWED = "Holt does not follow this pull request.";
+
+function urlOf(key: string): string {
+  const { repo, number } = pullKeyParts(key)!;
+  return `https://github.com/${repo}/pull/${number}`;
+}
