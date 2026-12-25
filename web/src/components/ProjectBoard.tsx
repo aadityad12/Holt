@@ -10,6 +10,7 @@ const REFRESH_MS = 30_000;
 const STATES: Readonly<Record<BoardState, string>> = {
   working: "Working",
   waiting: "Waiting for you",
+  command_running: "Command running",
   idle: "Ready",
   paused: "Paused",
   resting: "Resting",

@@ -86,7 +86,14 @@ export const projectCopySchema = z.object({
   in_use: z.boolean(),
 });
 
-export const boardStateSchema = z.enum(["working", "waiting", "idle", "paused", "resting"]);
+export const boardStateSchema = z.enum([
+  "working",
+  "waiting",
+  "command_running",
+  "idle",
+  "paused",
+  "resting",
+]);
 
 /** What one chat of a project works on. Everything but the ids is text of an agent or a chat. */
 export const boardChatSchema = z.object({

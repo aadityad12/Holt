@@ -669,6 +669,7 @@ export async function startServer(
       audit,
       messages: config.sessions.chat_messages,
       state: (id) => chat.boardState(id),
+      hasWork: (id) => chatWork.has(id),
       changes: sessionChanges,
       agentctl: clones,
       logger,

@@ -67,6 +67,8 @@ export interface CoordinationOptions {
   messages: boolean;
   /** What a chat that has a runner does now; undefined for one that has none. */
   state: (id: string) => BoardState | undefined;
+  /** Whether a command the agent left running still runs in a chat. */
+  hasWork: (id: string) => boolean;
   changes: {
     inspect: ReturnType<typeof createChangesInspector>;
     base: (id: string) => Promise<string | null>;
@@ -230,7 +232,9 @@ export class ChatCoordination {
 
   private stateOf(row: Row): BoardState {
     if (row.paused_reason !== null) return "paused";
-    return row.active === 1 ? (this.options.state(row.id) ?? "idle") : "resting";
+    if (row.active === 0) return "resting";
+    const state = this.options.state(row.id) ?? "idle";
+    return state === "idle" && this.options.hasWork(row.id) ? "command_running" : state;
   }
 
   /** What the runner of a chat is told as it starts. Nothing for a chat without a project. */

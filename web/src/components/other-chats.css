@@ -58,7 +58,8 @@
   font-size: var(--text-sm);
 }
 
-.board-state[data-state="working"] {
+.board-state[data-state="working"],
+.board-state[data-state="command_running"] {
   color: var(--accent);
   font-weight: 600;
 }

@@ -78,6 +78,7 @@ function boot(s: SessionSetup, overrides: Partial<CoordinationOptions> = {}) {
     audit,
     messages: true,
     state: (id) => chat.boardState(id),
+    hasWork: () => false,
     changes: {
       inspect: inspect as unknown as CoordinationOptions["changes"]["inspect"],
       base: async () => null,
@@ -772,6 +773,22 @@ describe("what the owner sees", () => {
       },
       { sessions: { max_sessions: 5 } },
     );
+  });
+
+  it("says when an idle chat has a command that still runs", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s, { hasWork: () => true });
+      const { project_id, a, c } = await pair(b);
+      endTurn(c.proc);
+      const stateOf = async (id: string) =>
+        (await b.coordination.board(project_id)).chats.find((chat) => chat.session_id === id)
+          ?.state;
+      await vi.waitFor(async () => {
+        expect(await stateOf(c.id)).toBe("command_running");
+      });
+      a.proc.say({ type: "status", state: "working" });
+      expect(await stateOf(a.id)).toBe("working");
+    });
   });
 
   it("goes on when agents are told nothing, so the two can be compared", async () => {
