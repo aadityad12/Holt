@@ -213,9 +213,9 @@ export function NeedsYou({ pulls: { data, failed } }: { pulls: PullsState }) {
         </p>
       )}
       {mine.length > HOME_LIMIT || unknown > 0 ? (
-        <Link to="/picks/sent" className="btn-link">
-          See all pull requests
-        </Link>
+        <p className="pull-back">
+          <Link to="/picks/sent">See all pull requests</Link>
+        </p>
       ) : null}
     </section>
   );

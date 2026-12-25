@@ -396,7 +396,7 @@ describe("a chat begun for a pull request", () => {
       "/api/chat/attachments": () =>
         answer(200, {
           attachment: {
-            id: "att-0123456789abcdef0123456789abcdef",
+            id: "att_0123456789abcdef01234567",
             name: "pull-request-12.txt",
             size_bytes: 8,
             media_type: "text/plain",
@@ -433,7 +433,7 @@ describe("a chat begun for a pull request", () => {
         body: {
           message: "Draft it.",
           project_id: PROJECT.id,
-          attachment_ids: ["att-0123456789abcdef0123456789abcdef"],
+          attachment_ids: ["att_0123456789abcdef01234567"],
         },
       },
       { url: "/api/scout/pulls/chats", body: { key: "octo/widgets#12", session_id: CHAT } },

@@ -465,6 +465,12 @@ export async function seedAfterStart({
     clock,
     pushSession: async (label) => (await pushSignIn(label)).split(";", 1)[0]!,
   };
+  // The list first: it takes over those Scout knows, with the pick each one came from.
+  await api("GET", "/api/scout/pulls");
+  for (const { key } of seed.pulls) {
+    const link = `https://github.com/${key.replace("#", "/pull/")}`;
+    await api("POST", "/api/scout/pulls", { link });
+  }
   await seedApplier(apps);
   await seedInbox(apps);
   await seedUsage(apps);

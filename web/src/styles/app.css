@@ -1741,6 +1741,7 @@ button.page-tab {
     column-gap: 1.5rem;
   }
 
+  .picks-page:has(.pick-columns) > .page-tabs,
   .picks-page:has(.pick-columns) > .feed-notice,
   .picks-page > .pick-list:has(.pick-columns) > * {
     grid-column: 1 / -1;

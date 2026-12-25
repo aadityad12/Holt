@@ -40,6 +40,10 @@ const PAGES: [string, string][] = [
   ["/inbox", "Vector tiles at scale"],
   ["/dashboard", "Working now"],
   ["/picks", "Tiles at the antimeridian render with a seam"],
+  ["/picks/work", "ICS export drops the time zone"],
+  ["/picks/sent", "@hollis-wren asked for changes."],
+  ["/picks/merged", "Read the tile size from the style"],
+  ["/picks/pull/lumenfield/tilecraft/401", "the hash alone is enough"],
   ["/work", "Keep hot tiles in the cache"],
   ["/usage", "Cost per day"],
   ["/usage/limits", "Is the plan worth it?"],
@@ -110,4 +114,28 @@ test("another Host or Origin is refused", async ({ request }) => {
     data: { text: "from another page" },
   });
   expect(foreign.status()).toBe(403);
+});
+
+test("a pull request that waits leads from the home screen to a chat for the reply", async ({
+  page,
+}) => {
+  const errors = watchErrors(page);
+  await page.goto(demo.signInUrl);
+  await page
+    .getByRole("region", { name: "Needs you" })
+    .getByRole("link", { name: "Serve tiles with a strong ETag" })
+    .click();
+  await page.getByRole("button", { name: "Draft a reply in a chat" }).click();
+  await expect(page.getByRole("combobox", { name: "Project" })).toContainText("tilecraft");
+  await expect(page.getByText("pull-request-401.txt")).toBeVisible();
+  // It is the owner who sends it.
+  await expect(page.getByRole("textbox", { name: "Message" })).toHaveValue(/draft a short reply/);
+  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("link", { name: "Pull request #401" }).click();
+  await expect(page.getByText("Chats about it:")).toBeVisible();
+
+  await page.getByRole("button", { name: "Needs no answer" }).click();
+  await expect(page.getByText("The maintainer's turn")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Needs no answer" })).toHaveCount(0);
+  expect(errors).toEqual([]);
 });

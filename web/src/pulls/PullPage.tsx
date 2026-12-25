@@ -314,9 +314,11 @@ function PullView({
     <>
       <h1 className="page-title pull-title">{pull.title === "" ? pull.key : pull.title}</h1>
       <p className="item-row-meta">
-        <a className="meta-part" href={pull.url} target="_blank" rel="noopener noreferrer nofollow">
-          {pull.key} on GitHub
-        </a>
+        <span className="meta-part">
+          <a href={pull.url} target="_blank" rel="noopener noreferrer nofollow">
+            {pull.key} on GitHub
+          </a>
+        </span>
         <span className="meta-part">
           {pull.checked_at === null
             ? "Not checked yet"
@@ -475,10 +477,8 @@ export function PullPage(props: { onChanged: () => void; onUnauthorized: () => v
   const key = `${owner}/${repo}#${number}`;
   return (
     <section className="pull-page">
-      <p>
-        <Link to="/picks/sent" className="btn-link">
-          All sent pull requests
-        </Link>
+      <p className="pull-back">
+        <Link to="/picks/sent">All sent pull requests</Link>
       </p>
       {/* A page of its own for each: nothing carries over. */}
       <PullView key={key} pullKey={key} {...props} />

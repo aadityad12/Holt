@@ -282,6 +282,44 @@ const historyFile = z.strictObject({
   ),
 });
 
+const pullsFile = z.strictObject({
+  pull: z.array(
+    z.strictObject({
+      key: z.string(),
+      title: z.string(),
+      branch: z.string(),
+      committed: when,
+      /** Left out while it is open. */
+      merged: when.optional(),
+      failing: z.array(z.string()).default([]),
+      message: z
+        .array(
+          z.strictObject({
+            by: z.string(),
+            bot: z.boolean().default(false),
+            at: when,
+            body: z.string(),
+            verdict: z.enum(["approved", "changes", "comment"]).optional(),
+            /** Of a comment on the code: the file and the line in its new version. */
+            path: z.string().optional(),
+            line: z.number().int().positive().optional(),
+          }),
+        )
+        .default([]),
+      file: z
+        .array(
+          z.strictObject({
+            path: z.string(),
+            added: z.number().int().nonnegative(),
+            removed: z.number().int().nonnegative(),
+            patch: z.string(),
+          }),
+        )
+        .default([]),
+    }),
+  ),
+});
+
 export type SeedStep = z.infer<typeof step>;
 export type SeedTurn = z.infer<typeof turn>;
 export type SeedChat = z.infer<typeof chat>;
@@ -289,6 +327,7 @@ export type SeedReply = z.infer<typeof reply>;
 export type SeedChange = z.infer<typeof change>;
 export type SeedPick = z.infer<typeof pick>;
 export type SeedPicks = z.infer<typeof picksFile>;
+export type SeedPull = z.infer<typeof pullsFile>["pull"][number];
 export type SeedApplier = z.infer<typeof applierFile>;
 export type SeedDocuments = z.infer<typeof documentsFile>;
 export type SeedInbox = z.infer<typeof inboxFile>;
@@ -304,6 +343,7 @@ export interface Seed {
   chats: SeedChat[];
   replies: SeedReply[];
   picks: SeedPicks;
+  pulls: SeedPull[];
   applier: SeedApplier;
   documents: SeedDocuments;
   inbox: SeedInbox;
@@ -345,6 +385,7 @@ export function loadSeed(dir: string = SEED_DIR): Seed {
     chats: chats.chat,
     replies: chats.reply,
     picks: read(dir, "picks.toml", picksFile),
+    pulls: read(dir, "pulls.toml", pullsFile).pull,
     applier: read(dir, "applier.toml", applierFile),
     documents: read(dir, "documents.toml", documentsFile),
     inbox: read(dir, "inbox.toml", inboxFile),

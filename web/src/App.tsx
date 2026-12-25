@@ -423,8 +423,7 @@ function PicksPage({ pulls, children }: { pulls: PullsState; children: ReactNode
           Work
         </NavLink>
         <NavLink to="/picks/sent" className="page-tab">
-          Sent
-          {mine === 0 ? null : <span className="tab-count"> {mine} for you</span>}
+          Sent {mine === 0 ? null : <span className="tab-count">{mine} for you</span>}
         </NavLink>
         <NavLink to="/picks/merged" className="page-tab">
           Merged

@@ -30,6 +30,15 @@
   font: inherit;
 }
 
+.pull-back {
+  margin: 0 0 0.75rem;
+  font-size: var(--text-sm);
+}
+
+.pull-back a {
+  color: var(--accent);
+}
+
 .needs-you {
   display: grid;
   gap: 0.5rem;
@@ -197,4 +206,13 @@
 
 .pull-gone {
   margin-top: 0.75rem;
+}
+
+.tab-count {
+  margin-inline-start: 0.25rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--radius-m);
+  background: var(--amber-bg);
+  color: var(--amber);
+  font-size: var(--text-xs);
 }
