@@ -334,7 +334,9 @@ class VerifyBoundaryLatexTest(unittest.TestCase):
 
     GOOD = {"plain": "pass pages=1", "read": "fail line=2", "shell": "fail line=2", "probe": "pass"}
 
-    def run_check(self, installed: bool, answers: dict[str, str]) -> list[str]:
+    def run_check(self, installed: bool, answers: dict[str, str], present: tuple[str, ...] | None = None) -> list[str]:
+        files = ("/etc/systemd/system/holt-latex.socket", "/usr/local/libexec/holt/holt-latex-compile", "/usr/local/bin/holt-latex-check") if present is None else present
+        exists = "\n".join(f'    "test -e {path}") return 0 ;;' for path in files)
         text = VERIFY_BOUNDARY.read_text()
         block = text[text.index("# begin check_latex"):text.index("# end check_latex")]
         script = f"""
@@ -348,6 +350,7 @@ sudo() {{
     "systemctl is-active --quiet holt-latex.socket") return {0 if installed else 1} ;;
     "stat -c %a %U:%G /run/holt-latex/sock") echo "600 holt:holt" ;;
     "stat -c %F %a %U:%G "*) echo "regular file 755 root:root" ;;
+{exists}
     *) return 1 ;;
   esac
 }}
@@ -370,8 +373,8 @@ check_latex
         self.assertEqual(result.stderr, "")
         return result.stdout.splitlines()
 
-    def failures(self, answers: dict[str, str], installed: bool = True) -> list[str]:
-        return [line for line in self.run_check(installed, answers) if not line.startswith("PASS")]
+    def failures(self, answers: dict[str, str], installed: bool = True, present: tuple[str, ...] | None = None) -> list[str]:
+        return [line for line in self.run_check(installed, answers, present) if not line.startswith("PASS")]
 
     def test_a_good_box_passes(self) -> None:
         self.assertEqual(self.failures(self.GOOD), [])
@@ -394,6 +397,14 @@ check_latex
 
     def test_a_missing_compiler_fails(self) -> None:
         self.assertEqual(len(self.failures(self.GOOD, installed=False)), 1)
+
+    def test_a_compiler_left_out_on_purpose_is_skipped(self) -> None:
+        self.assertEqual(self.run_check(False, {}, present=()), ["SKIP  the LaTeX compiler is not installed"])
+
+    def test_any_part_of_it_left_means_it_is_checked(self) -> None:
+        for path in ("/etc/systemd/system/holt-latex.socket", "/usr/local/libexec/holt/holt-latex-compile", "/usr/local/bin/holt-latex-check"):
+            with self.subTest(path=path):
+                self.assertEqual(self.failures(self.GOOD, installed=False, present=(path,)), ["FAIL  the LaTeX compiler's socket is active"])
 
 
 class CheckCommandTest(unittest.TestCase):

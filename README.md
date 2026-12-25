@@ -76,9 +76,10 @@ In production the server listens only on a local Unix socket, and Tailscale sits
 
 ## Quick start
 
-1. Provision an Ubuntu 24.04 (or newer) machine (users, firewall, Tailscale, ntfy, guard hook, agent CLIs, and `deploy/verify-boundary.sh`) using [`deploy/README.md`](deploy/README.md).
-2. Configure, build, and start `holt.service` following [`docs/operations.md`](docs/operations.md#install).
-3. Pair devices and check Mac Dock and Android home-screen installs with [`docs/install-checklist.md`](docs/install-checklist.md).
+Installing is experimental. On an Ubuntu 24.04 (or newer) machine:
+
+1. Download a release, check it and run `deploy/install.sh`, as [`docs/install.md`](docs/install.md) says. [`docs/upgrade.md`](docs/upgrade.md) covers upgrades and backups, and [`docs/troubleshooting.md`](docs/troubleshooting.md) what can go wrong. To set Holt up from a checkout instead, see [`deploy/README.md`](deploy/README.md) and [`docs/operations.md`](docs/operations.md#install).
+2. Pair devices and check Mac Dock and Android home-screen installs with [`docs/install-checklist.md`](docs/install-checklist.md).
 
 ## Development
 

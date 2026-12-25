@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { lstatSync, statSync } from "node:fs";
+import { existsSync, lstatSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { randomInt } from "node:crypto";
 import { userInfo } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { createAudit, hasAuditTable, verifyAuditChain, type AuditFn } from "./audit.js";
+import { BACKUPS_KEPT, backupDatabase, restoreDatabase } from "./backup.js";
 import {
   ConfigError,
   EXIT_CONFIG,
@@ -51,6 +52,7 @@ import { scoutNotice } from "./scout/notice.js";
 import { hasScoutData } from "./scout/sync.js";
 import { migrate, schemaVersion } from "./migrate.js";
 import {
+  acquireSocketLock,
   assertDistinctSocketFiles,
   checkSocketLock,
   closeServer,
@@ -86,6 +88,8 @@ commands:
                  check the GitHub token scopes and ntfy (--send-test publishes)
   migrate        apply pending database migrations
   audit verify   check the audit log's hash chain, row by row
+  backup         copy the database into <data_dir>/backups and keep the newest ${BACKUPS_KEPT}
+  restore <file> replace the database with a backup (stop the service first)
   pair           print a one-time code that signs a browser in (valid 5 minutes)
   pair --scope usage:push --label <name>
                  print a one-time code for a device that may only upload usage counts
@@ -547,6 +551,96 @@ function runMigrate(io: CliIo): number {
     return 0;
   } finally {
     db.close();
+  }
+}
+
+/** The data directory, once the config, the user and the directory itself are right. */
+function usableDataDir(
+  io: CliIo,
+  command: string,
+): { dataDir: string; config: HoltConfig } | { exitCode: number } {
+  const loaded = loadConfigOrReport(io);
+  if ("exitCode" in loaded) {
+    return { exitCode: loaded.exitCode };
+  }
+  const dataDir = resolveDataDir(loaded.config.data_dir);
+  const wrongUser = wrongUserMessage(io, command, dataDir);
+  if (wrongUser !== undefined) {
+    io.stderr.write(`${wrongUser}\n`);
+    return { exitCode: 1 };
+  }
+  assertDataDirUsable(dataDir);
+  return { dataDir, config: loaded.config };
+}
+
+/**
+ * Prints the path of the new backup and nothing else, so a script can use it.
+ * It writes no audit row: the daily timer runs it, and a backup changes nothing.
+ */
+async function runBackup(io: CliIo): Promise<number> {
+  const usable = usableDataDir(io, "backup");
+  if ("exitCode" in usable) {
+    return usable.exitCode;
+  }
+  const path = await backupDatabase(usable.dataDir, (io.now ?? (() => new Date()))());
+  io.stdout.write(`${path}\n`);
+  return 0;
+}
+
+/**
+ * Holds the server's start-up lock while it replaces the database, so it can
+ * neither run against a running server nor let one start meanwhile. Without
+ * the socket's directory there is no server: systemd removes /run/holt when the
+ * service stops. Records `admin.restore` in the restored database.
+ */
+async function runRestore(io: CliIo, file: string): Promise<number> {
+  const usable = usableDataDir(io, "restore");
+  if ("exitCode" in usable) {
+    return usable.exitCode;
+  }
+  const { dataDir, config } = usable;
+  let lock;
+  if (existsSync(dirname(config.listen.web_socket))) {
+    try {
+      lock = acquireSocketLock(config.listen.web_socket);
+    } catch (error) {
+      io.stderr.write(
+        `holt-admin restore: ${redactText(errorText(error))}. ` +
+          "Stop it first: sudo systemctl stop holt\n",
+      );
+      return 1;
+    }
+  }
+  try {
+    const source = resolve(file);
+    const { previous } = await restoreDatabase(dataDir, source, (io.now ?? (() => new Date()))());
+    const db = openDatabase(dataDir, { fileMustExist: true });
+    try {
+      if (hasAuditTable(db)) {
+        cliAudit(
+          io,
+          db,
+        )({
+          actor: adminActor(io),
+          action: "admin.restore",
+          result: "ok",
+          detail: {
+            file: basename(source),
+            previous: previous === undefined ? null : basename(previous),
+            ...sudoUser(io),
+          },
+        });
+      }
+    } finally {
+      db.close();
+    }
+    io.stdout.write(`restored ${source}\n`);
+    if (previous !== undefined) {
+      io.stdout.write(`the database it replaced is in ${previous}\n`);
+    }
+    return 0;
+  } finally {
+    lock?.release();
   }
 }
 
@@ -1054,13 +1148,27 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
     return runWorkspacesAudit(io, dir);
   }
   let command:
-    "check" | "migrate" | "audit verify" | "credentials check" | "dispatch" | SignInCommand;
+    | "check"
+    | "migrate"
+    | "backup"
+    | "restore"
+    | "audit verify"
+    | "credentials check"
+    | "dispatch"
+    | SignInCommand;
   let revokeTarget = "";
+  let restoreFile = "";
   let pairGrant: PairingGrant | undefined;
   let dispatchArgs: DispatchArgs | undefined;
   let sendTest = false;
-  if ((first === "check" || first === "migrate" || first === "sessions") && rest.length === 0) {
+  if (
+    (first === "check" || first === "migrate" || first === "backup" || first === "sessions") &&
+    rest.length === 0
+  ) {
     command = first;
+  } else if (first === "restore" && rest.length === 1 && rest[0] !== undefined && rest[0] !== "") {
+    command = "restore";
+    restoreFile = rest[0];
   } else if (first === "pair" && (pairGrant = parsePairArgs(rest)) !== undefined) {
     command = "pair";
   } else if (first === "audit" && rest.length === 1 && rest[0] === "verify") {
@@ -1096,6 +1204,10 @@ export async function runCli(args: readonly string[], io: CliIo): Promise<number
         return await runCredentialsCheck(io, sendTest);
       case "migrate":
         return runMigrate(io);
+      case "backup":
+        return await runBackup(io);
+      case "restore":
+        return await runRestore(io, restoreFile);
       case "audit verify":
         return runAuditVerify(io);
       case "pair":

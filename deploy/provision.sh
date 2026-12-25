@@ -970,6 +970,11 @@ EOF
     systemctl enable holt-local.socket >/dev/null 2>&1
     changed
   fi
+  # install.sh and upgrade.sh start the socket together with holt, once the app
+  # and database are in place.
+  if [[ ${HOLT_LOCAL_SOCKET_START:-yes} == no ]]; then
+    return
+  fi
   if ! systemctl is-active --quiet holt-local.socket; then
     # systemd refuses to start a socket while its service runs, and Holt gets
     # the port only when it starts. Provisioning never stops Holt.
@@ -987,6 +992,11 @@ EOF
 # closed-off service for each document. Nothing runs while there is nothing to compile.
 step_latex() {
   local missing=() pkg name reload=0 restart=0
+  # Optional: only Applier's resumes need it (install.sh --no-latex sets this).
+  if [[ ${HOLT_LATEX:-yes} == no ]]; then
+    STATUS=skipped
+    return
+  fi
   for pkg in "${LATEX_PACKAGES[@]}"; do
     is_installed "$pkg" || missing+=("$pkg")
   done

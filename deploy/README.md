@@ -4,6 +4,16 @@ These scripts turn an Ubuntu 24.04 (or newer) box into a Holt host. They install
 the tools, create the two users that keep the agent away from your keys, and set
 up phone notifications.
 
+To install a release, use `install.sh` as [docs/install.md](../docs/install.md)
+says: it runs `provision.sh` and does the rest. This page is for a Holt set up
+from a checkout.
+
+- `install.sh`, `upgrade.sh` and `uninstall.sh` install, upgrade (with a backup
+  and a rollback) and remove a release ([docs/install.md](../docs/install.md),
+  [docs/upgrade.md](../docs/upgrade.md)). `install-common.sh` is what they share.
+- `provision.sh` skips the LaTeX compiler when run with `HOLT_LATEX=no`
+  (`install.sh --no-latex`).
+
 - `provision.sh` sets everything up. Run it as root. It is safe to run again:
   each step prints `changed`, `unchanged` or `skipped`.
 - `verify-boundary.sh` checks the result and prints PASS or FAIL per check.

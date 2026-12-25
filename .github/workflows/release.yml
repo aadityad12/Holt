@@ -1,0 +1,108 @@
+name: Release
+
+# A tag v<version> builds holt-<version>-linux-x64.tar.gz and its .sha256 and
+# publishes them as a GitHub release. A pull request that changes how the release
+# is built, and a manual run, build and check the same file and keep it as a
+# workflow artifact only, for 7 days. Nothing else publishes.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/build-release.sh"
+      - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the release file
+    # Ubuntu 24.04, the oldest system Holt runs on: the native modules built here
+    # must load there (scripts/build-release.sh checks).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+
+      - name: Build
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=
+          if [ "$REF_TYPE" = tag ]; then version=${REF_NAME#v}; fi
+          scripts/build-release.sh ${version:+"$version"}
+
+      # The packed app on its own: it migrates, starts, answers and backs up, with
+      # no checkout and no dev dependencies next to it. Every page but /healthz
+      # needs a Tailscale identity, which a runner has none of.
+      - name: Check the file
+        run: |
+          cd release
+          sha256sum --check --strict ./*.sha256
+          tar -xzf ./*.tar.gz -C "$RUNNER_TEMP"
+          app=$(echo "$RUNNER_TEMP"/holt-*-linux-x64)
+          test "v$(cat "$app/RELEASE")" = "v$(node -p "require('$app/server/package.json').version")"
+          test -x "$app/deploy/install.sh" && test -x "$app/deploy/upgrade.sh" && test -x "$app/deploy/uninstall.sh"
+          test ! -e "$app/deploy/tests" && test ! -e "$app/.git"
+          grep -q '<div id="root">' "$app/web/dist/index.html"
+          run=$RUNNER_TEMP/run && mkdir -p "$run/data" "$run/credentials"
+          printf 'public_origin = "https://holt.example.ts.net"\ndata_dir = "%s/data"\n[listen]\nweb_socket = "%s/web.sock"\nagent_socket = "%s/agent.sock"\n' \
+            "$run" "$run" "$run" >"$run/config.toml"
+          printf 'made-up\n' >"$run/credentials/ntfy-token"
+          export HOLT_CONFIG=$run/config.toml CREDENTIALS_DIRECTORY=$run/credentials
+          node "$app/server/dist/cli.js" migrate
+          node "$app/server/dist/index.js" &
+          server=$!
+          for _ in $(seq 50); do [ -S "$run/web.sock" ] && break; sleep 0.2; done
+          test "$(curl -fsS --unix-socket "$run/web.sock" http://localhost/healthz)" = '{"ok":true}'
+          kill "$server" && wait "$server"
+          backup=$(node "$app/server/dist/cli.js" backup)
+          test "$(stat -c %a "$backup")" = 600
+          node "$app/server/dist/cli.js" restore "$backup"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: holt-release
+          path: release/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # Only this job may write, and it runs nothing from the repository.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: holt-release
+          path: release
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=
+          case $TAG in *-*) prerelease=--prerelease ;; esac
+          gh release create "$TAG" release/* --verify-tag --title "Holt ${TAG#v}" $prerelease \
+            --notes "Install: docs/install.md. Check the download with sha256sum --check before you unpack it."
