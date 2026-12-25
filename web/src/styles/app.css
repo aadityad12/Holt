@@ -2057,10 +2057,147 @@ button.page-tab {
   font: inherit;
 }
 
+/* A phone: the list says which picks there are, and each one is read on a page of its own that
+   covers the list. The list stays where it was scrolled to. */
 @media (max-width: 640px) {
   .pick-task-kind select {
     min-height: 2.75rem;
     font-size: 1rem;
+  }
+
+  .pick-columns {
+    display: block;
+  }
+
+  .picks-page:has(.pick-pane:not([hidden]))
+    :is(.page-title, .feed-notice, .picks-model-bar, .pick-column) {
+    visibility: hidden;
+  }
+
+  .pick-column .row-list {
+    gap: 0;
+    margin-inline: -0.75rem;
+  }
+
+  .pick-column .feed-section-head {
+    padding: 0;
+  }
+
+  .pick-column .row-list > .pick-item {
+    padding: 0.75rem;
+    border-top: 1px solid var(--line);
+    border-radius: 0;
+  }
+
+  .pick-item .feed-card-title {
+    font-size: var(--text-read);
+    line-height: 1.35;
+  }
+
+  .pick-item .item-row-meta,
+  .pick-flag {
+    font-size: var(--text-sm);
+  }
+
+  .pick-pane {
+    position: fixed;
+    inset: 0 0 calc(3.8125rem + env(safe-area-inset-bottom));
+    z-index: 25;
+    max-height: none;
+    padding-top: env(safe-area-inset-top);
+    overscroll-behavior: contain;
+    border: 0;
+    border-radius: 0;
+  }
+
+  /* The bar under it gives way to the keyboard. */
+  .app-shell:has(.nav-rail--away) .pick-pane {
+    bottom: 0;
+  }
+
+  .pick-detail:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-height: 100%;
+    padding: 0 1rem;
+  }
+
+  .pick-back {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin-inline: -1rem;
+    padding: 0.25rem;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .pick-back button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding: 0 0.875rem 0 0.75rem;
+    border: 0;
+    border-radius: var(--radius-s);
+    background: none;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+  }
+
+  .pick-detail-title {
+    margin-top: 1rem;
+    font-size: var(--text-lg);
+  }
+
+  .pick-detail > .item-row-meta {
+    margin-bottom: 1rem;
+  }
+
+  .pick-detail > .item-row-notice {
+    margin-top: 0;
+    margin-bottom: 1rem;
+  }
+
+  .pick-detail .pick-briefing {
+    margin-block: 0.75rem 1rem;
+  }
+
+  /* What one decides here, under the thumb. */
+  .pick-detail > .pick-actions {
+    order: 1;
+    margin: auto -1rem 0;
+    padding: 0.5rem 0.75rem;
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .pick-detail > .pick-actions > * {
+    padding-inline: 0.625rem;
+  }
+
+  .pick-detail > .pick-actions > :is(.btn-primary, a) {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .pick-detail > .btn-quiet {
+    align-self: start;
+    margin-block: 0.75rem;
+  }
+
+  .pick-skip-buttons > button {
+    flex: 1;
+  }
+}
+
+/* With the keyboard open there is only room for what is typed. */
+@media (max-width: 640px) and (min-height: 560px) {
+  .pick-detail > .pick-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
   }
 }
 

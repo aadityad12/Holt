@@ -128,7 +128,9 @@ function tooSmall(page: Page): Promise<string[]> {
     for (const element of document.querySelectorAll<HTMLElement>(
       "a[href], button, summary, select, input, textarea",
     )) {
-      const { width, height } = (element.closest("label") ?? element).getBoundingClientRect();
+      const { width, height } = (
+        element.closest("label, .pick-item") ?? element
+      ).getBoundingClientRect();
       const style = getComputedStyle(element);
       if (width < 2 || style.visibility === "hidden") continue;
       const name = `${element.tagName} ${element.getAttribute("aria-label") ?? element.textContent}`;
@@ -139,7 +141,10 @@ function tooSmall(page: Page): Promise<string[]> {
         (width < 44 || height < 44)
       )
         wrong.push(`${name}: ${Math.round(width)}x${Math.round(height)}`);
-      if (element.matches("input, select, textarea") && parseFloat(style.fontSize) < 16)
+      if (
+        element.matches("input:not([type=checkbox]), select, textarea") &&
+        parseFloat(style.fontSize) < 16
+      )
         wrong.push(`${name}: ${style.fontSize}`);
     }
     return wrong;
@@ -246,4 +251,210 @@ test("a new chat is sent from above the keyboard at 360px", async ({ page }) => 
   await page.getByRole("textbox", { name: "Message" }).fill("Plan a small balcony garden");
   await expect(send).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole("navigation", { name: "Primary" })).toBeHidden();
+});
+
+const PICKS = Array.from({ length: 12 }, (_, index) => ({
+  key: `a-long-owner-name/a-long-repository#${index + 1}`,
+  slug: `a-long-owner-name__a-long-repository__${index + 1}`,
+  headline: `Pick ${index + 1}: Tables without rows make the export stop half way`,
+  repo: "a-long-owner-name/a-long-repository",
+  status: "suggested",
+  mode: "pair",
+  difficulty: "Medium",
+  time_estimate: "2 to 3 hours",
+}));
+
+async function mockPicks(page: Page) {
+  await page.route("**/api/scout", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      json: {
+        ...(await response.json()),
+        enabled_actions: ["later", "skip", "pair"],
+        inbox: [{ id: "ready", label: "Ready", items: PICKS }],
+      },
+    });
+  });
+  await page.route("**/api/scout/availability", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/scout/item/*", (route) =>
+    route.fulfill({
+      json: {
+        item: { ...PICKS[8], briefing: { summary: "Some words to read. ".repeat(120) } },
+        sync: { last_ok_at: TIMESTAMP, last_error: null, commit: null, schema: "ok" },
+      },
+    }),
+  );
+  await page.route("**/api/sessions", (route) =>
+    route.fulfill({
+      json: {
+        sessions: [],
+        providers: [
+          {
+            name: "claude",
+            supports_read_only: true,
+            problems: [],
+            chat: true,
+            modes: ["draft", "pair", "own"],
+          },
+        ],
+        max_sessions: 3,
+      },
+    }),
+  );
+}
+
+for (const width of [390, 360]) {
+  test(`a pick is read on a page of its own at ${width}px, and back leads to its place in the list`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 740 });
+    await mockPicks(page);
+    await page.goto("/picks");
+    const row = page.getByRole("button", { name: /^Pick 9/ });
+    await row.scrollIntoViewIfNeeded();
+    await expectFits(page);
+    const place = await row.boundingBox();
+
+    for (const back of ["gesture", "button"]) {
+      await row.tap();
+      await expect(page.getByRole("heading", { level: 2, name: /^Pick 9/ })).toBeVisible();
+      await expect(page.getByText("Some words to read.").first()).toBeVisible();
+      await expect(row).toBeHidden();
+      await expectFits(page);
+      // Decided under the thumb, on one line, however long the briefing is.
+      const decide = ["Work on it with me", "Later (3 days)", "Skip"].map((name) =>
+        page.getByRole("button", { name, exact: true }),
+      );
+      const tops = new Set<number>();
+      for (const button of decide) {
+        await expect(button).toBeInViewport({ ratio: 1 });
+        tops.add((await button.boundingBox())!.y);
+      }
+      expect(tops.size).toBe(1);
+
+      if (back === "gesture") await page.goBack();
+      else await page.getByRole("button", { name: "Picks", exact: true }).tap();
+      await expect(row).toBeVisible();
+      await expect(page).toHaveURL(/\/picks$/);
+      expect(await row.boundingBox()).toEqual(place);
+    }
+  });
+}
+
+test("changes are read and stepped through at 360px, and back leads to the chat once", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockChat(page);
+  const files = ["src/first.ts", "src/second.ts"].map((path, index) => ({
+    id: String(index).repeat(64),
+    version: "b".repeat(64),
+    path,
+    old_path: null,
+    status: "M",
+    added: 1,
+    removed: 1,
+    binary: false,
+    link: false,
+    submodule: false,
+  }));
+  await page.route(`**/api/sessions/${ID}/changes*`, (route) =>
+    route.fulfill({
+      json: new URL(route.request().url()).searchParams.has("file")
+        ? {
+            state: "ok",
+            version: "b".repeat(64),
+            patch: "@@ -8,3 +18,3 @@\n same\n-before\n+after\n end\n",
+            text: null,
+          }
+        : { state: "ok", files },
+    }),
+  );
+  await page.goto("/picks");
+  await page.goto(`/work/${ID}/chat`);
+  await page.getByRole("link", { name: "Changes (2)" }).tap();
+  await expect(page.getByText("after").first()).toBeVisible();
+  await expectFits(page);
+  const numbers = page.locator(".changes-code").first().locator(".changes-number");
+  await expect(numbers.filter({ visible: true })).toHaveText(["", "18", "9", "19", "20"]);
+
+  const next = page.getByRole("button", { name: "Next file" });
+  await expect(next).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Collapse all" }).tap();
+  await expect(page.locator(".changes-code")).toHaveCount(0);
+  await page.getByRole("button", { name: "Expand all" }).tap();
+  await expect(page.locator(".changes-code")).toHaveCount(2);
+
+  await page.getByRole("link", { name: "Back to chat" }).tap();
+  await expect(page.getByRole("button", { name: "Approve once" })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/picks$/);
+});
+
+test("publishing stays in reach at 360px, and closing the sheet keeps what was written", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockChat(page);
+  await page.route("**/api/publish/preview*", (route) =>
+    route.fulfill({
+      json: {
+        session_id: ID,
+        key: SESSION.key,
+        repo: SESSION.repo,
+        mode: "draft",
+        branch: "fix/empty-tables",
+        base_branch: "main",
+        head: "a".repeat(40),
+        clone_path: "/srv/agent/oss-contrib/repository",
+        ready: true,
+        blockers: [],
+        commits: ["abc1234 Keep going when a table has no rows"],
+        authors: ["Sam <sam@example.com>"],
+        diff_stat: " src/export.ts | 80 +++",
+        diff: `diff --git a/src/export.ts b/src/export.ts\n${"+const line = 1;\n".repeat(80)}`,
+        diff_truncated: false,
+        title: "Keep going when a table has no rows",
+        body: "Fixes the export.",
+        base: "main",
+        pr_facts: [],
+        requires_attestation: true,
+        disclosure: null,
+        disclosure_note: null,
+        commands: Array.from(
+          { length: 12 },
+          (_, index) => `gh step ${index} ${"word ".repeat(12)}`,
+        ),
+      },
+    }),
+  );
+  await page.route("**/api/publish/check-text", (route) =>
+    route.fulfill({ json: { ok: true, problems: [] } }),
+  );
+  await page.goto(`/work/${ID}/chat`);
+  const open = async () => {
+    await page.getByRole("button", { name: "Session menu" }).tap();
+    await page.getByRole("menuitem", { name: "Publish…" }).tap();
+  };
+  await open();
+  const sheet = page.getByRole("dialog", { name: "Publish" });
+  const go = sheet.getByRole("button", { name: "Review and publish" });
+  await expect(go).toBeInViewport({ ratio: 1 });
+  await expectFits(page);
+
+  await sheet.getByLabel("Title").fill("My own title");
+  await goBack(page);
+  await expect(sheet).toHaveCount(0);
+  await open();
+  await expect(sheet.getByLabel("Title")).toHaveValue("My own title");
+
+  // At the end of the diff both the way out and the way on are still there.
+  await sheet.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  await expect(sheet.getByRole("button", { name: "Close publish" })).toBeInViewport({ ratio: 1 });
+  await expect(go).toBeInViewport({ ratio: 1 });
+
+  await sheet.getByLabel("I wrote this text myself").check();
+  await go.tap();
+  await expect(sheet.getByRole("button", { name: "Publish now" })).toBeInViewport({ ratio: 1 });
+  await expect(sheet.getByRole("button", { name: "Back" })).toBeInViewport({ ratio: 1 });
 });

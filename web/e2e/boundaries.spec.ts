@@ -215,12 +215,11 @@ for (const width of [1280, 390]) {
     await useFixture(page, "hostile");
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/picks");
-    if (width === 390) {
-      await openRows(page);
-    } else {
-      // Every pick is read in turn, and stays in the page once it was.
-      await expect(page.locator(".pick-item-open").first()).toBeVisible();
-      for (const pick of await page.locator(".pick-item-open").all()) await pick.click();
+    // Every pick is read in turn, and stays in the page once it was.
+    await expect(page.locator(".pick-item-open").first()).toBeVisible();
+    for (const pick of await page.locator(".pick-item-open").all()) {
+      await pick.click();
+      if (width === 390) await page.getByRole("button", { name: "Picks", exact: true }).click();
     }
     // The list's own title, then the briefing it fetched.
     await expectInert(page, ["ready-title", "work-summary", "work-why", "work-risk"]);

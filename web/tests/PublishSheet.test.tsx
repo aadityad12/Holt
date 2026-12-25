@@ -102,6 +102,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  sessionStorage.clear();
 });
 
 describe("publish sheet: what will be sent", () => {
@@ -233,6 +234,41 @@ describe("publish sheet: the text", () => {
     fireEvent.change(screen.getByLabelText("Title"), { target: { value: "A better title" } });
     await settle();
     expect(server.checks.at(-1)?.["title"]).toBe("A better title");
+  });
+
+  const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+
+  it("keeps the owner's words when it is closed, until the agent writes others or they are sent", async () => {
+    const server = serve();
+    await open();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "My title" } });
+    fireEvent.change(screen.getByLabelText("Text"), { target: { value: `Mine. ${DISCLOSURE}` } });
+    cleanup();
+    await open();
+    expect([value("Title"), value("Text")]).toEqual(["My title", `Mine. ${DISCLOSURE}`]);
+
+    server.preview = () => answer(200, preview({ title: "The agent's second title" }));
+    cleanup();
+    await open();
+    expect(value("Title")).toBe("The agent's second title");
+
+    server.preview = () => answer(200, preview());
+    cleanup();
+    await open();
+    expect(value("Title")).toBe("My title");
+    fireEvent.click(button("Review and publish"));
+    fireEvent.click(button("Publish now"));
+    await screen.findByText("The pull request is open.");
+    cleanup();
+    await open();
+    expect(value("Title")).toBe("Guard the empty list");
+  });
+
+  it("starts from the agent's text when what was kept cannot be read", async () => {
+    sessionStorage.setItem(`holt:publish-draft:${ID}`, '{"title":7}');
+    serve();
+    await open();
+    expect(value("Title")).toBe("Guard the empty list");
   });
 
   it("shows what the check found and blocks publishing", async () => {
