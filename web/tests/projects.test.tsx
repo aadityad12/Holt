@@ -309,6 +309,12 @@ describe("chats by project in Work", () => {
               chat("loose"),
               chat("a", { ...inAlpha, separate_copy: true }),
               chat("w", { ...inAlpha, status: "waiting" }),
+              // Paused, and its process has ended: it waits, and does not run.
+              chat("p", {
+                ...inAlpha,
+                status: "ended",
+                paused: { reason: "time", at: CREATED },
+              }),
             ],
             providers: [],
             max_sessions: 3,
@@ -384,6 +390,19 @@ describe("a project's page", () => {
     expect(screen.queryByRole("region", { name: "Separate copies" })).toBeNull();
     // A running chat keeps the project from being removed.
     expect(screen.queryByRole("button", { name: /Remove/ })).toBeNull();
+  });
+
+  it("lists a paused chat once, whose process has ended", async () => {
+    serve({
+      "GET /api/projects": [200, { projects: PROJECTS }],
+      [`GET /api/projects/${ALPHA}/copies`]: [200, { copies: [] }],
+    });
+    const paused = { reason: "quota" as const, at: CREATED };
+    await open([ended, { ...ended, id: "p", title: "Chat p", end_reason: "paused", paused }]);
+    const rows = within(screen.getByRole("region", { name: "Chats" })).getAllByRole("heading", {
+      level: 3,
+    });
+    expect(rows.map((row) => row.textContent)).toEqual(["Chat p", "Chat e"]);
   });
 
   it("deletes a copy with unsaved work only after a second answer", async () => {

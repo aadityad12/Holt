@@ -170,7 +170,9 @@ export function WorkSessionsList({
           </h2>
           <div className="row-list">
             {projects.map((project) => {
-              const running = active.filter((session) => session.project?.id === project.id).length;
+              const running = active.filter(
+                (session) => session.project?.id === project.id && session.paused == null,
+              ).length;
               return (
                 <article key={project.id} className="card session-row">
                   <div className="session-row-main">
