@@ -583,6 +583,7 @@ it("keeps every run when the migration rebuilds their table", () => {
     "0029_chat_work.sql",
     "0030_unattended_work.sql",
     "0031_scout_pulls.sql",
+    "0032_applier_selection.sql",
   ]);
   expect(rows()).toEqual(before);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

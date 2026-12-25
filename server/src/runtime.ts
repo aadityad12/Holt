@@ -58,6 +58,7 @@ import {
 } from "./publish/inspect.js";
 import { createOwnerctlRunner, type OwnerctlRunner } from "./publish/runner.js";
 import { ProjectService } from "./projects/service.js";
+import { createPublicFetch, type PublicFetch } from "./public-fetch.js";
 import { PublishService, type PublishServiceOptions } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
@@ -191,6 +192,8 @@ export interface StartOptions {
   chatWork?: { spawn?: WorkSpawn; stop?: WorkStopFn; retryMs?: number };
   /** Compiles LaTeX. Defaults to the socket of holt-latex.socket; tests inject one. */
   latexCompiler?: LatexCompiler;
+  /** Reads a page on the web for a link the owner added. Tests inject one. */
+  publicFetch?: PublicFetch;
   /** Replaces the wait for an answer to a request for approval, in milliseconds. Tests only. */
   approvalTimeoutMs?: number;
   /** Replaces the PTY that attaches a terminal to a tmux session. Tests inject one. */
@@ -625,6 +628,7 @@ export async function startServer(
       db,
       sessions: documentSessions,
       latex: options.latexCompiler ?? createLatexCompiler(),
+      readPage: options.publicFetch ?? createPublicFetch(),
       audit,
     });
     const inbox = InboxService.open({ db, sessions: documentSessions, audit });

@@ -1,4 +1,5 @@
-import type { PDFDocumentProxy } from "pdfjs-dist";
+import type { PageViewport, PDFDocumentProxy } from "pdfjs-dist";
+import type { TextContent } from "pdfjs-dist/types/src/display/api.js";
 
 /**
  * pdf.js, from Holt's own origin and only when a PDF is first shown: it is about 1.8 MB, and
@@ -54,6 +55,19 @@ export function openPdf(data: Uint8Array): {
       close();
     },
   };
+}
+
+/** Lays the text of a page, unseen, over its picture. Answers an element for each piece. */
+export async function layText(
+  content: TextContent,
+  container: HTMLElement,
+  viewport: PageViewport,
+): Promise<readonly Element[]> {
+  if (library === undefined) return [];
+  const { TextLayer } = await library;
+  const layer = new TextLayer({ textContentSource: content, container, viewport });
+  await layer.render();
+  return layer.textDivs;
 }
 
 export type { PDFDocumentProxy };

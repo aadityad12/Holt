@@ -30,6 +30,7 @@ import { fakeClones, FakeSessionRunner, writeBriefing } from "../session-helpers
 import { FakePtyFactory } from "../terminal-helpers.js";
 import { FakeChatLauncher } from "../chat-helpers.js";
 import { FakeLatexCompiler } from "../latex-helpers.js";
+import { PublicFetchError, type PublicFetch } from "../../src/public-fetch.js";
 import { BOUNDARY_PROVIDERS } from "./providers.js";
 
 export const ORIGIN = "https://holt.example.ts.net";
@@ -77,6 +78,8 @@ export interface FullApp {
   chat: FakeChatLauncher;
   /** Stands in for the LaTeX compiler's socket. */
   latex: FakeLatexCompiler;
+  /** Stands in for the web when a link is read. By default nothing answers. */
+  publicFetch: ReturnType<typeof vi.fn<PublicFetch>>;
   clones: ReturnType<typeof fakeClones>;
   terminalPty: FakePtyFactory;
   ownerPty: FakePtyFactory;
@@ -205,6 +208,9 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
   const runner = new FakeSessionRunner();
   const chat = new FakeChatLauncher();
   const latex = new FakeLatexCompiler();
+  const publicFetch = vi.fn<PublicFetch>(async () => {
+    throw new PublicFetchError("unreachable");
+  });
   runner.transcriptDir = transcripts;
   const clones = fakeClones();
   const terminalPty = new FakePtyFactory();
@@ -247,6 +253,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     sessionRunner: runner,
     chatLauncher: chat,
     latexCompiler: latex,
+    publicFetch,
     ...(options.priceCatalog === undefined ? {} : { priceCatalog: options.priceCatalog }),
     ...(options.approvalTimeoutMs === undefined
       ? {}
@@ -304,6 +311,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     runner,
     chat,
     latex,
+    publicFetch,
     clones,
     terminalPty,
     ownerPty,

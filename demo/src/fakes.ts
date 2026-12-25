@@ -14,6 +14,7 @@ import { renderApplierPdf } from "../../server/src/applier/pdf.js";
 import type { WorkSpawn, WorkStopFn } from "../../server/src/chat/work.js";
 import type { FetchLike } from "../../server/src/credentials.js";
 import type { IdentityCheck } from "../../server/src/identity/identity.js";
+import { PublicFetchError, type PublicFetch } from "../../server/src/public-fetch.js";
 import type { ClonePreview, CloneInspector } from "../../server/src/publish/inspect.js";
 import type { OwnerctlRunner } from "../../server/src/publish/runner.js";
 import type { PublishServiceOptions } from "../../server/src/publish/service.js";
@@ -39,6 +40,11 @@ export const demoIdentity: IdentityCheck = {
 /** GitHub and ntfy. Nothing leaves the machine. */
 export const refuseFetch: FetchLike = async () => {
   throw new Error(NOTHING_SENT);
+};
+
+/** A job posting's page: no link is opened, so its role waits for the text to be pasted. */
+export const refusePage: PublicFetch = async () => {
+  throw new PublicFetchError("unreachable");
 };
 
 /** tmux, which the demo never starts: there are no terminal sessions. */

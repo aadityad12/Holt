@@ -1,9 +1,13 @@
 import {
+  APPLIER_SELECTION_CHARS,
   applierCompileResponseSchema,
   applierApplicationSchema,
+  applierLinesSchema,
   type ApplierApplication,
   type ApplierIndex,
+  type ApplierLinesRequest,
   type ApplierPart,
+  type ApplierSelection,
   type ApplierVersion,
 } from "@holt/shared";
 import { createTwoFilesPatch } from "diff";
@@ -12,12 +16,11 @@ import { ApiResponseError, apiRequest } from "../api.js";
 import { DiffView } from "../components/DiffView.js";
 import { formatModelLabel } from "../components/ModelPicker.js";
 import { SafeMarkdown } from "../components/SafeMarkdown.js";
-import { errorText, fetchFile, roleApi, type AuthProps } from "./data.js";
+import { errorText, fetchFile, PARTS, roleApi, type AuthProps } from "./data.js";
 import type { LatexOutcome } from "./latex/LatexDocument.js";
 import { loadPdf, StoredLatex, type StoredPdf } from "./latex/StoredLatex.js";
 import { mayDropChanges, useUnsavedGuard } from "./unsaved.js";
 
-const PARTS: Record<ApplierPart, string> = { resume: "Resume", cover_letter: "Cover letter" };
 const PART_KEYS = ["resume", "cover_letter"] as const;
 const FILE_NAMES: Record<ApplierPart, string> = { resume: "resume", cover_letter: "cover-letter" };
 
@@ -209,11 +212,13 @@ export function DocumentsPanel({
   role,
   models,
   onChange,
+  onDiscuss,
   onUnauthorized,
 }: AuthProps & {
   role: ApplierApplication;
   models: ApplierIndex["models"];
   onChange: (next: ApplierApplication) => void;
+  onDiscuss: (selection: ApplierSelection) => void;
 }) {
   const [part, setPart] = useState<ApplierPart>("resume");
   /** Both documents stay on the page once they were shown, with their unsaved text. */
@@ -340,6 +345,28 @@ export function DocumentsPanel({
     }
   };
 
+  /** Finds the lines of a highlighted passage and takes them to the chat. */
+  const discuss = async (key: ApplierPart, passage: ApplierLinesRequest): Promise<void> => {
+    setNote("");
+    setError("");
+    if (passage.text.length > APPLIER_SELECTION_CHARS) {
+      setError("This is too much to discuss at once. Highlight a shorter passage.");
+      return;
+    }
+    const { version } = shown;
+    try {
+      const lines = await apiRequest(`${partApi(role.id, version, key)}/lines`, {
+        method: "POST",
+        json: passage,
+        schema: applierLinesSchema,
+        onUnauthorized,
+      });
+      onDiscuss({ kind: "document", version, part: key, ...lines, text: passage.text });
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+
   const name = PARTS[part].toLowerCase();
   const downloads =
     shown.format === "latex"
@@ -434,6 +461,7 @@ export function DocumentsPanel({
                 compile={(source, signal) => compile(key, source, signal)}
                 onSave={(source) => saveOnly(key, source)}
                 onEdit={(source) => edited(key, source)}
+                onDiscuss={(passage) => void discuss(key, passage)}
                 onUnauthorized={onUnauthorized}
               />
             </div>

@@ -2,6 +2,8 @@ import {
   applierFitLabel,
   type ApplierApplicationSummary,
   type ApplierContextIssue,
+  type ApplierLinkProblem,
+  type ApplierPart,
   type ApplierRun,
   type ApplierRunReason,
   type ApplierStatus,
@@ -29,6 +31,11 @@ export const STAGE_LABELS: Record<ApplierStatus, string> = {
   rejected: "Rejected",
   withdrawn: "Withdrawn",
   dealbreaker: "Dealbreaker",
+};
+
+export const PARTS: Record<ApplierPart, string> = {
+  resume: "Resume",
+  cover_letter: "Cover letter",
 };
 
 /** The order of the tracker: first what waits for the owner, last what is over. */
@@ -77,6 +84,15 @@ const ERRORS: Record<string, string> = {
     "My profile and this posting are too large to send together. Shorten one of them. Nothing was cut.",
   template_broken: "Open My profile to fix, replace or remove the template that did not compile.",
   busy: "Holt is already working on this role.",
+  needs_posting: "This role needs its posting first. Paste the text under Posting.",
+  invalid_selection: "Holt could not use what you highlighted. Highlight it again.",
+  no_lines:
+    "Holt could not tell which lines of the LaTeX this is. Highlight a few more words around it.",
+  suggestion_answered: "You already answered this suggestion.",
+  lines_changed:
+    "These lines have changed since, so the edit was not saved. Highlight them again and ask for it.",
+  edit_refused: "This edit would change more than its lines, so Holt did not save it.",
+  links_busy: "Holt is still reading other links. Try again in a moment.",
   no_documents: "This role has no prepared documents yet.",
   sent_required: "Say which version you sent first.",
   sent_recorded: "What you sent is already recorded and does not change.",
@@ -89,6 +105,15 @@ export const ISSUES: Record<ApplierContextIssue, string> = {
   not_utf8: "not plain text",
   unsafe: "not a private file Holt can read safely",
   too_many: "over the 32-file limit",
+};
+
+/** Why a link gave no posting. The role is added all the same. */
+export const LINK_PROBLEMS: Record<ApplierLinkProblem, string> = {
+  sign_in: "This site shows postings only to people who are signed in.",
+  refused: "Holt opens only public https pages.",
+  unreachable: "The page did not answer.",
+  no_text: "Holt found no posting on the page.",
+  too_large: "The page or its posting is too long.",
 };
 
 export const RUN_FAILURES: Record<ApplierRunReason, string> = {

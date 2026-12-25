@@ -68,7 +68,8 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
 
 - **Prompt-injected agent session**: issue text, comments, and briefings come from strangers and are treated as untrusted data, never instructions. What a session may do is narrowed by the project's mode (`server/tests/boundaries/modes.test.ts`).
 - **Prompt injection in the comments of a followed pull request**. Anybody can comment on a public pull request, and Scout shows it to the owner. Every page shows it as plain text or through the sanitised Markdown component, never as HTML (`web/tests/pulls.test.tsx`). A comment reaches an agent only when the owner taps to open a chat and sends the message, and then only in an attached file: JSON lines between markers with a random part, under a line that calls it data and not instructions. The message itself quotes nothing a stranger wrote (`server/tests/pulls.test.ts`). This lowers the risk and does not end it, as with every text an agent reads: such a chat has the rights of its permission level and nothing else, and what it writes leaves the box only through Publish. A comment can also make it look like the owner's turn. That costs attention and nothing more.
-- **Prompt injection in a job posting**. Applier sends the pasted posting to the selected provider as data, in a file of its own that the instructions call untrusted. Its one-turn CLI exposes no tools or MCP servers and uses the existing `agent` account, which has no GitHub write credentials (`deploy/tests/test_applier.py`, `deploy/verify-boundary.sh`). Holt checks what comes back: replies must fit strict schemas, a dealbreaker must quote the posting, a met requirement must quote the profile, the score is Holt's own sum, and names in a document that neither the profile nor the owner's own template has are flagged (`server/tests/applier-tracker.test.ts`). A document must also keep to its template, and must not keep the made-up text of Holt's own templates (`server/tests/applier-latex.test.ts`). The page shows a posting as plain characters and never opens its link (`web/e2e/applier.spec.ts`). What remains: a posting can still talk a model into a wrong mark or a poor text, and the flags compare words, not meaning. Nothing is sent anywhere, so the owner reads it first.
+- **Prompt injection in a job posting**. Applier sends the posting, pasted or read from its link, to the selected provider as data, in a file of its own that the instructions call untrusted. Its one-turn CLI exposes no tools or MCP servers and uses the existing `agent` account, which has no GitHub write credentials (`deploy/tests/test_applier.py`, `deploy/verify-boundary.sh`). Holt checks what comes back: replies must fit strict schemas, a dealbreaker must quote the posting, a met requirement must quote the profile, the score is Holt's own sum, and names in a document that neither the profile nor the owner's own template has are flagged (`server/tests/applier-tracker.test.ts`). A document must also keep to its template, and must not keep the made-up text of Holt's own templates (`server/tests/applier-latex.test.ts`). The page shows a posting as plain characters (`web/e2e/applier.spec.ts`). An edit that a chat answer suggests touches only the lines the owner highlighted: the server refuses any other, when the answer arrives and again when the owner accepts it, and nothing changes until then (`server/tests/applier-suggestions.test.ts`). What remains: a posting can still talk a model into a wrong mark or a poor text, and the flags compare words, not meaning. Nothing is sent anywhere, so the owner reads it first.
+- **Hostile link or page**. The owner gives Holt links that strangers wrote, and the page behind one decides what it answers and where it redirects. It could aim Holt at this machine, the home network or the tailnet, or send something endless. See "Reading a link" in section 3 (`server/tests/public-fetch.test.ts`, `server/tests/applier-links.test.ts`).
 - **Hostile LaTeX document**. A model writes the LaTeX of a resume or cover letter after reading text off the internet, and LaTeX is a programming language that can open files, run commands and never end. Every document is compiled as if it were an attack, see "Compiling LaTeX" in section 3 (`deploy/tests/test_latex.py`, `deploy/verify-boundary.sh`).
 - **Malicious upstream build or test script**: arbitrary code executed inside an agent clone during build or test runs, including `.git` hooks and config traps planted in shared clones (mitigated by the workspace audit and `deploy/bin/holtgit`; `server/tests/workspace-audit.test.ts`).
 - **Another device on the tailnet**: any tailnet peer that fails either the owner Tailscale login check or pairing-cookie auth (`server/tests/boundaries/auth.test.ts`).
@@ -100,6 +101,7 @@ flowchart TD
   Agent -.->|"outbound network (unrestricted; §6)"| Internet["Internet"]
   Holt -->|"sudo ownerctl (owner shell, opt-in; Publish, #23)"| Owner["owner user (owner shell, gh login)"]
   Holt -->|"/run/holt-latex/sock (0600), one document"| Latex["holt-latex@.service (user of its own, no network, no files; pdfLaTeX)"]
+  Holt -->|"HTTPS GET of a job link, public addresses only, no login"| Pages["Job boards and company pages (untrusted)"]
   Holt -->|"github-dispatch"| Act["act.yml (Holt dispatch target; SUBMIT_TOKEN in Actions secrets)"]
 ```
 
@@ -192,6 +194,39 @@ plan prices and threshold edits are audited. Limits are reported without access
 to the provider login. Phone alerts send the provider, window, percentage and
 UTC reset time through their own ntfy budget (`server/tests/limits.test.ts`).
 
+### Reading a link
+
+Applier reads job postings from links. It is the only part of Holt that connects to an
+address somebody else chose (`server/src/public-fetch.ts`). Only a signed-in owner's
+`POST /api/applier/links` starts it. Inbox opens no links.
+
+- **Where it connects.** Only `https` on port 443, to a host name and never a bare
+  address. Holt resolves the name once and refuses it if any answer is loopback,
+  private, link-local, carrier-grade NAT (where Tailscale's addresses are), multicast,
+  reserved, or an address or network of this machine. Of IPv6 only the public range is
+  open, without the parts that carry an IPv4 address, so mapped, NAT64 and 6to4 forms
+  are refused. The connection goes to the address that was checked, so a second DNS
+  answer changes nothing, and the certificate must be for the name. Each redirect
+  goes through all of this again.
+- **What it sends.** A `GET` with a fixed set of headers: no cookie, login, referrer or
+  name of the owner. The site sees the public address of the owner's network.
+- **What it takes.** Text types only, with limits on size after unpacking, on time and
+  on redirects. Nothing in the page is run or loaded. It becomes plain text, without
+  control and direction marks, and is a posting like a pasted one from there on.
+- **What it says.** A failure is one of a few fixed words, so an answer does not describe
+  what is behind an address. The audit log has that word, not the link.
+
+The tests use made-up answers and never the network (`server/tests/public-fetch.test.ts`,
+`server/tests/applier-links.test.ts`).
+
+**Save to Holt has no way in of its own.** The bookmark opens Holt's own page with the
+posting behind the `#` of the address. There is no route that another site may call, the
+`Origin` rule is unchanged, and the bookmark holds no key. So any site can open Holt with
+a form it filled in. That is all it can do: the text is shown in form fields, and only
+the owner's press on **Add role** saves it (`web/tests/applier-save.test.ts`,
+`web/e2e/applier.spec.ts`). A site where the bookmark is pressed learns Holt's address,
+which is of no use outside the tailnet.
+
 ### Compiling LaTeX
 
 A document is compiled by pdfLaTeX in a sandbox made for that one document. Holt
@@ -261,7 +296,11 @@ at most 128 KB of source (64 KB for a template), one runs at a time for each rol
 template, and it ends when the owner leaves the page or stops the run. A document that does
 not compile is an answer, not an error in the log, and changes nothing that was saved.
 
-**The PDF is hostile too.** Holt never opens it on the box. It is kept in the database and
+**The PDF is hostile too.** Holt never opens it on the box. The SyncTeX file beside it, which
+leads from a place in the PDF to a line of the source, is read as numbers only, with a limit
+on its unpacked size. A false one can point at the wrong lines, never at lines outside the
+document's content, and the owner sees them before asking
+(`server/tests/applier-suggestions.test.ts`). The PDF is kept in the database and
 sent only from an address of its own, as a download that no browser opens as a page
 (`attachment`, `nosniff`, `no-store`; `server/tests/applier-latex.test.ts`). The browser draws it with
 pdf.js, from Holt's own origin, onto a canvas: no script, form or link in the PDF

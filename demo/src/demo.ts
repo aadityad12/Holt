@@ -31,6 +31,7 @@ import {
   demoSessionRunner,
   emptyUsageReader,
   refuseFetch,
+  refusePage,
   refusePty,
 } from "./fakes.js";
 import { startDemoListener, type DemoListener } from "./listener.js";
@@ -143,6 +144,7 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
       chatLauncher: new ScriptedChatLauncher(files.scripts, options.pace ?? DEMO_PACE),
       chatWork: chatWork.chatWork,
       latexCompiler: demoLatex,
+      publicFetch: refusePage,
       ptyFactory: refusePty,
       ownerPtyFactory: refusePty,
       cloneInspector: demoCloneInspector(files.preview),
