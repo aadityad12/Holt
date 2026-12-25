@@ -106,7 +106,20 @@ for (const theme of ["light", "dark"] as const) {
     await serve(page, {
       "GET /api/arena/tasks": { tasks },
       "GET /api/arena/recipes": { recipes },
-      "GET /api/arena/matches": { matches: [summary(played), summary(running)] },
+      "GET /api/arena/matches": {
+        matches: [summary(played), summary(running)],
+        waiting: [
+          {
+            id: "match-00000000000000aa",
+            task_id: tasks[0]!.id,
+            setup_count: 2,
+            repeats: 3,
+            created_at: new Date().toISOString(),
+            reason: "no_estimate",
+          },
+        ],
+        leftover: true,
+      },
       [`GET /api/arena/matches/${played.id}`]: { match: played },
       [`GET /api/arena/matches/${running.id}`]: { match: running },
       "GET /api/arena/results": results,
@@ -116,6 +129,7 @@ for (const theme of ["light", "dark"] as const) {
     await page.goto("/arena");
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await expect(page.getByRole("region", { name: "Results chart" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Waiting for left over quota" })).toBeVisible();
     await page.getByText("All numbers").click();
     await expectSafe(page, ["task", "setup"]);
 

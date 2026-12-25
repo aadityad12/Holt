@@ -84,11 +84,11 @@ it("shows what waits, where the next job runs, and the last choices with their r
   expect(within(panel).getByText("None waiting. The next one uses orchard")).toBeTruthy();
   expect(within(panel).getByText("2 waiting for quota that is left over")).toBeTruthy();
   expect(
-    within(panel).getByText("Applier, Prepare all waits: every subscription it may use is full."),
+    within(panel).getByText("A role in Prepare all waits: every subscription it may use is full."),
   ).toBeTruthy();
   expect(
     within(panel).getByText(
-      "Inbox summaries started on orchard: no recent reading, so none was used.",
+      "An Inbox summary started on orchard: no recent reading, so none was used.",
     ),
   ).toBeTruthy();
   expect(within(panel).getByText(new RegExp("91% used .read 4 min ago."))).toBeTruthy();

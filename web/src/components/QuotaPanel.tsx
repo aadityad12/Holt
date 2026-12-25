@@ -18,10 +18,11 @@ const JOBS: Record<QuotaApp, string> = {
   applier: "Applier, Prepare all",
   inbox: "Inbox summaries",
 };
-const DECIDED: Record<QuotaDecision["app"], string> = {
-  ...JOBS,
-  arena: "Arena match",
-  chat: "Chat you left",
+const ONE_JOB: Record<QuotaDecision["app"], string> = {
+  applier: "A role in Prepare all",
+  inbox: "An Inbox summary",
+  arena: "An Arena match",
+  chat: "A chat you left",
 };
 const REASONS: Record<QuotaDecision["reason"], string> = {
   under: "there is room",
@@ -58,7 +59,7 @@ function decisionText({ app, outcome, provider, reason }: QuotaDecision): string
         : provider === null
           ? "started"
           : `started on ${provider}`;
-  return `${DECIDED[app]} ${what}: ${reason === "all_over" && outcome === "start" ? "all are full, and you let it run" : REASONS[reason]}.`;
+  return `${ONE_JOB[app]} ${what}: ${reason === "all_over" && outcome === "start" ? "all are full, and you let it run" : REASONS[reason]}.`;
 }
 
 function RulesForm({
@@ -224,8 +225,8 @@ export function QuotaPanel({ now, onUnauthorized }: { now: number; onUnauthorize
                 <p className="usage-note">No choice yet.</p>
               ) : (
                 <ul>
-                  {data.decisions.map((decision) => (
-                    <li key={`${decision.at} ${decision.app}`}>
+                  {data.decisions.map((decision, at) => (
+                    <li key={at}>
                       {decisionText(decision)}
                       <span className="usage-note quota-readings">
                         {relativeTime(decision.at)}. {decision.readings}

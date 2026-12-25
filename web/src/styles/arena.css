@@ -578,3 +578,8 @@ dd .arena-note,
     grid-area: 1 / 1;
   }
 }
+
+/* The results follow it in a card of their own. */
+.arena-waiting {
+  margin-bottom: 1.5rem;
+}

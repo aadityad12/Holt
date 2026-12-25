@@ -152,6 +152,12 @@ function Confirm({
           {error}
         </p>
       )}
+      {onWait === undefined ? null : (
+        <p className="arena-note">
+          Left over means: a limit resets soon, and by earlier runs this match fits and ends before
+          that.
+        </p>
+      )}
       <div className="arena-actions">
         <button
           type="button"
@@ -170,12 +176,6 @@ function Confirm({
           Change
         </button>
       </div>
-      {onWait === undefined ? null : (
-        <p className="arena-note">
-          Left over means: a limit resets soon, and by earlier runs this match fits and ends before
-          that.
-        </p>
-      )}
     </section>
   );
 }

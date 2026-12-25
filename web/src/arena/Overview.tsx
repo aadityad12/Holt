@@ -120,7 +120,7 @@ function WaitingMatches({
       .finally(() => setBusy(false));
   };
   return (
-    <section className="feed-section" aria-labelledby="arena-waiting">
+    <section className="feed-section arena-waiting" aria-labelledby="arena-waiting">
       <div className="feed-section-head">
         <h2 id="arena-waiting" className="feed-section-title">
           Waiting for left over quota

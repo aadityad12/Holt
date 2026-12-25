@@ -104,8 +104,8 @@ describe("the choice of a subscription", () => {
         provider: "orchard",
         reason: "under",
         readings:
-          "Claude Code: 5-hour 79% used (read 0 min ago), weekly 40% used (read 0 min ago); " +
-          "Codex: 5-hour 10% used (read 0 min ago), no weekly reading",
+          "Claude Code: 5-hour 79% used (read just now), weekly 40% used (read just now); " +
+          "Codex: 5-hour 10% used (read just now), no weekly reading",
       },
       {
         target: "job-2",
@@ -114,7 +114,7 @@ describe("the choice of a subscription", () => {
         provider: "quarry",
         reason: "under",
         readings:
-          "Claude Code: 5-hour 79% used (read 3 min ago), weekly 80% used (read 0 min ago); " +
+          "Claude Code: 5-hour 79% used (read 3 min ago), weekly 80% used (read just now); " +
           "Codex: 5-hour 10% used (read 3 min ago), no weekly reading",
       },
     ]);

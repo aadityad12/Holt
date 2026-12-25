@@ -25,7 +25,7 @@ import { isFresh, latestLimit, type LimitSnapshot } from "./store.js";
 
 /** The last of a window that is never planned for: a reading is a few minutes behind. */
 const NEVER_PLANNED_PERCENT = 5;
-const DECISIONS_SHOWN = 8;
+const DECISIONS_SHOWN = 5;
 /** Keeps the record under what the audit log takes. */
 const READINGS_MAX_CHARS = 500;
 const HOUR_MS = 3_600_000;
@@ -393,7 +393,8 @@ export class QuotaSaver {
     if (reading.resets_at * 1000 <= this.now()) return `${name} window reset since its reading`;
     if (!isFresh(reading, this.now())) return `${name} reading too old to use`;
     const minutes = Math.floor((this.now() - reading.observed_at) / 60_000);
-    return `${name} ${Math.round(reading.used_percent)}% used (read ${minutes} min ago)`;
+    const age = minutes === 0 ? "just now" : `${minutes} min ago`;
+    return `${name} ${Math.round(reading.used_percent)}% used (read ${age})`;
   }
 
   view(): QuotaResponse {
