@@ -1,7 +1,7 @@
 # Example Holt config. On the mini PC this lives at /etc/holt/config.toml
 # (root:holt, mode 0640). Unknown keys are an error.
 
-# The exact origin browsers use to reach Holt: https, no path, no trailing slash.
+# The exact tailnet origin browsers use: https, no path, no trailing slash.
 public_origin = "https://holt.example.ts.net"
 
 # OSS Scout's own web page, where a pick can be submitted by hand, for example
@@ -22,6 +22,12 @@ dev_tcp = ""
 
 [owner]
 tailscale_login = "" # used by the sign-in issue
+
+[local_browser]
+# https://holt.internal:844 on this computer. Uses publish.unix_user, or
+# owner_shell.unix_user if Publish has no user set. See docs/operations.md
+# for the systemd socket, local certificate and pairing setup.
+enabled = false
 
 [ntfy]
 # The server on this box. The phone uses the tailnet URL instead (deploy/README.md).

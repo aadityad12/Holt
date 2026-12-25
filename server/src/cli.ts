@@ -10,12 +10,14 @@ import {
   ConfigError,
   EXIT_CONFIG,
   formatConfigProblems,
+  LOCAL_BROWSER_ORIGIN,
   loadConfig,
   missingScoutKeys,
   resolveConfigPath,
   scoutSource,
   type HoltConfig,
 } from "./config.js";
+import { checkLocalBrowser } from "./local-browser.js";
 import { formatPairingCode } from "./auth/codes.js";
 import {
   checkCredentials,
@@ -448,6 +450,14 @@ async function runCheck(io: CliIo): Promise<number> {
   const results: CheckResult[] = [
     { status: "PASS", name: "config", detail: `${configPath} is valid` },
   ];
+  if (config.local_browser.enabled) {
+    try {
+      checkLocalBrowser(config);
+      results.push({ status: "PASS", name: "local_browser", detail: LOCAL_BROWSER_ORIGIN });
+    } catch (error) {
+      results.push({ status: "FAIL", name: "local_browser", detail: errorText(error) });
+    }
+  }
   let usableDir: string | undefined;
   try {
     const dataDir = resolveDataDir(config.data_dir);
@@ -741,7 +751,10 @@ function runPair(io: CliIo, grant: PairingGrant): number {
         (grant.scope === "usage:push"
           ? `It pairs a device named "${grant.deviceLabel}" that may only upload usage counts.\n` +
             `On that device run: holt usage pair ${config.public_origin}/pair ${code}\n`
-          : `Open ${config.public_origin}/pair on the device and enter the code.\n`),
+          : `Open ${config.public_origin}/pair on the device and enter the code.\n` +
+            (config.local_browser.enabled
+              ? `On this computer, open ${LOCAL_BROWSER_ORIGIN}/pair instead.\n`
+              : "")),
     );
     return 0;
   } finally {

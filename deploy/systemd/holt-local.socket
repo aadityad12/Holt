@@ -1,0 +1,13 @@
+[Unit]
+Description=Holt local browser sockets
+Documentation=https://github.com/aadityad12/Holt
+
+[Socket]
+ListenStream=127.0.0.1:844
+ListenStream=[::1]:844
+BindIPv6Only=ipv6-only
+Service=holt.service
+FileDescriptorName=holt-local
+
+[Install]
+WantedBy=sockets.target

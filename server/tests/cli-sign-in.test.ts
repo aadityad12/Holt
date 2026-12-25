@@ -88,6 +88,21 @@ async function pairWith(app: HoltApp, code: string, label = "phone") {
 const PRINTED_CODE = /^ {4}([0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4})$/m;
 
 describe("holt-admin pair", () => {
+  it("prints the local pairing address only for full device pairing when enabled", async () => {
+    const { root, env } = prepared();
+    writeFileSync(
+      join(root, "config.toml"),
+      `${toml(root)}\n[publish]\nunix_user = "owner"\n[local_browser]\nenabled = true\n`,
+    );
+    const local = await run(["pair"], env);
+    expect(local.code).toBe(0);
+    expect(local.stdout).toContain("https://holt.internal:844/pair");
+    expect(local.stdout).toContain(`${ORIGIN}/pair`);
+    const usage = await run(["pair", "--scope", "usage:push", "--label", "laptop"], env);
+    expect(usage.code).toBe(0);
+    expect(usage.stdout).not.toContain("holt.internal");
+  });
+
   it("prints a grouped code once and the pairing URL, and stores only its digest", async () => {
     const { root, env } = prepared();
     const result = await run(["pair"], env);

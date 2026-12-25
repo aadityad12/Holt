@@ -59,6 +59,15 @@ HOLT_HOOK=/usr/local/libexec/holt/holt-hook
 
 # The owner shell (#17) is set up only when config.toml turns it on.
 HOLT_CONFIG=/etc/holt/config.toml
+LOCAL_SOCKET_UNIT=/etc/systemd/system/holt-local.socket
+LOCAL_BROWSER_DIR=/etc/holt/local-browser
+HOSTS_FILE=/etc/hosts
+UNPRIVILEGED_PORT_START=/proc/sys/net/ipv4/ip_unprivileged_port_start
+# The two lines step_local_browser adds to $HOSTS_FILE and takes out again.
+LOCAL_BROWSER_HOSTS=(
+  "127.0.0.1 holt.internal # added by Holt's provision.sh"
+  "::1 holt.internal # added by Holt's provision.sh"
+)
 OWNER_SOCKET_DIR=/srv/holt/owner-tmux
 OWNER_SHELL_UNIT=/etc/systemd/system/holt-owner-shell.service
 OWNER_SHELL_SUDOERS=/etc/sudoers.d/holt-ownerctl
@@ -832,6 +841,147 @@ step_holt_service() {
   ensure_file "$SCRIPT_DIR/bin/holt-askpass" /usr/local/libexec/holt/holt-askpass root holt 0750
 }
 
+# Create one browser trust anchor for this machine. Only the leaf key is kept.
+mint_local_browser_certificate() (
+  local stage
+  stage=$(mktemp -d "$(dirname -- "$LOCAL_BROWSER_DIR")/.local-browser.XXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  umask 077
+  openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -days 3650 -subj '/CN=Holt local browser CA' \
+    -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+    -addext 'keyUsage=critical,keyCertSign' \
+    -addext 'nameConstraints=critical,permitted;DNS:holt.internal' \
+    -keyout "$stage/ca.key" -out "$stage/ca.crt"
+  openssl req -new -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -subj '/CN=holt.internal' -keyout "$stage/server.key" -out "$stage/server.csr"
+  cat >"$stage/server.ext" <<'EOF'
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:holt.internal
+EOF
+  openssl x509 -req -in "$stage/server.csr" -CA "$stage/ca.crt" -CAkey "$stage/ca.key" \
+    -days 3650 -extfile "$stage/server.ext" -out "$stage/server.crt"
+  rm -- "$stage/ca.key" "$stage/server.csr" "$stage/server.ext"
+  chgrp holt "$stage" "$stage/server.key" "$stage/server.crt"
+  chmod 0750 "$stage"
+  chmod 0640 "$stage/server.key" "$stage/server.crt"
+  chmod 0644 "$stage/ca.crt"
+  mv -T -- "$stage" "$LOCAL_BROWSER_DIR"
+)
+
+# Prints each address other than loopback that $HOSTS_FILE gives holt.internal.
+foreign_local_browser_hosts() {
+  awk '{
+    sub(/#.*/, "")
+    for (i = 2; i <= NF; i++)
+      if (tolower($i) == "holt.internal" && $1 != "127.0.0.1" && $1 != "::1") print $1
+  }' "$HOSTS_FILE"
+}
+
+# Points holt.internal at loopback in $HOSTS_FILE, adding only the lines missing.
+ensure_local_browser_hosts() {
+  local foreign line address
+  refuse_symlink "$HOSTS_FILE"
+  foreign=$(foreign_local_browser_hosts)
+  if [[ -n $foreign ]]; then
+    die "$HOSTS_FILE already points holt.internal to $(paste -sd ' ' <<<"$foreign"). Remove that line, then run this again."
+  fi
+  for line in "${LOCAL_BROWSER_HOSTS[@]}"; do
+    address=${line%% *}
+    if ! awk -v address="$address" '{
+      sub(/#.*/, "")
+      if ($1 == address) for (i = 2; i <= NF; i++) if (tolower($i) == "holt.internal") found = 1
+    } END { exit !found }' "$HOSTS_FILE"; then
+      # A last line without a newline would otherwise run into this one.
+      [[ ! -s $HOSTS_FILE || -z $(tail -c 1 "$HOSTS_FILE") ]] || echo >>"$HOSTS_FILE"
+      printf '%s\n' "$line" >>"$HOSTS_FILE"
+      changed
+    fi
+  done
+}
+
+# Takes out the lines ensure_local_browser_hosts added, and nothing else.
+remove_local_browser_hosts() {
+  local kept
+  [[ -f $HOSTS_FILE ]] || return 0
+  refuse_symlink "$HOSTS_FILE"
+  grep -qxF -e "${LOCAL_BROWSER_HOSTS[0]}" -e "${LOCAL_BROWSER_HOSTS[1]}" "$HOSTS_FILE" || return 0
+  kept=$(grep -vxF -e "${LOCAL_BROWSER_HOSTS[0]}" -e "${LOCAL_BROWSER_HOSTS[1]}" "$HOSTS_FILE" || true)
+  # Rewritten in place, so the file keeps its owner, mode and inode.
+  printf '%s\n' "$kept" >"$HOSTS_FILE"
+  changed
+}
+
+step_local_browser() {
+  local unit=$LOCAL_SOCKET_UNIT reload=0 setting
+  refuse_symlink "$unit"
+  cmp -s "$SYSTEMD_FILES_DIR/holt-local.socket" "$unit" || reload=1
+  ensure_file "$SYSTEMD_FILES_DIR/holt-local.socket" "$unit" root root 0644
+  ((reload == 0)) || systemctl daemon-reload
+
+  setting=off
+  if [[ -f $HOLT_CONFIG ]]; then
+    if ! setting=$(/usr/bin/python3 -I - "$HOLT_CONFIG" <<'EOF'
+import sys
+import tomllib
+
+with open(sys.argv[1], "rb") as file:
+    enabled = tomllib.load(file).get("local_browser", {}).get("enabled", False)
+if type(enabled) is not bool:
+    sys.exit("local_browser.enabled must be true or false")
+print("on" if enabled else "off")
+EOF
+    ); then
+      die "cannot read local_browser.enabled in $HOLT_CONFIG"
+    fi
+  fi
+  if [[ $setting == off ]]; then
+    remove_local_browser_hosts
+    if systemctl is-enabled --quiet holt-local.socket || systemctl is-active --quiet holt-local.socket; then
+      systemctl disable --now holt-local.socket >/dev/null
+      changed
+      # Holt keeps its copy of the port until it restarts.
+      if systemctl is-active --quiet holt; then
+        WARNINGS+=("local browser turned off: 'sudo systemctl restart holt' closes port 844")
+      fi
+    fi
+    return
+  fi
+
+  local port_start
+  port_start=$(<"$UNPRIVILEGED_PORT_START")
+  if [[ ! $port_start =~ ^[0-9]+$ ]] || ((port_start <= 844)); then
+    die "local browser access requires TCP port 844 to be privileged"
+  fi
+  ensure_local_browser_hosts
+  refuse_symlink "$LOCAL_BROWSER_DIR"
+  if [[ ! -e $LOCAL_BROWSER_DIR ]]; then
+    apt_install openssl
+    mint_local_browser_certificate
+    changed
+  fi
+  ensure_dir "$LOCAL_BROWSER_DIR" root holt 750
+  ensure_mode "$LOCAL_BROWSER_DIR/server.key" root holt 640
+  ensure_mode "$LOCAL_BROWSER_DIR/server.crt" root holt 640
+  ensure_mode "$LOCAL_BROWSER_DIR/ca.crt" root root 644
+  if ! systemctl is-enabled --quiet holt-local.socket; then
+    systemctl enable holt-local.socket >/dev/null 2>&1
+    changed
+  fi
+  if ! systemctl is-active --quiet holt-local.socket; then
+    # systemd refuses to start a socket while its service runs, and Holt gets
+    # the port only when it starts. Provisioning never stops Holt.
+    if systemctl is-active --quiet holt; then
+      WARNINGS+=("local browser turned on: 'sudo systemctl stop holt && sudo systemctl start holt-local.socket holt' opens port 844")
+    else
+      systemctl start holt-local.socket
+      changed
+    fi
+  fi
+}
+
 # The compiler for LaTeX documents, which are hostile (docs/threat-model.md, "Compiling
 # LaTeX"). holt.service has no TeX: it connects to a socket that starts one short-lived,
 # closed-off service for each document. Nothing runs while there is nothing to compile.
@@ -1460,6 +1610,7 @@ step agentctl-bridge step_bridge
 step codex-chat step_codex_chat
 step workspaces step_workspaces
 step holt-service step_holt_service
+step local-browser step_local_browser
 step latex step_latex
 step guard step_guard
 step claude-settings step_claude_settings

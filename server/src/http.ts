@@ -83,6 +83,7 @@ export interface SignInDependencies {
   identity: IdentityCheck;
   /** Pairing and refused requests are recorded through it. */
   audit: AuditFn;
+  localBrowserEnabled?: boolean;
   /** The clock, in milliseconds. Defaults to Date.now. */
   now?: () => number;
 }
@@ -243,6 +244,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
           refusals: new RefusalAudit(signIn.audit, now),
           now,
           redirectUnauthenticatedHtml: hasWebApp,
+          localBrowserEnabled: signIn.localBrowserEnabled === true,
         });
   const signedIn = deps.signInGate ?? rules.signedIn;
   // The rules run once per request, from the root hook below, however many

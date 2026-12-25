@@ -1,7 +1,9 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { AuditFn } from "../audit.js";
+import { LOCAL_BROWSER_ORIGIN } from "../config.js";
 import type { Db } from "../db.js";
-import type { IdentityCheck, IdentityRefusal } from "../identity/identity.js";
+import type { IdentityCheck, IdentityRefusal, IdentityVerdict } from "../identity/identity.js";
+import { localBrowserRequests } from "../identity/loopback.js";
 import { sanitizeUrlPath } from "../safe-url.js";
 import { isStaticAssetPath } from "../web-static.js";
 import {
@@ -15,13 +17,12 @@ import {
  * The request rules every route but /healthz runs first (docs/operations.md,
  * "Sign-in"), in this order:
  *
- *   1. Identity: the caller is the owner's login on another tailnet device
- *      (identity/identity.ts). Otherwise 403.
+ *   1. Identity: the caller is the owner's login on another tailnet device,
+ *      or the owner UID already admitted by the local HTTPS listener.
  *   2. Origin: every request that is not GET (HEAD included), and every
  *      WebSocket upgrade (any request with an `Upgrade` header), must carry an
- *      `Origin` equal to
- *      `public_origin`, exactly. Otherwise 403. This runs before the session
- *      lookup, so a refused request changes nothing, not even last_seen_at.
+ *      `Origin` that exactly matches the listener's origin. Otherwise 403.
+ *      This runs before the session lookup, so a refusal cannot update last_seen_at.
  *   3. Session: a live `__Host-holt_session` cookie. Otherwise 401. Pairing
  *      routes (/pair, /pair.js, /api/pair) skip this step: they create the
  *      cookie.
@@ -33,8 +34,9 @@ import {
  *   4. JSON: a request that is not GET or HEAD to a route under /api/ must say
  *      `Content-Type: application/json`. Otherwise 415.
  *
- * Nothing about the caller is read from the body, the query string, or any
- * header other than `X-Forwarded-For` (identity), `Origin` and `Cookie`.
+ * The tailnet listener gets the peer IP from `X-Forwarded-For`. The local
+ * listener ignores forwarding headers, requires its exact Host and checks
+ * any Origin even on GET. Both use Origin and Cookie for browser sign-in.
  *
  * Refusals of steps 1 and 2 are audited. Those of steps 3 and 4 are audited
  * only for routes with `config: { auditRefusals: true }`.
@@ -367,11 +369,39 @@ export interface RequestRulesOptions {
    * navigations outside /api/*, /ws/*, and /metrics* redirect to /pair with 303 See Other.
    */
   redirectUnauthenticatedHtml?: boolean;
+  localBrowserEnabled?: boolean;
 }
 
 /** The route pattern for the audit row: never the raw path, which the caller controls. */
 function routeLabel(request: FastifyRequest): string {
   return request.routeOptions.url ?? "(no route)";
+}
+
+function isPageLoad(request: FastifyRequest): boolean {
+  return (
+    isSafeMethod(request.method) &&
+    !isUpgrade(request) &&
+    !isApiOrWsRequest(request) &&
+    !isMetricsRequest(request) &&
+    !isStaticAssetRequest(request) &&
+    isBrowserDocumentNavigation(request)
+  );
+}
+
+function ownNodePage(localBrowserEnabled: boolean): string {
+  const instructions = localBrowserEnabled
+    ? `<p>Open <a href="${LOCAL_BROWSER_ORIGIN}/">${LOCAL_BROWSER_ORIGIN}</a> in your browser on this computer.</p>`
+    : "<p>Use another device to open Holt, or turn on local browser access by setting " +
+      "<code>[local_browser] enabled = true</code> in Holt’s configuration and following the setup instructions in the operations guide.</p>";
+  return (
+    '<!doctype html><html lang="en"><meta charset="utf-8">' +
+    '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+    '<meta name="color-scheme" content="light dark"><title>Open Holt on this computer</title>' +
+    '<main style="max-width:36rem;margin:4rem auto;padding:0 1.25rem;font:1rem/1.5 system-ui">' +
+    "<h1>This is the computer Holt runs on</h1>" +
+    instructions +
+    "</main></html>"
+  );
 }
 
 /**
@@ -382,7 +412,8 @@ function routeLabel(request: FastifyRequest): string {
 export function refuseForeignOrigin(publicOrigin: string | undefined) {
   return async (request: FastifyRequest, reply: FastifyReply) => {
     const { origin } = request.headers;
-    if (origin !== undefined && origin !== publicOrigin) {
+    const expected = localBrowserRequests.has(request.raw) ? LOCAL_BROWSER_ORIGIN : publicOrigin;
+    if (origin !== undefined && origin !== expected) {
       return reply.code(403).header("cache-control", "no-store").send({ error: "forbidden" });
     }
     return undefined;
@@ -398,7 +429,10 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
     request: FastifyRequest,
     reply: FastifyReply,
   ): Promise<boolean> => {
-    const verdict = await options.identity.check(request.headers);
+    const local = localBrowserRequests.has(request.raw);
+    const verdict: IdentityVerdict = local
+      ? { ok: true, peer: request.raw.socket.remoteAddress ?? "" }
+      : await options.identity.check(request.headers);
     const method = request.method;
     if (!verdict.ok) {
       request.log.info({ reason: verdict.reason }, "request refused: identity");
@@ -409,12 +443,21 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
         method,
         route: routeLabel(request),
       });
-      await reply.code(403).send({ error: "forbidden" });
+      if (verdict.reason === "own_node" && isPageLoad(request)) {
+        await reply
+          .code(403)
+          .header("cache-control", "no-store")
+          .type("text/html; charset=utf-8")
+          .send(ownNodePage(options.localBrowserEnabled === true));
+      } else {
+        await reply.code(403).send({ error: "forbidden" });
+      }
       return false;
     }
-    if (method !== "GET" || isUpgrade(request)) {
-      const origin = request.headers.origin;
-      if (origin !== options.publicOrigin) {
+    const origin = request.headers.origin;
+    if (method !== "GET" || isUpgrade(request) || (local && origin !== undefined)) {
+      const expected = local ? LOCAL_BROWSER_ORIGIN : options.publicOrigin;
+      if (origin !== expected || (local && request.raw.headersDistinct.origin?.length !== 1)) {
         const reason = origin === undefined ? "origin_missing" : "origin_mismatch";
         request.log.info({ reason }, "request refused: origin");
         options.refusals.record({
@@ -475,15 +518,7 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
       const secret = sessionSecretFromCookies(request.headers.cookie);
       const session = secret === undefined ? undefined : findSession(options.db, secret, now());
       if (session === undefined) {
-        if (
-          options.redirectUnauthenticatedHtml === true &&
-          isSafeMethod(request.method) &&
-          !isUpgrade(request) &&
-          !isApiOrWsRequest(request) &&
-          !isMetricsRequest(request) &&
-          !isStaticAssetRequest(request) &&
-          isBrowserDocumentNavigation(request)
-        ) {
+        if (options.redirectUnauthenticatedHtml === true && isPageLoad(request)) {
           await reply
             .code(303)
             .header("location", "/pair")
