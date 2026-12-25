@@ -1,6 +1,7 @@
 /** What a phone needs of each page: nothing past the edge, targets a finger can hit, fields that
  * do not zoom, the main action above the keyboard, and a back gesture that closes what is open. */
 import { expect, test, type Page } from "@playwright/test";
+import { expectFits } from "./fits.js";
 
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
 
@@ -18,7 +19,7 @@ const SESSION = {
   mode: "draft",
   kind: "chat",
   ...CHOICE,
-  permission: "read",
+  permission: "edit",
   status: "running",
   tmux_name: ID,
   started_at: TIMESTAMP,
@@ -62,6 +63,8 @@ const APPROVAL = {
   summary: "pnpm test",
   command: "pnpm test",
   guard_warning: false,
+  // The card has all of its buttons then.
+  full_runs: true,
   status: "pending",
   created_at: TIMESTAMP,
   expires_at: new Date(Date.now() + 3_600_000).toISOString(),
@@ -121,43 +124,6 @@ async function mockChat(page: Page) {
   });
 }
 
-/** Everything one can press that is smaller than a finger, and every field that would zoom. */
-function tooSmall(page: Page): Promise<string[]> {
-  return page.evaluate(() => {
-    const wrong: string[] = [];
-    for (const element of document.querySelectorAll<HTMLElement>(
-      "a[href], button, summary, select, input, textarea",
-    )) {
-      const { width, height } = (
-        element.closest("label, .pick-item") ?? element
-      ).getBoundingClientRect();
-      const style = getComputedStyle(element);
-      if (width < 2 || style.visibility === "hidden") continue;
-      const name = `${element.tagName} ${element.getAttribute("aria-label") ?? element.textContent}`;
-      // A link among words is as tall as they are.
-      if (
-        style.display !== "inline" &&
-        !element.matches(".chat-key") &&
-        (width < 44 || height < 44)
-      )
-        wrong.push(`${name}: ${Math.round(width)}x${Math.round(height)}`);
-      if (
-        element.matches("input:not([type=checkbox]), select, textarea") &&
-        parseFloat(style.fontSize) < 16
-      )
-        wrong.push(`${name}: ${style.fontSize}`);
-    }
-    return wrong;
-  });
-}
-
-async function expectFits(page: Page) {
-  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
-    page.viewportSize()!.width,
-  );
-  expect(await tooSmall(page)).toEqual([]);
-}
-
 /** Android's back gesture and Escape ask a page to close what is open in the same way. The key
  * itself is kept from the page, so that only that request is left. */
 async function goBack(page: Page) {
@@ -178,6 +144,8 @@ for (const width of [390, 360]) {
     await mockChat(page);
     await page.goto(`/work/${ID}/chat`);
     await expect(page.getByRole("button", { name: "Approve once" })).toBeInViewport({ ratio: 1 });
+    for (const name of ["Allow and stop asking", "Deny", "Deny with message"])
+      await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page.getByText("1 queued")).toBeVisible();
     await expectFits(page);
     const cut = await page
@@ -458,3 +426,47 @@ test("publishing stays in reach at 360px, and closing the sheet keeps what was w
   await expect(sheet.getByRole("button", { name: "Publish now" })).toBeInViewport({ ratio: 1 });
   await expect(sheet.getByRole("button", { name: "Back" })).toBeInViewport({ ratio: 1 });
 });
+
+for (const path of ["/work", "/dashboard", "/usage", "/arena", "/arena/setups/new", "/history"]) {
+  test(`${path} fits 360px`, async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    await mockChat(page);
+    const command = "node ./scripts/build-everything.mjs --all";
+    await page.route("**/api/sessions", (route) =>
+      route.fulfill({
+        json: {
+          sessions: [
+            {
+              ...SESSION,
+              title: "Rebuild the regional tiles",
+              work: [
+                {
+                  id: "42-7",
+                  command,
+                  started_at: TIMESTAMP,
+                  line: null,
+                  progress: null,
+                  checked: true,
+                },
+              ],
+            },
+          ],
+          providers: [],
+          max_sessions: 3,
+        },
+      }),
+    );
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expectFits(page);
+    // A command that runs is under the title, and does not take its room.
+    if (path === "/work") {
+      const title = await page.getByRole("heading", { name: /^Rebuild/ }).boundingBox();
+      const state = await page.getByText(`Running: ${command}`).boundingBox();
+      expect(title!.height).toBeLessThan(30);
+      expect(state!.y).toBeGreaterThan(title!.y + title!.height);
+    }
+  });
+}

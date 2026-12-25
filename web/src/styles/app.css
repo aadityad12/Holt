@@ -1294,7 +1294,13 @@ a {
 
   /* The page has its own title. This bar is there only while Holt cannot be reached. */
   .topbar {
-    padding: 0.5rem 0.75rem;
+    padding: 0 0.75rem;
+  }
+
+  .topbar-brand {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
   }
 
   .topbar:not(:has([data-state="error"])) {
@@ -1453,6 +1459,47 @@ a {
     /* In a column, auto margins would let wide content stretch the page. */
     margin-inline: 0;
     padding: 1rem 0.75rem 4.75rem;
+  }
+
+  .page-tabs .page-tab {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .inbox-capture-bar .inbox-capture-note {
+    min-height: 2.75rem;
+  }
+
+  /* As tall as a finger, and the page as long as before. */
+  .scout-details > summary,
+  .disclosure > summary {
+    margin-block: -0.75rem;
+    padding-block: 0.75rem;
+  }
+
+  .scout-details[open] > summary,
+  .disclosure[open] > summary {
+    margin-bottom: 0;
+  }
+
+  .work-sessions-history a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
+
+  /* A command that runs is longer than a state: it stands under the title. */
+  .session-row:has(> .session-state--work) {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .session-row:has(> .session-state--work) > .session-row-main {
+    flex-basis: 100%;
+  }
+
+  .session-row > .session-state--work {
+    max-width: 100%;
   }
 
   .item-row-head {
@@ -2382,6 +2429,13 @@ button.page-tab {
   flex: none;
   align-items: center;
   text-decoration: none;
+}
+
+/* An address has no spaces: at this size most of them fit beside the button. */
+@media (max-width: 640px) {
+  .project-head .page-title {
+    font-size: var(--text-lg);
+  }
 }
 
 .project-settings {

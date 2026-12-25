@@ -553,6 +553,21 @@ describe("ChatView", () => {
     expect(log.scrollTop).toBe(1000);
   });
 
+  it("keeps following when the page grew before the browser told of the last scroll", () => {
+    const { sockets } = setup([{ type: "user_message", text: "Go" }], "working");
+    const log = screen.getByRole("log", { name: "Conversation" });
+    const height = (value: number) =>
+      Object.defineProperty(log, "scrollHeight", { value, configurable: true });
+    height(1000);
+    const say = (text: string) => act(() => sockets[0]!.message({ type: "stream", text }));
+    say("One");
+    height(1200);
+    fireEvent.scroll(log);
+    expect(screen.queryByRole("button", { name: "Latest" })).toBeNull();
+    say("One two");
+    expect(log.scrollTop).toBe(1200);
+  });
+
   it("sends on Enter on desktop, newlines on Shift+Enter, and does not send on Enter on touch keyboards", () => {
     const matchMedia = vi.fn().mockReturnValue({ matches: false });
     vi.stubGlobal("matchMedia", matchMedia);

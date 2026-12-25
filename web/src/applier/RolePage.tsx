@@ -13,6 +13,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link } from "react-router-dom";
+import { usePhone } from "../phone.js";
 import {
   API,
   daysSince,
@@ -228,6 +229,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
   const page = useApplierData(roleApi(id), applierApplicationSchema, onUnauthorized, isBusy);
   const tracker = useApplierData(API, applierIndexSchema, onUnauthorized);
   const narrow = useNarrow();
+  const phone = usePhone();
   const [picked, setPicked] = useState<Tab>("documents");
   const [isEditing, setIsEditing] = useState(false);
   const choice = tracker.data?.choice ?? null;
@@ -274,6 +276,24 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
     );
   };
 
+  const links = (
+    <div className="applier-actions applier-role-links">
+      {role.link !== null && (
+        <a href={role.link} target="_blank" rel="noopener noreferrer">
+          Open the posting&apos;s page
+        </a>
+      )}
+      {!isEditing && (
+        <button type="button" className="btn-quiet" onClick={() => setIsEditing(true)}>
+          Edit details
+        </button>
+      )}
+    </div>
+  );
+  const details = isEditing && (
+    <DetailsForm role={role} actions={actions} onClose={() => setIsEditing(false)} />
+  );
+
   return (
     <div className="applier-stack">
       {back}
@@ -288,18 +308,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
             <StageSelect role={role} actions={actions} />
             {sent && <p className="applier-meta">{sent}</p>}
           </div>
-          <div className="applier-actions applier-role-links">
-            {role.link !== null && (
-              <a href={role.link} target="_blank" rel="noopener noreferrer">
-                Open the posting&apos;s page
-              </a>
-            )}
-            {!isEditing && (
-              <button type="button" className="btn-quiet" onClick={() => setIsEditing(true)}>
-                Edit details
-              </button>
-            )}
-          </div>
+          {!phone && links}
         </div>
         <div className="applier-role-controls">
           {tracker.data && (
@@ -328,9 +337,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
           {page.error || tracker.error}
         </p>
       )}
-      {isEditing && (
-        <DetailsForm role={role} actions={actions} onClose={() => setIsEditing(false)} />
-      )}
+      {!phone && details}
       <div className="applier-role-body">
         <Tabs
           tabs={narrow ? ["documents", "fit", "posting", "chat"] : ["fit", "posting", "chat"]}
@@ -347,7 +354,15 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
           />,
         )}
         {panel("fit", <FitPanel role={role} actions={actions} />)}
-        {panel("posting", <PostingPanel role={role} actions={postingActions} />)}
+        {panel(
+          "posting",
+          <>
+            {/* A phone has no room for them above the tabs. */}
+            {phone && links}
+            {phone && details}
+            <PostingPanel role={role} actions={postingActions} />
+          </>,
+        )}
         {panel("chat", <QuestionsPanel role={role} choice={choice} actions={questionActions} />)}
       </div>
     </div>
