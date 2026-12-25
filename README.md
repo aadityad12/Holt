@@ -1,119 +1,108 @@
 # Holt
 
-Holt is a self-hosted workstation for AI coding agents, on an always-on Linux box that one person owns. It runs the official command-line tools of the subscriptions you already pay for (Claude Code and Codex today, signed in with your own accounts), and hosts small apps on top of them. Your laptop and phone are only screens: start work on one, close the lid, and carry on from the other. Holt alerts you when an agent needs you.
+Holt is a self-hosted workstation for AI coding agents, on an always-on Linux box that you own. It runs the official Claude Code and Codex programs, signed in with your own subscriptions. Your laptop and phone are only screens: close the lid and carry on from the other. It is for a developer who wants one private place for agents that cannot write to GitHub.
 
-The first use is open source work: Holt takes a pick from [oss-scout](https://github.com/aadityad12/oss-scout) from "found" to a reviewed pull request.
+![A working chat in Holt, with made-up data](docs/screenshots/chat-working-light.png)
 
 ## What works today
 
-- **Chat with an agent about a pick.** Switch between Claude Code and Codex, and change model or effort, in the same chat. There is a web terminal too.
-- **Approve from your phone.** Holt sends an alert when an agent waits, finishes or needs permission. You allow or deny one request at a time.
-- **OSS Scout.** The picks, their briefings and the activity feed, with buttons to snooze, skip or start work.
-- **Publish.** Pushes a reviewed branch to your fork and opens the pull request, after checks and your confirmation.
-- **Usage and limits.** Tokens, the cost at API prices, and how full each subscription window is ([docs/usage.md](docs/usage.md)). Claude Code's limit readings are entered by hand.
-- **Applier.** Tracks the roles you apply for, scores how well you fit, and drafts a resume and cover letter from your own profile. Claude Code only.
-- **Inbox.** Save a thought or a link, get a short summary and a suggestion, and start a chat from it with one tap.
-- **Audit log.** Every decision, append-only.
+- **Chats and projects.** Chats that work on one project at the same time get separate copies of the code. You can switch between Claude Code and Codex in one chat, set model, effort and permission level, and read the diff. A web terminal is there too.
+- **Phone alerts and approvals.** ntfy tells you when an agent is waiting, finished or asking. You allow or deny one step at a time.
+- **OSS Scout (optional).** Shows open source issues picked by [oss-scout](https://github.com/aadityad12/oss-scout), checks that each is still free, and starts work on it. **Publish** pushes a branch you reviewed to your fork and opens the pull request.
+- **Applier.** Tracks job roles, scores fit against your profile and builds LaTeX resumes and cover letters. Claude Code only.
+- **Inbox.** Save a note or link, get a short summary and open a chat from it. Summaries need Claude Code.
+- **Usage.** Token counts, cost estimates and subscription limits ([how](docs/usage.md)). You enter Claude Code limits by hand.
+- **Arena (unfinished).** Compares agent setups on the same tasks ([docs](docs/arena.md)). It is still being checked on a real install ([#66](https://github.com/aadityad12/Holt/issues/66)) and may not start there ([#151](https://github.com/aadityad12/Holt/issues/151)).
 
 ## Try the demo
 
-Run Holt locally with made-up data, with no provider login, no Tailscale and no `sudo`:
+This runs the real server and web app on your computer with made-up data. It needs no AI login, no Tailscale and no `sudo`. You need `pnpm` and the Node.js version in [`.nvmrc`](.nvmrc).
 
 ```bash
 pnpm install
 pnpm demo
 ```
 
-It builds the web app, starts Holt on `127.0.0.1` in a temporary folder, and prints one link to open in your browser. Nothing it does leaves your computer, every model answer is scripted, and Ctrl+C stops it and removes its data. See [docs/demo.md](docs/demo.md) to edit the sample data, regenerate the screenshots (`pnpm demo:screenshots`), or read the video shot list.
+Open the sign-in link it prints. Model replies are scripted, and `Ctrl+C` stops it and deletes its data. More in [docs/demo.md](docs/demo.md).
 
-![Chat with a working agent in the demo](docs/screenshots/chat-working-light.png)
+![A chat beside the diff of the files it changed](docs/screenshots/changes-light.png)
 
-![Changes view beside a chat in the demo](docs/screenshots/changes-light.png)
-
-![OSS Scout picks and briefing in the demo](docs/screenshots/picks-light.png)
-
-![Usage cost and token breakdown in the demo](docs/screenshots/usage-light.png)
-
-![Applier role tracker in the demo](docs/screenshots/applier-light.png)
-
-## What is planned
-
-- **First public release (v0.1):** Applier's role tracker with a fit score ([#120](https://github.com/aadityad12/Holt/issues/120)) and LaTeX resumes ([#121](https://github.com/aadityad12/Holt/issues/121)), a demo on made-up data ([#122](https://github.com/aadityad12/Holt/issues/122)), and an install other people can follow ([#31](https://github.com/aadityad12/Holt/issues/31)).
-- **Next:** work that carries on unattended within a quota budget ([#124](https://github.com/aadityad12/Holt/issues/124)), Gemini chats ([#126](https://github.com/aadityad12/Holt/issues/126)), following a pull request until it is merged ([#127](https://github.com/aadityad12/Holt/issues/127)), a container per session ([#29](https://github.com/aadityad12/Holt/issues/29)), and a format for your own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).
-- **Later:** a model gateway ([#37](https://github.com/aadityad12/Holt/issues/37)), context management ([#38](https://github.com/aadityad12/Holt/issues/38)) and project memory ([#39](https://github.com/aadityad12/Holt/issues/39)).
-
-The [vision](docs/vision.md) has the full picture. The [roadmap](docs/roadmap.md) has the order, and the ideas left out with the reasons.
+![OSS Scout picks with a briefing](docs/screenshots/picks-light.png)
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-  Client["Browser or phone"] -->|"HTTPS"| TS["Tailscale"]
-  TS -->|"Unix socket web.sock"| Holt["holt user: server, SQLite, three service tokens"]
-  Holt -->|"sudo agentctl"| Agent["agent user: tmux, Claude Code and Codex, guard hook, project clones"]
-  Agent -.->|"agent.sock: events and permission requests"| Holt
-  Holt -->|"sudo ownerctl"| Owner["owner user: Publish, optional owner shell"]
-  Owner -->|"push and pull request"| PR["GitHub: your fork"]
-  Holt -->|"read-only token"| Data["GitHub: scout data"]
-  Holt -->|"dispatch token"| Act["GitHub: act.yml, holds SUBMIT_TOKEN"]
+  Client["Browser or phone"] -->|"HTTPS"| TS["Tailscale (HTTPS and identity)"]
+  TS -->|"local Unix socket"| Holt["holt user: server, database, audit log, tokens"]
+  Holt -->|"sudo agentctl"| Agent["agent user: Claude Code, Codex, guard, code copies"]
+  Agent -.->|"events and permission requests"| Holt
+  Holt -->|"one document"| Latex["LaTeX sandbox: no network"]
+  Holt -->|"sudo ownerctl"| Owner["your user: Publish, optional shell"]
+  Owner -->|"push and pull request"| Fork["GitHub: your fork"]
+  Holt -->|"read only (optional)"| Data["GitHub: scout data"]
+  Holt -->|"start a workflow (optional)"| Act["GitHub: act.yml"]
   Holt --> Ntfy["ntfy"]
-  Ntfy -->|"alerts"| Client
+  Ntfy -->|"phone alerts"| Client
 ```
 
-The dashed arrow is started by the untrusted side. The `agent` user can also reach the internet.
+The server is TypeScript, the web app is React, and the programs that cross between users are small scripts that `root` owns.
 
-## Security model
+## Security
 
-The [threat model](docs/threat-model.md) has the details: who may do what, and the test or script that shows each block.
+**How is an agent that a web page has tricked stopped from posting to GitHub as you?** It has nothing to post with. Agents run as their own Linux user, which has no GitHub login, no SSH key, no `sudo` and no way into your home folder. In chats, a guard also blocks commands such as `git push` before they run. Publishing from Holt takes your tap, and OSS Scout's write token never lives on the box.
 
-### Protections
+This does not stop a tricked agent from sending what it can read, its own model login included, somewhere over the network.
 
-- **Agents run as their own Unix user.** `agent` has no GitHub write login, no SSH key and no `sudo`, and cannot read Holt's or your files. This is the main barrier against an agent that was tricked by text it read ([verify-boundary.sh](deploy/verify-boundary.sh)).
-- **A guard hook checks commands.** Claude Code and Codex chats run it before every tool call it covers. It refuses `git push` and GitHub writes, and the agent cannot edit it ([guard.test.ts](server/tests/boundaries/guard.test.ts), [chat-codex-runner.test.ts](server/tests/chat-codex-runner.test.ts)).
-- **The token that posts for the scout is never on the box.** It stays in GitHub Actions. Holt can only ask `act.yml` for actions on a fixed list ([allowlist.test.ts](server/tests/boundaries/allowlist.test.ts)).
-- **Holt's own tokens stay with Holt.** They are loaded as systemd credentials and removed from logs, errors and answers ([secrets.test.ts](server/tests/boundaries/secrets.test.ts)).
-- **Signing in takes your Tailscale account and a paired device.** Changes and live connections also need the exact origin ([auth.test.ts](server/tests/boundaries/auth.test.ts)).
-- **Text from the internet is shown as text.** Issue text is sanitized, and a strict content policy blocks foreign scripts ([boundaries.spec.ts](web/e2e/boundaries.spec.ts), [security-headers.ts](server/src/security-headers.ts)).
-- **An approval counts once.** It covers one request, and no answer means no ([approvals.test.ts](server/tests/approvals.test.ts)).
-- **Only you publish.** Publish runs as your user and needs a recent sign-in, checks on the text and the clone, and your confirmation ([publish.test.ts](server/tests/publish.test.ts)).
-- **The audit log is hash-chained,** so a changed row shows ([audit.test.ts](server/tests/audit.test.ts)).
+- **Separate user for agents**, checked on the installed box ([verify-boundary.sh](deploy/verify-boundary.sh)).
+- **A guard that agents cannot edit** blocks pushes and GitHub writes ([guard.test.ts](server/tests/boundaries/guard.test.ts)), and Codex chats also run in a sandbox with no network ([chat-codex-runner.test.ts](server/tests/chat-codex-runner.test.ts)).
+- **Publish runs as you**, only after a recent sign-in, checks and your confirmation ([publish.test.ts](server/tests/publish.test.ts), [test_publish.py](deploy/tests/test_publish.py)).
+- **OSS Scout writes through GitHub Actions**, mainly [`act.yml`](https://github.com/aadityad12/oss-scout#guardrails); Holt can ask only for listed actions, and `SUBMIT_TOKEN` stays in GitHub ([allowlist.test.ts](server/tests/boundaries/allowlist.test.ts), [check-contract.sh](scripts/check-contract.sh)).
+- **Few tokens, kept from agents**: at most a phone alert token and two narrow GitHub tokens, held by systemd and removed from output ([credentials.test.ts](server/tests/credentials.test.ts), [secrets.test.ts](server/tests/boundaries/secrets.test.ts)).
+- **Signed-in devices only**: the web app checks who you are and that the device is paired, and refuses requests from other sites ([auth.test.ts](server/tests/boundaries/auth.test.ts)).
+- **Text from strangers is not run as code** in your browser, under a strict Content-Security-Policy ([boundaries.spec.ts](web/e2e/boundaries.spec.ts), [security-headers.ts](server/src/security-headers.ts)).
+- **An approval covers one step, once**, and no answer means no ([approvals.test.ts](server/tests/approvals.test.ts)). The chat's permission level decides what needs one.
+- **The audit log only grows**: the database refuses edits and deletes, and each entry is chained to the one before ([audit.test.ts](server/tests/audit.test.ts)).
 
-### Limits
-
-- **Codex terminal sessions have no guard hook.** Only the Unix user split holds them. Codex chats have the guard and a sandbox.
-- **A command you approve runs as `agent`, with the network.** The guard sees the command line, not what a script it starts will do.
-- **Agents can reach the internet** and can read their own model logins, so a tricked agent can leak what it can read.
-- **Sessions share one Unix user** until each has its own container ([#29](https://github.com/aadityad12/Holt/issues/29)), so one can interfere with another.
-- **A stolen paired device works until you revoke it.** The `holt` user is trusted: whoever controls it can use the bridge to your account.
-- **One owner, one box.** Holt does not protect against someone with root on it.
-
-These come from [section 6 of the threat model](docs/threat-model.md#6-residual-risks), which has the full list.
+The [threat model](docs/threat-model.md) lists every boundary and what is left open.
 
 ## Network
 
-Holt uses Tailscale today. The long-term plan is the owner's own private network ([#33](https://github.com/aadityad12/Holt/issues/33)).
+Holt uses Tailscale, a private network between your devices, today. The long-term goal is the owner's own private network ([#33](https://github.com/aadityad12/Holt/issues/33)). The server does not listen on the network itself, and only one small file ([tailscale.ts](server/src/identity/tailscale.ts)) knows about Tailscale, so the swap replaces what sits in front.
 
-In production the server listens only on a local Unix socket, and Tailscale sits in front of it. Only [one small module](server/src/identity/tailscale.ts) knows about Tailscale, so changing networks replaces that module and what sits in front, not the server.
+## Limits
 
-## Quick start
+- **Installing is experimental**, and no release has been published yet.
+- **One owner, one box.** It is not hardened against hostile local users. A stolen paired device works until you revoke it.
+- **Chats share one `agent` user** until each has its own container ([#29](https://github.com/aadityad12/Holt/issues/29)), so they can see each other's files.
+- **Agents can use the network.** A command you approve, or one that Full access runs, can do anything the `agent` user can.
+- **Codex in the web terminal has no guard**, only the separate user. Codex chats have the guard and a sandbox.
+- **Typing in the web terminal is awkward on a phone.** Use the chat.
+- **No measured speed numbers yet** ([docs/measurements.md](docs/measurements.md), [#24](https://github.com/aadityad12/Holt/issues/24)).
 
-Installing is experimental. On an Ubuntu 24.04 (or newer) machine:
+## Install
 
-1. Download a release, check it and run `deploy/install.sh`, as [`docs/install.md`](docs/install.md) says. [`docs/upgrade.md`](docs/upgrade.md) covers upgrades and backups, and [`docs/troubleshooting.md`](docs/troubleshooting.md) what can go wrong. To set Holt up from a checkout instead, see [`deploy/README.md`](deploy/README.md) and [`docs/operations.md`](docs/operations.md#install).
-2. Pair devices and check Mac Dock and Android home-screen installs with [`docs/install-checklist.md`](docs/install-checklist.md).
+You need an x86-64 machine with Ubuntu 24.04 or newer and `sudo`, a Tailscale account, and a Claude or ChatGPT subscription.
+
+Until there is a release, install from a git checkout: [deploy/README.md](deploy/README.md), then [docs/operations.md](docs/operations.md#install). [docs/install.md](docs/install.md) describes the installer for releases and what was tested. See also the [device checklist](docs/install-checklist.md), [upgrades and backups](docs/upgrade.md) and [troubleshooting](docs/troubleshooting.md).
+
+## What is planned
+
+- **Left for v0.1:** Applier ([#120](https://github.com/aadityad12/Holt/issues/120)) and a demo video ([#40](https://github.com/aadityad12/Holt/issues/40)).
+- **Next:** work that runs unattended within a budget ([#124](https://github.com/aadityad12/Holt/issues/124)), Gemini chats ([#126](https://github.com/aadityad12/Holt/issues/126)), following pull requests until merged ([#127](https://github.com/aadityad12/Holt/issues/127)), a container per chat ([#29](https://github.com/aadityad12/Holt/issues/29)), agents that coordinate ([#125](https://github.com/aadityad12/Holt/issues/125)) and your own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).
+
+See the [vision](docs/vision.md) and the [roadmap](docs/roadmap.md).
 
 ## Development
 
-Prerequisites: Node.js matching [`.nvmrc`](.nvmrc), `pnpm`, Python 3, and a C++ toolchain (`build-essential` on Ubuntu, required to compile `node-pty`).
+You need Node.js as in [`.nvmrc`](.nvmrc), `pnpm`, Python 3 and `build-essential`.
 
 ```bash
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-`pnpm dev` starts the `@holt/server` and `@holt/web` development servers (see [`docs/operations.md`](docs/operations.md#local-development) for `HOLT_DEV=1` and `dev_tcp`).
-
-Checks and tests:
+[Local development](docs/operations.md#local-development) explains the settings. Checks:
 
 ```bash
 pnpm -r typecheck
@@ -121,20 +110,14 @@ pnpm lint
 pnpm check:prices
 pnpm test
 pnpm -r build
-```
-
-Run the boundary suite (requires a checkout of `oss-scout` in `OSS_SCOUT_DIR`, beside this repo, or at `~/oss-scout`) and document link checks:
-
-```bash
-pnpm test:boundaries
 ./scripts/check-threat-model-links.sh
 ```
 
+`pnpm test:boundaries` also needs a checkout of `oss-scout`, in `OSS_SCOUT_DIR`, beside this repository or at `~/oss-scout`.
+
 ## Project rules
 
-- See [`CONTRIBUTING.md`](CONTRIBUTING.md): no AI attribution anywhere in commits, pull requests, code, or docs (checked in CI by [`scripts/check-attribution.mjs`](scripts/check-attribution.mjs) against [`scripts/ai-markers.txt`](scripts/ai-markers.txt)).
-- Tests ship with every change; security-sensitive folders require a test per branch and at least 85% line coverage in boundary CI.
-- Never commit tokens, cookies, or credentials anywhere in the repository, fixtures, or logs.
+Read [CONTRIBUTING.md](CONTRIBUTING.md). Tests come with every change. No tokens or cookies in the repository. No AI attribution in commits, pull requests, code or docs.
 
 ## License
 
