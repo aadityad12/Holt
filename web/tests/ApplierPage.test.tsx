@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
-import type { ApplierApplication, ApplierContext, ApplierIndex } from "@holt/shared";
+import type {
+  ApplierApplication,
+  ApplierContext,
+  ApplierIndex,
+  ApplierLinesRequest,
+  ApplierSuggestion,
+} from "@holt/shared";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import { ApplierPage } from "../src/applier/ApplierPage.js";
 import { daysSince } from "../src/applier/data.js";
@@ -22,12 +28,30 @@ import {
   version,
 } from "./fixtures/applier.js";
 
+const PASSAGE = {
+  from: { page: 1, x: 50, y: 60 },
+  to: { page: 1, x: 90, y: 60 },
+  text: "Wind gauge",
+};
 // jsdom draws nothing. web/e2e/latex.spec.ts shows a real PDF in a real browser.
 vi.mock("../src/applier/latex/PdfView.js", () => ({
-  PdfView: ({ data, label }: { data: Uint8Array; label: string }) => (
-    <p>
-      {label} PDF: {new TextDecoder().decode(data)}
-    </p>
+  PdfView: ({
+    data,
+    label,
+    onDiscuss,
+  }: {
+    data: Uint8Array;
+    label: string;
+    onDiscuss?: (passage: ApplierLinesRequest) => void;
+  }) => (
+    <div>
+      <p>
+        {label} PDF: {new TextDecoder().decode(data)}
+      </p>
+      {onDiscuss && (
+        <button onClick={() => onDiscuss(PASSAGE)}>Discuss a line of the {label}</button>
+      )}
+    </div>
   ),
 }));
 
@@ -744,6 +768,178 @@ it("asks about the role, and asks again after a failure without a second copy", 
   await waitFor(() => expect(sent).toHaveLength(2));
   const choice = { provider: "claude", model: "sonnet", effort: "high" };
   expect(sent.map(({ body }) => body)).toEqual([{ choice, text: "Which project?" }, { choice }]);
+});
+
+it("asks about a highlighted line, and stays with it for the next question", async () => {
+  const shown = preparedRole(3);
+  let failing = true;
+  const sent = serve({ index: indexOf([shown]), role: shown }, (_method, path) => {
+    if (!path.endsWith("/lines")) return shown;
+    return failing ? Response.json({ error: "no_lines" }, { status: 404 }) : { start: 4, end: 5 };
+  });
+  page(`/applier/roles/${shown.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss a line of the Resume" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/could not tell which lines/);
+  failing = false;
+  click("Discuss a line of the Resume");
+  const box = await screen.findByLabelText("Your question, or what to change");
+  expect(sent.at(-1)).toEqual({
+    method: "POST",
+    path: `/applications/${shown.id}/versions/1/resume/lines`,
+    body: PASSAGE,
+  });
+  expect(screen.queryByText(/could not tell which lines/)).toBeNull();
+  const selection = {
+    kind: "document",
+    version: 1,
+    part: "resume",
+    start: 4,
+    end: 5,
+    text: "Wind gauge",
+  };
+  for (const text of ["Shorter.", "Shorter still."]) {
+    fireEvent.change(box, { target: { value: text } });
+    click("Ask");
+    await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe(""));
+    expect(sent.at(-1)!.body).toMatchObject({ text, selection });
+  }
+  click("Ask about the whole role");
+  fireEvent.change(screen.getByLabelText("Ask about this role"), { target: { value: "Well?" } });
+  click("Ask");
+  await waitFor(() => expect(sent.at(-1)!.body["text"]).toBe("Well?"));
+  expect(sent.at(-1)!.body).not.toHaveProperty("selection");
+});
+
+it("does not offer to discuss a PDF that is not of the saved text", async () => {
+  rolePage();
+  await screen.findByRole("button", { name: "Discuss a line of the Resume" });
+  fireEvent.click(screen.getByRole("tab", { name: "LaTeX" }));
+  fireEvent.change(screen.getByLabelText("LaTeX source of the resume"), {
+    target: { value: "changed" },
+  });
+  fireEvent.click(screen.getByRole("tab", { name: "PDF" }));
+  expect(screen.queryByRole("button", { name: "Discuss a line of the Resume" })).toBeNull();
+});
+
+describe("a suggested edit", () => {
+  const EDIT: ApplierSuggestion = {
+    state: "open",
+    part: "resume",
+    version: 1,
+    start: 4,
+    end: 4,
+    before: "Built a gauge.",
+    after: `Built ${HOSTILE} two gauges.`,
+    saved_version: null,
+  };
+  const AT = "2026-12-17T10:00:00.000Z";
+  const withEdit = (over: Partial<ApplierSuggestion> = {}) =>
+    preparedRole(3, {
+      messages: [
+        {
+          id: 7,
+          author: "holt",
+          text: "Here.",
+          created_at: AT,
+          selection: null,
+          suggestion: { ...EDIT, ...over },
+        },
+      ],
+    });
+  async function open(role: ApplierApplication, onChange: () => unknown = () => ({})) {
+    const sent = serve({ index: indexOf([role]), role }, onChange);
+    page(`/applier/roles/${role.id}`);
+    fireEvent.click(await screen.findByRole("tab", { name: "Chat" }));
+    return {
+      sent,
+      card: screen.getByRole("region", { name: "Suggested edit of the resume" }),
+    };
+  }
+
+  it("shows the lines before and after as text, and is accepted without sending any", async () => {
+    const next = withEdit({ state: "accepted", saved_version: 2 });
+    next.versions.unshift(version({ version: 2, source: "owner" }));
+    next.latest_version = 2;
+    const { sent, card } = await open(withEdit(), () => ({
+      ok: true,
+      version: 2,
+      application: next,
+    }));
+    const [before, after] = card.querySelectorAll("dd");
+    expect(before!.textContent).toBe(EDIT.before);
+    expect(after!.textContent).toBe(EDIT.after);
+    expect(card.querySelector("img")).toBeNull();
+    expect(before!.querySelector("del")).toBeTruthy();
+    expect(after!.querySelector("ins")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    expect(await screen.findByText("Accepted. It is version 2.")).toBeTruthy();
+    expect(sent).toEqual([
+      { method: "POST", path: `/applications/${next.id}/suggestions/7/accept`, body: {} },
+    ]);
+    expect(within(card).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect((screen.getByLabelText("Version") as HTMLSelectElement).value).toBe("2");
+  });
+
+  it("stays open when the edit does not compile, and says why", async () => {
+    const { card } = await open(withEdit(), () => ({
+      ok: false,
+      error: { code: "tex", message: "Undefined control sequence.", line: 4 },
+    }));
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    expect((await within(card).findByRole("alert")).textContent).toBe(
+      "Nothing was saved, because it does not compile: Undefined control sequence.",
+    );
+    expect(within(card).getByRole("button", { name: "Reject" })).toBeTruthy();
+  });
+
+  it("can be rejected", async () => {
+    const { sent, card } = await open(withEdit(), () => withEdit({ state: "rejected" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("Rejected. Nothing was changed.")).toBeTruthy();
+    expect(sent[0]!.path).toMatch(/\/suggestions\/7\/reject$/);
+  });
+
+  it("says when the lines have changed since", async () => {
+    const { card } = await open(withEdit(), () =>
+      Response.json({ error: "lines_changed" }, { status: 409 }),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    expect((await within(card).findByRole("alert")).textContent).toMatch(/have changed since/);
+  });
+
+  it("cannot be accepted when Holt refused it", async () => {
+    const { card } = await open(withEdit({ state: "refused", after: "" }));
+    expect(within(card).getByText(/Holt refused this edit/)).toBeTruthy();
+    expect(within(card).getByText("These lines are taken out.")).toBeTruthy();
+    expect(within(card).queryByRole("button")).toBeNull();
+  });
+});
+
+it("takes a highlighted passage of the posting to the chat", async () => {
+  const shown = preparedRole(3, { posting: "We need a tide keeper. Bring a lamp." });
+  const sent = serve({ index: indexOf([shown]), role: shown }, () => shown);
+  page(`/applier/roles/${shown.id}`);
+  fireEvent.click(await screen.findByRole("tab", { name: "Posting" }));
+  const words = screen.getByText(shown.posting).firstChild!;
+  const select = (node: Node, start: number, end: number) => {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    fireEvent(document, new Event("selectionchange"));
+  };
+  // A selection elsewhere on the page is none of its business.
+  select(screen.getByRole("heading", { level: 1 }).firstChild!, 0, 5);
+  expect(screen.queryByRole("button", { name: "Discuss" })).toBeNull();
+  select(words, 23, 36);
+  click("Discuss");
+  fireEvent.change(await screen.findByLabelText("Your question, or what to change"), {
+    target: { value: "Why?" },
+  });
+  click("Ask");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.body["selection"]).toEqual({ kind: "posting", text: "Bring a lamp." });
 });
 
 it("keeps exact facts and files apart, and removes a file that cannot be used", async () => {

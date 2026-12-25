@@ -936,7 +936,120 @@ p.applier-verdict {
   background: var(--accent-bg);
 }
 
+/* What is highlighted, and the way to discuss it */
+.applier-highlight-bar {
+  position: sticky;
+  z-index: 5;
+  bottom: 1rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.875rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+
+.applier-highlight-text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.applier-about {
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface-alt);
+}
+
+.applier-about-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 0.75rem;
+}
+
+.applier-about-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
+}
+
+.applier-messages .applier-about-text {
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+/* An edit that waits for the owner: the lines before and after */
+.applier-suggestion {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+  padding: 0.875rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+.applier-suggestion p {
+  margin: 0;
+}
+
+.applier-suggestion dl {
+  display: grid;
+  gap: 0.625rem;
+  margin: 0;
+}
+
+.applier-suggestion dt {
+  margin-bottom: 0.25rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.applier-suggestion dd {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-s);
+  background: var(--surface-alt);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.applier-suggestion :is(del, ins) {
+  border-radius: 2px;
+  text-decoration: none;
+}
+
+.applier-suggestion del {
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.applier-suggestion ins {
+  background: var(--green-bg);
+  color: var(--green);
+}
+
 @media (max-width: 640px) {
+  /* Above the bar at the bottom of a phone. */
+  .applier-highlight-bar {
+    bottom: 4.5rem;
+  }
+
   .applier-menu-trigger,
   .applier-icon-btn {
     width: 2.75rem;

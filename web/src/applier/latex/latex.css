@@ -152,6 +152,7 @@
 
 /* Paper is white in both themes. */
 .latex-page {
+  position: relative;
   background: #ffffff;
   box-shadow: 0 0 0 1px var(--line);
 }
@@ -160,6 +161,50 @@
   display: block;
   width: 100%;
   aspect-ratio: 8.5 / 11;
+}
+
+/* pdf.js places and sizes the pieces with these values (its own pdf_viewer.css). */
+.latex-text-layer {
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  line-height: 1;
+  text-align: initial;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+}
+
+.latex-text-layer :is(span, br) {
+  position: absolute;
+  transform-origin: 0 0;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+}
+
+.latex-text-layer span {
+  /* Reaches the next line, so that a drag between two lines stays on one of them. */
+  padding-bottom: 0.4em;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size) * var(--font-height, 0px));
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
+    scale(calc(1 / var(--min-font-size)));
+}
+
+/* Beside the end of a line is still that line, for a drag that goes too far. */
+.latex-text-layer span:is(:has(+ br), :last-child) {
+  padding-right: 100vw;
+}
+
+.latex-text-layer .markedContent {
+  display: contents;
+}
+
+.latex-text-layer ::selection {
+  background: rgb(20 120 220 / 30%);
+  color: transparent;
 }
 
 .latex-editor {
