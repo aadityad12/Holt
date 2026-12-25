@@ -52,8 +52,13 @@ rules.
 
 ## verify-boundary.sh on a new machine
 
-**`FAIL agent can make a sandbox with bwrap` and `FAIL agent can create the Arena
-grading namespaces`.** Ubuntu 24.04 restricts unprivileged user namespaces
+**`FAIL holt-arena can start the sandboxes of a run and of its grading`.** Arena
+runs will fail. `sudo journalctl -u holt-arena -n 20` shows what `bwrap` said. If
+`FAIL agent can make a sandbox with bwrap` is there too, start with that one,
+below. If the service is not running or was changed, run
+`sudo /opt/holt/app/deploy/provision.sh`, then `sudo systemctl restart holt-arena`.
+
+**`FAIL agent can make a sandbox with bwrap`.** Ubuntu 24.04 restricts unprivileged user namespaces
 through AppArmor (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints
 `1`) and ships no active profile for `/usr/bin/bwrap`. `provision.sh` installs
 a narrow profile at `/etc/apparmor.d/holt-bwrap` automatically when no other

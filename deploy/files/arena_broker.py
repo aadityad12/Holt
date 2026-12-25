@@ -571,7 +571,12 @@ def handle(conn, session):
     except LoginUnavailable as error:
         with contextlib.suppress(OSError):
             reply(conn, "failed", reason=str(error))
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError, Disconnected, subprocess.SubprocessError):
+    except Disconnected:
+        with contextlib.suppress(OSError):
+            reply(conn, "failed")
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError) as error:
+        # The kind only: a message could name what is in the workspace.
+        print(f"a run failed: {type(error).__name__}", file=sys.stderr, flush=True)
         with contextlib.suppress(OSError):
             reply(conn, "failed")
     finally:
