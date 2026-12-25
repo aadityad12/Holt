@@ -4,6 +4,7 @@ import {
   changesScopeSchema,
   cleanupRequestSchema,
   cleanupResponseSchema,
+  continueSessionRequestSchema,
   historyResponseSchema,
   isSessionId,
   sessionResponseSchema,
@@ -434,7 +435,14 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         if (!isSessionId(id)) {
           return answer(reply, { ok: false, status: 400, error: "bad session id" });
         }
-        return answer(reply, await deps.manager.continueChat(id, contextOf(request)));
+        const parsed = continueSessionRequestSchema.safeParse(request.body ?? {});
+        if (!parsed.success) {
+          return answer(reply, { ok: false, status: 400, error: "bad request body" });
+        }
+        return answer(
+          reply,
+          await deps.manager.continueChat(id, contextOf(request), parsed.data.go_on === true),
+        );
       },
     );
 

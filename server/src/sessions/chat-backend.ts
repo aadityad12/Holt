@@ -33,6 +33,8 @@ export interface ChatStartRequest {
   continued?: true;
   /** The provider's own conversation to pick up instead, when it is known. */
   conversation?: string;
+  /** The agent is told to finish the turn that a pause or a restart cut short. */
+  goOn?: true;
   /** Short note shown in the log for the automatic start turn. */
   initialPromptLabel?: string;
   /** The opening prompt of another provider, for a chat switched before it went out. */
@@ -51,4 +53,18 @@ export interface ChatBackend {
   stop(id: string): Promise<void>;
   /** `missing` when this process holds no runner of that session (after a restart). */
   status(id: string): TmuxSessionInfo;
+  /** Whether a turn runs, or something waits to be sent. */
+  working(id: string): boolean;
+  /** Pauses the work at the next point where no step is cut. Asked again, it changes nothing. */
+  pause(id: string, reason: "quota" | "time"): void;
+  /** The owner is back: takes back a pause that has not happened yet. */
+  keepWorking(id: string): void;
+  /** The work of a paused chat goes on; `goOn` as in `ChatStartRequest`. */
+  resume(id: string, goOn: boolean): void;
+  /**
+   * Ends the runner of a chat that has had nothing to do for `quietMs`, and keeps what waits to
+   * be sent. Undefined, with nothing done, when it is not so. Decided in one step, so a message
+   * comes either before it, and the chat stays, or after it, and the chat has ended.
+   */
+  rest(id: string, quietMs: number): Promise<void> | undefined;
 }

@@ -4,6 +4,7 @@ import {
   limitPlanRequestSchema,
   limitsResponseSchema,
   manualLimitRequestSchema,
+  unattendedSettingsSchema,
   usageByKeyResponseSchema,
   usageResponseSchema,
   usageSessionResponseSchema,
@@ -21,6 +22,7 @@ import {
 } from "../limits/store.js";
 import { redactText } from "../redact.js";
 import { isAgentSocketRequest } from "../sessions/channel.js";
+import { saveUnattendedSettings } from "../sessions/unattended.js";
 import { MAX_USAGE_TS_MS, type UsageIngestSummary } from "./ingest.js";
 import { registerUsagePushApi } from "./push.js";
 import { isValidIsoDate, type PriceCatalog } from "./prices.js";
@@ -110,7 +112,7 @@ function auditedLimitWrite(
   options: UsageServices,
   request: FastifyRequest,
   action: string,
-  provider: string,
+  target: string,
   write: () => { saved: boolean; detail: Record<string, unknown> } | null,
 ): { saved: boolean } | null | undefined {
   try {
@@ -122,7 +124,7 @@ function auditedLimitWrite(
           !options.audit({
             ...contextOf(request),
             action,
-            target: provider,
+            target,
             result: "ok",
             detail: result.detail,
           }).ok
@@ -232,6 +234,27 @@ export function registerUsageApi(api: FastifyInstance, options: UsageRouteOption
             second_threshold: settings.second_threshold,
           },
         };
+      },
+    );
+    return result ?? reply.code(503).send({ error: "Unable to record audit entry." });
+  });
+
+  api.put("/usage/limits/unattended", { onRequest: hooks }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const parsed = unattendedSettingsSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply
+        .code(400)
+        .send({ error: "Enter a percentage from 0 to 90 and from 1 to 24 hours." });
+    const settings = parsed.data;
+    const result = auditedLimitWrite(
+      options,
+      request,
+      "usage.unattended_settings",
+      "unattended",
+      () => {
+        saveUnattendedSettings(options.db, settings);
+        return { saved: true, detail: { ...settings } };
       },
     );
     return result ?? reply.code(503).send({ error: "Unable to record audit entry." });

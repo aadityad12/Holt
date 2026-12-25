@@ -265,11 +265,11 @@ function isInsideGuardedHoltRoot(value: string): boolean {
 const sessionsSchema = z.strictObject({
   /** Agent sessions that may be active at once. */
   max_sessions: wholeNumber("of sessions", 1, 32).default(3),
-  /** How long a `pair` or `own` session may run with nobody watching. */
-  pair_unattended_stop_minutes: wholeNumber("of minutes", 1, 1440).default(30),
+  /** No longer used, and accepted so that an older config still loads: see "Unattended work". */
+  pair_unattended_stop_minutes: wholeNumber("of minutes", 1, 1440).optional(),
   /** How long a `pair` or `own` session waits for its first viewer. */
   pending_attach_timeout_seconds: wholeNumber("of seconds", 5, 3600).default(60),
-  /** How long an agent's request for approval waits for the owner before it is denied. */
+  /** How long an agent's request for approval waits for the owner before the work pauses. */
   approval_timeout_minutes: wholeNumber("of minutes", 1, 1440).default(30),
   /** Where the briefings of started sessions are exported. Holt writes, agent reads. */
   briefings_dir: absolutePath("briefings_dir")

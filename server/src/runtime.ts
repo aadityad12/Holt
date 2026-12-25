@@ -618,6 +618,9 @@ export async function startServer(
       onModelChange: (sessionId) => {
         markExperimentSettingChanged(usageDb, sessionId);
       },
+      onPause: (sessionId, reason) => {
+        sessions.setPaused(sessionId, reason);
+      },
       sessions: {
         get: (id) => sessions.get(id),
         attachViewer: (id, viewer) => sessions.attachViewer(id, viewer),
@@ -667,16 +670,28 @@ export async function startServer(
       audit,
       config: config.sessions,
       providers,
-      onUnattendedWarning: (session) => {
+      onUnattendedLong: (session, progress) => {
         notifier.notifyInBackground({
-          kind: "unattended_warning",
+          kind: "unattended",
           sessionId: session.id,
+          chat: session.kind === "chat",
+          progress,
+          ...(session.key === null ? {} : { key: session.key }),
+        });
+      },
+      onPaused: (session, paused) => {
+        notifier.notifyInBackground({
+          kind: "paused",
+          sessionId: session.id,
+          chat: true,
+          paused,
           ...(session.key === null ? {} : { key: session.key }),
         });
       },
       work: {
         list: (id) => chatWork.list(id),
         visible: (id) => chatWork.visible(id),
+        current: () => chatWork.current(),
         stop: (id, workId) => chatWork.stop(id, workId),
       },
       onFinished: (session) => {

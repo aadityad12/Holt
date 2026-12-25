@@ -60,6 +60,16 @@ export const limitAlertRequestSchema = z
   .strictObject({ ...identity.shape, threshold, second_threshold: threshold.nullable() })
   .refine((value) => value.second_threshold === null || value.second_threshold > value.threshold);
 
+/** When work nobody watches pauses, or is told of (docs/operations.md, "Unattended work"). */
+export const unattendedSettingsSchema = z.strictObject({
+  /** Less than this left in a window of its subscription pauses the work. */
+  reserve_percent: number.int().max(90),
+  /** After this long unwatched the owner is told, or the work pauses when no quota is known. */
+  alert_hours: number.int().min(1).max(24),
+});
+export type UnattendedSettings = z.infer<typeof unattendedSettingsSchema>;
+export const UNATTENDED_DEFAULTS: UnattendedSettings = { reserve_percent: 25, alert_hours: 2 };
+
 const reading = z.object({
   observed_at: timestamp,
   used_percent: percent,
@@ -129,6 +139,8 @@ export const limitsResponseSchema = z.object({
     )
     .optional(),
   settings: z.array(limitAlertRequestSchema),
+  /** Absent in an answer of an older server. */
+  unattended: unattendedSettingsSchema.optional(),
   monthly: z.object({
     month: z.string(),
     projection_deferred: z.boolean(),

@@ -23,6 +23,9 @@ import { ApprovalStore, toDto, type ApprovalDisplay, type ApprovalRecord } from 
 
 /** What the agent is told when nobody answered in time. */
 export const TIMED_OUT_MESSAGE = "Approval timed out";
+/** What the agent of a chat hears then. Never a yes: the work pauses and it asks again. */
+export const UNANSWERED_MESSAGE =
+  "Nobody answered this request in time, so Holt pauses the work here. Do not work around it. Ask again when the work goes on.";
 const DENIED_MESSAGE = "Denied by the owner";
 /** How long a terminal session's hook waits for an answer before the terminal's own prompt takes over. */
 export const TERMINAL_WAIT_MS = 5 * 60 * 1000;
@@ -41,6 +44,8 @@ const MAX_TOOL_CHARS = 100;
 export interface ApprovalAnswer {
   allow: boolean;
   message: string | undefined;
+  /** Nobody answered in time: the chat pauses its work (chat/service.ts). */
+  timedOut?: true;
 }
 
 export interface ApprovalContext {
@@ -494,7 +499,7 @@ export class ApprovalService {
     this.timers.delete(id);
   }
 
-  /** Denies every request that has waited too long. */
+  /** Closes every request that has waited too long, always as a no. */
   sweep(): void {
     const nowMs = this.now();
     for (const approval of this.store.pending()) {
@@ -521,7 +526,7 @@ export class ApprovalService {
         // The terminal's own prompt takes over: the hook says nothing.
         waiter?.resolve({ decision: "none" });
       } else {
-        this.deliver(approval, { allow: false, message: TIMED_OUT_MESSAGE });
+        this.deliver(approval, { allow: false, message: UNANSWERED_MESSAGE, timedOut: true });
       }
     } else {
       const waiter = this.waiters.get(approval.id);

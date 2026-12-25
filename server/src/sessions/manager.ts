@@ -31,6 +31,7 @@ import {
   type ChatEffort,
   type ChatPermission,
   type ChatWorkDto,
+  type PauseReason,
   type PickAvailability,
   type SessionDto,
   type SessionExperimentDto,
@@ -74,6 +75,7 @@ import type { ChatBackend } from "./chat-backend.js";
 import {
   buildArgv,
   chatInitialPrompt,
+  chatKind,
   chatLaunch,
   chatModeProblem,
   CONTRIBUTE_SKILL_PATH,
@@ -83,6 +85,7 @@ import {
   type Providers,
 } from "./providers.js";
 import type { SessionRunner } from "./runner.js";
+import { freshQuota, judgeUnattended, unattendedSettings, type QuotaLeft } from "./unattended.js";
 
 /** What the chats left running (chat/work.ts). */
 export interface SessionWork {
@@ -90,6 +93,8 @@ export interface SessionWork {
   visible(id: string): ChatWorkDto[];
   /** All of it. */
   list(id: string): ChatWorkDto[];
+  /** Whether `list` says what runs now. */
+  current(): boolean;
   stop(
     id: string,
     workId: string,
@@ -109,6 +114,15 @@ export type SessionOutcome =
       /** Set when only this stands in the way: the owner may start anyway. */
       availability?: PickAvailability;
     };
+
+/** What the owner is told of work that has gone on unwatched: numbers only. */
+export interface UnattendedProgress {
+  minutes: number;
+  /** Tools the agent has used since the owner left. Holt cannot count those of a terminal. */
+  steps: number | undefined;
+  /** The least that is left in a window of its subscription, when that is known. */
+  left_percent: number | undefined;
+}
 
 /** Who asked: from the session or the operating system, never from the request. */
 export interface SessionContext {
@@ -145,6 +159,12 @@ interface SessionRow {
   end_reason: string | null;
   started_by: string;
   unattended_since: string | null;
+  /** 1 once the owner was told that it has run unwatched for long. */
+  unattended_told: number;
+  paused_reason: PauseReason | null;
+  paused_at: string | null;
+  /** 1 while a turn has not come to its end. */
+  work_unfinished: number;
   own_changed: number;
   own_changed_at: string | null;
   initial_workspace_status: string | null;
@@ -215,16 +235,15 @@ export interface SessionManagerOptions {
   now?: () => number;
   /** Tests only: the source of session ids, `holt-` and eight hex digits. */
   generateId?: () => string;
-  /** Called when the last viewer of a running `pair` or `own` session has gone. */
+  /** Called when the last viewer of a running session has gone. */
   onUnattended?: (session: SessionDto) => void;
-  /**
-   * Called once when an unattended session has `UNATTENDED_WARNING_MS` left
-   * before it is stopped. Not called when the limit is that short or shorter.
-   */
-  onUnattendedWarning?: (session: SessionDto) => void;
+  /** Called once when a session has worked unwatched for as long as the owner's settings say. */
+  onUnattendedLong?: (session: SessionDto, progress: UnattendedProgress) => void;
+  /** Called when the work of a chat was paused. */
+  onPaused?: (session: SessionDto, reason: PauseReason) => void;
   /** Called when a session genuinely exits (`status === "exited"`) with no viewer attached. */
   onFinished?: (session: SessionDto) => void;
-  /** What the chats left running. A chat with such work is never stopped as unattended. */
+  /** What the chats left running. A chat with such work never rests, nor one nobody can tell of. */
   work?: SessionWork;
   /** Called once per session start when the first byte of PTY output arrives. */
   onStartToFirstOutput?: (observation: {
@@ -245,8 +264,10 @@ const MODES: readonly SessionMode[] = ["draft", "pair", "own"];
 const MAX_AUDIT_TEXT_CHARS = 140;
 const MAX_LISTED_SESSIONS = 200;
 const MAX_REASON_CHARS = 300;
-/** How long before an unattended session is stopped its owner is warned. */
-export const UNATTENDED_WARNING_MS = 5 * 60_000;
+/** A chat nobody watches, with nothing to do for this long, gives its memory back. */
+export const CHAT_REST_MS = 10 * 60_000;
+/** A paused one sooner, yet long enough for the broker to list what it left running. */
+export const PAUSED_REST_MS = 15_000;
 /** Pending first-output timers older than this are dropped without recording into +Inf. */
 export const PENDING_FIRST_OUTPUT_TTL_MS = 120_000;
 
@@ -376,8 +397,8 @@ export class SessionManager {
   private readonly stopping = new Set<string>();
   /** When each `own` session was last checked, in milliseconds. */
   private readonly ownChecked = new Map<string, number>();
-  /** Unattended sessions whose warning was sent, until a viewer comes back or they end. */
-  private readonly warned = new Set<string>();
+  /** Chats whose runner is being ended to free its memory; a viewer and a message wait for it. */
+  private readonly resting = new Map<string, Promise<void>>();
   /** Accepted starts waiting for the first byte of PTY output. */
   private readonly pendingFirstOutput = new Map<
     string,
@@ -1240,7 +1261,7 @@ export class SessionManager {
   }
 
   /** The agent's process, in its tmux session. Throws when it cannot be started. */
-  private launch(id: string): Promise<void> {
+  private launch(id: string, goOn = false): Promise<void> {
     if (this.stopping.has(id)) {
       return Promise.reject(new Error("the session is stopping"));
     }
@@ -1248,14 +1269,14 @@ export class SessionManager {
     if (running !== undefined) {
       return running;
     }
-    const work = this.launchNow(id).finally(() => {
+    const work = this.launchNow(id, goOn).finally(() => {
       this.launching.delete(id);
     });
     this.launching.set(id, work);
     return work;
   }
 
-  private async launchNow(id: string): Promise<void> {
+  private async launchNow(id: string, goOn: boolean): Promise<void> {
     const row = this.row(id);
     if (row === undefined) {
       throw new Error("no such session");
@@ -1342,6 +1363,7 @@ export class SessionManager {
           // Read again: the owner may have changed it while the clone was looked at.
           permission: limitPermission(this.row(id)?.permission ?? "read", row),
           ...(row.initial_prompt_sent === 1 ? { continued: true } : {}),
+          ...(goOn ? { goOn: true } : {}),
           ...(row.conversation_id !== null && row.conversation_provider === row.provider
             ? { conversation: row.conversation_id }
             : {}),
@@ -1411,9 +1433,7 @@ export class SessionManager {
     }
     this.ownChecked.set(id, this.now());
     // A viewer that detached while the agent started has left nobody to wake the clock.
-    if (row.mode !== "draft" && (this.viewers.get(id)?.size ?? 0) === 0) {
-      this.markUnattended(id);
-    }
+    this.markUnattended(id);
   }
 
   private pickEnv(briefingDir: string) {
@@ -1436,6 +1456,7 @@ export class SessionManager {
       return { ok: false, status: 409, error: "the session has ended" };
     }
     if (this.stopping.has(id)) {
+      await this.resting.get(id);
       return { ok: false, status: 409, error: "the session is being stopped" };
     }
     let set = this.viewers.get(id);
@@ -1446,10 +1467,12 @@ export class SessionManager {
     set.add(viewer);
     if (row.unattended_since !== null) {
       this.options.db
-        .prepare("UPDATE agent_sessions SET unattended_since = NULL WHERE id = ?")
+        .prepare(
+          "UPDATE agent_sessions SET unattended_since = NULL, unattended_told = 0 WHERE id = ?",
+        )
         .run(id);
     }
-    this.warned.delete(id);
+    if (row.kind === "chat") this.options.chat?.keepWorking(id);
     // Its folder may still be on its way: there is nothing to watch before that.
     const preparing = this.preparing.get(id);
     if (preparing !== undefined) await preparing;
@@ -1483,7 +1506,7 @@ export class SessionManager {
     return { ok: true, session: this.toDto(current) };
   }
 
-  /** A viewer has gone. When it was the last one of a running `pair` or `own`, the session is unattended. */
+  /** A viewer has gone. When it was the last one of a running session, that is unattended. */
   detachViewer(id: string, viewer: string): void {
     const set = this.viewers.get(id);
     if (set === undefined || !set.delete(viewer)) {
@@ -1500,7 +1523,6 @@ export class SessionManager {
     const row = this.row(id);
     if (
       row === undefined ||
-      row.mode === "draft" ||
       row.unattended_since !== null ||
       !["starting", "running", "waiting"].includes(row.status) ||
       (this.viewers.get(id)?.size ?? 0) > 0
@@ -1508,9 +1530,8 @@ export class SessionManager {
       return;
     }
     this.options.db
-      .prepare("UPDATE agent_sessions SET unattended_since = ? WHERE id = ?")
+      .prepare("UPDATE agent_sessions SET unattended_since = ?, unattended_told = 0 WHERE id = ?")
       .run(new Date(this.now()).toISOString(), id);
-    this.warned.delete(id);
     try {
       this.options.onUnattended?.(this.get(id)!);
     } catch (error) {
@@ -1559,11 +1580,13 @@ export class SessionManager {
   }
 
   /**
-   * Continues a chat that ended, whatever ended it: left alone, stopped, or lost with a
-   * restart of Holt. The same session goes on in the same folder. Only the owner's own
-   * message leads here, so a `pair` or `own` agent still never runs by itself.
+   * Continues a chat that is paused or has ended, whatever ended it: left alone, stopped, or lost
+   * with a restart of Holt. The same session goes on in the same folder. Only the owner's own
+   * message or Continue leads here. `goOn`: the agent finishes the turn that was cut short.
    */
-  async continueChat(id: string, context: SessionContext): Promise<SessionOutcome> {
+  async continueChat(id: string, context: SessionContext, goOn = false): Promise<SessionOutcome> {
+    // On its way out to free its memory: it is continued once that is done.
+    await this.resting.get(id);
     const row = this.row(id);
     if (row === undefined) return { ok: false, status: 404, error: "no such session" };
     const detail = {
@@ -1574,10 +1597,19 @@ export class SessionManager {
     if (row.kind === "chat" && !["ended", "exited"].includes(row.status)) {
       // Two devices, or a second tap: the first one does the work.
       await this.launching.get(id)?.catch(() => undefined);
-      const now = this.get(id)!;
-      return now.status === "ended" || now.status === "exited"
-        ? { ok: false, status: 502, error: "the agent could not be started" }
-        : { ok: true, session: now };
+      const now = this.row(id)!;
+      if (now.status === "ended" || now.status === "exited")
+        return { ok: false, status: 502, error: "the agent could not be started" };
+      if (now.paused_reason !== null && !this.stopping.has(id)) {
+        // The time nobody watched counts from here again.
+        this.options.db
+          .prepare("UPDATE agent_sessions SET unattended_since = NULL WHERE id = ?")
+          .run(id);
+        this.chatBackend().resume(id, goOn && now.work_unfinished === 1);
+        this.markUnattended(id);
+        this.record("session.continue", context, "ok", id, { ...detail, session_id: id });
+      }
+      return { ok: true, session: this.get(id)! };
     }
     const problem = this.continueProblem(row);
     if (problem !== undefined) return this.refuse(409, problem, context, detail);
@@ -1608,7 +1640,8 @@ export class SessionManager {
       this.options.db
         .prepare(
           "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
-            "exit_code = NULL, unattended_since = NULL WHERE id = ? AND status IN ('ended', 'exited')",
+            "exit_code = NULL, unattended_since = NULL, paused_reason = NULL, paused_at = NULL " +
+            "WHERE id = ? AND status IN ('ended', 'exited')",
         )
         .run(id);
     } catch (error) {
@@ -1618,11 +1651,12 @@ export class SessionManager {
       throw error;
     }
     try {
-      await this.launch(id);
+      await this.launch(id, goOn && row.work_unfinished === 1);
     } catch (error) {
       const reason = `the agent could not be started: ${plainReason(error)}`;
       // As it ended before, so it can be tried again.
       this.finish(id, "ended", row.end_reason ?? "stopped", null);
+      this.keepPause(id, row.paused_reason, row.paused_at);
       return this.refuse(502, reason, context, detail);
     }
     this.record("session.continue", context, "ok", id, { ...detail, session_id: id });
@@ -1631,12 +1665,14 @@ export class SessionManager {
 
   /** Stops a session. Stopping one that has ended changes nothing. */
   async stop(id: string, context: SessionContext, reason = "stopped"): Promise<SessionOutcome> {
+    await this.resting.get(id);
     const first = this.row(id);
     if (first === undefined) {
       return { ok: false, status: 404, error: "no such session" };
     }
     if (first.status === "exited" || first.status === "ended") {
-      return { ok: true, session: this.toDto(first) };
+      this.giveUpWork(id);
+      return { ok: true, session: this.get(id)! };
     }
     if (this.stopping.has(id)) {
       return { ok: false, status: 409, error: "the session is already being stopped" };
@@ -1681,6 +1717,7 @@ export class SessionManager {
         }
       }
       const done = this.finish(id, "ended", reason, null);
+      this.giveUpWork(id);
       if (done !== undefined) {
         this.record("session.stop", context, "ok", id, {
           key: row.key,
@@ -1746,9 +1783,8 @@ export class SessionManager {
   }
 
   /**
-   * One round of checks: sessions nobody attached to, unattended sessions that
-   * ran out of time, the state of each running session, and the clone of each
-   * `own` session. Overlapping calls do nothing.
+   * One round of checks: sessions nobody attached to, sessions nobody watches, the state
+   * of each running session, and the clone of each `own` session. Overlapping calls do nothing.
    */
   async tick(): Promise<void> {
     if (this.ticking) {
@@ -1758,7 +1794,7 @@ export class SessionManager {
     try {
       this.pruneStalePendingFirstOutput();
       this.expirePending();
-      await this.expireUnattended();
+      await this.superviseUnattended();
       await this.pollStatuses();
       await this.checkOwnClones();
       if (
@@ -1799,49 +1835,143 @@ export class SessionManager {
     }
   }
 
-  private async expireUnattended(): Promise<void> {
-    const limit = this.options.config.pair_unattended_stop_minutes * 60_000;
-    for (const listed of this.activeRows("starting", "running", "waiting")) {
-      // Read again: a viewer that attached or left during an earlier stop (the
-      // awaits below) changed the row since the list was taken.
+  /**
+   * What the owner's two numbers say of each session nobody watches (docs/operations.md,
+   * "Unattended work"), and a rest for each chat that has nothing to do.
+   */
+  private async superviseUnattended(): Promise<void> {
+    const settings = unattendedSettings(this.options.db);
+    for (const listed of this.activeRows("running", "waiting")) {
+      // Read again: the awaits below let a viewer attach or leave since the list was taken.
       const row = this.row(listed.id);
       if (
         row === undefined ||
-        !["starting", "running", "waiting"].includes(row.status) ||
+        !["running", "waiting"].includes(row.status) ||
         this.stopping.has(row.id) ||
+        this.launching.has(row.id) ||
         row.unattended_since === null ||
-        (this.viewers.get(row.id)?.size ?? 0) > 0 ||
-        // Not idle: what it left running would be lost or left unwatched.
-        (this.options.work?.list(row.id).length ?? 0) > 0
+        this.viewerCount(row.id) > 0
       ) {
         continue;
       }
-      const unattendedFor = this.now() - Date.parse(row.unattended_since);
-      if (unattendedFor < limit) {
-        this.warnUnattended(row, unattendedFor, limit);
+      const unattendedMs = this.now() - Date.parse(row.unattended_since);
+      const chat = row.kind === "chat" ? this.options.chat : undefined;
+      const working = chat === undefined ? row.status === "running" : chat.working(row.id);
+      const left = (this.options.work?.list(row.id).length ?? 0) > 0;
+      if (!working && !left) {
+        if (chat !== undefined) await this.rest(row, chat, unattendedMs);
         continue;
       }
-      await this.stop(row.id, { actor: "system" }, "unattended");
+      if (row.paused_reason !== null) continue;
+      const quota = this.quotaOf(row.provider);
+      const verdict = judgeUnattended({ unattendedMs, quota }, settings);
+      if (verdict === "go_on") continue;
+      // Holt cannot pause a terminal, nor a command that was left running: the owner is told.
+      if (chat !== undefined && working && verdict !== "tell")
+        chat.pause(row.id, verdict === "pause_quota" ? "quota" : "time");
+      else if (unattendedMs >= settings.alert_hours * 3_600_000)
+        this.tellUnattended(row, unattendedMs, quota);
     }
   }
 
-  /** Tells the owner, once, that an unattended session is about to be stopped. */
-  private warnUnattended(row: SessionRow, unattendedFor: number, limit: number): void {
-    if (
-      // Nothing is lost when a chat stops: the next message continues it.
-      row.kind === "chat" ||
-      limit <= UNATTENDED_WARNING_MS ||
-      unattendedFor < limit - UNATTENDED_WARNING_MS ||
-      this.warned.has(row.id)
-    ) {
-      return;
-    }
-    this.warned.add(row.id);
+  private quotaOf(name: string): QuotaLeft[] {
+    const provider = this.options.providers.get(name);
+    const kind = provider === undefined ? undefined : chatKind(provider);
+    return kind === undefined ? [] : freshQuota(this.options.db, kind, this.now());
+  }
+
+  /** Tells the owner, once for each time they left, that the work still goes on. */
+  private tellUnattended(row: SessionRow, unattendedMs: number, quota: QuotaLeft[]): void {
+    const told = this.options.db
+      .prepare("UPDATE agent_sessions SET unattended_told = 1 WHERE id = ? AND unattended_told = 0")
+      .run(row.id);
+    if (told.changes !== 1) return;
+    const { steps } = this.options.db
+      .prepare(
+        "SELECT COUNT(*) AS steps FROM chat_events " +
+          "WHERE session_id = ? AND type = 'tool_use' AND ts >= ?",
+      )
+      .get(row.id, row.unattended_since) as { steps: number };
     try {
-      this.options.onUnattendedWarning?.(this.toDto(row));
+      this.options.onUnattendedLong?.(this.toDto(row), {
+        minutes: Math.floor(unattendedMs / 60_000),
+        steps: row.kind === "chat" ? steps : undefined,
+        left_percent:
+          quota.length === 0 ? undefined : Math.min(...quota.map((one) => one.left_percent)),
+      });
     } catch (error) {
-      this.options.logger?.warn({ err: error }, "the unattended warning hook failed");
+      this.options.logger?.warn({ err: error }, "the unattended hook failed");
     }
+  }
+
+  /** Ends the runner of a chat with nothing to do. The next message starts it again. */
+  private async rest(row: SessionRow, chat: ChatBackend, unattendedMs: number): Promise<void> {
+    // A command the chat left running would end with it, so it must be known that there is none.
+    if (this.options.work?.current() !== true) return;
+    const quietMs = row.paused_reason === null ? CHAT_REST_MS : PAUSED_REST_MS;
+    if (unattendedMs < quietMs) return;
+    // From here to the line that marks it, nothing else runs: no viewer and no message can come
+    // between the look and the end.
+    const ending = chat.rest(row.id, quietMs);
+    if (ending === undefined) return;
+    this.stopping.add(row.id);
+    const reason = row.paused_reason === null ? "idle" : "paused";
+    const done = ending
+      .then(async () => {
+        if (row.mode === "own") await this.checkOwn(row);
+        if (this.finish(row.id, "ended", reason, null) !== undefined)
+          this.record("session.stop", { actor: "system" }, "ok", row.id, {
+            key: row.key,
+            session_id: row.id,
+            reason,
+          });
+      })
+      .catch((error: unknown) => {
+        // Still active: the next round sees what became of its runner.
+        this.options.logger?.warn({ err: error }, "a chat with nothing to do could not be ended");
+      })
+      .finally(() => {
+        this.stopping.delete(row.id);
+        this.resting.delete(row.id);
+      });
+    this.resting.set(row.id, done);
+    await done;
+  }
+
+  // --- pauses ----------------------------------------------------------------
+
+  /** The work of a chat was paused, or goes on again (`null`). */
+  setPaused(id: string, reason: PauseReason | null): void {
+    this.keepPause(id, reason, reason === null ? null : new Date(this.now()).toISOString());
+    const session = reason === null ? undefined : this.get(id);
+    if (session === undefined || reason === null) return;
+    this.record("session.pause", { actor: "system" }, "ok", id, {
+      key: session.key,
+      session_id: id,
+      reason,
+    });
+    try {
+      this.options.onPaused?.(session, reason);
+    } catch (error) {
+      this.options.logger?.warn({ err: error }, "the paused hook failed");
+    }
+  }
+
+  private keepPause(id: string, reason: PauseReason | null, at: string | null): void {
+    this.options.db
+      .prepare("UPDATE agent_sessions SET paused_reason = ?, paused_at = ? WHERE id = ?")
+      .run(reason, at, id);
+  }
+
+  /** The owner stopped it: nothing of the paused work waits any longer. */
+  private giveUpWork(id: string): void {
+    this.options.db.transaction(() => {
+      this.keepPause(id, null, null);
+      this.options.db
+        .prepare("UPDATE agent_sessions SET work_unfinished = 0 WHERE id = ?")
+        .run(id);
+      this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(id);
+    })();
   }
 
   private async pollStatuses(): Promise<void> {
@@ -2018,6 +2148,10 @@ export class SessionManager {
       const info = row.kind === "chat" ? this.options.chat?.status(row.id) : live.get(row.id);
       if (row.mode === "own" && (info === undefined || info.state !== "running"))
         await this.checkOwn(row);
+      if (row.kind === "chat" && info?.state !== "running") {
+        this.endedByRestart(row);
+        continue;
+      }
       this.observe(row, info ?? { state: "missing", exit_code: null });
       const after = this.row(row.id);
       if (after !== undefined && (after.status === "running" || after.status === "waiting")) {
@@ -2030,6 +2164,26 @@ export class SessionManager {
         this.options.logger?.warn({ session: name }, "a tmux session is not one Holt knows");
       }
     }
+  }
+
+  /**
+   * The runner of a chat ended with the Holt before this one. A chat that had nothing to do
+   * rests; one that was at work is paused, and nothing runs until the owner says so.
+   */
+  private endedByRestart(row: SessionRow): void {
+    const waiting =
+      this.options.db.prepare("SELECT 1 FROM chat_queue WHERE session_id = ?").get(row.id) !==
+      undefined;
+    const cut =
+      row.work_unfinished === 1 || waiting || (row.key !== null && row.initial_prompt_sent === 0);
+    const reason = row.paused_reason !== null ? "paused" : cut ? "lost" : "idle";
+    if (this.finish(row.id, "ended", reason, null) === undefined) return;
+    this.record("session.exit", { actor: "system" }, "ok", row.id, {
+      key: row.key,
+      session_id: row.id,
+      reason,
+    });
+    if (reason === "lost") this.setPaused(row.id, "restart");
   }
 
   /** A start that goes on by itself; the same request sent again waits for it. */
@@ -2081,6 +2235,7 @@ export class SessionManager {
       | "session.start"
       | "session.rename"
       | "session.continue"
+      | "session.pause"
       | "session.stop"
       | "session.exit"
       | "session.own_changed"
@@ -2151,7 +2306,7 @@ export class SessionManager {
     const ended = this.options.db
       .prepare(
         "UPDATE agent_sessions SET status = ?, ended_at = ?, end_reason = ?, exit_code = ?, " +
-          `unattended_since = NULL WHERE id = ? AND status IN ${ACTIVE}`,
+          `unattended_since = NULL, unattended_told = 0 WHERE id = ? AND status IN ${ACTIVE}`,
       )
       .run(status, new Date(this.now()).toISOString(), reason, exitCode, id);
     if (ended.changes !== 1) {
@@ -2175,7 +2330,6 @@ export class SessionManager {
     }
     this.viewers.delete(id);
     this.ownChecked.delete(id);
-    this.warned.delete(id);
     this.pendingFirstOutput.delete(id);
     this.pruneStalePendingFirstOutput();
     return row;
@@ -2213,6 +2367,10 @@ export class SessionManager {
       ...(row.kind === "chat" && this.options.work !== undefined
         ? { work: this.options.work.visible(row.id) }
         : {}),
+      paused:
+        row.paused_reason === null || row.paused_at === null
+          ? null
+          : { reason: row.paused_reason, at: row.paused_at },
       started_by: row.started_by,
       unattended_since: row.unattended_since,
       own_changed: changed,

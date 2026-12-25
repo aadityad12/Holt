@@ -515,6 +515,7 @@ ${event.text}`,
         });
         this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
         this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
+        this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
         return entry;
       })();
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
@@ -804,6 +805,7 @@ ${event.text}`,
       // The chat events of the session (already cleaned of credentials) go with its clone.
       this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
       this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
+      this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
       this.options.db.prepare("DELETE FROM chat_attachments WHERE session_id = ?").run(row.id);
       if (!keepRaw && row.kind !== "chat") {
