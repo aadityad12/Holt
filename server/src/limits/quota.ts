@@ -53,6 +53,8 @@ interface Judged {
   provider: string;
   kind: LimitProvider | undefined;
   over: LimitSnapshot[];
+  /** Of its fullest window, by the readings that count. */
+  usedPercent: number;
   reason: "under" | "leftover" | "no_reading" | "all_over";
 }
 
@@ -227,7 +229,10 @@ export class QuotaSaver {
       if (all.length === 0) return { picked: one, judged };
       blocked.push(...all);
     }
-    return when_low === "run" ? { picked: judged[0]!, judged } : { judged, blocked };
+    if (when_low === "wait") return { judged, blocked };
+    // The one with the most room; the earlier one where they are even.
+    const picked = judged.reduce((best, one) => (one.usedPercent < best.usedPercent ? one : best));
+    return { picked, judged };
   }
 
   /** The app has no job left that waits, so the next one is judged by itself. */
@@ -247,7 +252,8 @@ export class QuotaSaver {
     else if (readings.length === 0) reason = "no_reading";
     else if (readings.some(({ used_percent }) => used_percent >= settings.threshold_percent))
       reason = "leftover";
-    return { provider, kind, over, reason };
+    const usedPercent = Math.max(0, ...readings.map(({ used_percent }) => used_percent));
+    return { provider, kind, over, usedPercent, reason };
   }
 
   /** How much of a window may be used: more of it shortly before a reset that is known. */

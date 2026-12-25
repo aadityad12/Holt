@@ -1238,13 +1238,13 @@ one role, a question, **Try again** in the Inbox, an Arena match you start.
 
 Set the rules on **Usage → Limits → Jobs Holt starts**:
 
-| Setting                     | Default    | Does                                                                          |
-| --------------------------- | ---------- | ----------------------------------------------------------------------------- |
-| Full at % used              | `80`       | a subscription with any window at or above this is passed over                |
-| When it is full, per app    | run anyway | what a job does when every provider it may use is full: run, or wait          |
-| After its own, it may use   | nothing    | the other providers of the app, in the order you tick them                    |
-| Use quota up before a reset | off        | see below                                                                     |
-| Hours before a reset        | `2`        | how long before its reset the quota of a window counts as left over (1 to 24) |
+| Setting                     | Default    | Does                                                                                        |
+| --------------------------- | ---------- | ------------------------------------------------------------------------------------------- |
+| Full at % used              | `80`       | a subscription with any window at or above this is passed over                              |
+| When it is full, per app    | run anyway | what a job does when every provider it may use is full: run where the most room is, or wait |
+| After its own, it may use   | nothing    | the other providers of the app, in the order you tick them                                  |
+| Use quota up before a reset | off        | see below                                                                                   |
+| Hours before a reset        | `2`        | how long before its reset the quota of a window counts as left over (1 to 24)               |
 
 A job goes first to the provider its app chose. It goes to another only when you ticked
 that one and the app can use it, and then with that provider's usual model. Private

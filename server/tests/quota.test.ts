@@ -148,6 +148,18 @@ describe("the choice of a subscription", () => {
     });
   });
 
+  it("runs where the most room is when all are over and the owner lets it run", () => {
+    const s = setup();
+    s.quota.saveRule({ app: "applier", when_low: "run", also: ["quarry"] });
+    s.read("claude", "5h", 85);
+    s.read("codex", "5h", 85);
+    expect(s.route()).toBe("orchard");
+    s.pass(MINUTE);
+    s.read("claude", "7d", 96);
+    expect(s.route()).toBe("quarry");
+    expect(s.choices().at(-1)).toMatchObject({ provider: "quarry", reason: "all_over" });
+  });
+
   it("starts nothing that cannot be written down", () => {
     const s = setup();
     s.refuseAudit(true);
