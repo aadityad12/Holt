@@ -8,7 +8,7 @@ import type {
   ApplierMessage,
   ApplierPart,
 } from "@holt/shared";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
 import {
   checkRequest,
   dealbreakerRole,
@@ -30,7 +30,7 @@ const PDF = fileURLToPath(new URL("latex/public/resume.pdf", import.meta.url));
 
 /** Applier's API over made-up roles: what a request changes, the next answer shows. */
 async function mockApplier(
-  page: Page,
+  page: Page | BrowserContext,
   roles: ApplierApplication[],
   context: ApplierContext = profile(),
 ) {
@@ -293,6 +293,48 @@ for (const width of [1280, 390]) {
       expect(sent.at(-1)!.body).toEqual({ posting: "We need a tide keeper." });
     });
 
+    test("a posting comes from another site with the bookmark, and is only filled in", async ({
+      page,
+      context,
+    }) => {
+      const sent = await mockApplier(context, []);
+      await page.goto("/applier");
+      await page.getByRole("button", { name: "More for the tracker" }).click();
+      await page.getByRole("menuitem", { name: "Save from LinkedIn or Handshake" }).click();
+      const bookmark = page.getByRole("link", { name: "Save to Holt" });
+      await expectNoSidewaysScroll(page);
+      const address = (await bookmark.getAttribute("href"))!;
+
+      // A made-up site for members, whose policy allows no script, request or form of another.
+      const site = "https://members.example/jobs/7";
+      await context.route("https://members.example/**", (route) =>
+        route.fulfill({
+          contentType: "text/html; charset=utf-8",
+          headers: {
+            "content-security-policy": "default-src 'none'; form-action 'none'; base-uri 'none'",
+            "cross-origin-opener-policy": "same-origin",
+          },
+          body: `<title>Tide Keeper</title><nav>Menu</nav><main>We need a tide keeper. &lt;b&gt;</main>`,
+        }),
+      );
+      await page.goto(site);
+      const opened = context.waitForEvent("page");
+      // As the browser itself starts it: a bookmark is not a link of the page. It never "loads".
+      await page.goto(address).catch(() => undefined);
+      const holt = await opened;
+      const text = holt.getByLabel("Text of the posting");
+      await expect(text).toHaveValue("Tide Keeper\n\nWe need a tide keeper. <b>");
+      await expect(holt.getByLabel("Link to the posting")).toHaveValue(site);
+      await expect(holt).toHaveURL(/\/applier$/);
+      expect(sent).toEqual([]);
+      await holt
+        .getByRole("form", { name: "Add a role" })
+        .getByRole("button", { name: "Add role" })
+        .click();
+      await expect(holt.getByText("was added.")).toBeVisible();
+      expect(sent).toHaveLength(1);
+    });
+
     test("an edit keeps the last PDF, asks before it is lost, and becomes a version", async ({
       page,
     }) => {
@@ -552,6 +594,9 @@ if (process.env["HOLT_APPLIER_SCREENSHOTS"]) {
         await page.goto("/applier");
         await page.getByLabel("Status of Cloud Orchard Technician").selectOption("applied");
         await shot("tracker-sent");
+        await page.getByRole("button", { name: "More for the tracker" }).click();
+        await page.getByRole("menuitem", { name: "Save from LinkedIn or Handshake" }).click();
+        await shot("save-to-holt");
         await page.getByRole("button", { name: "More for the tracker" }).click();
         await page.getByRole("menuitem", { name: "Change columns" }).click();
         await shot("tracker-columns");

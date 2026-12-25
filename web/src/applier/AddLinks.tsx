@@ -208,7 +208,7 @@ export function AddLinks({
       </label>
       <p className="field-hint" id="add-links-hint">
         One on each line. Holt opens each page once, without signing in, and keeps the posting as
-        text. For LinkedIn and Handshake, paste the text instead.
+        text. It has no login on LinkedIn or Handshake: paste the text of those.
       </p>
       {error && (
         <p className="applier-error" role="alert">

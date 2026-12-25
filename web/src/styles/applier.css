@@ -72,6 +72,13 @@
   gap: 0.75rem;
 }
 
+.applier-steps {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding-left: 1.5rem;
+}
+
 /* The links Holt was given, and what became of each */
 .applier-links {
   display: grid;
@@ -1088,6 +1095,7 @@ p.applier-verdict {
 }
 
 .applier-page a.btn-quiet,
+.applier-page a.btn-secondary,
 .applier-page a.btn-primary {
   display: inline-flex;
   text-decoration: none;

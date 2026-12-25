@@ -12,7 +12,7 @@ import {
   type ApplierUpdate,
   type ChatModelChoice,
 } from "@holt/shared";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../api.js";
 import { AddRole, type NewRole } from "./AddRole.js";
@@ -32,6 +32,8 @@ import {
   useNarrow,
   type AuthProps,
 } from "./data.js";
+import { savedPosting } from "./save.js";
+import { SaveToHolt } from "./SaveToHolt.js";
 import {
   ActionMenu,
   hasRoleNotes,
@@ -421,11 +423,20 @@ function prefillOf(state: unknown): NewRole | undefined {
 export function TrackerPage({ onUnauthorized }: AuthProps) {
   const tracker = useApplierData(API, applierIndexSchema, onUnauthorized, isBusy);
   const isCard = useNarrow();
-  const [prefill] = useState(prefillOf(useLocation().state));
-  const [panel, setPanel] = useState<"add" | "columns" | "prepare" | undefined>(
+  const { state, hash } = useLocation();
+  const navigate = useNavigate();
+  const [saved] = useState(() => savedPosting(hash));
+  const [prefill] = useState(() => saved ?? prefillOf(state));
+  const [panel, setPanel] = useState<"add" | "columns" | "prepare" | "save" | undefined>(
     prefill === undefined ? undefined : "add",
   );
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(
+    saved === undefined ? "" : "This is the text of the page you were on. Check it, then add it.",
+  );
+  // The posting leaves the address, and with it the browser's history.
+  useEffect(() => {
+    if (hash !== "") void navigate({ hash: "" }, { replace: true, state });
+  }, [hash, state, navigate]);
   const index = tracker.data;
   if (index === undefined) return <Loading error={tracker.error} retry={tracker.reload} />;
 
@@ -447,7 +458,10 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         },
     );
   };
-  const close = () => setPanel(undefined);
+  const close = () => {
+    setNotice("");
+    setPanel(undefined);
+  };
   const rows = STAGE_GROUPS.flatMap(({ title, stages }) => {
     const group = stages.flatMap((stage) => applications.filter(({ status }) => status === stage));
     if (group.length === 0) return [];
@@ -504,6 +518,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
                 disabled: choice === null || queued.length === 0,
                 onPick: () => setPanel("prepare"),
               },
+              { label: "Save from LinkedIn or Handshake", onPick: () => setPanel("save") },
               { label: "Change columns", onPick: () => setPanel("columns") },
             ]}
           >
@@ -512,6 +527,9 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         </div>
       </div>
       <ProfileGap profile={index.profile} />
+      <p className={notice ? "applier-meta" : "visually-hidden"} role="status">
+        {notice}
+      </p>
       {panel === "add" && (
         <AddRole
           initial={prefill ?? { link: "", posting: "" }}
@@ -525,6 +543,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           }}
         />
       )}
+      {panel === "save" && <SaveToHolt onClose={close} />}
       {panel === "columns" && (
         <ColumnsEditor
           columns={index.columns}
@@ -542,9 +561,6 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           onUnauthorized={onUnauthorized}
         />
       )}
-      <p className={notice ? "applier-meta" : "visually-hidden"} role="status">
-        {notice}
-      </p>
       {tracker.error && (
         <p className="applier-error" role="alert">
           {tracker.error} The list may be out of date.

@@ -7,11 +7,12 @@ import type {
   ApplierSuggestion,
 } from "@holt/shared";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import { ApplierPage } from "../src/applier/ApplierPage.js";
 import { daysSince } from "../src/applier/data.js";
+import { bookmarkFor } from "../src/applier/save.js";
 import {
   checkRequest,
   dealbreakerRole,
@@ -100,6 +101,17 @@ function page(path: string, state?: unknown) {
         <Route path="/applier/*" element={<ApplierPage onUnauthorized={vi.fn()} />} />
       </Routes>
     </MemoryRouter>,
+  );
+}
+function ApplierPageAt() {
+  const { pathname, hash } = useLocation();
+  return (
+    <>
+      <p data-testid="address">{pathname + hash}</p>
+      <Routes>
+        <Route path="/applier/*" element={<ApplierPage onUnauthorized={vi.fn()} />} />
+      </Routes>
+    </>
   );
 }
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
@@ -368,6 +380,47 @@ it("only fills in a link that comes from the Inbox, and reads it when asked", as
   const box = await screen.findByLabelText("Links to the postings");
   expect((box as HTMLTextAreaElement).value).toBe("https://jobs.example/orchard");
   expect(sent).toEqual([]);
+});
+
+it("fills in a posting that the bookmark brought, and adds it only when told", async () => {
+  const known = role(9, { role: "Tide Keeper" });
+  const sent = serve({ index: indexOf([]) }, () => Response.json(known, { status: 201 }));
+  const saved = { link: "https://jobs.example/tide", text: `Tide Keeper\n\n${HOSTILE}` };
+  render(
+    <MemoryRouter initialEntries={[`/applier#save=${encodeURIComponent(JSON.stringify(saved))}`]}>
+      <ApplierPageAt />
+    </MemoryRouter>,
+  );
+  const text = (await screen.findByLabelText("Text of the posting")) as HTMLTextAreaElement;
+  expect(text.value).toBe(saved.text);
+  expect((screen.getByLabelText("Link to the posting") as HTMLInputElement).value).toBe(saved.link);
+  expect(screen.getByText(/text of the page you were on/)).toBeTruthy();
+  // The address no longer has it.
+  expect(screen.getByTestId("address").textContent).toBe("/applier");
+  expect(sent).toEqual([]);
+  fireEvent.submit(screen.getByRole("form", { name: "Add a role" }));
+  expect(await screen.findByText("Tide Keeper was added.")).toBeTruthy();
+  expect(sent[0]).toMatchObject({
+    path: "/applications",
+    body: { link: saved.link, posting: saved.text },
+  });
+});
+
+it("gives the owner the bookmark to drag or copy", async () => {
+  serve({ index: indexOf([]) });
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "More for the tracker" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Save from LinkedIn or Handshake" }));
+  const link = screen.getByRole("link", { name: "Save to Holt" });
+  const address = bookmarkFor(window.location.origin);
+  expect(link.getAttribute("href")).toBe(address);
+  expect(fireEvent.click(link)).toBe(false);
+  expect(screen.getByText(/Drag it to the bookmarks bar\./)).toBeTruthy();
+  click("Copy the bookmark's address");
+  expect(await screen.findByText(/^Copied\./)).toBeTruthy();
+  expect(writeText).toHaveBeenCalledWith(address);
 });
 
 it("asks for the posting's text before anything else when a link gave none", async () => {
