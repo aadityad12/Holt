@@ -78,6 +78,16 @@ dd .arena-note,
   font-size: var(--text-base);
 }
 
+.arena-back {
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.arena-back:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+
 .arena-back::before {
   content: "‹";
   margin-right: 0.375rem;

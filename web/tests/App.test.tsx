@@ -134,8 +134,11 @@ describe("App shell layout, routing, and styles", () => {
 
     cleanup();
     render(<App initialEntries={["/work/job-42"]} loadStatus={okStatus} />);
-    expect(screen.getByRole("heading", { name: "Work · job-42" })).toBeTruthy();
-    expect(screen.getByText(/Session view for work item job-42/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Session not found" })).toBeTruthy();
+    expect(screen.getByText(/no session “job-42”/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "See all sessions" }).getAttribute("href")).toBe(
+      "/work",
+    );
 
     cleanup();
     class StubWebSocket {
