@@ -12,15 +12,24 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, expect, test } from "@playwright/test";
-import { createAudit } from "../../server/dist/audit.js";
-import { createPairingCode } from "../../server/dist/auth/pairing.js";
-import { openDatabase } from "../../server/dist/db.js";
-import { buildApp } from "../../server/dist/http.js";
-import { InboxService } from "../../server/dist/inbox/service.js";
-import { createLocalBrowserListeners } from "../../server/dist/local-browser.js";
-import { createLogger } from "../../server/dist/logger.js";
-import { migrate } from "../../server/dist/migrate.js";
-import { TerminalHub } from "../../server/dist/terminal/hub.js";
+
+/** Loaded when the test runs and typed from the source, so that a typecheck needs no build. */
+async function built<T>(module: string): Promise<T> {
+  return (await import(new URL(`../../server/dist/${module}.js`, import.meta.url).href)) as T;
+}
+const { createAudit } = await built<typeof import("../../server/src/audit.js")>("audit");
+const { createPairingCode } =
+  await built<typeof import("../../server/src/auth/pairing.js")>("auth/pairing");
+const { openDatabase } = await built<typeof import("../../server/src/db.js")>("db");
+const { buildApp } = await built<typeof import("../../server/src/http.js")>("http");
+const { InboxService } =
+  await built<typeof import("../../server/src/inbox/service.js")>("inbox/service");
+const { createLocalBrowserListeners } =
+  await built<typeof import("../../server/src/local-browser.js")>("local-browser");
+const { createLogger } = await built<typeof import("../../server/src/logger.js")>("logger");
+const { migrate } = await built<typeof import("../../server/src/migrate.js")>("migrate");
+const { TerminalHub } =
+  await built<typeof import("../../server/src/terminal/hub.js")>("terminal/hub");
 
 const ORIGIN = "https://holt.internal:844";
 const SESSION = "holt-0a1b2c3d";
