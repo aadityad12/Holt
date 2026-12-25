@@ -578,7 +578,7 @@ it("keeps every run when the migration rebuilds their table", () => {
       VALUES ('a', 1, '2026-12-03', 'agent', 'one', '# One', 'Dear', '[]', '[]', 'markdown');`);
   const rows = () => db.prepare("SELECT rowid, * FROM applier_runs ORDER BY rowid").all();
   const before = rows();
-  expect(migrate(db).applied).toEqual(["0028_applier_latex.sql"]);
+  expect(migrate(db).applied).toEqual(["0028_applier_latex.sql", "0029_chat_work.sql"]);
   expect(rows()).toEqual(before);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
   // One active run of a kind for each role, as before.
