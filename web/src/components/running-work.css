@@ -52,6 +52,10 @@
   .chat-header-sub:has(.chat-state--work) .chat-key {
     display: none;
   }
+
+  .work-strip :is(.work-stop-btn, .work-confirm-stop, .work-confirm-cancel) {
+    min-height: 2.75rem;
+  }
 }
 
 /* Strip directly above the composer box ------------------------------------ */

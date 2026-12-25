@@ -530,6 +530,29 @@ describe("ChatView", () => {
     vi.unstubAllGlobals();
   });
 
+  it("stops following new words once the owner scrolls up, however little, until they are at the end again", () => {
+    const { sockets } = setup([{ type: "user_message", text: "Go" }], "working");
+    const log = screen.getByRole("log", { name: "Conversation" });
+    Object.defineProperties(log, {
+      scrollHeight: { value: 1000, configurable: true },
+      clientHeight: { value: 400, configurable: true },
+    });
+    const say = (text: string) => act(() => sockets[0]!.message({ type: "stream", text }));
+    say("One");
+    expect(log.scrollTop).toBe(1000);
+    log.scrollTop = 600;
+    fireEvent.scroll(log);
+    log.scrollTop = 560;
+    fireEvent.scroll(log);
+    say("One two");
+    expect(log.scrollTop).toBe(560);
+    // Down again, close to the end.
+    log.scrollTop = 590;
+    fireEvent.scroll(log);
+    say("One two three");
+    expect(log.scrollTop).toBe(1000);
+  });
+
   it("sends on Enter on desktop, newlines on Shift+Enter, and does not send on Enter on touch keyboards", () => {
     const matchMedia = vi.fn().mockReturnValue({ matches: false });
     vi.stubGlobal("matchMedia", matchMedia);

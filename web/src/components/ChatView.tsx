@@ -28,6 +28,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -490,6 +491,7 @@ export function ChatView({
   const log = useRef<HTMLDivElement | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
   const follow = useRef(true);
+  const lastTop = useRef(0);
   // The latest callbacks, so the socket is made once.
   const callbacks = useRef({ onStatus, onUnauthorized, onLiveState, onTurnFinished });
   callbacks.current = { onStatus, onUnauthorized, onLiveState, onTurnFinished };
@@ -606,7 +608,8 @@ export function ChatView({
     if (element !== null) element.scrollTop = element.scrollHeight;
   }, []);
 
-  useEffect(() => {
+  // Before it is painted, so that streamed text never shows out of place first.
+  useLayoutEffect(() => {
     if (follow.current) toLatest();
   }, [events, streaming, approvals, agent, toLatest]);
 
@@ -785,8 +788,11 @@ export function ChatView({
         tabIndex={0}
         onScroll={(event) => {
           const element = event.currentTarget;
-          follow.current =
-            element.scrollHeight - element.scrollTop - element.clientHeight < FOLLOW_PX;
+          const below = element.scrollHeight - element.scrollTop - element.clientHeight;
+          // Up, by however little, is to read on there: new words must not pull it back down.
+          const up = element.scrollTop < lastTop.current;
+          lastTop.current = element.scrollTop;
+          follow.current = below < (up ? 2 : FOLLOW_PX);
           setAway(!follow.current);
         }}
       >

@@ -2,9 +2,11 @@
 import type { SessionDto } from "@holt/shared";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, describe, expect, it } from "vitest";
+import { act } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PrimaryNav, type NavSession } from "../src/components/PrimaryNav.js";
 import { activeSessionsFirstWaiting } from "../src/components/SessionRow.js";
+import { stubPhone } from "./fixtures/phone.js";
 
 function renderNav(
   path: string,
@@ -88,11 +90,10 @@ describe("PrimaryNav", () => {
 
   it("has the daily pages first, and a page behind More only while it is open", () => {
     renderNav("/", ["applier"]);
-    // Work is there for a phone, where the chats are not.
-    expect(inRail()).toEqual(["New chat", "Picks", "Inbox", "Applier", "Work"]);
+    expect(inRail()).toEqual(["New chat", "Picks", "Inbox", "Applier"]);
     cleanup();
     renderNav("/usage/limits", ["applier"]);
-    expect(inRail()).toEqual(["New chat", "Picks", "Inbox", "Applier", "Work", "Usage"]);
+    expect(inRail()).toEqual(["New chat", "Picks", "Inbox", "Applier", "Usage"]);
     expect(current()).toEqual(["Usage"]);
   });
 
@@ -149,6 +150,80 @@ describe("PrimaryNav", () => {
     fireEvent.keyDown(terminal, { key: "k", ctrlKey: true });
     expect(screen.queryByRole("group", { name: "More pages" })).toBeNull();
     terminal.remove();
+  });
+});
+
+describe("PrimaryNav on a phone", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const CHATS: NavSession[] = [
+    { id: "a", to: "/work/holt-00000001/chat", title: "First", state: "waiting" },
+    { id: "b", to: "/work/holt-00000002/chat", title: "Second", state: "active" },
+    { id: "c", to: "/work/holt-00000003/chat", title: "Third", state: "ended" },
+  ];
+  const chats = () => screen.getByRole("button", { name: /^Chats/ });
+  const sheet = () => screen.queryByRole("group", { name: "Chats" });
+
+  it("lists the chats in a sheet over the page, and the way to all of them", () => {
+    stubPhone();
+    renderNav("/picks", ["applier"], CHATS);
+    expect(sheet()).toBeNull();
+    expect(chats().textContent).toContain("2");
+    fireEvent.click(chats());
+    const links = within(sheet()!).getAllByRole("link");
+    expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["Firstwaiting for you", CHATS[0]!.to],
+      ["Secondrunning", CHATS[1]!.to],
+      ["Third", CHATS[2]!.to],
+      ["All chats and projects", "/work"],
+    ]);
+    fireEvent.click(links[1]!);
+    expect(sheet()).toBeNull();
+    expect(chats().className).toContain("active");
+
+    // The open chat leads nowhere new, but is still a choice made.
+    fireEvent.click(chats());
+    fireEvent.click(within(sheet()!).getByRole("link", { name: /Second/ }));
+    expect(sheet()).toBeNull();
+  });
+
+  it("does not repeat Work behind More, and says when there is no chat", () => {
+    stubPhone();
+    renderNav("/picks");
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.queryByRole("link", { name: "Work" })).toBeNull();
+    fireEvent.click(chats());
+    expect(screen.queryByRole("group", { name: "More pages" })).toBeNull();
+    expect(within(sheet()!).getByText("No chats yet.")).toBeTruthy();
+  });
+
+  it("closes the sheet on the back gesture, and leaves none waiting for it after", () => {
+    const { watchers } = stubPhone();
+    renderNav("/picks", [], CHATS);
+    fireEvent.click(chats());
+    expect(watchers).toHaveLength(1);
+    act(() => watchers[0]!.onclose?.());
+    expect(sheet()).toBeNull();
+    expect(watchers[0]!.destroy).toHaveBeenCalled();
+  });
+
+  it("makes room for the keyboard, and is back after it", () => {
+    const { resizeTo } = stubPhone();
+    renderNav("/picks");
+    const rail = screen.getByRole("navigation", { name: "Primary" });
+    // An address bar that comes back is no keyboard.
+    act(() => resizeTo(390, 780));
+    expect(rail.className).toBe("nav-rail");
+    act(() => resizeTo(390, 520));
+    expect(rail.className).toContain("nav-rail--away");
+    act(() => resizeTo(390, 844));
+    expect(rail.className).toBe("nav-rail");
+    // Turned on its side it is lower, with no keyboard.
+    act(() => resizeTo(600, 390));
+    expect(rail.className).toBe("nav-rail");
   });
 });
 
