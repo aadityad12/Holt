@@ -458,7 +458,7 @@ describe("migrations", () => {
       const second = migrate(db);
       expect(second.applied).toEqual([]);
       expect(second.version).toBe(29);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 28 });
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 29 });
     } finally {
       db.close();
     }

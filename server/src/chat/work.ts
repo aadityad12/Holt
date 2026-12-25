@@ -174,10 +174,17 @@ export class ChatWork {
   /** The next snapshot is the first since the relay (re)started. */
   private first = true;
   private closed = false;
+  private read = false;
 
   constructor(private readonly options: ChatWorkOptions) {
     this.retry = options.retryMs ?? RETRY_FIRST_MS;
-    const rows = options.db
+  }
+
+  /** What was kept, read once: the database is migrated only after this is built. */
+  private loaded(): Map<string, Map<string, ChatWorkDto>> {
+    if (this.read) return this.items;
+    this.read = true;
+    const rows = this.options.db
       .prepare("SELECT session_id, work_id, command, started_at FROM chat_work ORDER BY started_at")
       .all() as Row[];
     for (const row of rows) {
@@ -190,20 +197,22 @@ export class ChatWork {
         checked: false,
       });
     }
+    return this.items;
   }
 
   /** What runs in a chat, oldest first. */
   list(sessionId: string): ChatWorkDto[] {
-    return [...(this.items.get(sessionId)?.values() ?? [])];
+    return [...(this.loaded().get(sessionId)?.values() ?? [])];
   }
 
   has(sessionId: string): boolean {
-    return (this.items.get(sessionId)?.size ?? 0) > 0;
+    return (this.loaded().get(sessionId)?.size ?? 0) > 0;
   }
 
   /** Starts the relay, and starts it again whenever it ends, until `close`. */
   start(): void {
     if (this.closed || this.child !== undefined) return;
+    this.loaded();
     const child = (this.options.spawn ?? spawnWatcher)(SUDO_PATH, [
       "-n",
       "-u",
@@ -257,7 +266,7 @@ export class ChatWork {
 
   /** Ends one entry, through the broker, which checks again that it is that chat's. */
   async stop(sessionId: string, workId: string): Promise<StopWorkOutcome> {
-    if (this.items.get(sessionId)?.has(workId) !== true)
+    if (this.loaded().get(sessionId)?.has(workId) !== true)
       return { ok: false, status: 404, error: "that is not running in this chat" };
     const key = `${sessionId} ${workId}`;
     this.stopping.add(key);

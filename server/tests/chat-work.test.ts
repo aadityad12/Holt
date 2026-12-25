@@ -83,9 +83,9 @@ function migrated(): Db {
   migrate(db);
   for (const id of [CHAT, OTHER, STRANGER]) {
     db.prepare(
-      "INSERT INTO agent_sessions (id, key, slug, repo, dir, mode, provider, tmux_name, status, started_at, started_by, kind) " +
-        "VALUES (?, NULL, NULL, NULL, '/x', 'draft', 'claude', ?, 'running', '2027-01-01T00:00:00Z', 'owner', 'chat')",
-    ).run(id, id);
+      "INSERT INTO agent_sessions (id, title, start_request_id, dir, mode, provider, tmux_name, status, started_at, started_by, kind) " +
+        "VALUES (?, 'A chat', ?, '/x/' || ?, 'draft', 'claude', ?, 'running', '2027-01-01T00:00:00Z', 'owner', 'chat')",
+    ).run(id, crypto.randomUUID(), id, id);
   }
   return db;
 }
@@ -485,6 +485,25 @@ describe("a chat with work running", () => {
       expect(done.json().session.work).toEqual([]);
       expect(s.work.stopped).toEqual([`${session.id} 41-410`]);
       expect(s.rows("chat.work_stop").map((row) => row.result)).toEqual(["refused", "ok"]);
+    });
+  });
+
+  it("gets the line that its work ended, whether its runner still runs or not", async () => {
+    await withWork(async (s) => {
+      const session = await startChat(s);
+      s.service.note(session.id, '"make release" ended after 42 min');
+      await s.chatManager.stop(session.id, OWNER);
+      s.service.note(session.id, '"npm test" ended after 3 min');
+      const notes = s.service
+        .events(session.id)
+        .filter((stored) => stored.event.type === "note")
+        .map((stored) => (stored.event as { text: string }).text);
+      expect(notes).toEqual(
+        expect.arrayContaining([
+          '"make release" ended after 42 min',
+          '"npm test" ended after 3 min',
+        ]),
+      );
     });
   });
 
