@@ -6750,7 +6750,7 @@ systemctl() {
 
 
 CHAT_RUNNER_SOURCE = DEPLOY.parent / "agent-runner" / "runner.mjs"
-CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-claude.mjs", "chat-codex.mjs")
+CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-commands.mjs", "chat-claude.mjs", "chat-codex.mjs")
 
 
 def install_chat_runner_modules(folder: Path) -> None:
@@ -6774,7 +6774,7 @@ rl.on("line", (line) => {
     say({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
   if (msg.type !== "user") return;
   if (msg.message.content === "ask") {
-    say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+    say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm publish" } } });
     return;
   }
   say({ type: "system", subtype: "init" });
@@ -7009,8 +7009,8 @@ class ChatRunnerTest(unittest.TestCase):
                 "type": "permission_request",
                 "id": "req-1",
                 "tool": "Bash",
-                "input_summary": '{"command":"ls"}',
-                "command": "ls",
+                "input_summary": '{"command":"npm publish"}',
+                "command": "npm publish",
             },
             events,
         )
@@ -7024,7 +7024,7 @@ class ChatRunnerTest(unittest.TestCase):
                     "response": {
                         "subtype": "success",
                         "request_id": "req-1",
-                        "response": {"behavior": "allow", "updatedInput": {"command": "ls"}},
+                        "response": {"behavior": "allow", "updatedInput": {"command": "npm publish"}},
                     },
                 }
             ],
@@ -7186,7 +7186,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   if (msg.type !== "user") return;
   say({ type: "system", subtype: "init", session_id: "sess-12345678" });
   if (msg.message.content === "ask")
-    return say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+    return say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm publish" } } });
   if (msg.message.content === "wait") return;
   say({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi " } } });
   say({ type: "stream_event", parent_tool_use_id: "t1", event: { type: "content_block_delta", delta: { type: "text_delta", text: "subagent" } } });

@@ -23,12 +23,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
+import { askReason, callReason, editRuns } from "./chat-commands.mjs";
 import {
   askGuard,
-  askReason,
-  callReason,
   cap,
-  editRuns,
+  diffOfChanges,
   effectiveLevel,
   EFFORTS,
   GRACE_MS,
@@ -154,21 +153,6 @@ export function readableCommand(command) {
     /^(?:\/usr)?(?:\/bin\/)?(?:bash|sh) -l?c (?:'([^']*)'|([A-Za-z0-9_@%+=:,./-]+))$/s,
   );
   return found ? (found[1] ?? found[2] ?? command) : command;
-}
-
-/** One diff text of a patch's changes, as the chat and the approval card show it. */
-export function diffOfChanges(changes) {
-  const parts = changes.map((change) => {
-    const path = plain(change?.path);
-    const body = plain(change?.diff ?? "").replace(/\n$/, "");
-    const kind = change?.kind?.type;
-    const marked = (mark) => body.split("\n").map((line) => mark + line);
-    if (kind === "add") return ["--- /dev/null", `+++ ${path}`, ...marked("+")].join("\n");
-    if (kind === "delete") return [`--- ${path}`, "+++ /dev/null", ...marked("-")].join("\n");
-    const moved = change?.kind?.move_path;
-    return [`--- ${path}`, `+++ ${moved ?? path}`, body].join("\n");
-  });
-  return cap(parts.join("\n"));
 }
 
 /**

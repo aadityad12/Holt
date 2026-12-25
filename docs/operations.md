@@ -2869,7 +2869,7 @@ On a wide screen Picks shows the list with the chosen pick beside it, and the ad
 | **Can edit**    | edits in its folder run (`pair`: each asks). Commands that only look run, and in `draft` and `pair` so do builds and tests in the folder when that can be told for sure. Other commands ask | works inside its sandbox and asks to leave it (`pair`: each edit and command asks). Of those requests, the commands that Claude runs unasked at this level run here too |
 | **Full access** | works without asking, web search and web pages included. Asks only when the answer matters: see below                                                                                       | the same sandbox; a command may leave it without asking (`git commit`, `npm install`, tests that need the network), except where Claude would ask too                   |
 
-**What Full access still asks about** (`askReason` and `callReason` in `agent-runner/chat-common.mjs`):
+**What Full access still asks about** (`askReason` and `callReason` in `agent-runner/chat-commands.mjs`):
 
 - **Sending and publishing**: `npm publish`, `docker push`, a deploy script, `ssh` and `scp`, an upload or a `POST` with `curl` to another machine, code on the command line that sends.
 - **Secrets, logins and Holt's own files**: the hidden files of a home (`~/.claude`, `~/.codex`, `~/.ssh`, …), `/proc/<pid>/environ`, the whole environment, a variable with the name of a secret, `/etc/holt`, and the settings that hold the agent (`.claude`, `.codex`, `.git/hooks`, `.git/config`).

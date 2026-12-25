@@ -13,18 +13,16 @@
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
+import { callReason, editRuns, mustAsk } from "./chat-commands.mjs";
 import {
   askGuard,
-  callReason,
   cap,
   compactTail,
-  editRuns,
   effectiveLevel,
   EFFORTS,
   GRACE_MS,
   GUARD,
   MODEL_RE,
-  mustAsk,
   plain,
   READ_ONLY,
   readOnlyRefusal,

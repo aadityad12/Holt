@@ -33,9 +33,11 @@ const claude = (await load("chat-claude.mjs")) as {
   createClaudeDriver: (config: object, host: object, paths?: object) => Driver;
   buildArgs: (config: object, run?: object) => string[];
 };
-const common = (await load("chat-common.mjs")) as {
+const commands = (await load("chat-commands.mjs")) as {
   askReason: (command: unknown, cwd: string) => string | undefined;
   editRuns: (command: unknown, cwd: string, mode: string) => boolean;
+};
+const common = (await load("chat-common.mjs")) as {
   readOnlyRefusal: (tool: string, input: object) => string | undefined;
   effectiveLevel: (wanted: unknown, config: object) => string;
 };
@@ -407,7 +409,7 @@ describe("what Full access may run without asking", () => {
     "echo hi > out.txt",
     `cat ${cwd}/package.json`,
   ])("runs %s", (command) => {
-    expect(common.askReason(command, cwd)).toBeUndefined();
+    expect(commands.askReason(command, cwd)).toBeUndefined();
   });
 
   it.each([
@@ -454,7 +456,7 @@ describe("what Full access may run without asking", () => {
     "",
     undefined,
   ])("asks about %s", (command) => {
-    expect(common.askReason(command, cwd)).toEqual(expect.any(String));
+    expect(commands.askReason(command, cwd)).toEqual(expect.any(String));
   });
 
   it.each([
@@ -480,7 +482,7 @@ describe("what Full access may run without asking", () => {
     "find . -exec rm {} \\;",
     "kill -9 1234",
   ])("no longer asks about %s", (command) => {
-    expect(common.askReason(command, cwd)).toBeUndefined();
+    expect(commands.askReason(command, cwd)).toBeUndefined();
   });
 
   it("asks about a script that is too long or too deep to read", () => {
@@ -491,12 +493,12 @@ describe("what Full access may run without asking", () => {
       `${"$(".repeat(5000)}npm publish`,
       `${"(".repeat(5000)}rm -rf ~/x`,
     ])
-      expect(common.askReason(command, cwd)).toEqual(expect.any(String));
+      expect(commands.askReason(command, cwd)).toEqual(expect.any(String));
   });
 
   it("runs builds and tests at Can edit only in draft and pair, and only in the folder", () => {
     for (const mode of ["draft", "pair"]) {
-      expect(common.editRuns("make -j4 test", cwd, mode)).toBe(true);
+      expect(commands.editRuns("make -j4 test", cwd, mode)).toBe(true);
       for (const command of [
         "make -C /srv/other test",
         "cd /srv/other && make",
@@ -505,11 +507,11 @@ describe("what Full access may run without asking", () => {
         "make publish",
         "f() { make; }; f",
       ])
-        expect(common.editRuns(command, cwd, mode)).toBe(false);
+        expect(commands.editRuns(command, cwd, mode)).toBe(false);
     }
-    expect(common.editRuns("git log | head", cwd, "own")).toBe(true);
+    expect(commands.editRuns("git log | head", cwd, "own")).toBe(true);
     for (const mode of ["own", "other"])
-      expect(common.editRuns("make -j4 test", cwd, mode)).toBe(false);
+      expect(commands.editRuns("make -j4 test", cwd, mode)).toBe(false);
   });
 
   it("knows what only shows something", () => {
