@@ -180,6 +180,15 @@ function marked(lines: readonly object[]): string {
 const filesOf = (row: Row): string[] | null =>
   row.files === null ? null : (JSON.parse(row.files) as string[]);
 
+/** A chat is cleaned up: what was written goes with its history, and only the counts stay. */
+export function forgetPeerText(db: Db, id: string): void {
+  db.prepare("DELETE FROM chat_board WHERE session_id = ?").run(id);
+  db.prepare(
+    "UPDATE chat_messages SET text = '' WHERE to_session = ? " +
+      "OR (from_session = ? AND delivered_at IS NOT NULL)",
+  ).run(id, id);
+}
+
 export class ChatCoordination {
   /** Folders being read, by session. */
   private readonly reading = new Map<string, Promise<void>>();
@@ -242,9 +251,9 @@ export class ChatCoordination {
 
   // --- reading the folders ----------------------------------------------------
 
-  /** Reads the folders of the chats around `id` again, for a short while at most. */
+  /** Reads the folders around `id` again before its agent is told, for a short while at most. */
   async refreshAround(id: string): Promise<void> {
-    const project = this.projectOf(id);
+    const project = this.options.messages ? this.projectOf(id) : undefined;
     if (project !== undefined) await this.refresh(project);
   }
 

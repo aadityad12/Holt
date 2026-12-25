@@ -10,6 +10,7 @@ import type { AuditEntry } from "../src/audit.js";
 import {
   ChatCoordination,
   claimsAuthority,
+  forgetPeerText,
   MESSAGES_PER_TASK,
   PEER_MESSAGE_MAX_BYTES,
   type CoordinationOptions,
@@ -428,6 +429,20 @@ describe("a message to another chat", () => {
     });
   });
 
+  it("goes with the history of a chat that is cleaned up, and only its count stays", async () => {
+    await withSessions(async (s) => {
+      const b = boot(s);
+      const { project_id, a, c } = await pair(b);
+      await b.ask(c.proc, { chat: a.id, text: "I take the docs" });
+      forgetPeerText(s.h.db, c.id);
+      // Not given to the other agent yet: that one still gets it.
+      expect(JSON.stringify(b.coordination.context(a.id, new Set(), true))).toContain("the docs");
+      forgetPeerText(s.h.db, a.id);
+      expect(s.h.db.prepare("SELECT text FROM chat_messages").all()).toEqual([{ text: "" }]);
+      expect((await b.coordination.board(project_id)).message_count).toBe(1);
+    });
+  });
+
   it("is cleaned of credentials and of what cannot be seen", async () => {
     await withSessions(async (s) => {
       const b = boot(s);
@@ -778,6 +793,50 @@ describe("what the owner sees", () => {
         file_count: 1,
       });
     });
+  });
+
+  it("keeps the messages in the history of a chat, with the whole app around it", async () => {
+    const full = await startFullApp({ providers: TWO });
+    const { cookie } = await full.pair();
+    const post = (url: string, payload: object) =>
+      full.inject({ method: "POST", url, payload }, cookie);
+    const project_id = (await post("/api/projects", { repo: "o/r" })).json().project.id as string;
+    const chats: string[] = [];
+    for (const message of ["Build the parser", "Write the docs"]) {
+      serial += 1;
+      const started = await post("/api/sessions", {
+        source: "general",
+        provider: "claude",
+        model: "sonnet",
+        effort: null,
+        permission: "edit",
+        request_id: `88b915d8-a6d9-482b-8802-${String(serial).padStart(12, "0")}`,
+        message,
+        project_id,
+      });
+      expect(started.statusCode, started.body).toBe(201);
+      chats.push(started.json().session.id as string);
+    }
+    const [first, second] = chats as [string, string];
+    const proc = full.chat.last;
+    expect(proc.id).toBe(second);
+    proc.say({ type: "project_chats", id: "1", input: { chat: first, text: "I take the docs" } });
+    await vi.waitFor(() => {
+      expect(proc.sent("project_chats_result")).toHaveLength(1);
+    });
+    expect(proc.sent("project_chats_result")[0]?.["text"]).toContain("Sent");
+    const board = await full.inject({ url: `/api/projects/${project_id}/board` }, cookie);
+    expect(board.json()).toMatchObject({ message_count: 1, chats: [{}, {}] });
+    expect(JSON.stringify(full.audit())).not.toContain("I take the docs");
+
+    expect((await post(`/api/sessions/${first}/stop`, {})).statusCode).toBe(200);
+    const done = await post(`/api/sessions/${first}/cleanup`, {});
+    expect(done.statusCode, done.body).toBe(200);
+    const { transcript } = (
+      await full.inject({ url: `/api/history/${done.json().history.id}/transcript` }, cookie)
+    ).json() as { transcript: string };
+    expect(transcript).toContain("Message from another chat: Write the docs\nI take the docs");
+    expect(full.server.db.prepare("SELECT text FROM chat_messages").all()).toEqual([{ text: "" }]);
   });
 
   it("is only for the signed-in owner", async () => {
