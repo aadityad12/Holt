@@ -379,3 +379,26 @@ test("reads many files with little clicking and few requests at once", async ({ 
   await expect(open).toHaveCount(1);
   await expect(page.getByText("30 files · +1800 −0 · 0 read")).toBeVisible();
 });
+
+test("opening the panel does not take the focus back from a file", async ({ page }) => {
+  await fixture(page);
+  await page.goto(CHAT);
+  const button = page.getByRole("link", { name: "Changes (2)" });
+  await expect(button).toBeVisible();
+  // Moves on as soon as the panel is in the page, before anything the panel left for later.
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      const file = document.querySelector<HTMLElement>(".changes-file-row");
+      if (file === null) return;
+      observer.disconnect();
+      file.focus();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const file = page.locator("summary").filter({ hasText: PATH });
+  await expect(file).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(file).toBeFocused();
+});

@@ -5,7 +5,7 @@ import {
   type ChangeFile,
   type ChangesScope,
 } from "@holt/shared";
-import { memo, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { ApiResponseError, apiRequest } from "../api.js";
@@ -453,7 +453,8 @@ export function ChangesPanel({
     flushSync(() => setOpen(new Set(value ? files?.map((file) => file.id) : [])));
     if (item !== undefined) showAtTop(item);
   }
-  useEffect(() => {
+  // Before the panel is drawn: later, it could take the focus from a file the owner has moved to.
+  useLayoutEffect(() => {
     back.current?.focus({ preventScroll: true });
   }, []);
 
