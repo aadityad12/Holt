@@ -78,6 +78,7 @@ const ROUTES = [
   "GET /api/usage/by-key",
   "GET /api/usage/devices",
   "GET /api/usage/limits",
+  "GET /api/usage/quota",
   "GET /api/usage/session/:id",
   "GET /api/workspaces",
   "GET /audit",
@@ -114,6 +115,8 @@ const ROUTES = [
   "POST /api/arena/matches",
   "POST /api/arena/matches/:id/cancel",
   "POST /api/arena/recipes",
+  "POST /api/arena/waiting",
+  "DELETE /api/arena/waiting/:id",
   "POST /api/chat/attachments",
   "POST /api/evaluations/experiments",
   "POST /api/evaluations/experiments/:id/stop",
@@ -150,6 +153,8 @@ const ROUTES = [
   "PUT /api/usage/limits/alerts",
   "PUT /api/usage/limits/plan",
   "PUT /api/usage/limits/unattended",
+  "PUT /api/usage/quota",
+  "PUT /api/usage/quota/apps",
 ];
 
 /**

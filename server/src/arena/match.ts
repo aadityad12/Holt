@@ -864,14 +864,18 @@ export class ArenaService {
       const durationMs = setups[index]?.estimated_duration_ms ?? null;
       for (const kind of new Set(recipeAccounts(recipe).map(limitProviderOf))) {
         if (kind === null) return undefined;
-        const before = needs.get(kind) ?? { percent: { "5h": 0, "7d": 0 }, durationMs: 0 };
+        const before = needs.get(kind) ?? {
+          percent: { "5h": 0, "7d": 0 },
+          durationMs: 0,
+          since: this.store.lastRunStart(kind),
+        };
         const percent = { ...before.percent };
         for (const window of LIMIT_WINDOWS) {
           const used = runs.flatMap((run) => run[`limit_${window}_delta`] ?? []);
           const most = used.length === 0 ? null : Math.max(LEAST_RUN_PERCENT, ...used) * repeats;
           percent[window] = sum(percent[window], most);
         }
-        needs.set(kind, { percent, durationMs: sum(before.durationMs, durationMs) });
+        needs.set(kind, { ...before, percent, durationMs: sum(before.durationMs, durationMs) });
       }
     }
     return needs;

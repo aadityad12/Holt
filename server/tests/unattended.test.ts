@@ -17,6 +17,7 @@ import {
   saveUnattendedSettings,
   unattendedSettings,
   type QuotaLeft,
+  type ReserveOf,
 } from "../src/sessions/unattended.js";
 import { FakeChatLauncher } from "./chat-helpers.js";
 import { ORIGIN } from "./dispatch-helpers.js";
@@ -45,6 +46,8 @@ interface Setup extends SessionSetup {
   /** What the owner's phone was told. */
   told: { id: string; paused?: PauseReason; progress?: UnattendedProgress }[];
   work: { items: ChatWorkDto[]; known: boolean };
+  /** What stands in for the owner's rule on quota that resets soon. */
+  reserve: ((id: string) => ReserveOf) | undefined;
   now: () => number;
   /** Moves the clock and runs the checks that are due. */
   pass: (ms: number) => Promise<void>;
@@ -113,6 +116,7 @@ async function withUnattended(test: (s: Setup) => Promise<void>): Promise<void> 
             return { ok: true, result: "stopped" };
           },
         },
+        reserveFor: (id) => setup.reserve?.(id) ?? ((_quota, settings) => settings.reserve_percent),
         onPaused: (session, paused) => told.push({ id: session.id, paused }),
         onUnattendedLong: (session, progress) => told.push({ id: session.id, progress }),
       });
@@ -196,6 +200,25 @@ async function leftAtWork(s: Setup, mode = "pair"): Promise<string> {
 const cancels = (s: Setup) => s.launcher.last.sent("cancel");
 const pending = (s: Setup, id: string) =>
   s.approvals.list(id).filter((approval) => approval.status === "pending");
+
+describe("quota that resets soon", () => {
+  it("lets the work go on into the reserve where the owner allowed it", async () => {
+    await withUnattended(async (s) => {
+      const id = await leftAtWork(s);
+      s.say(use("t1"));
+      s.quota(90);
+      s.reserve = () => () => 5;
+      await s.pass(MINUTE);
+      s.say(done("t1"), use("t2"));
+      expect(cancels(s)).toHaveLength(0);
+      s.reserve = undefined;
+      await s.pass(MINUTE);
+      s.say(done("t2"));
+      expect(cancels(s)).toHaveLength(1);
+      expect(s.told).toMatchObject([{ id, paused: "quota" }]);
+    });
+  });
+});
 
 describe("the rule", () => {
   const left = (percent: number): QuotaLeft => ({

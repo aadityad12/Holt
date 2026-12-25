@@ -614,6 +614,26 @@ export class ArenaStore {
       .run({ ...match, setups: JSON.stringify(match.setups) });
   }
 
+  /** When the last run that spent from a subscription started, in ms; 0 for none. */
+  lastRunStart(kind: LimitProvider): number {
+    const rows = this.db
+      .prepare(
+        "SELECT provider_accounts, MAX(started_at) AS started_at FROM arena_runs " +
+          "WHERE started_at IS NOT NULL GROUP BY provider_accounts",
+      )
+      .all() as { provider_accounts: string; started_at: string }[];
+    return Math.max(
+      0,
+      ...rows
+        .filter((row) =>
+          (JSON.parse(row.provider_accounts) as string[]).some(
+            (account) => limitProviderOf(account) === kind,
+          ),
+        )
+        .map((row) => Date.parse(row.started_at)),
+    );
+  }
+
   removeWaiting(id: string): boolean {
     return this.db.prepare("DELETE FROM arena_waiting WHERE id = ?").run(id).changes === 1;
   }

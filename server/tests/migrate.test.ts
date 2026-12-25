@@ -374,8 +374,9 @@ describe("migrations", () => {
         "0030_unattended_work.sql",
         "0031_scout_pulls.sql",
         "0032_applier_selection.sql",
+        "0033_quota.sql",
       ]);
-      expect(result.version).toBe(32);
+      expect(result.version).toBe(33);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -401,6 +402,7 @@ describe("migrations", () => {
         { name: "approvals" },
         { name: "arena_matches" },
         { name: "arena_runs" },
+        { name: "arena_waiting" },
         { name: "audit" },
         { name: "chat_attachments" },
         { name: "chat_events" },
@@ -425,6 +427,8 @@ describe("migrations", () => {
         { name: "pr_observations" },
         { name: "project_copies" },
         { name: "projects" },
+        { name: "quota_apps" },
+        { name: "quota_settings" },
         { name: "schema_migrations" },
         { name: "scout_pull_chats" },
         { name: "scout_pulls" },
@@ -462,11 +466,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(32);
+      expect(migrate(db).applied).toHaveLength(33);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(32);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 32 });
+      expect(second.version).toBe(33);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 33 });
     } finally {
       db.close();
     }
@@ -685,6 +689,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0030_unattended_work.sql",
       "0031_scout_pulls.sql",
       "0032_applier_selection.sql",
+      "0033_quota.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -742,6 +747,7 @@ describe("the projects migration", () => {
         "0030_unattended_work.sql",
         "0031_scout_pulls.sql",
         "0032_applier_selection.sql",
+        "0033_quota.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

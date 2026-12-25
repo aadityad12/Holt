@@ -60,6 +60,8 @@ interface Judged {
 export interface MatchNeed {
   percent: Record<LimitWindow, number | null>;
   durationMs: number | null;
+  /** When the last Arena run on it started: an earlier reading does not know what that used. */
+  since: number;
 }
 
 /** "not_now": nothing is left over at the moment. */
@@ -310,7 +312,9 @@ export class QuotaSaver {
     need: MatchNeed,
     settings: QuotaSettings,
   ): MatchRefusal | undefined {
-    const readings = LIMIT_WINDOWS.flatMap((window) => this.fresh(kind, window) ?? []);
+    const readings = LIMIT_WINDOWS.flatMap((window) => this.fresh(kind, window) ?? []).filter(
+      ({ observed_at }) => observed_at > need.since,
+    );
     if (readings.length < LIMIT_WINDOWS.length) return "no_reading";
     const left = readings.filter((reading) => this.isLeftover(reading, settings));
     if (left.length === 0) return "not_now";
