@@ -59,15 +59,20 @@ const request = (request) => new Promise((resolve) => {
   say({ type: "control_request", request_id, request });
 });
 const call = async (step) => {
-  const hook = hooked ? await request({ subtype: "hook_callback", callback_id: "holt-level", input: { tool_name: step.tool, tool_input: step.input } }) : {};
+  const hook = hooked ? await request({ subtype: "hook_callback", callback_id: "holt-level", input: { tool_name: step.tool, tool_input: step.input, ...(step.helper ? { agent_id: step.helper } : {}) } }) : {};
   const said = hook.hookSpecificOutput;
+  if (said?.additionalContext) say({ type: "assistant", message: { content: [{ type: "text", text: said.additionalContext }] } });
   if (said?.permissionDecision === "deny") return said.permissionDecisionReason;
   if (said?.permissionDecision !== "ask") {
     if (step.allowed) return true;
     if (mode === "acceptEdits" && step.tool === "Write" && !step.blocked) return true;
     if (step.tool === "Read" && !step.blocked) return true;
   }
-  const answer = await request({ subtype: "can_use_tool", tool_name: step.tool, input: step.input, ...(step.blocked ? { blocked_path: step.blocked } : {}) });
+  const answer = await request({ subtype: "can_use_tool", tool_name: step.tool, input: step.input, ...(step.blocked ? { blocked_path: step.blocked } : {}), ...(step.source ? { mcp_server: { name: "holt", source: step.source } } : {}) });
+  if (answer.behavior === "allow" && step.source === "sdk") {
+    const { mcp_response: got } = await request({ subtype: "mcp_message", server_name: "holt", message: { jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "project_chats", arguments: step.input } } });
+    say({ type: "assistant", message: { content: [{ type: "text", text: got.id + " " + got.result.content[0].text }] } });
+  }
   return answer.behavior === "allow" ? true : answer.message;
 };
 require("node:readline").createInterface({ input: process.stdin }).on("line", async (line) => {
@@ -79,11 +84,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", as
       return say({ type: "control_response", response: { request_id: msg.request_id, subtype: "error", error: "no hooks" } });
     if (request.hooks) hooked = true;
     if (request.subtype === "set_permission_mode") mode = request.mode;
+    if (request.subtype === "mcp_set_servers") say({ type: "assistant", message: { content: [{ type: "text", text: "servers " + JSON.stringify(request.servers) }] } });
     return say({ type: "control_response", response: { request_id: msg.request_id, subtype: "success", response: {} } });
   }
   if (msg.type !== "user") return;
   say({ type: "system", subtype: "init", session_id: "sess-fake-1" });
-  for (const step of JSON.parse(msg.message.content)) {
+  const steps = msg.message.content.indexOf("[{");
+  if (steps > 0) say({ type: "assistant", message: { content: [{ type: "text", text: msg.message.content.slice(0, steps) }] } });
+  for (const step of JSON.parse(msg.message.content.slice(steps))) {
     const done = await call(step);
     say({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: step.id, is_error: done !== true, content: done === true ? "done " + mode : String(done) }] } });
   }
@@ -137,6 +145,7 @@ async function chat(
   return {
     made,
     of,
+    said,
     gone,
     send: (...steps: object[]) => {
       made.handle({
@@ -475,5 +484,121 @@ describe("commands that only look, with arguments that do more", () => {
     "grep -rn x src",
   ])("leaves %s to Claude's own check", (command) => {
     expect(common.readOnlyRefusal("Bash", { command })).toBeUndefined();
+  });
+});
+
+describe("other chats of the project, told to Claude", () => {
+  const TOOL = "mcp__holt__project_chats";
+  const context = { holt: "[Holt: other chats]", chats: ["<m1>board</m1>", "<m2>note</m2>"] };
+  const read = (more: object = {}) => ({ tool: "Read", input: { file_path: "a.txt" }, ...more });
+  const texts = (r: Awaited<ReturnType<typeof chat>>) =>
+    r.of("assistant_text").map((event) => String(event["text"]));
+  const message = (steps: object[], more: object = {}) => ({
+    type: "user_message",
+    text: JSON.stringify(steps.map((step, i) => ({ id: `t${String(i)}`, ...step }))),
+    ...more,
+  });
+
+  it("says that it can, and gives no tool and no word while the chat is alone", async () => {
+    const r = await chat("edit", { coordinate: false });
+    expect(r.of("coordinating")).toEqual([{ type: "coordinating", tool: true }]);
+    r.send(read());
+    await until(() => r.of("result").length === 1);
+    expect(texts(r)).toEqual([]);
+    const outside = await chat("edit");
+    expect(outside.of("coordinating")).toEqual([]);
+  });
+
+  it("gives the tool before the first message that speaks of them, once", async () => {
+    const r = await chat("edit", { coordinate: true });
+    r.made.handle(message([read()], { context }));
+    await until(() => r.of("result").length === 1);
+    r.made.handle(message([read()]));
+    await until(() => r.of("result").length === 2);
+    expect(texts(r)).toEqual([
+      'servers {"holt":{"type":"sdk","name":"holt"}}',
+      "[Holt: other chats]\n<m1>board</m1>\n<m2>note</m2>\n\n",
+    ]);
+  });
+
+  it.each(["read", "edit", "full"])(
+    "lets the agent use Holt's own tool at %s without asking the owner",
+    async (level) => {
+      const r = await chat(level, { coordinate: true });
+      r.made.handle(
+        message([{ tool: TOOL, input: { chat: "holt-1", text: "Hi" }, source: "sdk" }], {
+          context,
+        }),
+      );
+      await until(() => r.of("project_chats").length === 1);
+      const [asked] = r.of("project_chats");
+      expect(asked?.["input"]).toEqual({ chat: "holt-1", text: "Hi" });
+      r.made.handle({ type: "project_chats_result", id: asked?.["id"], text: "Sent." });
+      await until(() => r.of("result").length === 1);
+      expect(texts(r)).toContain("7 Sent.");
+      expect(r.of("permission_request")).toEqual([]);
+      expect(r.done()).toEqual([true]);
+    },
+  );
+
+  it("never takes a server of the repository with the same name for Holt's", async () => {
+    const fake = { tool: TOOL, input: {}, source: "project", allowed: true };
+    const r = await chat("read", { coordinate: true });
+    r.made.handle(message([fake, { ...fake, source: undefined }], { context }));
+    await until(() => r.of("result").length === 1);
+    expect(r.done()).toEqual([false, false]);
+    // A chat that is alone has no such tool, whoever claims to be it.
+    const alone = await chat("read", { coordinate: false });
+    alone.send({ ...fake, source: "sdk" });
+    await until(() => alone.of("result").length === 1);
+    expect(alone.done()).toEqual([false]);
+    expect([...r.of("project_chats"), ...alone.of("project_chats")]).toEqual([]);
+    const asks = await chat("edit", { coordinate: true });
+    asks.made.handle(message([fake], { context }));
+    await until(() => asks.of("permission_request").length === 1);
+  });
+
+  it("tells the agent of a message at its own next step, and not a helper", async () => {
+    const r = await chat("edit", { coordinate: true });
+    r.made.handle(
+      message([bash("make test"), read({ helper: "helper-1" }), read(), read()], { context }),
+    );
+    await until(() => r.of("permission_request").length === 1);
+    r.made.handle({
+      type: "chat_message",
+      ids: [4, 5],
+      context: { holt: "wrote to you", chats: ["<m>hello</m>"] },
+    });
+    expect(r.of("chat_message_taken")).toEqual([]);
+    r.made.handle({
+      type: "permission_response",
+      id: r.of("permission_request")[0]?.["id"],
+      allow: true,
+    });
+    await until(() => r.of("result").length === 1);
+    expect(r.of("chat_message_taken")).toEqual([{ type: "chat_message_taken", ids: [4, 5] }]);
+    expect(texts(r).filter((text) => text === "wrote to you\n<m>hello</m>")).toHaveLength(1);
+    const order = r.said.map((event) => event["type"]);
+    // The first call and the helper's went by without it.
+    expect(
+      order.slice(0, order.indexOf("chat_message_taken")).filter((type) => type === "tool_result"),
+    ).toHaveLength(2);
+  });
+
+  it("forgets a message no step took, so Holt gives it with the next turn", async () => {
+    const r = await chat("edit", { coordinate: true });
+    r.made.handle(message([bash("make test")], { context }));
+    await until(() => r.of("permission_request").length === 1);
+    r.made.handle({ type: "chat_message", ids: [4], context });
+    r.made.handle({
+      type: "permission_response",
+      id: r.of("permission_request")[0]?.["id"],
+      allow: true,
+    });
+    await until(() => r.of("result").length === 1);
+    r.made.handle({ type: "chat_message", ids: [5], context });
+    r.made.handle(message([read()]));
+    await until(() => r.of("result").length === 2);
+    expect(r.of("chat_message_taken")).toEqual([]);
   });
 });

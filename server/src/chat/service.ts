@@ -1051,7 +1051,7 @@ export class ChatService implements ChatBackend {
       model: choice.model,
       effort: choice.effort,
       ...(launch === undefined ? {} : { launch }),
-      ...(coordinate === undefined ? {} : { coordinate }),
+      ...(launch === undefined || coordinate === undefined ? {} : { coordinate }),
     });
     // Not written: the runner cannot hear, and its exit ends the chat.
     if (!written) return;
