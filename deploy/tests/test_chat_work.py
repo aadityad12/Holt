@@ -258,8 +258,8 @@ class WorkTest(unittest.TestCase):
         self.assertEqual(self.tracker.stop(CHAT, found[0]["id"]), "stopped")
         wait_until(lambda: not alive(task) and not any(alive(member) for member in child))
         self.assertTrue(alive(proc.pid))
-        # The runner's own shell, also in its group, was no child of the task.
-        self.assertTrue(any(i[1] == proc.pid and p != proc.pid for p, i in broker.scan_processes().items()))
+        # The runner goes on: once the task has ended it starts its next command, in its group.
+        wait_until(lambda: any(i[1] == proc.pid and p != proc.pid for p, i in broker.scan_processes().items()))
 
     def test_stop_refuses_a_reused_pid(self):
         pid = self.detached("sleep 60", self.tmp / "r.log")
