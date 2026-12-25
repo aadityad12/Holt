@@ -7521,6 +7521,45 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
             meta = Path(self.socket_dir) / f"{agentctl.META_FILE_PREFIX}{SESSION.removeprefix('holt-')}.json"
             self.assertEqual(json.loads(meta.read_text())["provider"], "arena")
 
+    def test_an_arena_run_goes_to_the_arena_broker_and_not_the_chat_broker(self) -> None:
+        self.assertEqual(agentctl.ARENA_SOCKET_DIR, "/srv/holt/arena")
+        mine, theirs = socket.socketpair()
+        self.addCleanup(mine.close)
+        with (
+            mock.patch.object(agentctl, "arena_socket", return_value=contextlib.nullcontext(mine)),
+            mock.patch.object(agentctl, "chat_socket") as chat,
+            mock.patch.object(sys, "stdin", io.TextIOWrapper(open(os.devnull, "rb"))),
+        ):
+            header = []
+            answered = threading.Thread(target=lambda: (header.append(theirs.recv(4096)), theirs.close()))
+            answered.start()
+            agentctl.exec_chat_runner(None, SESSION, arena=True)
+            answered.join(5)
+        chat.assert_not_called()
+        self.assertEqual(json.loads(header[0]), {"session_id": SESSION})
+
+    def test_arena_check_passes_only_when_the_service_says_ready(self) -> None:
+        for answer, code, printed in (
+            (b'{"type": "ready"}\n', 0, "ready\n"), (b'{"type": "failed"}\n', 1, ""), (b"", 1, ""),
+        ):
+            mine, theirs = socket.socketpair()
+            with mine, theirs:
+                theirs.sendall(answer)
+                theirs.shutdown(socket.SHUT_WR)
+                with (
+                    mock.patch.object(agentctl, "arena_socket", return_value=contextlib.nullcontext(mine)),
+                    mock.patch.object(agentctl, "set_no_new_privs"),
+                ):
+                    got, out, _ = self.call(["arena-check"], runner=None)
+                self.assertEqual((got, out), (code, printed), answer)
+                self.assertEqual(json.loads(theirs.recv(4096)), {"check_sandbox": True})
+        with mock.patch.object(agentctl, "arena_socket") as connect:
+            self.assertEqual(self.call(["arena-check", SESSION], runner=None)[0], 2)
+            connect.assert_not_called()
+        with mock.patch.object(agentctl, "ARENA_BROKER", "/nonexistent"), \
+                mock.patch.object(agentctl, "set_no_new_privs"):
+            self.assertEqual(self.call(["arena-check"], runner=None)[0], 1)
+
     def test_refuses_bad_names_directories_and_argument_counts(self) -> None:
         os.symlink(self.root + "/o__r", self.root + "/linked")
         os.mkdir(self.root + "/o__r/inner")
@@ -7864,11 +7903,34 @@ class ChatHardeningTest(unittest.TestCase):
         for key, value in {"User": "agent", "NoNewPrivileges": "yes", "PrivateTmp": "yes", "ProtectHome": "tmpfs", "BindPaths": "/home/agent", "ProtectSystem": "strict"}.items():
             self.assertEqual(settings[key], [value])
         self.assertIn("/srv/holt/chat", settings["ReadWritePaths"][0].split())
-        self.assertIn("/srv/holt/arena-logs", settings["ReadWritePaths"][0].split())
+        self.assertEqual(settings["ProtectKernelTunables"], ["yes"])
+        self.assertNotIn("/srv/holt/arena-logs", settings["ReadWritePaths"][0].split())
         self.assertIn("/srv/agent/oss-contrib", settings["ReadWritePaths"][0].split())
         self.assertNotIn("/srv/holt/oss-contrib", settings["ReadWritePaths"][0].split())
         self.assertIn("DISABLE_AUTOUPDATER=1", settings["Environment"])
         self.assertIn("'DISABLE_AUTOUPDATER': '1'", (FILES / "agent-chat-broker").read_text())
+
+    def test_the_arena_service_is_as_hard_as_the_chat_service_but_for_one_setting(self) -> None:
+        chat = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
+        arena = unit_settings(DEPLOY / "systemd" / "holt-arena.service")
+        # What says who runs what and where; compared one by one below.
+        own = {"Description", "ExecStart", "Environment", "SupplementaryGroups", "BindPaths",
+               "BindReadOnlyPaths", "ReadWritePaths", "InaccessiblePaths"}
+        for key in chat.keys() - own - {"ProtectKernelTunables"}:
+            self.assertEqual(arena.get(key), chat[key], key)
+        # On, the kernel refuses the sandbox a /proc of its own (#151).
+        self.assertNotIn("ProtectKernelTunables", arena)
+        self.assertEqual(arena["ReadOnlyPaths"], ["/sys"])
+        self.assertNotIn("SupplementaryGroups", arena)
+        self.assertNotIn("BindPaths", arena)
+        self.assertEqual(arena["BindReadOnlyPaths"], ["/home/agent"])
+        self.assertEqual(arena["ReadWritePaths"], ["/srv/holt/arena /srv/holt/arena-logs"])
+        self.assertLessEqual(set(chat["InaccessiblePaths"][0].split()), set(arena["InaccessiblePaths"][0].split()))
+
+    def test_verify_boundary_asks_the_arena_service_itself_for_the_sandbox(self) -> None:
+        text = VERIFY_BOUNDARY.read_text()
+        self.assertIn('as_agent "$AGENTCTL" arena-check\n', text)
+        self.assertIn("show -p ProtectKernelTunables --value holt-chat", text)
 
     def test_chat_start_refuses_runner_symlink(self) -> None:
         agentctl = load_script_module("agentctl_chat_test", AGENTCTL)
@@ -7970,6 +8032,8 @@ class ChatServiceChangeTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.tmp = Path(os.path.realpath(temporary.name))
         self.unit = self.tmp / "holt-chat.service"
+        self.arena_unit = self.tmp / "holt-arena.service"
+        shutil.copy(DEPLOY / "systemd" / "holt-arena.service", self.arena_unit)
         self.broker = self.tmp / "agent-chat-broker"
         self.state = self.tmp / "state"
 
@@ -7978,6 +8042,7 @@ class ChatServiceChangeTest(unittest.TestCase):
 set -euo pipefail
 WARNINGS=()
 CHAT_BROKER_CHANGED=${CHAT_BROKER_CHANGED:-0}
+ARENA_BROKER_CHANGED=${ARENA_BROKER_CHANGED:-0}
 changed() { :; }
 refuse_symlink() { :; }
 ensure_dir() { :; }
@@ -7985,7 +8050,9 @@ ensure_file() { cmp -s "$1" "$2" || cp "$1" "$2"; }
 visudo() { return 0; }
 systemctl() {
   case $1 in
-    is-active) [[ ${STUB_ACTIVE:-0} == 1 ]] ;;
+    is-active)
+      [[ $3 != holt ]] || return "${STUB_HOLT_STOPPED:-0}"
+      [[ ${STUB_ACTIVE:-0} == 1 ]] ;;
     is-enabled) return 0 ;;
     *) echo "systemctl $*" ;;
   esac
@@ -7995,7 +8062,7 @@ systemctl() {
             f"SYSTEMD_FILES_DIR={DEPLOY / 'systemd'}\nFILES_DIR={FILES}\n"
             f"SCRIPT_DIR={DEPLOY}\nREPO_ROOT={DEPLOY.parent}\n"
             f"CHAT_UNIT={self.unit}\nCHAT_BROKER_INSTALLED={self.broker}\n"
-            f"ARENA_BROKER_INSTALLED={self.tmp / 'arena_broker.py'}\n"
+            f"ARENA_BROKER_INSTALLED={self.tmp / 'arena_broker.py'}\nARENA_UNIT={self.arena_unit}\n"
             "HOLT_HOOK=/dev/null\nHOLT_UNUSED=1\n"
         )
         script = stubs + variables + bash_functions(PROVISION, *functions) + body
@@ -8014,7 +8081,7 @@ systemctl() {
         body = r"""
 ensure_file() {
   case $2 in
-    "$CHAT_UNIT") cmp -s "$1" "$2" || cp "$1" "$2" ;;
+    "$CHAT_UNIT" | "$ARENA_UNIT") cmp -s "$1" "$2" || cp "$1" "$2" ;;
   esac
 }
 step_holt_service
@@ -8044,6 +8111,21 @@ for warning in ${WARNINGS[@]+"${WARNINGS[@]}"}; do echo "warning: $warning"; don
             output = self.service(**env)
             self.assertEqual([line for line in output if line.startswith("warning")], [], env)
 
+    def test_a_changed_arena_service_restarts_only_while_holt_is_stopped(self) -> None:
+        shutil.copy(DEPLOY / "systemd" / "holt-chat.service", self.unit)
+        restart = "systemctl restart holt-arena"
+        self.assertNotIn(restart, self.service(STUB_ACTIVE="1", STUB_HOLT_STOPPED="1"))
+        self.assertIn("systemctl start holt-arena", self.service())
+        for stopped in ("0", "1"):
+            for env in ({}, {"ARENA_BROKER_CHANGED": "1"}):
+                if not env:
+                    self.arena_unit.write_text("old")
+                with self.subTest(stopped=stopped, env=env):
+                    output = self.service(STUB_ACTIVE="1", STUB_HOLT_STOPPED=stopped, **env)
+                    warned = any(line.startswith("warning: holt-arena.service") for line in output)
+                    self.assertEqual((restart in output, warned), (stopped == "1", stopped == "0"), output)
+                    self.assertFalse(any(line.startswith("warning: holt-chat") for line in output), output)
+
     def test_the_bridge_notes_a_changed_broker_and_not_an_unchanged_one(self) -> None:
         # Only the two broker files are installed by this stub.
         stub_all = r"""
@@ -8053,13 +8135,14 @@ ensure_file() {
   fi
 }
 """
-        script_body = stub_all + 'step_bridge\necho "changed=$CHAT_BROKER_CHANGED"\n'
+        script_body = stub_all + 'step_bridge\necho "changed=$CHAT_BROKER_CHANGED arena=$ARENA_BROKER_CHANGED"\n'
         self.broker.write_text("old")
-        self.assertIn("changed=1", self.run_script(script_body, ("step_bridge",)))
+        self.assertIn("changed=1 arena=1", self.run_script(script_body, ("step_bridge",)))
         self.assertEqual(self.broker.read_bytes(), (FILES / "agent-chat-broker").read_bytes())
-        self.assertIn("changed=0", self.run_script(script_body, ("step_bridge",)))
+        self.assertIn("changed=0 arena=0", self.run_script(script_body, ("step_bridge",)))
         (self.tmp / "arena_broker.py").write_text("old")
-        self.assertIn("changed=1", self.run_script(script_body, ("step_bridge",)))
+        self.assertIn("changed=0 arena=1", self.run_script(script_body, ("step_bridge",)))
+        self.assertIn("changed=0 arena=0", self.run_script(script_body, ("step_bridge",)))
 
     def test_the_unit_denies_the_agent_the_holt_state(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
