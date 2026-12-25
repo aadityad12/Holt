@@ -25,6 +25,7 @@ import { DEFAULT_CONTRIB_DIR } from "../workspaces/repo.js";
 import { readPublishBriefing, safePublishBranch, type PublishBriefing } from "./briefing.js";
 import { type ClonePreview, type CloneInspector } from "./inspect.js";
 import type { OwnerctlRunner } from "./runner.js";
+import type { PullFollower, PushTarget } from "../scout/pulls/service.js";
 import { checkPublishText } from "./text-check.js";
 import { z } from "zod";
 
@@ -39,7 +40,8 @@ export interface PublishSessionInfo {
   repo: string;
   mode: SessionMode;
   dir: string;
-  briefingDir: string;
+  /** Null for a chat begun for a pull request and not for a pick. */
+  briefingDir: string | null;
   status: SessionStatus;
 }
 
@@ -65,17 +67,17 @@ export type PublishOutcome = { ok: true; result: PublishResponse } | PublishFail
 export interface PublishServiceOptions {
   config: Pick<HoltConfig, "publish" | "owner_shell">;
   sessions: {
-    publishInfo(id: string):
+    publishInfo(
+      id: string,
+    ):
       | PublishSessionInfo
-      | (Omit<PublishSessionInfo, "key" | "repo" | "briefingDir"> & {
-          key: string | null;
-          repo: string | null;
-          briefingDir: string | null;
-        })
+      | (Omit<PublishSessionInfo, "key" | "repo"> & { key: string | null; repo: string | null })
       | undefined;
   };
   inspector: CloneInspector;
   runner: OwnerctlRunner;
+  /** The pull requests Scout follows. Absent without Scout: then every publish opens a new one. */
+  pulls?: Pick<PullFollower, "keyOfChat" | "pushTarget" | "published"> | undefined;
   audit: AuditFn;
   /** Scans one clone for git traps. Defaults to `auditClone`. */
   auditClone?: (dir: string, repo: string) => Promise<CloneAudit>;
@@ -105,6 +107,15 @@ const ownerctlAnswerSchema = z.union([
     findings: z.array(z.string()),
   }),
 ]);
+
+const NO_BRIEFING: PublishBriefing = {
+  title: "",
+  body: "",
+  base: null,
+  disclosure: null,
+  disclosureNote: null,
+  prFacts: [],
+};
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -147,15 +158,21 @@ export class PublishService {
     if (info === undefined) {
       return { ok: false, status: 404, reason: "no such session" };
     }
-    const { key, repo, briefingDir } = info;
-    if (key === null || repo === null || briefingDir === null) {
+    const pullKey = info.key === null ? this.options.pulls?.keyOfChat(id) : undefined;
+    const key = info.key ?? pullKey;
+    const repo = info.repo ?? pullKey?.slice(0, pullKey.indexOf("#"));
+    if (key === undefined || repo === undefined) {
       return { ok: false, status: 409, reason: "publishing needs a Scout pick" };
     }
     const contrib = this.options.contribDir ?? DEFAULT_CONTRIB_DIR;
     if (!info.dir.startsWith(`${contrib}/`)) {
       return { ok: false, status: 409, reason: "the session's clone is not in the clones folder" };
     }
-    return { ...info, key, repo, briefingDir };
+    return { ...info, key, repo };
+  }
+
+  private briefing({ briefingDir, mode }: PublishSessionInfo): Promise<PublishBriefing> {
+    return briefingDir === null ? Promise.resolve(NO_BRIEFING) : this.briefingOf(briefingDir, mode);
   }
 
   private async findings(dir: string, repo: string): Promise<string[]> {
@@ -178,13 +195,39 @@ export class PublishService {
   private async inspect(info: PublishSessionInfo): Promise<{
     preview: PublishPreview;
     clone: ClonePreview;
+    pull: PushTarget | undefined;
   }> {
-    const briefing = await this.briefingOf(info.briefingDir, info.mode);
-    const [findings, clone] = await Promise.all([
+    const briefing = await this.briefing(info);
+    const wanted = safePublishBranch(briefing.base);
+    const [findings, first] = await Promise.all([
       this.findings(info.dir, info.repo),
-      this.options.inspector.preview(info.dir, safePublishBranch(briefing.base)),
+      this.options.inspector.preview(info.dir, wanted),
     ]);
+    const forPick = info.briefingDir !== null;
+    const target = await this.options.pulls?.pushTarget(
+      info.id,
+      info.repo,
+      forPick ? info.key : null,
+      first.branch,
+    );
+    const pull = typeof target === "string" ? undefined : target;
+    // Compared with the branch the pull request goes into, which GitHub names.
+    const pullBase = pull === undefined ? null : safePublishBranch(pull.base);
+    const clone =
+      pullBase === null || pullBase === first.base
+        ? first
+        : await this.options.inspector.preview(info.dir, pullBase);
     const blockers: string[] = [];
+    if (typeof target === "string") blockers.push(cleanAuditText(target));
+    else if (pull === undefined && !forPick) {
+      blockers.push("This chat has no open pull request to push to.");
+    }
+    if (pull !== undefined && pullBase === null) {
+      blockers.push("The pull request goes into a branch whose name Holt cannot use.");
+    }
+    if (pull !== undefined && pull.head === clone.head) {
+      blockers.push(`Pull request #${pull.number} has this commit already. There is nothing new.`);
+    }
     if (this.ownerUser === "") {
       blockers.push(
         "Publish is not set up: name your login user in [publish] or [owner_shell] and run deploy/provision.sh.",
@@ -221,7 +264,8 @@ export class PublishService {
     }
     return {
       clone,
-      preview: this.build(info, briefing, clone, blockers),
+      pull,
+      preview: this.build(info, briefing, clone, blockers, pull),
     };
   }
 
@@ -230,8 +274,10 @@ export class PublishService {
     briefing: PublishBriefing,
     clone: ClonePreview,
     blockers: string[],
+    pull: PushTarget | undefined,
   ): PublishPreview {
-    const byHand = info.mode !== "draft";
+    // Commits for an open pull request need no text: nothing is written for the owner.
+    const byHand = info.mode !== "draft" && pull === undefined;
     const where = info.dir;
     const login = "<your login>";
     const branch = clone.branch ?? "<branch>";
@@ -257,22 +303,34 @@ export class PublishService {
       diff_stat: clone.diff_stat,
       diff: clone.diff,
       diff_truncated: clone.diff_truncated,
-      title: byHand ? "" : briefing.title,
-      body: byHand ? "" : briefing.body,
+      title: byHand || pull !== undefined ? "" : briefing.title,
+      body: byHand || pull !== undefined ? "" : briefing.body,
       base: clone.base,
-      pr_facts: briefing.prFacts,
+      pr_facts: pull === undefined ? briefing.prFacts : [],
       requires_attestation: byHand,
-      disclosure: briefing.disclosure,
-      disclosure_note: briefing.disclosureNote,
+      disclosure: pull === undefined ? briefing.disclosure : null,
+      disclosure_note: pull === undefined ? briefing.disclosureNote : null,
+      ...(pull === undefined
+        ? {}
+        : { pull: { number: pull.number, url: pull.url, title: pull.title } }),
       commands: [
-        check,
+        ...(pull === undefined ? [check] : []),
         `holtgit … status --porcelain, log --format=%B origin/${base}..${branch}   (a clean tree, no AI marker in a commit message)`,
         "gh api user --jq .login",
         `gh api repos/${info.repo}/compare/${base}...<origin/${base}>   (the base is really ${info.repo}'s)`,
         `gh api repos/${login}/${name} --jq .parent.full_name   (then gh repo fork ${info.repo} --clone=false --remote=false, only if you have no fork)`,
         `gh api repos/${info.repo} --jq .default_branch   (the branch is not the project's default branch)`,
+        ...(pull === undefined
+          ? []
+          : [
+              `gh api repos/${info.repo}/pulls/${pull.number}   (it is open, yours, and from this branch)`,
+            ]),
         `holtgit … push fork ${branch}   (the commit you reviewed, from a private git directory; never --force)`,
-        `gh pr create --repo ${info.repo} --head ${login}:${branch} --base ${base} --title=<title> --body-file <file>`,
+        ...(pull === undefined
+          ? [
+              `gh pr create --repo ${info.repo} --head ${login}:${branch} --base ${base} --title=<title> --body-file <file>`,
+            ]
+          : []),
         `agentctl publish-record ${where} ${info.repo} ${login} ${branch} <head>   (as agent: the remote fork and the tracking, in the clone)`,
       ],
     };
@@ -296,7 +354,7 @@ export class PublishService {
   async checkText(request: PublishTextRequest): Promise<TextOutcome> {
     const info = this.session(request.session_id);
     if ("ok" in info) return info;
-    const briefing = await this.briefingOf(info.briefingDir, info.mode);
+    const briefing = await this.briefing(info);
     try {
       const result = await this.checker(
         this.options.config.publish.oss_scout_dir,
@@ -326,13 +384,6 @@ export class PublishService {
     }
     const info = this.session(request.session_id);
     if ("ok" in info) return info;
-    if (info.mode !== "draft" && request.attested !== true) {
-      return {
-        ok: false,
-        status: 422,
-        reason: 'Tick "I wrote this text myself" first: this project\'s text is yours to write.',
-      };
-    }
     const slot = info.repo.toLowerCase();
     if (this.running.has(slot)) {
       return { ok: false, status: 409, reason: "A publish of this project is running already." };
@@ -361,7 +412,7 @@ export class PublishService {
         reason: `the clone could not be read: ${plain(error instanceof Error ? error.message : "error")}`,
       };
     }
-    const { preview, clone } = found;
+    const { preview, clone, pull } = found;
     if (!preview.ready || clone.branch === null || clone.base === null || clone.head === null) {
       return {
         ok: false,
@@ -378,14 +429,30 @@ export class PublishService {
           "The branch moved since you reviewed it. Open Publish again to review the new commits.",
       };
     }
-    let checked: PublishTextResponse;
+    if (preview.requires_attestation && request.attested !== true) {
+      return {
+        ok: false,
+        status: 422,
+        reason: 'Tick "I wrote this text myself" first: this project\'s text is yours to write.',
+      };
+    }
+    if (pull !== undefined && (request.title !== "" || request.body !== "")) {
+      return {
+        ok: false,
+        status: 409,
+        reason: `Pull request #${pull.number} is open for this branch, so your text would not be sent. Open Publish again.`,
+      };
+    }
+    let checked: PublishTextResponse = { ok: true, problems: [] };
     try {
-      checked = await this.checker(
-        this.options.config.publish.oss_scout_dir,
-        request.title,
-        request.body,
-        preview.disclosure,
-      );
+      // Without a pull request to add to, an empty text is the checker's to refuse.
+      if (pull === undefined)
+        checked = await this.checker(
+          this.options.config.publish.oss_scout_dir,
+          request.title,
+          request.body,
+          preview.disclosure,
+        );
     } catch (error) {
       this.options.logger?.warn({ err: error }, "the text checker failed");
       return {
@@ -415,6 +482,7 @@ export class PublishService {
       body_length: body.bytes,
       body_sha256: body.sha256,
       attested: request.attested === true,
+      ...(pull === undefined ? {} : { pull: pull.number }),
     };
     const row = (
       action: "publish.start" | "publish.push" | "publish.pr",
@@ -453,6 +521,7 @@ export class PublishService {
           title: request.title,
           body: request.body,
           disclosure: preview.disclosure,
+          ...(pull === undefined ? {} : { pull: pull.number }),
         }),
       });
     } catch (error) {
@@ -481,7 +550,7 @@ export class PublishService {
     if (!answer.data.ok) {
       const refused = answer.data;
       row("publish.push", refused.pushed ? "ok" : "error");
-      if (refused.pushed) row("publish.pr", "error");
+      if (refused.pushed && pull === undefined) row("publish.pr", "error");
       const problems = [...refused.problems, ...refused.findings].map((line) => plain(line, 500));
       return {
         ok: false,
@@ -496,7 +565,7 @@ export class PublishService {
     const result = publishResponseSchema.safeParse({ ...printedResult, key: info.key });
     // Exactly one pull request of this project: no other path, query or fragment.
     const expected = new RegExp(
-      `^https://github\\.com/${escapeRegExp(info.repo)}/pull/[0-9]+$`,
+      `^https://github\\.com/${escapeRegExp(info.repo)}/pull/${pull?.number ?? "[0-9]+"}$`,
       "i",
     );
     if (
@@ -505,7 +574,7 @@ export class PublishService {
       !expected.test(result.data.pr_url)
     ) {
       row("publish.push", "ok");
-      row("publish.pr", "error");
+      if (pull === undefined) row("publish.pr", "error");
       return {
         ok: false,
         status: 502,
@@ -514,7 +583,7 @@ export class PublishService {
       };
     }
     row("publish.push", "ok");
-    row("publish.pr", "ok", { pr_url: result.data.pr_url });
+    if (pull === undefined) row("publish.pr", "ok", { pr_url: result.data.pr_url });
     // So cleanup and the preview know the commits are on the fork. The pull
     // request is open: if this fails, only the bookkeeping is missing.
     try {
@@ -526,6 +595,19 @@ export class PublishService {
       });
     } catch (error) {
       this.options.logger?.warn({ err: error }, "the clone could not be told about the publish");
+    }
+    const number = result.data.pr_url.slice(result.data.pr_url.lastIndexOf("/") + 1);
+    try {
+      this.options.pulls?.published(
+        `${info.repo}#${number}`,
+        info.briefingDir === null ? null : info.key,
+        info.id,
+      );
+    } catch (error) {
+      this.options.logger?.warn(
+        { err: error },
+        "the pull request could not be put on Scout's list",
+      );
     }
     return { ok: true, result: result.data };
   }

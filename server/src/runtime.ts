@@ -61,6 +61,8 @@ import { ProjectService } from "./projects/service.js";
 import { PublishService, type PublishServiceOptions } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
+import { PullFollower } from "./scout/pulls/service.js";
+import { PullReader, type PullSource } from "./scout/pulls/reader.js";
 import { IssueAvailability, type AvailabilityService } from "./scout/availability.js";
 import { RunsPoller } from "./scout/runs.js";
 import { scoutNotice } from "./scout/notice.js";
@@ -177,6 +179,8 @@ export interface StartOptions {
   runsPoller?: RunsService;
   /** Replaces the check that a pick's issue is still free. Tests inject one. */
   availability?: AvailabilityService;
+  /** Replaces what reads the followed pull requests from GitHub. Tests inject one. */
+  pullReader?: PullSource;
   /** Replaces the calls to `agentctl` for the clones. Tests inject one. */
   agentctl?: AgentctlRunner;
   /** Replaces the calls to `agentctl` for the tmux sessions. Tests inject one. */
@@ -499,6 +503,30 @@ export async function startServer(
             ownerLogin: () => scoutSync.summary().login,
             logger,
           }));
+    const pullReader =
+      options.pullReader ??
+      (scout === undefined || credentials?.githubRead === undefined
+        ? undefined
+        : new PullReader({
+            credential: credentials.githubRead,
+            ownerLogin: () => scoutSync.summary().login,
+          }));
+    const pulls =
+      pullReader === undefined
+        ? undefined
+        : new PullFollower({
+            db,
+            reader: pullReader,
+            audit,
+            ownerLogin: () => scoutSync.summary().login,
+            scout: () => scoutSync.summary(),
+            modes: (repo) => scoutSync.repoModes(repo),
+            sessionRepo: (id) => {
+              const folder = sessions.folder(id);
+              return folder?.plain === true ? undefined : folder?.repo;
+            },
+            logger,
+          });
     const pendingStore = new PendingStore(db);
     const pendingTracker = new PendingTracker({
       store: pendingStore,
@@ -750,6 +778,7 @@ export async function startServer(
         sessions,
         inspector: options.cloneInspector ?? createCloneInspector(),
         runner: options.ownerctlRunner ?? createOwnerctlRunner(),
+        pulls,
         audit,
         logger,
         ...options.publishChecks,
@@ -821,6 +850,7 @@ export async function startServer(
       runAgainTracker.stop();
       return Promise.all([
         scoutSync.stop(),
+        pulls?.stop(),
         runsPoller.stop(),
         agentApp?.close(),
         arena?.shutdown(),
@@ -844,6 +874,7 @@ export async function startServer(
         dataRepo: config.scout.data_repo,
         notConnected,
         ...(availability === undefined ? {} : { availability }),
+        ...(pulls === undefined ? {} : { pulls }),
         ...(config.submit_url === "" ? {} : { submitUrl: config.submit_url }),
         act: {
           snoozeDays: ACT_CONTRACT.snooze_days,
@@ -1007,6 +1038,7 @@ export async function startServer(
     if (options.startBackground === true) {
       scoutSync.start();
       runsPoller.start();
+      pulls?.start();
       // Sessions that were running when Holt stopped are found again and watched.
       try {
         await sessions.recover();
