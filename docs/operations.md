@@ -3168,7 +3168,8 @@ passage comes from and shows them. Ask for a change, and the answer can hold an 
 those lines, shown before and after:
 
 - **Accept** saves a new version with those lines changed and compiles its PDF. The old
-  version stays as it was. When it does not compile, nothing is saved.
+  version stays as it was. When it does not compile, nothing is saved. When the compiler is
+  missing or busy, the version is saved without a PDF.
 - **Reject** changes nothing.
 - **Refused** means that the edit would change more than those lines, or the layout. The
   server checks this when the answer comes in and again when you accept.
