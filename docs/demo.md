@@ -54,6 +54,7 @@ What would leave the computer or start a process is replaced, in
 | GitHub, Scout sync, ntfy          | Refused; Scout's data is `demo/seed/picks.toml`                             |
 | Tailscale sign-in                 | A one-time sign-in link for the printed address                             |
 | The LaTeX compiler                | A plain PDF of the document's text                                          |
+| Reading a job link in the Applier | Not opened; the role is added and waits for the posting's text              |
 
 A small "Demo" label is always at the top of the page. Every scripted chat
 answer says that it is scripted.

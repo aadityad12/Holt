@@ -17,7 +17,9 @@ import {
   type ApplierRequirement,
   type ApplierRun,
   type ApplierRunReason,
+  type ApplierSelection,
   type ApplierStatus,
+  type ApplierSuggestion,
   type ApplierUpdate,
   type ApplierVersion,
   type ChatModelChoice,
@@ -25,17 +27,19 @@ import {
 import type { Db } from "../db.js";
 import type { FinishedDraft } from "./drafts.js";
 import type { LatexResult } from "./latex/compiler.js";
+import { linesText } from "./latex/edit.js";
 import { plain } from "./quotes.js";
 
 export type RunKind = "prepare" | "question";
 type Role = Omit<
   ApplierApplicationSummary,
-  "cells" | "score" | "sent" | "latest_version" | "latest_run"
+  "cells" | "score" | "sent" | "latest_version" | "latest_run" | "needs_posting"
 > & {
   posting: string;
 };
 type RunRow = Omit<ApplierRun, "check"> & { check_result: string | null };
 type RoleRow = Role & {
+  needs_posting: number;
   score: number | null;
   sent: number | null;
   sent_version: number | null;
@@ -48,6 +52,16 @@ type RoleRow = Role & {
 export type StoredVersion = Omit<ApplierVersion, "missing_documents" | "flags"> & {
   source_documents: string[];
 };
+
+/** An edit as an answer brings it, before Holt says more about it. */
+export type NewSuggestion = Pick<
+  ApplierSuggestion,
+  "part" | "version" | "start" | "end" | "after"
+> & { state: "open" | "refused" };
+type MessageRow = Omit<ApplierMessage, "selection" | "suggestion"> & {
+  selection: string | null;
+  state: ApplierSuggestion["state"] | null;
+} & Omit<ApplierSuggestion, "state" | "before">;
 
 export interface StoredTemplate extends ApplierPdf {
   name: string;
@@ -62,13 +76,16 @@ const RUN = "id, state, step, provider, model, effort, reason, check_result";
 const ROLE =
   "a.id, a.company, a.role, a.link, a.date, a.status, a.source, a.deadline, a.location, a.score_override";
 const SUMMARY = `
-  SELECT ${ROLE},
+  SELECT ${ROLE}, a.posting = '' AS needs_posting,
     (SELECT f.score FROM applier_fit f WHERE f.application_id = a.id ORDER BY f.rowid DESC LIMIT 1) AS score,
     s.application_id IS NOT NULL AS sent, s.version AS sent_version, s.sent_on, s.recorded_at,
     (SELECT MAX(v.version) FROM applier_versions v WHERE v.application_id = a.id) AS latest_version,
     (SELECT r.id FROM applier_runs r WHERE r.application_id = a.id AND r.kind = 'prepare'
       ORDER BY r.rowid DESC LIMIT 1) AS latest_run
   FROM applier_applications a LEFT JOIN applier_sent s ON s.application_id = a.id`;
+
+/** A role to add. An empty posting is one that Holt could not read from its link. */
+export type NewRole = Omit<ApplierCreate, "allow_duplicate"> & { location?: string };
 
 const now = () => new Date().toISOString();
 
@@ -139,6 +156,7 @@ export class ApplierStore {
     );
     return rows.map(({ sent, sent_version, sent_on, recorded_at, latest_run, ...row }) => ({
       ...row,
+      needs_posting: row.needs_posting === 1,
       cells: Object.fromEntries(
         (cells.all(row.id) as { column_id: string; value: string }[]).map((cell) => [
           cell.column_id,
@@ -157,7 +175,7 @@ export class ApplierStore {
   }
 
   /** A role that looks the same: the same link, the same posting, or the same job title there. */
-  duplicateOf(input: ApplierCreate): ApplierDuplicate | undefined {
+  duplicateOf(input: NewRole): ApplierDuplicate | undefined {
     const link = input.link === null ? undefined : sameLink(input.link);
     const posting = plain(input.posting);
     const title = input.company === "" || input.role === "" ? undefined : titleOf(input);
@@ -170,7 +188,8 @@ export class ApplierStore {
       if (
         (link !== undefined && other !== null && sameLink(other) === link) ||
         (title !== undefined && titleOf(row) === title) ||
-        plain(text) === posting
+        // Two roles that both wait for their posting are not the same for it.
+        (posting !== "" && plain(text) === posting)
       ) {
         return row;
       }
@@ -178,14 +197,22 @@ export class ApplierStore {
     return undefined;
   }
 
-  create(input: ApplierCreate): string {
+  create(input: NewRole): string {
     const id = randomUUID();
     this.db
       .prepare(
-        "INSERT INTO applier_applications (id, company, role, date, status, posting, link) " +
-          "VALUES (?, ?, ?, ?, 'queued', ?, ?)",
+        "INSERT INTO applier_applications (id, company, role, date, status, posting, link, location) " +
+          "VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)",
       )
-      .run(id, input.company, input.role, input.date, input.posting, input.link);
+      .run(
+        id,
+        input.company,
+        input.role,
+        input.date,
+        input.posting,
+        input.link,
+        input.location ?? "",
+      );
     return id;
   }
 
@@ -629,26 +656,109 @@ export class ApplierStore {
   // Questions.
 
   messages(id: string): ApplierMessage[] {
-    return this.db
+    const rows = this.db
       .prepare(
-        "SELECT id, author, text, created_at FROM applier_messages WHERE application_id = ? ORDER BY id",
+        "SELECT m.id, m.author, m.text, m.created_at, m.selection, s.state, s.part, s.version, " +
+          "s.start_line AS start, s.end_line AS end, s.replacement AS after, s.saved_version " +
+          "FROM applier_messages m LEFT JOIN applier_suggestions s ON s.message_id = m.id " +
+          "WHERE m.application_id = ? ORDER BY m.id",
       )
-      .all(id) as ApplierMessage[];
+      .all(id) as MessageRow[];
+    return rows.map(({ id: messageId, author, text, created_at, selection, state, ...edit }) => ({
+      id: messageId,
+      author,
+      text,
+      created_at,
+      selection: selection === null ? null : (JSON.parse(selection) as ApplierSelection),
+      suggestion:
+        state === null
+          ? null
+          : {
+              state,
+              ...edit,
+              before: linesText(this.document(id, edit.version, edit.part)?.text ?? "", edit) ?? "",
+            },
+    }));
   }
 
-  addMessage(id: string, author: ApplierMessage["author"], text: string): void {
-    this.db
-      .prepare(
-        "INSERT INTO applier_messages (application_id, author, text, created_at) VALUES (?, ?, ?, ?)",
-      )
-      .run(id, author, text, now());
+  addMessage(
+    id: string,
+    author: ApplierMessage["author"],
+    text: string,
+    selection?: ApplierSelection,
+  ): number {
+    return Number(
+      this.db
+        .prepare(
+          "INSERT INTO applier_messages (application_id, author, text, created_at, selection) " +
+            "VALUES (?, ?, ?, ?, ?)",
+        )
+        .run(id, author, text, now(), selection === undefined ? null : JSON.stringify(selection))
+        .lastInsertRowid,
+    );
   }
 
-  answer(runId: string, id: string, text: string): void {
+  answer(runId: string, id: string, text: string, suggestion?: NewSuggestion): void {
     this.db.transaction(() => {
       this.complete(runId);
-      this.addMessage(id, "holt", text);
+      const messageId = this.addMessage(id, "holt", text);
+      if (suggestion === undefined) return;
+      const { version, part, start, end, after, state } = suggestion;
+      this.db
+        .prepare(
+          "INSERT INTO applier_suggestions (message_id, application_id, version, part, start_line, " +
+            "end_line, replacement, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .run(messageId, id, version, part, start, end, after, state);
     })();
+  }
+
+  suggestion(id: string, messageId: number): ApplierSuggestion | undefined {
+    return this.messages(id).find((message) => message.id === messageId)?.suggestion ?? undefined;
+  }
+
+  /** Answers a suggestion, once. False when it had its answer already. */
+  rejectSuggestion(messageId: number): boolean {
+    return (
+      this.db
+        .prepare(
+          "UPDATE applier_suggestions SET state = 'rejected' WHERE message_id = ? AND state = 'open'",
+        )
+        .run(messageId).changes > 0
+    );
+  }
+
+  /**
+   * Saves an accepted edit as a new version of `edit.version`. Undefined, with nothing saved,
+   * when that is not the newest version any more or the suggestion had its answer.
+   */
+  acceptSuggestion(
+    id: string,
+    messageId: number,
+    edit: ApplierEdit,
+    result: LatexResult,
+  ): number | undefined {
+    return this.db.transaction(() => {
+      if (this.summary(id)?.latest_version !== edit.version) return undefined;
+      if (this.suggestion(id, messageId)?.state !== "open") return undefined;
+      const version = this.saveEdit(id, edit, result);
+      this.db
+        .prepare(
+          "UPDATE applier_suggestions SET state = 'accepted', saved_version = ? WHERE message_id = ?",
+        )
+        .run(version, messageId);
+      return version;
+    })();
+  }
+
+  /** The SyncTeX file of a PDF. */
+  synctex(id: string, version: number, part: ApplierPart): Buffer | undefined {
+    return (this.db
+      .prepare(
+        "SELECT synctex FROM applier_pdfs WHERE application_id = ? AND version = ? AND part = ?",
+      )
+      .pluck()
+      .get(id, version, part) ?? undefined) as Buffer | undefined;
   }
 }
 

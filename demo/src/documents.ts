@@ -83,5 +83,6 @@ export function documentAnswer(seed: Seed, request: DocumentRequest): string {
   }
   return JSON.stringify({
     answer: "Demo: this is a scripted answer. No model read your question, and nothing was sent.",
+    ...(wants.has("edit") ? { edit: false, replacement: "" } : {}),
   });
 }
