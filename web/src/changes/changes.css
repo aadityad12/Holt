@@ -284,3 +284,93 @@ details[open] > .changes-file-row {
     grid-template-columns: 2.75em 2.75em 1em minmax(0, 1fr);
   }
 }
+
+/* A phone: the way back at the left as in a chat, and what is pressed again and again at the
+   bottom, where the thumb is. */
+@media (max-width: 640px) {
+  .changes-header {
+    display: grid;
+    grid-template-areas: "back title compare" "back summary compare";
+    grid-template-columns: 2.75rem minmax(0, 1fr) auto;
+    align-content: center;
+    gap: 0 0.25rem;
+    padding: 0.375rem 0.75rem 0.375rem 0.25rem;
+  }
+
+  .changes-header h2 {
+    grid-area: title;
+    align-self: end;
+    font-size: var(--text-base);
+    line-height: 1.35;
+  }
+
+  .changes-summary {
+    grid-area: summary;
+    font-size: var(--text-xs);
+  }
+
+  /* Nothing under it: it stands in the middle. */
+  .changes-header h2:not(:has(+ .changes-summary)) {
+    grid-row: title / summary;
+    align-self: center;
+  }
+
+  .changes-header a {
+    grid-area: back;
+    display: grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    place-items: center;
+    align-self: center;
+    color: var(--ink);
+  }
+
+  .changes-panel :is(button, select) {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .changes-header select {
+    grid-area: compare;
+    align-self: center;
+    max-width: 9rem;
+    font-size: 1rem;
+  }
+
+  .changes-toolbar {
+    flex-wrap: nowrap;
+    padding: 0.25rem 0.75rem;
+    border-block: 1px solid var(--line);
+    border-bottom: 0;
+  }
+
+  .changes-steps {
+    flex-wrap: nowrap;
+  }
+
+  .changes-file-row {
+    padding-block: 0.75rem;
+  }
+
+  .changes-file-actions label {
+    gap: 0.5rem;
+    min-height: 2.75rem;
+    padding-inline: 0.5rem;
+  }
+
+  .changes-file-actions input {
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+
+  /* One number for each line, the new one while there is one: the code needs the width. */
+  .changes-line {
+    grid-template-columns: 2.75em 1.25em minmax(0, 1fr);
+  }
+
+  .changes-line[data-kind="remove"] > .changes-number:nth-child(2),
+  .changes-line:not([data-kind="remove"]) > .changes-number:first-child {
+    display: none;
+  }
+}

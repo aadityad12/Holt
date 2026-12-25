@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ORDINARY_WORK, OWNERS_TO_DECIDE } from "./fixtures/agent-commands.js";
 import { makeTempDir } from "./helpers.js";
 
 const AGENT_RUNNER = fileURLToPath(new URL("../../agent-runner", import.meta.url));
@@ -31,6 +32,9 @@ interface CodexModule {
 const codex = (await import(
   pathToFileURL(join(AGENT_RUNNER, "chat-codex.mjs")).href
 )) as CodexModule;
+
+const readable = (command: string) =>
+  codex.readableCommand(`/bin/bash -c '${command.replaceAll("'", `'"'"'`)}'`);
 
 const executable = (path: string, content: string) => {
   writeFileSync(path, content);
@@ -67,7 +71,7 @@ const end = () => notify("turn/completed", { turn: { id: "turn-1", status: "comp
 let asked;
 let commands = [];
 const ask = () => {
-  asked = { id: "item-1", type: "commandExecution", command: "/bin/bash -c '" + commands.shift() + "'", cwd: process.cwd() };
+  asked = { id: "item-1", type: "commandExecution", command: "/bin/bash -c '" + commands.shift().replaceAll("'", "'\\"'\\"'") + "'", cwd: process.cwd() };
   notify("item/started", { item: asked });
   say({ id: 900, method: "item/commandExecution/requestApproval",
     params: { threadId: "thread-fake1", itemId: asked.id, command: asked.command, cwd: asked.cwd } });
@@ -117,6 +121,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       }
       if (text.startsWith("run ")) {
         commands = text.slice(4).split(" ;; ");
+        return ask();
+      }
+      if (text.startsWith("list ")) {
+        commands = JSON.parse(text.slice(5));
         return ask();
       }
       notify("item/agentMessage/delta", { delta: "He" });
@@ -267,9 +275,14 @@ describe("the codex driver", () => {
   it("asks the owner in pair mode and answers that one request only", async () => {
     const { dir, made, of } = driver("pair");
     await made.start({ announce: true });
-    made.handle({ type: "user_message", text: "run make test" });
+    made.handle({ type: "user_message", text: "run ./x" });
     await until(() => of("permission_request").length === 1);
-    expect(of("permission_request")[0]).toMatchObject({ tool: "Bash", command: "make test" });
+    // Full access would run it, so the card may offer to stop asking.
+    expect(of("permission_request")[0]).toMatchObject({
+      tool: "Bash",
+      command: "./x",
+      full_runs: true,
+    });
     made.handle({
       type: "permission_response",
       id: of("permission_request")[0]?.["id"],
@@ -289,8 +302,9 @@ describe("the codex driver", () => {
   it("declines what the owner denies and what the guard blocks, without asking for the latter", async () => {
     const { dir, made, of } = driver("pair");
     await made.start({ announce: true });
-    made.handle({ type: "user_message", text: "run make test" });
+    made.handle({ type: "user_message", text: "run npm publish" });
     await until(() => of("permission_request").length === 1);
+    expect(of("permission_request")[0]).not.toHaveProperty("full_runs");
     made.handle({
       type: "permission_response",
       id: of("permission_request")[0]?.["id"],
@@ -360,6 +374,42 @@ describe("the codex driver", () => {
       approvalPolicy: "on-request",
       sandboxPolicy: { type: "workspaceWrite", networkAccess: false },
     });
+  });
+
+  it.each(["draft", "pair"])("does a day of open source work in a %s chat", async (mode) => {
+    const commandsOf = (list: typeof ORDINARY_WORK) =>
+      list.map(({ command }) => command.replaceAll("{folder}", process.cwd()));
+    /** What the owner is asked when Codex asks Holt about each command. They say no. */
+    const asked = async (list: typeof ORDINARY_WORK, level: string) => {
+      const { made, of } = driver(mode, {}, undefined, level);
+      await made.start({ announce: true });
+      vi.stubEnv("HOME", "/home/agent");
+      made.handle({ type: "user_message", text: `list ${JSON.stringify(commandsOf(list))}` });
+      const requests = () => of("permission_request");
+      for (let i = 0; ; i += 1) {
+        await until(() => requests().length > i || of("result").length === 1);
+        if (requests().length === i) break;
+        made.handle({ type: "permission_response", id: requests()[i]?.["id"], allow: false });
+      }
+      expect(of("tool_result").length).toBeGreaterThanOrEqual(list.length);
+      return requests();
+    };
+    const commands = (requests: Line[]) => requests.map((event) => event["command"]);
+    /** As the card shows them: without the shell around them where that is exact. */
+    const shown = (list: typeof ORDINARY_WORK) => commandsOf(list).map(readable);
+
+    expect(commands(await asked(ORDINARY_WORK, "full"))).toEqual([]);
+    expect(commands(await asked(ORDINARY_WORK, "edit"))).toEqual(
+      shown(ORDINARY_WORK.filter((entry) => entry.edit !== true)),
+    );
+    for (const level of ["edit", "full"]) {
+      const requests = await asked(OWNERS_TO_DECIDE, level);
+      expect(requests.filter((event) => "full_runs" in event)).toEqual([]);
+      // The test guard refuses a plain push before the owner is asked.
+      expect(commands(requests)).toEqual(
+        shown(OWNERS_TO_DECIDE).filter((command) => !command.includes("git push")),
+      );
+    }
   });
 
   it("gives a pair chat Full access, and says when taking it back waits for the next reply", async () => {

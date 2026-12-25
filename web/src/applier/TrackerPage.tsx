@@ -124,6 +124,9 @@ function Score({ role }: { role: ApplierApplicationSummary }) {
   );
 }
 
+const isOut = (role: ApplierApplicationSummary) =>
+  ["applied", "assessment", "interview", "offer"].includes(role.status);
+
 function Sent({ role }: { role: ApplierApplicationSummary }) {
   if (role.sent !== null) {
     return (
@@ -133,8 +136,7 @@ function Sent({ role }: { role: ApplierApplicationSummary }) {
       </span>
     );
   }
-  const isOut = ["applied", "assessment", "interview", "offer"].includes(role.status);
-  return <span className="applier-meta">{isOut ? "Not recorded" : "Not sent"}</span>;
+  return <span className="applier-meta">{isOut(role) ? "Not recorded" : "Not sent"}</span>;
 }
 
 function sinceText(date: string): string {
@@ -295,8 +297,10 @@ function Row({
         <dl>
           {columns
             .filter(({ id }) => id !== "role" && id !== "company")
+            // Before anything is sent the status says so already.
+            .filter(({ id }) => id !== "sent" || role.sent !== null || isOut(role))
             .map((column) => (
-              <div key={column.id}>
+              <div key={column.id} data-column={column.id}>
                 <dt>{columnLabel(column)}</dt>
                 <dd>{cell(column)}</dd>
               </div>

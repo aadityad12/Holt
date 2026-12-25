@@ -24,6 +24,7 @@ import { KEY, withSessions, type SessionSetup } from "./session-helpers.js";
 import { FakeSink } from "./terminal-helpers.js";
 
 const OWNER = { actor: "owner:phone" };
+const OWNER_PEER = { ...OWNER, peer: "100.64.0.2" };
 const DECIDER = { actor: "owner:phone", device: "phone", peer: "100.64.0.2" };
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -79,6 +80,7 @@ async function withUnattended(test: (s: Setup) => Promise<void>): Promise<void> 
         keyOf: () => KEY,
         respond: (approval, answer) => service.respondPermission(approval, answer),
         canRespond: (approval) => service.canRespond(approval),
+        stopAsking: (approval, by) => service.stopAsking(approval.session_id, by),
         changed: (approval) => service.broadcastApproval(approval),
         timeoutMs: 30 * MINUTE,
         now,
@@ -290,6 +292,31 @@ describe("a request nobody answers", () => {
         false,
       ]);
       expect(pending(s, id)).toHaveLength(1);
+    });
+  });
+
+  it("switches no chat to Full access with a late answer, and keeps a switch over the pause", async () => {
+    await withUnattended(async (s) => {
+      const id = await leftAtWork(s);
+      s.service.setPermission(id, "edit", OWNER_PEER);
+      s.say({ type: "permission_applied", level: "edit", queued: false });
+      s.say(use("t1"), { ...ask("r1", "ccache -s"), full_runs: true });
+      expect(pending(s, id)[0]).toMatchObject({ full_runs: true });
+      await s.pass(30 * MINUTE);
+      const [old] = s.approvals.list(id);
+      expect(
+        s.approvals.decide(old!.id, { decision: "approve", stop_asking: true }, DECIDER),
+      ).toMatchObject({ ok: false, status: 410 });
+      s.say(done("t1"), RESULT);
+      expect(s.chats.get(id)).toMatchObject({ permission: "edit", paused: { reason: "approval" } });
+
+      // Changed while it is paused, for the agent that goes on once this one has ended.
+      expect(s.service.setPermission(id, "read", OWNER_PEER)).toMatchObject({ ok: true });
+      await s.pass(PAUSED_REST_MS);
+      expect(s.launcher.last.stopped).toBe(true);
+      await s.chats.continueChat(id, OWNER, true);
+      expect(s.launcher.processes).toHaveLength(2);
+      expect(s.launcher.last.config.permission).toBe("read");
     });
   });
 

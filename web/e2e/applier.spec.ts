@@ -24,6 +24,7 @@ import {
   unreadRole,
   version,
 } from "../tests/fixtures/applier.js";
+import { expectFits } from "./fits.js";
 
 /** A real PDF of the built-in template, whatever the source says. */
 const PDF = fileURLToPath(new URL("latex/public/resume.pdf", import.meta.url));
@@ -224,6 +225,41 @@ const SUGGESTED: ApplierMessage = {
     saved_version: null,
   },
 };
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+
+  test("the list shows more than one role, and a role its document, on the first screen", async ({
+    page,
+  }) => {
+    await mockApplier(page, [preparedRole(3), role(4), role(5)]);
+    await page.goto("/applier");
+    const cards = page.locator(".applier-card");
+    await expect(cards).toHaveCount(3);
+    await expect(cards.nth(1)).toBeInViewport({ ratio: 1 });
+    await expectFits(page);
+    // Across from the title, and not on a line of its own.
+    const title = await page.getByRole("heading", { level: 1 }).boundingBox();
+    const add = await page.getByRole("button", { name: "Add role" }).boundingBox();
+    expect(Math.abs(add!.y + add!.height / 2 - (title!.y + title!.height / 2))).toBeLessThan(4);
+
+    await page.getByRole("link", { name: "Cloud Orchard Technician", exact: true }).first().tap();
+    const paper = page.getByRole("img", { name: "Resume, page 1 of 1" });
+    await expect(paper).toBeVisible();
+    // Even under a warning about what the document says.
+    await expect(page.getByText("Check these before you send it")).toBeVisible();
+    await expect(paper).toBeInViewport();
+    await expectFits(page);
+
+    await expect(page.getByRole("button", { name: "Edit details" })).toBeHidden();
+    await page.getByRole("tab", { name: "Posting" }).tap();
+    await page.getByRole("button", { name: "Edit details" }).tap();
+    await expect(page.getByRole("textbox", { name: "Company" })).toBeVisible();
+    await expectFits(page);
+    await page.getByRole("button", { name: "Cancel" }).tap();
+    await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
+  });
+});
 
 for (const width of [1280, 390]) {
   test.describe(`at ${width}px`, () => {

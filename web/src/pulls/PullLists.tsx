@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { ApiResponseError, postPull, UnauthorizedError } from "../api.js";
 import { LoadError } from "../components/LoadError.js";
 import { ScoutNotConnected } from "../components/ScoutNotConnected.js";
+import { OPENED } from "../phone.js";
 import { relativeTime } from "../relative-time.js";
 import { pullPath, type PullsState } from "./use-pulls.js";
 import "./pulls.css";
@@ -31,13 +32,17 @@ function whenLabel(pull: PullDto): string | undefined {
   return pull.since === null ? undefined : `Waiting since ${relativeTime(pull.since)}`;
 }
 
-function PullRow({ pull }: { pull: PullDto }) {
+function PullRow({ pull, inSent = false }: { pull: PullDto; inSent?: boolean }) {
   const when = whenLabel(pull);
   return (
     <article className="card session-row">
       <div className="session-row-main">
         <h3 className="feed-card-title">
-          <Link to={pullPath(pull)} className="session-row-link">
+          <Link
+            to={pullPath(pull)}
+            className="session-row-link"
+            {...(inSent ? { state: OPENED } : {})}
+          >
             {pull.title === "" ? pull.key : pull.title}
           </Link>
         </h3>
@@ -51,7 +56,16 @@ function PullRow({ pull }: { pull: PullDto }) {
   );
 }
 
-function PullSection({ label, pulls }: { label: string; pulls: readonly PullDto[] }) {
+function PullSection({
+  label,
+  pulls,
+  inSent,
+}: {
+  label: string;
+  pulls: readonly PullDto[];
+  /** Whether it is on the page that a pull request leads back to. */
+  inSent: boolean;
+}) {
   const id = useId();
   return (
     <section className="feed-section" aria-labelledby={id}>
@@ -63,7 +77,7 @@ function PullSection({ label, pulls }: { label: string; pulls: readonly PullDto[
       </div>
       <div className="row-list">
         {pulls.map((pull) => (
-          <PullRow key={pull.key} pull={pull} />
+          <PullRow key={pull.key} pull={pull} inSent={inSent} />
         ))}
       </div>
     </section>
@@ -170,7 +184,9 @@ export function PullLists({
         <LoadError message="This list is old: Holt could not load it again." onRetry={refresh} />
       ) : null}
       {shown.length > 0 ? (
-        shown.map(({ label, pulls }) => <PullSection key={label} label={label} pulls={pulls} />)
+        shown.map(({ label, pulls }) => (
+          <PullSection key={label} label={label} pulls={pulls} inSent={view === "sent"} />
+        ))
       ) : (
         <div className="card">
           <h2>{view === "sent" ? "No open pull requests" : "Nothing merged yet"}</h2>

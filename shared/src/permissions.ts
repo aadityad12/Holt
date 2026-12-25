@@ -26,8 +26,7 @@ export function isLooser(a: ChatPermission, b: ChatPermission): boolean {
 
 /**
  * Why a chat may not have Full access, or undefined. Where the rules are `own` the agent may
- * not write code at all, and no level lifts that. Everywhere else, Scout picks included, the
- * owner may choose it.
+ * not write code at all, and no level lifts that.
  */
 export function fullAccessProblem(chat: { mode: SessionMode }): string | undefined {
   if (chat.mode === "own")

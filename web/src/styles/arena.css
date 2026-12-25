@@ -533,8 +533,9 @@ dd .arena-note,
 }
 
 @media (max-width: 640px) {
-  .arena-head .btn-link {
-    flex: 1 1 auto;
+  /* A phone zooms into a field whose text is smaller than this. */
+  .arena-field :is(select, input, textarea) {
+    font-size: 1rem;
   }
 
   /* The state goes under the text, and each setup gets its own line. */

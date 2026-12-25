@@ -184,6 +184,11 @@ for (const width of [1280, 390]) {
       await expect(diff.getByText(NEEDLE, { exact: false })).toBeVisible();
       await expect(diff.locator("img")).toHaveCount(0);
       await expect(diff.locator('[aria-label="Old line 9"]')).toBeVisible();
+      // A phone has room for one number on each line: the new one where there is one.
+      await expect(diff.locator('[aria-label="Old line 8"]')).toBeVisible({
+        visible: width === 1280,
+      });
+      await expect(diff.locator('[aria-label="New line 8"]')).toBeVisible();
       await expect(diff.locator('[aria-label="New line 9"]')).toBeVisible();
       await expect(diff.locator(".hljs-keyword").first()).toBeVisible();
 

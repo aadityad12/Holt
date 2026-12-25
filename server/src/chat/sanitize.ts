@@ -164,6 +164,7 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
         ...(command === undefined ? {} : { command: clean(command, APPROVAL_COMMAND_MAX_BYTES) }),
         ...(path === undefined ? {} : { file_path: clean(path, APPROVAL_PATH_MAX_BYTES) }),
         ...(diff === undefined ? {} : { diff: clean(diff, CHAT_DIFF_MAX_BYTES) }),
+        ...(safe.full_runs === true ? { full_runs: true } : {}),
       };
     }
     case "status":

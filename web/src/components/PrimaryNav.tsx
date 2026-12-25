@@ -1,7 +1,8 @@
 /**
  * The app's navigation: a rail beside the page with the daily pages, the chats under them, and
  * every other page (and the theme) behind "More", which Ctrl+K opens too. On a phone it is a bar
- * of the daily pages, with the chats one tap away under Work.
+ * under every page, in reach of a thumb: the daily pages, and the chats and the other pages in
+ * sheets that open above it. It makes room for the on-screen keyboard.
  */
 import {
   useEffect,
@@ -27,6 +28,7 @@ import {
   WorkIcon,
 } from "./icons.js";
 import { WorkSpinner } from "./RunningWork.js";
+import { useBackCloses, useKeyboardOpen, usePhone } from "../phone.js";
 
 interface NavPage {
   to: string;
@@ -112,6 +114,55 @@ export interface NavSession {
   runningWork?: boolean;
 }
 
+/** What goes on in a chat, in words. */
+function stateOf({ state, paused, runningWork }: NavSession): string {
+  return [
+    paused === true ? "paused" : state === "waiting" ? "waiting for you" : "",
+    runningWork === true ? "command running" : state === "active" ? "running" : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+function ChatLink({
+  session,
+  current,
+  stateShown = false,
+}: {
+  session: NavSession;
+  current: boolean;
+  /** Says what goes on beside the title, not only to a screen reader. */
+  stateShown?: boolean;
+}) {
+  const state = stateOf(session);
+  return (
+    <Link
+      to={session.to}
+      className={`nav-session${current ? " active" : ""}`}
+      data-state={session.state}
+      aria-current={current ? "page" : undefined}
+      title={session.title}
+    >
+      {session.runningWork === true ? (
+        <WorkSpinner />
+      ) : (
+        <span className="nav-session-dot" aria-hidden="true" />
+      )}
+      <span className="nav-session-title">{session.title}</span>
+      {session.paused === true && !stateShown ? (
+        <span className="nav-session-mark" aria-hidden="true">
+          Paused
+        </span>
+      ) : null}
+      {state === "" ? null : (
+        <span className={stateShown ? "nav-session-state" : "visually-hidden"}>
+          {stateShown ? state : `, ${state}`}
+        </span>
+      )}
+    </Link>
+  );
+}
+
 const onMac = (): boolean => /Mac|iPhone|iPad/.test(window.navigator.platform);
 
 export function PrimaryNav({
@@ -131,16 +182,23 @@ export function PrimaryNav({
   const { pathname } = useLocation();
   const activeSessions = sessions.filter(({ state }) => state !== "ended").length;
   const waitingSessions = sessions.filter(({ state }) => state === "waiting").length;
-  const [open, setOpen] = useState(false);
+  const phone = usePhone();
+  const keyboard = useKeyboardOpen();
+  const [opened, setOpen] = useState<"more" | "chats" | null>(null);
+  // A phone turned on its side has its chats in the rail.
+  const open = opened === "chats" && !phone ? null : opened;
   const toggle = useRef<HTMLButtonElement | null>(null);
+  const chatsToggle = useRef<HTMLButtonElement | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
   const pages = navPages(apps, picks);
-  const more = pages.filter((page) => page.daily !== true);
+  // On a phone Work is in the sheet of the chats.
+  const more = pages.filter((page) => page.daily !== true && !(phone && page.to === "/work"));
   const here = currentPage(pages, pathname);
   // The current place is marked once: a listed chat marks itself, not Work above it as well.
-  const inListedChat = sessions.some(({ to }) => to === pathname);
+  const inListedChat = !phone && sessions.some(({ to }) => to === pathname);
 
-  useEffect(() => setOpen(false), [pathname]);
+  useBackCloses(open !== null, () => setOpen(null));
+  useEffect(() => setOpen(null), [pathname]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const command = onMac() ? event.metaKey : event.ctrlKey;
@@ -148,7 +206,7 @@ export function PrimaryNav({
       // A terminal has its own use for the key.
       if ((event.target as Element | null)?.closest?.(".terminal")) return;
       event.preventDefault();
-      setOpen((value) => !value);
+      setOpen((value) => (value === "more" ? null : "more"));
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -156,15 +214,15 @@ export function PrimaryNav({
   useLayoutEffect(() => {
     // Beside its button, which moves with the number of pages.
     const top = toggle.current?.getBoundingClientRect().top;
-    if (open) sheet.current?.style.setProperty("--more-top", `${top ?? 0}px`);
+    if (open === "more") sheet.current?.style.setProperty("--more-top", `${top ?? 0}px`);
   }, [open]);
   useEffect(() => {
-    if (!open) return undefined;
+    if (open === null) return undefined;
     sheet.current?.querySelector("a")?.focus();
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      setOpen(false);
-      toggle.current?.focus();
+      setOpen(null);
+      (open === "chats" ? chatsToggle : toggle).current?.focus();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -206,21 +264,55 @@ export function PrimaryNav({
       </span>
     ) : null;
 
+  const listOf = (stateShown: boolean): ReactNode => (
+    <ul className="nav-sessions" aria-labelledby="nav-chats-heading">
+      {sessions.map((session) => (
+        <li key={session.id}>
+          <ChatLink session={session} current={session.to === pathname} stateShown={stateShown} />
+        </li>
+      ))}
+    </ul>
+  );
+  const isMore = more.some(({ to }) => to === here && to !== "/work");
+
   return (
     <>
-      <nav className="nav-rail" aria-label="Primary">
+      <nav
+        className={phone && keyboard ? "nav-rail nav-rail--away" : "nav-rail"}
+        aria-label="Primary"
+      >
         {pages
-          // A page behind "More" stands in the rail while it is open, and Work on a phone always.
-          .filter(({ to, daily }) => daily === true || to === "/work" || to === here)
+          // A page behind "More" stands in the rail while it is open.
+          .filter(
+            ({ to, daily }) =>
+              daily === true ||
+              (to === here && !(to === "/work" && inListedChat)) ||
+              (phone && to === "/work"),
+          )
           .map((page) => {
-            const current = page.to === here && !(page.to === "/work" && inListedChat);
-            const kind = page.daily === true ? "" : page.to === "/work" ? "work" : "more";
+            if (phone && page.to === "/work") {
+              return (
+                <button
+                  key={page.to}
+                  ref={chatsToggle}
+                  type="button"
+                  className={`nav-item nav-toggle${here === "/work" ? " active" : ""}`}
+                  aria-expanded={open === "chats"}
+                  aria-controls="nav-chats"
+                  onClick={() => setOpen((value) => (value === "chats" ? null : "chats"))}
+                >
+                  <WorkIcon />
+                  <span>Chats</span>
+                  {badgeOf(page)}
+                </button>
+              );
+            }
             return (
               <NavEntry
                 key={page.to}
                 page={page}
-                current={current}
-                className={kind === "" ? "" : `nav-item--${kind}`}
+                current={page.to === here}
+                className={page.daily === true ? "" : "nav-item--more"}
                 badge={badgeOf(page)}
               />
             );
@@ -228,17 +320,17 @@ export function PrimaryNav({
         <button
           ref={toggle}
           type="button"
-          className={`nav-item nav-more-btn${more.some(({ to }) => to === here && to !== "/work") ? " active" : ""}`}
-          aria-expanded={open}
+          className={`nav-item nav-toggle nav-more-btn${isMore ? " active" : ""}`}
+          aria-expanded={open === "more"}
           aria-controls="nav-more"
           aria-keyshortcuts="Control+K Meta+K"
-          onClick={() => setOpen((value) => !value)}
+          onClick={() => setOpen((value) => (value === "more" ? null : "more"))}
         >
           <MoreIcon />
           <span>More</span>
           <kbd aria-hidden="true">{onMac() ? "⌘K" : "Ctrl K"}</kbd>
         </button>
-        {sessions.length > 0 ? (
+        {sessions.length > 0 && !phone ? (
           <div className="nav-chats">
             <div className="nav-chats-head">
               <h2 id="nav-chats-heading" className="nav-heading">
@@ -250,68 +342,51 @@ export function PrimaryNav({
                 </Link>
               ) : null}
             </div>
-            <ul className="nav-sessions" aria-labelledby="nav-chats-heading">
-              {sessions.map((session) => (
-                <li key={session.id}>
-                  <Link
-                    to={session.to}
-                    className={`nav-session${session.to === pathname ? " active" : ""}`}
-                    data-state={session.state}
-                    aria-current={session.to === pathname ? "page" : undefined}
-                    title={session.title}
-                  >
-                    {session.runningWork === true ? (
-                      <WorkSpinner />
-                    ) : (
-                      <span className="nav-session-dot" aria-hidden="true" />
-                    )}
-                    <span className="nav-session-title">{session.title}</span>
-                    {session.paused === true ? (
-                      <span className="nav-session-mark">Paused</span>
-                    ) : null}
-                    {session.runningWork === true ? (
-                      <span className="visually-hidden">
-                        {session.state === "waiting"
-                          ? ", waiting for you, command running"
-                          : ", command running"}
-                      </span>
-                    ) : session.state === "ended" ? null : (
-                      <span className="visually-hidden">
-                        {session.state === "waiting" ? ", waiting for you" : ", running"}
-                      </span>
-                    )}
-                  </Link>
-                </li>
-              ))}
-            </ul>
+            {listOf(false)}
           </div>
         ) : null}
       </nav>
-      {open ? (
-        <>
-          <div className="nav-more-backdrop" aria-hidden="true" onClick={() => setOpen(false)} />
-          <div
-            id="nav-more"
-            ref={sheet}
-            className="nav-more"
-            role="group"
-            aria-label="More pages"
-            onKeyDown={onSheetKey}
-          >
-            {more.map((page) => (
-              <NavEntry
-                key={page.to}
-                page={page}
-                current={false}
-                className={page.to === "/work" ? "nav-item--work" : ""}
-              />
-            ))}
-            <div className="nav-more-theme">
-              <span>Theme</span>
-              {themeSwitch}
-            </div>
+      {open === null ? null : (
+        <div className="nav-more-backdrop" aria-hidden="true" onClick={() => setOpen(null)} />
+      )}
+      {open === "chats" ? (
+        <div
+          id="nav-chats"
+          ref={sheet}
+          className="nav-more nav-more--chats"
+          role="group"
+          aria-labelledby="nav-chats-heading"
+          onClick={(event) => {
+            // The chat that is open already is a link to nowhere new.
+            if ((event.target as Element).closest("a") !== null) setOpen(null);
+          }}
+        >
+          <h2 id="nav-chats-heading" className="nav-sheet-title">
+            Chats
+          </h2>
+          {sessions.length === 0 ? <p className="nav-sheet-empty">No chats yet.</p> : listOf(true)}
+          <Link to="/work" className="nav-item nav-sheet-all">
+            All chats and projects
+          </Link>
+        </div>
+      ) : null}
+      {open === "more" ? (
+        <div
+          id="nav-more"
+          ref={sheet}
+          className="nav-more"
+          role="group"
+          aria-label="More pages"
+          onKeyDown={onSheetKey}
+        >
+          {more.map((page) => (
+            <NavEntry key={page.to} page={page} current={false} />
+          ))}
+          <div className="nav-more-theme">
+            <span>Theme</span>
+            {themeSwitch}
           </div>
-        </>
+        </div>
       ) : null}
     </>
   );

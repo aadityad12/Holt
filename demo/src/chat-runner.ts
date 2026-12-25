@@ -239,6 +239,7 @@ class ScriptedProcess implements ChatProcess {
           ...(step.command === undefined ? {} : { command: step.command }),
           ...(step.file_path === undefined ? {} : { file_path: step.file_path }),
           ...(step.diff === undefined ? {} : { diff: step.diff }),
+          full_runs: true,
         });
         const allowed = await answer;
         if (turn.signal.aborted) break;

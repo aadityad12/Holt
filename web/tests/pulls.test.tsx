@@ -4,6 +4,7 @@ import type { PullDetailResponse, PullDto, PullMessage } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
+import { stubPhone } from "./fixtures/phone.js";
 
 vi.mock("../src/components/ChatView.js", () => ({
   ChatView: () => <div data-testid="chat-view" />,
@@ -440,6 +441,35 @@ describe("a chat begun for a pull request", () => {
     ]);
   });
 
+  it.each([
+    ["Full access", "in somebody else's project", { chat_mode: "draft" }],
+    ["Full access", "that wants to see each step", { chat_mode: "pair" }],
+    ["Can edit", "that takes no code by AI", { chat_mode: "own" }],
+    ["Can edit", "whose rules are not known", { chat_mode: null }],
+  ])("starts at %s for one %s", async (level, _where, rules) => {
+    serve({ projects: [{ ...PROJECT, ...rules, default_permission: "read" }] });
+    await page();
+    fireEvent.click(button("Work on it in a chat"));
+    expect(await screen.findByRole("button", { name: `Choose permission: ${level}` })).toBeTruthy();
+    expect(screen.queryByText(/is not known to be your own repository/)).toBeNull();
+  });
+
+  it("starts as any other chat once the owner picks another project", async () => {
+    const elsewhere = { ...PROJECT, id: "project-1a1b2c3d", name: "gears", repo: "octo/gears" };
+    serve({
+      projects: [PROJECT, elsewhere].map((project) => ({
+        ...project,
+        chat_mode: "draft",
+        default_permission: "read",
+      })),
+    });
+    await page();
+    fireEvent.click(button("Work on it in a chat"));
+    await screen.findByRole("button", { name: "Choose permission: Full access" });
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: elsewhere.id } });
+    expect(button("Choose permission: Read only")).toBeTruthy();
+  });
+
   const session = {
     id: CHAT,
     key: null,
@@ -484,6 +514,16 @@ describe("a chat begun for a pull request", () => {
       (await screen.findByRole("link", { name: "Pull request #12" })).getAttribute("href"),
     ).toBe("/picks/pull/octo/widgets/12");
     expect(button("Publish…")).toBeTruthy();
+  });
+
+  it("has Publish in its menu on a phone, without a briefing", async () => {
+    stubPhone();
+    await chatPage([pull({ chats: [CHAT] })]);
+    await screen.findByRole("link", { name: "Pull request #12" });
+    fireEvent.click(button("Session menu"));
+    expect(screen.queryByRole("menuitem", { name: "Briefing" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Publish…" }));
+    expect(screen.getByRole("dialog", { name: "Publish" })).toBeTruthy();
   });
 
   it("cannot publish once it is merged, or without one", async () => {

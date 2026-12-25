@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { expectFits } from "./fits.js";
 
 const HOSTILE = '<img src="/test-image" onerror="window.hostile = true">';
 const NOW = Date.now();
@@ -160,6 +161,17 @@ test("a share fills the box, and nothing is saved or sent until the owner taps",
   await expect(page.getByRole("alert")).toHaveText("The chat runner is unavailable.");
   // The chat did not start, so the item is still waiting.
   expect(patches).toEqual([]);
+});
+
+test("fits 360px, and an item is saved from above the keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockInbox(page, [item(1, { summary_title: "A page", note: "Read it" })]);
+  await page.goto("/inbox");
+  await page.getByRole("button", { name: "A page" }).click();
+  await expectFits(page);
+  await page.setViewportSize({ width: 360, height: 450 });
+  await page.getByRole("textbox", { name: "Text or link" }).fill("An idea");
+  await expect(page.getByRole("button", { name: "Save" })).toBeInViewport({ ratio: 1 });
 });
 
 test("shows a summary while the row is closed, as plain text", async ({ page }) => {

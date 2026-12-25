@@ -108,9 +108,9 @@ const confirm = (proc: FakeChatProcess, queued = false): void => {
 
 describe("where a new chat starts", () => {
   it.each<[string, Parameters<ProjectService["create"]>[0] | undefined, string, ChatPermission]>([
-    ["no project", undefined, "Me", "edit"],
-    ["a project without a repository", { name: "Notes" }, "Me", "edit"],
-    ["the owner's repository", { repo: "me/app" }, "Me", "edit"],
+    ["no project", undefined, "Me", "full"],
+    ["a project without a repository", { name: "Notes" }, "Me", "full"],
+    ["the owner's repository", { repo: "me/app" }, "Me", "full"],
     ["somebody else's repository", { repo: "o/r" }, "Me", "read"],
     ["a repository whose owner only looks alike", { repo: "me-too/app" }, "Me", "read"],
     ["a repository while the owner's name is unknown", { repo: "me/app" }, "", "read"],
@@ -140,7 +140,8 @@ describe("where a new chat starts", () => {
         expect(full.permission).toBe("full");
         expect(b.launcher.last.config.permission).toBe("full");
         expect((await b.start({ project_id })).permission).toBe("read");
-        expect((await b.start()).permission).toBe("edit");
+        expect((await b.start({ permission: "edit" })).permission).toBe("edit");
+        expect((await b.start()).permission).toBe("full");
         expect(JSON.stringify(s.h.db.prepare("SELECT * FROM chat_preferences").all())).not.toMatch(
           /full|permission/,
         );
@@ -155,7 +156,11 @@ describe("where a new chat starts", () => {
       s.scout.modes.set("me/app", [mode]);
       const b = boot(s);
       const project_id = await b.project({ repo: "me/app" });
-      const chat = await b.start({ project_id, permission: "full" });
+      expect(b.manager.chatRules("me/app")).toEqual({
+        chat_mode: mode,
+        default_permission: "edit",
+      });
+      const chat = await b.start({ project_id });
       expect(chat).toMatchObject({ mode, permission: "edit" });
       expect(b.chat.setPermission(chat.id, "full", BY)).toMatchObject({ ok: false, status: 409 });
       // A row that says more than the chat may have still starts with its limits.
@@ -170,23 +175,38 @@ describe("where a new chat starts", () => {
     });
   });
 
-  it.each(["draft", "pair"])("lets the owner give a `%s` pick Full access", async (mode) => {
+  it("offers no Full access in the owner's project while its rules are not known", async () => {
+    await withSessions(async (s) => {
+      s.scout.modes.set("me/app", ["other"]);
+      const b = boot(s);
+      expect(b.manager.chatRules("me/app")).toEqual({
+        chat_mode: null,
+        default_permission: "edit",
+      });
+    });
+  });
+
+  it.each([
+    ["draft", "full"],
+    ["pair", "full"],
+    ["own", "edit"],
+  ])("starts a `%s` pick at %s, and the owner may pick another level", async (mode, level) => {
     await withSessions(async (s) => {
       s.addItem(KEY, { mode });
       const b = boot(s);
       const started = await b.manager.start({ key: KEY, provider: "claude", kind: "chat" }, OWNER);
       if (!started.ok) throw new Error(started.error);
       const { id } = started.session;
-      if (mode === "pair") await b.manager.attachViewer(id, "phone");
-      // It is never the start, only a choice.
-      expect(started.session.permission).toBe("edit");
-      expect(b.launcher.last.config).toMatchObject({ mode, permission: "edit" });
-      expect(b.chat.setPermission(id, "full", BY)).toMatchObject({ ok: true });
+      if (mode !== "draft") await b.manager.attachViewer(id, "phone");
+      expect(started.session.permission).toBe(level);
+      expect(b.kept(id)).toBe(level);
+      expect(b.launcher.last.config).toMatchObject({ mode, permission: level });
+      expect(b.chat.setPermission(id, "read", BY)).toMatchObject({ ok: true });
       expect(b.launcher.last.sent("set_permission")).toEqual([
-        { type: "set_permission", level: "full" },
+        { type: "set_permission", level: "read" },
       ]);
       confirm(b.launcher.last);
-      expect(b.kept(id)).toBe("full");
+      expect(b.kept(id)).toBe("read");
     });
   });
 });
@@ -342,6 +362,7 @@ describe("a runner that does not do what it is told", () => {
 
 /** A chat of the whole server, with a viewer. */
 async function open(options: { permission?: ChatPermission; pick?: string } = {}) {
+  const permission = options.permission ?? "edit";
   const app = await startFullApp({
     ...(options.pick === undefined
       ? {}
@@ -366,7 +387,7 @@ async function open(options: { permission?: ChatPermission; pick?: string } = {}
     "POST",
     "/api/sessions",
     options.pick === undefined
-      ? opening(options.permission === undefined ? {} : { permission: options.permission })
+      ? opening({ permission })
       : { key: KEY, provider: "claude", kind: "chat" },
   );
   expect(started.statusCode, started.body).toBe(201);
@@ -432,6 +453,8 @@ describe("changing it", () => {
 
   it("closes what waits when it goes down, and a late yes stays a no", async () => {
     const { app, id, ws, set, send, proc } = await open({ pick: "pair" });
+    expect((await set("edit")).statusCode).toBe(200);
+    confirm(proc);
     const ask = (request: string, tool: string) => {
       proc.say({
         type: "permission_request",
@@ -555,11 +578,157 @@ describe("changing it", () => {
     // No Scout data, so nobody knows whose repository it is.
     expect(rules).toEqual(
       expect.arrayContaining([
-        [null, "draft", "edit"],
+        [null, "draft", "full"],
         ["o/r", expect.anything(), "read"],
       ]),
     );
     ws.close();
+  });
+});
+
+describe("Allow and stop asking", () => {
+  /** A chat at Can edit with one request, as the runner says it. */
+  const asked = async (extra: object = {}, options: Parameters<typeof open>[0] = {}) => {
+    const c = await open(options);
+    const request = async (id: string, more: object = {}) => {
+      c.proc.say({
+        type: "permission_request",
+        id,
+        tool: "Bash",
+        input_summary: "{}",
+        command: "ccache -s",
+        full_runs: true,
+        ...more,
+      });
+      await vi.waitFor(() => expect(row(id)).toBeDefined());
+      return row(id)!;
+    };
+    const row = (id: string) =>
+      c.app.server.db
+        .prepare("SELECT id, status, display FROM approvals WHERE request_id = ?")
+        .get(id) as { id: string; status: string; display: string } | undefined;
+    const answer = (approval: string, body: object = {}) =>
+      c.send("POST", `/api/approvals/${approval}`, {
+        decision: "approve",
+        stop_asking: true,
+        ...body,
+      });
+    const audited = (action: string) =>
+      c.app
+        .audit()
+        .filter((entry) => entry.action === action)
+        .map(({ actor, result, detail }) => ({
+          actor,
+          result,
+          detail: JSON.parse(detail!) as Record<string, unknown>,
+        }));
+    return { ...c, first: await request("req-1", extra), request, row, answer, audited };
+  };
+  type Asked = Awaited<ReturnType<typeof asked>>;
+  const nothingChanged = (c: Asked, level: ChatPermission = "edit") => {
+    expect(c.row("req-1")!.status).toBe("pending");
+    expect(kept(c.app, c.id)).toBe(level);
+    expect(c.proc.sent("permission_response")).toEqual([]);
+    expect(c.proc.sent("set_permission").filter(({ level: to }) => to === "full")).toEqual([]);
+    expect(c.audited("approval.decided")).toEqual([]);
+    expect(c.audited("chat.permission_change").filter(({ result }) => result === "ok")).toEqual([]);
+  };
+
+  it("answers the request and switches the chat in one step, with both records", async () => {
+    const c = await asked();
+    const other = await c.request("req-2");
+    await vi.waitFor(() =>
+      expect(c.frames.find(({ type }) => type === "approval")).toMatchObject({
+        approval: { full_runs: true },
+      }),
+    );
+    const done = await c.answer(c.first.id);
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json()).toMatchObject({ approval: { status: "approved" } });
+    expect(kept(c.app, c.id)).toBe("full");
+    // The runner holds the level before it hears the yes.
+    expect(
+      c.proc.written
+        .filter(({ type }) => type === "set_permission" || type === "permission_response")
+        .map(({ type, level, id, allow }) => [type, level ?? id, allow]),
+    ).toEqual([
+      ["set_permission", "full", undefined],
+      ["permission_response", "req-1", true],
+    ]);
+    const [decided] = c.audited("approval.decided");
+    const [changed] = c.audited("chat.permission_change");
+    expect(decided).toMatchObject({ result: "ok", detail: { approval_id: c.first.id } });
+    expect(changed).toMatchObject({
+      actor: decided!.actor,
+      result: "ok",
+      detail: { session_id: c.id, from: "edit", to: "full" },
+    });
+    // What else waits stays the owner's to answer.
+    expect(c.row("req-2")!.status).toBe("pending");
+    expect((await c.answer(other.id, { stop_asking: undefined })).statusCode).toBe(200);
+    expect(c.audited("chat.permission_change")).toHaveLength(1);
+    c.ws.close();
+  });
+
+  it.each<[string, object]>([
+    ["Full access would ask about too", { full_runs: undefined }],
+    ["was cut", { command: `echo ${"x".repeat(20_000)}` }],
+    ["the guard blocks", { command: "git push", input_summary: '{"command":"git push"}' }],
+  ])("is refused for a request that %s", async (_, extra) => {
+    const c = await asked(extra);
+    expect(JSON.parse(c.first.display)).not.toHaveProperty("full_runs");
+    expect((await c.answer(c.first.id)).statusCode).toBe(409);
+    nothingChanged(c);
+    expect(c.audited("approval.refused")).toHaveLength(1);
+    c.ws.close();
+  });
+
+  it.each<[string, Parameters<typeof open>[0]]>([
+    ["in an own project", { pick: "own" }],
+    ["at Read only", { permission: "read" }],
+  ])("is not offered %s, whatever the runner says", async (_, options) => {
+    const c = await asked({ tool: "Read", command: undefined, file_path: "/srv/x" }, options);
+    expect(JSON.parse(c.first.display)).not.toHaveProperty("full_runs");
+    expect((await c.answer(c.first.id)).statusCode).toBe(409);
+    nothingChanged(c, options!.permission);
+    c.ws.close();
+  });
+
+  it("does not lift a chat that was switched to Read only since", async () => {
+    const c = await asked({ tool: "Read", command: undefined, file_path: "/srv/x" });
+    expect((await c.set("read")).statusCode).toBe(200);
+    expect((await c.answer(c.first.id)).statusCode).toBe(409);
+    expect(kept(c.app, c.id)).toBe("read");
+    expect(c.row("req-1")!.status).toBe("pending");
+    expect(c.audited("approval.decided")).toEqual([]);
+    c.ws.close();
+  });
+
+  it("does neither when one of the two records cannot be written", async () => {
+    const c = await asked();
+    c.app.server.db.exec(
+      "CREATE TRIGGER no_change BEFORE INSERT ON audit " +
+        "WHEN NEW.action = 'chat.permission_change' BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    expect((await c.answer(c.first.id)).statusCode).toBe(503);
+    nothingChanged(c);
+    c.ws.close();
+  });
+
+  it("goes only with a yes, and only from the owner's own browser", async () => {
+    const c = await asked();
+    expect((await c.answer(c.first.id, { decision: "deny" })).statusCode).toBe(400);
+    expect((await c.answer(c.first.id, { stop_asking: "yes" })).statusCode).toBe(400);
+    const path = `/api/approvals/${c.first.id}`;
+    const body = JSON.stringify({ decision: "approve", stop_asking: true });
+    const headers = { "content-type": "application/json", cookie: c.cookie, origin: ORIGIN };
+    expect((await overSocket(c.app.agentSocket, "POST", path, headers, body)).status).toBe(404);
+    expect(
+      (await c.send("POST", path, JSON.parse(body) as object, { origin: "https://evil.example" }))
+        .statusCode,
+    ).toBe(403);
+    nothingChanged(c);
+    c.ws.close();
   });
 });
 

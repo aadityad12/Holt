@@ -251,6 +251,7 @@ function service(overrides: Partial<ConstructorParameters<typeof ApprovalService
       return alive && delivers;
     },
     canRespond: () => alive,
+    stopAsking: () => undefined,
     changed: () => undefined,
     timeoutMs: 60_000,
     now: () => clock,

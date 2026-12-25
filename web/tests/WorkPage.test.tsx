@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
+import { stubPhone } from "./fixtures/phone.js";
 
 vi.mock("../src/terminal/TerminalView.js", () => ({
   TerminalView: () => null,
@@ -250,7 +251,8 @@ describe("work sessions list (/work)", () => {
     ).toBe("/history");
   });
 
-  it("keeps the Work badge current on pages that do not list sessions", async () => {
+  it("keeps the badge of a phone's Chats current on pages that do not list sessions", async () => {
+    stubPhone();
     vi.useFakeTimers({ now: Date.parse("2026-12-01T00:02:15.000Z") });
     let status = "running";
     render(
