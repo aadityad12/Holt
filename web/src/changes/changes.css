@@ -16,14 +16,14 @@
   min-height: 2.25rem;
   padding-inline: 0.55rem;
   border: 1px solid var(--line);
-  border-radius: 0.4rem;
-  color: var(--blue);
-  font-size: 0.8125rem;
+  border-radius: var(--radius-s);
+  color: var(--accent);
+  font-size: var(--text-sm);
   text-decoration: none;
 }
 
 .changes-toggle:is(:hover, [aria-expanded="true"]) {
-  background: var(--blue-bg);
+  background: var(--accent-bg);
 }
 
 .changes-panel {
@@ -53,21 +53,45 @@
 
 .changes-header h2 {
   margin: 0;
-  font-size: 1.1rem;
+  font-size: var(--text-lg);
 }
 
 .changes-header a {
-  color: var(--blue);
-  padding-block: 0.35rem;
+  flex: none;
+  padding: 0.35rem 0.5rem;
+  border-radius: var(--radius-s);
+  color: var(--accent);
 }
 
 .changes-panel :is(button, select) {
   font: inherit;
-  border: 1px solid var(--line);
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--ink);
-  border-radius: 0.3rem;
-  padding: 0.25rem 0.45rem;
+  font-size: var(--text-sm);
+}
+
+.changes-toolbar select {
+  width: 9.5rem;
+}
+
+.changes-panel button:hover:not(:disabled) {
+  background: var(--surface-alt);
+}
+
+/* How to move through the list, at the right and without edges: used now and then. */
+.changes-steps {
+  display: flex;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+
+.changes-steps button {
+  padding-inline: 0.5rem;
+  border-color: transparent;
 }
 
 .changes-panel button:not(:disabled),
@@ -80,7 +104,7 @@
 }
 
 .changes-panel :focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
@@ -114,7 +138,7 @@
 .changes-summary {
   flex: 1 1 auto;
   margin: 0;
-  font-size: 0.8125rem;
+  font-size: var(--text-sm);
 }
 
 .changes-sr {
@@ -146,16 +170,14 @@ details[open] > .changes-file-row {
 .changes-file-path {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  font:
-    0.825rem ui-monospace,
-    monospace;
+  font: var(--text-sm) var(--font-mono);
 }
 
 .changes-file-status,
 .changes-counts,
 .changes-read {
   margin-inline-start: 0.6rem;
-  font-size: 0.75rem;
+  font-size: var(--text-xs);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -170,8 +192,8 @@ details[open] > .changes-file-row {
 }
 
 .changes-file-actions {
-  font-size: 0.85rem;
-  background: var(--surface-alt);
+  padding-block: 0.375rem;
+  font-size: var(--text-sm);
 }
 
 .changes-file-actions label {
@@ -181,9 +203,7 @@ details[open] > .changes-file-row {
 }
 
 .changes-code {
-  font:
-    0.8125rem/1.25rem ui-monospace,
-    monospace;
+  font: var(--text-xs) / 1.25rem var(--font-mono);
   tab-size: 4;
 }
 
@@ -237,7 +257,7 @@ details[open] > .changes-file-row {
 }
 
 .changes-line :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta) {
-  color: var(--blue);
+  color: var(--accent);
 }
 .changes-line :is(.hljs-string, .hljs-regexp) {
   color: var(--green);
@@ -246,7 +266,7 @@ details[open] > .changes-file-row {
   color: var(--amber);
 }
 .changes-line :is(.hljs-title, .hljs-built_in) {
-  color: var(--blue);
+  color: var(--accent);
 }
 .changes-line :is(.hljs-comment, .hljs-quote) {
   color: var(--muted);
@@ -259,9 +279,6 @@ details[open] > .changes-file-row {
   }
   .changes-panel {
     border-inline-start: 0;
-  }
-  .changes-summary {
-    flex-basis: 100%;
   }
   .changes-line {
     grid-template-columns: 2.75em 2.75em 1em minmax(0, 1fr);

@@ -483,6 +483,18 @@ export function ChangesPanel({
     <section className="changes-panel" aria-labelledby="changes-heading">
       <header className="changes-header">
         <h2 id="changes-heading">Changes</h2>
+        {files === null || files.length === 0 ? null : (
+          <p className="changes-summary">
+            {files.length} {files.length === 1 ? "file" : "files"} ·{" "}
+            <span className="changes-added">
+              +{files.reduce((total, file) => total + file.added, 0)}
+            </span>{" "}
+            <span className="changes-removed">
+              −{files.reduce((total, file) => total + file.removed, 0)}
+            </span>{" "}
+            · {files.filter((file) => marks[file.id] === file.version).length} read
+          </p>
+        )}
         <Link to={changes.to} ref={back}>
           Back to chat
         </Link>
@@ -501,35 +513,25 @@ export function ChangesPanel({
         <button type="button" onClick={reload} disabled={loading}>
           Refresh
         </button>
+        {files === null || files.length === 0 ? null : (
+          <div className="changes-steps">
+            <button type="button" onClick={() => setAll(true)}>
+              Expand all
+            </button>
+            <button type="button" onClick={() => setAll(false)}>
+              Collapse all
+            </button>
+            <button type="button" onClick={() => step(-1)} title="Previous file (k)">
+              <span aria-hidden="true">↑</span>
+              <span className="changes-sr"> Previous file</span>
+            </button>
+            <button type="button" onClick={() => step(1)} title="Next file (j)">
+              <span aria-hidden="true">↓</span>
+              <span className="changes-sr"> Next file</span>
+            </button>
+          </div>
+        )}
       </div>
-      {files === null || files.length === 0 ? null : (
-        <div className="changes-toolbar">
-          <p className="changes-summary">
-            {files.length} {files.length === 1 ? "file" : "files"} ·{" "}
-            <span className="changes-added">
-              +{files.reduce((total, file) => total + file.added, 0)}
-            </span>{" "}
-            <span className="changes-removed">
-              −{files.reduce((total, file) => total + file.removed, 0)}
-            </span>{" "}
-            · {files.filter((file) => marks[file.id] === file.version).length} read
-          </p>
-          <button type="button" onClick={() => setAll(true)}>
-            Expand all
-          </button>
-          <button type="button" onClick={() => setAll(false)}>
-            Collapse all
-          </button>
-          <button type="button" onClick={() => step(-1)} title="Previous file (k)">
-            <span aria-hidden="true">↑</span>
-            <span className="changes-sr"> Previous file</span>
-          </button>
-          <button type="button" onClick={() => step(1)} title="Next file (j)">
-            <span aria-hidden="true">↓</span>
-            <span className="changes-sr"> Next file</span>
-          </button>
-        </div>
-      )}
       <div className="changes-scroll" ref={scroller} aria-busy={loading}>
         {error === "" ? null : (
           <p className="changes-message" role="alert">
