@@ -86,6 +86,39 @@ export const projectCopySchema = z.object({
   in_use: z.boolean(),
 });
 
+export const boardStateSchema = z.enum(["working", "waiting", "idle", "paused", "resting"]);
+
+/** What one chat of a project works on. Everything but the ids is text of an agent or a chat. */
+export const boardChatSchema = z.object({
+  session_id: z.string(),
+  title: z.string(),
+  /** The first line of the owner's newest message, when it says more than the title. */
+  goal: z.string().nullable(),
+  state: boardStateSchema,
+  branch: z.string().nullable(),
+  /** The first changed files; null when they are not known. */
+  files: z.array(z.string()).nullable(),
+  file_count: z.number().int().nonnegative(),
+  /** Files another chat on the board changed too. */
+  shared_files: z.array(z.string()),
+});
+
+/** Pairs of chats that were on the board together, and how many changed the same file. */
+export const boardPairsSchema = z.object({
+  pairs: z.number().int().nonnegative(),
+  same_file: z.number().int().nonnegative(),
+});
+
+/** `GET /api/projects/:id/board`. */
+export const projectBoardResponseSchema = z.object({
+  chats: z.array(boardChatSchema),
+  /** Whether agents are given the board and may write to each other. */
+  messages_on: z.boolean(),
+  message_count: z.number().int().nonnegative(),
+  with_messages: boardPairsSchema,
+  without_messages: boardPairsSchema,
+});
+
 /** `GET /api/projects`. */
 export const projectsResponseSchema = z.object({ projects: z.array(projectSchema) });
 /** `POST /api/projects` and `PATCH /api/projects/:id`. */
@@ -104,3 +137,6 @@ export type CreateProjectRequest = z.infer<typeof createProjectRequestSchema>;
 export type RemoveProjectRequest = z.infer<typeof removeProjectRequestSchema>;
 export type ProjectsResponse = z.infer<typeof projectsResponseSchema>;
 export type ProjectCopiesResponse = z.infer<typeof projectCopiesResponseSchema>;
+export type BoardState = z.infer<typeof boardStateSchema>;
+export type BoardChat = z.infer<typeof boardChatSchema>;
+export type ProjectBoardResponse = z.infer<typeof projectBoardResponseSchema>;

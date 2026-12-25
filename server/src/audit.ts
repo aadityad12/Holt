@@ -166,6 +166,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "chat.permission_change": ["session_id", "from", "to", "status", "reason"],
   // Only how long the message was and attachment counts/sizes, never text or file names.
   "chat.message": ["session_id", "length", "attachment_count", "attachment_bytes"],
+  // A message between two chats of a project: who wrote to whom and how much, never the text.
+  "chat.peer_message": ["session_id", "to_session", "length", "reason"],
   "chat.attachment_upload": ["attachment_id", "session_id", "size_bytes", "kind"],
   "chat.attachment_delete": ["attachment_id", "session_id"],
   // Only the tool's name and the SHA-256 of its input summary, never the input.

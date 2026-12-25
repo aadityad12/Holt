@@ -171,6 +171,17 @@ export const chatEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("error"), message: z.string() }),
   /** Short status line recorded by Holt, such as when a session begins on a target. */
   z.strictObject({ type: z.literal("note"), text: z.string() }),
+  /**
+   * A message between two chats of one project. Holt records it in both, so the owner sees it in
+   * each; it is never the owner's, and `session_id` and `title` name the other chat.
+   */
+  z.strictObject({
+    type: z.literal("chat_message"),
+    direction: z.enum(["in", "out"]),
+    session_id: z.string().max(64),
+    title: z.string().max(200),
+    text: z.string(),
+  }),
 ]);
 export type ChatEvent = z.infer<typeof chatEventSchema>;
 
@@ -196,6 +207,7 @@ export const CHAT_EVENT_TYPES: readonly ChatEventType[] = [
   "result",
   "error",
   "note",
+  "chat_message",
 ];
 
 /** One stored event: `seq` counts from 1 within a session and never repeats. */

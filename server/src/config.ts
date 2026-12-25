@@ -279,6 +279,8 @@ const sessionsSchema = z.strictObject({
     .default(DEFAULT_BRIEFINGS_DIR),
   /** Redacted transcripts, gzip, mode 0600. Holt writes; agent cannot read this tree. */
   archive_dir: absolutePath("archive_dir").default("/var/lib/holt/archive"),
+  /** Whether the agents of one project's chats are told of each other and may write to each other. */
+  chat_messages: z.boolean().default(true),
   poll_interval_ms: wholeNumber("of milliseconds", 250, 60_000).default(2000),
   own_check_interval_ms: wholeNumber("of milliseconds", 1000, 3_600_000).default(300_000),
 });

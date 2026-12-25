@@ -8,12 +8,13 @@
  * It drives the unmodified `claude` CLI (chat-claude.mjs) or `codex` CLI (chat-codex.mjs)
  * (docs/decisions/chat-auth.md) and holds no SDK, no credential and no dependency: Node's
  * built-ins only. The first stdin line is its startup config,
- * `{"mode","command","args","env","permission","provider?","model?","effort?","resume?"}`; no prompt is ever
- * an argument. Later lines are `user_message`, `permission_response`, `cancel`, `initialize`,
- * `set_model_choice`, `set_permission`, and `shutdown`. Each stdout line is one normalized event
+ * `{"mode","command","args","env","permission","provider?","model?","effort?","resume?","coordinate?",
+ * "message_tool?"}`; no prompt is ever an argument. Later lines are `user_message`,
+ * `permission_response`, `cancel`, `initialize`, `set_model_choice`, `set_permission`,
+ * `chat_message`, `project_chats_result` and `shutdown`. Each stdout line is one normalized event
  * (shared/src/events.ts) or one internal control line (`permission_cancelled`, `assistant_delta`,
  * `models`, `model_applied`, `model_rejected`, `permission_applied`, `conversation`,
- * `conversation_resumed`).
+ * `conversation_resumed`, `coordinating`, `project_chats`, `chat_message_taken`).
  *
  * `conversation` names the CLI's own conversation once it holds what was said, so Holt can hand it
  * back as `resume` when a chat that ended is continued. `conversation_resumed` says, before the
@@ -22,6 +23,12 @@
  * `permission` is the chat's level (`read`, `edit`, `full`); a missing or unknown one is `read`.
  * The runner says which level it holds as it starts, which is how Holt knows that it holds one.
  * `set_permission` never waits for a turn, a model change or a switch of provider.
+ *
+ * `coordinate` is set for a chat of a project: whether the project has other chats now. The
+ * runner answers `coordinating`, with whether its agent has the tool that reads what they do and
+ * writes to them (`project_chats`, answered by `project_chats_result`). Without other chats there
+ * is no tool and nothing in the conversation. `context` of a `user_message` or a `chat_message`
+ * (in the middle of a turn, `chat_message_taken` once the agent has it) is what Holt says of them.
  *
  * A `set_model_choice` of another provider carries that provider's `launch`. Its CLI is
  * started while the one that runs stays idle, and only once it answers is the old one ended:
@@ -170,6 +177,12 @@ function main() {
       args: msg.launch?.args,
       model: msg.model,
       ...(msg.effort === null || msg.effort === undefined ? {} : { effort: msg.effort }),
+      ...(config.coordinate === undefined
+        ? {}
+        : {
+            coordinate: msg.coordinate === true,
+            message_tool: conversations.get(msg.provider)?.tool,
+          }),
     };
     const why = validateChoice(msg, true) ?? refusal(next);
     if (why !== undefined) return void rejected(why);
@@ -183,12 +196,13 @@ function main() {
         coming.start({
           model: next.model,
           effort: next.effort,
-          resume: conversations.get(next.provider),
+          resume: conversations.get(next.provider)?.id,
         }),
         late,
       ]).finally(() => clearTimeout(limit));
       const old = driver;
-      if (old.resumeId !== undefined) conversations.set(providerOf(config), old.resumeId);
+      if (old.resumeId !== undefined)
+        conversations.set(providerOf(config), { id: old.resumeId, tool: old.chatsTool });
       // The old one no longer speaks for the chat, and is gone before the new one is used.
       driver = coming;
       config = { ...next, permission: config.permission };
@@ -196,6 +210,7 @@ function main() {
       coming = undefined;
       // The new one's model list first, so the note about the switch can name the model.
       driver.handle({ type: "initialize" });
+      if (next.coordinate !== undefined) emit({ type: "coordinating", tool: driver.chatsTool });
       emit({
         type: "model_applied",
         provider: next.provider,
