@@ -198,11 +198,17 @@ tmux), the firewall rules and Tailscale's login.
 
 ## How this was tested
 
-On a clean Ubuntu 24.04 virtual machine (2 CPUs, 3 GB of memory), following
-only this page: a fresh install to a running service and a passing
-`holt-admin check`, a second run that changed nothing, the upgrades and the
-failed upgrade of [upgrade.md](upgrade.md), a backup and a restore, uninstall
-and a reinstall that kept the data and the signed-in devices, and a purge.
-Tailscale cannot log in there, so the steps after its login were checked against
-a stand-in for its local API (as the server's tests use), and not against a real
-tailnet.
+On clean Ubuntu 24.04 virtual machines (2 CPUs, 3 GB of memory), following only
+this page: a fresh install to a running service and a passing `holt-admin check`,
+a second run that changed nothing, Ctrl-C during provisioning followed by a
+second run that finished, the upgrade and failed-migration rollback of
+[upgrade.md](upgrade.md) (both with local browser access off and with
+`[local_browser] enabled = true` while connections hit port 844 throughout), a
+backup and a restore, uninstall and a reinstall that kept the data, local
+certificate and signed-in devices, a `--purge` that left no Holt unit, file or
+`/etc/hosts` line, and `verify-boundary.sh`. Tailscale cannot log in there, so
+the steps after its login were checked against a stand-in for its local API (as
+the server's tests use), and not against a real tailnet; the five
+`verify-boundary.sh` checks that need a real tailnet (`ufw`, `tailscale serve`,
+and the tailnet HTTPS probe) or unprivileged user namespaces (`bwrap` and Arena
+namespaces under Ubuntu 24.04's default AppArmor restriction) failed as expected.
