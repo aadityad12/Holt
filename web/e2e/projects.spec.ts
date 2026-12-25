@@ -60,6 +60,28 @@ async function mockProjects(page: Page, hostile: boolean) {
       in_use: false,
     },
   ];
+  const changed = hostile ? `docs/${HOSTILE}${"z".repeat(180)}.md` : "docs/search.md";
+  const works = (id: string, name: string, more: Record<string, unknown>) => ({
+    session_id: id,
+    title: name,
+    goal: null,
+    state: "working",
+    branch: "holt/copy-89abcdef",
+    files: [changed, "src/search.ts"],
+    file_count: 9,
+    shared_files: [changed],
+    ...more,
+  });
+  const board = {
+    chats: [
+      works("holt-aaaaaaaa", "Update the search docs", { goal: hostile ? title : null }),
+      works("holt-bbbbbbbb", title, { state: "waiting", files: [changed], file_count: 1 }),
+    ],
+    messages_on: true,
+    message_count: 2,
+    with_messages: { pairs: 3, same_file: 1 },
+    without_messages: { pairs: 0, same_file: 0 },
+  };
   let started = false;
   const sessions = () => [
     session("holt-aaaaaaaa", { title: "Update the search docs", project: ref() }),
@@ -93,7 +115,12 @@ async function mockProjects(page: Page, hostile: boolean) {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() === "GET") {
-      await route.fulfill({ json: path.endsWith("/copies") ? { copies } : { projects } });
+      const json = path.endsWith("/board")
+        ? board
+        : path.endsWith("/copies")
+          ? { copies }
+          : { projects };
+      await route.fulfill({ json });
       return;
     }
     const body = request.postDataJSON() as Record<string, unknown>;
@@ -144,7 +171,19 @@ async function mockProjects(page: Page, hostile: boolean) {
       JSON.stringify({
         type: "replay",
         session_id: ID,
-        events: [],
+        events: (["in", "out"] as const).map((direction, i) => ({
+          session_id: ID,
+          seq: i + 1,
+          ts: STARTED,
+          type: "chat_message",
+          event: {
+            type: "chat_message",
+            direction,
+            session_id: "holt-aaaaaaaa",
+            title: hostile ? title : "Update the search docs",
+            text: `I change ${changed} now.`,
+          },
+        })),
         status: "idle",
         queued_count: 0,
       }),
@@ -182,6 +221,10 @@ test("works through a project with hostile names by keyboard at 390px", async ({
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(new RegExp(`/projects/${PROJECT}$`));
   await expect(page.getByRole("heading", { level: 1 })).toContainText(HOSTILE);
+  const board = page.getByRole("region", { name: "Who works on what" });
+  await expect(board.getByRole("listitem").filter({ hasText: "Waiting for you" })).toContainText(
+    `Another chat changed this file too: docs/${HOSTILE}`,
+  );
   await expectNoHorizontalScroll(page);
 
   // The unsaved copy goes only after a second answer.
@@ -220,6 +263,13 @@ test("works through a project with hostile names by keyboard at 390px", async ({
   expect(posted.at(-1)!.body).toMatchObject({ source: "general", project_id: PROJECT });
   await expect(page.getByText("Working in a separate copy")).toBeVisible();
   await expect(page.locator(`.chat-header a[href="/projects/${PROJECT}"]`)).toBeVisible();
+  const messages = page.locator(".other-chat");
+  await expect(messages).toHaveCount(2);
+  await expect(messages.first()).toContainText(`Message from another chat: ${HOSTILE}`);
+  await expect(messages.first().getByRole("link")).toHaveAttribute(
+    "href",
+    "/work/holt-aaaaaaaa/chat",
+  );
   await expectNoHorizontalScroll(page);
 
   await expect(page.locator("img[src='/test-image']")).toHaveCount(0);
