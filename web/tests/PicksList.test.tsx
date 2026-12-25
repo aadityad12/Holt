@@ -4,8 +4,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubPhone } from "./fixtures/phone.js";
 import { openRows } from "./rows.js";
 import { ApiResponseError } from "../src/api.js";
 import { PicksList } from "../src/components/PicksList.js";
@@ -1251,6 +1252,89 @@ describe("PicksList on a wide screen", () => {
     expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual([
       "GitHub said no.",
     ]);
+  });
+});
+
+describe("PicksList on a phone", () => {
+  beforeEach(() => void stubPhone());
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  const items = [
+    item({ key: "o/r#1", slug: "o__r__1", headline: "First pick" }),
+    item({ key: "o/r#2", slug: "o__r__2", headline: "Second pick" }),
+  ];
+  const open = (name: string) => screen.getByRole("button", { name });
+  const read = () => screen.queryByRole("region", { name: /pick$/ });
+  const at = (entries: string[]) => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: "*",
+          element: (
+            <PicksList
+              scout={makeScout(items)}
+              pending={[]}
+              sessions={chatSessionsFixture()}
+              loadItem={() => new Promise<never>(() => undefined)}
+            />
+          ),
+        },
+      ],
+      { initialEntries: entries },
+    );
+    render(<RouterProvider router={router} />);
+    return router;
+  };
+
+  it("shows the list first, and reads a pick on a page of its own with a way back", async () => {
+    const router = at(["/dashboard", "/picks"]);
+    expect(read()).toBeNull();
+
+    fireEvent.click(open("Second pick"));
+    expect(within(read()!).getByRole("heading", { level: 2 }).textContent).toBe("Second pick");
+    expect(router.state.location.hash).toBe("#o__r__2");
+    expect(document.activeElement).toBe(open("Picks"));
+
+    fireEvent.click(open("Picks"));
+    await waitFor(() => expect(read()).toBeNull());
+    expect(router.state.location.hash).toBe("");
+    expect(document.activeElement).toBe(open("Second pick"));
+
+    // The list was gone back to, so that one more step leaves Picks.
+    await act(() => router.navigate(-1));
+    expect(router.state.location.pathname).toBe("/dashboard");
+  });
+
+  it("closes the pick when one goes back, and opens the one the address names", async () => {
+    const router = at(["/picks"]);
+    fireEvent.click(open("First pick"));
+    expect(read()).not.toBeNull();
+    await act(() => router.navigate(-1));
+    expect(read()).toBeNull();
+    cleanup();
+
+    // Opened by its address there is no list to go back to: it takes the place of the pick.
+    const direct = at(["/dashboard", "/picks#o__r__1"]);
+    expect(read()).not.toBeNull();
+    fireEvent.click(open("Picks"));
+    await waitFor(() => expect(read()).toBeNull());
+    expect(direct.state.location.pathname).toBe("/picks");
+    await act(() => direct.navigate(-1));
+    expect(direct.state.location.pathname).toBe("/dashboard");
+  });
+
+  it("keeps the terminal out of the row of what one decides", () => {
+    at(["/picks#o__r__1"]);
+    const actions = open("Work on it").closest(".pick-actions")!;
+    expect([...actions.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "Work on it",
+      "Later (3 days)",
+      "Skip",
+    ]);
+    expect(open("Open in terminal")).toBeTruthy();
   });
 });
 

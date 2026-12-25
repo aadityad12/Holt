@@ -35,7 +35,7 @@ import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
-import { useBackCloses, usePhone } from "../phone.js";
+import { OPENED, useBackCloses, usePhone } from "../phone.js";
 import { useAvailability } from "../use-availability.js";
 import { providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
@@ -428,7 +428,12 @@ export function ChatPage({
           </button>
         )}
         {hasClone ? (
-          <Link className="changes-toggle" to={changes.to} aria-expanded={changes.open}>
+          <Link
+            className="changes-toggle"
+            to={changes.to}
+            {...(changes.open ? {} : { state: OPENED })}
+            aria-expanded={changes.open}
+          >
             Changes{changes.files === null ? "" : ` (${changes.files.length})`}
           </Link>
         ) : null}

@@ -2812,6 +2812,12 @@ chat, **Publish…** and **Briefing** are in the session menu (the three dots). 
 the back gesture closes an open list, menu or sheet first (Chrome 126 or newer), and then
 goes back a page.
 
+On a phone **Picks** is a list, and a pick opens on a page of its own, with **Work on it**,
+**Later** and **Skip** at the bottom; the arrow at its top or the back gesture leads back to
+the same place in the list. **Changes** shows one line number instead of two: the new one, or
+the old one of a line that is gone. Closing **Publish…** keeps the title and the text you wrote
+in this browser tab, until they are sent or the agent writes others.
+
 In a chat, finished steps in a row are folded into one line, such as "4 steps, 1
 file changed"; select it to see them. A step that failed, a step that is running and a
 request for approval are never folded.

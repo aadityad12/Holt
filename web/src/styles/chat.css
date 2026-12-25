@@ -1930,6 +1930,72 @@ a.chat-key:hover {
     border-radius: 1.125rem 1.125rem 0 0;
     border-bottom: 0;
   }
+
+  /* What it is, and the way out, stay in sight while one reads. */
+  .chat-modal--publish {
+    padding-top: 0;
+  }
+
+  .chat-modal--publish .chat-modal-top {
+    position: sticky;
+    top: 0.25rem;
+    z-index: 3;
+    height: 0;
+  }
+
+  .chat-modal--publish .publish-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    margin-inline: -1.25rem;
+    padding: 0 1.25rem;
+    min-height: 3.25rem;
+    border-bottom: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .chat-modal--publish .publish-foot {
+    margin: 1rem -1.25rem -1rem;
+    padding: 0.5rem 1.25rem calc(0.75rem + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .chat-modal--publish .publish-buttons {
+    margin-top: 0;
+  }
+
+  .chat-modal--publish .publish-confirm .publish-pre {
+    max-height: 30dvh;
+  }
+
+  .chat-modal--publish .publish-buttons > button {
+    flex: 1 1 auto;
+  }
+
+  .publish-attest {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    min-height: 2.75rem;
+  }
+
+  .publish-attest input {
+    flex: none;
+    width: 1.25rem;
+    height: 1.25rem;
+  }
+}
+
+/* The way on is in sight too, but with the keyboard open there is only room for what is typed. */
+@media (max-width: 640px) and (min-height: 560px) {
+  .chat-modal--publish .publish-foot {
+    position: sticky;
+    bottom: -1rem;
+    z-index: 2;
+    max-height: 70dvh;
+    overflow-y: auto;
+  }
 }
 
 /* The dialog has its own close button: the sheet's header one would be a second. */

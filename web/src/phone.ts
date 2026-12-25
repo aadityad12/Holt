@@ -1,5 +1,6 @@
 /** What only a phone has: its width, its back gesture and its on-screen keyboard. */
 import { useEffect, useRef, useState } from "react";
+import { useLocation, useNavigate, type To } from "react-router-dom";
 import { useMediaQuery } from "./use-media-query.js";
 
 /** The width of the phone rules in the stylesheets. */
@@ -29,6 +30,17 @@ export function useBackCloses(open: boolean, close: () => void): void {
     watcher.onclose = () => latest.current();
     return () => watcher.destroy();
   }, [open, phone]);
+}
+
+/** The state of an address that was opened from the one it leads back to. */
+export const OPENED = { opened: true };
+
+/** Leads to `to`: back in the history when it is there, so that the back gesture does not find
+ * it twice. */
+export function useReturn(to: To): () => void {
+  const navigate = useNavigate();
+  const { state } = useLocation() as { state: Partial<typeof OPENED> | null };
+  return () => void (state?.opened === true ? navigate(-1) : navigate(to, { replace: true }));
 }
 
 /** Whether the on-screen keyboard is up: much less of the page is visible than has been. */

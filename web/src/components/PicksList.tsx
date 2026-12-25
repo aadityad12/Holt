@@ -51,8 +51,10 @@ import {
   workButtonLabel,
   type PickGroupId,
 } from "../pick-helpers.js";
+import { OPENED, usePhone, useReturn } from "../phone.js";
 import { refusedAvailability } from "../use-availability.js";
 import { useMediaQuery } from "../use-media-query.js";
+import { BackIcon } from "./icons.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
 import { ModelPicker } from "./ModelPicker.js";
@@ -131,7 +133,8 @@ function timeEstimate(item: InboxItem): string | undefined {
   );
 }
 
-/** From this width a pick is read beside the list; under it, in its own row. */
+/** From this width a pick is read beside the list; under it, in its own row, or on a phone on a
+ * page of its own. */
 const PANE_BESIDE = "(min-width: 1100px)";
 
 /** What names a pick in the list, and in the address when it is the one being read. */
@@ -189,8 +192,16 @@ function PickCard({
   loadItem?: PicksListProps["loadItem"];
   onUnauthorized?: (() => void) | undefined;
   onActionDone: () => Promise<void>;
-  /** Set when picks are read in a pane beside the list; `pane` is null until it is there. */
-  beside?: { pane: HTMLElement | null; selected: boolean; onSelect: () => void } | undefined;
+  /** Set when picks are read apart from the list; `pane` is null until it is there. */
+  beside?:
+    | {
+        pane: HTMLElement | null;
+        selected: boolean;
+        onSelect: () => void;
+        /** Set on a phone, where the pane covers the list. */
+        onBack?: (() => void) | undefined;
+      }
+    | undefined;
 }) {
   const navigate = useNavigate();
   const taskKindId = useId();
@@ -211,6 +222,18 @@ function PickCard({
     // The body stays once opened, as in a row: an unsent draft is not dropped.
     if (selected) setOpened(true);
   }, [selected]);
+
+  // On a phone one of the list and the pane is hidden, so the focus goes to the one that is seen.
+  const covers = beside?.onBack !== undefined;
+  const backRef = useRef<HTMLButtonElement | null>(null);
+  const openRef = useRef<HTMLButtonElement | null>(null);
+  const wasReadRef = useRef(false);
+  useEffect(() => {
+    if (!covers) return;
+    if (selected) backRef.current?.focus();
+    else if (wasReadRef.current) openRef.current?.focus({ preventScroll: true });
+    wasReadRef.current = selected;
+  }, [covers, selected, opened]);
 
   const mountedRef = useRef(true);
   const activeControllersRef = useRef<Set<AbortController>>(new Set());
@@ -608,7 +631,17 @@ function PickCard({
       </a>
     );
 
-  const showTerminal = showWork && mode !== undefined && chatProvider !== undefined;
+  const terminalAction =
+    showWork && mode !== undefined && chatProvider !== undefined ? (
+      <button
+        type="button"
+        className="btn-quiet"
+        disabled={buttonsLocked || provider === undefined}
+        onClick={() => void startWork("terminal")}
+      >
+        Open in terminal
+      </button>
+    ) : null;
 
   const metaLine = meta.map((part, index) => (
     <span key={index} className="meta-part">
@@ -624,7 +657,7 @@ function PickCard({
       submitUrl !== null ||
       showLater ||
       showSkip ||
-      showTerminal ||
+      (terminalAction !== null && !covers) ||
       (taken && showWork) ? (
         <div className="pick-actions">
           {submitFirst ? submitLink : null}
@@ -687,16 +720,7 @@ function PickCard({
               </button>
             )
           ) : null}
-          {showTerminal ? (
-            <button
-              type="button"
-              className="btn-quiet"
-              disabled={buttonsLocked || provider === undefined}
-              onClick={() => void startWork("terminal")}
-            >
-              Open in terminal
-            </button>
-          ) : null}
+          {covers ? null : terminalAction}
         </div>
       ) : null}
 
@@ -800,6 +824,7 @@ function PickCard({
           />
         ) : null}
       </div>
+      {covers ? terminalAction : null}
     </>
   );
 
@@ -834,6 +859,7 @@ function PickCard({
     <article className="pick-item" data-selected={selected}>
       <h3 className="feed-card-title">
         <button
+          ref={openRef}
           type="button"
           className="pick-item-open"
           aria-current={selected}
@@ -859,6 +885,14 @@ function PickCard({
       {opened && beside.pane !== null
         ? createPortal(
             <section className="pick-detail" aria-labelledby={titleId} hidden={!selected}>
+              {covers ? (
+                <div className="pick-back">
+                  <button ref={backRef} type="button" onClick={beside.onBack}>
+                    <BackIcon />
+                    Picks
+                  </button>
+                </div>
+              ) : null}
               <h2 id={titleId} className="pick-detail-title">
                 {headline}
               </h2>
@@ -893,7 +927,9 @@ export function PicksList({
   const listId = useId();
   const navigate = useNavigate();
   const { hash } = useLocation();
+  const phone = usePhone();
   const wide = useMediaQuery(PANE_BESIDE);
+  const backToList = useReturn({ hash: "" });
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const hasData = scout.generated_at !== null;
   const { groups, taken } = useMemo(
@@ -907,8 +943,11 @@ export function PicksList({
       : []),
   ];
   // The address names the pick that is read, so that coming back from its chat finds it again.
+  // On a phone it is a page of its own, and the back gesture leads to the list.
   const ids = sections.flatMap((section) => section.items.map(pickId));
-  const chosen = ids.find((id) => id !== "" && hash === `#${encodeURIComponent(id)}`) ?? ids[0];
+  const chosen =
+    ids.find((id) => id !== "" && hash === `#${encodeURIComponent(id)}`) ??
+    (phone ? undefined : ids[0]);
   useEffect(() => {
     if (pane !== null) pane.scrollTop = 0;
   }, [pane, chosen]);
@@ -990,12 +1029,16 @@ export function PicksList({
               {...(onStartWork !== undefined ? { onStartWork } : {})}
               onActionDone={afterAction}
               beside={
-                wide
+                wide || phone
                   ? {
                       pane,
                       selected: pickId(item) === chosen,
                       onSelect: () =>
-                        navigate({ hash: encodeURIComponent(pickId(item)) }, { replace: true }),
+                        navigate(
+                          { hash: encodeURIComponent(pickId(item)) },
+                          phone ? { state: OPENED } : { replace: true },
+                        ),
+                      onBack: phone ? backToList : undefined,
                     }
                   : undefined
               }
@@ -1027,10 +1070,10 @@ export function PicksList({
           />
         </div>
       ) : null}
-      {wide ? (
+      {wide || phone ? (
         <div className="pick-columns">
           <div className="pick-column">{list}</div>
-          <div ref={setPane} className="pick-pane" />
+          <div ref={setPane} className="pick-pane" hidden={chosen === undefined} />
         </div>
       ) : (
         list

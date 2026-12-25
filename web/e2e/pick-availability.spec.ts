@@ -76,6 +76,7 @@ for (const width of [390, 1280]) {
     await expect(page.getByText("@ann asked to work on it")).toBeVisible();
     await page.screenshot({ path: test.info().outputPath(`picks-${width}.png`), fullPage: true });
 
+    if (width === 390) await page.getByRole("button", { name: /^Fix the crash/ }).click();
     await page.getByRole("button", { name: /^Work/ }).first().click();
     await expect(page.getByRole("alert").filter({ hasText: CLOSED })).toBeVisible();
     await page.getByRole("button", { name: "Start anyway" }).first().click();
