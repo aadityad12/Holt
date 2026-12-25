@@ -285,6 +285,7 @@ const REQUESTS = [
   [/^PUT \/choice$/, chatModelChoiceSchema],
   [/^POST \/columns$/, applierColumnCreateSchema],
   [/^PUT \/columns$/, applierColumnOrderSchema],
+  [/^DELETE \/columns\/[^/]+$/, z.strictObject({})],
   [/^POST \/prepare$/, applierPrepareAllSchema],
   [/^POST \/applications$/, applierCreateSchema],
   [/^PATCH \/applications\/[^/]+$/, applierUpdateSchema],

@@ -170,6 +170,26 @@ describe("Prepare", () => {
     expect(app.chat.processes).toHaveLength(3);
   });
 
+  it("stops at a degree the posting requires and the owner does not have", async () => {
+    const { app, add, prepare, call, answer, ended } = await fixture();
+    const id = await add({ posting: "A PhD in Botany is required." });
+    await prepare(id);
+    const degree = {
+      verdict: "dealbreaker",
+      quote: "A PhD in Botany is required.",
+      reason: "You have no PhD.",
+    };
+    answer(await call(0), { ...CHECK, degree });
+    expect(await ended(id)).toMatchObject({
+      status: "dealbreaker",
+      score: null,
+      versions: [],
+      latest_run: { check: { degree } },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(app.chat.processes).toHaveLength(1);
+  });
+
   it("treats a quote that is not in the posting as unclear, flags it and goes on", async () => {
     const { add, prepare, runAll } = await fixture();
     const id = await add();
@@ -439,9 +459,10 @@ describe("Prepare", () => {
     });
   });
 
-  it("gives the draft the instructions apart from the facts, and never scores with them", async () => {
-    const { add, prepare, call, answer, inject, files } = await fixture();
-    await inject("PUT", "/context", { name: "tone.md", text: "Be brief.", use: "instructions" });
+  it("gives the draft the instructions apart from the facts, and never counts them as facts", async () => {
+    const { add, prepare, call, answer, inject, files, runAll } = await fixture();
+    const text = "Be brief. Always mention Kubernetes.";
+    await inject("PUT", "/context", { name: "tone.md", text, use: "instructions" });
     const id = await add();
     await prepare(id);
     answer(await call(0), CHECK);
@@ -451,7 +472,11 @@ describe("Prepare", () => {
       "exact-facts.md",
       `about/${ABOUT.name}`,
     ]);
-    answer(scoring, SCORE);
+    answer(scoring, {
+      requirements: [
+        { text: "Kubernetes", kind: "must", mark: "met", proof: "Always mention Kubernetes" },
+      ],
+    });
     const drafting = await call(2);
     expect(files(drafting).map(({ name }) => name)).toEqual([
       "posting.md",
@@ -467,6 +492,11 @@ describe("Prepare", () => {
       expect(process.config.mode).toBe("document");
       expect(process.sent("document_request")[0]?.["instruction"]).not.toContain("Brindle");
     }
+    // Neither as proof of a requirement nor for a claim in a document.
+    answer(drafting, DRAFT);
+    const role = await runAll(id, 3, []);
+    expect(role).toMatchObject({ score: 0, fit: { requirements: [{ counted: "missing" }] } });
+    expect(role.versions[0]?.flags).toMatchObject([{ name: "Kubernetes" }]);
   });
 
   it("leaves the owner's stage alone when an applied role is prepared again", async () => {

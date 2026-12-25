@@ -166,6 +166,24 @@ it("shows the posting's own line for a dealbreaker, and prepares anyway only whe
   expect(sent[0]!.body["anyway"]).toBe(true);
 });
 
+it("flags an unclear check with the posting's own line, and still offers Prepare", async () => {
+  const clear = { verdict: "clear" as const, quote: "", reason: "" };
+  const work_authorization = {
+    verdict: "unclear" as const,
+    quote: "Candidates should be able to work here.",
+    reason: "It does not say whether a visa is possible.",
+  };
+  serve({
+    index: indexOf([
+      role(1, { latest_run: run({ check: { work_authorization, degree: clear } }) }),
+    ]),
+  });
+  page("/applier");
+  expect(await screen.findByText("Please check: Work authorization")).toBeTruthy();
+  expect(screen.getByText(/Candidates should be able to work here\./)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Prepare: Cloud Orchard Technician" })).toBeTruthy();
+});
+
 it("explains in plain words why a run ended, and offers it again", async () => {
   serve({
     index: indexOf([
@@ -199,7 +217,7 @@ it("asks which version was sent before a role moves to Applied", async () => {
   });
   fireEvent.change(screen.getByLabelText("Sent on"), { target: { value: "2026-12-01" } });
   click("Move to Applied");
-  expect(await screen.findByText(/days since sent/)).toBeTruthy();
+  expect(await screen.findByText(`${daysSince("2026-12-01")} days since sent`)).toBeTruthy();
   expect(screen.getByText("Version 2")).toBeTruthy();
   expect(sent[0]!.body).toEqual({ status: "applied", sent: { version: 2, date: "2026-12-01" } });
 });
@@ -220,6 +238,10 @@ it("keeps Holt's own score beside the owner's", async () => {
   cleanup();
   page(`/applier/roles/${own.id}`);
   expect(await screen.findByText(/Holt's own is 82, Strong\./)).toBeTruthy();
+  // The reasons: each requirement, and the profile's own words for a met one.
+  const fit = within(screen.getByRole("tabpanel", { name: "Fit" }));
+  expect(fit.getByText("Python for data from instruments")).toBeTruthy();
+  expect(fit.getByText(/calibrated a six-cup wind gauge in Python/)).toBeTruthy();
   click("Set your own score");
   fireEvent.change(screen.getByLabelText("Your score, 0 to 100"), { target: { value: "40" } });
   click("Save score");
@@ -281,6 +303,43 @@ it("moves, hides and adds columns, and edits a cell in place", async () => {
   expect(sent[2]!.body).toEqual({
     shown: ["company", "role", "status", "score", "text-1", "sent"],
   });
+});
+
+it("shows the optional columns an owner turns on, and deletes one of their own", async () => {
+  const index = indexOf([
+    role(1, {
+      source: "A friend",
+      location: "Harbor Town",
+      deadline: "2027-01-15",
+      latest_run: run(),
+    }),
+  ]);
+  index.columns.push({ id: "text-1", label: "Contact", shown: true });
+  const shown = {
+    ...index,
+    columns: index.columns.map((column) => ({ ...column, shown: true })),
+  };
+  const sent = serve({ index }, (method) => (method === "PUT" ? shown : index));
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "More for the tracker" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Change columns" }));
+  click("Show the column Source");
+  expect(await screen.findByRole("button", { name: "source: A friend. Change" })).toBeTruthy();
+  expect(sent[0]!.body).toEqual({
+    shown: ["company", "role", "status", "score", "sent", "text-1", "source"],
+  });
+  expect(screen.getByRole("button", { name: "location: Harbor Town. Change" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /^deadline: .*2027\. Change$/ })).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "Sonnet · High" })).toBeTruthy();
+  expect(screen.getAllByRole("columnheader").map((header) => header.textContent)).toEqual(
+    expect.arrayContaining(["Source", "Location", "Deadline", "Model used"]),
+  );
+
+  click("Delete the column Contact");
+  expect(sent).toHaveLength(1);
+  click("Delete");
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1]).toMatchObject({ method: "DELETE", path: "/columns/text-1" });
 });
 
 it("flags a claim that is not in the profile, and shows documents and posting as text", async () => {
