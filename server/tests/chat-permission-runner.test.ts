@@ -5,8 +5,10 @@
  */
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -375,6 +377,45 @@ describe("the levels of a Claude chat", () => {
         expect(args[at + 1]).toBe(edits ? "acceptEdits" : "manual");
         expect(args.join(" ")).not.toMatch(/bypass|dangerously|dontAsk/);
       }
+  });
+});
+
+describe("what a repository sets up for Claude Code", () => {
+  const FLAGS = ["--setting-sources=user", "--strict-mcp-config", `--add-dir=${process.cwd()}`];
+
+  it("is left out in every mode, at every level and when a conversation goes on", () => {
+    for (const mode of ["draft", "pair", "own"])
+      for (const general of [true, false])
+        for (const permission of ["read", "edit", "full", undefined])
+          for (const run of [{}, { model: "opus", resume: "sess-fake-1" }]) {
+            const args = claude.buildArgs({ mode, general, permission }, run);
+            expect(args).toEqual(expect.arrayContaining(FLAGS));
+            expect(args.filter((arg) => /setting-sources|add-dir/.test(arg))).toHaveLength(2);
+          }
+  });
+
+  it.each([
+    ["a chat, which still gets the folder's CLAUDE.md", undefined, "1"],
+    ["an Arena run, which does not", { answer: "", questions: vi.fn(), stopped: vi.fn() }, "none"],
+  ])("reaches the CLI of %s", async (_name, arena, memory) => {
+    const dir = makeTempDir();
+    const command = executable(
+      join(dir, "claude"),
+      `#!/bin/sh
+printf '%s\\n' "$@" "memory=\${CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD:-none}" > '${dir}/part'
+mv '${dir}/part' '${dir}/started'
+exec cat > /dev/null
+`,
+    );
+    const driver = claude.createClaudeDriver(
+      { mode: "draft", permission: "full", command, args: [], env: {} },
+      { brokered: false, emit: vi.fn(), gone: vi.fn(), ...(arena === undefined ? {} : { arena }) },
+    );
+    running.push(driver);
+    void driver.start({}).catch(() => undefined);
+    await until(() => existsSync(join(dir, "started")));
+    const said = readFileSync(join(dir, "started"), "utf8").trimEnd().split("\n");
+    expect(said).toEqual(expect.arrayContaining([...FLAGS, `memory=${memory}`]));
   });
 });
 

@@ -4920,14 +4920,37 @@ class AgentExecTest(AgentctlSessionTestCase):
             (code, out, _), execvpe = self.run_handover(path)
         self.assertEqual((code, out), (1, ""))  # execvpe is mocked, so it returns
         (program, argv, env), _ = execvpe.call_args
-        self.assertEqual((program, argv), ("claude", ["claude", "/contribute o/r#7"]))
+        self.assertEqual(program, "claude")
+        self.assertEqual(argv[-1], "/contribute o/r#7")
         self.assertEqual(
             env,
-            {**agentctl.tmux_env(), "OSS_HOLT_MODE": "1", "HOLT_SESSION_TOKEN": "t"},
+            {
+                **agentctl.tmux_env(),
+                "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1",
+                "OSS_HOLT_MODE": "1",
+                "HOLT_SESSION_TOKEN": "t",
+            },
         )
         self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
         self.assertTrue(env["PATH"].startswith("/opt/holt/agent-cli/bin:"))
         self.assertNotIn("GITHUB_TOKEN", env)
+
+    def test_claude_code_reads_nothing_a_clone_sets_up_but_its_instructions(self) -> None:
+        flags = ["--setting-sources=user", "--strict-mcp-config", f"--add-dir={os.getcwd()}"]
+        for name in ("claude", "/opt/holt/agent-cli/bin/claude"):
+            with self.subTest(name=name):
+                # Before the arguments of the config: after `--` they would be the prompt.
+                _, execvpe = self.run_handover(self.env_file(), [name, "--model", "opus", "--", "hi"])
+                (program, argv, env), _ = execvpe.call_args
+                self.assertEqual((program, argv), (name, [name, *flags, "--model", "opus", "--", "hi"]))
+                self.assertEqual(env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"], "1")
+
+    def test_another_program_is_run_as_it_was_given(self) -> None:
+        for argv in (["codex", "--", "hi"], ["/usr/bin/env", "claude"]):
+            with self.subTest(argv=argv):
+                _, execvpe = self.run_handover(self.env_file({}), argv)
+                (_, given, env), _ = execvpe.call_args
+                self.assertEqual((given, env), (argv, agentctl.tmux_env()))
 
     def test_its_fixed_environment_is_the_one_agentctl_gives_tmux(self) -> None:
         self.assertEqual(agent_exec.tmux_env(), agentctl.tmux_env())
@@ -6957,6 +6980,8 @@ class ChatRunnerTest(unittest.TestCase):
             ["--settings", "{}"],
             ["--bare"],
             ["--setting-sources=user"],
+            ["--setting-sources", "user,project,local"],
+            ["--add-dir=/"],
             ["-xp"],
             ["-p"],
             ["--print"],
