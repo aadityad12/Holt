@@ -164,6 +164,9 @@ const PARAMS: Record<string, string> = {
   ":version": "1",
   ":part": "resume",
   ":format": "pdf",
+  ":owner": "octo",
+  ":repo": "widgets",
+  ":number": "12",
 };
 
 function concrete(url: string): string {
