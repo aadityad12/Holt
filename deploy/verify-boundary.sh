@@ -198,7 +198,7 @@ if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_RUNNER" 2>/dev/null) == "regular file 
 else
   fail "agent-chat-runner is a regular file, 0755 root:root"
 fi
-for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex.mjs; do
+for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex-rules.mjs chat-codex.mjs; do
   if [[ $(sudo stat -c '%F %a %U:%G' "/usr/local/libexec/holt/$module" 2>/dev/null) == "regular file 644 root:root" ]]; then
     pass "$module is a regular file, 0644 root:root"
   else

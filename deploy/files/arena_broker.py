@@ -195,7 +195,7 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
             args += ["--ro-bind", os.path.realpath(dest), dest]
         for filename in (
             "arena-runner.mjs", "chat-common.mjs", "chat-commands.mjs",
-            "chat-claude.mjs", "chat-codex.mjs",
+            "chat-claude.mjs", "chat-codex-rules.mjs", "chat-codex.mjs",
         ):
             path = str(LIBEXEC / filename)
             args += ["--ro-bind", path, path]

@@ -17,6 +17,7 @@ import { callReason, editRuns, mustAsk } from "./chat-commands.mjs";
 import {
   askGuard,
   cap,
+  CHATS_TOOL,
   compactTail,
   effectiveLevel,
   EFFORTS,
@@ -55,6 +56,10 @@ function withoutFlag(args, flag) {
   }
   return out;
 }
+
+/** The driver answers this MCP server itself, over the control protocol: nothing listens. */
+const CHATS_SERVER = "holt";
+const CHATS_NAME = `mcp__${CHATS_SERVER}__${CHATS_TOOL.name}`;
 
 /** Every tool call is put to the driver before it runs; `matcher` left out means all of them. */
 const HOOKS = { PreToolUse: [{ hookCallbackIds: ["holt-level"], timeout: 60 }] };
@@ -324,10 +329,19 @@ export function mapLine(msg, pending, state = {}) {
   return undefined; // not one we know
 }
 
+/** What Holt says of other chats, as one text. */
+const toldOf = (context) =>
+  context === undefined ? undefined : [context.holt, ...context.chats].join("\n");
+
 /** What claude is sent for a line from Holt, or undefined. */
 export function toClaude(msg, pending, count) {
-  if (msg?.type === "user_message" && typeof msg.text === "string")
-    return { type: "user", message: { role: "user", content: msg.text } };
+  if (msg?.type === "user_message" && typeof msg.text === "string") {
+    const told = toldOf(msg.context);
+    // A slash command must still begin the message.
+    const parts = msg.text.startsWith("/") ? [msg.text, told] : [told, msg.text];
+    const content = parts.filter((part) => part !== undefined).join("\n\n");
+    return { type: "user", message: { role: "user", content } };
+  }
   if (msg?.type === "cancel") {
     pending.clear();
     return {
@@ -369,6 +383,8 @@ export function createClaudeDriver(config, host, paths = {}) {
   const requests = new Map();
   /** Where the CLI runs each tool call of this turn, by the call's id: a `cd` of it lasts. */
   const folders = new Map();
+  /** Calls of `CHATS_TOOL` that wait for Holt, by the CLI's id for them. */
+  const chatsAsked = new Map();
   let level = effectiveLevel(config.permission, config);
   /** Whether the CLI puts every tool call to this driver; undefined until it has said so. */
   let hooked;
@@ -394,6 +410,12 @@ export function createClaudeDriver(config, host, paths = {}) {
   let workingBeforeSpawn = false;
   let turn = false;
   let stopping = false;
+  /** There are other chats: the CLI is to have the tool. */
+  let chats = false;
+  /** The CLI that was given it. */
+  let chatsGiven;
+  /** What another chat wrote in the middle of a turn, for the agent's next step. */
+  let toTell;
   /** The start of a switch that waits for the CLI to answer. */
   let starting;
   const provider = typeof config.provider === "string" ? config.provider : "claude";
@@ -447,6 +469,22 @@ export function createClaudeDriver(config, host, paths = {}) {
     });
   const refuse = (id, message) => reply(id, { behavior: "deny", message });
 
+  /** Answers the CLI as the MCP server of `CHATS_TOOL`. A call of the tool waits for Holt. */
+  const serveChats = (id, message) => {
+    const done = (result) =>
+      reply(id, { mcp_response: { jsonrpc: "2.0", id: message?.id ?? 0, result } });
+    if (message?.method === "initialize")
+      done({
+        protocolVersion: message.params?.protocolVersion,
+        capabilities: { tools: {} },
+        serverInfo: { name: CHATS_SERVER, version: "1.0.0" },
+      });
+    else if (message?.method === "tools/list") done({ tools: [CHATS_TOOL] });
+    else if (message?.method === "tools/call" && message.params?.name === CHATS_TOOL.name) {
+      chatsAsked.set(id, (text) => done({ content: [{ type: "text", text }] }));
+      emit({ type: "project_chats", id, input: message.params.arguments ?? {} });
+    } else done({});
+  };
   /** Without the hook nothing proves that a Read only chat stays one, so it ends. */
   const checkHook = () => {
     if (level !== "read" || hooked !== false || host.arena !== undefined) return;
@@ -653,11 +691,16 @@ export function createClaudeDriver(config, host, paths = {}) {
       if (out?.type === "control_response" && answered(out.response?.request_id, out.response))
         return;
       if (out?.type === "control_request" && out.request?.subtype === "hook_callback") {
-        const { tool_name: tool, tool_input: input, cwd: at } = out.request.input ?? {};
-        const call = out.request.tool_use_id ?? out.request.input?.tool_use_id;
+        const request = out.request.input ?? {};
+        const { tool_name: tool, tool_input: input, cwd: at, agent_id: helper } = request;
+        const call = out.request.tool_use_id ?? request.tool_use_id;
         if (typeof at === "string" && isAbsolute(at) && call !== undefined) folders.set(call, at);
-        const why = level === "read" ? readOnlyRefusal(tool, input) : undefined;
-        const asks = level === "full" && mustAsk(tool, input, process.cwd(), folders.get(call));
+        // Reading of other chats changes nothing here, so every level has it. Asked for, so that
+        // the request says whether it is Holt's tool or another one with its name.
+        const reads = chats && tool === CHATS_NAME;
+        const why = level === "read" && !reads ? readOnlyRefusal(tool, input) : undefined;
+        const asks =
+          reads || (level === "full" && mustAsk(tool, input, process.cwd(), folders.get(call)));
         // No decision leaves the call to the CLI's own rules, as it was without this hook.
         const decision =
           why !== undefined
@@ -665,10 +708,30 @@ export function createClaudeDriver(config, host, paths = {}) {
             : asks
               ? { permissionDecision: "ask", permissionDecisionReason: "Holt asks the owner" }
               : undefined;
+        // Told to the agent itself, not to a helper of its own.
+        const told = why === undefined && helper === undefined ? toTell : undefined;
         reply(
           out.request_id,
-          decision && { hookSpecificOutput: { hookEventName: "PreToolUse", ...decision } },
+          (decision ?? told) && {
+            hookSpecificOutput: {
+              hookEventName: "PreToolUse",
+              ...decision,
+              ...(told === undefined ? {} : { additionalContext: toldOf(told.context) }),
+            },
+          },
         );
+        if (told !== undefined) {
+          toTell = undefined;
+          emit({ type: "chat_message_taken", ids: told.ids });
+        }
+        return;
+      }
+      if (
+        out?.type === "control_request" &&
+        out.request?.subtype === "mcp_message" &&
+        out.request.server_name === CHATS_SERVER
+      ) {
+        serveChats(out.request_id, out.request.message);
         return;
       }
       if (
@@ -704,7 +767,11 @@ export function createClaudeDriver(config, host, paths = {}) {
         host.arena.stopped();
       }
       if (out?.type === "control_request" && out.request?.subtype === "can_use_tool") {
-        void decide(out);
+        const { tool_name: tool, mcp_server: server, input } = out.request;
+        // `sdk`: the server this driver answers, never one a repository starts.
+        if (chats && tool === CHATS_NAME && server?.source === "sdk")
+          reply(out.request_id, { behavior: "allow", updatedInput: input });
+        else void decide(out);
         return;
       }
       if (out?.type === "control_cancel_request") requests.delete(out.request_id);
@@ -720,6 +787,9 @@ export function createClaudeDriver(config, host, paths = {}) {
       else events.forEach(emit);
       if (out?.type === "result") {
         turn = false;
+        // Not taken by a step of this turn: Holt gives it with the next one.
+        toTell = undefined;
+        chatsAsked.clear();
         restartWhenFree();
       }
     });
@@ -753,6 +823,15 @@ export function createClaudeDriver(config, host, paths = {}) {
     });
   };
 
+  /** Gives the CLI the tool once there are other chats. False when it has it, or needs none. */
+  const giveChats = (then = () => {}) => {
+    if (!chats || child === undefined || chatsGiven === child) return false;
+    chatsGiven = child;
+    const servers = { [CHATS_SERVER]: { type: "sdk", name: CHATS_SERVER } };
+    ask({ subtype: "mcp_set_servers", servers }, then);
+    return true;
+  };
+
   /** One line from Holt. */
   const handle = (msg) => {
     if (msg?.type === "set_model_choice") {
@@ -773,6 +852,21 @@ export function createClaudeDriver(config, host, paths = {}) {
     ) {
       held.push(msg);
       return;
+    }
+    if (msg?.type === "chat_message") {
+      chats = true;
+      if (turn) toTell = msg;
+      giveChats();
+      return;
+    }
+    if (msg?.type === "project_chats_result") {
+      chatsAsked.get(msg.id)?.(plain(msg.text));
+      chatsAsked.delete(msg.id);
+      return;
+    }
+    if (msg?.type === "user_message") {
+      chats ||= msg.context !== undefined;
+      if (giveChats(() => handle(msg))) return;
     }
     if (msg?.type === "initialize") {
       ask({ subtype: "initialize" }, (response) => {
@@ -836,6 +930,8 @@ export function createClaudeDriver(config, host, paths = {}) {
     get resumeId() {
       return cli.resumeId;
     },
+    /** The CLI takes the tool at any time. */
+    chatsTool: true,
     /** @param {{ announce?: boolean; resume?: string | undefined; model?: string; effort?: string }} [run] */
     start(run = {}) {
       applied = {
@@ -843,6 +939,7 @@ export function createClaudeDriver(config, host, paths = {}) {
         ...(typeof run.effort === "string" ? { effort: run.effort } : {}),
       };
       if (run.resume !== undefined) cli.resumeId = run.resume;
+      if (config.coordinate !== undefined) emit({ type: "coordinating", tool: true });
       if (run.announce === true) {
         launch(applied);
         return Promise.resolve({ resumed: false });

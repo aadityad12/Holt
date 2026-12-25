@@ -17,6 +17,21 @@ export const CAP = 65536;
 export const GRACE_MS = 500;
 export const STDERR_KEEP = 1024;
 
+/**
+ * The tool of a chat in a project that has other chats. Holt answers it over the runner's own
+ * pipe, so whose chat asks is never something the agent says.
+ */
+export const CHATS_TOOL = {
+  name: "project_chats",
+  description:
+    "The owner's other chats in this project. Without arguments: what each one works on now. With `chat` (its id) and `text`: writes to that chat's agent; the owner sees it in both chats.",
+  inputSchema: {
+    type: "object",
+    properties: { chat: { type: "string" }, text: { type: "string" } },
+    additionalProperties: false,
+  },
+};
+
 const ATTACHMENTS_DIR_RE = /^\/[A-Za-z0-9_./-]{1,255}\/holt-[0-9a-f]{8}$/;
 const RASTER_ATTACHMENT_RE = /^att_[0-9a-f]{24}\.(?:png|jpg|gif|webp)$/;
 

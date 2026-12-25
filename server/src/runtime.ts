@@ -72,6 +72,7 @@ import { DATA_REPO_DIR, hasScoutData, ScoutSync } from "./scout/sync.js";
 import { ApprovalService, TERMINAL_WAIT_MS } from "./approvals/service.js";
 import { ChatAttachmentService } from "./chat/attachments.js";
 import { ChatModelRegistry } from "./chat/models.js";
+import { ChatCoordination } from "./chat/coordination.js";
 import { ChatService } from "./chat/service.js";
 import { createChatLauncher, type ChatLauncher } from "./chat/process.js";
 import { createBriefingExporter } from "./sessions/briefing.js";
@@ -656,8 +657,28 @@ export async function startServer(
       audit,
       logger,
     });
-    const chat = new ChatService({
+    const sessionChanges = {
+      inspect: options.changesInspector ?? createChangesInspector(),
+      base: async (id: string) => {
+        const info = sessions.publishInfo(id);
+        return info?.mode === "draft" && info.briefingDir !== null
+          ? readPublishBase(info.briefingDir)
+          : null;
+      },
+    };
+    const coordination = new ChatCoordination({
       db,
+      audit,
+      messages: config.sessions.chat_messages,
+      state: (id) => chat.boardState(id),
+      hasWork: (id) => chatWork.has(id),
+      changes: sessionChanges,
+      agentctl: clones,
+      logger,
+    });
+    const chat: ChatService = new ChatService({
+      db,
+      coordination,
       launcher: chatLauncher,
       audit,
       approvals,
@@ -929,19 +950,11 @@ export async function startServer(
       projects: {
         service: new ProjectService({ workspaces, agentctl: clones, db, audit, logger }),
         chatRules: (repo) => sessions.chatRules(repo),
+        board: (id) => coordination.board(id),
       },
       sessions: {
         manager: sessions,
-        changes: {
-          folder: (id) => sessions.folder(id),
-          inspect: options.changesInspector ?? createChangesInspector(),
-          base: async (id) => {
-            const info = sessions.publishInfo(id);
-            return info?.mode === "draft" && info.briefingDir !== null
-              ? readPublishBase(info.briefingDir)
-              : null;
-          },
-        },
+        changes: { folder: (id) => sessions.folder(id), ...sessionChanges },
         cleanup,
         history,
         evaluationTaskKinds: config.evaluations.task_kinds,

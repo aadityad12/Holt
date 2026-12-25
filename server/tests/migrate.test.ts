@@ -375,8 +375,9 @@ describe("migrations", () => {
         "0031_scout_pulls.sql",
         "0032_applier_selection.sql",
         "0033_quota.sql",
+        "0034_chat_coordination.sql",
       ]);
-      expect(result.version).toBe(33);
+      expect(result.version).toBe(34);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -405,7 +406,10 @@ describe("migrations", () => {
         { name: "arena_waiting" },
         { name: "audit" },
         { name: "chat_attachments" },
+        { name: "chat_board" },
         { name: "chat_events" },
+        { name: "chat_messages" },
+        { name: "chat_overlaps" },
         { name: "chat_preferences" },
         { name: "chat_provider_models" },
         { name: "chat_queue" },
@@ -466,11 +470,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(33);
+      expect(migrate(db).applied).toHaveLength(34);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(33);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 33 });
+      expect(second.version).toBe(34);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 34 });
     } finally {
       db.close();
     }
@@ -690,6 +694,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0031_scout_pulls.sql",
       "0032_applier_selection.sql",
       "0033_quota.sql",
+      "0034_chat_coordination.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -748,6 +753,7 @@ describe("the projects migration", () => {
         "0031_scout_pulls.sql",
         "0032_applier_selection.sql",
         "0033_quota.sql",
+        "0034_chat_coordination.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

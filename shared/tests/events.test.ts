@@ -38,6 +38,13 @@ const EVENTS: ChatEvent[] = [
   { type: "result", cost: 0.25, duration: 1, turns: 0, model: "claude-opus-5-5" },
   { type: "error", message: "boom" },
   { type: "note", text: "Started on o/r#1" },
+  {
+    type: "chat_message",
+    direction: "in",
+    session_id: "holt-0123abcd",
+    title: "Another chat",
+    text: "I change src/a.ts now.",
+  },
 ];
 
 describe("chat events", () => {

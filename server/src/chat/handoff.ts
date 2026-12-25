@@ -58,6 +58,8 @@ function lineOf(
       return `Agent used ${event.name}: ${cut(event.input_summary, TOOL_MAX_BYTES)}`;
     case "tool_result":
       return `  ${event.ok ? "succeeded" : "failed"}: ${cut(event.output_summary, TOOL_MAX_BYTES)}`;
+    case "chat_message":
+      return `${event.direction === "in" ? "Message from" : "Agent wrote to"} another chat, ${JSON.stringify(event.title)}: ${cut(event.text, TEXT_MAX_BYTES)}`;
     case "note":
       return `Note: ${cut(event.text, TOOL_MAX_BYTES)}`;
     case "error":

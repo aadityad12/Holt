@@ -31,7 +31,7 @@ No other feature goes into v0.1. The owner publishes it.
 2. **Scout follows a pull request until it is merged** ([#127](https://github.com/aadityad12/Holt/issues/127)): built, for the version after v0.1.
 3. **Gemini** as the third chat provider ([#126](https://github.com/aadityad12/Holt/issues/126)).
 4. **A container per session** ([#29](https://github.com/aadityad12/Holt/issues/29)).
-5. **Agents in the same project coordinate** ([#125](https://github.com/aadityad12/Holt/issues/125)).
+5. **Agents in the same project coordinate** ([#125](https://github.com/aadityad12/Holt/issues/125)): built, for the version after v0.1. Whether the messages help is measured, and they go if they do not.
 6. **The app format,** so owners can add their own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).
 
 The home screen has a short "Needs you" list, with the open pull requests that wait for you.

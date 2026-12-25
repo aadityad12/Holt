@@ -790,7 +790,7 @@ step_bridge() {
   # like agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
   # The modules go first: a runner never runs without the ones it imports.
   local module
-  for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex.mjs; do
+  for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex-rules.mjs chat-codex.mjs; do
     ensure_file "$REPO_ROOT/agent-runner/$module" "/usr/local/libexec/holt/$module" root root 0644
   done
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755

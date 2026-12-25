@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import type { ChatEvent, ChatServerMessage, SessionDto, StoredChatEvent } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ChatView } from "../src/components/ChatView.js";
 import type { SocketLike } from "../src/terminal/connection.js";
@@ -65,6 +66,34 @@ describe("ChatView", () => {
     expect(input.value).toMatch(/^Read the issue/);
     expect(document.activeElement).toBe(input);
     expect(sockets[0]!.send).not.toHaveBeenCalled();
+  });
+
+  it("shows a message of another chat as that, not as the owner's", () => {
+    const event: ChatEvent = {
+      type: "chat_message",
+      direction: "in",
+      session_id: "holt-0000000b",
+      title: "Write the docs",
+      text: "I take the docs",
+    };
+    let socket: Socket | undefined;
+    const { container } = render(
+      <MemoryRouter>
+        <ChatView sessionId={id} socketFactory={() => (socket = new Socket())} />
+      </MemoryRouter>,
+    );
+    act(() =>
+      socket!.message({
+        type: "replay",
+        session_id: id,
+        events: [stored(event, 1)],
+        status: "idle",
+        queued_count: 0,
+      }),
+    );
+    expect(container.querySelector(".other-chat")?.textContent).toContain("I take the docs");
+    expect(container.querySelector(".chat-bubble-user")).toBeNull();
+    expect(screen.getByRole("link", { name: "Write the docs" })).toBeTruthy();
   });
 
   it("renders messages, thinking, status, results, errors and permission requests safely", () => {

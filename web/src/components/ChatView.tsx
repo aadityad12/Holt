@@ -62,6 +62,7 @@ import {
   StopIcon,
 } from "./icons.js";
 import { formatEffortLabel, formatModelLabel, ModelPicker } from "./ModelPicker.js";
+import { ChatMessage, otherChatsStep } from "./OtherChats.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { parseWorkEndedNote, RunningWorkStrip } from "./RunningWork.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
@@ -223,6 +224,7 @@ function ToolRow({ tool }: { tool: Tool }) {
   const label = { running: "Running", ok: "Done", failed: "Failed" }[status];
   const input = use === undefined ? undefined : parseInput(use.input_summary);
   const command = typeof input?.["command"] === "string" ? input["command"] : undefined;
+  const others = otherChatsStep(use?.name, input);
   return (
     <div className="chat-tool" data-status={status}>
       <button
@@ -235,9 +237,9 @@ function ToolRow({ tool }: { tool: Tool }) {
           {status === "ok" ? <CheckIcon /> : status === "failed" ? <CrossIcon /> : null}
           <span className="visually-hidden">{label}</span>
         </span>
-        <span className="chat-tool-name">{toolName(use?.name ?? "Tool")}</span>
+        <span className="chat-tool-name">{others?.name ?? toolName(use?.name ?? "Tool")}</span>
         <span className="chat-tool-summary">
-          {toolSummary(use?.input_summary ?? result?.output_summary ?? "")}
+          {others?.summary ?? toolSummary(use?.input_summary ?? result?.output_summary ?? "")}
         </span>
         <span className="chat-tool-chevron">
           {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
@@ -395,6 +397,8 @@ function EventRow({
           </div>
         </div>
       );
+    case "chat_message":
+      return <ChatMessage event={event} />;
     case "assistant_text":
       return (
         <div className="chat-assistant">

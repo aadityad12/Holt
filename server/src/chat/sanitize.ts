@@ -128,6 +128,12 @@ export function sanitizeEvent(event: ChatEvent): ChatEvent {
       };
     case "note":
       return { ...safe, text: clean(safe.text, CHAT_TEXT_MAX_BYTES) };
+    case "chat_message":
+      return {
+        ...safe,
+        title: clean(safe.title, MAX_SHORT_BYTES),
+        text: clean(safe.text, CHAT_TEXT_MAX_BYTES),
+      };
     case "assistant_text":
       return {
         ...safe,
@@ -213,6 +219,18 @@ const conversationResumedSchema = z.object({
   type: z.literal("conversation_resumed"),
   resumed: z.boolean(),
 });
+/** The runner can tell its agent of other chats; `tool`: the agent can also ask and write. */
+const coordinatingSchema = z.object({ type: z.literal("coordinating"), tool: z.boolean() });
+/** The agent used the tool. What it asked is checked where it is answered (coordination.ts). */
+const projectChatsSchema = z.object({
+  type: z.literal("project_chats"),
+  id: z.string().min(1).max(200),
+  input: z.unknown(),
+});
+const chatMessageTakenSchema = z.object({
+  type: z.literal("chat_message_taken"),
+  ids: z.array(z.number().int().positive()).max(100),
+});
 const modelRejectedSchema = z.object({ type: z.literal("model_rejected"), message: z.string() });
 
 export type RunnerLine =
@@ -228,6 +246,10 @@ export type RunnerLine =
   | { kind: "conversation"; provider: string; id: string }
   /** Whether the CLI of a continued chat picked its conversation up. */
   | { kind: "conversation_resumed"; resumed: boolean }
+  | { kind: "coordinating"; tool: boolean }
+  | { kind: "project_chats"; id: string; input: unknown }
+  /** The agent was given these messages of other chats between two steps. */
+  | { kind: "chat_message_taken"; ids: number[] }
   /** The CLI refused the change and runs what it ran before. `message` is cleaned. */
   | { kind: "model_rejected"; message: string }
   /** The runner withdrew a request for permission (`id` is the runner's request id). */
@@ -250,8 +272,9 @@ export function parseRunnerLine(line: string): RunnerLine {
       ? (value as { type: string }).type
       : "none";
   const shown = name.replace(/[^A-Za-z0-9_.-]/g, "?").slice(0, 40);
-  // The runner never reports a user's message or Holt note: Holt is the only source of those.
-  if (name === "user_message" || name === "note") {
+  // The runner never reports a user's message, one of another chat or a Holt note: Holt is the
+  // only source of those.
+  if (name === "user_message" || name === "chat_message" || name === "note") {
     return { kind: "unknown", type: shown };
   }
   if (name === "permission_cancelled") {
@@ -294,6 +317,24 @@ export function parseRunnerLine(line: string): RunnerLine {
     const answered = conversationResumedSchema.safeParse(value);
     return answered.success
       ? { kind: "conversation_resumed", resumed: answered.data.resumed }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "coordinating") {
+    const said = coordinatingSchema.safeParse(value);
+    return said.success
+      ? { kind: "coordinating", tool: said.data.tool }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "project_chats") {
+    const asked = projectChatsSchema.safeParse(value);
+    return asked.success
+      ? { kind: "project_chats", id: asked.data.id, input: asked.data.input }
+      : { kind: "unknown", type: shown };
+  }
+  if (name === "chat_message_taken") {
+    const taken = chatMessageTakenSchema.safeParse(value);
+    return taken.success
+      ? { kind: "chat_message_taken", ids: taken.data.ids }
       : { kind: "unknown", type: shown };
   }
   if (name === "model_rejected") {

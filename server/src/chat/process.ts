@@ -31,6 +31,10 @@ export interface RunnerConfig {
   permission?: string;
   /** The CLI's own conversation, for a chat that is continued. */
   resume?: string;
+  /** Set for a chat of a project: whether other chats are on its board as this one starts. */
+  coordinate?: boolean;
+  /** Whether the conversation in `resume` has the tool for them. */
+  message_tool?: boolean;
 }
 
 export interface ChatProcess {

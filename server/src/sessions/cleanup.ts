@@ -29,6 +29,7 @@ import {
 } from "@holt/shared";
 import type { AuditFn } from "../audit.js";
 import type { ChatAttachmentService } from "../chat/attachments.js";
+import { forgetPeerText } from "../chat/coordination.js";
 import { ChatStore } from "../chat/store.js";
 import type { Db } from "../db.js";
 import type { ActionDispatcher } from "../dispatch/dispatcher.js";
@@ -442,6 +443,10 @@ export class SessionCleanup {
             `Assistant
 ${event.text}`,
           ];
+        if (event.type === "chat_message")
+          return [
+            `${event.direction === "in" ? "Message from" : "Sent to"} another chat: ${event.title}\n${event.text}`,
+          ];
         return [];
       })
       .join("\n\n");
@@ -516,6 +521,7 @@ ${event.text}`,
         this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
         this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
         this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
+        forgetPeerText(this.options.db, row.id);
         return entry;
       })();
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
@@ -806,6 +812,7 @@ ${event.text}`,
       this.options.db.prepare("DELETE FROM chat_events WHERE session_id = ?").run(row.id);
       this.options.db.prepare("DELETE FROM approvals WHERE session_id = ?").run(row.id);
       this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(row.id);
+      forgetPeerText(this.options.db, row.id);
       await this.options.attachments?.deleteSessionAttachments(row.id).catch(() => undefined);
       this.options.db.prepare("DELETE FROM chat_attachments WHERE session_id = ?").run(row.id);
       if (!keepRaw && row.kind !== "chat") {

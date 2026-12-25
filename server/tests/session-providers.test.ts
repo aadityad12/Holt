@@ -231,6 +231,7 @@ describe("[sessions] and [providers.*] in the config", () => {
       approval_timeout_minutes: 30,
       briefings_dir: "/srv/agent/briefings",
       archive_dir: "/var/lib/holt/archive",
+      chat_messages: true,
       poll_interval_ms: 2000,
       own_check_interval_ms: 300000,
     });

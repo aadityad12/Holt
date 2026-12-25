@@ -3,11 +3,13 @@ import {
   deleteCopyRequestSchema,
   isCopyId,
   isProjectId,
+  projectBoardResponseSchema,
   projectCopiesResponseSchema,
   projectResponseSchema,
   projectsResponseSchema,
   removeProjectRequestSchema,
   renameProjectRequestSchema,
+  type ProjectBoardResponse,
   type ProjectCopiesResponse,
   type ProjectDto,
   type ProjectsResponse,
@@ -26,6 +28,8 @@ export interface ProjectServices {
   >;
   /** What a chat in a project may be given, by its repository. */
   chatRules?: (repo: string | null) => Pick<ProjectDto, "chat_mode" | "default_permission">;
+  /** What the chats of a project work on now. */
+  board: (id: string) => Promise<ProjectBoardResponse>;
   /** True for a request that arrived on the internal agent socket. Defaults to the real check. */
   isAgentRequest?: (request: FastifyRequest) => boolean;
 }
@@ -120,6 +124,17 @@ export function registerProjectApi(api: FastifyInstance, deps: ProjectApiDepende
       const copies = isProjectId(id) ? await service.copies(id) : undefined;
       if (copies === undefined) return reply.code(404).send({ error: "no such project" });
       return projectCopiesResponseSchema.parse({ copies });
+    },
+  );
+
+  api.get<{ Params: { id: string } }>(
+    "/projects/:id/board",
+    read,
+    async (request, reply): Promise<ProjectBoardResponse | undefined> => {
+      const { id } = request.params;
+      if (!isProjectId(id) || !service.list().some((project) => project.id === id))
+        return reply.code(404).send({ error: "no such project" });
+      return projectBoardResponseSchema.parse(await deps.board(id));
     },
   );
 

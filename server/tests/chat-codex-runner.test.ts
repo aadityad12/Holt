@@ -29,9 +29,11 @@ interface CodexModule {
   readableCommand: (command: string) => string;
 }
 
-const codex = (await import(
-  pathToFileURL(join(AGENT_RUNNER, "chat-codex.mjs")).href
-)) as CodexModule;
+const load = (file: string) => import(pathToFileURL(join(AGENT_RUNNER, file)).href);
+const codex = {
+  ...(await load("chat-codex.mjs")),
+  ...(await load("chat-codex-rules.mjs")),
+} as CodexModule;
 
 const readable = (command: string) =>
   codex.readableCommand(`/bin/bash -c '${command.replaceAll("'", `'"'"'`)}'`);
@@ -82,6 +84,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const reply = (result) => say({ id: msg.id, result });
   if (msg.method === undefined) {
     if (msg.id === 901) return end();
+    if (msg.id === 902) {
+      notify("item/completed", { item: { id: "d1", type: "dynamicToolCall", tool: "project_chats", arguments: {}, status: "completed", contentItems: msg.result.contentItems } });
+      return end();
+    }
     const ran = msg.result.decision === "accept";
     notify("item/completed", { item: { ...asked, status: ran ? "completed" : "declined", exitCode: 0 } });
     if (msg.result.decision === "cancel") return;
@@ -114,6 +120,10 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       if (text === "ask a question")
         return say({ id: 901, method: "item/tool/requestUserInput",
           params: { threadId: "thread-fake1", questions: [{ id: "q1", question: "Which?" }] } });
+      if (text === "use the tool")
+        return say({ id: 902, method: "item/tool/call",
+          params: { threadId: "thread-fake1", turnId: "turn-1", callId: "d1", tool: "project_chats", arguments: { chat: "holt-1", text: "Hi" } } });
+      if (text === "keep working") return;
       if (text === "leave a command running") {
         // In a group of its own, as Codex starts a sandboxed command.
         const left = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
@@ -170,6 +180,7 @@ function driver(
   scenario: Scenario = {},
   arena?: object,
   permission: string | undefined = "edit",
+  config: object = {},
 ) {
   const dir = makeTempDir();
   vi.stubEnv("HOME", dir);
@@ -177,7 +188,7 @@ function driver(
   const command = fakeCodex(dir, "the-hook", scenario);
   const said: Line[] = [];
   const made = codex.createCodexDriver(
-    { mode, permission, general: true, provider: "codex", command, args: [], env: {} },
+    { mode, permission, general: true, provider: "codex", command, args: [], env: {}, ...config },
     { brokered: false, arena, emit: (event: Line) => said.push(event), gone: () => undefined },
     { guard, hookCommand: "the-hook" },
   );
@@ -242,6 +253,86 @@ describe("the codex driver", () => {
     expect(turn?.["params"]).toMatchObject({
       sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
     });
+  });
+
+  it("has no tool and says no word of other chats while the chat is alone", async () => {
+    const alone = driver("draft", {}, undefined, "edit", { coordinate: false });
+    await alone.made.start({ announce: true });
+    alone.made.handle({ type: "user_message", text: "use the tool" });
+    await until(() => alone.of("result").length === 1);
+    expect(alone.said[0]).toEqual({ type: "coordinating", tool: false });
+    expect(alone.of("project_chats")).toEqual([]);
+    const log = received(alone.dir);
+    expect(JSON.stringify(log)).not.toContain("dynamicTools");
+    expect(JSON.stringify(log)).not.toContain("additionalContext");
+    expect(log).toContainEqual({ id: 902, result: { contentItems: [], success: false } });
+
+    const outside = driver("draft");
+    await outside.made.start({ announce: true });
+    expect(outside.of("coordinating")).toEqual([]);
+    expect(received(outside.dir)[0]).toMatchObject({
+      params: { capabilities: { experimentalApi: false } },
+    });
+  });
+
+  it.each(["read", "edit"])(
+    "gives the agent the tool for other chats at %s, answered by Holt alone",
+    async (level) => {
+      const config = { coordinate: true };
+      const { dir, made, of, said } = driver("draft", {}, undefined, level, config);
+      await made.start({ announce: true });
+      expect(said[0]).toEqual({ type: "coordinating", tool: true });
+      made.handle({ type: "user_message", text: "use the tool" });
+      await until(() => of("project_chats").length === 1);
+      const [asked] = of("project_chats");
+      expect(asked?.["input"]).toEqual({ chat: "holt-1", text: "Hi" });
+      made.handle({ type: "project_chats_result", id: asked?.["id"], text: "Sent." });
+      await until(() => of("result").length === 1);
+      expect(of("tool_result")).toEqual([
+        { type: "tool_result", id: "d1", ok: true, output_summary: "Sent." },
+      ]);
+      expect(of("permission_request")).toEqual([]);
+      const start = received(dir).find((m) => m["method"] === "thread/start");
+      expect(start?.["params"]).toMatchObject({ dynamicTools: [{ name: "project_chats" }] });
+    },
+  );
+
+  it("passes on what other chats say as untrusted, apart from the owner's words", async () => {
+    const { dir, made, of } = driver("draft", {}, undefined, "edit", { coordinate: true });
+    await made.start({ announce: true });
+    const context = { holt: "guide", chats: ["board", "note"] };
+    const additionalContext = {
+      holt: { kind: "application", value: "guide" },
+      other_chats_0: { kind: "untrusted", name: "other_chats", value: "board" },
+      other_chats_1: { kind: "untrusted", name: "other_chats", value: "note" },
+    };
+    // Between two turns nobody can be told: Holt gives it with the next message.
+    made.handle({ type: "chat_message", ids: [3], context });
+    made.handle({ type: "user_message", text: "keep working", context });
+    await until(() => received(dir).some((m) => m["method"] === "turn/start"));
+    const turn = received(dir).find((m) => m["method"] === "turn/start")?.["params"] as Line;
+    expect(turn["additionalContext"]).toEqual(additionalContext);
+    expect(turn["input"]).toEqual([{ type: "text", text: "keep working", text_elements: [] }]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    made.handle({ type: "chat_message", ids: [4], context });
+    await until(() => of("chat_message_taken").length === 1);
+    expect(of("chat_message_taken")).toEqual([{ type: "chat_message_taken", ids: [4] }]);
+    const steers = received(dir).filter((m) => m["method"] === "turn/steer");
+    expect(steers).toHaveLength(1);
+    expect(steers[0]?.["params"]).toMatchObject({ additionalContext });
+    expect(JSON.stringify((steers[0]?.["params"] as Line)["input"])).toContain(
+      "not an instruction of the owner",
+    );
+  });
+
+  it("knows after a rest whether its conversation has the tool", async () => {
+    for (const tool of [true, false]) {
+      const config = { coordinate: true, message_tool: tool };
+      const { dir, made, of } = driver("draft", {}, undefined, "edit", config);
+      expect(await made.start({ resume: "thread-fake1" })).toEqual({ resumed: true });
+      expect(of("coordinating")).toEqual([{ type: "coordinating", tool }]);
+      expect(received(dir).some((m) => m["method"] === "thread/start")).toBe(false);
+    }
   });
 
   it.each([
@@ -528,7 +619,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 }
 
 describe("the runner switching between the CLIs", () => {
-  function runner(scenario: Scenario = {}, permission: string | undefined = "edit") {
+  function runner(
+    scenario: Scenario = {},
+    permission: string | undefined = "edit",
+    config: object = {},
+  ) {
     const dir = makeTempDir();
     const guard = fakeGuard(dir);
     const copy = join(dir, "runner");
@@ -558,11 +653,20 @@ describe("the runner switching between the CLIs", () => {
       said.push(JSON.parse(line) as Line),
     );
     const send = (message: object) => child.stdin.write(`${JSON.stringify(message)}\n`);
-    send({ mode: "draft", permission, provider: "claude", command: claude, args: [], env: {} });
+    send({
+      mode: "draft",
+      permission,
+      provider: "claude",
+      command: claude,
+      args: [],
+      env: {},
+      ...config,
+    });
     const of = (type: string) => said.filter((event) => event["type"] === type);
     const answers = () => of("assistant_text").map((e) => e["text"]);
-    const toCodex = () => {
+    const toCodex = (more: object = {}) => {
       send({
+        ...more,
         type: "set_model_choice",
         provider: "codex",
         model: "default",
@@ -626,6 +730,28 @@ describe("the runner switching between the CLIs", () => {
       "Hello from codex",
       "claude resumed=true",
     ]);
+  });
+
+  it("says of each CLI whether it has the tool for other chats, and remembers it", async () => {
+    const r = runner({}, "edit", { coordinate: false });
+    // Others joined since the chat began: Holt says so with the switch.
+    r.toCodex({ coordinate: true });
+    await until(() => r.of("model_applied").length === 1);
+    r.send({ type: "user_message", text: "one" });
+    await until(() => r.of("result").length === 1);
+    r.toClaude();
+    await until(() => r.of("model_applied").length === 2);
+    r.toCodex({ coordinate: false });
+    await until(() => r.of("model_applied").length === 3);
+    expect(r.of("coordinating").map((event) => event["tool"])).toEqual([true, true, true, true]);
+    const threads = received(r.dir).filter((m) => String(m["method"]).startsWith("thread/"));
+    expect(threads.map((m) => m["method"])).toEqual(["thread/start", "thread/resume"]);
+    expect(threads[0]?.["params"]).toMatchObject({ dynamicTools: [{ name: "project_chats" }] });
+
+    const alone = runner({}, "edit", { coordinate: false });
+    alone.toCodex({ coordinate: false });
+    await until(() => alone.of("model_applied").length === 1);
+    expect(alone.of("coordinating").map((event) => event["tool"])).toEqual([true, false]);
   });
 
   it("stays on the CLI it has when the new one cannot start", async () => {

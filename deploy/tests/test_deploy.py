@@ -6773,7 +6773,13 @@ systemctl() {
 
 
 CHAT_RUNNER_SOURCE = DEPLOY.parent / "agent-runner" / "runner.mjs"
-CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-commands.mjs", "chat-claude.mjs", "chat-codex.mjs")
+CHAT_RUNNER_MODULES = (
+    "chat-common.mjs",
+    "chat-commands.mjs",
+    "chat-claude.mjs",
+    "chat-codex-rules.mjs",
+    "chat-codex.mjs",
+)
 
 
 def install_chat_runner_modules(folder: Path) -> None:
@@ -7734,6 +7740,7 @@ class ChatRunnerProvisionTest(unittest.TestCase):
 CODEX_GUARD = FILES / "holt-codex-guard"
 CODEX_REQUIREMENTS = FILES / "codex-requirements.toml"
 CODEX_RUNNER = CHAT_RUNNER_SOURCE.parent / "chat-codex.mjs"
+CODEX_RULES = CODEX_RUNNER.parent / "chat-codex-rules.mjs"
 
 # A stand-in for guard.py: it refuses `git push` and any path under /secret, records what it
 # was asked, and can be made to crash or hang.
@@ -7864,7 +7871,7 @@ class CodexChatDeployTest(unittest.TestCase):
             self.assertIs(requirements["features"][name], pinned, name)
         hooks = requirements["hooks"]["PreToolUse"]
         self.assertEqual([group["matcher"] for group in hooks], ["*"])
-        source = CODEX_RUNNER.read_text()
+        source = CODEX_RULES.read_text()
         common = (CODEX_RUNNER.parent / "chat-common.mjs").read_text()
         guard = re.search(r'^export const GUARD = "([^"]+)";', common, re.MULTILINE)
         command = re.search(r"^export const HOOK_COMMAND = `([^`]+)`;", source, re.MULTILINE)
@@ -7877,7 +7884,7 @@ class CodexChatDeployTest(unittest.TestCase):
         self.assertIn("|| { echo 'Holt guard: refused' >&2; exit 2; }", hooks[0]["hooks"][0]["command"])
 
     def test_no_codex_flag_or_policy_turns_the_sandbox_off(self) -> None:
-        source = CODEX_RUNNER.read_text()
+        source = CODEX_RUNNER.read_text() + CODEX_RULES.read_text()
         code = "\n".join(
             line for line in source.splitlines() if not line.lstrip().startswith(("*", "/*", "//"))
         )

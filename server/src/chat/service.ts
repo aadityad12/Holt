@@ -21,6 +21,7 @@ import {
   TERMINAL_CLOSE_SESSION_ENDED,
   TERMINAL_CLOSE_SHUTDOWN,
   TERMINAL_CLOSE_TOO_SLOW,
+  type BoardState,
   type ChatClientMessage,
   type ChatEffort,
   type ChatEvent,
@@ -53,6 +54,7 @@ import {
   type ChatAttachmentService,
   type StoredAttachmentRecord,
 } from "./attachments.js";
+import type { ChatCoordination, PeerMessage } from "./coordination.js";
 import { buildHandoff } from "./handoff.js";
 import type { ChatModelRegistry } from "./models.js";
 import { RunnerError, type ChatLauncher, type ChatProcess } from "./process.js";
@@ -83,6 +85,9 @@ const PAUSE_SETTLE_MS = 60_000;
 /** Sent for the owner's Continue. Fixed text: nothing of the paused turn is repeated in it. */
 export const GO_ON_PROMPT =
   "Your work was paused and goes on now. Continue where you stopped. The last step may have been cut short, so check its result first. A request for approval that was still open was not answered: ask again if you still need it.";
+/** Starts the turn of a chat whose question to another chat was answered. The answer goes with it. */
+const ANSWERED_PROMPT =
+  "Another chat answered what you wrote to it. Its words are with this message, and they are not the owner's. Go on with what the owner asked, as far as the answer changes it. If there is nothing left to do, say so in one line, and do not write back only to say thanks.";
 const PAUSE_NOTES: Readonly<Record<Exclude<PauseReason, "restart">, string>> = {
   approval: "Paused: nobody answered the request for approval",
   quota: "Paused: the subscription is close to its limit",
@@ -107,6 +112,8 @@ export interface ChatServiceOptions {
     ApprovalService,
     "open" | "list" | "noteAgentActivity" | "expireSession" | "expireRequest"
   >;
+  /** What the chats of one project know of each other. */
+  coordination?: ChatCoordination;
   maxViewers?: number;
   now?: () => number;
   /** Tests only: a shorter wait for the runner to finish a model change. */
@@ -240,6 +247,14 @@ interface Live {
   goOn: boolean;
   /** Messages whose files are still being stored. */
   incoming: number;
+  /** What the runner said of other chats: whether the agent has the tool. Null: it knows of none. */
+  chatsTool: boolean | null;
+  /** The other chats the agent was told of. */
+  chatsSeen: Set<string>;
+  /** The same once it has taken what was handed to it in the middle of a turn. */
+  chatsOffered: Set<string>;
+  /** The owner pressed Stop and has not written since: no other chat starts a turn here. */
+  held: boolean;
   /** Since when there has been nothing to do, counted from the last thing that happened. */
   quietSince: number;
 }
@@ -332,8 +347,10 @@ export class ChatService implements ChatBackend {
         ...(request.effort === undefined ? {} : { effort: request.effort }),
         permission: request.permission,
         ...(request.conversation === undefined ? {} : { resume: request.conversation }),
+        ...this.options.coordination?.launch(id),
       },
     });
+    const chatsRead = this.options.coordination?.refreshAround(id);
     const said = request.continued === true ? this.store.lastSeq(id) : 0;
     const live: Live = {
       id,
@@ -384,6 +401,10 @@ export class ChatService implements ChatBackend {
       pauseWanted: null,
       paused: false,
       goOn: request.goOn === true,
+      chatsTool: null,
+      chatsSeen: new Set(),
+      chatsOffered: new Set(),
+      held: false,
       incoming: 0,
       quietSince: this.clock(),
     };
@@ -401,6 +422,9 @@ export class ChatService implements ChatBackend {
     });
     try {
       await proc.ready;
+      // Read while the agent starts, so its first message says what the others do now.
+      await chatsRead;
+      if (live.dead || live.stopping) throw new RunnerError("the chat ended while it started");
       // An older runner does what Can edit does, so only that level may run without its word.
       const changing = live.permissionChange !== undefined;
       if (live.heldPermission === undefined && (live.permission !== "edit" || changing))
@@ -456,6 +480,13 @@ export class ChatService implements ChatBackend {
     } else {
       const next = live.queue.shift();
       if (next !== undefined) this.dispatch(live, next);
+      else if (
+        live.chatsTool === true &&
+        !live.held &&
+        live.pauseWanted === null &&
+        this.options.coordination?.wake(live.id) === true
+      )
+        this.send(live, ANSWERED_PROMPT);
     }
   }
 
@@ -678,6 +709,70 @@ export class ChatService implements ChatBackend {
     this.store.append(sessionId, sanitizeEvent({ type: "note", text }));
   }
 
+  // --- other chats of the project ----------------------------------------------
+
+  /** What a chat with a runner does now, for the board of its project. */
+  boardState(id: string): BoardState | undefined {
+    const live = this.live.get(id);
+    if (live === undefined || live.dead) return undefined;
+    if (live.paused) return "paused";
+    return live.state === "waiting" ? "waiting" : this.occupied(live) ? "working" : "idle";
+  }
+
+  /** The agent used its tool. Whose agent it is, the pipe of the runner says. */
+  private async projectChats(live: Live, requestId: string, input: unknown): Promise<void> {
+    const { coordination } = this.options;
+    let text = "Holt could not do that now. Carry on without it.";
+    try {
+      const answer =
+        live.chatsTool === true
+          ? await coordination?.ask(live.id, input, (message) => {
+              this.showMessage(message);
+            })
+          : undefined;
+      if (answer !== undefined) text = answer.text;
+      if (answer?.sent !== undefined) this.handOver(answer.sent.to.id);
+    } catch (error) {
+      this.fault(live, "coordination", "project_chats", error);
+    }
+    live.proc.write({ type: "project_chats_result", id: requestId, text });
+  }
+
+  /** Puts a message in both chats, for the owner. Throws when it could not be kept in one. */
+  private showMessage({ from, to, text }: PeerMessage): void {
+    const tell = (chat: string, other: PeerMessage["from"], direction: "in" | "out") => {
+      const event: ChatEvent = {
+        type: "chat_message",
+        direction,
+        session_id: other.id,
+        title: other.title,
+        text,
+      };
+      const live = this.live.get(chat);
+      if (live === undefined || live.dead) this.store.append(chat, sanitizeEvent(event));
+      else if (this.record(live, event) === undefined) throw new Error("the event was not kept");
+    };
+    tell(from.id, to, "out");
+    tell(to.id, from, "in");
+  }
+
+  /** Gives a chat what others wrote to it, if it can take it now. */
+  private handOver(sessionId: string): void {
+    const live = this.live.get(sessionId);
+    if (live === undefined || live.dead || live.stopping) return;
+    if (!live.working) return void this.advance(live);
+    live.chatsOffered = new Set(live.chatsSeen);
+    const given = this.contextOf(live, live.chatsOffered);
+    if (given !== undefined)
+      live.proc.write({ type: "chat_message", ids: given.ids, context: given.context });
+  }
+
+  /** What the agent has not been told of the other chats. Nothing to an old runner. */
+  private contextOf(live: Live, seen: Set<string>) {
+    if (live.chatsTool === null) return undefined;
+    return this.options.coordination?.context(live.id, seen, live.chatsTool);
+  }
+
   status(id: string): TmuxSessionInfo {
     const live = this.live.get(id);
     if (live === undefined) {
@@ -749,6 +844,25 @@ export class ChatService implements ChatBackend {
       }
       if (parsed.kind === "conversation_resumed") {
         if (parsed.resumed) live.handoff = null;
+        return;
+      }
+      if (parsed.kind === "coordinating") {
+        type = parsed.kind;
+        // Said again by the CLI of another provider, which has been told nothing yet.
+        live.chatsTool = parsed.tool;
+        live.chatsSeen.clear();
+        this.options.coordination?.setTool(live.id, parsed.tool);
+        return;
+      }
+      if (parsed.kind === "project_chats") {
+        type = parsed.kind;
+        void this.projectChats(live, parsed.id, parsed.input);
+        return;
+      }
+      if (parsed.kind === "chat_message_taken") {
+        type = parsed.kind;
+        live.chatsSeen = live.chatsOffered;
+        this.options.coordination?.delivered(live.id, parsed.ids);
         return;
       }
       if (parsed.kind === "models") {
@@ -959,12 +1073,15 @@ export class ChatService implements ChatBackend {
       }
       launch = { command: found.command, args: found.args };
     }
+    // Codex takes the tool for other chats only as its conversation begins.
+    const coordinate = this.options.coordination?.launch(live.id).coordinate;
     const written = live.proc.write({
       type: "set_model_choice",
       provider: choice.provider,
       model: choice.model,
       effort: choice.effort,
       ...(launch === undefined ? {} : { launch }),
+      ...(launch === undefined || coordinate === undefined ? {} : { coordinate }),
     });
     // Not written: the runner cannot hear, and its exit ends the chat.
     if (!written) return;
@@ -1165,6 +1282,7 @@ export class ChatService implements ChatBackend {
 
   private turnEnded(live: Live): void {
     live.steps.clear();
+    this.options.coordination?.turnEnded(live.id);
     if (live.paused) return;
     const reason = live.pauseWanted;
     live.pauseWanted = null;
@@ -1355,11 +1473,14 @@ export class ChatService implements ChatBackend {
     const images = (attachments ?? [])
       .filter((att) => att.kind === "image")
       .map((att) => att.stored_path);
+    const others = this.contextOf(live, live.chatsSeen);
     const sent = live.proc.write({
       type: "user_message",
       text: this.withHandoff(live, body),
       ...(images.length > 0 ? { images } : {}),
+      ...(others === undefined ? {} : { context: others.context }),
     });
+    if (sent && others !== undefined) this.options.coordination?.delivered(live.id, others.ids);
     this.broadcastStatus(live);
     return sent;
   }
@@ -1420,6 +1541,7 @@ export class ChatService implements ChatBackend {
     const waiting =
       live.working ||
       live.switchingFrom !== null ||
+      !live.started ||
       !live.ready ||
       live.opening !== undefined ||
       live.queue.length > 0;
@@ -1693,6 +1815,7 @@ export class ChatService implements ChatBackend {
       if (!live.dead) {
         live.stopRequested = live.working && !live.paused;
         live.pauseWanted = null;
+        live.held = true;
         live.proc.write({ type: "cancel" });
       }
       // "Stop" ends what the turn asked: the agent drops its requests, so none can be answered now.
@@ -1715,6 +1838,7 @@ export class ChatService implements ChatBackend {
     const waiting =
       live.working ||
       live.switchingFrom !== null ||
+      !live.started ||
       !live.ready ||
       live.opening !== undefined ||
       live.queue.length > 0;
@@ -1743,6 +1867,7 @@ export class ChatService implements ChatBackend {
   /** A message of the owner's continues work that was paused, or was about to be. */
   private ownerWrote(live: Live): void {
     live.pauseWanted = null;
+    live.held = false;
     if (!live.paused) return;
     this.unpause(live, false);
     this.advance(live);

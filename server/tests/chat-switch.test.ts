@@ -120,6 +120,7 @@ describe("switching the provider of a chat", () => {
       model: "default",
       effort: null,
       launch: { command: "codex", args: [] },
+      coordinate: false,
     });
     // Not kept as moved until the new one runs.
     expect(c.provider()).toBe("claude");
