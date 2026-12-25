@@ -53,6 +53,9 @@ describe("what a notification says", () => {
       "Unattended session will stop in 5 minutes",
     );
     expect(notificationText("disk_full", "o/r#7")).toBe("Disk almost full");
+    // Never the command the agent ran, and never that it worked.
+    expect(notificationText("work_ended", "o/r#7")).toBe("A command ended (o/r#7)");
+    expect(notificationText("work_ended")).toBe("A command a chat left running ended");
   });
 
   it("sends the topic, the token, the title, the priority, the tags and a link to the session", async () => {

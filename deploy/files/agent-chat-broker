@@ -50,6 +50,412 @@ def load_arena():
     return module
 
 
+# --- work a chat left running ---------------------------------------------------
+# A command an agent detached (`nohup`, `setsid`, `&`) outlives its turn, and often its
+# runner. Each process of a chat inherits HOLT_SESSION_ID from the runner, so a look at
+# /proc ties it to its chat. The agent can unset or forge that value: what is found here
+# is only shown to the owner, and a Stop signals nothing but the processes of the entry.
+WORK_POLL_SECONDS = 3
+WORK_STOP_GRACE = 5
+WORK_MAX_PER_CHAT = 5
+WORK_MAX_CHATS = 64
+WORK_MAX_WATCHERS = 4
+WORK_COMMAND_MAX = 2000
+WORK_LINE_MAX = 500
+WORK_TAIL_BYTES = 4096
+WORK_ENVIRON_MAX = 256 * 1024
+WORK_ID = re.compile(r'([1-9][0-9]{0,9})-([0-9]{1,20})')
+SESSION_VALUE = re.compile(rb'holt-[0-9a-f]{8}')
+SHELLS = frozenset({'sh', 'bash', 'dash', 'zsh', 'ksh'})
+# CSI and OSC sequences, then any other escape and its next character.
+ANSI = re.compile(r'\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b.?')
+CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
+
+
+def read_stat(pid):
+    """(parent, group, start time in clock ticks) of a live process of this user, or None."""
+    try:
+        if os.stat(f'/proc/{pid}').st_uid != os.getuid():
+            return None
+        with open(f'/proc/{pid}/stat', 'rb') as f:
+            raw = f.read(4096)
+        fields = raw[raw.rindex(b')') + 2:].split()
+        # A zombie or dead process has ended: only its parent has yet to hear of it.
+        if fields[0] in (b'Z', b'X'):
+            return None
+        return int(fields[1]), int(fields[2]), int(fields[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def scan_processes():
+    procs = {}
+    try:
+        names = os.listdir('/proc')
+    except OSError:
+        return procs
+    for name in names:
+        if name.isdigit():
+            found = read_stat(int(name))
+            if found is not None:
+                procs[int(name)] = found
+    return procs
+
+
+def chat_of(pid):
+    """The HOLT_SESSION_ID a process was started with, or None. A hint, not a proof."""
+    try:
+        with open(f'/proc/{pid}/environ', 'rb') as f:
+            data = f.read(WORK_ENVIRON_MAX)
+    except OSError:
+        return None
+    for entry in data.split(b'\0'):
+        if entry.startswith(b'HOLT_SESSION_ID='):
+            value = entry[len(b'HOLT_SESSION_ID='):]
+            return value.decode() if SESSION_VALUE.fullmatch(value) else None
+    return None
+
+
+def argv_of(pid):
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as f:
+            data = f.read(WORK_COMMAND_MAX * 2)
+    except OSError:
+        return []
+    return [part.decode('utf-8', 'replace') for part in data.rstrip(b'\0').split(b'\0') if part]
+
+
+def stdout_file(pid):
+    """An open descriptor of the process's standard output when it is a regular file."""
+    path = f'/proc/{pid}/fd/1'
+    try:
+        # Never opened unless it is a file: a FIFO or a device could block or act on open.
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        is_reg = stat.S_ISREG(os.fstat(fd).st_mode)
+    except OSError:
+        is_reg = False
+    if not is_reg:
+        os.close(fd)
+        return None
+    return fd
+
+
+def latest_line(pid):
+    """The last line a process wrote to its file, without colours or carriage-return redraws."""
+    fd = stdout_file(pid)
+    if fd is None:
+        return None
+    try:
+        size = os.fstat(fd).st_size
+        start = max(0, size - WORK_TAIL_BYTES)
+        data = os.pread(fd, WORK_TAIL_BYTES, start)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    lines = data.decode('utf-8', 'replace').split('\n')
+    if start > 0:
+        # The first slice may begin mid-line; keep complete redraws after a carriage return.
+        head = lines[0].split('\r', 1)[1] if '\r' in lines[0] else ''
+        lines = ([head] if head else []) + lines[1:]
+    for line in reversed(lines):
+        # A redrawn line keeps only what was drawn last.
+        for part in reversed(ANSI.sub('', line).split('\r')):
+            text = CONTROL.sub('', part).replace('\t', ' ').strip()
+            if text:
+                return text[:WORK_LINE_MAX]
+    return None
+
+
+class WorkTracker:
+    """What each chat left running, looked at only while a runner or such work exists."""
+
+    def __init__(self, scan=scan_processes, chat=chat_of):
+        self.cond = threading.Condition()
+        self.send_lock = threading.Lock()
+        self.runners = set()
+        self.watchers = []
+        self.snapshot = {}
+        self.scan = scan
+        self.chat = chat
+        self.tags = {}
+        # One look at a time: the loop and a Stop share the cache of tags.
+        self.look_lock = threading.Lock()
+        self.started = False
+        self.wake = False
+        self.boot = self.boot_time()
+        self.ticks = os.sysconf('SC_CLK_TCK')
+
+    @staticmethod
+    def boot_time():
+        try:
+            with open('/proc/stat') as f:
+                for line in f:
+                    if line.startswith('btime '):
+                        return int(line.split()[1])
+        except (OSError, ValueError):
+            pass
+        return 0
+
+    def add_runner(self, pid):
+        with self.cond:
+            self.runners.add(pid)
+            self.wake = True
+            self.cond.notify_all()
+            self.start_loop()
+
+    def start_loop(self):
+        # Called with the condition held.
+        if not self.started:
+            self.started = True
+            threading.Thread(target=self.loop, daemon=True).start()
+
+    def remove_runner(self, pid):
+        with self.cond:
+            self.runners.discard(pid)
+            self.wake = True
+            self.cond.notify_all()
+
+    def poke(self):
+        with self.cond:
+            self.wake = True
+            self.cond.notify_all()
+
+    def tag(self, pid, start):
+        key = (pid, start)
+        if key not in self.tags:
+            self.tags[key] = self.chat(pid)
+        return self.tags[key]
+
+    def entries(self, procs, runners):
+        """{chat: [top pid]}: one entry for each command at the top of work a chat left."""
+        tags = {pid: self.tag(pid, info[2]) for pid, info in procs.items()}
+        self.tags = {(pid, info[2]): tags[pid] for pid, info in procs.items()}
+        # The runner and anything in its group talking over pipes (the CLIs, wrappers, helpers,
+        # the guard) are the chat's plumbing. A process in the runner's group writing to a regular
+        # file is a background task left running, unless it is a direct child of the runner.
+        plumbing = set(runners)
+        for pid, info in procs.items():
+            if info[1] in runners:
+                if info[0] in runners:
+                    plumbing.add(pid)
+                else:
+                    fd = stdout_file(pid)
+                    if fd is None:
+                        plumbing.add(pid)
+                    else:
+                        os.close(fd)
+        tops = {}
+        for pid in procs:
+            chat = tags[pid]
+            if chat is None or pid in plumbing:
+                continue
+            top = pid
+            for _ in range(256):
+                parent = procs[top][0]
+                if parent in plumbing or parent not in procs or tags.get(parent) != chat:
+                    break
+                top = parent
+            tops[top] = chat
+        found = {}
+        for top, chat in tops.items():
+            found.setdefault(chat, []).append(top)
+        return found
+
+    def describe(self, top, procs):
+        argv = argv_of(top)
+        # `sh -c 'make release'` (or `bash -l -c …`) is named by the script it runs.
+        if argv and os.path.basename(argv[0]) in SHELLS:
+            options = 0
+            has_c = False
+            while 1 + options < len(argv) and argv[1 + options].startswith('-'):
+                flag = argv[1 + options]
+                options += 1
+                if flag == '--':
+                    break
+                if not flag.startswith('--') and 'c' in flag[1:]:
+                    has_c = True
+            if has_c and 1 + options < len(argv):
+                argv = [argv[1 + options]]
+        start = procs[top][2]
+        return {
+            'id': f'{top}-{start}',
+            'started': self.boot + start // self.ticks,
+            'command': ' '.join(argv)[:WORK_COMMAND_MAX],
+            'line': latest_line(top),
+        }
+
+    def look(self):
+        with self.cond:
+            runners = set(self.runners)
+        with self.look_lock:
+            procs = self.scan()
+            found = self.entries(procs, runners)
+        snapshot = {}
+        for chat in sorted(found)[:WORK_MAX_CHATS]:
+            tops = sorted(found[chat], key=lambda pid: procs[pid][2])[:WORK_MAX_PER_CHAT]
+            snapshot[chat] = [self.describe(top, procs) for top in tops]
+        return snapshot
+
+    def loop(self):
+        while True:
+            snapshot = self.look()
+            with self.cond:
+                changed = snapshot != self.snapshot
+                self.snapshot = snapshot
+            if changed:
+                self.broadcast()
+            with self.cond:
+                self.wake = False
+                self.cond.wait_for(lambda: self.wake, timeout=WORK_POLL_SECONDS)
+                # Nothing to look at: sleep until a runner starts.
+                self.cond.wait_for(lambda: self.runners or self.snapshot)
+
+    def line(self):
+        return (json.dumps({'type': 'work', 'chats': self.snapshot}) + '\n').encode()
+
+    def send(self, conn, data):
+        try:
+            conn.sendall(data)
+            return True
+        except OSError:
+            return False
+
+    def broadcast(self):
+        with self.send_lock:
+            with self.cond:
+                data, watchers = self.line(), list(self.watchers)
+            for conn in watchers:
+                if not self.send(conn, data):
+                    self.drop(conn)
+
+    def drop(self, conn):
+        with self.cond:
+            if conn in self.watchers:
+                self.watchers.remove(conn)
+        try: conn.shutdown(socket.SHUT_RDWR)
+        except OSError: pass
+
+    def watch(self, conn):
+        """Sends every change of what runs, the whole of it each time, until Holt goes."""
+        conn.settimeout(10)
+        # Look once before sending the first line, so a fresh watcher never gets a stale empty
+        # snapshot before the loop has scanned.
+        snapshot = self.look()
+        with self.send_lock:
+            with self.cond:
+                if len(self.watchers) >= WORK_MAX_WATCHERS:
+                    return
+                self.snapshot = snapshot
+                self.watchers.append(conn)
+                self.start_loop()
+                if self.snapshot:
+                    self.wake = True
+                    self.cond.notify_all()
+                data = self.line()
+            if not self.send(conn, data):
+                self.drop(conn)
+                return
+        try:
+            conn.settimeout(None)
+            while conn.recv(4096):
+                pass
+        except OSError:
+            pass
+        finally:
+            self.drop(conn)
+
+    def stop(self, chat, work_id):
+        """Ends one entry of a chat: its top command and what it started, nothing else."""
+        match = WORK_ID.fullmatch(work_id) if isinstance(work_id, str) else None
+        if match is None:
+            raise ValueError('bad work id')
+        pid, start = int(match[1]), int(match[2])
+        with self.cond:
+            runners = set(self.runners)
+        with self.look_lock:
+            procs = self.scan()
+            found = self.entries(procs, runners)
+        if procs.get(pid, (0, 0, -1))[2] != start or pid not in found.get(chat, []):
+            return 'gone'
+        try:
+            top = os.pidfd_open(pid)
+        except OSError:
+            return 'gone'
+        try:
+            # The descriptor holds this process: the same start time now proves it is the one seen.
+            again = read_stat(pid)
+            if again is None or again[2] != start or chat_of(pid) != chat:
+                return 'gone'
+            group = again[1]
+            members = self.members(pid, start, group, procs)
+            self.signal_members(members, group, signal.SIGTERM)
+            deadline = time.monotonic() + WORK_STOP_GRACE
+            while True:
+                procs = self.scan()
+                # Still the same processes, and what they started since.
+                alive_members = {
+                    member: began for member, began in members.items()
+                    if procs.get(member, (0, 0, -1))[1:] == (group, began)
+                }
+                members = alive_members | self.members(pid, start, group, procs, alive_members)
+                if not members or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+            self.signal_members(members, group, signal.SIGKILL)
+            return 'stopped'
+        finally:
+            os.close(top)
+            self.poke()
+
+    @staticmethod
+    def members(pid, start, group, procs, roots=()):
+        """{pid: start time} of what a Stop ends: never more than the process group of the entry.
+
+        A detached command leads a group of its own and what it started is in it. One left in the
+        runner's group (a CLI's background task) is ended with its own children in that group only.
+        """
+        if group == pid:
+            return {member: info[2] for member, info in procs.items() if info[1] == group}
+        queue = list(roots)
+        if procs.get(pid, (0, 0, -1))[2] == start:
+            queue.append(pid)
+        tree = {}
+        while queue:
+            current = queue.pop()
+            if current in tree or current not in procs or procs[current][1] != group:
+                continue
+            tree[current] = procs[current][2]
+            queue.extend(child for child, info in procs.items() if info[0] == current)
+        return tree
+
+    @staticmethod
+    def signal_members(members, group, signum):
+        for member, began in members.items():
+            try:
+                fd = os.pidfd_open(member)
+            except OSError:
+                continue
+            try:
+                # Read through the held descriptor's process: a reused number is another process.
+                again = read_stat(member)
+                if again is None or again[1:] != (group, began):
+                    continue
+                signal.pidfd_send_signal(fd, signum)
+            except OSError:
+                pass
+            finally:
+                os.close(fd)
+
+
+work = WorkTracker()
+
+
 def checked_directory(path):
     if not isinstance(path, str) or not path.startswith(ROOT + '/'):
         raise ValueError('bad directory')
@@ -223,6 +629,13 @@ def handle(conn):
             if not part: return
             header += part
         msg = json.loads(header)
+        if isinstance(msg, dict) and msg == {'work': 'watch'}:
+            work.watch(conn)
+            return
+        if isinstance(msg, dict) and set(msg) == {'work', 'session_id', 'id'} and msg['work'] == 'stop' \
+                and isinstance(msg['session_id'], str) and re.fullmatch(r'holt-[0-9a-f]{8}', msg['session_id']):
+            conn.sendall((json.dumps({'result': work.stop(msg['session_id'], msg['id'])}) + '\n').encode())
+            return
         if not isinstance(msg, dict) or not isinstance(msg.get('session_id'), str) or not re.fullmatch(r'holt-[0-9a-f]{8}', msg['session_id']):
             raise ValueError('bad session')
         if set(msg) == {'session_id', 'arena'} and msg['arena'] is True:
@@ -324,6 +737,7 @@ def handle(conn):
         if scratch or 'general' in msg:
             env['HOLT_GENERAL_CHAT'] = '1'
         proc = subprocess.Popen([NODE, '--experimental-detect-module', runner], cwd=cwd, pass_fds=fds, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+        work.add_runner(proc.pid)
         sel = selectors.DefaultSelector()
         sel.register(conn, selectors.EVENT_READ, 'socket')
         sel.register(proc.stdout, selectors.EVENT_READ, 'stdout')
@@ -359,6 +773,7 @@ def handle(conn):
                 try: os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError: pass
             proc.wait()
+            work.remove_runner(proc.pid)
         if att_locked_id is not None:
             with scratch_lock:
                 left = att_busy.get(att_locked_id, 1) - 1

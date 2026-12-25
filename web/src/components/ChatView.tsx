@@ -61,6 +61,7 @@ import {
 } from "./icons.js";
 import { formatEffortLabel, formatModelLabel, ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
+import { parseWorkEndedNote, RunningWorkStrip } from "./RunningWork.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 
 export interface ChatLiveState {
@@ -82,7 +83,9 @@ export interface ChatViewProps {
   /** The model controls to show before the history arrives. */
   initialModelState?: ChatModelState | null;
   /** What the chat is about and its rules, which say what permission it may have. */
-  session?: Pick<SessionDto, "key" | "mode" | "permission" | "can_continue"> | null;
+  session?: Pick<SessionDto, "key" | "mode" | "permission" | "can_continue" | "work"> | null;
+  /** Called when the owner stops a running command from the strip above the composer. */
+  onWorkStopped?: (session: SessionDto) => void;
   /** A line shown above the conversation, such as what the session's mode means. */
   notice?: string | undefined;
   /** The sign-in ended. */
@@ -359,12 +362,22 @@ function EventRow({
   providers: readonly ChatProviderModelsDto[];
 }) {
   switch (event.type) {
-    case "note":
+    case "note": {
+      const workEnded = parseWorkEndedNote(event.text);
       return (
         <div className="chat-note" role="note">
-          <span>{event.text}</span>
+          <span>
+            {workEnded === null ? (
+              event.text
+            ) : (
+              <>
+                <code className="work-ended-cmd">{workEnded.command}</code> {workEnded.rest}
+              </>
+            )}
+          </span>
         </div>
       );
+    }
     case "user_message":
       return (
         <div className="chat-row-user">
@@ -450,6 +463,7 @@ export function ChatView({
   onTurnFinished,
   initialModelState = null,
   session = null,
+  onWorkStopped,
   notice,
   onUnauthorized,
   socketFactory,
@@ -887,6 +901,14 @@ export function ChatView({
                 ? "Starting the agent again…"
                 : "This chat is paused. Send a message to pick up where you left off."}
             </p>
+          ) : null}
+          {session?.work !== undefined && session.work.length > 0 ? (
+            <RunningWorkStrip
+              sessionId={sessionId}
+              work={session.work}
+              {...(onWorkStopped === undefined ? {} : { onStopped: onWorkStopped })}
+              onUnauthorized={unauthorized}
+            />
           ) : null}
           {ended && !paused ? (
             <p className="chat-ended" role="status">

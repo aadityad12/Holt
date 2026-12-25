@@ -26,6 +26,7 @@ import {
   UsageIcon,
   WorkIcon,
 } from "./icons.js";
+import { WorkSpinner } from "./RunningWork.js";
 
 interface NavPage {
   to: string;
@@ -105,6 +106,8 @@ export interface NavSession {
   title: string;
   /** `waiting`: the agent does nothing more until the owner answers. */
   state: "waiting" | "active" | "ended";
+  /** True when the chat has a command running in the background. */
+  runningWork?: boolean;
 }
 
 const onMac = (): boolean => /Mac|iPhone|iPad/.test(window.navigator.platform);
@@ -255,9 +258,19 @@ export function PrimaryNav({
                     aria-current={session.to === pathname ? "page" : undefined}
                     title={session.title}
                   >
-                    <span className="nav-session-dot" aria-hidden="true" />
+                    {session.runningWork === true ? (
+                      <WorkSpinner />
+                    ) : (
+                      <span className="nav-session-dot" aria-hidden="true" />
+                    )}
                     <span className="nav-session-title">{session.title}</span>
-                    {session.state === "ended" ? null : (
+                    {session.runningWork === true ? (
+                      <span className="visually-hidden">
+                        {session.state === "waiting"
+                          ? ", waiting for you, command running"
+                          : ", command running"}
+                      </span>
+                    ) : session.state === "ended" ? null : (
                       <span className="visually-hidden">
                         {session.state === "waiting" ? ", waiting for you" : ", running"}
                       </span>

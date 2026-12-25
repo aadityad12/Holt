@@ -130,6 +130,7 @@ const ROUTES = [
   "POST /api/sessions/:id/messages",
   "POST /api/sessions/:id/continue",
   "POST /api/sessions/:id/stop",
+  "POST /api/sessions/:id/work/:workId/stop",
   "POST /api/sync",
   "POST /api/usage/ingest",
   "POST /api/usage/limits/snapshots",
@@ -149,6 +150,7 @@ const NO_COOKIE_NEEDED = new Set(["/healthz", "/pair", "/pair.js", "/api/pair"])
 const PARAMS: Record<string, string> = {
   ":sessionId": "holt-0a1b2c3d",
   ":id": "holt-0a1b2c3d",
+  ":workId": "41-410",
   ":copy": "copy-0a1b2c3d",
   ":column": "source",
   ":slug": "o__r__7",

@@ -30,6 +30,7 @@ import {
   slugOfKey,
   type ChatEffort,
   type ChatPermission,
+  type ChatWorkDto,
   type PickAvailability,
   type SessionDto,
   type SessionExperimentDto,
@@ -82,6 +83,20 @@ import {
   type Providers,
 } from "./providers.js";
 import type { SessionRunner } from "./runner.js";
+
+/** What the chats left running (chat/work.ts). */
+export interface SessionWork {
+  /** What the owner sees: without what the turn that runs started, which the chat shows. */
+  visible(id: string): ChatWorkDto[];
+  /** All of it. */
+  list(id: string): ChatWorkDto[];
+  stop(
+    id: string,
+    workId: string,
+  ): Promise<
+    { ok: true; result: "stopped" | "gone" } | { ok: false; status: 404 | 502; error: string }
+  >;
+}
 
 export type SessionErrorStatus = 400 | 403 | 404 | 409 | 413 | 429 | 500 | 502 | 503;
 
@@ -209,6 +224,8 @@ export interface SessionManagerOptions {
   onUnattendedWarning?: (session: SessionDto) => void;
   /** Called when a session genuinely exits (`status === "exited"`) with no viewer attached. */
   onFinished?: (session: SessionDto) => void;
+  /** What the chats left running. A chat with such work is never stopped as unattended. */
+  work?: SessionWork;
   /** Called once per session start when the first byte of PTY output arrives. */
   onStartToFirstOutput?: (observation: {
     provider: string;
@@ -1633,6 +1650,18 @@ export class SessionManager {
       if (row === undefined || row.status === "exited" || row.status === "ended") {
         return { ok: true, session: this.get(id)! };
       }
+      // Stopping a chat ends what it left running too; the owner was told so before.
+      if (row.kind === "chat") {
+        for (const item of this.options.work?.list(id) ?? []) {
+          const ended = await this.stopWork(id, item.id, context);
+          if (!ended.ok)
+            return {
+              ok: false,
+              status: 502,
+              error: "what the chat left running could not be stopped",
+            };
+        }
+      }
       // Nothing was ever started: there is no tmux session to stop.
       if (row.status !== "pending_attach") {
         try {
@@ -1663,6 +1692,35 @@ export class SessionManager {
     } finally {
       this.stopping.delete(id);
     }
+  }
+
+  /**
+   * Ends one thing a chat left running, through the chat broker, which checks again that it is
+   * still that process and still that chat's. Only the signed-in owner gets here (routes.ts).
+   */
+  async stopWork(
+    id: string,
+    workId: string,
+    context: SessionContext,
+  ): Promise<{ ok: true } | { ok: false; status: 404 | 502; error: string }> {
+    const row = this.row(id);
+    const outcome =
+      row?.kind !== "chat" || this.options.work === undefined
+        ? ({ ok: false, status: 404, error: "no such chat" } as const)
+        : await this.options.work.stop(id, workId);
+    this.options.audit({
+      actor: context.actor,
+      ...(context.peer === undefined ? {} : { peer: context.peer }),
+      action: "chat.work_stop",
+      target: id,
+      result: outcome.ok ? "ok" : outcome.status === 404 ? "refused" : "error",
+      detail: {
+        session_id: id,
+        work_id: workId,
+        ...(outcome.ok ? { result: outcome.result } : { status: outcome.status }),
+      },
+    });
+    return outcome.ok ? { ok: true } : outcome;
   }
 
   // --- background ----------------------------------------------------------
@@ -1752,7 +1810,9 @@ export class SessionManager {
         !["starting", "running", "waiting"].includes(row.status) ||
         this.stopping.has(row.id) ||
         row.unattended_since === null ||
-        (this.viewers.get(row.id)?.size ?? 0) > 0
+        (this.viewers.get(row.id)?.size ?? 0) > 0 ||
+        // Not idle: what it left running would be lost or left unwatched.
+        (this.options.work?.list(row.id).length ?? 0) > 0
       ) {
         continue;
       }
@@ -2150,6 +2210,9 @@ export class SessionManager {
       exit_code: row.exit_code,
       end_reason: row.end_reason,
       ...(row.kind === "chat" ? { can_continue: this.continueProblem(row) === undefined } : {}),
+      ...(row.kind === "chat" && this.options.work !== undefined
+        ? { work: this.options.work.visible(row.id) }
+        : {}),
       started_by: row.started_by,
       unattended_since: row.unattended_since,
       own_changed: changed,

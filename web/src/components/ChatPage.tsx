@@ -33,6 +33,7 @@ import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet } from "./PublishSheet.js";
+import { RunningWorkHeader } from "./RunningWork.js";
 import { useAvailability } from "../use-availability.js";
 import { providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
@@ -173,6 +174,7 @@ export function ChatPage({
   const [actionError, setActionError] = useState("");
   const [note, setNote] = useState("");
   const [dropAsked, setDropAsked] = useState(false);
+  const [stopAsked, setStopAsked] = useState(false);
   const [cleanupError, setCleanupError] = useState("");
   const [renameTitle, setRenameTitle] = useState("");
   const view = useRef(new AbortController());
@@ -234,15 +236,25 @@ export function ChatPage({
   const availability = useAvailability(slug != null, slug ?? undefined);
   const issue = [...availability.values()][0];
   const active = session !== null && isActiveSessionStatus(session.status);
+  const work = session?.work ?? [];
+  const hasWork = work.length > 0;
+  const hadWork = useRef(false);
   useEffect(() => {
-    if (!active) return undefined;
+    if (hadWork.current !== hasWork) {
+      hadWork.current = hasWork;
+      void onSessionsChanged?.();
+    }
+  }, [hasWork, onSessionsChanged]);
+  useEffect(() => {
+    if (!active && !hasWork) return undefined;
     const timer = setInterval(load, SESSION_POLL_MS);
     return () => clearInterval(timer);
-  }, [active, load]);
+  }, [active, hasWork, load]);
 
   const closeMenu = (): void => {
     setMenuOpen(false);
     setDropAsked(false);
+    setStopAsked(false);
   };
   useEscape(menuOpen, closeMenu);
   useEffect(() => {
@@ -297,6 +309,15 @@ export function ChatPage({
   const issueUrl = itemKey === null ? null : githubIssueUrl(itemKey);
   const title = session?.title ?? pickTitle ?? itemKey ?? "Chat";
   const confirmFiles = cleanupError === "confirm deletion of the files in this chat's workspace";
+
+  const showWorkHeader =
+    hasWork &&
+    !(
+      liveState.connection === "reconnecting" ||
+      liveState.agent === "waiting" ||
+      liveState.agent === "working" ||
+      liveState.agent === "error"
+    );
 
   const [state, kind] =
     session !== null && !active
@@ -371,10 +392,14 @@ export function ChatPage({
                 Arm {session.experiment.arm_slot === 0 ? "A" : "B"}
               </span>
             )}
-            <span className="chat-state" data-kind={kind} role="status">
-              <span className="chat-state-dot" aria-hidden="true" />
-              {state}
-            </span>
+            {showWorkHeader ? (
+              <RunningWorkHeader work={work} />
+            ) : (
+              <span className="chat-state" data-kind={kind} role="status">
+                <span className="chat-state-dot" aria-hidden="true" />
+                {state}
+              </span>
+            )}
           </p>
         </div>
         <Link
@@ -441,10 +466,18 @@ export function ChatPage({
                   className="chat-menu-item"
                   disabled={busy || !active}
                   onClick={() => {
+                    if (hasWork) {
+                      setDropAsked(false);
+                      setStopAsked(true);
+                      return;
+                    }
                     closeMenu();
                     run(
                       postStopSession(sessionId),
-                      (body) => setSession(body.session),
+                      (body) => {
+                        setSession(body.session);
+                        void onSessionsChanged?.();
+                      },
                       setActionError,
                       "the session could not be stopped",
                     );
@@ -504,6 +537,43 @@ export function ChatPage({
                   </button>
                 ) : null}
               </div>
+              {stopAsked && active ? (
+                <div className="chat-menu-confirm" role="group" aria-label="Confirm stop session">
+                  <p>
+                    {work.length === 1
+                      ? "Stopping this chat also ends the running command."
+                      : `Stopping this chat also ends the ${work.length} running commands.`}
+                  </p>
+                  <div className="chat-menu-confirm-actions">
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={busy}
+                      onClick={() => {
+                        closeMenu();
+                        run(
+                          postStopSession(sessionId),
+                          (body) => {
+                            setSession(body.session);
+                            void onSessionsChanged?.();
+                          },
+                          setActionError,
+                          "the session could not be stopped",
+                        );
+                      }}
+                    >
+                      Confirm stop
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setStopAsked(false)}
+                    >
+                      Keep running
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               {itemKey !== null && onDrop !== undefined && dropAsked ? (
                 <div className="chat-menu-confirm" role="group" aria-label="Confirm drop">
                   <p>Give up {session.key}? This sends unpair to the scout.</p>
@@ -645,6 +715,10 @@ export function ChatPage({
           sessionId={sessionId}
           initialModelState={initialModelState}
           session={session}
+          onWorkStopped={(next) => {
+            setSession(next);
+            void onSessionsChanged?.();
+          }}
           notice={
             session === null || session.mode === "draft"
               ? undefined
@@ -652,7 +726,10 @@ export function ChatPage({
           }
           onStatus={load}
           onLiveState={setLiveState}
-          onTurnFinished={changes.reload}
+          onTurnFinished={() => {
+            changes.reload();
+            load();
+          }}
           onUnauthorized={onUnauthorized}
         />
         {session !== null && session.slug !== null && briefingOpen && !changes.open ? (

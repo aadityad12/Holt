@@ -145,6 +145,9 @@ export type SendMessageOutcome =
 export type SetPermissionOutcome =
   { ok: true; state: ChatPermissionState } | { ok: false; status: 404 | 409; error: string };
 
+/** Longer than the chat broker's WORK_POLL_SECONDS. */
+const TURN_SETTLE_MS = 5000;
+
 interface Live {
   id: string;
   proc: ChatProcess;
@@ -199,6 +202,10 @@ interface Live {
     | undefined;
   /** The owner pressed Stop on this turn. */
   stopRequested: boolean;
+  /** When the turn that runs, or the last one, began. */
+  turnStartedAt: number | undefined;
+  /** When the last turn ended; undefined while one runs. */
+  turnEndedAt: number | undefined;
 }
 
 /** What the agent does once it has been answered: the first of these shows it went on. */
@@ -334,6 +341,8 @@ export class ChatService implements ChatBackend {
                 : {}),
             },
       stopRequested: false,
+      turnStartedAt: undefined,
+      turnEndedAt: undefined,
     };
     this.live.set(id, live);
     proc.onLine((line) => {
@@ -450,6 +459,44 @@ export class ChatService implements ChatBackend {
     this.clearStreaming(live);
     await live.proc.stop();
     this.forget(live);
+  }
+
+  /**
+   * When the turn that runs in a chat began, or undefined when none runs. A turn counts for a
+   * moment after its end: the broker looks every few seconds, so a command that ended with the
+   * turn is still in its last list and must not pass for one that was left running.
+   */
+  turnStartedAt(id: string): number | undefined {
+    const live = this.live.get(id);
+    if (live === undefined || live.dead) return undefined;
+    const settled =
+      live.turnEndedAt !== undefined && this.clock() - live.turnEndedAt >= TURN_SETTLE_MS;
+    return settled ? undefined : live.turnStartedAt;
+  }
+
+  private clock(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  /** Notes when a turn begins and ends, also one the agent began by itself. */
+  private setWorking(live: Live, working: boolean): void {
+    if (working && !live.working) {
+      live.turnStartedAt = this.clock();
+      live.turnEndedAt = undefined;
+    } else if (!working && live.working) {
+      live.turnEndedAt = this.clock();
+    }
+    live.working = working;
+  }
+
+  /** A line of Holt's own in a chat, running or not; viewers of a running one see it at once. */
+  note(sessionId: string, text: string): void {
+    const live = this.live.get(sessionId);
+    if (live !== undefined && !live.dead) {
+      this.record(live, { type: "note", text });
+      return;
+    }
+    this.store.append(sessionId, sanitizeEvent({ type: "note", text }));
   }
 
   status(id: string): TmuxSessionInfo {
@@ -874,7 +921,7 @@ export class ChatService implements ChatBackend {
         break;
       case "status": {
         live.state = event.state;
-        live.working = event.state === "working" || event.state === "waiting";
+        this.setWorking(live, event.state === "working" || event.state === "waiting");
         if (event.state === "ended" || event.state === "error") {
           live.queue.length = 0;
         }
@@ -887,7 +934,7 @@ export class ChatService implements ChatBackend {
       }
       case "result":
         live.turns += 1;
-        live.working = false;
+        this.setWorking(live, false);
         // The turn is over: a request still open belongs to it and can no longer be answered.
         this.options.approvals?.expireSession(live.id, "The turn ended");
         this.advance(live);
@@ -1033,7 +1080,7 @@ export class ChatService implements ChatBackend {
   }
 
   private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {
-    live.working = true;
+    this.setWorking(live, true);
     live.state = "working";
     live.stopRequested = false;
     const body =

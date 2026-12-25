@@ -175,6 +175,28 @@ export const startSessionRequestSchema = z.discriminatedUnion("source", [
 export const renameSessionRequestSchema = z.strictObject({ title: sessionTitleSchema });
 export type StartGeneralChatRequest = z.infer<typeof startGeneralChatRequestSchema>;
 
+/** One entry of what a chat left running: `<pid>-<start time>`, as the chat broker names it. */
+export const CHAT_WORK_ID_RE = /^[1-9][0-9]{0,9}-[0-9]{1,20}$/;
+
+/**
+ * A command a chat left running after its turn, at its top: a build, not each compiler. Its
+ * text comes from the agent's side: cleaned of secrets, cut short, and only ever shown as text.
+ * Whether it worked is never known, only that it runs or that it ended.
+ */
+export const chatWorkSchema = z.object({
+  id: z.string().regex(CHAT_WORK_ID_RE),
+  command: z.string(),
+  started_at: z.string(),
+  /** The last line it wrote to its file, when its output is a file Holt could read. */
+  line: z.string().nullable(),
+  /** From `[182/289]` or `45%` in that line; nothing else counts as progress. */
+  progress: z
+    .object({ done: z.number().int().nonnegative(), total: z.number().int().positive() })
+    .nullable(),
+  /** False while Holt cannot reach the chat service: it may have ended since. */
+  checked: z.boolean(),
+});
+
 export const sessionSchema = z.object({
   id: z.string(),
   key: z.string().nullable(),
@@ -218,6 +240,8 @@ export const sessionSchema = z.object({
   own_banner: z.string().nullable(),
   /** How many viewers are attached now. */
   viewers: z.number().int().nonnegative(),
+  /** What a chat left running, oldest first. Absent for a terminal session or an older server. */
+  work: z.array(chatWorkSchema).optional(),
 });
 
 export const sessionProviderSchema = z.object({
@@ -295,6 +319,7 @@ export const sessionErrorSchema = z.object({ error: z.string() });
 
 export type StartSessionRequest = z.infer<typeof startSessionRequestSchema>;
 export type SessionDto = z.infer<typeof sessionSchema>;
+export type ChatWorkDto = z.infer<typeof chatWorkSchema>;
 export type SessionProviderDto = z.infer<typeof sessionProviderSchema>;
 export type SessionsResponse = z.infer<typeof sessionsResponseSchema>;
 export type SessionResponse = z.infer<typeof sessionResponseSchema>;

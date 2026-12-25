@@ -255,6 +255,8 @@ export interface SessionSetupOptions {
   clones?: Partial<WorkspaceStatus>;
   revokeHookToken?: (sessionId: string) => Promise<void>;
   taskKinds?: readonly string[];
+  /** What the chats left running, for the manager and the cleanup. */
+  work?: SessionManagerOptions["work"];
 }
 
 /** Writes a briefing folder the way the scout does, with files that must not be exported. */
@@ -433,6 +435,7 @@ export async function withSessions(
               unattended.push(session);
             },
             ...(options.chat === undefined ? {} : { chat: options.chat }),
+            ...(options.work === undefined ? {} : { work: options.work }),
             ...overrides,
           });
         manager = build();
@@ -456,6 +459,9 @@ export async function withSessions(
           archiveDir,
           now,
           ...(options.taskKinds === undefined ? {} : { taskKinds: options.taskKinds }),
+          ...(options.work === undefined
+            ? {}
+            : { hasWork: (id: string) => options.work!.list(id).length > 0 }),
           ...(options.revokeHookToken === undefined
             ? {}
             : { revokeHookToken: options.revokeHookToken }),

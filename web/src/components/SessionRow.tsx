@@ -1,6 +1,7 @@
 import { isActiveSessionStatus, type SessionDto, type SessionStatus } from "@holt/shared";
 import { Link } from "react-router-dom";
 import { sessionWorkPath } from "../pick-helpers.js";
+import { WorkSpinner } from "./RunningWork.js";
 import {
   formatSessionEndDetail,
   isPaused,
@@ -34,6 +35,10 @@ export function SessionRow({
 }) {
   const endDetail = isActiveSessionStatus(session.status) ? null : formatSessionEndDetail(session);
   const label = sessionStatusLabel(session);
+  const work = session.work ?? [];
+  const hasWork = work.length > 0;
+  const workText =
+    work.length === 1 ? `Running: ${work[0]!.command}` : `${work.length} commands running`;
   return (
     <article className="card session-row">
       <div className="session-row-main">
@@ -54,9 +59,30 @@ export function SessionRow({
           <SessionRuntime session={session} />
         </p>
       </div>
-      <span className="session-state" data-status={session.status}>
-        {endDetail === null ? label : isPaused(session) ? `${label} · ${endDetail}` : endDetail}
-      </span>
+      {hasWork && needsOwner(session.status) ? (
+        <div className="session-row-states">
+          <span className="session-state" data-status={session.status}>
+            {label}
+          </span>
+          <span
+            className="session-state session-state--work"
+            data-status="running"
+            title={workText}
+          >
+            <WorkSpinner />
+            <span className="session-state--work-text">{workText}</span>
+          </span>
+        </div>
+      ) : hasWork ? (
+        <span className="session-state session-state--work" data-status="running" title={workText}>
+          <WorkSpinner />
+          <span className="session-state--work-text">{workText}</span>
+        </span>
+      ) : (
+        <span className="session-state" data-status={session.status}>
+          {endDetail === null ? label : isPaused(session) ? `${label} · ${endDetail}` : endDetail}
+        </span>
+      )}
     </article>
   );
 }

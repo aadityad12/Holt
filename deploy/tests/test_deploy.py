@@ -7567,6 +7567,79 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         self.assertIn('"chat-start": cmd_chat_start,', source)
 
 
+class AgentctlChatWorkTest(AgentctlSessionTestCase):
+    """`chat-work` and `chat-work-stop` only relay to the chat broker (agent-chat-broker)."""
+
+    def broker(self, answer: bytes, hold: threading.Event | None = None):
+        mine, theirs = socket.socketpair()
+        self.addCleanup(mine.close)
+        heard = []
+
+        def serve() -> None:
+            with theirs:
+                heard.append(theirs.makefile("rb").readline())
+                theirs.sendall(answer)
+                if hold is not None:
+                    hold.wait(5)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+
+        @contextlib.contextmanager
+        def connected():
+            yield mine
+
+        return mock.patch.object(agentctl, "chat_socket", connected), heard
+
+    def test_stop_sends_one_checked_request_and_prints_the_answer(self) -> None:
+        for answer, printed in [(b'{"result": "stopped"}\n', "stopped\n"), (b'{"result": "gone"}\n', "gone\n")]:
+            patched, heard = self.broker(answer)
+            with patched, mock.patch.object(agentctl, "set_no_new_privs"):
+                code, out, _ = self.call(["chat-work-stop", SESSION, "123-456"], runner=None)
+            self.assertEqual((code, out), (0, printed))
+            self.assertEqual(json.loads(heard[0]), {"work": "stop", "session_id": SESSION, "id": "123-456"})
+
+    def test_stop_refuses_bad_arguments_and_answers(self) -> None:
+        with mock.patch.object(agentctl, "chat_socket") as connect:
+            for argv in ([], [SESSION], [SESSION, "0-1"], [SESSION, "1-2;id"], ["holt-x", "1-2"], [SESSION, "1-2", "x"]):
+                code, _, _ = self.call(["chat-work-stop", *argv], runner=None)
+                self.assertEqual(code, 2)
+            self.assertEqual(self.call(["chat-work", "x"], runner=None)[0], 2)
+            connect.assert_not_called()
+        patched, _ = self.broker(b'{"result": "killed everything"}\n')
+        with patched, mock.patch.object(agentctl, "set_no_new_privs"):
+            code, out, _ = self.call(["chat-work-stop", SESSION, "1-2"], runner=None)
+        self.assertEqual((code, out), (1, ""))
+
+    def test_watch_relays_the_broker_until_standard_input_closes(self) -> None:
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        patched, heard = self.broker(b'{"type":"work","chats":{}}\n', hold)
+        read_end, write_end = os.pipe()
+        out_read, out_write = os.pipe()
+        stdin = io.TextIOWrapper(os.fdopen(read_end, "rb"))
+        stdout = io.TextIOWrapper(os.fdopen(out_write, "wb"))
+        with patched, mock.patch.object(agentctl, "set_no_new_privs"), \
+                mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
+            done = []
+            thread = threading.Thread(
+                target=lambda: done.append(agentctl.main(["chat-work"], runner=None, root=self.root))
+            )
+            thread.start()
+            with os.fdopen(out_read, "rb") as relayed:
+                self.assertEqual(relayed.readline(), b'{"type":"work","chats":{}}\n')
+                # The broker is still there: only Holt going away ends the relay.
+                thread.join(0.3)
+                self.assertTrue(thread.is_alive())
+                os.close(write_end)
+                thread.join(5)
+        stdin.close()
+        stdout.close()
+        self.assertEqual(done, [0])
+        self.assertEqual(json.loads(heard[0]), {"work": "watch"})
+
+
 class ChatRunnerProvisionTest(unittest.TestCase):
     def test_installs_the_runner_root_owned_beside_agentctl(self) -> None:
         source = PROVISION.read_text()

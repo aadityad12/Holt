@@ -47,6 +47,7 @@ import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
 import { createLimitAlerts } from "./limits/alerts.js";
 import { NtfyNotifier } from "./notify/ntfy.js";
+import { ChatWork, endedNote, type WorkSpawn, type WorkStopFn } from "./chat/work.js";
 import { OwnerShellChecks } from "./owner-shell/checks.js";
 import { OwnerShellHub } from "./owner-shell/hub.js";
 import { readPublishBase } from "./publish/briefing.js";
@@ -182,6 +183,8 @@ export interface StartOptions {
   sessionRunner?: SessionRunner;
   /** Replaces the runner process of a chat session. Tests inject one. */
   chatLauncher?: ChatLauncher;
+  /** Replaces the relay and the Stop of what chats left running. Tests inject them. */
+  chatWork?: { spawn?: WorkSpawn; stop?: WorkStopFn; retryMs?: number };
   /** Compiles LaTeX. Defaults to the socket of holt-latex.socket; tests inject one. */
   latexCompiler?: LatexCompiler;
   /** Replaces the wait for an answer to a request for approval, in milliseconds. Tests only. */
@@ -620,6 +623,26 @@ export async function startServer(
       },
       logger,
     });
+    const chatWork = new ChatWork({
+      db,
+      isChat: (id) => sessions.get(id)?.kind === "chat",
+      turnStartedAt: (id) => chat.turnStartedAt(id),
+      onEnded: (ended) => {
+        try {
+          chat.note(ended.sessionId, endedNote(ended, Date.now()));
+        } catch (error) {
+          logger.warn({ err: error }, "the end of a chat's work could not be noted");
+        }
+        const session = sessions.get(ended.sessionId);
+        notifier.notifyInBackground({
+          kind: "work_ended",
+          sessionId: ended.sessionId,
+          ...(session?.key == null ? {} : { key: session.key }),
+        });
+      },
+      ...options.chatWork,
+      logger,
+    });
     const sessions: SessionManager = new SessionManager({
       db,
       runner: sessionRunner,
@@ -646,6 +669,11 @@ export async function startServer(
           sessionId: session.id,
           ...(session.key === null ? {} : { key: session.key }),
         });
+      },
+      work: {
+        list: (id) => chatWork.list(id),
+        visible: (id) => chatWork.visible(id),
+        stop: (id, workId) => chatWork.stop(id, workId),
       },
       onFinished: (session) => {
         notifier.notifyInBackground({
@@ -675,6 +703,7 @@ export async function startServer(
       audit,
       archiveDir: config.sessions.archive_dir,
       taskKinds: config.evaluations.task_kinds,
+      hasWork: (id) => chatWork.has(id),
       revokeHookToken: async (id) => {
         sessionTokens.revoke(id);
       },
@@ -779,6 +808,7 @@ export async function startServer(
     pendingTracker.start();
     runAgainTracker.start();
     stopBackground = () => {
+      chatWork.close();
       usageCollector.stop();
       sessions.stopBackground();
       approvals.close();
@@ -979,6 +1009,7 @@ export async function startServer(
         logger.warn({ err: error }, "running sessions could not be listed");
       }
       sessions.startBackground();
+      chatWork.start();
       usageCollector.start();
     }
 

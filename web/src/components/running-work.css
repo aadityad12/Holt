@@ -1,0 +1,265 @@
+/* Work a chat left running: spinner, composer strip, header state and ended note.
+   Uses only the tokens in styles/tokens.css so light and dark themes stay WCAG AA. */
+
+.work-spinner {
+  display: inline-block;
+  flex: none;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: work-spin 1s linear infinite;
+}
+
+@keyframes work-spin {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .work-spinner {
+    animation: none;
+  }
+}
+
+/* Chat header status when work runs in place of Ready ---------------------- */
+
+.chat-header-sub:has(.chat-state--work) {
+  overflow: hidden;
+}
+
+.chat-state.chat-state--work {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.work-header-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .chat-header-sub:has(.chat-state--work) .chat-key {
+    display: none;
+  }
+}
+
+/* Strip directly above the composer box ------------------------------------ */
+
+.work-strip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-bottom: 0.125rem;
+}
+
+.work-strip {
+  padding: 0.6875rem 0.875rem;
+  border-radius: var(--radius-m);
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.work-strip-top {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.work-strip-cmd {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-strip-time {
+  flex: none;
+  margin-left: auto;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.work-stop-btn {
+  flex: none;
+  min-height: 2rem;
+  padding: 0.25rem 0.6875rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.work-stop-btn:hover:not(:disabled) {
+  background: var(--surface);
+}
+
+.work-stop-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.work-bar {
+  height: 0.375rem;
+  margin: 0.5625rem 0 0.375rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--line);
+}
+
+.work-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+}
+
+.work-strip-line {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  min-width: 0;
+  margin-top: 0.375rem;
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+
+.work-bar + .work-strip-line {
+  margin-top: 0;
+}
+
+.work-strip-output {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-strip-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.work-strip-count {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.work-strip-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-xs);
+}
+
+.work-strip-confirm-text {
+  margin: 0;
+  color: var(--ink);
+}
+
+.work-strip-confirm-actions {
+  display: flex;
+  gap: 0.375rem;
+  margin-left: auto;
+}
+
+.work-confirm-stop,
+.work-confirm-cancel {
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem;
+  border-radius: var(--radius-s);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.work-confirm-stop {
+  border: 1px solid var(--red);
+  background: var(--red-bg);
+  color: var(--red);
+}
+
+.work-confirm-cancel {
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--ink);
+}
+
+.work-confirm-stop:disabled,
+.work-confirm-cancel:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.work-strip-error {
+  margin: 0.5rem 0 0;
+  color: var(--red);
+  font-size: var(--text-xs);
+}
+
+/* Ended note in the chat log ----------------------------------------------- */
+
+.work-ended-cmd {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+
+/* Work list status mark ---------------------------------------------------- */
+
+.session-state.session-state--work {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.session-state--work-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row-states {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.375rem;
+  max-width: 55%;
+}
+
+.session-row-states .session-state {
+  max-width: 100%;
+}
