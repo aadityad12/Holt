@@ -11,12 +11,14 @@
  * or a sub-agent of the repository would allow, and its answer to every request to approve.
  */
 import { spawn } from "node:child_process";
+import { isAbsolute } from "node:path";
 import { createInterface } from "node:readline";
 import {
   askGuard,
-  askReason,
+  callReason,
   cap,
   compactTail,
+  editRuns,
   effectiveLevel,
   EFFORTS,
   GRACE_MS,
@@ -67,8 +69,8 @@ export const permissionModeOf = (mode, level) =>
 
 /**
  * The claude arguments of a mode and a permission level. All of them ask the host (Holt, and
- * through it the owner's phone) for what the permission mode does not already allow. Only Full
- * access has the driver say yes by itself, and only to an ordinary command (`askReason`).
+ * through it the owner's phone) for what the permission mode does not already allow. Which of
+ * those the driver answers by itself is in `runsUnasked`.
  *
  * `run.model` and `run.effort` default to the config's. Undefined keeps what the provider's
  * arguments say, null passes no flag at all, and a value replaces the provider's.
@@ -352,6 +354,8 @@ export function createClaudeDriver(config, host, paths = {}) {
   const pending = new Map();
   /** The CLI's requests that wait for the owner or for the guard, by id. */
   const requests = new Map();
+  /** Where the CLI runs each tool call of this turn, by the call's id: a `cd` of it lasts. */
+  const folders = new Map();
   let level = effectiveLevel(config.permission, config);
   /** Whether the CLI puts every tool call to this driver; undefined until it has said so. */
   let hooked;
@@ -454,26 +458,40 @@ export function createClaudeDriver(config, host, paths = {}) {
     );
   };
 
+  /** Whether Full access has nothing to ask the owner about a request. */
+  const fullRuns = ({ tool_name: tool, input, blocked_path: held, tool_use_id: call }) =>
+    callReason(tool, input, process.cwd(), folders.get(call)) === undefined &&
+    // Claude may name the place it holds back on.
+    (typeof held !== "string" ||
+      callReason("Read", { file_path: held }, process.cwd()) === undefined);
+
+  /** Whether the level in force lets a request through without the owner. */
+  const runsUnasked = (request) => {
+    if (level === "full") return fullRuns(request);
+    const { tool_name: tool, input, tool_use_id: call } = request;
+    return (
+      level === "edit" &&
+      host.arena === undefined &&
+      tool === "Bash" &&
+      fullRuns(request) &&
+      editRuns(input?.command, process.cwd(), config.mode, folders.get(call))
+    );
+  };
+
   /** Puts a request of the CLI to the owner, or answers it when the level already does. */
   const decide = async (out) => {
     const { request, request_id: id } = out;
     requests.set(id, request);
-    if (
-      level === "full" &&
-      request.tool_name === "Bash" &&
-      // Claude names a path it holds back on: outside the folder, or one it protects.
-      request.blocked_path === undefined &&
-      askReason(request.input?.command, process.cwd()) === undefined
-    ) {
+    if (runsUnasked(request)) {
       const { ok } = await askGuard(paths.guard ?? GUARD, {
         hook_event_name: "PreToolUse",
-        tool_name: "Bash",
+        tool_name: request.tool_name,
         tool_input: request.input,
-        cwd: process.cwd(),
+        cwd: folders.get(request.tool_use_id) ?? process.cwd(),
       });
       // Withdrawn, stopped or already refused while the guard looked.
       if (requests.get(id) !== request) return;
-      if (ok && level === "full") {
+      if (ok && runsUnasked(request)) {
         requests.delete(id);
         reply(id, { behavior: "allow", updatedInput: request.input });
         return;
@@ -484,7 +502,11 @@ export function createClaudeDriver(config, host, paths = {}) {
       refuse(id, READ_ONLY);
       return;
     }
-    mapLine(out, pending, cli)?.forEach(emit);
+    const stops =
+      level === "edit" && effectiveLevel("full", config) === "full" && fullRuns(request);
+    mapLine(out, pending, cli)?.forEach((event) =>
+      emit(stops && event.type === "permission_request" ? { ...event, full_runs: true } : event),
+    );
   };
 
   /** The change is over: `ok` when the CLI now runs `next`, else it still runs `previous`. */
@@ -616,9 +638,11 @@ export function createClaudeDriver(config, host, paths = {}) {
       if (out?.type === "control_response" && answered(out.response?.request_id, out.response))
         return;
       if (out?.type === "control_request" && out.request?.subtype === "hook_callback") {
-        const { tool_name: tool, tool_input: input } = out.request.input ?? {};
+        const { tool_name: tool, tool_input: input, cwd: at } = out.request.input ?? {};
+        const call = out.request.tool_use_id ?? out.request.input?.tool_use_id;
+        if (typeof at === "string" && isAbsolute(at) && call !== undefined) folders.set(call, at);
         const why = level === "read" ? readOnlyRefusal(tool, input) : undefined;
-        const asks = level === "full" && mustAsk(tool, input, process.cwd());
+        const asks = level === "full" && mustAsk(tool, input, process.cwd(), folders.get(call));
         // No decision leaves the call to the CLI's own rules, as it was without this hook.
         const decision =
           why !== undefined
@@ -669,7 +693,10 @@ export function createClaudeDriver(config, host, paths = {}) {
         return;
       }
       if (out?.type === "control_cancel_request") requests.delete(out.request_id);
-      if (out?.type === "result") requests.clear();
+      if (out?.type === "result") {
+        requests.clear();
+        folders.clear();
+      }
       // Every turn begins with this, also one the CLI starts by itself.
       if (out?.type === "system" && out.subtype === "init") turn = true;
       const events = mapLine(out, pending, cli);

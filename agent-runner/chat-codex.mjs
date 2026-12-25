@@ -12,9 +12,10 @@
  *  - every command or edit Codex asks about goes to the same guard again and
  *    then to the owner, one request at a time, never for the whole session;
  *  - the permission level picks the sandbox of a turn (read-only or the clone) and who
- *    answers: nobody at Read only, the owner at Can edit, and at Full access this driver for
- *    an ordinary command only. Codex cannot change the sandbox of a turn that runs, so a
- *    change to or from Read only is done with the next one, and approvals change at once.
+ *    answers: nobody at Read only, and at Can edit and Full access this driver for what the level
+ *    runs unasked (`editRuns`, `callReason`) and the owner for the rest. Codex cannot change the
+ *    sandbox of a turn that runs, so a change to or from Read only is done with the next one, and
+ *    approvals change at once.
  * Anything this cannot be sure of ends in a refusal.
  */
 import { spawn } from "node:child_process";
@@ -25,7 +26,9 @@ import { createInterface } from "node:readline";
 import {
   askGuard,
   askReason,
+  callReason,
   cap,
+  editRuns,
   effectiveLevel,
   EFFORTS,
   GRACE_MS,
@@ -579,7 +582,9 @@ export function createCodexDriver(config, host, paths = {}) {
     if (level === "read") return decline(rpcId);
     let events;
     let request;
-    let ordinary = false;
+    /** Whether Can edit and Full access have nothing to ask the owner. */
+    let edit = false;
+    let full;
     if (method === "item/commandExecution/requestApproval") {
       const command = params.command;
       // Writing to a running shell and network-only grants have nothing to show the owner.
@@ -596,11 +601,12 @@ export function createCodexDriver(config, host, paths = {}) {
         ),
         command: cap(text),
       };
-      ordinary =
+      // A request for more than this one command is always the owner's to answer.
+      const plainly =
         (params.networkApprovalContext ?? null) === null &&
-        (params.additionalPermissions ?? null) === null &&
-        (relative(cwd, at) === "" || !/^\.\.(?:\/|$)/.test(relative(cwd, at))) &&
-        askReason(command, cwd) === undefined;
+        (params.additionalPermissions ?? null) === null;
+      full = plainly && askReason(command, cwd, at) === undefined;
+      edit = full && host.arena === undefined && editRuns(command, cwd, config.mode, at);
     } else {
       const item = items.get(params.itemId);
       const changes = Array.isArray(item?.changes) ? item.changes : [];
@@ -613,6 +619,11 @@ export function createCodexDriver(config, host, paths = {}) {
         tool_input: { file_path: join(isAbsolute(path) ? "/" : cwd, path) },
         cwd,
       }));
+      full =
+        (params.grantRoot ?? null) === null &&
+        events.every(
+          ({ tool_name: tool, tool_input: input }) => callReason(tool, input, cwd) === undefined,
+        );
       request = {
         tool: changes.every((c) => c?.kind?.type === "add") ? "Write" : "Edit",
         input_summary: cap(paths.map(shown).join("\n")),
@@ -633,11 +644,12 @@ export function createCodexDriver(config, host, paths = {}) {
         return;
       }
     }
-    if (ordinary && level === "full")
+    if ((full && level === "full") || (edit && level === "edit"))
       return void send({ id: rpcId, result: { decision: "accept" } });
     const id = `codex-${randomUUID()}`;
     asked.set(id, { rpcId });
-    emit({ type: "permission_request", id, ...request });
+    const stops = full && level === "edit" && effectiveLevel("full", config) === "full";
+    emit({ type: "permission_request", id, ...request, ...(stops ? { full_runs: true } : {}) });
     emit({ type: "status", state: "waiting" });
   };
 
