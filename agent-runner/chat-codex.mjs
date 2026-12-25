@@ -405,12 +405,11 @@ export function createCodexDriver(config, host, paths = {}) {
   const interrupt = (keep = false) => {
     if (turn?.id === undefined) return;
     const { id } = turn;
-    if (!keep) endCommands();
+    const end = keep ? () => undefined : endCommands;
+    end();
     rpc("turn/interrupt", { threadId, turnId: id })
       .catch(() => undefined)
-      .then(() => {
-        if (!keep) endCommands();
-      });
+      .then(end);
   };
 
   const buildInput = (text, images) => [
