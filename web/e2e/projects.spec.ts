@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { expectFits } from "./fits.js";
 
 const ID = "holt-0123abcd";
 const PROJECT = "project-0123abcd";
@@ -226,6 +227,7 @@ test("works through a project with hostile names by keyboard at 390px", async ({
     `Another chat changed this file too: docs/${HOSTILE}`,
   );
   await expectNoHorizontalScroll(page);
+  await expectFits(page);
 
   // The unsaved copy goes only after a second answer.
   await page.locator(".item-row-toggle").focus();
@@ -271,6 +273,7 @@ test("works through a project with hostile names by keyboard at 390px", async ({
     "/work/holt-aaaaaaaa/chat",
   );
   await expectNoHorizontalScroll(page);
+  await expectFits(page);
 
   await expect(page.locator("img[src='/test-image']")).toHaveCount(0);
   expect(await page.evaluate(() => Reflect.has(window, "hostile"))).toBe(false);
