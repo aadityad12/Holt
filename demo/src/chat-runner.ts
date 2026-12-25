@@ -224,7 +224,8 @@ class ScriptedProcess implements ChatProcess {
         });
       } else if ("ask" in step) {
         this.asks += 1;
-        const id = `perm_demo_${this.asks}`;
+        // Never the same twice, also when the chat is continued with a new runner.
+        const id = `perm_demo_${randomUUID()}`;
         const answer = new Promise<boolean>((resolve) => {
           this.asked.set(id, resolve);
           turn.signal.addEventListener("abort", () => resolve(false));

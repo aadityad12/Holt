@@ -66,9 +66,10 @@ const chat = z.strictObject({
   permission: z.enum(["read", "edit", "full"]).default("edit"),
   /**
    * `live` chats are started when the demo starts and are played by the scripted runner.
-   * The others ended earlier: `finished` cleanly, `failed` with an error, `stopped` by the owner.
+   * The others ended earlier: `finished` cleanly, `failed` with an error, `stopped` by the owner, or
+   * `paused` by Holt, because nobody answered a request for approval.
    */
-  state: z.enum(["live", "finished", "failed", "stopped"]),
+  state: z.enum(["live", "finished", "failed", "stopped", "paused"]),
   started: when.default("now"),
   ended: when.optional(),
   turns: z.array(turn).min(1),
