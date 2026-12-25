@@ -15,7 +15,10 @@ issues for you, is optional, and needs its own data repository if you want it
 - A **Tailscale account** (free for personal use). Your laptop and phone join the
   same tailnet. In the [Tailscale admin page](https://login.tailscale.com/admin/dns),
   turn on **MagicDNS** and **HTTPS Certificates**.
-- A **Claude** or **ChatGPT** subscription, for the agents.
+- A **Claude** or **ChatGPT** subscription, for the agents. On Ubuntu 24.04,
+  ChatGPT (Codex) chats and Arena runs are refused until you allow the sandbox
+  they need; see [troubleshooting.md](troubleshooting.md#verify-boundarysh-on-a-new-machine).
+  Claude chats work without it.
 - A keyboard and screen on the machine, or an SSH session over Tailscale. The
   firewall closes every other way in, so an SSH session over your home network
   stops working for new connections once Tailscale is up.
