@@ -53,6 +53,39 @@ jobs:
       - name: Build
         run: pnpm -r build
 
+  demo:
+    name: Demo in a browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../ms-playwright
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: ".nvmrc"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Cache the browser
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+
+      - name: Install Chromium
+        run: pnpm --filter @holt/demo exec playwright install --with-deps chromium
+
+      - name: Demo test
+        run: pnpm --filter @holt/demo e2e
+
   latex:
     name: LaTeX compiler in its sandbox
     runs-on: ubuntu-24.04

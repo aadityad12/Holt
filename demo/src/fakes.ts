@@ -1,0 +1,294 @@
+/**
+ * What stands in for everything that would leave this machine or start a process: agentctl
+ * and sudo, tmux, GitHub, ntfy, the usage reader, the scout's text checker, ownerctl and the
+ * LaTeX compiler. Each answers from the seed or says that the demo does not do it.
+ */
+import type { ChangeDetail, ChangeFile, ChangesScope, WorkspaceStatus } from "@holt/shared";
+import type { ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { latexText } from "../../server/src/applier/latex/text.js";
+import type { LatexCompiler, LatexResult } from "../../server/src/applier/latex/compiler.js";
+import { renderApplierPdf } from "../../server/src/applier/pdf.js";
+import type { WorkSpawn, WorkStopFn } from "../../server/src/chat/work.js";
+import type { FetchLike } from "../../server/src/credentials.js";
+import type { IdentityCheck } from "../../server/src/identity/identity.js";
+import type { ClonePreview, CloneInspector } from "../../server/src/publish/inspect.js";
+import type { OwnerctlRunner } from "../../server/src/publish/runner.js";
+import type { PublishServiceOptions } from "../../server/src/publish/service.js";
+import type { AvailabilityService } from "../../server/src/scout/availability.js";
+import type { SessionRunner } from "../../server/src/sessions/runner.js";
+import type { PtyFactory } from "../../server/src/terminal/pty.js";
+import type { UsageReader } from "../../server/src/usage/ingest.js";
+import type { AgentctlRunner } from "../../server/src/workspaces/agentctl.js";
+import { LOOPBACK } from "./listener.js";
+
+/** What every refused outside call says, so the screens show it. */
+export const NOTHING_SENT =
+  "Demo: nothing was sent. This copy of Holt is not connected to anything.";
+
+/** Every caller is the owner: only this machine can reach the demo's listener. */
+export const demoIdentity: IdentityCheck = {
+  check: async () => ({ ok: true, peer: LOOPBACK }),
+};
+
+/** GitHub and ntfy. Nothing leaves the machine. */
+export const refuseFetch: FetchLike = async () => {
+  throw new Error(NOTHING_SENT);
+};
+
+/** tmux, which the demo never starts: there are no terminal sessions. */
+export const demoSessionRunner: SessionRunner = {
+  start: async () => {
+    throw new Error("Demo: terminal sessions do not run here. Chats do.");
+  },
+  stop: async () => undefined,
+  list: async () => [],
+  status: async (id) => ({ name: id, state: "missing", exit_code: null }),
+  capture: async () => "",
+  exportTranscript: async () => null,
+  deleteTranscript: async () => undefined,
+};
+
+export const refusePty: PtyFactory = {
+  spawn: async () => {
+    throw new Error("Demo: there is no terminal here.");
+  },
+};
+
+const HEAD = "4f9c2d17e8a3b6051c9de2f7a8b4c3d2e1f0a9b8";
+
+/** A clone with a fix branch on it, as `agentctl workspace-status` reports one. */
+export function cloneStatus(repo: string): WorkspaceStatus & { dirty_paths: string[] } {
+  return {
+    exists: true,
+    dir_name: repo.replace("/", "__"),
+    origin_url: `https://github.com/${repo}`,
+    branch: "main",
+    dirty: false,
+    unpushed_branches: [],
+    head: HEAD,
+    branch_heads: { main: HEAD },
+    porcelain_sha256: "0".repeat(64),
+    default_branch: "main",
+    size_kb: 4812,
+    dirty_paths: [],
+  };
+}
+
+/** The clones and folders: every one is there and clean, and nothing is ever cloned. */
+export function createDemoAgentctl(): AgentctlRunner {
+  const copies = new Map<string, string>();
+  return {
+    deleteScratch: async () => "deleted",
+    deleteAttachments: async () => "deleted",
+    putAttachment: async () => "stored",
+    getAttachment: async () => undefined,
+    clone: async () => "exists",
+    cloneCopy: async (repo, copyId) => {
+      copies.set(copyId, repo);
+      return "exists";
+    },
+    createFolder: async () => undefined,
+    removeFolder: async (target) => {
+      copies.delete(target);
+      return "deleted";
+    },
+    workspaceStatus: async (target) => {
+      const repo = copies.get(target);
+      if (repo !== undefined) return { ...cloneStatus(repo), dir_name: target };
+      return cloneStatus(target.includes("/") ? target : `local/${target}`);
+    },
+    switchDefault: async () => undefined,
+  };
+}
+
+export const emptyUsageReader: UsageReader = {
+  readUsage: async () => ({
+    records: [],
+    cursor: "",
+    skipped_unparsed: 0,
+    skipped_unknown_shape: 0,
+  }),
+};
+
+/** One file of the Changes view, as the seed has it. */
+export interface SeedChange {
+  path: string;
+  status: ChangeFile["status"];
+  /** The unified diff of the file. */
+  patch: string;
+  /** The whole file after the change. */
+  text: string;
+}
+
+const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
+
+function counts(patch: string): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) added += 1;
+    if (line.startsWith("-") && !line.startsWith("---")) removed += 1;
+  }
+  return { added, removed };
+}
+
+/** `agentctl changes`, from the seed's diffs of each folder. */
+export function demoChangesInspector(changesOf: (dir: string) => readonly SeedChange[]) {
+  return async (
+    dir: string,
+    _scope: ChangesScope,
+    selection?: { id: string; view: "diff" | "whole" },
+  ) => {
+    const files = changesOf(dir);
+    if (files.length === 0) return { state: "ok" as const, files: [] };
+    if (selection === undefined) {
+      return {
+        state: "ok" as const,
+        files: files.map((file): ChangeFile => ({
+          id: sha256(`${dir}\0${file.path}`),
+          version: sha256(file.patch),
+          path: file.path,
+          old_path: null,
+          status: file.status,
+          ...counts(file.patch),
+          binary: false,
+          link: false,
+          submodule: false,
+        })),
+      };
+    }
+    const file = files.find((entry) => sha256(`${dir}\0${entry.path}`) === selection.id);
+    if (file === undefined) return { state: "file_missing" as const };
+    const detail: ChangeDetail = {
+      state: "ok",
+      version: sha256(file.patch),
+      patch: file.patch,
+      text: selection.view === "whole" ? file.text : null,
+    };
+    return detail;
+  };
+}
+
+/** `agentctl publish-preview`: the seed's commits on a fix branch, not pushed yet. */
+export function demoCloneInspector(
+  previewOf: (dir: string) => Omit<ClonePreview, "head"> | undefined,
+): CloneInspector {
+  return {
+    preview: async (dir) => {
+      const preview = previewOf(dir);
+      if (preview === undefined) throw new Error("Demo: this folder has no fix branch.");
+      return { ...preview, head: HEAD };
+    },
+    record: async () => undefined,
+  };
+}
+
+/** `ownerctl publish`: it says no, so Publish shows that nothing was sent. */
+export const demoOwnerctl: OwnerctlRunner = async () =>
+  JSON.stringify({ ok: false, reason: NOTHING_SENT, pushed: false, problems: [], findings: [] });
+
+/** The scout's checker and the git-trap audit: a clean clone and fine text. */
+export const demoPublishChecks: Pick<PublishServiceOptions, "auditClone" | "checkText"> = {
+  auditClone: async () =>
+    ({ findings: [] }) as unknown as Awaited<
+      ReturnType<NonNullable<PublishServiceOptions["auditClone"]>>
+    >,
+  checkText: async () => ({ ok: true, problems: [] }),
+};
+
+/** Whether a pick's issue is still free, as the seed says. */
+export function demoAvailability(
+  stateOf: (key: string) => { state: "free" | "maybe" | "taken"; reason: string } | undefined,
+  checkedAt: string,
+): AvailabilityService {
+  return {
+    check: async (keys) =>
+      keys.map((key) => ({
+        key,
+        ...(stateOf(key) ?? { state: "free" as const, reason: "Open, and nobody is on it." }),
+        url: null,
+        checked_at: checkedAt,
+      })),
+    note: () => undefined,
+  };
+}
+
+/**
+ * LaTeX without TeX: the document's text, set as a plain PDF. The real compiler runs in its
+ * own sandbox, which a demo does not have.
+ */
+export const demoLatex: LatexCompiler = {
+  async compile(source, options = {}): Promise<LatexResult> {
+    options.signal?.throwIfAborted();
+    const title = /\\begin\{letter\}|Dear /.test(source) ? "Cover letter" : "Resume";
+    const text = latexText(source)
+      .split("\n")
+      .map((line) => line.trim())
+      .join("\n");
+    const pdf = await renderApplierPdf(text, title);
+    return { ok: true, pdf, pages: 1, synctex: null };
+  },
+};
+
+export interface DemoWorkEntry {
+  id: string;
+  started: number;
+  command: string;
+  line: string | null;
+}
+
+export interface DemoChatWork {
+  chatWork: { spawn: WorkSpawn; stop: WorkStopFn };
+  /** Replaces what the relay reports as running and waits for ChatWork to read it. */
+  set(entries: Record<string, readonly DemoWorkEntry[]>): Promise<void>;
+}
+
+const flushStream = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+/**
+ * Scripted `agentctl chat-work` relay and Stop. Starts with an empty snapshot so ChatWork marks
+ * the relay live; Stop removes an entry and pushes again so Holt writes its real ended note
+ * without signalling any real process.
+ */
+export function demoChatWork(): DemoChatWork {
+  let chats: Record<string, DemoWorkEntry[]> = {};
+  let relay:
+    (EventEmitter & { stdout: PassThrough; stdin: PassThrough; kill(): boolean }) | undefined;
+  const push = () => {
+    relay?.stdout.write(`${JSON.stringify({ type: "work", chats })}\n`);
+  };
+  return {
+    chatWork: {
+      spawn: () => {
+        const fake = Object.assign(new EventEmitter(), {
+          stdout: new PassThrough(),
+          stdin: new PassThrough(),
+          kill: () => true,
+        });
+        relay = fake;
+        queueMicrotask(push);
+        return fake as unknown as ChildProcess;
+      },
+      stop: async (sessionId, workId) => {
+        const list = chats[sessionId];
+        if (list === undefined) return "gone";
+        const next = list.filter((entry) => entry.id !== workId);
+        if (next.length === list.length) return "gone";
+        chats = { ...chats };
+        if (next.length === 0) delete chats[sessionId];
+        else chats[sessionId] = next;
+        push();
+        await flushStream();
+        return "stopped";
+      },
+    },
+    async set(entries) {
+      chats = Object.fromEntries(Object.entries(entries).map(([id, list]) => [id, [...list]]));
+      push();
+      await flushStream();
+    },
+  };
+}

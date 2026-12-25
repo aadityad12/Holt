@@ -90,6 +90,7 @@ export interface AppProps {
   pendingKeys?: ReadonlySet<string>;
   updateAvailable?: boolean;
   onApplyUpdate?: () => void;
+  banner?: ReactNode;
 }
 
 const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[] = [
@@ -678,6 +679,7 @@ function AppShell({
   pendingKeys,
   updateAvailable = false,
   onApplyUpdate,
+  banner,
 }: Omit<AppProps, "initialEntries">) {
   const { pathname, hash } = useLocation();
   const { preference, setPreference } = useTheme();
@@ -1073,6 +1075,7 @@ function AppShell({
 
   return (
     <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
+      {banner}
       <header className="topbar">
         <Link to="/" className="topbar-brand">
           <span>Holt</span>

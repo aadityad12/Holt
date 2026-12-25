@@ -1,0 +1,53 @@
+# Arena: two setups, made through Holt's own POST /api/arena/recipes, and one
+# match between them that finished earlier in the week, on a task from the
+# repository's arena/tasks. Runs are listed in the order they ran.
+
+task = "s-log-rollup"
+started = "2d 5h"
+
+[[setup]]
+id = "opus-high"
+name = "Opus 5.5, high effort"
+tool = "claude"
+model = "claude-opus-5-5"
+effort = "high"
+provider_account = "claude"
+
+[[setup]]
+id = "astra-medium"
+name = "GPT-6.3 Astra, medium effort"
+tool = "codex"
+model = "gpt-6.3-astra"
+effort = "medium"
+provider_account = "codex"
+
+# passed: the hidden tests passed. minutes: how long the run took.
+[[run]]
+setup = "opus-high"
+passed = true
+minutes = 6.5
+
+[[run]]
+setup = "astra-medium"
+passed = true
+minutes = 4.2
+
+[[run]]
+setup = "opus-high"
+passed = true
+minutes = 7.1
+
+[[run]]
+setup = "astra-medium"
+passed = false
+minutes = 5.0
+
+[[run]]
+setup = "opus-high"
+passed = true
+minutes = 5.8
+
+[[run]]
+setup = "astra-medium"
+passed = true
+minutes = 4.6

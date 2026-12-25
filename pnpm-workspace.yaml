@@ -4,6 +4,7 @@ packages:
   - "server"
   - "web"
   - "bench"
+  - "demo"
 
 onlyBuiltDependencies:
   - node-pty

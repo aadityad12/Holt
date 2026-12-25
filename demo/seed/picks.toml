@@ -1,0 +1,319 @@
+# Scout: the picks it found, as its `dashboard.json` would have them, and the
+# briefing folder of each. Holt reads this file the way it reads a synced one.
+#
+# A string that starts with "@" is a time relative to the start: "@2d 3h" is two
+# days and three hours ago, "@in 2d" two days from now. Everything else in a pick
+# is passed on as it is: the scout's fields are loose.
+#
+# In a pick, two tables are the demo's and do not go into the dashboard:
+#   [….availability]  whether the issue is still free (free, maybe or taken)
+#   [….files]         the briefing folder: pr.json, draft.patch, post.md
+
+[dashboard]
+generated_at = "@47m"
+login = "robinvale-dev"
+to_do = 4
+note = "Four picks are ready. Two need you: a pair pick and a pull request waiting on a review reply."
+
+[dashboard.limits]
+featured = 3
+summary = 200
+
+[dashboard.run_again]
+daily_cap = 2
+cooldown_minutes = 60
+
+[dashboard.portfolio]
+merged_prs = 7
+open_prs = 2
+
+[[dashboard.portfolio.projects]]
+repo = "lumenfield/tilecraft"
+merged = 3
+open = 1
+
+[[dashboard.portfolio.projects]]
+repo = "saltmarsh-dev/ferry"
+merged = 2
+open = 0
+
+[[dashboard.portfolio.projects]]
+repo = "otterpoint/tidecal"
+merged = 1
+open = 1
+
+[[dashboard.portfolio.projects]]
+repo = "fernbyte/quillmark"
+merged = 1
+open = 0
+
+[[dashboard.projects.repos]]
+repo = "lumenfield/tilecraft"
+ai_mode = "draft"
+
+[[dashboard.projects.repos]]
+repo = "saltmarsh-dev/ferry"
+ai_mode = "draft"
+
+[[dashboard.projects.repos]]
+repo = "mossgrove/rivulet"
+ai_mode = "own"
+
+[[dashboard.in_flight]]
+kind = "open_pr"
+key = "lumenfield/tilecraft#398"
+repo = "lumenfield/tilecraft"
+number = 401
+title = "Serve tiles with a strong ETag"
+status = "waiting_on_you"
+note = "A maintainer asked for a test with a proxy in front."
+updated_at = "@5h"
+
+[[dashboard.in_flight]]
+kind = "open_pr"
+key = "otterpoint/tidecal#79"
+repo = "otterpoint/tidecal"
+number = 82
+title = "Keep RRULE UNTIL in UTC"
+status = "pr_open"
+note = "CI passed. Waiting for review."
+updated_at = "@1d 2h"
+
+[[dashboard.log.runs]]
+at = "@47m"
+kind = "nightly"
+summary = "Looked at 312 issues in 41 projects; 4 new picks."
+
+[[dashboard.log.runs]]
+at = "@1d 47m"
+kind = "nightly"
+summary = "Looked at 298 issues in 41 projects; 2 new picks."
+
+[[dashboard.log.actions]]
+at = "@3h 12m"
+action = "pair"
+key = "otterpoint/tidecal#84"
+result = "ok"
+
+[[dashboard.log.actions]]
+at = "@1d 4h"
+action = "later"
+key = "otterpoint/tidecal#91"
+result = "ok"
+
+[[dashboard.log.actions]]
+at = "@2d 6h"
+action = "skip"
+key = "brambleworks/lanternkit#1188"
+result = "ok"
+
+# --- Ready ---------------------------------------------------------------------
+
+[[group]]
+id = "ready"
+label = "Ready"
+
+[[group.items]]
+key = "lumenfield/tilecraft#412"
+slug = "lumenfield__tilecraft__412"
+repo = "lumenfield/tilecraft"
+headline = "Tiles at the antimeridian render with a seam"
+status = "ready"
+suggested_at = "@47m"
+project_intro = "tilecraft serves vector map tiles from PostGIS. Small, well tested, fast reviews."
+
+[group.items.field]
+label = "Maps and geodata"
+why = "Three of your merged pull requests are in this area."
+
+[group.items.briefing]
+summary = "At longitude ±180 the clip box is computed in Web Mercator after wrapping, so features that cross the line lose a one-pixel strip on each side."
+why = "You know the clipping code from your last two pull requests, and the maintainer labelled it `good first fix`."
+plan_steps = [
+  "Clip in tile space before wrapping longitudes, in `src/encode/clip.ts`.",
+  "Add a fixture with a polygon that crosses 180° and compare against the expected tile.",
+  "Run `pnpm test` and the visual check in `test/visual`.",
+]
+mode = "draft"
+difficulty = "medium"
+time_estimate = "2 to 3 hours"
+ai_disclosure = "This change was drafted with an AI assistant and reviewed by me."
+code_locations = ["src/encode/clip.ts:31", "src/encode/wrap.ts:12"]
+
+[group.items.briefing.tests]
+command = "pnpm test"
+
+[group.items.availability]
+state = "free"
+reason = "Open, with no pull request and nobody assigned."
+
+[group.items.files.pr]
+title = "Clip before wrapping at the antimeridian"
+body = """
+Features that cross ±180° lost a strip of pixels at the tile edge, because the clip box was computed after the longitudes were wrapped.
+
+This clips in tile space first. A new fixture covers a polygon across the line.
+
+Fixes #412.
+
+This change was drafted with an AI assistant and reviewed by me."""
+disclosure = "This change was drafted with an AI assistant and reviewed by me."
+
+[[group.items]]
+key = "otterpoint/tidecal#88"
+slug = "otterpoint__tidecal__88"
+repo = "otterpoint/tidecal"
+headline = "Recurring events skip the day after a DST change"
+status = "suggested"
+suggested_at = "@47m"
+project_intro = "tidecal syncs calendars between CalDAV servers and plain ICS files."
+
+[group.items.briefing]
+summary = "A weekly event at 00:30 is expanded in UTC, so after the clocks change it lands on the previous day and the next one is skipped."
+why = "Small, and the reporter attached a failing ICS file."
+plan_steps = [
+  "Expand recurrences in the event's own time zone in `src/rrule/expand.ts`.",
+  "Turn the reporter's file into a test.",
+]
+mode = "draft"
+difficulty = "easy"
+time_estimate = "about an hour"
+
+[group.items.availability]
+state = "free"
+reason = "Open, with no pull request and nobody assigned."
+
+[[group.items]]
+key = "brambleworks/lanternkit#1203"
+slug = "brambleworks__lanternkit__1203"
+repo = "brambleworks/lanternkit"
+headline = "Nested dialogs trap focus twice"
+status = "suggested"
+suggested_at = "@1d 47m"
+project_intro = "lanternkit is a React component library with a strong accessibility test suite."
+
+[group.items.field]
+label = "Accessibility"
+why = "You reviewed focus handling in two other projects."
+
+[group.items.briefing]
+summary = "Opening a dialog from inside a dialog adds a second focus trap; Escape then closes both."
+why = "The maintainers asked for help on accessibility issues in their last release notes."
+mode = "pair"
+difficulty = "medium"
+time_estimate = "2 hours"
+fix_plan = ["Keep a stack of open dialogs in `FocusScope`.", "Only the top dialog traps focus and handles Escape."]
+explain_questions = ["Why does `inert` on the outer dialog not cover this?", "What happens to focus when the inner dialog closes?"]
+
+[group.items.availability]
+state = "maybe"
+reason = "A pull request that mentions this issue was opened 2 days ago, as a draft."
+
+[[group.items]]
+key = "fernbyte/quillmark#57"
+slug = "fernbyte__quillmark__57"
+repo = "fernbyte/quillmark"
+headline = "Add a rule for headings that skip a level"
+status = "suggested"
+suggested_at = "@2d 47m"
+project_intro = "quillmark is a fast Markdown linter written in Rust."
+
+[group.items.briefing]
+summary = "A new rule `heading-increment` that reports `###` straight after `#`."
+mode = "draft"
+difficulty = "easy"
+time_estimate = "45 minutes"
+
+[group.items.availability]
+state = "taken"
+reason = "Somebody said on the issue that they are working on it, 1 day ago."
+
+# --- Pairing: picks that are taken and being worked on ------------------------
+
+[[group]]
+id = "pairing"
+label = "Pairing"
+
+[[group.items]]
+key = "otterpoint/tidecal#84"
+slug = "otterpoint__tidecal__84"
+repo = "otterpoint/tidecal"
+headline = "ICS export drops the time zone of all-day events"
+status = "claimed"
+suggested_at = "@1d 47m"
+claimed_at = "@3h 12m"
+project_intro = "tidecal syncs calendars between CalDAV servers and plain ICS files."
+
+[group.items.briefing]
+summary = "All-day events are written as `DTSTART:20270114` without `VALUE=DATE`, so some clients show them at midnight UTC."
+why = "A one-file fix with a clear test; the maintainer replied within a day last time."
+plan_steps = [
+  "Write `DTSTART;VALUE=DATE:` for all-day events in `src/ics/write.ts`.",
+  "Add a round-trip test with an all-day event.",
+]
+mode = "draft"
+difficulty = "easy"
+time_estimate = "about an hour"
+ai_disclosure = "This change was drafted with an AI assistant and reviewed by me."
+
+[group.items.briefing.tests]
+command = "npm test"
+
+[group.items.availability]
+state = "free"
+reason = "You are assigned. No other pull request."
+
+[group.items.files.pr]
+title = "Write VALUE=DATE for all-day events"
+body = """
+All-day events were exported as `DTSTART:20270114`, which some clients read as midnight UTC. They are now written as `DTSTART;VALUE=DATE:20270114`, and `DTEND` the same way.
+
+A round-trip test reads an all-day event, writes it and reads it again.
+
+Fixes #84.
+
+This change was drafted with an AI assistant and reviewed by me."""
+disclosure = "This change was drafted with an AI assistant and reviewed by me."
+
+# --- Briefings: picks to read up on ------------------------------------------
+
+[[group]]
+id = "briefings"
+label = "Briefings"
+
+[[group.items]]
+key = "mossgrove/rivulet#19"
+slug = "mossgrove__rivulet__19"
+repo = "mossgrove/rivulet"
+headline = "Document what --dry-run prints"
+status = "suggested"
+suggested_at = "@3d 47m"
+project_intro = "rivulet copies files between buckets. Its contributing guide asks for no AI-written code or text."
+
+[group.items.briefing]
+summary = "The README says `--dry-run` exists but not what it shows, and two issues asked."
+mode = "own"
+difficulty = "easy"
+time_estimate = "30 minutes"
+ai_posts_forbidden = true
+comment_facts = ["`--dry-run` prints one line per object: action, source, destination, size.", "It exits 0 even when an object would fail."]
+
+# --- Snoozed -------------------------------------------------------------------
+
+[[group]]
+id = "snoozed"
+label = "Snoozed"
+
+[[group.items]]
+key = "otterpoint/tidecal#91"
+slug = "otterpoint__tidecal__91"
+repo = "otterpoint/tidecal"
+headline = "CalDAV sync retries forever on a 412"
+status = "snoozed"
+snoozed_until = "@in 2d"
+suggested_at = "@4d 47m"
+
+[group.items.briefing]
+mode = "draft"
+difficulty = "medium"
+time_estimate = "2 hours"

@@ -1,0 +1,124 @@
+# What the model "answers" when Holt runs a private document task: the Applier's
+# dealbreaker check, fit score and drafts, and the Inbox's summaries. Holt reads
+# these answers as it reads a real model's, so they go through its own checks.
+# Nothing here calls a model.
+#
+# In the Applier answers, {company} and {role} are the role's own.
+
+[check]
+# A posting that names one of these words gets a dealbreaker for that fact.
+dealbreaker_words = ["security clearance"]
+
+# The fit score: one list per company, by its name. A proof counts only when it is
+# copied exactly from About me (seed/applier.toml).
+[[fit]]
+company = "Harbourline"
+requirements = [
+  { text = "2+ years building backend services in TypeScript or Go", kind = "must", mark = "met", proof = "Backend engineer, Brightwell Logistics" },
+  { text = "Experience with PostgreSQL", kind = "must", mark = "met", proof = "PostgreSQL, Redis" },
+  { text = "Experience running production services on call", kind = "must", mark = "met", proof = "Run the on-call rotation for three services." },
+  { text = "Kubernetes", kind = "nice", mark = "met", proof = "Docker, Kubernetes, AWS" },
+  { text = "Payments or ledgers", kind = "nice", mark = "missing", proof = "" },
+]
+
+[[fit]]
+company = "Quillfeather"
+requirements = [
+  { text = "Strong TypeScript", kind = "must", mark = "met", proof = "TypeScript, Go, SQL" },
+  { text = "You have contributed to open source", kind = "must", mark = "met", proof = "Seven merged pull requests in map tiles, calendars and HTTP clients" },
+  { text = "Experience with CI systems such as GitHub Actions", kind = "must", mark = "partly", proof = "" },
+  { text = "Go", kind = "nice", mark = "met", proof = "Built the image resizing service in Go" },
+  { text = "Rust", kind = "nice", mark = "missing", proof = "" },
+]
+
+[[fit]]
+company = "Tern Analytics"
+requirements = [
+  { text = "Go or Java", kind = "must", mark = "met", proof = "Built the image resizing service in Go" },
+  { text = "Docker and Kubernetes", kind = "must", mark = "met", proof = "Docker, Kubernetes, AWS" },
+  { text = "AWS", kind = "must", mark = "met", proof = "Docker, Kubernetes, AWS" },
+  { text = "Prometheus", kind = "nice", mark = "met", proof = "Kubernetes, AWS, Prometheus" },
+]
+
+[draft]
+choices = [
+  { document = "resume", item = "Brightwell Logistics queue", reason = "The posting asks for retry logic, and this is the closest work." },
+  { document = "cover_letter", item = "Open-source pull requests", reason = "Shows work in public code that a reviewer can read." },
+]
+resume = '''
+\cvHeader{Robin Vale}{\href{mailto:robin@example.com}{robin@example.com} $|$
+  \href{https://code.example.com/robinvale-dev}{code.example.com/robinvale-dev}}
+
+\section{Experience}
+\cvEntry{Backend Engineer}{Jul 2025 -- now}{Brightwell Logistics}{Remote}
+\begin{itemize}
+  \item Moved the parcel tracking API from a cron job to a queue with retries; late updates fell from 4\% to 0.3\%.
+  \item Run the on-call rotation for three services.
+\end{itemize}
+
+\cvEntry{Intern}{Summer 2024}{Copperleaf Studio}{Remote}
+\begin{itemize}
+  \item Built the image resizing service in Go that now serves 2 million images a day.
+\end{itemize}
+
+\section{Open source}
+\cvProject{Map tiles, calendars, HTTP clients}{TypeScript}{2026}
+\begin{itemize}
+  \item Seven merged pull requests in lumenfield/tilecraft, otterpoint/tidecal and saltmarsh-dev/ferry.
+\end{itemize}
+
+\section{Education}
+\cvEntry{BSc in Computer Science}{2021 -- 2025}{Northgate University}{}
+
+\section{Skills}
+\cvSkill{Languages}{TypeScript, Go, SQL}
+\cvSkill{Tools}{PostgreSQL, Redis, Docker, Kubernetes, AWS, Prometheus}
+'''
+cover_letter = '''
+\letterHead{Robin Vale}{\href{mailto:robin@example.com}{robin@example.com}}
+\letterTo{{company}}{{role}}
+
+Dear hiring team,
+
+At Brightwell Logistics I moved our parcel tracking API from a cron job to a queue with
+retries, and late updates fell from 4\% to 0.3\%. I also run the on-call rotation for three
+services, so I care about what happens after the code ships.
+
+Outside work I have seven merged pull requests in open-source map, calendar and HTTP
+projects. I would like to bring the same care to {company}.
+
+Sincerely,
+
+Robin Vale
+'''
+
+# The Inbox's summaries: the first whose words are in the saved text.
+[[inbox]]
+match = ["tile", "vector"]
+title = "Vector tiles at scale, a talk"
+summary = "A 30-minute talk on serving vector tiles from object storage, with numbers on cache hit rates."
+action = "paper"
+
+[[inbox]]
+match = ["posting", "hiring", "engineer"]
+title = "Backend role at Saltmarsh Signals"
+summary = "A remote backend role on buoy telemetry, TypeScript and PostgreSQL. Posted this week."
+action = "apply"
+
+[[inbox]]
+match = ["checklist", "weekly review"]
+title = "Weekly review as a checklist"
+summary = "An idea: keep the weekly review as a checklist file in the Kitchen inventory project."
+action = "idea"
+
+[[inbox]]
+match = ["streaming", "request bodies"]
+title = "ferry notes on streaming bodies"
+summary = "The maintainers' notes on chunked uploads: which servers accept them, and the open questions."
+action = "paper"
+
+[[inbox]]
+match = []
+title = "A note to look at later"
+summary = "Demo: a scripted summary. No model read this."
+action = "chat"

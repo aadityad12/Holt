@@ -1,0 +1,35 @@
+# History: sessions that were cleaned up earlier, with what came of them.
+# A pick's session names its `pick`; any other chat has a `title`.
+# tests: passed, failed, not_run or unknown.
+
+[[entry]]
+pick = "otterpoint/tidecal#79"
+provider = "claude"
+started = "1d 9h"
+ended = "1d 8h 12m"
+outcome = "Pull request #82 opened. CI passed."
+tests = "passed"
+
+[[entry]]
+pick = "lumenfield/tilecraft#398"
+provider = "claude"
+started = "2d 7h"
+ended = "2d 6h 5m"
+outcome = "Pull request #401 opened. The maintainer asked for a proxy test."
+tests = "passed"
+
+[[entry]]
+title = "Compare two Postgres backup tools"
+provider = "codex"
+started = "4d 3h"
+ended = "4d 2h 40m"
+outcome = "Answered. Nothing was changed."
+tests = "not_run"
+
+[[entry]]
+pick = "saltmarsh-dev/ferry#141"
+provider = "claude"
+started = "5d 6h"
+ended = "5d 4h 50m"
+outcome = "Stopped: the fix needed a change to the public API. Left a comment instead."
+tests = "failed"

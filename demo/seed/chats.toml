@@ -1,0 +1,766 @@
+# Chats. A `live` chat is started through Holt's own route when the demo starts,
+# and the scripted runner plays its first turn: it ends `busy` (still working),
+# at an `ask` (waiting for approval), or idle. The other states are chats that
+# ended earlier in the week, written with everything that was said in them.
+#
+# Steps of a turn:
+#   say   = "text"                              the agent writes
+#   think = "text"                              a summary of its thinking
+#   tool  = "Name", input = "...", output = ""  it runs a tool (diff = "..." for an edit)
+#   ask   = "Name", input = "...", command = "" it asks before it runs this
+#   busy  = true                                it is still at work
+#   fail  = "text"                              the agent stopped with this error
+
+# --- Going on now --------------------------------------------------------------
+
+[[chat]]
+title = "Keep hot tiles in the cache"
+project = "tilecraft"
+model = "claude-opus-5-5"
+effort = "high"
+state = "live"
+started = "14m"
+
+[[chat.turns]]
+user = "The tile cache keeps throwing out the tiles everyone asks for. Can you make it a real LRU, and add a test that shows the busy tiles stay?"
+
+[[chat.turns.steps]]
+think = "The cache is a Map, which keeps insertion order. If a hit never moves the entry, eviction drops the oldest insert, not the least recently used. Check how get() and set() touch the map."
+
+[[chat.turns.steps]]
+tool = "Read"
+input = "src/cache/tile-cache.ts"
+output = "118 lines"
+
+[[chat.turns.steps]]
+tool = "Grep"
+input = "evict|maxBytes in src/"
+output = """
+src/cache/tile-cache.ts:41:  private evict(): void {
+src/cache/tile-cache.ts:58:    while (this.bytes > this.maxBytes) this.evict();
+src/server/routes.ts:22:  const cache = new TileCache({ maxBytes: config.cacheBytes });"""
+
+[[chat.turns.steps]]
+say = """
+Found it. `get()` returns the tile without touching its place in the `Map`, so `evict()` always drops the tile that was **inserted** first, however often it is read. On a busy map that is exactly the zoom-12 tiles everyone loads.
+
+The fix is small: on a hit, delete the key and set it again so it moves to the end. Then the first key really is the least recently used."""
+
+[[chat.turns.steps]]
+tool = "Edit"
+input = "src/cache/tile-cache.ts"
+output = "Updated src/cache/tile-cache.ts"
+diff = """
+@@ -27,9 +27,13 @@ export class TileCache {
+   get(key: TileKey): Tile | undefined {
+-    return this.tiles.get(key);
++    const tile = this.tiles.get(key);
++    if (tile === undefined) return undefined;
++    // A Map keeps insertion order: moving a hit to the end makes the first key the coldest.
++    this.tiles.delete(key);
++    this.tiles.set(key, tile);
++    return tile;
+   }"""
+
+[[chat.turns.steps]]
+tool = "Write"
+input = "test/cache/tile-cache.test.ts"
+output = "Created test/cache/tile-cache.test.ts (41 lines)"
+
+[[chat.turns.steps]]
+tool = "Bash"
+input = "pnpm vitest run test/cache"
+output = """
+ ✓ test/cache/tile-cache.test.ts (4 tests) 12ms
+ ✓ test/cache/byte-budget.test.ts (3 tests) 8ms
+
+ Test Files  2 passed (2)
+      Tests  7 passed (7)"""
+
+[[chat.turns.steps]]
+say = "The new test passes: a tile read every second survives while 500 cold tiles go through. Next I am checking that the byte budget still holds when a hit replaces a tile of another size."
+
+[[chat.turns.steps]]
+tool = "Read"
+input = "src/cache/byte-budget.ts"
+output = "64 lines"
+
+[[chat.turns.steps]]
+busy = true
+
+[[chat.changes]]
+path = "src/cache/tile-cache.ts"
+patch = """
+diff --git a/src/cache/tile-cache.ts b/src/cache/tile-cache.ts
+--- a/src/cache/tile-cache.ts
++++ b/src/cache/tile-cache.ts
+@@ -27,9 +27,13 @@ export class TileCache {
+   get(key: TileKey): Tile | undefined {
+-    return this.tiles.get(key);
++    const tile = this.tiles.get(key);
++    if (tile === undefined) return undefined;
++    // A Map keeps insertion order: moving a hit to the end makes the first key the coldest.
++    this.tiles.delete(key);
++    this.tiles.set(key, tile);
++    return tile;
+   }
+
+   set(key: TileKey, tile: Tile): void {
+@@ -38,7 +42,8 @@ export class TileCache {
+   }
+
+   private evict(): void {
+-    const [key, tile] = this.tiles.entries().next().value;
++    const first = this.tiles.entries().next();
++    if (first.done) return;
++    const [key, tile] = first.value;
+     this.tiles.delete(key);
+     this.bytes -= tile.data.byteLength;
+   }
+"""
+text = """
+import type { Tile, TileKey } from "./types.js";
+
+export interface TileCacheOptions {
+  /** The most bytes of tile data kept in memory. */
+  maxBytes: number;
+}
+
+/** Recently used tiles, up to a byte budget. The least recently used go first. */
+export class TileCache {
+  private readonly tiles = new Map<TileKey, Tile>();
+  private bytes = 0;
+  private readonly maxBytes: number;
+
+  constructor(options: TileCacheOptions) {
+    this.maxBytes = options.maxBytes;
+  }
+
+  get size(): number {
+    return this.tiles.size;
+  }
+
+  get usedBytes(): number {
+    return this.bytes;
+  }
+
+  get(key: TileKey): Tile | undefined {
+    const tile = this.tiles.get(key);
+    if (tile === undefined) return undefined;
+    // A Map keeps insertion order: moving a hit to the end makes the first key the coldest.
+    this.tiles.delete(key);
+    this.tiles.set(key, tile);
+    return tile;
+  }
+
+  set(key: TileKey, tile: Tile): void {
+    const old = this.tiles.get(key);
+    if (old !== undefined) this.bytes -= old.data.byteLength;
+    this.tiles.set(key, tile);
+    this.bytes += tile.data.byteLength;
+    while (this.bytes > this.maxBytes) this.evict();
+  }
+
+  private evict(): void {
+    const first = this.tiles.entries().next();
+    if (first.done) return;
+    const [key, tile] = first.value;
+    this.tiles.delete(key);
+    this.bytes -= tile.data.byteLength;
+  }
+}
+"""
+
+[[chat.changes]]
+path = "test/cache/tile-cache.test.ts"
+status = "A"
+patch = """
+diff --git a/test/cache/tile-cache.test.ts b/test/cache/tile-cache.test.ts
+new file mode 100644
+--- /dev/null
++++ b/test/cache/tile-cache.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from "vitest";
++import { TileCache } from "../../src/cache/tile-cache.js";
++import { tile } from "../helpers/tiles.js";
++
++describe("TileCache", () => {
++  it("keeps a tile that is read often while cold tiles go through", () => {
++    const cache = new TileCache({ maxBytes: 64 * 1024 });
++    cache.set("12/2048/1361", tile(1024));
++    for (let n = 0; n < 500; n += 1) {
++      cache.set(`14/${n}/0`, tile(1024));
++      expect(cache.get("12/2048/1361")).toBeDefined();
++    }
++    expect(cache.usedBytes).toBeLessThanOrEqual(64 * 1024);
++  });
++
++  it("drops the least recently used tile first", () => {
++    const cache = new TileCache({ maxBytes: 3 * 1024 });
++    cache.set("a", tile(1024));
++    cache.set("b", tile(1024));
++    cache.set("c", tile(1024));
++    cache.get("a");
++    cache.set("d", tile(1024));
++    expect(cache.get("b")).toBeUndefined();
++  });
++});
+"""
+text = """
+import { describe, expect, it } from "vitest";
+import { TileCache } from "../../src/cache/tile-cache.js";
+import { tile } from "../helpers/tiles.js";
+
+describe("TileCache", () => {
+  it("keeps a tile that is read often while cold tiles go through", () => {
+    const cache = new TileCache({ maxBytes: 64 * 1024 });
+    cache.set("12/2048/1361", tile(1024));
+    for (let n = 0; n < 500; n += 1) {
+      cache.set(`14/${n}/0`, tile(1024));
+      expect(cache.get("12/2048/1361")).toBeDefined();
+    }
+    expect(cache.usedBytes).toBeLessThanOrEqual(64 * 1024);
+  });
+
+  it("drops the least recently used tile first", () => {
+    const cache = new TileCache({ maxBytes: 3 * 1024 });
+    cache.set("a", tile(1024));
+    cache.set("b", tile(1024));
+    cache.set("c", tile(1024));
+    cache.get("a");
+    cache.set("d", tile(1024));
+    expect(cache.get("b")).toBeUndefined();
+  });
+});
+"""
+
+[[chat.changes]]
+path = "CHANGELOG.md"
+patch = """
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,9 @@
+ # Changelog
+
++## Unreleased
++
++- The tile cache now drops the least recently used tile, not the oldest one.
++
+ ## 0.14.2
+
+ - Fix the `Content-Type` of `.pbf` tiles behind a proxy.
+"""
+text = """
+# Changelog
+
+## Unreleased
+
+- The tile cache now drops the least recently used tile, not the oldest one.
+
+## 0.14.2
+
+- Fix the `Content-Type` of `.pbf` tiles behind a proxy.
+"""
+
+[[chat]]
+title = "Retry 503s with backoff"
+project = "ferry"
+model = "claude-sonnet-5-5"
+effort = "medium"
+state = "live"
+started = "41m"
+
+[[chat.turns]]
+user = "Ferry gives up on the first 503. Add a retry with exponential backoff and jitter, three tries by default, and honour Retry-After."
+
+[[chat.turns.steps]]
+tool = "Read"
+input = "src/request.ts"
+output = "203 lines"
+
+[[chat.turns.steps]]
+tool = "Read"
+input = "src/options.ts"
+output = "77 lines"
+
+[[chat.turns.steps]]
+say = "There is no retry yet: `send()` throws on any status of 500 or more. I will add a `retry` option (`{ tries: 3, baseMs: 200 }`), wait `baseMs * 2^n` plus up to 100 ms of jitter, and use `Retry-After` when the server sends one, capped at 30 seconds."
+
+[[chat.turns.steps]]
+tool = "Edit"
+input = "src/request.ts"
+output = "Updated src/request.ts"
+diff = """
+@@ -88,6 +88,18 @@ export async function send(request: FerryRequest): Promise<FerryResponse> {
+-  const response = await transport(request);
+-  if (response.status >= 500) throw new HttpError(response);
+-  return response;
++  for (let attempt = 1; ; attempt += 1) {
++    const response = await transport(request);
++    if (!shouldRetry(response, attempt, request.retry)) {
++      if (response.status >= 500) throw new HttpError(response);
++      return response;
++    }
++    await sleep(retryDelay(response, attempt, request.retry), request.signal);
++  }
+ }"""
+
+[[chat.turns.steps]]
+ask = "Bash"
+input = "pnpm test -- --run retry"
+command = "pnpm test -- --run retry"
+
+[[chat.changes]]
+path = "src/request.ts"
+patch = """
+diff --git a/src/request.ts b/src/request.ts
+--- a/src/request.ts
++++ b/src/request.ts
+@@ -88,6 +88,18 @@ export async function send(request: FerryRequest): Promise<FerryResponse> {
+-  const response = await transport(request);
+-  if (response.status >= 500) throw new HttpError(response);
+-  return response;
++  for (let attempt = 1; ; attempt += 1) {
++    const response = await transport(request);
++    if (!shouldRetry(response, attempt, request.retry)) {
++      if (response.status >= 500) throw new HttpError(response);
++      return response;
++    }
++    await sleep(retryDelay(response, attempt, request.retry), request.signal);
++  }
+ }
+"""
+text = """
+export async function send(request: FerryRequest): Promise<FerryResponse> {
+  for (let attempt = 1; ; attempt += 1) {
+    const response = await transport(request);
+    if (!shouldRetry(response, attempt, request.retry)) {
+      if (response.status >= 500) throw new HttpError(response);
+      return response;
+    }
+    await sleep(retryDelay(response, attempt, request.retry), request.signal);
+  }
+}
+"""
+
+[[chat.changes]]
+path = "src/retry.ts"
+status = "A"
+patch = """
+diff --git a/src/retry.ts b/src/retry.ts
+new file mode 100644
+--- /dev/null
++++ b/src/retry.ts
+@@ -0,0 +1,21 @@
++import type { FerryResponse, RetryOptions } from "./options.js";
++
++const MAX_WAIT_MS = 30_000;
++
++export function shouldRetry(response: FerryResponse, attempt: number, retry?: RetryOptions): boolean {
++  const tries = retry?.tries ?? 3;
++  return attempt < tries && (response.status === 503 || response.status === 429);
++}
++
++/** Retry-After when the server sends it, else exponential backoff with jitter. */
++export function retryDelay(response: FerryResponse, attempt: number, retry?: RetryOptions): number {
++  const header = response.headers.get("retry-after");
++  const seconds = header === null ? Number.NaN : Number(header);
++  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, MAX_WAIT_MS);
++  const base = retry?.baseMs ?? 200;
++  return Math.min(base * 2 ** (attempt - 1) + Math.random() * 100, MAX_WAIT_MS);
++}
+"""
+text = """
+import type { FerryResponse, RetryOptions } from "./options.js";
+
+const MAX_WAIT_MS = 30_000;
+
+export function shouldRetry(response: FerryResponse, attempt: number, retry?: RetryOptions): boolean {
+  const tries = retry?.tries ?? 3;
+  return attempt < tries && (response.status === 503 || response.status === 429);
+}
+
+/** Retry-After when the server sends it, else exponential backoff with jitter. */
+export function retryDelay(response: FerryResponse, attempt: number, retry?: RetryOptions): number {
+  const header = response.headers.get("retry-after");
+  const seconds = header === null ? Number.NaN : Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, MAX_WAIT_MS);
+  const base = retry?.baseMs ?? 200;
+  return Math.min(base * 2 ** (attempt - 1) + Math.random() * 100, MAX_WAIT_MS);
+}
+"""
+
+[[chat]]
+title = "Rebuild the regional tile pyramid"
+project = "tilecraft"
+provider = "codex"
+model = "gpt-6.3-astra"
+effort = "medium"
+permission = "edit"
+state = "live"
+started = "18m"
+
+[[chat.turns]]
+user = "Rebuild the zoom 0-14 tile pyramid for the coastal test region in the background and log progress to build.log so I can check on it while doing other work."
+
+[[chat.turns.steps]]
+tool = "Bash"
+input = "setsid node ./scripts/build-tiles.mjs --max-zoom 14 > build.log 2>&1 < /dev/null &"
+output = "Started in background, writing progress to build.log"
+
+[[chat.turns.steps]]
+say = "Started `node ./scripts/build-tiles.mjs --max-zoom 14` in the background, logging to `build.log`. You can watch its progress below or stop it from here; Holt will add a note when it ends."
+
+[[chat.running]]
+command = "node ./scripts/build-tiles.mjs --max-zoom 14"
+started = "12m"
+line = "[182/289] Writing zoom 13 tile 13/4096/2718.pbf"
+
+[[chat]]
+title = "Spring planting plan"
+model = "claude-sonnet-5-5"
+effort = "low"
+permission = "read"
+state = "live"
+started = "2h 10m"
+
+[[chat.turns]]
+user = "I have two raised beds, 1.2 m by 2.4 m, full sun in the afternoon. Plan what to plant from March to June so something is always ready to pick."
+
+[[chat.turns.steps]]
+say = """
+Here is a plan that keeps both beds producing from late March to June. Bed A starts cool-season crops; Bed B follows a few weeks later so the harvests overlap.
+
+| When | Bed A | Bed B |
+| --- | --- | --- |
+| Mid March | Peas along the back, radishes in front | Spinach, rocket |
+| Early April | Lettuce between the peas and radishes | Carrots (sow thin, two rows) |
+| Late April | Radishes again where the first ones came out | Spring onions |
+| May | Beans once the peas finish | Courgette at one end |
+| June | Basil beside the beans | Second carrot sowing |
+
+A few tips:
+
+- **Sow radishes every two weeks.** They take four weeks and fill gaps.
+- **Afternoon sun is hot.** Put lettuce and spinach on the east side of each bed.
+- **Peas need support.** A 1.5 m net along the back of Bed A does it."""
+
+[[chat]]
+# A chat on a Scout pick has no title of its own: Holt shows the pick's.
+title = "ICS export drops the time zone of all-day events"
+pick = "otterpoint/tidecal#84"
+model = "claude-opus-5-5"
+effort = "high"
+state = "live"
+started = "3h 10m"
+
+[chat.publish]
+branch = "fix/all-day-value-date"
+commits = ["Write VALUE=DATE for all-day events"]
+
+[[chat.turns]]
+user = "/contribute otterpoint/tidecal#84"
+
+[[chat.turns.steps]]
+tool = "Read"
+input = "src/ics/write.ts"
+output = "96 lines"
+
+[[chat.turns.steps]]
+say = "The writer formats every `DTSTART` with `formatDateTime()`, even for all-day events. RFC 5545 wants `DTSTART;VALUE=DATE:20270114` there. I will branch off `main`, fix both `DTSTART` and `DTEND`, and add a round-trip test."
+
+[[chat.turns.steps]]
+tool = "Bash"
+input = "git switch -c fix/all-day-value-date"
+output = "Switched to a new branch 'fix/all-day-value-date'"
+
+[[chat.turns.steps]]
+tool = "Edit"
+input = "src/ics/write.ts"
+output = "Updated src/ics/write.ts"
+diff = """
+@@ -41,8 +41,12 @@ function writeEvent(out: Lines, event: CalendarEvent): void {
+   out.push("BEGIN:VEVENT");
+   out.push(`UID:${escapeText(event.uid)}`);
+-  out.push(`DTSTART:${formatDateTime(event.start)}`);
+-  out.push(`DTEND:${formatDateTime(event.end)}`);
++  if (event.allDay) {
++    out.push(`DTSTART;VALUE=DATE:${formatDate(event.start)}`);
++    out.push(`DTEND;VALUE=DATE:${formatDate(event.end)}`);
++  } else {
++    out.push(`DTSTART:${formatDateTime(event.start)}`);
++    out.push(`DTEND:${formatDateTime(event.end)}`);
++  }"""
+
+[[chat.turns.steps]]
+tool = "Bash"
+input = "npm test"
+output = """
+PASS test/ics/round-trip.test.ts
+PASS test/ics/write.test.ts
+PASS test/rrule/expand.test.ts
+
+Tests:       58 passed, 58 total"""
+
+[[chat.turns.steps]]
+tool = "Bash"
+input = "git commit -am \"Write VALUE=DATE for all-day events\""
+output = "[fix/all-day-value-date 4f9c2d1] Write VALUE=DATE for all-day events\n 2 files changed, 31 insertions(+), 2 deletions(-)"
+
+[[chat.turns.steps]]
+say = """
+Done. All 58 tests pass, and the fix is committed on `fix/all-day-value-date`:
+
+- `src/ics/write.ts` writes `VALUE=DATE` for all-day events.
+- `test/ics/round-trip.test.ts` reads, writes and reads again an all-day event.
+
+Nothing is pushed. Review the changes, then open **Publish** to send the branch and the pull request."""
+
+[[chat.changes]]
+path = "src/ics/write.ts"
+patch = """
+diff --git a/src/ics/write.ts b/src/ics/write.ts
+--- a/src/ics/write.ts
++++ b/src/ics/write.ts
+@@ -41,8 +41,12 @@ function writeEvent(out: Lines, event: CalendarEvent): void {
+   out.push("BEGIN:VEVENT");
+   out.push(`UID:${escapeText(event.uid)}`);
+-  out.push(`DTSTART:${formatDateTime(event.start)}`);
+-  out.push(`DTEND:${formatDateTime(event.end)}`);
++  if (event.allDay) {
++    out.push(`DTSTART;VALUE=DATE:${formatDate(event.start)}`);
++    out.push(`DTEND;VALUE=DATE:${formatDate(event.end)}`);
++  } else {
++    out.push(`DTSTART:${formatDateTime(event.start)}`);
++    out.push(`DTEND:${formatDateTime(event.end)}`);
++  }
+   if (event.summary !== undefined) out.push(`SUMMARY:${escapeText(event.summary)}`);
+   out.push("END:VEVENT");
+ }
+"""
+text = """
+function writeEvent(out: Lines, event: CalendarEvent): void {
+  out.push("BEGIN:VEVENT");
+  out.push(`UID:${escapeText(event.uid)}`);
+  if (event.allDay) {
+    out.push(`DTSTART;VALUE=DATE:${formatDate(event.start)}`);
+    out.push(`DTEND;VALUE=DATE:${formatDate(event.end)}`);
+  } else {
+    out.push(`DTSTART:${formatDateTime(event.start)}`);
+    out.push(`DTEND:${formatDateTime(event.end)}`);
+  }
+  if (event.summary !== undefined) out.push(`SUMMARY:${escapeText(event.summary)}`);
+  out.push("END:VEVENT");
+}
+"""
+
+[[chat.changes]]
+path = "test/ics/round-trip.test.ts"
+patch = """
+diff --git a/test/ics/round-trip.test.ts b/test/ics/round-trip.test.ts
+--- a/test/ics/round-trip.test.ts
++++ b/test/ics/round-trip.test.ts
+@@ -58,4 +58,21 @@ describe("round trip", () => {
+     expect(again.events[0]!.rrule).toEqual(event.rrule);
+   });
++
++  it("keeps an all-day event all day", () => {
++    const calendar = readIcs(fixture("all-day.ics"));
++    const written = writeIcs(calendar);
++    expect(written).toContain("DTSTART;VALUE=DATE:20270114");
++    expect(written).toContain("DTEND;VALUE=DATE:20270115");
++    const again = readIcs(written);
++    expect(again.events[0]!.allDay).toBe(true);
++    expect(again.events[0]!.start).toEqual(calendar.events[0]!.start);
++  });
+ });
+"""
+text = """
+  it("keeps an all-day event all day", () => {
+    const calendar = readIcs(fixture("all-day.ics"));
+    const written = writeIcs(calendar);
+    expect(written).toContain("DTSTART;VALUE=DATE:20270114");
+    expect(written).toContain("DTEND;VALUE=DATE:20270115");
+    const again = readIcs(written);
+    expect(again.events[0]!.allDay).toBe(true);
+    expect(again.events[0]!.start).toEqual(calendar.events[0]!.start);
+  });
+"""
+
+# --- Earlier in the week -------------------------------------------------------
+
+[[chat]]
+title = "Which SQLite settings matter for a small web app"
+model = "claude-opus-5-5"
+effort = "medium"
+permission = "read"
+state = "finished"
+started = "2d 3h"
+ended = "2d 2h 41m"
+
+[[chat.turns]]
+user = "For a small web app on one server with SQLite, which pragmas actually matter?"
+
+[[chat.turns.steps]]
+say = """
+Four settings do most of the work:
+
+1. `journal_mode = WAL`: readers no longer wait for the writer. Set it once; it stays.
+2. `synchronous = NORMAL`: safe with WAL, and much faster than `FULL`. You can lose the last transaction on power loss, not the database.
+3. `busy_timeout = 5000`: a writer waits up to five seconds for the lock instead of failing at once.
+4. `foreign_keys = ON`: off by default, per connection.
+
+Leave `cache_size` and `mmap_size` alone until you have measured something slow."""
+
+[[chat.turns]]
+user = "And backups while it runs?"
+
+[[chat.turns.steps]]
+say = "Use `VACUUM INTO '/backups/app-2026.db'` or the online backup API (`.backup` in the shell). Both give you a consistent copy while the app keeps writing. Do not copy the file with `cp`: with WAL you would also need the `-wal` file, at the same instant."
+
+[[chat]]
+title = "Upgrade to protobuf-es 3"
+project = "tilecraft"
+model = "claude-opus-5-5"
+effort = "high"
+state = "failed"
+started = "1d 6h"
+ended = "1d 5h 22m"
+
+[[chat.turns]]
+user = "Upgrade the tile encoder to protobuf-es 3 and fix whatever breaks."
+
+[[chat.turns.steps]]
+tool = "Bash"
+input = "pnpm add @bufbuild/protobuf@3"
+output = "+ @bufbuild/protobuf 3.0.1"
+
+[[chat.turns.steps]]
+tool = "Bash"
+input = "pnpm tsc --noEmit"
+ok = false
+output = """
+src/encode/vector-tile.ts:14:10 - error TS2305: Module '"@bufbuild/protobuf"' has no exported member 'BinaryWriter'.
+src/encode/vector-tile.ts:52:5 - error TS2554: Expected 2 arguments, but got 1.
+
+Found 2 errors in 1 file."""
+
+[[chat.turns.steps]]
+say = "Version 3 moved `BinaryWriter` to `@bufbuild/protobuf/wire` and `create()` now takes the schema first. I am updating the encoder."
+
+[[chat.turns.steps]]
+fail = "The agent stopped: this plan's usage limit was reached. It resets in 3 hours."
+
+[[chat]]
+title = "Stream request bodies"
+project = "ferry"
+model = "gpt-6.3-astra"
+provider = "codex"
+effort = "medium"
+state = "stopped"
+started = "3d 1h"
+ended = "3d 0h 48m"
+
+[[chat.turns]]
+user = "Can ferry send a request body from a ReadableStream without buffering it all first?"
+
+[[chat.turns.steps]]
+tool = "Read"
+input = "src/transport/node.ts"
+output = "142 lines"
+
+[[chat.turns.steps]]
+say = "Yes, with `duplex: \"half\"` on the fetch call. The Node transport buffers today because it computes `Content-Length`. I would send `Transfer-Encoding: chunked` when the body is a stream. Shall I change both transports?"
+
+[[chat.turns]]
+user = "Hold on, let me check what the server side accepts first."
+
+[[chat.turns.steps]]
+say = "Sure. When you are back, tell me whether the server accepts chunked bodies and I will pick it up from here."
+
+[[chat]]
+title = "Find the big files in my backups folder"
+model = "gpt-6.2-sol"
+provider = "codex"
+permission = "read"
+state = "finished"
+started = "5d 2h"
+ended = "5d 1h 55m"
+
+[[chat.turns]]
+user = "One command to list the 20 largest files under ~/backups, with human sizes?"
+
+[[chat.turns.steps]]
+say = """
+```sh
+find ~/backups -type f -printf '%s\\t%p\\n' | sort -rn | head -20 | numfmt --to=iec --field=1
+```
+
+`-printf '%s'` prints the size in bytes, `sort -rn` puts the largest first, and `numfmt` turns the first column into `1.4G` and the like."""
+
+[[chat]]
+title = "Shopping list from the inventory"
+project = "Kitchen inventory"
+model = "claude-haiku-5-5"
+state = "finished"
+started = "3d 19h"
+ended = "3d 19h 31m"
+
+[[chat.turns]]
+user = "inventory.csv has what we have and a 'minimum' column. Make a printable shopping list of what is below the minimum, grouped by shop aisle."
+
+[[chat.turns.steps]]
+tool = "Read"
+input = "inventory.csv"
+output = "64 rows"
+
+[[chat.turns.steps]]
+tool = "Write"
+input = "shopping-list.md"
+output = "Created shopping-list.md (23 lines)"
+
+[[chat.turns.steps]]
+say = """
+Done: `shopping-list.md` has 11 items under 4 aisles. The short version:
+
+- **Produce:** onions (need 2), lemons (need 3)
+- **Dry goods:** rice, red lentils, oats
+- **Dairy:** butter, plain yoghurt
+- **Household:** dish soap, bin bags, foil, baking paper
+
+Print it from your phone, or ask me to make a checklist version."""
+
+# --- Answers to what a visitor writes ----------------------------------------
+# The first answer whose words appear in the message, else the one with no words.
+
+[[reply]]
+match = ["test", "tests"]
+
+[[reply.steps]]
+tool = "Bash"
+input = "pnpm test"
+output = """
+ Test Files  12 passed (12)
+      Tests  86 passed (86)
+   Duration  3.41s"""
+
+[[reply.steps]]
+say = "All 86 tests pass. (This is the demo: the run above is scripted, and nothing was run.)"
+
+[[reply]]
+match = ["commit", "push", "publish", "pr"]
+
+[[reply.steps]]
+say = "In a real Holt, you would review the changes and publish from the Changes and Publish screens; the agent never pushes on its own. In this demo, Publish shows its screens and then tells you that nothing was sent."
+
+[[reply]]
+
+[[reply.steps]]
+think = "The visitor wrote a message in the demo. Answer briefly and say this is scripted."
+
+[[reply.steps]]
+say = """
+This is a demo answer: no model read your message, and nothing ran.
+
+In a real Holt, this chat would be Claude Code or Codex working in this folder on your own server. You could watch it work, approve what it asks before it runs, and read the changes it made."""

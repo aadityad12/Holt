@@ -183,6 +183,7 @@ export default tseslint.config(
       "server/**/*.ts",
       "shared/**/*.ts",
       "bench/**/*.ts",
+      "demo/**/*.ts",
       "scripts/**/*.{js,mjs}",
       "*.config.{js,mjs,ts}",
     ],
