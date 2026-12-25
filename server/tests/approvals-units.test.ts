@@ -6,6 +6,7 @@ import {
   MAX_PENDING_PER_SESSION,
   MAX_TERMINAL_WAITERS,
   MAX_TERMINAL_WAITERS_PER_SESSION,
+  UNANSWERED_MESSAGE,
 } from "../src/approvals/service.js";
 import { sanitizeEvent } from "../src/chat/sanitize.js";
 import { openDatabase } from "../src/db.js";
@@ -484,7 +485,9 @@ describe("ApprovalService", () => {
       status: "expired",
       decision_message: "Approval timed out",
     });
-    expect(s.answers).toEqual([{ id: "r1", allow: false, message: "Approval timed out" }]);
+    expect(s.answers).toEqual([
+      { id: "r1", allow: false, message: UNANSWERED_MESSAGE, timedOut: true },
+    ]);
     expect(s.audited.filter((e) => e.action === "approval.expired")).toHaveLength(1);
     s.approvals.close();
   });

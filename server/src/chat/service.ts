@@ -623,7 +623,13 @@ export class ChatService implements ChatBackend {
   private async end(live: Live): Promise<void> {
     live.stopping = true;
     this.clearStreaming(live);
-    await live.proc.stop();
+    try {
+      await live.proc.stop();
+    } catch (error) {
+      // It still runs, so it still takes messages, and can be ended again.
+      live.stopping = false;
+      throw error;
+    }
     this.forget(live);
   }
 

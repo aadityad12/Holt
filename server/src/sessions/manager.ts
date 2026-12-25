@@ -1586,7 +1586,8 @@ export class SessionManager {
    */
   async continueChat(id: string, context: SessionContext, goOn = false): Promise<SessionOutcome> {
     // On its way out to free its memory: it is continued once that is done.
-    await this.resting.get(id);
+    const resting = this.resting.get(id);
+    if (resting !== undefined) await resting;
     const row = this.row(id);
     if (row === undefined) return { ok: false, status: 404, error: "no such session" };
     const detail = {
@@ -1665,7 +1666,8 @@ export class SessionManager {
 
   /** Stops a session. Stopping one that has ended changes nothing. */
   async stop(id: string, context: SessionContext, reason = "stopped"): Promise<SessionOutcome> {
-    await this.resting.get(id);
+    const resting = this.resting.get(id);
+    if (resting !== undefined) await resting;
     const first = this.row(id);
     if (first === undefined) {
       return { ok: false, status: 404, error: "no such session" };
@@ -1967,9 +1969,7 @@ export class SessionManager {
   private giveUpWork(id: string): void {
     this.options.db.transaction(() => {
       this.keepPause(id, null, null);
-      this.options.db
-        .prepare("UPDATE agent_sessions SET work_unfinished = 0 WHERE id = ?")
-        .run(id);
+      this.options.db.prepare("UPDATE agent_sessions SET work_unfinished = 0 WHERE id = ?").run(id);
       this.options.db.prepare("DELETE FROM chat_queue WHERE session_id = ?").run(id);
     })();
   }
