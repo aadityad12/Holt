@@ -719,36 +719,47 @@ export class ChatService implements ChatBackend {
     const { coordination } = this.options;
     let text = "Holt could not do that now. Carry on without it.";
     try {
-      const answer = live.chatsTool === true ? await coordination?.ask(live.id, input) : undefined;
+      const answer =
+        live.chatsTool === true
+          ? await coordination?.ask(live.id, input, (message) => {
+              this.showMessage(message);
+            })
+          : undefined;
       if (answer !== undefined) text = answer.text;
-      if (answer?.sent !== undefined) this.passOn(answer.sent);
+      if (answer?.sent !== undefined) this.handOver(answer.sent.to.id);
     } catch (error) {
       this.fault(live, "coordination", "project_chats", error);
     }
     live.proc.write({ type: "project_chats_result", id: requestId, text });
   }
 
-  /** Shows a message in both chats, and hands it over if its receiver can take it now. */
-  private passOn({ from, to, text }: PeerMessage): void {
-    this.tell(from.id, { direction: "out", session_id: to.id, title: to.title, text });
-    this.tell(to.id, { direction: "in", session_id: from.id, title: from.title, text });
-    const live = this.live.get(to.id);
+  /** Puts a message in both chats, for the owner. Throws when it could not be kept in one. */
+  private showMessage({ from, to, text }: PeerMessage): void {
+    const tell = (chat: string, other: PeerMessage["from"], direction: "in" | "out") => {
+      const event: ChatEvent = {
+        type: "chat_message",
+        direction,
+        session_id: other.id,
+        title: other.title,
+        text,
+      };
+      const live = this.live.get(chat);
+      if (live === undefined || live.dead) this.store.append(chat, sanitizeEvent(event));
+      else if (this.record(live, event) === undefined) throw new Error("the event was not kept");
+    };
+    tell(from.id, to, "out");
+    tell(to.id, from, "in");
+  }
+
+  /** Gives a chat what others wrote to it, if it can take it now. */
+  private handOver(sessionId: string): void {
+    const live = this.live.get(sessionId);
     if (live === undefined || live.dead || live.stopping) return;
     if (!live.working) return void this.advance(live);
     live.chatsOffered = new Set(live.chatsSeen);
     const given = this.contextOf(live, live.chatsOffered);
     if (given !== undefined)
       live.proc.write({ type: "chat_message", ids: given.ids, context: given.context });
-  }
-
-  private tell(
-    sessionId: string,
-    message: Omit<Extract<ChatEvent, { type: "chat_message" }>, "type">,
-  ): void {
-    const event: ChatEvent = { type: "chat_message", ...message };
-    const live = this.live.get(sessionId);
-    if (live !== undefined && !live.dead) this.record(live, event);
-    else this.store.append(sessionId, sanitizeEvent(event));
   }
 
   /** What the agent has not been told of the other chats. Nothing to an old runner. */
@@ -1032,14 +1043,15 @@ export class ChatService implements ChatBackend {
       }
       launch = { command: found.command, args: found.args };
     }
+    // Codex takes the tool for other chats only as its conversation begins.
+    const coordinate = this.options.coordination?.launch(live.id).coordinate;
     const written = live.proc.write({
       type: "set_model_choice",
       provider: choice.provider,
       model: choice.model,
       effort: choice.effort,
-      ...(launch === undefined
-        ? {}
-        : { launch, coordinate: this.options.coordination?.launch(live.id).coordinate }),
+      ...(launch === undefined ? {} : { launch }),
+      ...(coordinate === undefined ? {} : { coordinate }),
     });
     // Not written: the runner cannot hear, and its exit ends the chat.
     if (!written) return;

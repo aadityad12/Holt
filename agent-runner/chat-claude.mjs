@@ -316,7 +316,7 @@ export function mapLine(msg, pending, state = {}) {
 
 /** What Holt says of other chats, as one text. */
 const toldOf = (context) =>
-  context === undefined ? undefined : `${plain(context.holt)}\n${plain(context.chats)}`;
+  context === undefined ? undefined : [context.holt, ...context.chats].join("\n");
 
 /** What claude is sent for a line from Holt, or undefined. */
 export function toClaude(msg, pending, count) {

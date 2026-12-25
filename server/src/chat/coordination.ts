@@ -43,17 +43,18 @@ const FILES_SHOWN = 8;
 const MAX_FILES_KEPT = 500;
 const GOAL_CHARS = 160;
 const PATH_CHARS = 200;
+/** Codex cuts one piece of context in the middle after about 4000 bytes. */
+const PIECE_MAX_BYTES = 3600;
 
 /** What the runner of a chat hands to its agent beside the owner's words. */
 export interface PeerContext {
   /** Holt's own text. */
   holt: string;
-  /** Text of other chats, between markers. */
-  chats: string;
+  /** Text of other chats, each piece between markers: the board, then one for each message. */
+  chats: string[];
 }
 
 export interface PeerMessage {
-  id: number;
   from: { id: string; title: string };
   to: { id: string; title: string };
   text: string;
@@ -160,10 +161,20 @@ const guide = (tool: boolean): string =>
 
 const MESSAGE_GUIDE = `[Holt: another chat of this project wrote to you]\n${INFORMATION}`;
 
-/** Lines of other chats' text, in markers nobody could have known. */
+/** Lines of other chats' text, in markers nobody could have known. The first that fit. */
 function marked(lines: readonly object[]): string {
   const marker = `holt-chats-${randomBytes(6).toString("hex")}`;
-  return [`<${marker}>`, ...lines.map((line) => JSON.stringify(line)), `</${marker}>`].join("\n");
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines.map((item) => JSON.stringify(item))) {
+    used += Buffer.byteLength(line, "utf8") + 1;
+    if (used > PIECE_MAX_BYTES) {
+      kept.push(JSON.stringify({ chats_left_out: lines.length - kept.length }));
+      break;
+    }
+    kept.push(line);
+  }
+  return [`<${marker}>`, ...kept, `</${marker}>`].join("\n");
 }
 
 const filesOf = (row: Row): string[] | null =>
@@ -402,14 +413,12 @@ export class ChatCoordination {
     return {
       context: {
         holt: board ? guide(tool) : MESSAGE_GUIDE,
-        chats: marked([
-          ...(board ? others.map((row) => this.lineOf(self, row)) : []),
-          ...waiting.map((message) => ({
-            message_from: message.from.id,
-            title: message.from.title,
-            text: message.text,
-          })),
-        ]),
+        chats: [
+          ...(board ? [marked(others.map((row) => this.lineOf(self, row)))] : []),
+          ...waiting.map(({ from, text }) =>
+            marked([{ message_from: from.id, title: from.title, text }]),
+          ),
+        ],
       },
       ids: waiting.map((message) => message.id),
     };
@@ -429,9 +438,14 @@ export class ChatCoordination {
 
   /**
    * The tool of an agent: without arguments the board as it is now, with `chat` and `text` a
-   * message to one. `id` is the session whose runner asked.
+   * message to one. `id` is the session whose runner asked. `show` puts the message in both
+   * chats: one the owner cannot see is not sent.
    */
-  async ask(id: string, input: unknown): Promise<{ text: string; sent?: PeerMessage }> {
+  async ask(
+    id: string,
+    input: unknown,
+    show: (message: PeerMessage) => void,
+  ): Promise<{ text: string; sent?: PeerMessage }> {
     const parsed = askSchema.safeParse(input);
     if (parsed.success && parsed.data.chat === undefined && parsed.data.text === undefined) {
       await this.refreshAround(id);
@@ -443,10 +457,14 @@ export class ChatCoordination {
         return { text: "There is no other chat in this project now." };
       return { text: `${INFORMATION}\n${marked(others.map((row) => this.lineOf(self, row)))}` };
     }
-    return this.post(id, parsed.data ?? {});
+    return this.post(id, parsed.data ?? {}, show);
   }
 
-  private post(id: string, input: z.infer<typeof askSchema>): { text: string; sent?: PeerMessage } {
+  private post(
+    id: string,
+    input: z.infer<typeof askSchema>,
+    show: (message: PeerMessage) => void,
+  ): { text: string; sent?: PeerMessage } {
     const project = this.projectOf(id);
     const rows = project === undefined ? [] : this.rows(project);
     const from = rows.find((row) => row.id === id);
@@ -455,7 +473,8 @@ export class ChatCoordination {
     const text = scrub(input.text ?? "")
       .replace(/[^\P{C}\n\t]/gu, "")
       .trim();
-    const length = Buffer.byteLength(text, "utf8");
+    // As it is written down for the agent, so that every message fits whole.
+    const length = Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
     const task = this.taskOf(id);
     const refuse = (reason: string, answer: string) => {
       this.options.audit({
@@ -501,12 +520,20 @@ export class ChatCoordination {
       );
     if (this.count("to_session = ? AND delivered_at IS NULL", to.id) >= MAX_WAITING)
       return refuse("too_many_waiting", "too many messages wait for that chat already.");
-    const stored = this.options.db
-      .prepare(
-        "INSERT INTO chat_messages (project_id, from_session, to_session, text, task_seq, sent_at) " +
-          "VALUES (?, ?, ?, ?, ?, ?)",
-      )
-      .run(project, id, to.id, text, task, this.at());
+    const sent = {
+      from: { id, title: cleanText(from.title, GOAL_CHARS) },
+      to: { id: to.id, title: cleanText(to.title, GOAL_CHARS) },
+      text,
+    };
+    this.options.db.transaction(() => {
+      this.options.db
+        .prepare(
+          "INSERT INTO chat_messages (project_id, from_session, to_session, text, task_seq, sent_at) " +
+            "VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .run(project, id, to.id, text, task, this.at());
+      show(sent);
+    })();
     this.options.audit({
       actor: "system",
       action: "chat.peer_message",
@@ -525,12 +552,7 @@ export class ChatCoordination {
         ...(to.message_tool === 0 || mayDoMore(from, to) ? ["It cannot answer."] : []),
         `You can write ${left} more for this request of the owner.`,
       ].join(" "),
-      sent: {
-        id: Number(stored.lastInsertRowid),
-        from: { id, title: cleanText(from.title, GOAL_CHARS) },
-        to: { id: to.id, title: cleanText(to.title, GOAL_CHARS) },
-        text,
-      },
+      sent,
     };
   }
 
@@ -542,7 +564,7 @@ export class ChatCoordination {
   }
 
   /** The messages the agent of a chat has not been given, oldest first. */
-  private waiting(id: string): PeerMessage[] {
+  private waiting(id: string) {
     const rows = this.options.db
       .prepare(
         "SELECT m.id, m.from_session, COALESCE(s.title, s.key, 'Chat') AS title, m.text " +
@@ -553,7 +575,6 @@ export class ChatCoordination {
     return rows.map((row) => ({
       id: row.id,
       from: { id: row.from_session, title: cleanText(row.title, GOAL_CHARS) },
-      to: { id, title: "" },
       text: row.text,
     }));
   }

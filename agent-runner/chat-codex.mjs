@@ -50,8 +50,13 @@ const contextOf = (context) =>
     ? {}
     : {
         additionalContext: {
-          holt: { kind: "application", value: plain(context.holt) },
-          other_chats: { kind: "untrusted", name: "other_chats", value: plain(context.chats) },
+          holt: { kind: "application", value: context.holt },
+          ...Object.fromEntries(
+            context.chats.map((value, i) => [
+              `other_chats_${i}`,
+              { kind: "untrusted", name: "other_chats", value },
+            ]),
+          ),
         },
       };
 const CHAT_WROTE =

@@ -1,5 +1,26 @@
 -- Chats of one project that know of each other (docs/operations.md, "Chats that work together").
 
+-- A message between two chats is an event in both.
+CREATE TABLE chat_events_next (
+  session_id TEXT NOT NULL REFERENCES agent_sessions (id),
+  seq INTEGER NOT NULL CHECK (seq >= 1),
+  ts TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (
+    type IN (
+      'user_message', 'assistant_text', 'assistant_thinking_summary', 'tool_use',
+      'tool_result', 'permission_request', 'status', 'result', 'error', 'note', 'chat_message'
+    )
+  ),
+  payload TEXT NOT NULL,
+  PRIMARY KEY (session_id, seq)
+) STRICT, WITHOUT ROWID;
+
+INSERT INTO chat_events_next (session_id, seq, ts, type, payload)
+  SELECT session_id, seq, ts, type, payload FROM chat_events;
+
+DROP TABLE chat_events;
+ALTER TABLE chat_events_next RENAME TO chat_events;
+
 -- What the folder of a chat held when Holt last looked. No row: never looked at.
 CREATE TABLE chat_board (
   session_id TEXT PRIMARY KEY REFERENCES agent_sessions (id),

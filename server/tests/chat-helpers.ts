@@ -84,6 +84,10 @@ export class FakeChatLauncher implements ChatLauncher {
   autoIdle = true;
   /** A runner from before permission levels: it never says which one it holds. */
   knowsPermissions = true;
+  /** A runner from before chats knew of each other never says that it can tell its agent of them. */
+  coordinates = true;
+  /** Whether its agent has the tool: a Codex chat that began alone does not. */
+  chatsTool = true;
 
   launch(request: Parameters<ChatLauncher["launch"]>[0]): FakeChatProcess {
     const process = new FakeChatProcess(
@@ -104,6 +108,8 @@ export class FakeChatLauncher implements ChatLauncher {
             level: request.config.permission ?? "read",
             queued: false,
           });
+        if (request.config.coordinate !== undefined && this.coordinates)
+          process.say({ type: "coordinating", tool: this.chatsTool });
         if (!this.autoIdle) return;
         process.say({ type: "status", state: "idle" });
       });
