@@ -168,7 +168,10 @@ export function RunningWorkStrip({
         const pct =
           item.progress === null
             ? null
-            : Math.max(0, Math.min(100, Math.round((item.progress.done / item.progress.total) * 100)));
+            : Math.max(
+                0,
+                Math.min(100, Math.round((item.progress.done / item.progress.total) * 100)),
+              );
         const confirming = confirmId === item.id;
         const stopping = stoppingId === item.id;
         const error = errorById[item.id];

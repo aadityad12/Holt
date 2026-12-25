@@ -108,7 +108,10 @@ describe("RunningWork formatting helpers", () => {
     expect(formatWorkProgress(counted)).toBe("182 of 289");
     expect(displayWorkLine(counted)).toBe("Building CXX object src/function/scalar/least.cpp.o");
 
-    const pct = makeWork({ line: "Downloading 45% of archive", progress: { done: 45, total: 100 } });
+    const pct = makeWork({
+      line: "Downloading 45% of archive",
+      progress: { done: 45, total: 100 },
+    });
     expect(formatWorkProgress(pct)).toBe("45%");
     expect(displayWorkLine(pct)).toBe("Downloading 45% of archive");
 
@@ -137,7 +140,9 @@ describe("RunningWork formatting helpers", () => {
 
   it("stops the spinner animation under prefers-reduced-motion", () => {
     const css = readFileSync(resolve(process.cwd(), "src/components/running-work.css"), "utf8");
-    expect(css).toMatch(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.work-spinner[^}]*animation:\s*none/s);
+    expect(css).toMatch(
+      /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[^}]*\.work-spinner[^}]*animation:\s*none/s,
+    );
   });
 });
 
@@ -158,10 +163,7 @@ describe("RunningWorkStrip", () => {
       checked: false,
     });
     render(
-      <RunningWorkStrip
-        sessionId={SESSION_ID}
-        work={[withProgress, withoutProgress, unchecked]}
-      />,
+      <RunningWorkStrip sessionId={SESSION_ID} work={[withProgress, withoutProgress, unchecked]} />,
     );
 
     const items = screen.getAllByTestId("running-work-item");
@@ -307,14 +309,19 @@ describe("ChatView, ChatPage, PrimaryNav, and SessionRow integration", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         if (url === `/api/sessions/${SESSION_ID}`) {
           return jsonResponse(200, { session: makeSession() });
         }
         if (url === `/api/sessions/${SESSION_ID}/stop` && init?.method === "POST") {
           stopped();
           return jsonResponse(200, {
-            session: makeSession({ status: "ended", ended_at: "2026-12-24T12:15:00.000Z", work: [] }),
+            session: makeSession({
+              status: "ended",
+              ended_at: "2026-12-24T12:15:00.000Z",
+              work: [],
+            }),
           });
         }
         if (url.startsWith("/api/usage")) {

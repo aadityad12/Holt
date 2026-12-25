@@ -915,8 +915,7 @@ function AppShell({
       sessions === null
         ? 0
         : sessions.sessions.filter(
-            (session) =>
-              isActiveSessionStatus(session.status) || (session.work?.length ?? 0) > 0,
+            (session) => isActiveSessionStatus(session.status) || (session.work?.length ?? 0) > 0,
           ).length,
     [sessions],
   );

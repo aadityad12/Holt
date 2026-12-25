@@ -64,7 +64,11 @@ export function SessionRow({
           <span className="session-state" data-status={session.status}>
             {label}
           </span>
-          <span className="session-state session-state--work" data-status="running" title={workText}>
+          <span
+            className="session-state session-state--work"
+            data-status="running"
+            title={workText}
+          >
             <WorkSpinner />
             <span className="session-state--work-text">{workText}</span>
           </span>

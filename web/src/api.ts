@@ -406,12 +406,15 @@ export async function postStopWork(
   workId: string,
   options: FetchStatusOptions = {},
 ): Promise<SessionResponse> {
-  return apiRequest(`/api/sessions/${encodeURIComponent(id)}/work/${encodeURIComponent(workId)}/stop`, {
-    method: "POST",
-    json: {},
-    schema: sessionResponseSchema,
-    ...options,
-  });
+  return apiRequest(
+    `/api/sessions/${encodeURIComponent(id)}/work/${encodeURIComponent(workId)}/stop`,
+    {
+      method: "POST",
+      json: {},
+      schema: sessionResponseSchema,
+      ...options,
+    },
+  );
 }
 
 export type OwnerShellPreflight =

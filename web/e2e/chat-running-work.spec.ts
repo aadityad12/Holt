@@ -235,7 +235,9 @@ test("shows running work across desktop and 390px, light and dark, reload, stop 
   await expect(headerSub).toContainText("Running: make release · 14 min");
   await expect(headerSub).not.toContainText("Ready");
   await expect(
-    page.getByText("The build is running in the background. You can keep asking me things while it works."),
+    page.getByText(
+      "The build is running in the background. You can keep asking me things while it works.",
+    ),
   ).toBeVisible();
 
   // Sidebar shows spinner on this chat.

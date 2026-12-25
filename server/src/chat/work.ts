@@ -33,6 +33,7 @@ const STOP_TIMEOUT_MS = 30_000;
 const TURN_SLACK_MS = 2000;
 
 /** Control and bidirectional-override characters: they could make the text say something else. */
+// eslint-disable-next-line no-control-regex
 const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
 
 /** Untrusted text as one short plain line. */

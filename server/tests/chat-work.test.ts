@@ -174,12 +174,14 @@ describe("what the broker reports", () => {
     const [shown] = work.list(CHAT);
     expect(shown!.command).not.toContain(token);
     expect(shown!.command).not.toContain("b".repeat(30));
+    // eslint-disable-next-line no-control-regex
     expect(shown!.command).not.toMatch(/[\u0000-\u001f\u202e\u2066]/);
     expect(shown!.command.length).toBeLessThanOrEqual(200);
     expect(shown!.command.endsWith("…")).toBe(true);
     // Still the characters it was: shown as text, a tag stays a tag's letters.
     expect(shown!.command).toContain("<img src=x onerror=alert(1)>");
     expect(shown!.line).not.toContain(token);
+    // eslint-disable-next-line no-control-regex
     expect(shown!.line).not.toMatch(/[\u0000-\u001f\u2066]/);
     expect(cleanText("\u0000\u0000", 10)).toBe("");
   });
