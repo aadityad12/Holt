@@ -681,20 +681,20 @@ function filled(word, values, seen = /** @type {string[]} */ ([])) {
   return seen.length > 0 ? out : out.flatMap((one) => braces(one));
 }
 
-/** Each word that `{a,b}` in a word makes. @returns {string[]} */
-function braces(word, depth = 0) {
-  const found = word.match(/(?<!\$)\{([^{}\s]*,[^{}\s]*)\}/);
-  if (found === null || depth > 5) return [word];
-  const [whole, inner = ""] = found;
-  return inner
-    .split(",")
-    .slice(0, 16)
-    .flatMap((one) =>
-      braces(
-        word.replace(whole, () => one),
-        depth + 1,
-      ),
-    );
+/** Each word that `{a,b}` in a word makes. Throws for too many: `askReason` then asks. */
+function braces(word) {
+  const done = [];
+  for (let open = [word]; open.length > 0;) {
+    const next = /** @type {string} */ (open.pop());
+    const [whole, inner] = next.match(/(?<!\$)\{([^{}\s]*,[^{}\s]*)\}/) ?? [];
+    if (whole === undefined) done.push(next);
+    else
+      open.push(
+        .../** @type {string} */ (inner).split(",").map((one) => next.replace(whole, () => one)),
+      );
+    if (done.length + open.length > 256) throw new RangeError("too many words");
+  }
+  return done;
 }
 
 /** Each way the words of a command may be filled in, or undefined for too many. */

@@ -85,6 +85,12 @@ export interface ApprovalServiceOptions {
    * alive to take it. Only chat requests use it.
    */
   respond: (approval: ApprovalRecord, answer: ApprovalAnswer) => boolean;
+  /**
+   * "Allow and stop asking": keeps and records Full access for the chat of a request. Called in
+   * the transaction of the answer. The function it returns tells the runner and the viewers,
+   * once that is committed; undefined when the chat may not have the level.
+   */
+  stopAsking: (approval: ApprovalRecord, context: ApprovalContext) => (() => void) | undefined;
   /** Whether a runner is alive to take an answer. */
   canRespond: (approval: ApprovalRecord) => boolean;
   /** A request was made, answered or expired: tell the viewers of its session. */
@@ -284,10 +290,23 @@ export class ApprovalService {
         approval: toDto(approval),
       };
     }
+    const stopAsking = allow && body.stop_asking === true;
+    const cannotStop: DecideOutcome = {
+      ok: false,
+      status: 409,
+      error: "this answer cannot switch the chat to Full access",
+      approval: toDto(approval),
+    };
+    if (stopAsking && approval.display.full_runs !== true) {
+      this.refuse(approval.id, approval.session_id, "stop_asking", context);
+      return cannotStop;
+    }
     const note = !allow && body.message !== undefined ? cleanNote(body.message) : "";
     const message = note === "" ? undefined : note;
     const decidedAt = receivedAt;
     let claimed = false;
+    let refused = false;
+    let applyFullAccess: (() => void) | undefined;
     try {
       this.options.db
         .transaction(() => {
@@ -319,9 +338,17 @@ export class ApprovalService {
             },
           });
           if (!written.ok) throw new Error("the audit log is not writable");
+          if (!stopAsking) return;
+          applyFullAccess = this.options.stopAsking(approval, context);
+          refused = applyFullAccess === undefined;
+          if (refused) throw new Error("the chat may not have Full access");
         })
         .immediate();
     } catch {
+      if (refused) {
+        this.refuse(approval.id, approval.session_id, "stop_asking", context);
+        return cannotStop;
+      }
       return { ok: false, status: 503, error: "audit log unavailable" };
     }
     if (!claimed) {
@@ -335,6 +362,7 @@ export class ApprovalService {
       };
     }
     this.disarm(approval.id);
+    applyFullAccess?.();
     const delivered = this.deliver(approval, { allow, message });
     const dispatchMs = Math.max(0, this.now() - receivedAt);
     if (!delivered) {
