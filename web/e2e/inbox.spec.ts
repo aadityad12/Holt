@@ -162,11 +162,23 @@ test("a share fills the box, and nothing is saved or sent until the owner taps",
   expect(patches).toEqual([]);
 });
 
+test("shows a summary while the row is closed, as plain text", async ({ page }) => {
+  await mockInbox(page, [item(1, { summary_title: "A page", summary_text: HOSTILE })]);
+  await page.goto("/inbox");
+  await expect(page.getByRole("button", { name: "A page" })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
+  await expect(page.getByText(HOSTILE)).toBeVisible();
+  await expect(page.locator("img[src='/test-image']")).toHaveCount(0);
+  expect(await page.evaluate(() => Reflect.has(window, "hostile"))).toBe(false);
+});
+
 test("keeps, finishes, brings back and deletes items", async ({ page }) => {
   const { items } = await mockInbox(page, [item(1, { text: "Try the tide clock" })]);
   await page.goto("/inbox");
   const row = page.getByRole("button", { name: "Try the tide clock" });
-  await row.click();
+  // Done needs no opening first.
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.getByText("Inbox is empty.")).toBeVisible();
   await page.getByRole("tab", { name: "Done" }).click();

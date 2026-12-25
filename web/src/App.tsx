@@ -518,13 +518,11 @@ function WorkPage({
   return (
     <section aria-labelledby="work-heading">
       <h1 id="work-heading" className="page-title">
-        {id !== undefined ? `Work · ${id}` : "Work"}
+        {id === undefined ? "Work" : sessionId === undefined ? "Session not found" : `Work · ${id}`}
       </h1>
-      <p className="page-lead">
-        {id !== undefined
-          ? `Session view for work item ${id}.`
-          : "Agent sessions, those waiting for you first."}
-      </p>
+      {id === undefined ? (
+        <p className="page-lead">Agent sessions, those waiting for you first.</p>
+      ) : null}
       {sessionId !== undefined ? (
         <WorkView
           // A view of its own for each session: nothing carries over.
@@ -544,13 +542,12 @@ function WorkPage({
           }
         />
       ) : id !== undefined ? (
-        <div className="card">
-          <h2>Session {id}</h2>
-          <p className="page-lead">
-            Start a session from a pick or open an existing session by ID to inspect terminal
-            output.
-          </p>
-        </div>
+        <>
+          <p className="page-lead">Holt has no session “{id}”. The link may be incomplete.</p>
+          <Link to="/work" className="btn-link">
+            See all sessions
+          </Link>
+        </>
       ) : (
         <WorkSessionsRoute
           sessions={sessions}

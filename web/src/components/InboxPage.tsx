@@ -352,7 +352,10 @@ export function InboxPage({
         Inbox
       </h1>
 
-      <form className="card inbox-capture" onSubmit={(event) => void handleSave(event)}>
+      <form
+        className="chat-composer-box inbox-capture"
+        onSubmit={(event) => void handleSave(event)}
+      >
         <label className="visually-hidden" htmlFor="inbox-text">
           Text or link
         </label>
@@ -473,7 +476,7 @@ export function InboxPage({
                 <Link
                   to="/applier"
                   state={{ prefillPosting: buildInboxChatDraft(item) }}
-                  className="btn-primary"
+                  className="btn-secondary"
                 >
                   Open in Applier
                 </Link>
@@ -493,7 +496,7 @@ export function InboxPage({
               primaryAction = (
                 <button
                   type="button"
-                  className="btn-primary"
+                  className="btn-secondary"
                   disabled={busy}
                   onClick={() => openChatForItem(item)}
                 >
@@ -529,20 +532,35 @@ export function InboxPage({
                   </>
                 }
                 notice={
-                  rowError !== undefined ? (
-                    <div className="item-row-notice">
-                      <p className="error-text" role="alert">
-                        {rowError}
-                      </p>
-                    </div>
-                  ) : null
+                  <>
+                    {item.summary_status === "ready" && item.summary_text ? (
+                      <p className="inbox-summary">{item.summary_text}</p>
+                    ) : null}
+                    {rowError !== undefined ? (
+                      <div className="item-row-notice">
+                        <p className="error-text" role="alert">
+                          {rowError}
+                        </p>
+                      </div>
+                    ) : null}
+                  </>
                 }
-                action={primaryAction}
+                action={
+                  <>
+                    {primaryAction}
+                    {item.status === "done" || item.status === "archived" ? null : (
+                      <button
+                        type="button"
+                        className="btn-quiet"
+                        disabled={busy}
+                        onClick={() => void handleStatusChange(item, "done")}
+                      >
+                        Done
+                      </button>
+                    )}
+                  </>
+                }
               >
-                {item.summary_status === "ready" && item.summary_text ? (
-                  <p className="inbox-summary">{item.summary_text}</p>
-                ) : null}
-
                 {summaryFailed ? (
                   <div className="inbox-summary-notice" role="status">
                     <span>{summaryFailureMessage(item)}</span>
@@ -587,7 +605,7 @@ export function InboxPage({
                       Keep
                     </button>
                   ) : null}
-                  {item.status !== "done" ? (
+                  {item.status === "archived" ? (
                     <button
                       type="button"
                       className="btn-secondary"

@@ -60,7 +60,9 @@ export function HistoryPage({
       <h1 id="history-heading" className="page-title">
         History
       </h1>
-      <p className="page-lead">Past sessions and their redacted transcripts.</p>
+      <p className="page-lead">
+        Past chats and work sessions. Known secrets are taken out of the transcripts.
+      </p>
       {error !== "" && openId === null ? <LoadError message={error} onRetry={onRetry} /> : null}
       {entries === null ? (
         error === "" ? (
@@ -71,7 +73,9 @@ export function HistoryPage({
       ) : entries.length === 0 ? (
         <div className="card">
           <h2>No history yet</h2>
-          <p className="page-lead">Cleaned-up sessions will be listed here.</p>
+          <p className="page-lead">
+            A chat you archive, or a session you clean up, is listed here.
+          </p>
         </div>
       ) : (
         <>
@@ -96,25 +100,23 @@ export function HistoryPage({
                   <div className="history-head">
                     <div>
                       <h2 className="feed-card-title">{entry.title ?? entry.key ?? "Chat"}</h2>
+                      {entry.outcome_note === "cleaned up" ||
+                      entry.outcome_note === "Chat archived" ? null : (
+                        <p className="history-note">{entry.outcome_note}</p>
+                      )}
                       <p className="feed-meta">
                         <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
-                        {providerLabel(entry.provider)} ·{" "}
-                        {entry.key === null ? "" : `${entry.mode} · `}
-                        {formatDuration(entry.duration_seconds)}
+                        {providerLabel(entry.provider)} · {formatDuration(entry.duration_seconds)}
                         {entry.exit_code === null || entry.exit_code === 0
                           ? ""
                           : ` · ended with an error (code ${entry.exit_code})`}
                         {entry.transcript_available ? "" : " · no transcript"}
                       </p>
-                      {entry.outcome_note === "cleaned up" ||
-                      entry.outcome_note === "Chat archived" ? null : (
-                        <p className="history-note">{entry.outcome_note}</p>
-                      )}
                     </div>
                     {entry.transcript_available ? (
                       <button
                         type="button"
-                        className="btn-quiet"
+                        className="btn-secondary"
                         aria-expanded={open}
                         onClick={() => {
                           if (open) {

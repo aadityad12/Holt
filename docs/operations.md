@@ -2982,8 +2982,9 @@ So the permission hook is wired. `holt-hook PermissionRequest` first reports the
 Open **Inbox** to save a thought, some text or a link, with an optional note. The
 item is saved at once. Holt then asks a Claude Code provider for a title, a
 summary of at most three sentences and one suggestion: chat, idea, apply, paper or
-skill. The suggestion only decides which button the row shows first. Nothing
-starts until you tap it:
+skill. The summary is in sight without opening the row, and the suggestion only
+decides which button the row shows first, beside **Done**. Nothing starts until you
+tap it:
 
 - **Start chat** opens **New chat** with the text filled in, for you to edit and
   send. The item moves to **Done** once the chat has started.
