@@ -429,7 +429,7 @@ function PicksPage({
     scout !== null && scout.not_connected === undefined && scout.inbox.length > 0,
   );
   return (
-    <section aria-labelledby="picks-heading">
+    <section className="picks-page" aria-labelledby="picks-heading">
       <h1 id="picks-heading" className="page-title">
         Picks
       </h1>

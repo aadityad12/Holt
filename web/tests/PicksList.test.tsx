@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openRows } from "./rows.js";
 import { ApiResponseError } from "../src/api.js";
 import { PicksList } from "../src/components/PicksList.js";
+import { briefingSections } from "../src/pick-helpers.js";
 
 const WEB_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -887,6 +888,17 @@ describe("PicksList", () => {
     expect(screen.getByText("Inspect parser")).toBeTruthy();
     expect(screen.getByText("Add regression test")).toBeTruthy();
     expect(screen.getByText("Breaking change if flag removed")).toBeTruthy();
+    expect(screen.getByText("Run full suite").closest("ol")?.children).toHaveLength(2);
+    expect(screen.getByText("Breaking change if flag removed").closest("ul")).toBeTruthy();
+  });
+
+  it("keeps the numbers of a plan that already has them, and a list that does not", () => {
+    expect(
+      briefingSections({ plan: ["1. Add a test", "2) Fix it"], risks: ["1. Not a step"] }),
+    ).toEqual([
+      { title: "Plan", markdown: "1. Add a test\n2) Fix it" },
+      { title: "Risks", markdown: "- 1. Not a step" },
+    ]);
   });
 
   it("shows Submit link only for ready draft items with a valid https origin submit_url", () => {
@@ -1044,7 +1056,7 @@ describe("PicksList", () => {
 
     expect(screen.getByRole("heading", { level: 3, name: "Ready item" })).toBeTruthy();
     expect(screen.queryByText("Duplicate in snoozed")).toBeNull();
-    expect(screen.getByText("Snoozed until 2026-12-10")).toBeTruthy();
+    expect(screen.getByText("Snoozed until Dec 10")).toBeTruthy();
   });
 
   it("shows sync-unavailable and schema-warning states instead of No picks right now", () => {

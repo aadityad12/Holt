@@ -257,6 +257,25 @@ describe("publish sheet: the text", () => {
     expect(button("Review and publish").disabled).toBe(false);
   });
 
+  it("counts characters only when the title is almost too long", async () => {
+    serve();
+    await open();
+    expect(screen.queryByText(/ of 256/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("Title"), { target: { value: "x".repeat(250) } });
+    await settle();
+    expect(screen.getByText(/250 of 256/)).toBeTruthy();
+  });
+
+  it("shows the project's rule on AI help, but not when it only repeats the sentence", async () => {
+    serve();
+    await open();
+    expect(screen.getByText("Policy note: Say that AI helped.")).toBeTruthy();
+    cleanup();
+    serve({ preview: () => answer(200, preview({ disclosure_note: DISCLOSURE })) });
+    await open();
+    expect(screen.queryByText(/^Policy note/)).toBeNull();
+  });
+
   it("starts empty for the owner's own text, shows the facts and needs the attestation", async () => {
     const server = serve({
       preview: () =>
