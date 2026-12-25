@@ -19,7 +19,7 @@ const SESSION = {
   mode: "draft",
   kind: "chat",
   ...CHOICE,
-  permission: "read",
+  permission: "edit",
   status: "running",
   tmux_name: ID,
   started_at: TIMESTAMP,
@@ -63,6 +63,8 @@ const APPROVAL = {
   summary: "pnpm test",
   command: "pnpm test",
   guard_warning: false,
+  // The card has all of its buttons then.
+  full_runs: true,
   status: "pending",
   created_at: TIMESTAMP,
   expires_at: new Date(Date.now() + 3_600_000).toISOString(),
@@ -142,6 +144,8 @@ for (const width of [390, 360]) {
     await mockChat(page);
     await page.goto(`/work/${ID}/chat`);
     await expect(page.getByRole("button", { name: "Approve once" })).toBeInViewport({ ratio: 1 });
+    for (const name of ["Allow and stop asking", "Deny", "Deny with message"])
+      await expect(page.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page.getByText("1 queued")).toBeVisible();
     await expectFits(page);
     const cut = await page

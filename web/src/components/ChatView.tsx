@@ -607,13 +607,17 @@ export function ChatView({
 
   const toLatest = useCallback((): void => {
     const element = log.current;
-    if (element !== null) element.scrollTop = element.scrollHeight;
+    if (element === null) return;
+    element.scrollTop = element.scrollHeight;
+    lastTop.current = element.scrollTop;
   }, []);
 
-  // Before it is painted, so that streamed text never shows out of place first.
+  const permission = livePermission?.permission ?? session?.permission;
+  // Before it is painted, so that streamed text never shows out of place first. An approval card
+  // has more to say once the permission is known.
   useLayoutEffect(() => {
     if (follow.current) toLatest();
-  }, [events, streaming, approvals, agent, toLatest]);
+  }, [events, streaming, approvals, agent, permission, toLatest]);
 
   // The log shrinks when a phone's keyboard opens: keep the newest lines in sight.
   useEffect(() => {
@@ -637,7 +641,6 @@ export function ChatView({
   const blocks = useMemo(() => toBlocks(toItems(events)), [events]);
   const modelState = liveModelState ?? initialModelState;
   const providers = useMemo(() => modelState?.providers ?? [], [modelState]);
-  const permission = livePermission?.permission ?? session?.permission;
   const approvalProps = useMemo<Approvals>(
     () => ({
       byId: approvals,
@@ -793,6 +796,8 @@ export function ChatView({
           const element = event.currentTarget;
           const below = element.scrollHeight - element.scrollTop - element.clientHeight;
           // Up, by however little, is to read on there: new words must not pull it back down.
+          // Told late of what `toLatest` did: there may be more under it by now.
+          if (element.scrollTop === lastTop.current) return;
           const up = element.scrollTop < lastTop.current;
           lastTop.current = element.scrollTop;
           follow.current = below < (up ? 2 : FOLLOW_PX);
