@@ -22,9 +22,6 @@ export async function runArena(request, cli = CLI) {
     args:
       request.tool === "claude"
         ? [
-            "--setting-sources",
-            "user",
-            "--strict-mcp-config",
             "--mcp-config",
             '{"mcpServers":{}}',
             ...(request.helpers

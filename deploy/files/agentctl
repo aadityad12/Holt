@@ -191,7 +191,7 @@ NOT_FOUND = 3
 # Node that runs it. `--experimental-detect-module` lets the extensionless file be ES module code.
 CHAT_RUNNER = "/usr/local/libexec/holt/agent-chat-runner"
 # What the runner imports from beside itself: held to the same rule as it.
-CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-claude.mjs", "chat-codex.mjs")
+CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-commands.mjs", "chat-claude.mjs", "chat-codex.mjs")
 CHAT_RUNNER_TRUSTED_UIDS = (0,)
 CHAT_BROKER = "/usr/local/libexec/holt/agent-chat-broker"
 CHAT_SOCKET_DIR = "/srv/holt/chat"

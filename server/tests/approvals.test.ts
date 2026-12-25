@@ -637,6 +637,7 @@ describe("failing closed", () => {
         throw new Error("nothing may be answered");
       },
       canRespond: () => false,
+      stopAsking: () => undefined,
       changed: () => undefined,
       timeoutMs: 1000,
     });

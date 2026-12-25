@@ -13,6 +13,7 @@ import {
   postPublish,
   UnauthorizedError,
 } from "../api.js";
+import { readPublishDraft, savePublishDraft } from "../publish-draft.js";
 import { DiffView } from "./DiffView.js";
 import { CheckIcon } from "./icons.js";
 
@@ -121,8 +122,9 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
       (preview) => {
         if (controller.signal.aborted) return;
         setLoaded({ kind: "ready", preview });
-        setTitle(preview.title);
-        setBody(preview.body);
+        const draft = readPublishDraft(sessionId, preview);
+        setTitle(draft.title);
+        setBody(draft.body);
         onState?.(preview.ready ? "ready" : "blocked");
       },
       (error: unknown) => {
@@ -212,6 +214,13 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
   // stay as they are, and "Back" is the way to change them.
   const locked = sent.kind !== "none";
 
+  const write = (next: { title?: string; body?: string }): void => {
+    const draft = { title, body, ...next };
+    savePublishDraft(sessionId, found, draft);
+    setTitle(draft.title);
+    setBody(draft.body);
+  };
+
   const send = (): void => {
     if (found.head === null) return;
     setSent({ kind: "sending" });
@@ -225,7 +234,10 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
       },
       { onUnauthorized },
     ).then(
-      (result) => setSent({ kind: "done", result }),
+      (result) => {
+        savePublishDraft(sessionId, found, null);
+        setSent({ kind: "done", result });
+      },
       (error: unknown) => {
         if (error instanceof UnauthorizedError) return;
         setSent({
@@ -240,9 +252,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
 
   const addDisclosure = (): void => {
     if (found.disclosure === null) return;
-    setBody(
-      (current) => `${current.trimEnd()}${current.trim() === "" ? "" : "\n\n"}${found.disclosure}`,
-    );
+    write({ body: `${body.trimEnd()}${body.trim() === "" ? "" : "\n\n"}${found.disclosure}` });
   };
 
   const pullUrl = pull === undefined ? undefined : safeGithubUrl(pull.url);
@@ -309,7 +319,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
                 disabled={locked}
                 autoComplete="off"
                 spellCheck
-                onChange={(event) => setTitle(event.target.value)}
+                onChange={(event) => write({ title: event.target.value })}
               />
               <Count length={title.length} limit={MAX_TITLE_CHARS} />
               <label htmlFor="publish-body">Text</label>
@@ -319,7 +329,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
                 value={body}
                 disabled={locked}
                 spellCheck
-                onChange={(event) => setBody(event.target.value)}
+                onChange={(event) => write({ body: event.target.value })}
               />
               <Count length={body.length} limit={MAX_BODY_CHARS} />
               {found.disclosure === null ? null : (

@@ -40,6 +40,8 @@ const okScout = async () => ({
   },
 });
 
+const openMore = () => fireEvent.click(screen.getByRole("button", { name: "More" }));
+
 describe("App without Scout", () => {
   afterEach(cleanup);
 
@@ -68,6 +70,7 @@ describe("App without Scout", () => {
     expect(screen.queryByText(/scout/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
 
+    openMore();
     fireEvent.click(screen.getByRole("link", { name: "Work" }));
     expect((await screen.findByText(/^Start a/)).textContent).toBe("Start a new chat.");
   });
@@ -93,10 +96,11 @@ describe("App shell layout, routing, and styles", () => {
   it("renders Holt shell, navigation tabs, and direct <a href='/audit'> link", () => {
     render(<App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={okScout} />);
     expect(screen.getByText("Holt")).toBeTruthy();
-    for (const name of ["Dashboard", "Picks", "Work"]) {
+    for (const name of ["Dashboard", "Picks"]) {
       expect(screen.getByRole("link", { name })).toBeTruthy();
     }
-    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    openMore();
+    expect(screen.getByRole("link", { name: "Work" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Audit" }).getAttribute("href")).toBe("/audit");
   });
 
@@ -126,6 +130,7 @@ describe("App shell layout, routing, and styles", () => {
       expect(loadSpy).toHaveBeenCalledTimes(2);
     });
 
+    openMore();
     // Picks has a tab of that name too; the page of all sessions is in the main navigation.
     fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();

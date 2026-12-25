@@ -31,7 +31,7 @@ SOCKET_DIR = '/srv/holt/chat'
 NODE = '/usr/bin/node'
 RUNNER = '/usr/local/libexec/holt/agent-chat-runner'
 # What the chat runner imports from beside itself: held to the same rule as it.
-RUNNER_MODULES = ('chat-common.mjs', 'chat-claude.mjs', 'chat-codex.mjs')
+RUNNER_MODULES = ('chat-common.mjs', 'chat-commands.mjs', 'chat-claude.mjs', 'chat-codex.mjs')
 DOCUMENT_RUNNER = '/usr/local/libexec/holt/agent-document-runner'
 WORKSPACES = '/tmp'
 TRUSTED_UID = 0

@@ -61,7 +61,7 @@ This does not stop a tricked agent from sending what it can read, its own model 
 - **Few tokens, kept from agents**: at most a phone alert token and two narrow GitHub tokens, held by systemd and removed from output ([credentials.test.ts](server/tests/credentials.test.ts), [secrets.test.ts](server/tests/boundaries/secrets.test.ts)).
 - **Signed-in devices only**: the web app checks who you are and that the device is paired, and refuses requests from other sites ([auth.test.ts](server/tests/boundaries/auth.test.ts)).
 - **Text from strangers is not run as code** in your browser, under a strict Content-Security-Policy ([boundaries.spec.ts](web/e2e/boundaries.spec.ts), [security-headers.ts](server/src/security-headers.ts)).
-- **An approval covers one step, once**, and no answer means no ([approvals.test.ts](server/tests/approvals.test.ts)). The chat's permission level decides what needs one.
+- **An approval covers one step, once**, and no answer means no ([approvals.test.ts](server/tests/approvals.test.ts)). The chat's permission level decides what needs one; **Allow and stop asking** also switches that chat to Full access.
 - **The audit log only grows**: the database refuses edits and deletes, and each entry is chained to the one before ([audit.test.ts](server/tests/audit.test.ts)).
 
 The [threat model](docs/threat-model.md) lists every boundary and what is left open.
@@ -75,7 +75,7 @@ Holt uses Tailscale, a private network between your devices, today. The long-ter
 - **Installing is experimental**, and no release has been published yet.
 - **One owner, one box.** It is not hardened against hostile local users. A stolen paired device works until you revoke it.
 - **Chats share one `agent` user** until each has its own container ([#29](https://github.com/aadityad12/Holt/issues/29)), so they can see each other's files.
-- **Agents can use the network.** A command you approve, or one that Full access runs, can do anything the `agent` user can.
+- **Agents can use the network.** Most chats start at Full access, and a command it runs can do anything the `agent` user can, such as send what it can read.
 - **Codex in the web terminal has no guard**, only the separate user. Codex chats have the guard and a sandbox.
 - **Typing in the web terminal is awkward on a phone.** Use the chat.
 - **No measured speed numbers yet** ([docs/measurements.md](docs/measurements.md), [#24](https://github.com/aadityad12/Holt/issues/24)).

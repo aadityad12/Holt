@@ -606,6 +606,8 @@ export async function startServer(
       keyOf: (id) => sessions.get(id)?.key ?? undefined,
       respond: (approval, answer) => chat.respondPermission(approval, answer),
       canRespond: (approval) => chat.canRespond(approval),
+      stopAsking: (approval, { actor, peer }) =>
+        chat.stopAsking(approval.session_id, { actor, peer }),
       changed: (approval) => {
         chat.broadcastApproval(approval);
       },

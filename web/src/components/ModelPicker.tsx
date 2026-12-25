@@ -17,6 +17,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import { useBackCloses } from "../phone.js";
 import { CheckIcon, ChevronDownIcon } from "./icons.js";
 
 const EFFORT_LABELS: Readonly<Record<ChatEffort, string>> = {
@@ -89,6 +90,7 @@ export function Menu({
   const panel = useRef<HTMLDivElement | null>(null);
   const latest = useRef(onOpen);
   latest.current = onOpen;
+  useBackCloses(open, () => onOpen(false));
 
   useEffect(() => {
     if (!open) return;

@@ -7,6 +7,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { chatId } from "../src/screenshots.js";
 import { startDemo, type RunningDemo } from "../src/demo.js";
 import { buildDemoWeb } from "../src/web-build.js";
+import { expectFits } from "../../web/e2e/fits.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -138,4 +139,59 @@ test("a pull request that waits leads from the home screen to a chat for the rep
   await expect(page.getByText("The maintainer's turn")).toBeVisible();
   await expect(page.getByRole("button", { name: "Needs no answer" })).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+/** The pages whose data only a server that has worked for a while can show. */
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
+
+  test("pull requests, a paused chat and its settings fit 360px", async ({ page }) => {
+    await page.goto(demo.signInUrl);
+    const bar = page.getByRole("navigation", { name: "Primary" });
+    await expect(bar).toBeVisible();
+
+    await page.goto(`${demo.origin}/picks/work`);
+    await expect(page.getByText("ICS export drops the time zone").first()).toBeVisible();
+    await expectFits(page);
+
+    await page.goto(`${demo.origin}/picks/sent`);
+    await expect(page.getByRole("link", { name: "Serve tiles with a strong ETag" })).toBeVisible();
+    await expectFits(page);
+    // The page of a pull request closes to the list, as the back gesture does.
+    await page.getByRole("link", { name: "Serve tiles with a strong ETag" }).tap();
+    await expect(page.getByText("the hash alone is enough").first()).toBeVisible();
+    await expectFits(page);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/picks\/sent$/);
+
+    await page.goto(`${demo.origin}/picks/pull/lumenfield/tilecraft/401`);
+    await page.getByRole("button", { name: "Work on it in a chat" }).tap();
+    await expect(page.getByText("pull-request-401.txt")).toBeVisible();
+    await expectFits(page);
+
+    await page.goto(`${demo.origin}/usage/limits`);
+    await page.getByText("Work while you are away").tap();
+    await expect(page.getByLabel("Pause below % left")).toBeVisible();
+    await expectFits(page);
+
+    await page.goto(`${demo.origin}/picks`);
+    await bar.getByRole("button", { name: /^Chats/ }).tap();
+    await page.getByRole("link", { name: /Move the release script to Node.*paused/i }).tap();
+    await expect(page.getByRole("button", { name: "Continue" })).toBeInViewport({ ratio: 1 });
+    await expectFits(page);
+  });
+
+  test("Applier's ways to add a role fit 360px", async ({ page }) => {
+    await page.goto(demo.signInUrl);
+    await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
+    await page.goto(`${demo.origin}/applier`);
+    await page.getByRole("button", { name: "Add role" }).tap();
+    await expect(page.getByLabel("Links to the postings")).toBeVisible();
+    await expectFits(page);
+    await page.getByRole("button", { name: "Cancel" }).tap();
+    await page.getByRole("button", { name: "More for the tracker" }).tap();
+    await page.getByRole("menuitem", { name: "Save from LinkedIn or Handshake" }).tap();
+    await expect(page.getByRole("link", { name: "Save to Holt" })).toBeVisible();
+    await expectFits(page);
+  });
 });

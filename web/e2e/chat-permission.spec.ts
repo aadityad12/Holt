@@ -14,6 +14,21 @@ const PROJECT = {
   default_permission: "read",
 };
 const CHOICE = { provider: "codex", model: "gpt-sol", effort: "xhigh" } as const;
+const APPROVAL = {
+  id: `apr_${"a".repeat(24)}`,
+  session_id: ID,
+  source: "chat",
+  tool: "Bash",
+  summary: '{"command":"npm ci"}',
+  command: "npm ci",
+  guard_warning: false,
+  full_runs: true,
+  status: "pending",
+  decision_message: null,
+  created_at: TIMESTAMP,
+  expires_at: new Date(Date.now() + 1_500_000).toISOString(),
+  decided_at: null,
+};
 const PROVIDERS = [
   {
     provider: "codex",
@@ -28,9 +43,15 @@ const PROVIDERS = [
 ];
 
 /** A server that holds one chat and its level, and tells the open chat of a change. */
-async function mockChat(page: Page, options: { mode?: string; status?: string } = {}) {
-  const { mode = "draft", status = "working" } = options;
-  const sent: { started?: Record<string, unknown>; levels: string[] } = { levels: [] };
+async function mockChat(
+  page: Page,
+  options: { mode?: string; status?: string; approval?: object } = {},
+) {
+  const { mode = "draft", status = "working", approval } = options;
+  const sent: { started?: Record<string, unknown>; levels: string[]; answers: unknown[] } = {
+    levels: [],
+    answers: [],
+  };
   let permission = "edit";
   let socket: WebSocketRoute | undefined;
   const session = () => ({
@@ -83,6 +104,12 @@ async function mockChat(page: Page, options: { mode?: string; status?: string } 
     await route.fulfill({ json: state });
     say({ type: "permission", state });
   });
+  await page.route("**/api/approvals/*", async (route) => {
+    sent.answers.push(route.request().postDataJSON());
+    permission = "full";
+    say({ type: "permission", state: { permission, next_turn: false } });
+    await route.fulfill({ json: { approval: { ...approval, status: "approved" } } });
+  });
   await page.routeWebSocket("**/ws/chat/*", (route) => {
     socket = route;
     const events = [
@@ -91,6 +118,17 @@ async function mockChat(page: Page, options: { mode?: string; status?: string } 
         type: "assistant_text",
         text: "I found two tests that check the same thing. I will join them and run the suite.",
       },
+      ...(approval === undefined
+        ? []
+        : [
+            {
+              type: "permission_request",
+              id: "req-1",
+              tool: "Bash",
+              input_summary: APPROVAL.summary,
+              approval_id: APPROVAL.id,
+            },
+          ]),
     ];
     say({
       type: "replay",
@@ -105,6 +143,7 @@ async function mockChat(page: Page, options: { mode?: string; status?: string } 
       status,
       queued_count: 0,
       model_state: { active: CHOICE, pending: null, providers: PROVIDERS },
+      ...(approval === undefined ? {} : { approvals: [approval] }),
       permission: { permission, next_turn: false },
     });
   });
@@ -123,7 +162,7 @@ test("chooses and switches a chat's permission by keyboard at 390px", async ({ p
   await page.setViewportSize({ width: 390, height: 844 });
   const { sent, say } = await mockChat(page);
   await page.goto("/new");
-  await expect(control(page)).toHaveAccessibleName("Choose permission: Can edit");
+  await expect(control(page)).toHaveAccessibleName("Choose permission: Full access");
 
   // Somebody else's repository starts at Read only, and says why.
   await page.getByRole("combobox", { name: "Project" }).selectOption(PROJECT.id);
@@ -171,6 +210,21 @@ test("chooses and switches a chat's permission by keyboard at 390px", async ({ p
   await expectNoHorizontalScroll(page);
 });
 
+test("one tap allows a request and stops the questions at 390px", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { sent } = await mockChat(page, { status: "waiting", approval: APPROVAL });
+  await page.goto(`/work/${ID}/chat`);
+  await expect(control(page)).toHaveAccessibleName("Choose permission: Can edit");
+  const stop = page.getByRole("button", { name: "Allow and stop asking" });
+  await expect(stop).toBeInViewport({ ratio: 1 });
+  await expectNoHorizontalScroll(page);
+  await stop.click();
+  await expect(control(page)).toHaveAccessibleName("Choose permission: Full access");
+  await expect(stop).toHaveCount(0);
+  await expect(page.getByText("Approved")).toBeVisible();
+  expect(sent.answers).toEqual([{ decision: "approve", sessionId: ID, stop_asking: true }]);
+});
+
 test("says why an own project has no Full access", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const { sent } = await mockChat(page, { mode: "own" });
@@ -211,6 +265,19 @@ if (process.env["HOLT_CHAT_SCREENSHOTS"]) {
         await page.getByRole("option", { name: /^Read only/ }).click();
         await expect(page.getByTestId("permission-pending-note")).toBeVisible();
         await shot("running-chat-next-reply");
+      });
+
+      test(`captures the approval card at ${width} in ${colorScheme}`, async ({ page }) => {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await page.emulateMedia({ colorScheme });
+        await mockChat(page, { status: "waiting", approval: APPROVAL });
+        await page.goto(`/work/${ID}/chat`);
+        await expect(page.getByRole("button", { name: "Allow and stop asking" })).toBeVisible();
+        await expectNoHorizontalScroll(page);
+        mkdirSync(directory, { recursive: true });
+        await page.screenshot({
+          path: join(directory, `approval-card-${width}-${colorScheme}.png`),
+        });
       });
     }
   }
