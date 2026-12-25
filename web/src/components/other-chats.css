@@ -1,0 +1,101 @@
+/* A message between two chats, and the board of a project. */
+
+.other-chat {
+  margin-top: 1rem;
+  padding: 0.625rem 1rem;
+  border-left: 3px solid var(--line-strong);
+  border-radius: 0 var(--radius-m) var(--radius-m) 0;
+  background: var(--surface-alt);
+}
+
+.other-chat-head {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.other-chat-head a {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.other-chat-text {
+  margin: 0.375rem 0 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.board {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.board-row {
+  padding: 0.75rem 1rem;
+}
+
+.board-row p {
+  margin: 0.25rem 0 0;
+}
+
+.board-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.board-title {
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.board-state {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.board-state[data-state="working"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.board-state[data-state="waiting"] {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.board-goal {
+  overflow-wrap: anywhere;
+}
+
+.board-meta,
+.board-files {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.board-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 1rem;
+  margin: 0.25rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.board-row code {
+  overflow-wrap: anywhere;
+}
+
+.board-shared {
+  color: var(--amber);
+  font-size: var(--text-sm);
+}
+
+.board-measure {
+  margin-top: 0.5rem;
+}

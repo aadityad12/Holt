@@ -33,6 +33,7 @@ import {
   projectErrorSchema,
   projectOkResponseSchema,
   projectResponseSchema,
+  projectBoardResponseSchema,
   projectsResponseSchema,
   publishPreviewSchema,
   pullDetailResponseSchema,
@@ -96,6 +97,7 @@ import {
   type OwnerShellRefusal,
   type OwnerShellResponse,
   type PendingResponse,
+  type ProjectBoardResponse,
   type ProjectCopyDto,
   type ProjectDto,
   type RemoveProjectRequest,
@@ -584,6 +586,14 @@ export async function fetchProjectCopies(
       ...options,
     })
   ).copies;
+}
+
+/** What the chats of a project work on now. */
+export async function fetchProjectBoard(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ProjectBoardResponse> {
+  return apiRequest(`${projectPath(id)}/board`, { schema: projectBoardResponseSchema, ...options });
 }
 
 /** `confirmed` deletes also work that is only in the copy. */

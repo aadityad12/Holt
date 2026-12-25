@@ -23,6 +23,7 @@ import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
 import { useProjects } from "../use-projects.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
+import { ProjectBoard } from "./ProjectBoard.js";
 import { activeSessionsFirstWaiting, isUnderWay } from "./SessionRow.js";
 import { SessionRows } from "./WorkSessionsList.js";
 
@@ -405,6 +406,10 @@ export function ProjectPage({
             </p>
           ) : null}
         </section>
+
+        {own.length > 1 ? (
+          <ProjectBoard projectId={project.id} running={running} onUnauthorized={onUnauthorized} />
+        ) : null}
 
         {project.repo === null || (copies !== null && copies.length === 0) ? null : (
           <section className="feed-section" aria-labelledby="project-copies">
