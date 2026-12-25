@@ -946,6 +946,7 @@ brings the same project back.
 | `PATCH /api/projects/:id`                  | body `{"name"}`                                                                          |
 | `POST /api/projects/:id/remove`            | body `{"delete_files": true, "confirm_unsaved": true}`, both optional                    |
 | `GET /api/projects/:id/copies`             | the separate copies, each with `state`: `clean`, `unsaved` or `unknown`                  |
+| `GET /api/projects/:id/board`              | what its chats work on; see [Chats that work together](#chats-that-work-together)        |
 | `POST /api/projects/:id/copies/:id/delete` | body `{"confirm_unsaved": true}`, optional; `409` with `"unsaved": true` when it matters |
 
 All need a signed-in browser of the same origin, and refuse the agent socket.
@@ -956,6 +957,80 @@ run `sudo deploy/provision.sh`, then restart `holt-chat.service` and
 Holt starts. Holt applies migration 0024 on startup. An older build cannot open the
 migrated database, so going back means restoring the backup. Then run
 `deploy/verify-boundary.sh`.
+
+### Chats that work together
+
+The chats of one project know of each other, so that two agents do not do the same
+work or change the same file without knowing it. There are two parts.
+
+**The board** says of each chat what you asked last, what it does now, its branch and
+the files it changed. You see it on the project's page as **Who works on what**, once
+the project has two chats. An agent gets the same with its first message, and again
+when a chat it does not know yet has joined. The board has the chats that are active,
+and those that went to rest, were paused or were cut off in the last 24 hours, 12 at
+most. Chats that you archived are not on it.
+
+**Messages.** An agent can write to another chat of its project. Agents may split the
+work, wait for each other, join, or carry on separately, which is what they are told
+to do when they do not agree. They decide by themselves whatever can be undone, and
+tell you in their reply. They are told to ask you before they stop a chat, drop work,
+change what you asked for, or try several approaches at once at clearly more cost.
+You are never asked for approval to read the board or to send a message, and every
+message is shown in both chats with a link to the other one.
+
+A message is information. It answers no approval, changes no permission level and
+sends nothing out of Holt. Holt refuses a message, and tells the agent why:
+
+| Refused                                                         | `reason` in the audit log |
+| --------------------------------------------------------------- | ------------------------- |
+| from a chat without a project                                   | `no_project`              |
+| to a chat of another project, one that is gone, or itself       | `not_on_board`            |
+| that claims to be you or Holt, or to give a permission          | `claims_authority`        |
+| to a chat that may do more, by its permission level or its mode | `may_do_more`             |
+| the sixth since you last wrote in the chat that sends           | `over_cap`                |
+| when ten messages wait for the other chat                       | `too_many_waiting`        |
+| without text, or with more than 2000 bytes                      | `empty`, `too_long`       |
+
+So a Read only chat cannot ask a chat that can edit to write something for it. It can
+still read what the other one sends.
+
+**When a message arrives.** A chat at work gets it between two steps. One that is
+resting, paused, stopped or idle gets it when it goes on for another reason. The one
+exception: an idle chat that asked something is started by the answer, so that it can
+wait without using quota. It is started at most as often as it wrote itself since your
+last message there, so five times at most, and never after you pressed **Stop**. The
+quota reserve and the two hours of [Unattended work](#unattended-work) apply as always.
+
+**What it costs.** A chat without a project, or alone in its project, gets no tool, no
+extra text and no folder read. With other chats, the agent gets a short text and the
+board once, and the description of one tool, about 75 tokens. The folders are read
+again at most every 30 seconds, and a chat waits for that for 5 seconds at most.
+
+**Claude Code and Codex.** Both can read and write. Codex takes a tool only when its
+conversation begins, so a Codex chat that was alone in its project at that moment can
+read what others send later and cannot answer. The board tells the others so. Start a
+new chat, or switch the chat to Claude Code, if it has to answer.
+
+**Does it help?** Holt keeps, for every two chats that were on a board together, the
+highest number of files both had changed, and whether messages were on (table
+`chat_overlaps`). The project's page shows it below the board: how many pairs changed
+the same file, with messages and without, and how many messages were sent. To compare,
+set `chat_messages = false` under `[sessions]` for some weeks and restart
+`holt.service`. The board on the project's page stays; no agent is told anything. Read
+the numbers with care: the pairs are not chosen at random, both chats changing a file
+is not always a conflict, and work done twice in different files is not counted. If
+the share with messages is not clearly lower after some 20 pairs each, leave them off.
+
+Known limits: the claim to be you is found by its wording, so an unusual wording gets
+through; it then still gives no right. The guard stops a message whose text has a
+blocked command in it, such as `git push`. A project that is an empty folder shows no
+files. When a chat is cleaned up or archived, the text of its messages goes from the
+database, and stays in its kept transcript.
+
+After an upgrade, run `sudo deploy/provision.sh` and restart `holt-chat.service` and
+`holt.service`. With an older runner installed, chats work as before and know nothing
+of each other. Migration 0034 has the tables `chat_board`, `chat_messages` and
+`chat_overlaps`.
 
 ### `GET /api/workspaces`
 
@@ -2525,6 +2600,7 @@ so a request without a valid session answers `401`.
 | `usage.unattended_settings`                                     | `owner:<device>`                   | the two numbers for unattended work were changed                                                                                                                                                                               | `reserve_percent`, `alert_hours`                                      |
 | `quota.settings`, `quota.rule`                                  | `owner:<device>`                   | the rules of [Saving quota](#saving-quota) were changed; the target of a rule is the app                                                                                                                                       | `threshold_percent`, `leftover`, `leftover_hours`; `when_low`, `also` |
 | `quota.choice`                                                  | `system`                           | Holt chose the subscription of a job, let it wait, or let a chat go on into the reserve; the target is the run, item, match or chat                                                                                            | `app`, `outcome`, `provider`, `reason`, `readings`                    |
+| `chat.peer_message`                                             | `system`                           | an agent wrote to another chat of its project (`ok`) or was not allowed to (`refused`, with `reason`); the target is the chat that wrote. The length is kept, not the text                                                     |
 | `arena.match_wait`, `arena.match_unwait`                        | `owner:<device>`                   | a match was put on the list that waits for left over quota, or taken off it                                                                                                                                                    | `task_id`, `task_version`, `setup_count`, `repeats`                   |
 | `usage.ingest`                                                  | `device:<label>`                   | a `usage:push` device pushed usage (#36); never a record                                                                                                                                                                       | `device_label`, `inserted`, `updated`, `duplicate`, `rejected`        |
 
@@ -2797,23 +2873,24 @@ The `[actions]` section (see [Scout actions](#scout-actions)):
 The `[sessions]` section and the `[providers.<name>]` tables (see
 [Agent sessions](#agent-sessions)):
 
-| Key                                       | Default                 | Notes                                                      |
-| ----------------------------------------- | ----------------------- | ---------------------------------------------------------- |
-| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                                  |
-| `sessions.pair_unattended_stop_minutes`   |                         | read and ignored since [Unattended work](#unattended-work) |
-| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                               |
-| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                               |
-| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders               |
-| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`                          |
-| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000                       |
-| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000                    |
-| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64                  |
-| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key               |
-| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                           |
-| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                                  |
-| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions)            |
-| `providers.<name>.default_effort`         | none                    | chats only                                                 |
-| `providers.<name>.models`                 | none                    | chats only                                                 |
+| Key                                       | Default                 | Notes                                                                                                                           |
+| ----------------------------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                                                                                                       |
+| `sessions.pair_unattended_stop_minutes`   |                         | read and ignored since [Unattended work](#unattended-work)                                                                      |
+| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                                                                                                    |
+| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                                                                                                    |
+| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders                                                                                    |
+| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`                                                                                               |
+| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000                                                                                            |
+| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000                                                                                         |
+| `sessions.chat_messages`                  | `true`                  | `false`: agents are not told of other chats and cannot write to them; see [Chats that work together](#chats-that-work-together) |
+| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64                                                                                       |
+| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key                                                                                    |
+| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                                                                                                |
+| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                                                                                                       |
+| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions)                                                                                 |
+| `providers.<name>.default_effort`         | none                    | chats only                                                                                                                      |
+| `providers.<name>.models`                 | none                    | chats only                                                                                                                      |
 
 The `[terminal]` section:
 
