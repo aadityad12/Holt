@@ -58,7 +58,7 @@ import {
 } from "./publish/inspect.js";
 import { createOwnerctlRunner, type OwnerctlRunner } from "./publish/runner.js";
 import { ProjectService } from "./projects/service.js";
-import { PublishService } from "./publish/service.js";
+import { PublishService, type PublishServiceOptions } from "./publish/service.js";
 import { createOwnerShellPtyFactory } from "./owner-shell/pty.js";
 import type { RunsService, ScoutSyncService } from "./scout/routes.js";
 import { IssueAvailability, type AvailabilityService } from "./scout/availability.js";
@@ -195,6 +195,10 @@ export interface StartOptions {
   ownerPtyFactory?: PtyFactory;
   /** Replaces `agentctl publish-preview`. Tests inject one. */
   cloneInspector?: CloneInspector;
+  /** Replaces `agentctl changes`, which the Changes view reads. Tests inject one. */
+  changesInspector?: ReturnType<typeof createChangesInspector>;
+  /** Replace what Publish checks in a clone and in its text (git traps, the scout's checker). */
+  publishChecks?: Pick<PublishServiceOptions, "auditClone" | "checkText">;
   /** Replaces `sudo -u <owner> ownerctl publish`. Tests inject one. */
   ownerctlRunner?: OwnerctlRunner;
   /** Replaces `agentctl usage-read`. Tests inject one. */
@@ -748,6 +752,7 @@ export async function startServer(
         runner: options.ownerctlRunner ?? createOwnerctlRunner(),
         audit,
         logger,
+        ...options.publishChecks,
       }),
     };
     const nightlyStore = new NightlyDispatchStore(db);
@@ -858,7 +863,7 @@ export async function startServer(
         manager: sessions,
         changes: {
           folder: (id) => sessions.folder(id),
-          inspect: createChangesInspector(),
+          inspect: options.changesInspector ?? createChangesInspector(),
           base: async (id) => {
             const info = sessions.publishInfo(id);
             return info?.mode === "draft" && info.briefingDir !== null
@@ -1011,6 +1016,8 @@ export async function startServer(
       sessions.startBackground();
       chatWork.start();
       usageCollector.start();
+    } else if (options.chatWork?.spawn !== undefined) {
+      chatWork.start();
     }
 
     const runningApp = app;

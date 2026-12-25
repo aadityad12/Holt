@@ -9,6 +9,8 @@
   },
   "scripts": {
     "dev": "concurrently --names server,web --prefix-colors cyan,magenta \"pnpm --filter @holt/server dev\" \"pnpm --filter @holt/web dev\"",
+    "demo": "node --conditions=development --import tsx demo/src/main.ts",
+    "demo:screenshots": "node --conditions=development --import tsx demo/src/screenshots.ts",
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint . && prettier --check .",
@@ -25,6 +27,7 @@
     "eslint-config-prettier": "^10.1.9",
     "globals": "^17.15.0",
     "prettier": "^3.10.3",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.74.0",
     "vitest": "^5.1.1"

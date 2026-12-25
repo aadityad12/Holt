@@ -1,0 +1,28 @@
+# Inbox: what the owner saved from their phone during the week. Each is added
+# through Holt's own POST /api/inbox and summarized by the scripted model
+# (documents.toml), then moved to its status and dated back.
+# status: new, kept, done or archived.
+
+[[item]]
+text = "Talk: serving vector tiles straight from object storage, with cache numbers"
+url = "https://talks.example.com/vector-tiles-object-storage"
+note = "Watch before the tilecraft cache work"
+status = "new"
+added = "1h 20m"
+
+[[item]]
+text = "Saltmarsh Signals is hiring a backend engineer for buoy telemetry. TypeScript, PostgreSQL, remote."
+url = "https://jobs.example.com/saltmarsh-signals/backend"
+status = "new"
+added = "5h 40m"
+
+[[item]]
+text = "Try writing the weekly review as a checklist in the Kitchen inventory folder"
+status = "kept"
+added = "2d 4h"
+
+[[item]]
+text = "Read the ferry maintainers' notes on streaming request bodies before picking that up again"
+url = "https://docs.example.com/ferry/streaming"
+status = "done"
+added = "3d 1h"

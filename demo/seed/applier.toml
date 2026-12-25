@@ -1,0 +1,174 @@
+# Applier: My profile, and the roles in the tracker. Roles are added through
+# Holt's own routes, and those with `prepare = true` are prepared by the real
+# Applier, whose model answers come from documents.toml. Then each role is moved
+# to its stage. Every person and employer here is made up.
+
+[profile]
+work_authorization = "Can work in the United States without sponsorship."
+degree = "BSc in Computer Science, Northgate University"
+graduation = "2025-06"
+
+# The files of My profile: "about" holds facts the drafts may use.
+[[profile.files]]
+name = "about-me.md"
+use = "about"
+text = """
+# Robin Vale
+
+robin@example.com, code.example.com/robinvale-dev
+
+Software engineer, two years out of university. I like small, careful backends and
+the tools around them.
+
+## Work
+
+- **Backend engineer, Brightwell Logistics** (Jul 2025 to now, Remote). Moved the parcel
+  tracking API from a cron job to a queue with retries; late updates fell from 4% to
+  0.3%. Run the on-call rotation for three services.
+- **Intern, Copperleaf Studio** (Summer 2024, Remote). Built the image resizing service in Go
+  that now serves 2 million images a day.
+
+## Open source
+
+- Seven merged pull requests in map tiles, calendars and HTTP clients, in 2026:
+  `lumenfield/tilecraft`, `otterpoint/tidecal`, `saltmarsh-dev/ferry`.
+
+## Education
+
+BSc in Computer Science, Northgate University, 2021 – 2025.
+
+## Skills
+
+TypeScript, Go, SQL, PostgreSQL, Redis, Docker, Kubernetes, AWS, Prometheus.
+"""
+
+[[profile.files]]
+name = "how-to-write.md"
+use = "instructions"
+text = """
+Keep the resume to one page. Plain verbs, numbers where I have them.
+No "passionate" or "rockstar". The cover letter is three short paragraphs.
+"""
+
+[[role]]
+company = "Harbourline"
+role = "Backend Engineer, Payments"
+link = "https://jobs.example.com/harbourline/backend-payments"
+added = "6d 3h"
+source = "Referral"
+location = "Remote (US)"
+prepare = true
+stage = "interview"
+sent = "4d"
+posting = """
+Harbourline builds payment rails for marinas and boatyards.
+
+You will own the services that move money: ledgers, payouts and the retry logic
+between them.
+
+Must have:
+- 2+ years building backend services in TypeScript or Go
+- Experience with PostgreSQL
+- Experience running production services on call
+
+Nice to have:
+- Kubernetes
+- Payments or ledgers
+
+Must be authorized to work in the United States.
+"""
+
+[[role]]
+company = "Quillfeather"
+role = "Software Engineer, Developer Tools"
+link = "https://jobs.example.com/quillfeather/devtools"
+added = "3d 5h"
+source = "Their careers page"
+location = "Portland, OR (hybrid)"
+deadline = "in 9d"
+prepare = true
+stage = "ready"
+posting = """
+Quillfeather makes a code review tool used by 4,000 teams.
+
+The Developer Tools team builds our CLI and the integrations with CI systems.
+
+Must have:
+- Strong TypeScript
+- You have contributed to open source
+- Experience with CI systems such as GitHub Actions
+
+Nice to have:
+- Go
+- Rust
+
+A bachelor's degree in computer science or similar experience.
+"""
+
+[[role]]
+company = "Northwind Rail"
+role = "Site Reliability Engineer"
+link = "https://jobs.example.com/northwind-rail/sre"
+added = "2d 1h"
+source = "Job board"
+location = "Remote"
+stage = "queued"
+posting = """
+Keep the trains' booking system up. Prometheus, Kubernetes, Terraform.
+Must have 3+ years in an SRE role.
+"""
+
+[[role]]
+company = "Pebblestone Health"
+role = "Platform Engineer"
+link = "https://jobs.example.com/pebblestone/platform"
+added = "5d 8h"
+source = "Recruiter"
+location = "Boston, MA"
+prepare = true
+# The check finds that the posting asks for a security clearance.
+stage = "dealbreaker"
+posting = """
+Build the platform our clinical apps run on.
+
+Must have:
+- Go or Java
+- Docker and Kubernetes
+- AWS
+
+Must hold an active US security clearance.
+"""
+
+[[role]]
+company = "Larkspur Games"
+role = "Gameplay Programmer"
+link = "https://jobs.example.com/larkspur/gameplay"
+added = "6d 20h"
+source = "Friend"
+location = "Seattle, WA"
+stage = "rejected"
+posting = """
+C++ gameplay programmer for a small team. Unreal Engine experience required.
+"""
+
+[[role]]
+company = "Tern Analytics"
+role = "Data Platform Engineer"
+link = "https://jobs.example.com/tern/data-platform"
+added = "5d 2h"
+source = "Job board"
+location = "Remote (US)"
+prepare = true
+stage = "applied"
+sent = "4d 20h"
+posting = """
+Tern Analytics helps farms read their sensor data.
+
+Must have:
+- Go or Java
+- Docker and Kubernetes
+- AWS
+
+Nice to have:
+- Prometheus
+"""

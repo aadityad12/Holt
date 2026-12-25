@@ -29,6 +29,9 @@ importers:
       prettier:
         specifier: ^3.10.3
         version: 3.10.3
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -62,6 +65,37 @@ importers:
       vitest:
         specifier: ^5.1.1
         version: 5.1.1(@types/node@22.20.5)(@vitest/coverage-v8@5.1.1)(jsdom@31.0.1(@noble/hashes@2.5.1))(vite@8.4.2(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15))
+
+  demo:
+    dependencies:
+      '@holt/shared':
+        specifier: workspace:*
+        version: link:../shared
+      smol-toml:
+        specifier: ^1.9.1
+        version: 1.9.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@playwright/test':
+        specifier: ^1.66.1
+        version: 1.66.1
+      '@types/node':
+        specifier: ^22.20.5
+        version: 22.20.5
+      '@types/ws':
+        specifier: ^8.18.2
+        version: 8.18.2
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^5.1.1
+        version: 5.1.1(@types/node@22.20.5)(@vitest/coverage-v8@5.1.1)(jsdom@31.0.1(@noble/hashes@2.5.1))(vite@8.4.2(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15))
+      ws:
+        specifier: ^8.23.2
+        version: 8.23.2
 
   server:
     dependencies:

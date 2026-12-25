@@ -1,0 +1,16 @@
+# Projects: a repository (cloned for its chats) or only a folder. They are made
+# through Holt's own POST /api/projects when the demo starts, then dated back.
+
+[[project]]
+name = "tilecraft"
+repo = "lumenfield/tilecraft"
+created = "6d 5h"
+
+[[project]]
+name = "ferry"
+repo = "saltmarsh-dev/ferry"
+created = "4d 2h"
+
+[[project]]
+name = "Kitchen inventory"
+created = "3d 20h"

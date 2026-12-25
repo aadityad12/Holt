@@ -1,0 +1,355 @@
+/**
+ * Reads the seed files in demo/seed. They are TOML, so they can be read and edited by hand;
+ * each one is checked here, and a mistake names the file and the field.
+ */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse } from "smol-toml";
+import { z } from "zod";
+import { offsetMs } from "./clock.js";
+
+export const SEED_DIR = fileURLToPath(new URL("../seed", import.meta.url));
+
+/** A time relative to the start, such as "2d 3h" (see clock.ts). */
+const when = z.string().refine(
+  (text) => {
+    try {
+      offsetMs(text);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  { error: 'must be a relative time such as "2d 3h", "45m" or "in 4h"' },
+);
+
+const step = z.union([
+  z.strictObject({ say: z.string() }),
+  z.strictObject({ think: z.string() }),
+  z.strictObject({
+    tool: z.string(),
+    input: z.string(),
+    output: z.string().optional(),
+    ok: z.boolean().optional(),
+    diff: z.string().optional(),
+  }),
+  z.strictObject({
+    ask: z.string(),
+    input: z.string(),
+    command: z.string().optional(),
+    file_path: z.string().optional(),
+    diff: z.string().optional(),
+  }),
+  z.strictObject({ busy: z.literal(true) }),
+  z.strictObject({ fail: z.string() }),
+]);
+
+const turn = z.strictObject({ user: z.string(), steps: z.array(step) });
+
+const change = z.strictObject({
+  path: z.string(),
+  status: z.enum(["A", "D", "M", "R", "T", "C"]).default("M"),
+  patch: z.string(),
+  text: z.string(),
+});
+
+const chat = z.strictObject({
+  title: z.string().min(1).max(120),
+  /** The project, by name. Without it, a chat in a private folder. */
+  project: z.string().optional(),
+  /** The Scout pick it works on, as `owner/repo#number`. */
+  pick: z.string().optional(),
+  provider: z.enum(["claude", "codex"]).default("claude"),
+  model: z.string(),
+  effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+  permission: z.enum(["read", "edit", "full"]).default("edit"),
+  /**
+   * `live` chats are started when the demo starts and are played by the scripted runner.
+   * The others ended earlier: `finished` cleanly, `failed` with an error, `stopped` by the owner.
+   */
+  state: z.enum(["live", "finished", "failed", "stopped"]),
+  started: when.default("now"),
+  ended: when.optional(),
+  turns: z.array(turn).min(1),
+  /** What the Changes view shows for this chat's folder. */
+  changes: z.array(change).default([]),
+  /** Commands this live chat left running after its turn ended. */
+  running: z
+    .array(
+      z.strictObject({
+        command: z.string().min(1),
+        started: when,
+        line: z.string().optional(),
+      }),
+    )
+    .default([]),
+  /** The fix branch Publish finds in the folder, with the changes as its diff. */
+  publish: z.strictObject({ branch: z.string(), commits: z.array(z.string()).min(1) }).optional(),
+});
+
+const reply = z.strictObject({
+  /** Words of the visitor's message that pick this answer. Empty: the answer to anything. */
+  match: z.array(z.string()).default([]),
+  steps: z.array(step).min(1),
+});
+
+const holtFile = z.strictObject({
+  owner: z.strictObject({
+    name: z.string(),
+    login: z.string(),
+    unix_user: z.string(),
+    device: z.string(),
+  }),
+  scout: z.strictObject({ data_repo: z.string(), data_branch: z.string(), tool_repo: z.string() }),
+  providers: z.record(z.string(), z.record(z.string(), z.unknown())),
+});
+
+const projectsFile = z.strictObject({
+  project: z.array(
+    z.strictObject({
+      name: z.string(),
+      repo: z.string().optional(),
+      created: when,
+    }),
+  ),
+});
+
+const chatsFile = z.strictObject({ chat: z.array(chat), reply: z.array(reply).min(1) });
+
+const pick = z.looseObject({
+  key: z.string(),
+  slug: z.string(),
+  availability: z
+    .strictObject({ state: z.enum(["free", "maybe", "taken"]), reason: z.string() })
+    .optional(),
+  files: z
+    .strictObject({
+      pr: z.record(z.string(), z.unknown()).optional(),
+      patch: z.string().optional(),
+      post: z.string().optional(),
+    })
+    .optional(),
+});
+
+const picksFile = z.strictObject({
+  dashboard: z.record(z.string(), z.unknown()),
+  group: z.array(z.strictObject({ id: z.string(), label: z.string(), items: z.array(pick) })),
+});
+
+const applierFile = z.strictObject({
+  profile: z.strictObject({
+    work_authorization: z.string(),
+    degree: z.string(),
+    graduation: z.string(),
+    files: z.array(
+      z.strictObject({
+        name: z.string(),
+        use: z.enum(["about", "instructions"]),
+        text: z.string(),
+      }),
+    ),
+  }),
+  role: z.array(
+    z.strictObject({
+      company: z.string(),
+      role: z.string(),
+      link: z.string().nullable().default(null),
+      added: when,
+      source: z.string().default(""),
+      location: z.string().default(""),
+      deadline: when.optional(),
+      prepare: z.boolean().default(false),
+      stage: z.enum([
+        "queued",
+        "ready",
+        "applied",
+        "assessment",
+        "interview",
+        "offer",
+        "rejected",
+        "withdrawn",
+        "dealbreaker",
+      ]),
+      sent: when.optional(),
+      posting: z.string(),
+    }),
+  ),
+});
+
+const requirement = z.strictObject({
+  text: z.string(),
+  kind: z.enum(["must", "nice"]),
+  mark: z.enum(["met", "partly", "missing"]),
+  proof: z.string(),
+});
+
+const documentsFile = z.strictObject({
+  check: z.strictObject({ dealbreaker_words: z.array(z.string()) }),
+  fit: z.array(z.strictObject({ company: z.string(), requirements: z.array(requirement) })),
+  draft: z.strictObject({
+    resume: z.string(),
+    cover_letter: z.string(),
+    choices: z.array(
+      z.strictObject({ document: z.string(), item: z.string(), reason: z.string() }),
+    ),
+  }),
+  inbox: z.array(
+    z.strictObject({
+      match: z.array(z.string()),
+      title: z.string(),
+      summary: z.string(),
+      action: z.enum(["chat", "idea", "apply", "paper", "skill"]),
+    }),
+  ),
+});
+
+const inboxFile = z.strictObject({
+  item: z.array(
+    z.strictObject({
+      text: z.string(),
+      url: z.string().optional(),
+      note: z.string().default(""),
+      status: z.enum(["new", "kept", "done", "archived"]),
+      added: when,
+    }),
+  ),
+});
+
+const arenaFile = z.strictObject({
+  task: z.string(),
+  started: when,
+  setup: z.array(
+    z.strictObject({
+      id: z.string(),
+      name: z.string(),
+      tool: z.string(),
+      model: z.string(),
+      effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+      provider_account: z.string(),
+    }),
+  ),
+  run: z.array(
+    z.strictObject({ setup: z.string(), passed: z.boolean(), minutes: z.number().positive() }),
+  ),
+});
+
+const usageFile = z.strictObject({
+  days: z.number().int().min(1).max(60),
+  model: z.array(
+    z.strictObject({
+      provider: z.enum(["claude", "codex"]),
+      model: z.string(),
+      input: z.number().int().nonnegative(),
+      output: z.number().int().nonnegative(),
+      cache_read: z.number().int().nonnegative().default(0),
+      cache_write: z.number().int().nonnegative().default(0),
+      reasoning: z.number().int().nonnegative().default(0),
+      weekdays: z.array(z.number().int().min(0).max(6)),
+      device: z.string().optional(),
+    }),
+  ),
+  plan: z.array(
+    z.strictObject({
+      provider: z.enum(["claude", "codex"]),
+      name: z.string(),
+      price_usd: z.number().nonnegative(),
+      since: when,
+    }),
+  ),
+  limit: z.array(
+    z.strictObject({
+      provider: z.enum(["claude", "codex"]),
+      window: z.enum(["5h", "7d"]),
+      used_percent: z.number().min(0).max(100),
+      seen: when,
+      resets: when,
+    }),
+  ),
+});
+
+const historyFile = z.strictObject({
+  entry: z.array(
+    z.strictObject({
+      pick: z.string().optional(),
+      title: z.string().optional(),
+      provider: z.string(),
+      started: when,
+      ended: when,
+      outcome: z.string(),
+      tests: z.enum(["passed", "failed", "not_run", "unknown"]),
+    }),
+  ),
+});
+
+export type SeedStep = z.infer<typeof step>;
+export type SeedTurn = z.infer<typeof turn>;
+export type SeedChat = z.infer<typeof chat>;
+export type SeedReply = z.infer<typeof reply>;
+export type SeedChange = z.infer<typeof change>;
+export type SeedPick = z.infer<typeof pick>;
+export type SeedPicks = z.infer<typeof picksFile>;
+export type SeedApplier = z.infer<typeof applierFile>;
+export type SeedDocuments = z.infer<typeof documentsFile>;
+export type SeedInbox = z.infer<typeof inboxFile>;
+export type SeedArena = z.infer<typeof arenaFile>;
+export type SeedUsage = z.infer<typeof usageFile>;
+export type SeedHistory = z.infer<typeof historyFile>;
+
+export interface Seed {
+  owner: z.infer<typeof holtFile>["owner"];
+  scout: { config: z.infer<typeof holtFile>["scout"] };
+  providers: Record<string, Record<string, unknown>>;
+  projects: z.infer<typeof projectsFile>["project"];
+  chats: SeedChat[];
+  replies: SeedReply[];
+  picks: SeedPicks;
+  applier: SeedApplier;
+  documents: SeedDocuments;
+  inbox: SeedInbox;
+  arena: SeedArena;
+  usage: SeedUsage;
+  history: SeedHistory;
+}
+
+function read<T>(dir: string, name: string, schema: z.ZodType<T>): T {
+  const path = join(dir, name);
+  let raw: unknown;
+  try {
+    raw = parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new Error(
+      `demo/seed/${name}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+  const result = schema.safeParse(raw);
+  if (!result.success) {
+    const problems = result.error.issues
+      .slice(0, 5)
+      .map((issue) => `  ${issue.path.join(".")}: ${issue.message}`)
+      .join("\n");
+    throw new Error(`demo/seed/${name} is not right:\n${problems}`);
+  }
+  return result.data;
+}
+
+export function loadSeed(dir: string = SEED_DIR): Seed {
+  const holt = read(dir, "holt.toml", holtFile);
+  const chats = read(dir, "chats.toml", chatsFile);
+  return {
+    owner: holt.owner,
+    scout: { config: holt.scout },
+    providers: holt.providers,
+    projects: read(dir, "projects.toml", projectsFile).project,
+    chats: chats.chat,
+    replies: chats.reply,
+    picks: read(dir, "picks.toml", picksFile),
+    applier: read(dir, "applier.toml", applierFile),
+    documents: read(dir, "documents.toml", documentsFile),
+    inbox: read(dir, "inbox.toml", inboxFile),
+    arena: read(dir, "arena.toml", arenaFile),
+    usage: read(dir, "usage.toml", usageFile),
+    history: read(dir, "history.toml", historyFile),
+  };
+}

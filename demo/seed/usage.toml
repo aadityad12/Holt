@@ -1,0 +1,97 @@
+# Usage: four weeks of made-up token counts for two subscriptions, and what
+# their limits looked like. Each line below is one model's typical day; the
+# demo spreads it over the hours of each day and varies it a little, the same
+# way every time.
+
+days = 28
+
+[[model]]
+provider = "claude"
+model = "claude-opus-5-5"
+# Tokens on a typical day.
+input = 180_000
+output = 95_000
+cache_read = 6_200_000
+cache_write = 410_000
+# Days of the week it is used on, 0 is Sunday.
+weekdays = [1, 2, 3, 4, 5, 6]
+
+[[model]]
+provider = "claude"
+model = "claude-sonnet-5-5"
+input = 120_000
+output = 60_000
+cache_read = 2_900_000
+cache_write = 220_000
+weekdays = [0, 1, 2, 3, 4, 5, 6]
+
+[[model]]
+provider = "claude"
+model = "claude-haiku-5-5"
+input = 40_000
+output = 12_000
+cache_read = 300_000
+cache_write = 30_000
+weekdays = [2, 4, 6]
+
+[[model]]
+provider = "codex"
+model = "gpt-6.3-astra"
+input = 260_000
+output = 70_000
+cache_read = 1_800_000
+reasoning = 45_000
+weekdays = [1, 3, 5]
+
+[[model]]
+provider = "codex"
+model = "gpt-6.2-sol"
+input = 90_000
+output = 25_000
+cache_read = 600_000
+reasoning = 12_000
+weekdays = [0, 2, 4]
+# Pushed from a laptop with `holt usage push`, not used on the box.
+device = "work-laptop"
+
+# The subscriptions, for "what it would cost at API prices" against what they cost.
+[[plan]]
+provider = "claude"
+name = "Max 5x"
+price_usd = 100
+since = "40d"
+
+[[plan]]
+provider = "codex"
+name = "Plus"
+price_usd = 20
+since = "40d"
+
+# The limits each plan showed lately: percent used of the 5-hour and 7-day windows.
+[[limit]]
+provider = "claude"
+window = "5h"
+used_percent = 46
+seen = "12m"
+resets = "in 2h 10m"
+
+[[limit]]
+provider = "claude"
+window = "7d"
+used_percent = 63
+seen = "12m"
+resets = "in 2d 6h"
+
+[[limit]]
+provider = "codex"
+window = "5h"
+used_percent = 18
+seen = "3h"
+resets = "in 1h 30m"
+
+[[limit]]
+provider = "codex"
+window = "7d"
+used_percent = 34
+seen = "3h"
+resets = "in 4d 2h"

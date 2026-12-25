@@ -3,6 +3,7 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { App } from "./App.js";
+import { DemoLabel, IS_DEMO } from "./components/DemoLabel.js";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/chat.css";
@@ -38,7 +39,13 @@ function Root() {
     };
   }, []);
 
-  return <App updateAvailable={applyUpdate !== null} onApplyUpdate={() => applyUpdate?.()} />;
+  return (
+    <App
+      updateAvailable={applyUpdate !== null}
+      onApplyUpdate={() => applyUpdate?.()}
+      banner={IS_DEMO ? <DemoLabel /> : null}
+    />
+  );
 }
 
 const container = document.getElementById("root");
