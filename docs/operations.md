@@ -2433,8 +2433,9 @@ a parameter given twice) answers `400` with `{"error":"bad_request"}`. There is
 no route that writes or deletes audit rows.
 
 `GET /audit` takes the same parameters and shows a table with the time (in a
-`<time>` element), actor, peer, action, target, result (`refused` and `error`
-in red) and detail, a filter form, and an `older` link. Every value is
+`<time>` element), action, result (`refused` and `error` in red), target,
+actor, peer, detail and number, a filter form, and an `Older` link. On a narrow
+screen each entry is a block instead of a table row. Every value is
 HTML-escaped. Times default to UTC, including when `tz=` is empty. Choose a
 time zone in the form to show both UTC and local time. The page accepts time
 zones the server recognizes, including aliases such as `Asia/Kolkata` and
@@ -2442,6 +2443,11 @@ zones the server recognizes, including aliases such as `Asia/Kolkata` and
 form and paging links use the name resolved by the server. An invalid or
 repeated zone returns `400`. The page has no script, and its
 `Content-Security-Policy` allows none: `default-src 'none'`, its one style by hash, `form-action 'self'`.
+
+`/audit` and `/pair` have the colours of the app from a copy in
+`server/src/page-style.ts`; a test fails when it differs from
+`web/src/styles/tokens.css`. They load no font and follow the light or dark
+setting of the system, not the theme chosen in Holt.
 
 ## Metrics
 

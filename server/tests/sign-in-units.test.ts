@@ -11,7 +11,7 @@ import {
   normalizePairingCode,
   sha256Hex,
 } from "../src/auth/codes.js";
-import { buildPairScript, cleanDeviceLabel } from "../src/auth/pair-routes.js";
+import { buildPairScript, cleanDeviceLabel, renderPairPage } from "../src/auth/pair-routes.js";
 import {
   createPairingCode,
   isPushDeviceLabel,
@@ -616,6 +616,17 @@ describe("auth request classification helpers", () => {
   it("builds /pair.js with / or /audit redirect target", () => {
     expect(buildPairScript()).toContain('window.location.assign("/audit")');
     expect(buildPairScript("/")).toContain('window.location.assign("/")');
+  });
+
+  it("says where the code comes from, and one thing for a wrong, used or expired code", () => {
+    const page = renderPairPage();
+    expect(page).toContain("<code>sudo -u holt holt-admin pair</code>");
+    expect(page).toContain("A code works once, for 5 minutes.");
+    const script = buildPairScript();
+    expect(script).toContain(
+      "That code did not work. It may be mistyped, already used or older than 5 minutes.",
+    );
+    expect(script).toContain("Too many failed attempts. Wait 10 minutes,");
   });
 });
 

@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { AuditFn } from "../audit.js";
 import type { Db } from "../db.js";
 import { markup } from "../html.js";
+import { PAGE_BASE_STYLE } from "../page-style.js";
 import { PairingLimiter, redeemPairingCode, type RedeemResult } from "./pairing.js";
 import { peerOf } from "./rules.js";
 import { isSessionScope, sessionCookie, type SessionScope } from "./sessions.js";
@@ -88,9 +89,9 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
         status.textContent = "Paired. This browser is signed in.";
         window.location.assign(${JSON.stringify(redirectTarget)});
       } else if (response.status === 429) {
-        status.textContent = "Too many failed attempts. Wait 10 minutes, then try again.";
+        status.textContent = "Too many failed attempts. Wait 10 minutes, then run holt-admin pair for a new code.";
       } else {
-        status.textContent = "That code did not work. Run holt-admin pair for a new one.";
+        status.textContent = "That code did not work. It may be mistyped, already used or older than 5 minutes. Run holt-admin pair for a new one.";
       }
     }, function () {
       status.textContent = "Holt could not be reached. Try again.";
@@ -108,10 +109,23 @@ export function buildPairScript(redirectTarget: "/" | "/audit" = "/audit"): stri
 export const PAIR_SCRIPT = buildPairScript("/audit");
 
 const PAGE_STYLE =
-  "body{font:16px/1.5 system-ui,sans-serif;margin:16px;max-width:28rem;color:#1b1b1b;background:#fff}" +
-  "label{display:block;margin:12px 0 4px}input{font:inherit;width:100%;box-sizing:border-box;padding:8px}" +
-  "button{font:inherit;margin-top:16px;padding:8px 16px}" +
-  "@media (prefers-color-scheme:dark){body{color:#e8e8e8;background:#121212}}";
+  PAGE_BASE_STYLE +
+  "body{background:var(--bg)}" +
+  "main{max-width:30rem;margin:10vh auto 2rem;padding:2rem;border:1px solid var(--line);" +
+  "border-radius:var(--radius-l);background:var(--surface)}" +
+  ".brand{margin-bottom:0.25rem;color:var(--muted);font-weight:700}" +
+  "ol{margin:0 0 1.5rem;padding-left:1.25rem}li{margin-bottom:0.75rem}" +
+  "li code{display:block;margin-top:0.375rem;padding:0.5rem 0.75rem;border-radius:var(--radius-s);" +
+  "background:var(--surface-alt);overflow-wrap:anywhere;user-select:all}" +
+  "input{margin-bottom:1.25rem}" +
+  "#code{min-height:4rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
+  "font-size:var(--text-xl);text-align:center;text-transform:uppercase}" +
+  "button{width:100%}" +
+  // Amber for all of it: only a refusal or a failure stays on the page long enough to read.
+  "#status{margin:1rem 0 0}#status:not(:empty){padding:0.75rem 1rem;border-radius:var(--radius-m);" +
+  "background:var(--amber-bg);color:var(--amber);font-weight:600}" +
+  "@media (max-width:640px){body{background:var(--surface)}" +
+  "main{margin:0;padding:1.5rem 1rem;border:0;border-radius:0}}";
 
 /** The pairing page. It has no inline script; /pair.js does the posting. */
 export function renderPairPage(): string {
@@ -126,17 +140,24 @@ export function renderPairPage(): string {
 <script src="/pair.js" defer></script>
 </head>
 <body>
+<main>
+<p class="brand">Holt</p>
 <h1>Pair this device</h1>
-<p>On the mini PC, run <code>sudo -u holt holt-admin pair</code> and enter the code it prints. A code works once, for 5 minutes.</p>
+<p>To use Holt in this browser, enter a code from the mini PC that Holt runs on.</p>
+<ol>
+<li>On the mini PC, open a terminal and run <code>sudo -u holt holt-admin pair</code></li>
+<li>Enter the code it prints. A code works once, for 5 minutes.</li>
+</ol>
 <form id="pair" method="post" action="/api/pair">
 <label for="code">Pairing code</label>
-<input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="32" placeholder="7K3M-Q9XD-4HTA">
-<label for="device_label">Name for this device</label>
+<input id="code" name="code" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" maxlength="32" placeholder="XXXX-XXXX-XXXX">
+<label for="device_label">Name for this device (optional)</label>
 <input id="device_label" name="device_label" maxlength="${MAX_DEVICE_LABEL_CHARS}" placeholder="phone">
 <button type="submit" disabled>Pair</button>
 </form>
 <p id="status" role="status"></p>
 <noscript><p>This page needs JavaScript to send the code.</p></noscript>
+</main>
 </body>
 </html>
 `.text;
