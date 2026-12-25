@@ -311,6 +311,21 @@ export {
   type ManualLimitRequest,
   type UnattendedSettings,
 } from "./limits.js";
+export {
+  QUOTA_APPS,
+  QUOTA_DEFAULTS,
+  QUOTA_REASONS,
+  quotaDecisionSchema,
+  quotaResponseSchema,
+  quotaRuleSchema,
+  quotaSettingsSchema,
+  type QuotaApp,
+  type QuotaDecision,
+  type QuotaReason,
+  type QuotaResponse,
+  type QuotaRule,
+  type QuotaSettings,
+} from "./quota.js";
 
 export * from "./applier.js";
 export * from "./arena.js";

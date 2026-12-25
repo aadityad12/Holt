@@ -4,16 +4,20 @@ import {
   limitPlanRequestSchema,
   limitsResponseSchema,
   manualLimitRequestSchema,
+  quotaResponseSchema,
+  quotaRuleSchema,
+  quotaSettingsSchema,
   unattendedSettingsSchema,
   usageByKeyResponseSchema,
   usageResponseSchema,
   usageSessionResponseSchema,
 } from "@holt/shared";
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest, onRequestHookHandler } from "fastify";
 import type { AuditFn } from "../audit.js";
 import { peerOf, refuseForeignOrigin, sessionOf } from "../auth/rules.js";
 import type { Db } from "../db.js";
 import { queryLimits } from "../limits/analysis.js";
+import type { QuotaSaver } from "../limits/quota.js";
 import {
   saveLimitPlan,
   saveLimitSettings,
@@ -38,6 +42,8 @@ export interface UsageServices {
   db: Db;
   catalog: PriceCatalog;
   audit: AuditFn;
+  /** Which subscription the jobs of the apps use (#70). */
+  quota?: QuotaSaver;
   now?: () => number;
   onLimits?: (snapshots: readonly LimitSnapshot[]) => void;
   /** Told about usage rows a paired device pushed (#36), for the metrics. */
@@ -139,6 +145,56 @@ function auditedLimitWrite(
   }
 }
 
+/** What the jobs of the apps spend from: the rules, what waits, and the last choices. */
+function registerQuotaApi(
+  api: FastifyInstance,
+  options: UsageServices,
+  quota: QuotaSaver,
+  onRequest: onRequestHookHandler[],
+): void {
+  const answer = (reply: FastifyReply, saved: { saved: boolean } | null | undefined) => {
+    if (saved === null)
+      return reply.code(400).send({ error: "This app cannot use one of these providers." });
+    if (saved === undefined)
+      return reply.code(503).send({ error: "Unable to record audit entry." });
+    quota.changed();
+    return quotaResponseSchema.parse(quota.view());
+  };
+
+  api.get("/usage/quota", { onRequest }, async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+    return quotaResponseSchema.parse(quota.view());
+  });
+
+  api.put("/usage/quota", { onRequest }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const parsed = quotaSettingsSchema.safeParse(request.body);
+    if (!parsed.success)
+      return reply
+        .code(400)
+        .send({ error: "Enter a percentage from 1 to 99 and from 1 to 24 hours." });
+    const settings = parsed.data;
+    const saved = auditedLimitWrite(options, request, "quota.settings", "quota", () => {
+      quota.saveSettings(settings);
+      return { saved: true, detail: { ...settings } };
+    });
+    return answer(reply, saved);
+  });
+
+  api.put("/usage/quota/apps", { onRequest }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const parsed = quotaRuleSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ error: "Invalid rule." });
+    const rule = parsed.data;
+    const saved = auditedLimitWrite(options, request, "quota.rule", rule.app, () =>
+      quota.saveRule(rule)
+        ? { saved: true, detail: { when_low: rule.when_low, also: rule.also.join(", ") } }
+        : null,
+    );
+    return answer(reply, saved);
+  });
+}
+
 /**
  * Registers the usage meter and limit tracker in the sign-in-protected `/api` scope.
  */
@@ -162,6 +218,9 @@ export function registerUsageApi(api: FastifyInstance, options: UsageRouteOption
     ...(options.onLimits === undefined ? {} : { onLimits: options.onLimits }),
     ...(options.onIngest === undefined ? {} : { onIngest: options.onIngest }),
   });
+
+  const { quota } = options;
+  if (quota !== undefined) registerQuotaApi(api, options, quota, hooks);
 
   api.get("/usage/limits", { onRequest: hooks }, async (_request, reply) => {
     reply.header("cache-control", "no-store");

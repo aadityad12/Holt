@@ -189,9 +189,20 @@ test("subscription burn-up charts render under Holt's CSP with no foreign reques
       },
     });
   });
+  await page.route("**/api/usage/quota", async (route) => {
+    await route.fulfill({
+      json: {
+        settings: { threshold_percent: 80, leftover: false, leftover_hours: 2 },
+        apps: [],
+        matches: 1,
+        decisions: [],
+      },
+    });
+  });
   await page.goto("/usage");
   await page.getByRole("link", { name: "Limits" }).click();
   await expect(page.getByText("52% used")).toBeVisible();
+  await expect(page.getByText("1 waiting for quota that is left over")).toBeVisible();
   await page.getByText("Usage over time").click();
   await expect(page.getByRole("img", { name: /Codex 5 hours: cost logged/ })).toBeVisible();
   await page.getByRole("combobox", { name: "Show" }).selectOption("tokens");

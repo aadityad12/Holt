@@ -67,6 +67,16 @@ export function latestLimit(
     .get(provider, window) as LimitSnapshot | undefined;
 }
 
+/** Whether a reading says something about now: not old, and its window has not reset since. */
+export function isFresh(
+  { observed_at, resets_at }: Pick<LimitSnapshot, "observed_at" | "resets_at">,
+  now: number,
+): boolean {
+  return (
+    observed_at >= now - LIMIT_RULES.alertFreshForMs && observed_at <= now && resets_at * 1000 > now
+  );
+}
+
 export function latestLimits(db: Db): LimitSnapshot[] {
   return LIMIT_PROVIDERS.flatMap((provider) =>
     LIMIT_WINDOWS.flatMap((window) => {

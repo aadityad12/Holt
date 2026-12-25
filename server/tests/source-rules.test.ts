@@ -76,9 +76,13 @@ it("keeps Applier behind its routes and the core's private document session serv
     const imports = [...file.text.matchAll(/from "\.\.\/([^"]+)"/g)].map((match) => match[1]);
     expect(
       imports.every((name) =>
-        ["audit.js", "auth/rules.js", "db.js", "sessions/private-documents.js"].includes(
-          name ?? "",
-        ),
+        [
+          "audit.js",
+          "auth/rules.js",
+          "db.js",
+          "limits/quota.js",
+          "sessions/private-documents.js",
+        ].includes(name ?? ""),
       ),
       file.name,
     ).toBe(true);

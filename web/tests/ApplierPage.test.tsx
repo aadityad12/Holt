@@ -237,6 +237,18 @@ it("explains in plain words why a run ended, and offers it again", async () => {
   );
 });
 
+it("tells a role that waits for room from one that waits for its turn", async () => {
+  serve({
+    index: indexOf([
+      role(1, { status: "preparing", latest_run: run({ state: "queued", held: true }) }),
+      role(2, { status: "preparing", latest_run: run({ state: "queued" }) }),
+    ]),
+  });
+  page("/applier");
+  expect(await screen.findByText(/^Waiting for room in your subscription\./)).toBeTruthy();
+  expect(screen.getByText("Waiting for its turn…")).toBeTruthy();
+});
+
 it("asks which version was sent before a role moves to Applied", async () => {
   const sent = serve({ index: indexOf([preparedRole(3, { latest_version: 3 })]) }, (_m, _p, body) =>
     preparedRole(3, {

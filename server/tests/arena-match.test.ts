@@ -9,6 +9,7 @@ import { formatPairingCode } from "../src/auth/codes.js";
 import { createPairingCode } from "../src/auth/pairing.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { buildApp } from "../src/http.js";
+import { QuotaSaver } from "../src/limits/quota.js";
 import { createLogger } from "../src/logger.js";
 import { migrate } from "../src/migrate.js";
 import { parsePriceCatalog, type PriceCatalog } from "../src/usage/prices.js";
@@ -164,19 +165,22 @@ function openHarness(
   }
   const logger = createLogger("error", createLogCapture().stream);
   const audit = createAudit({ db, logger });
+  const now = options.now ?? Date.now;
+  const quota = QuotaSaver.open({ db, audit, now, kindOf: () => undefined })!;
   const service = new ArenaService({
     db,
     dataDir,
     tasksDir,
     catalog: testCatalog,
     audit,
+    quota,
     ...(options.runner === undefined ? {} : { runner: options.runner }),
     ...(options.hasCapacity === undefined ? {} : { hasCapacity: options.hasCapacity }),
     ...(options.capacityPollMs === undefined ? {} : { capacityPollMs: options.capacityPollMs }),
     ...(options.now === undefined ? {} : { now: options.now }),
     logger,
   });
-  return { db, dataDir, tasksDir, audit, logger, service };
+  return { db, dataDir, tasksDir, audit, logger, service, quota };
 }
 
 function makeRecipe(overrides: Record<string, unknown> = {}) {
@@ -189,6 +193,163 @@ function makeRecipe(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+describe("matches that wait for quota that is left over", () => {
+  const MINUTE = 60_000;
+  const actor = { actor: "owner:laptop", peer: "100.64.0.2" };
+
+  async function waitingHarness() {
+    let clock = Date.parse("2026-06-01T10:00:00.000Z");
+    let started = 0;
+    const h = openHarness({
+      now: () => clock,
+      runner: {
+        unavailable: () => null,
+        async run(): Promise<ArenaRunResult> {
+          started += 1;
+          const at = new Date(clock).toISOString();
+          return {
+            outcome: "finished",
+            failure: null,
+            startedAt: at,
+            endedAt: at,
+            questions: 0,
+            stops: 0,
+            check: { passed: true, exitCode: 0 },
+          };
+        },
+      },
+    });
+    createSampleTask(h.tasksDir, "s-demo");
+    h.service.createRecipe("setup-a", makeRecipe(), actor);
+    h.service.createRecipe("setup-b", makeRecipe({ name: "Other" }), actor);
+    const request = async () => {
+      const wanted = {
+        task_id: "s-demo",
+        setups: [{ recipe_id: "setup-a" }, { recipe_id: "setup-b" }],
+        repeats: 2,
+      };
+      const answer = await h.service.estimateMatch(wanted);
+      if (!answer.ok) throw new Error(answer.error);
+      return { ...wanted, estimate_hash: answer.estimate.estimate_hash };
+    };
+    const read = (window: "5h" | "7d", usedPercent: number, resetsInMs: number) =>
+      insertLimitSnapshot(h.db, {
+        observedAt: clock,
+        provider: "codex",
+        window,
+        usedPercent,
+        resetsAt: Math.floor((clock + resetsInMs) / 1000),
+      });
+    const turnOn = (leftover: boolean) => h.quota.saveSettings({ ...h.quota.settings(), leftover });
+    return {
+      ...h,
+      request,
+      read,
+      turnOn,
+      started: () => started,
+      pass: (ms: number) => (clock += ms),
+    };
+  }
+
+  /** One earlier match, each run of which used 3% of the 5 hours and took 10 minutes. */
+  async function measured(h: Awaited<ReturnType<typeof waitingHarness>>) {
+    const first = await h.service.createMatch(await h.request(), actor);
+    expect(first.ok).toBe(true);
+    await h.service.waitForIdle();
+    h.db
+      .prepare(
+        "UPDATE arena_runs SET limit_5h_delta = 3, limit_7d_delta = 0, duration_ms = ?, " +
+          "limit_5h_blank_reason = NULL, limit_7d_blank_reason = NULL",
+      )
+      .run(10 * MINUTE);
+    h.pass(MINUTE);
+  }
+
+  it("refuses a match while it is off, changed or one too many", async () => {
+    const h = await waitingHarness();
+    const request = await h.request();
+    expect(await h.service.waitForLeftover(request, actor)).toMatchObject({
+      status: 409,
+      error: "leftover_off",
+    });
+    h.turnOn(true);
+    expect(
+      await h.service.waitForLeftover({ ...request, estimate_hash: "0".repeat(64) }, actor),
+    ).toMatchObject({ status: 409, error: "estimate_changed" });
+    for (let count = 0; count < 10; count += 1) {
+      expect(await h.service.waitForLeftover(request, actor)).toEqual({ ok: true });
+    }
+    expect(await h.service.waitForLeftover(request, actor)).toMatchObject({
+      status: 409,
+      error: "waiting_full",
+    });
+    const [first] = h.service.overview().waiting!;
+    expect(h.service.removeWaiting(first!.id, actor)).toBe(true);
+    expect(h.service.removeWaiting(first!.id, actor)).toBe(false);
+    expect(h.service.overview()).toMatchObject({ leftover: true, matches: [] });
+    expect(h.service.overview().waiting).toHaveLength(9);
+  });
+
+  it("starts the one that fits before the reset, once, and only while it is on", async () => {
+    const h = await waitingHarness();
+    await measured(h);
+    h.turnOn(true);
+    await h.service.waitForLeftover(await h.request(), actor);
+    await h.service.waitForLeftover(await h.request(), actor);
+    const reason = () => h.service.overview().waiting![0]!.reason;
+    const before = h.started();
+
+    await h.service.startLeftover();
+    expect(reason()).toBe("no_reading");
+    h.read("7d", 70, 5 * 24 * 60 * MINUTE);
+    // Four runs of 10 minutes on one account do not end in half an hour.
+    h.read("5h", 60, 30 * MINUTE);
+    await h.service.startLeftover();
+    expect(reason()).toBe("too_long");
+    h.pass(MINUTE);
+    h.read("5h", 60, 90 * MINUTE);
+    // Four runs that moved no whole percent may still take one each: 77 + 4 is over 80.
+    h.read("7d", 77, 5 * 24 * 60 * MINUTE);
+    await h.service.startLeftover();
+    expect(reason()).toBe("too_big");
+    h.pass(MINUTE);
+    h.read("7d", 76, 5 * 24 * 60 * MINUTE);
+    h.turnOn(false);
+    await h.service.startLeftover();
+    expect(h.started()).toBe(before);
+
+    h.turnOn(true);
+    const [first] = h.service.overview().waiting!;
+    await Promise.all([h.service.startLeftover(), h.service.startLeftover()]);
+    expect(h.service.getMatch(first!.id)).toBeDefined();
+    expect(h.service.overview().waiting).toHaveLength(1);
+    await h.service.waitForIdle();
+    expect(h.started()).toBe(before + 4);
+    // The readings are from before that match, so they say nothing of what it left.
+    await h.service.startLeftover();
+    expect(h.service.overview().waiting).toHaveLength(1);
+    expect(reason()).toBe("no_reading");
+    const made = h.db
+      .prepare("SELECT actor FROM audit WHERE action = 'arena.match_create' AND target = ?")
+      .get(first!.id);
+    expect(made).toEqual({ actor: "system" });
+  });
+
+  it("does not start one it never measured, nor one whose task has changed", async () => {
+    const h = await waitingHarness();
+    h.turnOn(true);
+    await h.service.waitForLeftover(await h.request(), actor);
+    h.read("5h", 10, 90 * MINUTE);
+    h.read("7d", 10, 24 * 60 * MINUTE);
+    await h.service.startLeftover();
+    expect(h.service.overview().waiting![0]!.reason).toBe("no_estimate");
+    writeFileSync(join(h.tasksDir, "s-demo", "instructions.md"), "# Another task\n");
+    await h.service.startLeftover();
+    expect(h.service.overview().waiting![0]!.reason).toBe("changed");
+    expect(h.started()).toBe(0);
+  });
+});
 
 describe("Arena match engine and API", () => {
   it("runs two setups x three repeats = six runs with check results, usage, and unknown-price handling", async () => {

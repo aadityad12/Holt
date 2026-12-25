@@ -418,6 +418,18 @@ export class ApplierStore {
     return row === undefined ? null : runOf(row);
   }
 
+  /** The provider of a run that has not started, when it is not the one it was asked for. */
+  setChoice(runId: string, { provider, model, effort }: ChatModelChoice): void {
+    this.active(
+      runId,
+      this.db
+        .prepare(
+          "UPDATE applier_runs SET provider = ?, model = ?, effort = ? WHERE id = ? AND state = 'queued'",
+        )
+        .run(provider, model, effort ?? null, runId).changes,
+    );
+  }
+
   /** Marks a run as running. Its start is the first call, however many follow. */
   begin(runId: string): void {
     this.active(

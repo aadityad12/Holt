@@ -271,6 +271,8 @@ export const applierRunSchema = z.object({
   effort: z.string().nullable(),
   reason: applierRunReasonSchema.nullable(),
   check: applierCheckSchema.nullable(),
+  /** Whether it waits for room in a subscription, and not only for its turn. */
+  held: z.boolean().optional(),
 });
 
 export const applierMarkSchema = z.enum(["met", "partly", "missing"]);

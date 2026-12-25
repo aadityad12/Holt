@@ -240,6 +240,10 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "usage.limit_plan": ["effective_date"],
   "usage.limit_alert_settings": ["window", "threshold", "second_threshold"],
   "usage.unattended_settings": ["reserve_percent", "alert_hours"],
+  // The readings in words that Holt writes itself: names of windows, percentages and ages.
+  "quota.choice": ["app", "outcome", "provider", "reason", "readings"],
+  "quota.settings": ["threshold_percent", "leftover", "leftover_hours"],
+  "quota.rule": ["when_low", "also"],
   "arena.recipe_create": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
   "arena.recipe_update": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
   "arena.match_create": [
@@ -250,6 +254,8 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
     "repeats",
     "run_count",
   ],
+  "arena.match_wait": ["task_id", "task_version", "setup_count", "repeats"],
+  "arena.match_unwait": [],
   "arena.match_cancel": ["match_id", "cancelled_runs", "completed_runs"],
 };
 

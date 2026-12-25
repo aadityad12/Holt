@@ -355,6 +355,47 @@ describe("starting an Arena match", () => {
     expect(server.calls.at(-1)?.body).toMatchObject({ estimate_hash: hash("f") });
   });
 
+  it("offers to wait for left over quota only when the owner lets Holt use it", async () => {
+    const WAIT = "POST /api/arena/waiting";
+    const waiting = {
+      id: RUNNING.id,
+      task_id: "s-env-template",
+      setup_count: 2,
+      repeats: 3,
+      created_at: new Date().toISOString(),
+      reason: "too_big",
+    };
+    const REMOVE = `DELETE /api/arena/waiting/${waiting.id}`;
+    const server = serve({ "POST /api/arena/estimate": ESTIMATE });
+    open("/arena/new");
+    await choose();
+    seeCost();
+    await screen.findByRole("button", { name: "Start 6 runs" });
+    expect(screen.queryByRole("button", { name: "Start when quota is left over" })).toBeNull();
+    cleanup();
+
+    const list = { matches: [], waiting: [waiting], leftover: true };
+    server.set("GET /api/arena/matches", list);
+    server.set(WAIT, () => Response.json(list, { status: 201 }));
+    server.set(REMOVE, { ...list, waiting: [] });
+    open("/arena/new");
+    await choose();
+    seeCost();
+    fireEvent.click(await screen.findByRole("button", { name: "Start when quota is left over" }));
+    const section = await screen.findByRole("region", { name: "Waiting for left over quota" });
+    expect(within(section).getByText("It may not fit in what is left")).toBeTruthy();
+    expect(server.calls.find(({ route }) => route === WAIT)?.body).toMatchObject({
+      estimate_hash: ESTIMATE.estimate_hash,
+      repeats: 3,
+    });
+    expect(server.count(START)).toBe(0);
+    fireEvent.click(within(section).getByRole("button", { name: /^Remove/ }));
+    await waitFor(() => expect(server.count(REMOVE)).toBe(1));
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Waiting for left over quota" })).toBeNull(),
+    );
+  });
+
   it("cannot start where matches are not turned on", async () => {
     serve({
       "POST /api/arena/estimate": {

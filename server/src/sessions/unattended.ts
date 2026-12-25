@@ -4,7 +4,6 @@
  * nothing. The session manager asks it about each session (`SessionManager.superviseUnattended`).
  */
 import {
-  LIMIT_RULES,
   LIMIT_WINDOWS,
   UNATTENDED_DEFAULTS,
   type LimitProvider,
@@ -12,7 +11,7 @@ import {
   type UnattendedSettings,
 } from "@holt/shared";
 import type { Db } from "../db.js";
-import { latestLimit } from "../limits/store.js";
+import { isFresh, latestLimit } from "../limits/store.js";
 
 export function unattendedSettings(db: Db): UnattendedSettings {
   const row = db
@@ -36,6 +35,8 @@ export interface QuotaLeft {
   left_percent: number;
   /** In seconds, as the provider reports it. */
   resets_at: number;
+  /** 1 when Holt worked the reset out itself. */
+  reset_inferred: number;
 }
 
 /**
@@ -45,21 +46,16 @@ export interface QuotaLeft {
 export function freshQuota(db: Db, provider: LimitProvider, now: number): QuotaLeft[] {
   return LIMIT_WINDOWS.flatMap((window) => {
     const reading = latestLimit(db, provider, window);
-    if (
-      reading === undefined ||
-      reading.observed_at < now - LIMIT_RULES.alertFreshForMs ||
-      reading.observed_at > now ||
-      reading.resets_at * 1000 <= now
-    )
-      return [];
+    if (reading === undefined || !isFresh(reading, now)) return [];
     const left_percent = Math.max(0, 100 - reading.used_percent);
-    return [{ provider, window, left_percent, resets_at: reading.resets_at }];
+    const { resets_at, reset_inferred } = reading;
+    return [{ provider, window, left_percent, resets_at, reset_inferred }];
   });
 }
 
 /**
- * How much of a window is kept back, in percent. This is where using up quota shortly before it
- * resets (#70) plugs in: it may keep back less than the owner's number for a window.
+ * How much of a window is kept back, in percent. Shortly before it resets this may be less than
+ * the owner's number (`QuotaSaver.reserveFor`).
  */
 export type ReserveOf = (quota: QuotaLeft, settings: UnattendedSettings) => number;
 const ownersReserve: ReserveOf = (_quota, settings) => settings.reserve_percent;
