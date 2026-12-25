@@ -39,6 +39,7 @@ import {
 } from "../api.js";
 import { relativeTime } from "../relative-time.js";
 import { ItemRow } from "./ItemRow.js";
+import { LoadError } from "./LoadError.js";
 
 const POLL_MS = 2_000;
 const FALLBACK_TITLE_CHARS = 90;
@@ -416,11 +417,7 @@ export function InboxPage({
         })}
       </div>
 
-      {loadError !== "" ? (
-        <div className="feed-notice" role="alert">
-          <p>{loadError}</p>
-        </div>
-      ) : null}
+      {loadError !== "" ? <LoadError message={loadError} onRetry={() => void loadList()} /> : null}
 
       {items === null ? (
         loadError === "" ? (

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type { ProjectDto, SessionDto } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, type InitialEntry } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewChatPage } from "../src/components/NewChatPage.js";
 import { repoFromText } from "../src/components/ProjectChoice.js";
@@ -93,7 +93,7 @@ afterEach(() => {
 describe("the project of a new chat", () => {
   beforeEach(() => window.localStorage.clear());
 
-  async function open(path = "/new", sessions: SessionDto[] = []) {
+  async function open(path: InitialEntry = "/new", sessions: SessionDto[] = []) {
     render(
       <MemoryRouter initialEntries={[path]}>
         <NewChatPage
@@ -128,6 +128,81 @@ describe("the project of a new chat", () => {
     expect(select().value).toBe(ALPHA);
     await send("Hello");
     expect(posted[1]!.body["project_id"]).toBe(ALPHA);
+  });
+
+  describe("draft", () => {
+    const box = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    const type = (value: string) => fireEvent.change(box(), { target: { value } });
+
+    const works = {
+      "GET /api/projects": [200, { projects: PROJECTS }],
+      "POST /api/sessions": [201, { session: chat("holt-00000001") }],
+    } satisfies Record<string, Answer>;
+
+    it("survives leaving the page, and is gone once it is sent", async () => {
+      serve(works);
+      await open();
+      type("Half a thought");
+      cleanup();
+      await open();
+      expect(box().value).toBe("Half a thought");
+      await send("Half a thought, finished");
+      cleanup();
+      await open();
+      expect(box().value).toBe("");
+    });
+
+    it("is kept when the chat could not be started", async () => {
+      serve({
+        "GET /api/projects": [200, { projects: PROJECTS }],
+        "POST /api/sessions": [502, { error: "The chat runner is unavailable." }],
+      });
+      await open();
+      await send("Do not lose this");
+      expect(screen.getByRole("alert").textContent).toContain("unavailable");
+      cleanup();
+      await open();
+      expect(box().value).toBe("Do not lose this");
+    });
+
+    it("is left alone by a message that comes from the Inbox", async () => {
+      serve(works);
+      await open();
+      type("My draft");
+      cleanup();
+      await open({ pathname: "/new", state: { prefillMessage: "From the Inbox" } });
+      expect(box().value).toBe("From the Inbox");
+      type("From the Inbox, changed");
+      await send("From the Inbox, sent");
+      cleanup();
+      await open();
+      expect(box().value).toBe("My draft");
+    });
+
+    it("works on where nothing can be stored", async () => {
+      serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+      vi.stubGlobal("localStorage", {
+        getItem: () => {
+          throw new Error("denied");
+        },
+        setItem: () => {
+          throw new Error("denied");
+        },
+      });
+      await open();
+      type("Still here");
+      expect(box().value).toBe("Still here");
+    });
+  });
+
+  it("loads the projects again after a failure", async () => {
+    serve({ "GET /api/projects": [500, { error: "x" }] });
+    await open();
+    serve({ "GET /api/projects": [200, { projects: PROJECTS }] });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await settle();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(within(select()).getByRole("option", { name: "Alpha" })).toBeTruthy();
   });
 
   it("sends on Enter, and keeps Shift and Enter for a new line", async () => {
@@ -228,6 +303,7 @@ describe("chats by project in Work", () => {
     render(
       <MemoryRouter>
         <WorkSessionsList
+          onRetry={() => undefined}
           sessions={{
             sessions: [
               chat("loose"),

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
-import { formatSessionEndDetail } from "../src/components/session-status.js";
+import { formatSessionEndDetail, providerLabel } from "../src/components/session-status.js";
 import { formatRuntime } from "../src/components/WorkView.js";
 import type { ConnectionStatus } from "../src/terminal/connection.js";
 
@@ -230,7 +230,8 @@ describe("work view: the briefing", () => {
     const text = panel().textContent;
     for (const expected of COMMON) expect(text).toContain(expected);
     for (const fact of FACTS) expect(text).not.toContain(fact);
-    expect(within(panel()).getByText("draft")).toBeTruthy();
+    // Only the modes in which the owner writes are named.
+    expect(within(panel()).queryByText("draft")).toBeNull();
     // Markdown is rendered, by SafeMarkdown.
     expect(panel().querySelector(".safe-markdown strong")?.textContent).toBe("developers");
     expect(screen.queryByText(RULE)).toBeNull();
@@ -361,7 +362,7 @@ describe("work view: the session", () => {
     open();
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.getByText("Running")).toBeTruthy();
-    expect(screen.getByText("claude")).toBeTruthy();
+    expect(screen.getByText("Claude")).toBeTruthy();
     expect(screen.getByTestId("runtime").textContent).toBe("1m 05s");
     await act(() => vi.advanceTimersByTimeAsync(2000));
     expect(screen.getByTestId("runtime").textContent).toBe("1m 07s");
@@ -764,7 +765,7 @@ describe("work view: ended session terminal state", () => {
     });
     open();
     expect(await screen.findByText("Session ended")).toBeTruthy();
-    expect(screen.getByText("Exit code 0")).toBeTruthy();
+    expect(screen.getByText("Finished")).toBeTruthy();
     expect(screen.queryByText("Disconnected")).toBeNull();
     expect(paths()).toEqual([]);
     const agentPanel = screen.getByRole("tabpanel", { name: "Agent" });
@@ -814,36 +815,31 @@ describe("work view: ended session terminal state", () => {
     expect(termEl.getAttribute("data-ended-detail")).toBe("Stopped");
   });
 
-  it("formats exit codes and end reasons clearly", () => {
-    expect(formatSessionEndDetail({ status: "exited", exit_code: 0, end_reason: "exited" })).toBe(
-      "Exit code 0",
-    );
-    expect(formatSessionEndDetail({ status: "exited", exit_code: 2, end_reason: "exited" })).toBe(
-      "Exit code 2",
-    );
-    expect(
-      formatSessionEndDetail({ status: "exited", exit_code: null, end_reason: "exited" }),
-    ).toBe("Process exited");
-    expect(
-      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "stopped" }),
-    ).toBe("Stopped");
-    expect(formatSessionEndDetail({ status: "ended", exit_code: 0, end_reason: "stopped" })).toBe(
-      "Stopped (exit code 0)",
-    );
-    expect(
-      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "attach_timeout" }),
-    ).toBe("Timed out waiting to be opened");
-    expect(
-      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "unattended" }),
-    ).toBe("Stopped after being left unattended");
-    expect(
-      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "start_failed" }),
-    ).toBe("Agent failed to start");
-    expect(formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: "lost" })).toBe(
-      "Session lost",
-    );
-    expect(
-      formatSessionEndDetail({ status: "ended", exit_code: null, end_reason: null }),
-    ).toBeNull();
+  it("says in plain words how a session ended", () => {
+    const words = (
+      status: "exited" | "ended",
+      exit_code: number | null,
+      end_reason: string | null,
+    ) => formatSessionEndDetail({ status, exit_code, end_reason });
+    expect(words("exited", 0, "exited")).toBe("Finished");
+    expect(words("exited", null, "exited")).toBe("Finished");
+    expect(words("exited", 2, "exited")).toBe("Ended with an error (code 2)");
+    expect(words("ended", null, "stopped")).toBe("Stopped");
+    expect(words("ended", 0, "stopped")).toBe("Stopped");
+    expect(words("ended", 143, "stopped")).toBe("Stopped (code 143)");
+    expect(words("ended", null, "attach_timeout")).toBe("Never opened");
+    expect(words("ended", null, "unattended")).toBe("Stopped, nobody was watching");
+    expect(words("ended", null, "start_failed")).toBe("The agent did not start");
+    expect(words("ended", null, "lost")).toBe("Cut off when Holt restarted");
+    expect(words("ended", null, null)).toBeNull();
+  });
+
+  it("names a provider without the config's suffix", () => {
+    expect(["claude", "claude-chat", "codex-chat", "my-model"].map(providerLabel)).toEqual([
+      "Claude",
+      "Claude",
+      "Codex",
+      "My model",
+    ]);
   });
 });

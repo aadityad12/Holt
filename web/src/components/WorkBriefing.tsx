@@ -8,6 +8,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ApiResponseError, fetchScoutItem, UnauthorizedError } from "../api.js";
 import { workBriefing, type WorkBriefingFields } from "../briefing-helpers.js";
 import { CrossIcon } from "./icons.js";
+import { LoadError } from "./LoadError.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 
 export interface WorkBriefingProps {
@@ -61,38 +62,25 @@ function ListItems({ items }: { items: string[] }) {
   ));
 }
 
+/** What to do first, then what it is about, then why it was chosen. */
 function Content({ briefing, mode }: { briefing: WorkBriefingFields; mode: SessionMode }) {
+  const facts = [
+    ["Difficulty", briefing.difficulty],
+    ["Time estimate", briefing.timeEstimate],
+    ["Field", briefing.field?.label],
+  ].filter((fact): fact is [string, string] => fact[1] !== undefined);
   return (
     <>
-      <TextSection title="About the project" text={briefing.projectIntro} />
-      {briefing.field === undefined ? null : (
-        <Section title="Field">
-          <span className="badge work-field-tag">
-            <Markdown>{briefing.field.label}</Markdown>
-          </span>
-          {briefing.field.why === undefined ? null : <Markdown>{briefing.field.why}</Markdown>}
-        </Section>
-      )}
-      <TextSection title="Summary" text={briefing.summary} />
-      <TextSection title="Why this one" text={briefing.why} />
-      {briefing.difficulty === undefined && briefing.timeEstimate === undefined ? null : (
-        <dl className="status-grid">
-          {briefing.difficulty === undefined ? null : (
-            <div className="status-item">
-              <dt>Difficulty</dt>
+      {facts.length === 0 ? null : (
+        <dl className="work-facts">
+          {facts.map(([label, text]) => (
+            <div key={label}>
+              <dt className="visually-hidden">{label}</dt>
               <dd>
-                <Markdown>{briefing.difficulty}</Markdown>
+                <Markdown>{text}</Markdown>
               </dd>
             </div>
-          )}
-          {briefing.timeEstimate === undefined ? null : (
-            <div className="status-item">
-              <dt>Time estimate</dt>
-              <dd>
-                <Markdown>{briefing.timeEstimate}</Markdown>
-              </dd>
-            </div>
-          )}
+          ))}
         </dl>
       )}
       {briefing.planSteps.length === 0 ? null : (
@@ -102,6 +90,7 @@ function Content({ briefing, mode }: { briefing: WorkBriefingFields; mode: Sessi
           </ol>
         </Section>
       )}
+      <TextSection title="Summary" text={briefing.summary} />
       <TextSection title="Walkthrough" text={briefing.walkthrough} />
       {briefing.testCommand === undefined ? null : (
         <Section title="Tests">
@@ -120,6 +109,9 @@ function Content({ briefing, mode }: { briefing: WorkBriefingFields; mode: Sessi
               </ul>
             </Section>
           ))}
+      <TextSection title="Why this one" text={briefing.why} />
+      <TextSection title="Why this field" text={briefing.field?.why} />
+      <TextSection title="About the project" text={briefing.projectIntro} />
       <TextSection title="AI disclosure" text={briefing.aiDisclosure} />
     </>
   );
@@ -168,9 +160,11 @@ export function WorkBriefing({
     >
       <div className="work-briefing-head">
         <h2>Briefing</h2>
-        <span className="badge" data-mode={mode}>
-          {mode}
-        </span>
+        {mode === "draft" ? null : (
+          <span className="badge" data-mode={mode}>
+            {mode}
+          </span>
+        )}
         {embedded ? (
           onClose !== undefined ? (
             <button
@@ -201,7 +195,8 @@ export function WorkBriefing({
         </p>
       ) : null}
       <div className="work-briefing-body" id="work-briefing-body">
-        <p className="page-lead">{MODE_NOTES[mode]}</p>
+        {/* Where the owner writes, that is said before the plan. */}
+        {mode === "draft" ? null : <p className="page-lead">{MODE_NOTES[mode]}</p>}
         {loaded.kind === "ready" ? (
           <Content briefing={loaded.briefing} mode={mode} />
         ) : loaded.kind === "loading" ? (
@@ -209,17 +204,12 @@ export function WorkBriefing({
         ) : loaded.kind === "missing" ? (
           <p className="page-lead">The scout has no briefing for this item any more.</p>
         ) : (
-          <div role="status">
-            <p className="error-text">Unable to load the briefing.</p>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setAttempt((value) => value + 1)}
-            >
-              Try again
-            </button>
-          </div>
+          <LoadError
+            message="Unable to load the briefing."
+            onRetry={() => setAttempt((value) => value + 1)}
+          />
         )}
+        {mode === "draft" ? <p className="page-lead">{MODE_NOTES[mode]}</p> : null}
       </div>
     </aside>
   );

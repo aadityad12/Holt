@@ -4,8 +4,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "theme_color": "#1a56db",
-  "background_color": "#f7f8fa",
+  "theme_color": "#0b5b66",
+  "background_color": "#fcfdfc",
   "share_target": {
     "action": "/inbox",
     "method": "GET",

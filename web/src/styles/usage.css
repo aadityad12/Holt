@@ -9,6 +9,10 @@
   margin: 0 0 0.5rem;
 }
 
+.usage-page .load-error p {
+  margin: 0;
+}
+
 .usage-page .page-lead {
   margin-bottom: 1rem;
 }
@@ -28,20 +32,20 @@
 .usage-page .card h2,
 .usage-section-title {
   margin: 0 0 0.5rem;
-  font-size: 1.125rem;
+  font-size: var(--text-lg);
 }
 
 .usage-page .btn-primary,
 .usage-page .btn-secondary,
 .usage-page .btn-quiet {
   min-height: 2.75rem;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
 }
 
 /* Secondary text. It takes its own line under a name or a number. */
 .usage-note {
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   font-weight: 400;
 }
 
@@ -57,17 +61,17 @@ dd .usage-note {
 
 .usage-warning {
   padding: 0.5rem 0.75rem;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-s);
   background: var(--amber-bg);
   color: var(--amber);
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
   font-weight: 600;
 }
 
 th > .usage-warning {
   display: inline-block;
   padding: 0.125rem 0.5rem;
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
 }
 
 /* One choice out of a few: the period, the grouping. */
@@ -78,7 +82,7 @@ th > .usage-warning {
   padding: 2px;
   gap: 2px;
   border: 1px solid var(--line);
-  border-radius: 0.625rem;
+  border-radius: var(--radius-m);
   background: var(--surface-alt);
 }
 
@@ -88,11 +92,11 @@ th > .usage-warning {
   min-height: 2.75rem;
   padding: 0.25rem;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-s);
   background: none;
   color: var(--muted);
   font: inherit;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
   font-weight: 600;
   cursor: pointer;
 }
@@ -111,7 +115,7 @@ th > .usage-warning {
 .usage-name a:focus-visible,
 .usage-field input:focus-visible,
 .usage-field select:focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -133,7 +137,7 @@ th > .usage-warning {
   gap: 0.25rem;
   min-width: 0;
   color: var(--muted);
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
 }
 
 .usage-field input,
@@ -143,7 +147,7 @@ th > .usage-warning {
   min-height: 2.75rem;
   padding: 0.35rem 0.625rem;
   border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -165,7 +169,7 @@ th > .usage-warning {
 .usage-footer {
   justify-content: space-between;
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
 }
 
 .usage-footer a {
@@ -187,7 +191,7 @@ th > .usage-warning {
   align-items: baseline;
   gap: 0 0.875rem;
   margin: 0;
-  font-size: 1.25rem;
+  font-size: var(--text-lg);
 }
 
 .usage-headline strong {
@@ -222,7 +226,7 @@ th > .usage-warning {
   position: absolute;
   left: 0;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--text-xs);
   line-height: 1;
 }
 
@@ -240,7 +244,7 @@ th > .usage-warning {
 
 .usage-chart-bar,
 .usage-share rect {
-  fill: var(--blue);
+  fill: var(--accent);
 }
 
 .usage-chart g[data-picked] .usage-chart-hit {
@@ -252,7 +256,7 @@ th > .usage-warning {
   justify-content: space-between;
   padding-top: 0.25rem;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--text-xs);
 }
 
 .usage-chart-ticks[data-every="true"] span {
@@ -263,7 +267,7 @@ th > .usage-warning {
 
 .usage-chart figcaption {
   margin-top: 0.5rem;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
 }
 
 /* Tables: a name on the left, numbers on the right. */
@@ -293,7 +297,7 @@ th > .usage-warning {
   padding-bottom: 0.5rem;
   border-top: 0;
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   vertical-align: bottom;
 }
@@ -339,24 +343,24 @@ th > .usage-warning {
   gap: 0.5rem 1rem;
   margin: 0;
   padding: 0.625rem 0.75rem;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-s);
   background: var(--surface-alt);
 }
 
 .usage-detail dt {
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
 }
 
 .usage-detail dd {
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
 }
 
 .usage-few {
   display: block;
   color: var(--amber);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   font-weight: 600;
 }
 
@@ -364,7 +368,7 @@ th > .usage-warning {
 .usage-disclosure {
   margin-bottom: 0.5rem;
   border: 1px solid var(--line);
-  border-radius: 0.625rem;
+  border-radius: var(--radius-m);
   background: var(--surface);
 }
 
@@ -411,7 +415,7 @@ th > .usage-warning {
   min-width: 0;
   padding: 0.875rem 1rem;
   border: 1px solid var(--line);
-  border-radius: 0.625rem;
+  border-radius: var(--radius-m);
   background: var(--surface);
 }
 
@@ -457,7 +461,7 @@ th > .usage-warning {
 
 .limit-used strong,
 .limit-none {
-  font-size: 1.5rem;
+  font-size: var(--text-xl);
   line-height: 1.3;
 }
 
@@ -475,7 +479,7 @@ th > .usage-warning {
 }
 
 .limit-bar-used {
-  fill: var(--blue);
+  fill: var(--accent);
 }
 
 .limit-bar-alert {
@@ -518,7 +522,7 @@ th > .usage-warning {
 
 .usage-page .limit-plot-title {
   margin: 0.5rem 0 0.25rem;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
 }
 
 .limit-plot {
@@ -531,7 +535,7 @@ th > .usage-warning {
   top: 0;
   left: 0;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--text-xs);
   line-height: 1;
 }
 
@@ -552,7 +556,7 @@ th > .usage-warning {
 }
 
 .limit-percent-line {
-  stroke: var(--blue);
+  stroke: var(--accent);
 }
 
 .limit-usage-line {
@@ -570,7 +574,7 @@ th > .usage-warning {
   gap: 1rem;
   padding: 0.25rem 0 0 3.75rem;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--text-xs);
 }
 
 .limit-chart figcaption time:last-child {
@@ -608,7 +612,7 @@ th > .usage-warning {
 /* A phone has no room for four columns: each row becomes a small list. */
 @media (max-width: 640px) {
   .usage-segments button {
-    font-size: 0.875rem;
+    font-size: var(--text-sm);
   }
 
   .limit-tile {

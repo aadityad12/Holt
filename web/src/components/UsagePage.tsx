@@ -17,6 +17,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { fetchUsage, UnauthorizedError, usageCsvUrl, type UsageFilterParams } from "../api.js";
+import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
 
 const USAGE_POLL_MS = 5000;
@@ -507,6 +508,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
     null,
   );
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<View>("sessions");
   const [period, setPeriod] = useState<Period>("30d");
   const [inputs, setInputs] = useState({ from: "", to: "" });
@@ -566,7 +568,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
     const controller = new AbortController();
     load(controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [load, attempt]);
 
   const data = loaded?.data ?? null;
   const hasRunningSession = useMemo(() => {
@@ -637,9 +639,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
         </p>
       )}
       {error !== "" && (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
+        <LoadError message={error} onRetry={() => setAttempt((value) => value + 1)} />
       )}
 
       {loaded === null ? (

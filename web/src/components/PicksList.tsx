@@ -54,6 +54,7 @@ import {
 import { refusedAvailability } from "../use-availability.js";
 import { useMediaQuery } from "../use-media-query.js";
 import { ItemRow } from "./ItemRow.js";
+import { LoadError } from "./LoadError.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
@@ -215,6 +216,7 @@ function PickCard({
   const activeControllersRef = useRef<Set<AbortController>>(new Set());
   const skipTriggerRef = useRef<HTMLButtonElement | null>(null);
   const skipCancelRef = useRef<HTMLButtonElement | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const wasSkipConfirmRef = useRef(false);
 
   useEffect(() => {
@@ -317,7 +319,7 @@ function PickCard({
     return () => {
       controller.abort();
     };
-  }, [opened, item.slug, loadItem, onUnauthorized]);
+  }, [opened, item.slug, loadItem, onUnauthorized, attempt]);
 
   const runAction = useCallback(
     async (kind: "later" | "skip") => {
@@ -747,7 +749,10 @@ function PickCard({
         {expandedState?.loading === true ? (
           <p className="page-lead">Loading briefing…</p>
         ) : expandedState?.error !== null && expandedState?.error !== undefined ? (
-          <p className="error-text">{expandedState.error}</p>
+          <LoadError
+            message={expandedState.error}
+            onRetry={() => setAttempt((value) => value + 1)}
+          />
         ) : expandedState?.sections.length === 0 ? (
           <p className="page-lead">No briefing text for this item.</p>
         ) : (

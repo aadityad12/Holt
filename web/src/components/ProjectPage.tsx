@@ -23,6 +23,7 @@ import {
 import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
 import { useProjects } from "../use-projects.js";
 import { ItemRow } from "./ItemRow.js";
+import { LoadError } from "./LoadError.js";
 import { activeSessionsFirstWaiting } from "./SessionRow.js";
 import { SessionRows } from "./WorkSessionsList.js";
 
@@ -299,7 +300,7 @@ export function ProjectPage({
   titles: ReadonlyMap<string, string>;
   onUnauthorized: () => void;
 }) {
-  const { projects, failed, put } = useProjects(onUnauthorized);
+  const { projects, failed, put, retry } = useProjects(onUnauthorized);
   const [copies, setCopies] = useState<readonly ProjectCopyDto[] | null>(null);
   const [copiesFailed, setCopiesFailed] = useState(false);
   const project = projects?.find(({ id }) => id === projectId);
@@ -346,7 +347,7 @@ export function ProjectPage({
           {projects === null && !failed ? (
             <p className="page-lead">Loading the project…</p>
           ) : failed ? (
-            <p className="error-text">Unable to load the project.</p>
+            <LoadError message="Unable to load the project." onRetry={retry} />
           ) : (
             <p className="page-lead">
               This project is not on your list. Go back to <Link to="/work">Work</Link>.

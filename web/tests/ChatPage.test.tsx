@@ -236,7 +236,7 @@ describe("ChatPage (/work/:id/chat)", () => {
     expect(screen.getByText("Arm B")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Session menu" }));
     expect(screen.getByTestId("session-experiment").textContent).toContain("Sonnet vs Opus");
-    expect(screen.getByTestId("session-experiment").textContent).toContain("claude / opus");
+    expect(screen.getByTestId("session-experiment").textContent).toContain("Claude / opus");
     fireEvent.click(screen.getByRole("menuitem", { name: "Clean up…" }));
     const select = screen.getByLabelText("Task kind") as HTMLSelectElement;
     expect(select.value).toBe("docs");

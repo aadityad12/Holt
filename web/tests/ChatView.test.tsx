@@ -115,6 +115,98 @@ describe("ChatView", () => {
     expect(container.querySelector(".chat-diff-hunk")?.textContent).toContain("@@ hunk");
     expect(container.querySelector("script")).toBeNull();
   });
+  describe("a run of tool calls", () => {
+    let last = 0;
+    const DIFF = "--- /w/a.ts\n+++ /w/a.ts\n@@\n-old\n+new";
+    const call = (name: string, ok?: boolean, diff?: string): ChatEvent[] => {
+      const id = `call-${++last}`;
+      return [
+        {
+          type: "tool_use",
+          id,
+          name,
+          input_summary: `{"command":"${name} it"}`,
+          ...(diff === undefined ? {} : { diff }),
+        },
+        ...(ok === undefined
+          ? []
+          : [{ type: "tool_result", id, ok, output_summary: "out" } as const]),
+      ];
+    };
+    const rows = (container: HTMLElement) =>
+      [...container.querySelectorAll(".chat-tool-name")].map((node) => node.textContent);
+    const fold = (name: string) => screen.getByRole("button", { name });
+
+    it("folds what is finished, thinking included, into one line that opens", () => {
+      const { container } = setup([
+        { type: "assistant_thinking_summary", summary: "First, look" },
+        ...call("Read", true),
+        { type: "assistant_thinking_summary", summary: "Then change it" },
+        ...call("Edit", true, DIFF),
+        ...call("Edit", true, DIFF),
+        ...call("Bash", true),
+        { type: "assistant_text", text: "Done." },
+      ]);
+      const line = fold("4 steps, 1 file changed");
+      expect(line.getAttribute("aria-expanded")).toBe("false");
+      expect(rows(container)).toEqual([]);
+      expect(screen.queryByText("Thinking")).toBeNull();
+      fireEvent.click(line);
+      expect(line.getAttribute("aria-expanded")).toBe("true");
+      expect(rows(container)).toEqual(["Read", "Edit", "Edit", "Bash"]);
+      expect(screen.getAllByText("Thinking")).toHaveLength(2);
+      fireEvent.click(line);
+      expect(rows(container)).toEqual([]);
+    });
+
+    it("counts every file of a patch, a deleted one too, and none of a failed edit", () => {
+      setup([
+        ...call("Edit", true, `${DIFF}\n--- /w/gone.ts\n+++ /dev/null\n-x`),
+        ...call("Write", true, "--- /dev/null\n+++ /w/new.ts\n+x"),
+        ...call("Edit", false, "--- /w/no.ts\n+++ /w/no.ts\n+x"),
+      ]);
+      expect(fold("3 steps, 1 failed, 3 files changed")).toBeTruthy();
+    });
+
+    it("keeps a failed and a running step in sight", () => {
+      const { container } = setup(
+        [...call("Read", true), ...call("Grep", true), ...call("Bash", false), ...call("Test")],
+        "working",
+      );
+      expect(fold("3 steps, 1 failed")).toBeTruthy();
+      expect(rows(container)).toEqual(["Bash", "Test"]);
+      expect(screen.getByRole("button", { name: /^Failed/ })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /^Running/ })).toBeTruthy();
+    });
+
+    it("never folds an approval, and starts a new run after it", () => {
+      const { container } = setup(
+        [
+          ...call("Read", true),
+          ...call("Read", true),
+          { type: "permission_request", id: "p", tool: "Bash", input_summary: "rm it" },
+          ...call("Bash", true),
+        ],
+        "waiting",
+      );
+      expect(fold("2 steps")).toBeTruthy();
+      expect(screen.getByText("rm it")).toBeTruthy();
+      expect(rows(container), "one step alone is a line already").toEqual(["Bash"]);
+    });
+
+    it("stays open while more steps arrive", () => {
+      const { container, sockets } = setup([...call("Read", true), ...call("Grep", true)]);
+      fireEvent.click(fold("2 steps"));
+      const [use, result] = call("Bash", true);
+      act(() => {
+        sockets[0]!.message({ type: "event", event: stored(use!, 5) });
+        sockets[0]!.message({ type: "event", event: stored(result!, 6) });
+      });
+      expect(fold("3 steps").getAttribute("aria-expanded")).toBe("true");
+      expect(rows(container)).toEqual(["Read", "Grep", "Bash"]);
+    });
+  });
+
   it("sends a queued message while working and displays the server queue count", () => {
     const { sockets } = setup([], "working");
     fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Next task" } });

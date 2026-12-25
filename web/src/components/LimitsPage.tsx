@@ -19,6 +19,7 @@ import {
   type LimitChange,
 } from "../api.js";
 import { costOrUnknown, formatCostUsd, formatTokens, formatTokensShort } from "./UsagePage.js";
+import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
 
 type UsageUnit = "dollars" | "tokens";
@@ -765,9 +766,10 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       </h1>
       <UsageNav />
       {error && (
-        <p className="error-text" role="alert">
-          Unable to load the limits{data !== null && ". These are the last ones loaded"}.
-        </p>
+        <LoadError
+          message={`Unable to load the limits${data === null ? "" : ". These are the last ones loaded"}.`}
+          onRetry={() => setRevision((last) => last + 1)}
+        />
       )}
       {data === null && !error && <p role="status">Loading limits…</p>}
       {data !== null && (

@@ -3,6 +3,7 @@ import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { z } from "zod";
 import { App } from "./App.js";
+import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/chat.css";
 import "./styles/usage.css";

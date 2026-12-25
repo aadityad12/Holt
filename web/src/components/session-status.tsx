@@ -6,7 +6,7 @@ export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
   starting: "Starting",
   running: "Running",
   waiting: "Waiting for you",
-  exited: "Exited",
+  exited: "Ended",
   ended: "Ended",
 };
 
@@ -28,11 +28,17 @@ const PAUSE_REASON_LABELS: Record<string, string> = {
 
 const END_REASON_LABELS: Record<string, string> = {
   stopped: "Stopped",
-  attach_timeout: "Timed out waiting to be opened",
-  unattended: "Stopped after being left unattended",
-  start_failed: "Agent failed to start",
-  lost: "Session lost",
+  attach_timeout: "Never opened",
+  unattended: "Stopped, nobody was watching",
+  start_failed: "The agent did not start",
+  lost: "Cut off when Holt restarted",
 };
+
+/** What a provider is called: the config may name its chat `claude-chat`. */
+export function providerLabel(name: string): string {
+  const words = name.replace(/-chat$/, "").replaceAll("-", " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 export function formatRuntime(seconds: number): string {
   const whole = Math.max(0, Math.floor(seconds));
@@ -43,7 +49,7 @@ export function formatRuntime(seconds: number): string {
   return minutes > 0 ? `${minutes}m ${pad(whole % 60)}s` : `${whole}s`;
 }
 
-/** Human-readable exit code and/or end reason for an ended session, or null if neither is present. */
+/** How a session ended, in plain words, or null when nothing says. */
 export function formatSessionEndDetail(
   session: Pick<SessionDto, "status" | "exit_code" | "end_reason" | "can_continue">,
 ): string | null {
@@ -52,14 +58,14 @@ export function formatSessionEndDetail(
   const exitCode = session.exit_code;
 
   if (rawReason === "" || rawReason === "exited") {
-    if (exitCode !== null) {
-      return `Exit code ${exitCode}`;
-    }
-    return rawReason === "exited" || session.status === "exited" ? "Process exited" : null;
+    if (exitCode !== null && exitCode !== 0) return `Ended with an error (code ${exitCode})`;
+    return exitCode === 0 || rawReason === "exited" || session.status === "exited"
+      ? "Finished"
+      : null;
   }
 
   const label = END_REASON_LABELS[rawReason] ?? rawReason;
-  return exitCode !== null ? `${label} (exit code ${exitCode})` : label;
+  return exitCode !== null && exitCode !== 0 ? `${label} (code ${exitCode})` : label;
 }
 
 /** How long the agent has run, or ran. */

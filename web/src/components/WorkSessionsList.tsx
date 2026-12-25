@@ -8,6 +8,7 @@ import {
 import { Link } from "react-router-dom";
 import { canonicalItemKey } from "../pick-helpers.js";
 import { projectPagePath } from "../use-projects.js";
+import { LoadError } from "./LoadError.js";
 import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./SessionRow.js";
 
 const RECENT_ENDED_LIMIT = 5;
@@ -21,6 +22,7 @@ export interface WorkSessionsListProps {
   projects?: readonly ProjectDto[] | null;
   /** Whether there can be picks to start from. */
   picks?: boolean;
+  onRetry: () => void;
 }
 
 /** Running sessions by project, by name; those without a project last. */
@@ -71,12 +73,13 @@ export function WorkSessionsList({
   titles,
   projects = null,
   picks = true,
+  onRetry,
 }: WorkSessionsListProps) {
   if (sessions === null) {
     if (sessionsError) {
       return (
         <div className="card">
-          <p className="error-text">Unable to load sessions.</p>
+          <LoadError message="Unable to load sessions." onRetry={onRetry} />
         </div>
       );
     }

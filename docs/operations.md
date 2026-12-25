@@ -2752,10 +2752,20 @@ check above, because `sudo agentctl` has to keep working.
 
 Holt opens into a new chat (`/`). Select Claude Code or Codex, write a message and
 press Enter; Shift and Enter makes a new line, and on a phone the **Send** button
-sends. The navigation lists the active chats and the last 12 that ended. The
-activity feed and the server's state are on **Dashboard** (`/dashboard`). The chat starts immediately, uses the same approvals as a
+sends. The chat starts immediately, uses the same approvals as a
 draft pick, and keeps running when the browser leaves. Its title starts with the
 first line of the message. Use **Rename** in the session menu to change it.
+A message you have not sent yet is kept in this browser until you send it.
+
+The navigation has New chat, Picks, Inbox and Applier, then the active chats and
+the last 12 that ended, with a link to the ones that wait for you. **More** (Ctrl+K,
+or ⌘K on a Mac) has Work, Dashboard (`/dashboard`: the activity feed and the
+server's state), Usage, Arena, History, Audit and the theme; use the arrow keys, or
+a page's first letter. In a terminal, Ctrl+K goes to the terminal.
+
+In a chat, finished steps in a row are folded into one line, such as "4 steps, 1
+file changed"; select it to see them. A step that failed, a step that is running and a
+request for approval are never folded.
 
 Choose a **Project** above the message to work in a repository or a named folder;
 see [Projects](#projects). The rest of this section is about chats without one.
