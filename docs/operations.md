@@ -15,6 +15,9 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/etc/apparmor.d/holt-bwrap`                 | `root`       | `0644` | narrow `bwrap` AppArmor profile on Ubuntu 24.04 (only when Ubuntu ships none)                             |
 | `/usr/local/libexec/holt/agent-chat-broker`  | `root`       | `0755` | private chat socket broker                                                                                |
 | `/srv/holt/chat/`                            | `agent`      | `0700` | private chat broker socket directory                                                                      |
+| `/etc/systemd/system/holt-arena.service`     | `root`       | `0644` | isolated Arena run broker service, see [Arena](arena.md#running-and-grading)                              |
+| `/usr/local/libexec/holt/arena_broker.py`    | `root`       | `0755` | runs and grades Arena runs in sandboxes                                                                   |
+| `/srv/holt/arena/`                           | `agent`      | `0700` | private Arena broker socket directory                                                                     |
 | `/etc/systemd/system/holt.service`           | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                                              |
 | `/usr/local/bin/holt-admin`                  | `root`       | `0755` | runs `/opt/holt/app/server/dist/cli.js`                                                                   |
 | `/opt/holt/app/`                             | `root`       | `0755` | the built app. `holt` can read it but cannot change it                                                    |

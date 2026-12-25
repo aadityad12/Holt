@@ -106,6 +106,9 @@ WARNINGS=()
 CHAT_BROKER_CHANGED=0
 CHAT_BROKER_INSTALLED=/usr/local/libexec/holt/agent-chat-broker
 CHAT_UNIT=/etc/systemd/system/holt-chat.service
+ARENA_BROKER_CHANGED=0
+ARENA_BROKER_INSTALLED=/usr/local/libexec/holt/arena_broker.py
+ARENA_UNIT=/etc/systemd/system/holt-arena.service
 USAGE_BROKER_CHANGED=0
 USAGE_BROKER_INSTALLED=/usr/local/libexec/holt/agent-usage-broker
 USAGE_EXTRACT_INSTALLED=/usr/local/libexec/holt/usage_extract.py
@@ -630,6 +633,7 @@ step_folders() {
   ensure_dir /srv/agent/chat-workspaces agent agent 700
   ensure_dir /srv/agent/chat-attachments agent agent 700
   ensure_dir /srv/holt/usage agent agent 700
+  ensure_dir /srv/holt/arena agent agent 700
   ensure_dir /srv/holt/arena-input holt agent 2750
   ensure_dir /srv/holt/arena-logs agent agent 700
   # Raw terminal transcripts. agent owns them (0700) so holt cannot read the
@@ -791,9 +795,8 @@ step_bridge() {
   done
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
   ensure_file "$REPO_ROOT/agent-runner/private-document.mjs" /usr/local/libexec/holt/agent-document-runner root root 0755
-  local arena_broker_dest=${ARENA_BROKER_INSTALLED:-/usr/local/libexec/holt/arena_broker.py}
-  cmp -s "$FILES_DIR/arena_broker.py" "$arena_broker_dest" || CHAT_BROKER_CHANGED=1
-  ensure_file "$FILES_DIR/arena_broker.py" "$arena_broker_dest" root root 0644
+  cmp -s "$FILES_DIR/arena_broker.py" "$ARENA_BROKER_INSTALLED" || ARENA_BROKER_CHANGED=1
+  ensure_file "$FILES_DIR/arena_broker.py" "$ARENA_BROKER_INSTALLED" root root 0755
   ensure_file "$REPO_ROOT/agent-runner/arena-runner.mjs" /usr/local/libexec/holt/arena-runner.mjs root root 0644
   cmp -s "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" || CHAT_BROKER_CHANGED=1
   ensure_file "$FILES_DIR/agent-chat-broker" "$CHAT_BROKER_INSTALLED" root root 0755
@@ -864,6 +867,7 @@ step_workspaces() {
 step_holt_service() {
   local unit=/etc/systemd/system/holt.service reload=0
   local chat_changed=$CHAT_BROKER_CHANGED chat_active=0
+  local arena_changed=$ARENA_BROKER_CHANGED
   local usage_unit=${USAGE_UNIT:-/etc/systemd/system/holt-usage.service}
   local usage_changed=${USAGE_BROKER_CHANGED:-0}
   ensure_dir /opt/holt root root 755
@@ -879,6 +883,12 @@ step_holt_service() {
   }
   ! systemctl is-active --quiet holt-chat || chat_active=1
   ensure_file "$SYSTEMD_FILES_DIR/holt-chat.service" "$CHAT_UNIT" root root 0644
+  refuse_symlink "$ARENA_UNIT"
+  cmp -s "$SYSTEMD_FILES_DIR/holt-arena.service" "$ARENA_UNIT" || {
+    reload=1
+    arena_changed=1
+  }
+  ensure_file "$SYSTEMD_FILES_DIR/holt-arena.service" "$ARENA_UNIT" root root 0644
   refuse_symlink "$usage_unit"
   cmp -s "$SYSTEMD_FILES_DIR/holt-usage.service" "$usage_unit" || {
     reload=1
@@ -897,6 +907,22 @@ step_holt_service() {
   if ! systemctl is-active --quiet holt-chat; then
     systemctl start holt-chat
     changed
+  fi
+  if ! systemctl is-enabled --quiet holt-arena; then
+    systemctl enable holt-arena >/dev/null 2>&1
+    changed
+  fi
+  if ! systemctl is-active --quiet holt-arena; then
+    systemctl start holt-arena
+    changed
+  elif ((arena_changed)); then
+    # A restart ends the runs. Without Holt, as during an upgrade, there are none.
+    if systemctl is-active --quiet holt; then
+      WARNINGS+=("holt-arena.service or arena_broker.py changed: 'sudo systemctl restart holt-arena' applies it and ends the running Arena matches")
+    else
+      systemctl restart holt-arena
+      changed
+    fi
   fi
   if ! systemctl is-enabled --quiet holt-usage; then
     systemctl enable holt-usage >/dev/null 2>&1

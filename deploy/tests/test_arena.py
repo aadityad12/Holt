@@ -183,6 +183,67 @@ class ArenaLoginTest(unittest.TestCase):
                     broker.access_login(tool, 30)
 
 
+class ArenaServiceTest(unittest.TestCase):
+    """The socket of holt-arena.service, without a sandbox."""
+
+    def ask(self, data):
+        server, client = socket.socketpair()
+        with client, patch.object(broker.sys, "stderr"):
+            client.settimeout(5)
+            client.sendall(data)
+            client.shutdown(socket.SHUT_WR)
+            broker.serve(server)
+            self.assertEqual(server.fileno(), -1)
+            return client.makefile("rb").read()
+
+    def test_a_run_is_handed_over_with_what_follows_its_header(self):
+        heard = []
+        def handle(conn, session):
+            heard.append((session, conn.recv(64)))
+        with patch.object(broker, "handle", handle):
+            self.assertEqual(self.ask(b'{"session_id":"holt-0123abcd"}\n{"tool":"claude"}\n'), b"")
+        self.assertEqual(heard, [("holt-0123abcd", b'{"tool":"claude"}\n')])
+
+    def test_the_check_answers_what_it_found(self):
+        for works, answer in ((True, "ready"), (False, "failed")):
+            with patch.object(broker, "check_sandbox", return_value=works):
+                self.assertEqual(json.loads(self.ask(b'{"check_sandbox":true}\n')), {"type": answer})
+        with patch.object(broker, "check_sandbox", side_effect=subprocess.TimeoutExpired("bwrap", 10)):
+            self.assertEqual(json.loads(self.ask(b'{"check_sandbox":true}\n')), {"type": "failed"})
+
+    def test_anything_else_is_refused(self):
+        with patch.object(broker, "handle") as handle, patch.object(broker, "check_sandbox") as check:
+            for request in (b"{}\n", b"[]\n", b"x\n", b'{"check_sandbox":false}\n',
+                            b'{"session_id":1}\n', b'{"session_id":"holt-0123abcd","dir":"/"}\n', b" " * 4096):
+                self.assertEqual(json.loads(self.ask(request)), {"type": "failed"}, request)
+            self.assertEqual(self.ask(b""), b"")
+            handle.assert_not_called()
+            check.assert_not_called()
+
+    def test_the_socket_is_private_and_an_unsafe_folder_is_refused(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as root:
+            folder = Path(root) / "arena"
+            folder.mkdir(mode=0o755)
+            with patch.multiple(broker, SOCKET_DIR=folder, LOGS=folder, SCRATCH=folder):
+                with self.assertRaises(RuntimeError):
+                    broker.main()
+                folder.chmod(0o700)
+                (folder / "sock").write_text("left over")
+                threading.Thread(target=broker.main, daemon=True).start()
+                with patch.object(broker, "check_sandbox", return_value=True), \
+                        socket.socket(socket.AF_UNIX) as client:
+                    client.settimeout(5)
+                    for _ in range(250):
+                        try:
+                            client.connect(str(folder / "sock"))
+                            break
+                        except OSError:
+                            time.sleep(0.02)
+                    client.sendall(b'{"check_sandbox":true}\n')
+                    self.assertEqual(json.loads(client.makefile("rb").readline()), {"type": "ready"})
+                self.assertEqual((folder / "sock").stat().st_mode & 0o777, 0o600)
+
+
 class ArenaSandboxTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -360,6 +421,26 @@ class ArenaSandboxTest(unittest.TestCase):
         session = self.session("00000001", "symlink")
         self.assertEqual(self.event(session), {"type":"finished"})
         self.assertEqual(self.grade(session), {"type":"failed","reason":"hidden_tests"})
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_the_check_starts_every_sandbox_and_fails_when_one_cannot_start(self):
+        with patch.multiple(broker, CODEX_POLICY=self.guard):
+            self.assertTrue(broker.check_sandbox())
+            # Started, but with a /proc that shows the processes of the host.
+            real = broker.sandbox
+            def host_proc(*args, **kwargs):
+                command, program = real(*args, **kwargs)
+                at = command.index("--proc")
+                return [*command[:at], "--ro-bind", "/proc", "/proc", *command[at + 2:]], program
+            with patch.object(broker, "sandbox", host_proc), patch.object(broker.sys, "stderr"):
+                self.assertFalse(broker.check_sandbox())
+            for broken in ("claude", "codex", None):
+                def refuse(*args, broken=broken, **kwargs):
+                    command, program = real(*args, **kwargs)
+                    return (["/usr/bin/false"] if kwargs.get("tool") == broken else command), program
+                with self.subTest(broken=broken), patch.object(broker, "sandbox", refuse), \
+                        patch.object(broker.sys, "stderr"):
+                    self.assertFalse(broker.check_sandbox())
         self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_restart_removes_abandoned_scratch(self):

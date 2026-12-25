@@ -104,10 +104,14 @@ async function trustedTree(path: string, group: number): Promise<void> {
   }
 }
 
-async function shareStarter(path: string): Promise<void> {
+/**
+ * Lets group agent read a staged tree. The setgid bit that gave it that group goes: the
+ * broker copies the modes, and its service (RestrictSUIDSGID=yes) may not set one.
+ */
+export async function shareStarter(path: string): Promise<void> {
   const info = await lstat(path);
   if (info.isDirectory()) {
-    await chmod(path, (info.mode & 0o700) | 0o2050);
+    await chmod(path, (info.mode & 0o700) | 0o050);
     for (const name of await readdir(path)) await shareStarter(join(path, name));
   } else if (info.isFile()) {
     await chmod(path, (info.mode & 0o700) | 0o040 | ((info.mode & 0o100) >> 3));

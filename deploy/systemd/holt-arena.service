@@ -1,0 +1,50 @@
+[Unit]
+Description=Holt Arena run broker
+Documentation=https://github.com/aadityad12/Holt
+After=network.target
+
+# Arena runs have a service of their own because of one setting. Each run gets a /proc
+# with only its own processes, and the kernel refuses that mount to a user namespace while
+# parts of the service's own /proc are covered, as ProtectKernelTunables=yes does. So it is
+# left out here, and stays on in holt-chat.service. The rest is as strict as there, or stricter.
+
+[Service]
+Type=simple
+User=agent
+Group=agent
+ExecStart=/usr/local/libexec/holt/arena_broker.py
+# A stop ends every run.
+KillMode=control-group
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=2
+UMask=0077
+Environment=HOME=/home/agent
+Environment=USER=agent
+Environment=LOGNAME=agent
+Environment=LANG=C.UTF-8
+Environment=PATH=/usr/bin:/bin
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+# The broker only reads the CLI logins here; a run gets a home of its own.
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/agent
+ReadWritePaths=/srv/holt/arena /srv/holt/arena-logs
+InaccessiblePaths=/var/lib/holt /srv/agent
+# Workspaces and homes of the runs are here.
+PrivateTmp=yes
+# The part of ProtectKernelTunables that does not cover /proc. What is left out, /proc/sys
+# and its like, belongs to root: agent cannot write it, with or without the setting.
+# Not /sys itself: systemd 255 drops that when ProtectControlGroups is on too.
+ReadOnlyPaths=/sys/devices /sys/fs /sys/kernel /sys/module -/sys/firmware -/sys/power
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+# AF_NETLINK: the sandbox brings up the loopback of its own network namespace.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

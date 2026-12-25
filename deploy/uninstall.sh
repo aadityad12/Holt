@@ -31,8 +31,8 @@ esac
 
 # Every unit provision.sh and install.sh install, timers and sockets before what they start.
 UNITS=(holt-backup.timer holt-backup.service holt-oss-scout-update.timer holt-oss-scout-update.service
-  holt-latex.socket holt-latex@.service holt-local.socket holt.service holt-chat.service holt-usage.service
-  holt-owner-shell.service holt-tmux.service)
+  holt-latex.socket holt-latex@.service holt-local.socket holt.service holt-chat.service holt-arena.service
+  holt-usage.service holt-owner-shell.service holt-tmux.service)
 HOSTS_FILE=/etc/hosts
 BWRAP_APPARMOR_DIR=/etc/apparmor.d
 BWRAP_APPARMOR_PROFILE=$BWRAP_APPARMOR_DIR/holt-bwrap

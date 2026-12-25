@@ -1,4 +1,5 @@
-"""Arena runs in the chat service, with a separate mount and PID namespace per phase."""
+#!/usr/bin/python3 -I
+"""Arena run broker, run only by holt-arena.service, with a separate mount and PID namespace per phase."""
 
 import base64
 import contextlib
@@ -11,11 +12,15 @@ import re
 import selectors
 import shutil
 import signal
+import socket
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 
+SOCKET_DIR = Path("/srv/holt/arena")
 STAGING = Path("/srv/holt/arena-input")
 LOGS = Path("/srv/holt/arena-logs")
 SCRATCH = Path("/tmp")
@@ -29,6 +34,12 @@ TASKS_MODULE = "/opt/holt/app/server/dist/arena/tasks.js"
 CLAUDE_SETTINGS = Path("/etc/claude-code")
 GUARD = Path("/usr/local/lib/holt/guard")
 CODEX_POLICY = Path("/usr/local/lib/holt/codex")
+# Run in both sandboxes by check_sandbox: nothing but itself in /proc, and no tasks in sight.
+PROBE = (
+    'const { existsSync, readdirSync } = require("node:fs");'
+    'const pids = readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name));'
+    'process.exit(pids.join() === "1" && !existsSync("/srv") && !existsSync("/opt/holt/app") ? 0 : 1);'
+)
 MAX_REQUEST = 10 * 1024 * 1024
 LOGIN_MARGIN = 600
 WORKSPACE = "/workspace"
@@ -560,8 +571,81 @@ def handle(conn, session):
     except LoginUnavailable as error:
         with contextlib.suppress(OSError):
             reply(conn, "failed", reason=str(error))
-    except (OSError, ValueError, TypeError, AttributeError, RecursionError, Disconnected, subprocess.SubprocessError):
+    except Disconnected:
+        with contextlib.suppress(OSError):
+            reply(conn, "failed")
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError, subprocess.SubprocessError) as error:
+        # The kind only: a message could name what is in the workspace.
+        print(f"a run failed: {type(error).__name__}", file=sys.stderr, flush=True)
         with contextlib.suppress(OSError):
             reply(conn, "failed")
     finally:
         conn.close()
+
+
+def check_sandbox():
+    """Whether this service can start the sandboxes of a run and of its grading."""
+    with tempfile.TemporaryDirectory(prefix="holt-arena-", dir=SCRATCH) as base:
+        workspace, home, logs = (Path(base) / name for name in ("workspace", "home", "logs"))
+        for path in (workspace, home, logs):
+            path.mkdir()
+        program = [NODE, "-e", PROBE]
+        for name, command in (
+            ("claude", sandbox(workspace, program, home=home, logs=logs, tool="claude")),
+            ("codex", sandbox(workspace, program, home=home, logs=logs, tool="codex")),
+            ("grading", sandbox(workspace, program)),
+        ):
+            result = subprocess.run(
+                [*command[0], "--", *command[1]], env={}, stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10, check=False,
+            )
+            if result.returncode:
+                error = result.stderr[:500].decode(errors="replace").strip()
+                print(f"the {name} sandbox failed: {error or result.returncode}", file=sys.stderr, flush=True)
+                return False
+    return True
+
+
+def serve(conn):
+    try:
+        conn.settimeout(40)
+        header = b""
+        # One byte at a time: the run's request can follow right behind.
+        while not header.endswith(b"\n") and len(header) < 4096:
+            part = conn.recv(1)
+            if not part:
+                return
+            header += part
+        msg = json.loads(header)
+        if msg == {"check_sandbox": True}:
+            reply(conn, "ready" if check_sandbox() else "failed")
+        elif isinstance(msg, dict) and set(msg) == {"session_id"} and safe_text(msg["session_id"], 64):
+            handle(conn, msg["session_id"])
+        else:
+            raise ValueError("bad request")
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
+        print(f"request failed: {type(error).__name__}", file=sys.stderr, flush=True)
+        with contextlib.suppress(OSError):
+            reply(conn, "failed")
+    finally:
+        conn.close()
+
+
+def main():
+    sweep()
+    info = SOCKET_DIR.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise RuntimeError("unsafe socket directory")
+    path = SOCKET_DIR / "sock"
+    path.unlink(missing_ok=True)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+        server.bind(str(path))
+        path.chmod(0o600)
+        server.listen(32)
+        while True:
+            conn, _ = server.accept()
+            threading.Thread(target=serve, args=(conn,), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

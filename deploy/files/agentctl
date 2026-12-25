@@ -46,6 +46,11 @@ Subcommands:
                                     broker runs the document runner in an empty
                                     temporary folder of its own; the documents
                                     travel on standard input only
+    arena-run <name>                relay Holt's pipes to the Arena broker
+                                    (holt-arena.service), which does one run and
+                                    grades it
+    arena-check                     have that service start the sandboxes of a run;
+                                    print "ready", or fail when they cannot start
     stop <name>                     end a session (fine when it is gone)
     list                            print the holt-* sessions as JSON
     status <name>                   print one session's state as JSON
@@ -114,7 +119,7 @@ USAGE = (
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> [--general] | "
     "agentctl chat-cleanup <name> [--delete-files] | agentctl chat-work | "
     "agentctl chat-work-stop <name> <id> | "
-    "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
+    "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl arena-check | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
     "agentctl switch-default <dir> | agentctl publish-preview <dir> [<base>] | "
@@ -190,6 +195,8 @@ CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-claude.mjs", "chat-codex.mjs")
 CHAT_RUNNER_TRUSTED_UIDS = (0,)
 CHAT_BROKER = "/usr/local/libexec/holt/agent-chat-broker"
 CHAT_SOCKET_DIR = "/srv/holt/chat"
+ARENA_BROKER = "/usr/local/libexec/holt/arena_broker.py"
+ARENA_SOCKET_DIR = "/srv/holt/arena"
 NODE = "/usr/bin/node"
 PROVIDER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 # A folder of the workspace is named by these characters only, so a name cannot
@@ -2560,15 +2567,15 @@ def chat_env(name: str) -> dict[str, str]:
 
 
 @contextlib.contextmanager
-def chat_socket():
-    info = os.lstat(CHAT_BROKER)
+def broker_socket(what: str, broker: str, directory: str):
+    info = os.lstat(broker)
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
-        raise Failure("untrusted chat broker")
-    fd = os.open(CHAT_SOCKET_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        raise Failure(f"untrusted {what} broker")
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(fd)
         if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
-            raise Failure("unsafe chat socket directory")
+            raise Failure(f"unsafe {what} socket directory")
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(5)
             sock.connect(f"/proc/self/fd/{fd}/sock")
@@ -2576,6 +2583,14 @@ def chat_socket():
             yield sock
     finally:
         os.close(fd)
+
+
+def chat_socket():
+    return broker_socket("chat", CHAT_BROKER, CHAT_SOCKET_DIR)
+
+
+def arena_socket():
+    return broker_socket("Arena", ARENA_BROKER, ARENA_SOCKET_DIR)
 
 
 def exec_chat_runner(
@@ -2586,18 +2601,18 @@ def exec_chat_runner(
     scratch: bool = False,
     general: bool = False,
 ) -> None:
-    """Relay Holt's pipes to the chat broker, which starts the runner and ends its whole
+    """Relay Holt's pipes to the chat or Arena broker, which starts the runner and ends its whole
     process group when this connection closes. Nothing is run here.
     """
     if arena:
-        header = {"session_id": name, "arena": True}
+        header = {"session_id": name}
     elif scratch:
         header = {"session_id": name, "scratch": True}
     else:
         header = {"session_id": name, "dir": directory}
         if general:
             header["general"] = True
-    with chat_socket() as sock:
+    with arena_socket() if arena else chat_socket() as sock:
         sock.sendall((json.dumps(header) + "\n").encode())
         with selectors.DefaultSelector() as sel:
             sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
@@ -2678,6 +2693,22 @@ def cmd_arena_run(args: list[str], runner, root: str) -> int:
     set_no_new_privs()
     write_session_meta(name, "/workspace", "arena")
     exec_chat_runner(None, name, arena=True)
+    return 0
+
+
+def cmd_arena_check(args: list[str], runner, root: str) -> int:
+    """Has holt-arena.service start the sandboxes of a run, for deploy/verify-boundary.sh."""
+    if args:
+        return fail("arena-check takes no arguments")
+    set_no_new_privs()
+    with arena_socket() as sock:
+        sock.settimeout(40)
+        sock.sendall(b'{"check_sandbox": true}\n')
+        with sock.makefile("rb") as response:
+            result = response.readline(64)
+    if result != b'{"type": "ready"}\n':
+        raise Failure("the Arena sandbox cannot start (journalctl -u holt-arena says why)")
+    print("ready")
     return 0
 
 
@@ -3162,6 +3193,7 @@ COMMANDS = {
     "chat-work-stop": cmd_chat_work_stop,
     "chat-attachment": cmd_chat_attachment,
     "arena-run": cmd_arena_run,
+    "arena-check": cmd_arena_check,
     "stop": cmd_stop,
     "list": cmd_list,
     "status": cmd_status,

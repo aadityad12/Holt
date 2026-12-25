@@ -33,7 +33,7 @@ ProtectSystem=strict
 # Code and Codex is in it.
 ProtectHome=tmpfs
 BindPaths=/home/agent
-ReadWritePaths=/home/agent /srv/agent/oss-contrib /srv/agent/chat-workspaces /srv/agent/chat-attachments /srv/holt/chat /srv/holt/arena-logs
+ReadWritePaths=/home/agent /srv/agent/oss-contrib /srv/agent/chat-workspaces /srv/agent/chat-attachments /srv/holt/chat
 # Holt's own state is 0700 holt:holt already; make it invisible here as well.
 InaccessiblePaths=/var/lib/holt
 # A /tmp of its own: not Holt's, and not the owner's. Document sessions run in an

@@ -21,6 +21,7 @@ USAGE_EXTRACT=/usr/local/libexec/holt/usage_extract.py
 USAGE_BROKER=/usr/local/libexec/holt/agent-usage-broker
 CHAT_RUNNER=/usr/local/libexec/holt/agent-chat-runner
 CHAT_BROKER=/usr/local/libexec/holt/agent-chat-broker
+ARENA_BROKER=/usr/local/libexec/holt/arena_broker.py
 TMUX_CONF=/etc/holt/tmux.conf
 SUDOERS=/etc/sudoers.d/holt-agentctl
 FAILED=0
@@ -394,9 +395,31 @@ else
 fi
 expect_fail "agent cannot traverse the Arena task tree" as_agent_test -x "$arena"
 expect_fail "agent cannot list the Arena task tree" as_agent_test -r "$arena"
-expect_ok "agent can create the Arena grading namespaces" \
-  as_agent /usr/bin/bwrap --unshare-all --unshare-user --disable-userns --as-pid-1 --cap-drop ALL \
-    --ro-bind / / --proc /proc /bin/true
+if [[ $(sudo stat -c '%F %a %U:%G' "$ARENA_BROKER" 2>/dev/null) == "regular file 755 root:root" ]]; then
+  pass "arena_broker.py is a regular file, 0755 root:root"
+else
+  fail "arena_broker.py is a regular file, 0755 root:root"
+fi
+if [[ $(sudo stat -c '%F %a %U:%G' /srv/holt/arena 2>/dev/null) == "directory 700 agent:agent" ]]; then
+  pass "Arena socket directory is private"
+else
+  fail "Arena socket directory is private"
+fi
+arena_unit() { # PROPERTY VALUE: whether holt-arena.service has it
+  [[ $(sudo systemctl show -p "$1" --value holt-arena) == "$2" ]]
+}
+for setting in User=agent NoNewPrivileges=yes ProtectSystem=strict ProtectHome=tmpfs PrivateTmp=yes \
+  ProtectKernelModules=yes ProtectControlGroups=yes RestrictSUIDSGID=yes LockPersonality=yes LimitCORE=0; do
+  expect_ok "holt-arena runs with $setting" arena_unit "${setting%%=*}" "${setting#*=}"
+done
+if [[ $(sudo systemctl show -p ProtectKernelTunables --value holt-chat) == yes ]]; then
+  pass "holt-chat keeps ProtectKernelTunables, which only holt-arena goes without"
+else
+  fail "holt-chat keeps ProtectKernelTunables, which only holt-arena goes without"
+fi
+# The running service starts the sandboxes itself, so they are held by the limits of a real
+# run. The same bwrap from a shell proves nothing: it worked where the service could not.
+expect_ok "holt-arena can start the sandboxes of a run and of its grading" as_agent "$AGENTCTL" arena-check
 
 # --- the guard hook and pinned CLIs -----------------------------------------
 if [[ $(/usr/bin/python3 -I "$GUARD" --version 2>/dev/null) == "guard 1" ]]; then
