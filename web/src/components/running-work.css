@@ -26,35 +26,32 @@
 
 /* Chat header status when work runs in place of Ready ---------------------- */
 
-.chat-state--work {
+.chat-header-sub:has(.chat-state--work) {
+  overflow: hidden;
+}
+
+.chat-state.chat-state--work {
   display: inline-flex;
   flex: 0 1 auto;
   align-items: center;
   gap: 0.375rem;
   min-width: 0;
+  overflow: hidden;
   color: var(--accent);
   font-weight: 600;
 }
 
 .work-header-text {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.work-header-prefix,
-.work-header-more,
-.work-header-time {
-  flex: none;
-  white-space: nowrap;
-}
-
-.work-header-cmd {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .chat-header-sub:has(.chat-state--work) .chat-key {
+    display: none;
+  }
 }
 
 /* Strip directly above the composer box ------------------------------------ */
@@ -240,7 +237,7 @@
 
 /* Work list status mark ---------------------------------------------------- */
 
-.session-state--work {
+.session-state.session-state--work {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;

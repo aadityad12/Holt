@@ -80,20 +80,12 @@ export function RunningWorkHeader({ work }: { work: readonly ChatWorkDto[] }) {
   const first = work[0];
   if (first === undefined) return null;
   const elapsed = formatWorkElapsed(first.started_at, now);
+  const extra = work.length > 1 ? ` (+${work.length - 1} more)` : "";
+  const text = `Running: ${first.command}${extra} · ${elapsed}`;
   return (
-    <span className="chat-state chat-state--work" data-kind="work">
+    <span className="chat-state chat-state--work" data-kind="work" title={text}>
       <WorkSpinner />
-      <span className="work-header-text">
-        <span className="work-header-prefix">Running:</span>
-        <span className="work-header-cmd" title={first.command}>
-          {first.command}
-        </span>
-        {work.length > 1 ? (
-          <span className="work-header-more">(+{work.length - 1} more)</span>
-        ) : null}
-        <span aria-hidden="true">·</span>
-        <span className="work-header-time">{elapsed}</span>
-      </span>
+      <span className="work-header-text">{text}</span>
     </span>
   );
 }
