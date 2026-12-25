@@ -344,6 +344,26 @@ describe("GET /audit", () => {
     });
   });
 
+  it("puts the time and action first, and names the cells a phone shows without a heading", async () => {
+    await withSetup(true, async (s) => {
+      s.audit({ actor: "owner", action: "x.ok", result: "ok", peer: "local", target: "<t>" });
+      const page = (await s.app.inject({ method: "GET", url: "/audit" })).body;
+      expect([...page.matchAll(/<th>([^<]*)<\/th>/g)].map((match) => match[1])).toEqual([
+        "Time",
+        "Action",
+        "Result",
+        "Target",
+        "Actor",
+        "Peer",
+        "Detail",
+        "#",
+      ]);
+      expect(page).toMatch(
+        /<tr>\n<td><time [^>]*>[^<]*<\/time><\/td>\n<td>x\.ok<\/td>\n<td>ok<\/td>\n<td data-label="Target">&lt;t&gt;<\/td>\n<td data-label="Actor">owner<\/td>\n<td data-label="Peer">local<\/td>\n<td><code>\{\}<\/code><\/td>\n<td>1<\/td>\n<\/tr>/,
+      );
+    });
+  });
+
   it("links to older rows, keeping the filters, and back to the newest", async () => {
     await withSetup(true, async (s) => {
       many(s, 3);

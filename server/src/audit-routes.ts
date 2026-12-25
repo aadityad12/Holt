@@ -9,6 +9,7 @@ import {
 } from "./audit.js";
 import type { Db } from "./db.js";
 import { escapeHtml, markup, type SafeHtml } from "./html.js";
+import { PAGE_BASE_STYLE } from "./page-style.js";
 
 /** Rows per page when no limit is given. */
 export const DEFAULT_AUDIT_LIMIT = 100;
@@ -143,13 +144,36 @@ export function registerAuditApi(api: FastifyInstance, db: Db): void {
  * text escaped or not, and the CSP below allows exactly this text by hash.
  */
 const STYLE =
-  "body{font:14px/1.4 system-ui,sans-serif;margin:16px;color:#1b1b1b;background:#fff}" +
-  "table{border-collapse:collapse;width:100%}" +
-  "th,td{text-align:left;padding:4px 8px;border-bottom:1px solid #ddd;vertical-align:top}" +
-  "td code{white-space:pre-wrap;word-break:break-all}" +
-  ".bad{color:#b00020;font-weight:600}form{margin:0 0 12px}label{margin-right:12px}" +
-  "@media (prefers-color-scheme:dark){body{color:#e8e8e8;background:#121212}" +
-  "th,td{border-color:#333}.bad{color:#ff6b6b}}";
+  PAGE_BASE_STYLE +
+  ".top{display:flex;justify-content:space-between;margin:0;padding:0.75rem 1.25rem;" +
+  "border-bottom:1px solid var(--line);background:var(--bg);font-weight:600}" +
+  "main{max-width:90rem;margin:0 auto;padding:1.5rem 1.25rem}" +
+  "form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:0.75rem;margin-bottom:1rem}" +
+  "label{flex:0 1 14rem;min-width:0}" +
+  ".note,.pages{color:var(--muted);font-size:var(--text-sm)}" +
+  ".pages{margin-top:1rem}.pages a{display:inline-block;margin-right:1rem;padding:0.5rem 0;" +
+  "font-weight:600;text-transform:capitalize}" +
+  ".bad{color:var(--red);font-weight:600}" +
+  "table{width:100%;border-collapse:collapse}" +
+  "th,td{padding:0.625rem 0.75rem;border-bottom:1px solid var(--line);text-align:left;" +
+  "vertical-align:baseline;overflow-wrap:anywhere}" +
+  "th{background:var(--surface-alt);color:var(--muted);font-size:var(--text-xs);" +
+  "font-weight:600;white-space:nowrap}" +
+  "td{min-width:6rem;color:var(--muted);font-size:var(--text-sm)}" +
+  "td:nth-child(1){min-width:9.5rem;color:var(--ink);font-variant-numeric:tabular-nums}" +
+  "td:nth-child(2){min-width:9rem;color:var(--ink);font-size:var(--text-base);font-weight:600}" +
+  "td:nth-child(3),td:nth-child(8){min-width:0;white-space:nowrap}" +
+  "td code{font-size:var(--text-xs);white-space:pre-wrap}" +
+  // Too narrow for eight columns: each entry is a block, its time and action first.
+  "@media (max-width:68rem){thead{display:none}table,tbody{display:block}" +
+  "tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0.125rem 1rem;" +
+  "padding:0.875rem 0;border-bottom:1px solid var(--line)}" +
+  "td{grid-column:1/-1;padding:0;border:0}td:empty{display:none}" +
+  "td:nth-child(1),td:nth-child(2){grid-column:1}" +
+  "td:nth-child(1),td:nth-child(8){grid-row:1}td:nth-child(2),td:nth-child(3){grid-row:2}" +
+  "td:nth-child(3),td:nth-child(8){grid-column:2;text-align:right}" +
+  "td[data-label]::before{content:attr(data-label);display:inline-block;width:4rem;font-weight:600}}" +
+  "@media (max-width:640px){.top{padding:0.75rem 1rem}main{padding:1rem}label,button{flex:1 1 100%}}";
 if (escapeHtml(STYLE) !== STYLE) {
   throw new Error("the audit page style may not contain characters HTML escapes");
 }
@@ -198,14 +222,14 @@ function rowHtml(row: AuditRow, localTime: Intl.DateTimeFormat | undefined): Saf
     }
   }
   return markup`<tr>
-<td>${row.id}</td>
 <td><time datetime="${row.ts}">${shown}</time></td>
-<td>${row.actor}</td>
-<td>${row.peer}</td>
 <td>${row.action}</td>
-<td>${row.target}</td>
 <td>${resultCell(row.result)}</td>
+<td data-label="Target">${row.target}</td>
+<td data-label="Actor">${row.actor}</td>
+<td data-label="Peer">${row.peer}</td>
 <td><code>${row.detail}</code></td>
+<td>${row.id}</td>
 </tr>
 `;
 }
@@ -247,7 +271,7 @@ export function renderAuditPage(
     body = markup`<p>No entries.</p>`;
   } else {
     body = markup`<table>
-<thead><tr><th>#</th><th>Time</th><th>Actor</th><th>Peer</th><th>Action</th><th>Target</th><th>Result</th><th>Detail</th></tr></thead>
+<thead><tr><th>Time</th><th>Action</th><th>Result</th><th>Target</th><th>Actor</th><th>Peer</th><th>Detail</th><th>#</th></tr></thead>
 <tbody>
 ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 </table>`;
@@ -262,7 +286,8 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 <style>${STYLE}</style>
 </head>
 <body>
-<a href="/new">New chat</a>
+<p class="top"><span>Holt</span> <a href="/new">New chat</a></p>
+<main>
 <h1>Audit log</h1>
 <form method="get" action="/audit">
 <label>Action starts with <input name="action" value="${query.action}" maxlength="64"></label>
@@ -270,9 +295,10 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 <label>Time zone <select name="tz">${zones}</select></label>
 <button type="submit">Filter</button>
 </form>
-${query.tz === undefined ? markup`<p>Times are in UTC. Choose a time zone to see local times too.</p>` : ""}
+${query.tz === undefined ? markup`<p class="note">Times are in UTC. Choose a time zone to see local times too.</p>` : ""}
 ${body}
-<p>${newest} ${older}</p>
+<p class="pages">${newest} ${older}</p>
+</main>
 </body>
 </html>
 `.text;
