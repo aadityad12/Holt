@@ -537,6 +537,45 @@ describe("a chat with work running", () => {
     });
   });
 
+  it("counts a turn for a moment after its end, so its last command is not taken for left work", async () => {
+    await withWork(async (s) => {
+      let now = 1_000_000;
+      const launcher = new FakeChatLauncher();
+      const service = new ChatService({
+        db: s.h.db,
+        launcher,
+        audit: createAudit({ db: s.h.db, logger: createLogger("error") }),
+        now: () => now,
+        sessions: {
+          get: (id) => manager.get(id),
+          attachViewer: (id, viewer) => manager.attachViewer(id, viewer),
+          detachViewer: (id, viewer) => {
+            manager.detachViewer(id, viewer);
+          },
+        },
+      });
+      const manager: SessionManager = s.restart({ chat: service, work: s.work });
+      s.addItem(KEY, { mode: "draft" });
+      const started = await manager.start({ key: KEY, provider: "claude", kind: "chat" }, OWNER);
+      if (!started.ok) throw new Error(started.error);
+      const { id } = started.session;
+      const say = (line: object) => launcher.last.say(line);
+      say({ type: "status", state: "idle" });
+
+      now += 60_000;
+      const began = now;
+      say({ type: "status", state: "working" });
+      now += 10_000;
+      expect(service.turnStartedAt(id)).toBe(began);
+      say({ type: "status", state: "idle" });
+      say({ type: "result", duration: 1, turns: 1 });
+      now += 4000;
+      expect(service.turnStartedAt(id)).toBe(began);
+      now += 1000;
+      expect(service.turnStartedAt(id)).toBeUndefined();
+    });
+  });
+
   it("cannot be cleaned up or archived until the work ends", async () => {
     await withWork(async (s) => {
       const session = await startChat(s);
