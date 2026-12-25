@@ -1412,6 +1412,14 @@ a {
   .item-row-body {
     padding-inline: 1rem;
   }
+
+  .inbox-page .inbox-summary {
+    padding-left: 1rem;
+  }
+
+  .inbox-page .item-row-head:has([aria-expanded="false"]) + .inbox-summary {
+    padding-left: 2.25rem;
+  }
 }
 
 /* On a wide screen the chats stand in the rail themselves, and "More" opens beside its button. */
@@ -2975,16 +2983,6 @@ button.page-tab {
 
 .item-row-head:has([aria-expanded="false"]) + .inbox-summary {
   padding-block: 0 0.875rem;
-}
-
-@media (max-width: 640px) {
-  .inbox-summary {
-    padding-left: 1rem;
-  }
-
-  .item-row-head:has([aria-expanded="false"]) + .inbox-summary {
-    padding-left: 2.25rem;
-  }
 }
 
 .inbox-raw-text {
