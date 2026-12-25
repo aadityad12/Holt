@@ -560,7 +560,7 @@ const CODE_READS =
 const CODE_WRITES =
   /["'][wax]b?\+?["']|write|unlink|\brm|remove|rename|mkdir|truncate|copy|symlink|chmod|append|replace\(|>\s*["']?[~/]/i;
 const ALL_VARIABLES =
-  /os\.environ(?!\s*(?:\[|\.get\b|\.setdefault\b))|process\.env(?!\s*(?:\.|\[|\?\.))|\bENV\.(?:each|to_h|inspect)|%ENV/;
+  /os\.environ(?!\s*(?:\[|\.get\b|\.setdefault\b))|process\.env(?!\s*(?:\.|\[|\?\.))|\bENV\.(?:each|to_h|inspect)|%ENV|\bENVIRON\b(?!\s*\[)/;
 /** Text that is turned into code or a command only when it runs. */
 const DISGUISED =
   /\beval\b|base64\s+(?:-d|-D|--decode)|b64decode|\batob\b|fromCharCode|fromhex|unhexlify|xxd\s+-r|\$'|\$\{!|\\x[0-9a-f]{2}|\\[0-3][0-7]{2}/i;
@@ -722,7 +722,7 @@ function placesOf(word, now) {
 
 /** A path as each folder a command may run in makes it; undefined when that is not known. */
 function located(path, now) {
-  if (path === "~" || path.startsWith("~/")) return [join(home(), path.slice(1))];
+  if (path === "~" || path.startsWith("~/")) return [resolve(home(), `.${path.slice(1)}`)];
   if (path.startsWith("~")) return [`/home/${path.slice(1)}`];
   if (path.startsWith("/")) return [resolve(path)];
   return now.map((folder) => (folder === undefined ? undefined : resolve(folder, path)));
@@ -1014,13 +1014,19 @@ function programReason(run, command, text, reading) {
   if (program === "ps" && /^[a-z]*e[a-z]*$/.test(args[0] ?? "")) return WHY.secret;
   if (
     reading.aboveHome &&
-    (["rg", "ugrep", "ag", "ack", "tar", "zip", "rsync"].includes(program) ||
+    (["rg", "ugrep", "ag", "ack", "tar", "zip", "rsync", "ln"].includes(program) ||
       args.some((word) => /^-[A-Za-z]*[rRa][A-Za-z]*$|^--(?:recursive|archive)$/.test(word)) ||
       args.includes(GIVEN)) &&
     !/^(?:ls|du|rm|find|echo|git)$/.test(program)
   )
     return WHY.secret;
   if (program === "eval") return inner(args.join(" "));
+  if (program === "trap") return inner(args[0] ?? "");
+  // `bash <(curl …)` runs what comes back, as `curl … | sh` does.
+  if ((SHELLS.has(program) || program === "source" || program === ".") && plain[0] === "$()")
+    return WHY.hidden;
+  if (program === "alias") return firstOf(args, (word) => inner(word.replace(/^[^=]*=?/, "")));
+  if (program === "openssl" && args[0] === "s_client") return WHY.send;
   if (program === "find") return findReason(args, command, text, reading);
   if (program === "git") return gitReason(args, reading, inner);
   if (program === "gh") return ghReason(args) ?? writes(outputs(args));
@@ -1081,7 +1087,11 @@ function programReason(run, command, text, reading) {
 function taskSends(program, args) {
   const task = args.find((word) => !word.startsWith("-")) ?? "";
   const manager = PACKAGE_MANAGERS.has(program);
-  if (manager && (PUBLISHES.test(task) || args.some((word) => /_auth/i.test(word)))) return true;
+  if (
+    manager &&
+    (task === GIVEN || PUBLISHES.test(task) || args.some((word) => /_auth/i.test(word)))
+  )
+    return true;
   if (manager && INSTALLS.test(task)) return false;
   const tests =
     /^(?:test|t|nextest|bench)$/.test(task) ||
@@ -1210,7 +1220,8 @@ function gitReason(args, reading, inner) {
   if (away && sub !== "clone" && sub !== "init") return WHY.write;
   if (sub === "config") {
     if (rest.some((word) => /^--(?:global|system|file)|^-f/.test(word))) return WHY.write;
-    if (rest.some((word) => GIT_SETTINGS.test(word))) return WHY.settings;
+    if (rest.some((word) => GIT_SETTINGS.test(word) || /^(?:-e|--edit)$/.test(word)))
+      return WHY.settings;
   }
   if (/^(?:submodule|bisect|rebase)$/.test(sub)) {
     const from = rest.findIndex((word) => /^(?:foreach|run|-x|--exec(?:=.*)?)$/.test(word));
