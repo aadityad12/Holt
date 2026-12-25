@@ -136,6 +136,10 @@ step_purge() {
 
 require_root_on_ubuntu
 take_lock
+if [[ ! -e $MARKER && -z $(holt_evidence) ]]; then
+  report uninstall "unchanged (there is no Holt here)"
+  exit 0
+fi
 require_managed_holt
 [[ ! -e $UPGRADE_STATE ]] ||
   die "an upgrade did not finish: run deploy/upgrade.sh again first, which rolls it back"

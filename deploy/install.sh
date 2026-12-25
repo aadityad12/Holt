@@ -111,6 +111,12 @@ step_preflight() {
   if [[ -n $found && ! -f $MARKER ]] && ((!ADOPT)); then
     die "this machine already has a Holt that install.sh did not set up ($found). Nothing was changed. To let install.sh manage it, back it up and run this again with --adopt (docs/install.md, \"A Holt set up by hand\")."
   fi
+  # Migrations only go forward: an older app cannot open what a newer one wrote.
+  local kept newest
+  kept=$(database_schema)
+  newest=$(release_schema "$RELEASE_DIR")
+  ((kept <= newest)) ||
+    die "the database kept in $DATA_DIR comes from a newer Holt (schema $kept) than $(release_version "$RELEASE_DIR") (schema $newest): install that newer release, or the same one again. Nothing was changed."
   if [[ ! -f $MARKER ]]; then
     local mb=4000
     [[ $LATEX == yes ]] || mb=3400
@@ -175,11 +181,6 @@ step_app() {
     -z $(find "$APP_DIR/arena" -mindepth 1 -print -quit 2>/dev/null) ]] ||
     die "$APP_DIR holds files that are not Holt's: move them away and run this again"
   need_space "$OPT_DIR" 500 "Copying the app"
-  local kept newest
-  kept=$(database_schema)
-  newest=$(release_schema "$RELEASE_DIR")
-  ((kept <= newest)) ||
-    die "the database kept in $DATA_DIR comes from a newer Holt (schema $kept) than $want (schema $newest): install that newer release, or the same one again"
   rm -rf "$staging"
   cp -a "$RELEASE_DIR" "$staging"
   prepare_app "$staging"

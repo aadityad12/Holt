@@ -34,6 +34,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/srv/holt/transcripts/`                     | `agent`      | `0700` | raw pane transcripts until cleanup; holt cannot read them                                                 |
 | `/var/lib/holt/archive/`                     | `holt`       | `0700` | redacted transcripts, `<yyyy>/<id>.log.gz` mode `0600`                                                    |
 | `/var/lib/holt/holt.db`                      | `holt`       | `0600` | the SQLite database (plus `holt.db-wal` and `holt.db-shm`, `0600`)                                        |
+| `/var/lib/holt/backups/`                     | `holt`       | `0700` | `holt-admin backup` copies, `holt-<UTC time>.db` mode `0600`, the newest 7, see [Backups](#backups)       |
 | `/var/lib/holt/data-repo/`                   | `holt`       | `0700` | read-only copy of the scout data branch, see [Scout data](#scout-data)                                    |
 | `/var/lib/holt/dashboard-last-good.json`     | `holt`       | `0600` | the last accepted `dashboard.json`, see [Scout data](#scout-data)                                         |
 | `/run/holt/web.sock`                         | `holt`       | `0600` | the web socket, reached through `tailscale serve`                                                         |
@@ -79,7 +80,10 @@ adds two loopback TCP sockets when enabled.
 
 ## Install
 
-Run these from a checkout of the repository on the mini PC.
+To install a release, follow [install.md](install.md): `deploy/install.sh` does
+these steps for you, and [upgrade.md](upgrade.md) covers upgrades. The steps
+below set Holt up from a checkout of the repository on the mini PC instead.
+`install.sh` leaves a Holt set up this way alone unless it is given `--adopt`.
 
 1. Run the provisioning script. It installs the unit and `holt-admin`, creates
    `/opt/holt/app`, and does not start anything:
@@ -2179,6 +2183,26 @@ under `/api/` also has `Cache-Control: no-store`.
 7. `curl -X POST -H 'Origin: https://evil.example' ...` is refused.
 8. `sudo -u holt holt-admin audit verify` is `ok`, and `/audit` shows the `pair.*` rows.
 
+## Backups
+
+`holt-admin backup` copies `holt.db` into `<data_dir>/backups/holt-<UTC
+time>.db` with SQLite's online backup, so the server may keep running. The copy
+is written to a hidden name, checked with `quick_check`, made self-contained (no
+`-wal` file next to it) and only then given its name, so a backup cut off by a
+full disk or a kill is never taken for a good one. Each is `0600` in a `0700`
+folder, both `holt`'s, and the newest 7 are kept. It prints the new file's path
+and writes no audit row. `holt-backup.timer` (installed by `deploy/install.sh`)
+runs it daily, as `holt`, with no network and only `/var/lib/holt` writable.
+
+`holt-admin restore <file>` replaces `holt.db` with a backup. It takes the
+server's start-up lock first, so it refuses while Holt runs and Holt cannot
+start meanwhile. It checks the file, backs up the database it replaces, removes
+that database's `-wal` and `-shm` files (SQLite would replay them into the
+restored one), puts the copy in place and records `admin.restore`. Neither
+command migrates. Credentials are never in the database, so no backup holds one;
+`deploy/verify-boundary.sh` checks every backup for the values of the credential
+files and for token-shaped text. See [upgrade.md](upgrade.md#back-up-and-restore).
+
 ## Stop
 
 ```bash
@@ -2211,6 +2235,7 @@ so a request without a valid session answers `401`.
 | `server.stop`               | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                                                                                     | `signal`, `forced`, `uptime_seconds`                           |
 | `admin.migrate`             | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                                                                                     | `command`, `applied`, `schema_version`, `sudo_user`            |
 | `admin.audit_verify`        | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                                                                                            | `rows`, `broken_id`, `sudo_user`                               |
+| `admin.restore`             | `admin:<user>`                     | after `holt-admin restore`, in the restored database                                                                                                                                                                           | `file`, `previous`, `sudo_user`                                |
 | `pair.create`               | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored); `scope`, and `device_label` for a `usage:push` code                                                                                                          | `expires_at`, `sudo_user`, `scope`, `device_label`             |
 | `pair.ok`                   | `owner`                            | a code was redeemed and a session created                                                                                                                                                                                      | `session_id`, `device_label`, `scope`                          |
 | `pair.failed`               | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                                                                                     | `reason`, `locked`                                             |

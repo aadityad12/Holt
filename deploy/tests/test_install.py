@@ -168,7 +168,9 @@ class EvidenceTest(unittest.TestCase):
 class PreflightTest(unittest.TestCase):
     """install.sh's step_preflight, with what needs root stood in for."""
 
-    def preflight(self, folder: str, adopt: int, marker: bool) -> subprocess.CompletedProcess[str]:
+    def preflight(
+        self, folder: str, adopt: int, marker: bool, kept_schema: int = 0
+    ) -> subprocess.CompletedProcess[str]:
         release = Path(folder, "release")
         release.mkdir(exist_ok=True)
         (release / "RELEASE").write_text("0.1.0\n")
@@ -181,6 +183,7 @@ class PreflightTest(unittest.TestCase):
             f"UNIT_DIR={folder}/etc/systemd/system; UPGRADE_STATE={folder}/opt/holt/upgrade-state; "
             f"RELEASE_DIR={release}; ADOPT={adopt}; LATEX=yes\n"
             f"take_lock() {{ :; }}\nneed_space() {{ echo need-space; }}\nneed_network() {{ echo need-network; }}\n"
+            f"database_schema() {{ echo {kept_schema}; }}\nrelease_schema() {{ echo 27; }}\n"
         )
         return bash(common(paths) + function(INSTALL, "step_preflight") + "step_preflight")
 
@@ -210,6 +213,16 @@ class PreflightTest(unittest.TestCase):
             self.assertIn("need-network", self.preflight(folder, adopt=0, marker=False).stdout)
         with tempfile.TemporaryDirectory() as folder:
             self.assertNotIn("need-network", self.preflight(folder, adopt=0, marker=True).stdout)
+
+    def test_refuses_a_release_older_than_the_kept_database_before_changing_anything(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            result = self.preflight(folder, adopt=0, marker=True, kept_schema=28)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("comes from a newer Holt (schema 28) than 0.1.0 (schema 27)", result.stderr)
+            self.assertIn("Nothing was changed", result.stderr)
+            self.assertEqual(result.stdout, "")
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.preflight(folder, adopt=0, marker=True, kept_schema=27).returncode, 0)
 
     def test_refuses_while_an_upgrade_is_unfinished(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -382,13 +395,6 @@ class AppStepTest(unittest.TestCase):
         self.assertIn("upgrade.sh", result.stderr)
         self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
 
-    def test_refuses_a_release_older_than_the_kept_database(self) -> None:
-        result = self.step(kept_schema=28)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("comes from a newer Holt (schema 28) than 0.2.0 (schema 27)", result.stderr)
-        self.assertFalse((self.app / "RELEASE").exists())
-        self.assertFalse(Path(f"{self.app}.new").exists())
-
     def test_leaves_files_that_are_not_holts_alone(self) -> None:
         (self.app / "notes.txt").write_text("mine")
         result = self.step()
@@ -426,9 +432,10 @@ class SchemaTest(unittest.TestCase):
             db.close()
             self.assertEqual(self.schema("database_schema", folder), "29")
 
-    def test_refuses_before_it_copies_anything(self) -> None:
-        step = function(INSTALL, "step_app")
-        self.assertLess(step.index("database_schema"), step.index('cp -a "$RELEASE_DIR"'))
+    def test_is_checked_before_provision_runs(self) -> None:
+        source = INSTALL.read_text()
+        self.assertIn("database_schema", function(INSTALL, "step_preflight"))
+        self.assertLess(source.index("\nstep_preflight\n"), source.index("\nstep_provision\n"))
 
 
 class RollbackTest(unittest.TestCase):
@@ -596,6 +603,12 @@ class PurgeTest(unittest.TestCase):
         source = UNINSTALL.read_text()
         main = source[source.index("require_root_on_ubuntu\n"):]
         self.assertLess(main.index("confirm_purge"), main.index("step_services"))
+
+    def test_a_machine_with_no_holt_is_left_alone_without_an_error(self) -> None:
+        source = UNINSTALL.read_text()
+        main = source[source.index("require_root_on_ubuntu\n"):]
+        self.assertLess(main.index("there is no Holt here"), main.index("require_managed_holt"))
+        self.assertLess(main.index("there is no Holt here"), main.index("confirm_purge"))
 
     def test_keeps_data_unless_purged(self) -> None:
         files = re.search(r"^FILES=\((.*?)\)$", UNINSTALL.read_text(), re.MULTILINE | re.DOTALL)

@@ -62,7 +62,7 @@ Status: **the MVP controls are built and tested** (#2 to #19, and the boundary t
   unchanged. The browser shows items as plain text and links only `http` and
   `https` addresses without a user name, under their real host
   (`server/tests/inbox.test.ts`, `web/e2e/inbox.spec.ts`).
-- **SQLite database and audit log**: `/var/lib/holt/holt.db` (`0600`) and its append-only, hash-chained `audit` table (`server/src/audit.ts`, `server/tests/audit.test.ts`).
+- **SQLite database and audit log**: `/var/lib/holt/holt.db` (`0600`) and its append-only, hash-chained `audit` table (`server/src/audit.ts`, `server/tests/audit.test.ts`). Its backups are in `/var/lib/holt/backups` (folder `0700`, files `0600`, owned by `holt`), hold no credential because the database holds none, and are checked for credential values and token-shaped text (`server/src/backup.ts`, `server/tests/cli-backup.test.ts`, `deploy/verify-boundary.sh`). A restore takes the server's start-up lock, so it cannot run under a live server.
 
 ## 2. Who or what could attack
 
