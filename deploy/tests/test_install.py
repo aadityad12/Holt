@@ -98,6 +98,21 @@ class VersionTest(unittest.TestCase):
             self.assertNotEqual(bash(common() + f"release_version {folder}").returncode, 0)
 
 
+class SpaceTest(unittest.TestCase):
+    def test_free_space_is_a_number_also_for_a_path_not_made_yet(self) -> None:
+        for path in ["/", "/tmp/holt-no-such/folder"]:
+            with self.subTest(path=path):
+                result = bash(common() + f"free_mb {path}")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertRegex(result.stdout, r"^[0-9]+$")
+
+    def test_too_little_space_stops_with_what_to_do(self) -> None:
+        result = bash(common() + "need_space / 999999999 'Installing Holt'; echo went-on")
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("went-on", result.stdout)
+        self.assertRegex(result.stderr, r"Installing Holt needs about 999999999 MB free on /, and only [0-9]+ MB are free")
+
+
 class MarkerTest(unittest.TestCase):
     def test_writes_what_it_reads_back_and_only_root_can_read_it(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -339,10 +354,11 @@ class AppStepTest(unittest.TestCase):
         self.app = Path(self.folder, "opt", "app")
         (self.app / "arena").mkdir(parents=True)
 
-    def step(self) -> subprocess.CompletedProcess[str]:
+    def step(self, kept_schema: int = 0) -> subprocess.CompletedProcess[str]:
         paths = (
             f"APP_DIR={self.app}; OPT_DIR={self.folder}/opt; RELEASE_DIR={self.release}\n"
             "prepare_app() { :; }\nneed_space() { :; }\n"
+            f"database_schema() {{ echo {kept_schema}; }}\nrelease_schema() {{ echo 27; }}\n"
         )
         return bash(common(paths) + function(INSTALL, "step_app") + "step_app; echo APP_CHANGED=${APP_CHANGED:-0}")
 
@@ -366,6 +382,13 @@ class AppStepTest(unittest.TestCase):
         self.assertIn("upgrade.sh", result.stderr)
         self.assertEqual((self.app / "RELEASE").read_text(), "0.1.0\n")
 
+    def test_refuses_a_release_older_than_the_kept_database(self) -> None:
+        result = self.step(kept_schema=28)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("comes from a newer Holt (schema 28) than 0.2.0 (schema 27)", result.stderr)
+        self.assertFalse((self.app / "RELEASE").exists())
+        self.assertFalse(Path(f"{self.app}.new").exists())
+
     def test_leaves_files_that_are_not_holts_alone(self) -> None:
         (self.app / "notes.txt").write_text("mine")
         result = self.step()
@@ -379,6 +402,33 @@ class AppStepTest(unittest.TestCase):
         result = self.step()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.app / "half").exists())
+
+
+class SchemaTest(unittest.TestCase):
+    """install.sh will not put a release over a database a newer one made."""
+
+    def schema(self, name: str, folder: str) -> str:
+        script = f"DATA_DIR={folder}\n" + function(INSTALL, name) + f"{name} {folder}"
+        result = bash(script)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout.strip()
+
+    def test_reads_the_newest_migration_of_a_release(self) -> None:
+        self.assertEqual(self.schema("release_schema", str(ROOT)), str(len(list((ROOT / "server" / "migrations").glob("*.sql")))))
+
+    def test_reads_the_schema_of_a_kept_database_and_zero_without_one(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(self.schema("database_schema", folder), "0")
+            db = sqlite3.connect(Path(folder, "holt.db"))
+            db.execute("CREATE TABLE schema_migrations (version INTEGER)")
+            db.executemany("INSERT INTO schema_migrations VALUES (?)", [(1,), (29,), (3,)])
+            db.commit()
+            db.close()
+            self.assertEqual(self.schema("database_schema", folder), "29")
+
+    def test_refuses_before_it_copies_anything(self) -> None:
+        step = function(INSTALL, "step_app")
+        self.assertLess(step.index("database_schema"), step.index('cp -a "$RELEASE_DIR"'))
 
 
 class RollbackTest(unittest.TestCase):
@@ -491,6 +541,21 @@ start_holt() {{ log "start $(cat {app}/RELEASE)"; }}
 
 
 class UpgradeScriptTest(unittest.TestCase):
+    def test_reads_the_version_from_the_file_name(self) -> None:
+        for name, expected in [
+            ("holt-0.1.1-linux-x64.tar.gz", "0.1.1"),
+            ("holt-0.1.1-vmtest-linux-x64.tar.gz", "0.1.1-vmtest"),
+            ("holt-0.1.1-rc.2-linux-x64.tar.gz", "0.1.1-rc.2"),
+            ("holt-0.1-linux-x64.tar.gz", None),
+            ("holt-0.1.1-linux-arm64.tar.gz", None),
+            ("holt-0.1.1;id-linux-x64.tar.gz", None),
+            ("other-0.1.1-linux-x64.tar.gz", None),
+        ]:
+            with self.subTest(name=name):
+                result = bash(common() + function(UPGRADE, "tarball_version") + f"tarball_version '{name}'")
+                self.assertEqual(result.stdout, "" if expected is None else expected + "\n")
+                self.assertEqual(result.returncode == 0, expected is not None)
+
     def test_every_failure_after_the_stop_rolls_back(self) -> None:
         source = UPGRADE.read_text()
         trap = source.index("trap on_exit EXIT")

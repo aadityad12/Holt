@@ -154,7 +154,7 @@ else
   echo
   echo "Holt is removed. Kept: the database and backups (/var/lib/holt), the config and"
   echo "tokens (/etc/holt), the agent's logins and clones, and the users holt and agent."
-  echo "Run install.sh of any release to put Holt back with all of it."
+  echo "Run install.sh of this release or a newer one to put Holt back with all of it."
 fi
 echo "Left in place, as other programs may use them: the packages provision.sh installed"
 echo "(Node.js, Tailscale, ntfy, TeX Live, gh, tmux), the firewall rules, and Tailscale's login."

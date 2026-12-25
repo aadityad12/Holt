@@ -120,6 +120,14 @@ on_exit() {
   fi
 }
 
+# tarball_version NAME: the version in a release file's name
+tarball_version() {
+  [[ $1 =~ ^holt-(.+)-linux-x64\.tar\.gz$ ]] || return 1
+  local version=${BASH_REMATCH[1]}
+  [[ $version =~ $VERSION_PATTERN ]] || return 1
+  printf '%s\n' "$version"
+}
+
 # --- the upgrade ---------------------------------------------------------------
 
 [[ $# -eq 1 && $1 != -* ]] || {
@@ -153,9 +161,8 @@ fi
 
 # Check the file before anything stops.
 name=$(basename "$TARBALL")
-[[ $name =~ ^holt-(.+)-linux-x64\.tar\.gz$ && ${BASH_REMATCH[1]} =~ $VERSION_PATTERN ]] ||
+NEW_VERSION=$(tarball_version "$name") ||
   die "$name is not named like a Holt release (holt-<version>-linux-x64.tar.gz)"
-NEW_VERSION=${BASH_REMATCH[1]}
 [[ -f $TARBALL.sha256 ]] || die "$TARBALL.sha256 is missing: download it from the same release page"
 [[ $(wc -l <"$TARBALL.sha256") -eq 1 && $(awk '{print $2}' "$TARBALL.sha256") == "$name" ]] ||
   die "$TARBALL.sha256 does not name $name"

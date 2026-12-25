@@ -110,7 +110,7 @@ version_lt() {
 free_mb() {
   local path=$1
   while [[ ! -e $path ]]; do path=$(dirname "$path"); done
-  df -P -BM --output=avail "$path" | tail -n1 | tr -dc '0-9'
+  df -BM --output=avail "$path" | tail -n1 | tr -dc '0-9'
 }
 
 # need_space PATH MB WHAT
@@ -118,7 +118,7 @@ need_space() {
   local free
   free=$(free_mb "$1")
   ((free >= $2)) ||
-    die "$3 needs about $2 MB free on $(df -P --output=target "$1" 2>/dev/null | tail -n1), and only $free MB are free: make room (df -h shows where) and run this again"
+    die "$3 needs about $2 MB free on $(df --output=target "$1" 2>/dev/null | tail -n1), and only $free MB are free: make room (df -h shows where) and run this again"
 }
 
 # need_network: every host provision.sh downloads from answers

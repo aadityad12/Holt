@@ -122,7 +122,8 @@ step_preflight() {
 
 # Written before anything else changes, so a run that stops halfway may run again.
 step_marker() {
-  install -d -m 0755 "$HOLT_ETC"
+  # provision.sh gives it to group holt later. Its mode is left as provision.sh sets it.
+  [[ -d $HOLT_ETC ]] || install -d -m 0750 "$HOLT_ETC"
   if [[ $(marker_get latex) == "$LATEX" && $(marker_get owner) == "$OWNER_USER" &&
     $(marker_get login) == "$LOGIN" ]]; then
     report marker unchanged
@@ -137,6 +138,24 @@ step_provision() {
   run_provision "$SCRIPT_DIR" "$LATEX" "$OWNER_USER" ||
     die "provision.sh stopped: fix what it says above, then run this again"
   echo "--- end of provision.sh ---"
+}
+
+# The newest migration of a release, and of the database a previous install left.
+release_schema() {
+  find "$1/server/migrations" -maxdepth 1 -name '[0-9][0-9][0-9][0-9]_*.sql' -printf '%f\n' |
+    sort | tail -n1 | cut -c1-4 | sed 's/^0*//;s/^$/0/'
+}
+database_schema() {
+  local db=$DATA_DIR/holt.db
+  if [[ ! -f $db ]]; then
+    echo 0
+    return
+  fi
+  /usr/bin/python3 -I -c '
+import sqlite3, sys
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True)
+print(db.execute("SELECT coalesce(max(version), 0) FROM schema_migrations").fetchone()[0])
+' "$db"
 }
 
 APP_CHANGED=0
@@ -156,6 +175,11 @@ step_app() {
     -z $(find "$APP_DIR/arena" -mindepth 1 -print -quit 2>/dev/null) ]] ||
     die "$APP_DIR holds files that are not Holt's: move them away and run this again"
   need_space "$OPT_DIR" 500 "Copying the app"
+  local kept newest
+  kept=$(database_schema)
+  newest=$(release_schema "$RELEASE_DIR")
+  ((kept <= newest)) ||
+    die "the database kept in $DATA_DIR comes from a newer Holt (schema $kept) than $want (schema $newest): install that newer release, or the same one again"
   rm -rf "$staging"
   cp -a "$RELEASE_DIR" "$staging"
   prepare_app "$staging"
