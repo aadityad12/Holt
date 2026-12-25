@@ -124,8 +124,8 @@ type Tool = {
   result: Extract<ChatEvent, { type: "tool_result" }> | undefined;
 };
 type Item = { kind: "event"; stored: StoredChatEvent } | Tool;
-/** Tool calls that follow each other are shown as one list. */
-type Block = { kind: "event"; stored: StoredChatEvent } | { kind: "tools"; tools: Tool[] };
+/** Tool calls that follow each other, with the thinking between them, are one run. */
+type Block = { kind: "event"; stored: StoredChatEvent } | { kind: "run"; parts: Item[] };
 
 /** Joins each tool_result to the tool_use of the same id; the rest stay as they came. */
 export function toItems(events: readonly StoredChatEvent[]): Item[] {
@@ -155,9 +155,10 @@ function toBlocks(items: readonly Item[]): Block[] {
   const blocks: Block[] = [];
   for (const item of items) {
     const last = blocks.at(-1);
-    if (item.kind === "event") blocks.push(item);
-    else if (last?.kind === "tools") last.tools.push(item);
-    else blocks.push({ kind: "tools", tools: [item] });
+    if (item.kind === "event" && item.stored.type !== "assistant_thinking_summary") {
+      blocks.push(item);
+    } else if (last?.kind === "run") last.parts.push(item);
+    else blocks.push({ kind: "run", parts: [item] });
   }
   return blocks;
 }
@@ -261,6 +262,66 @@ function ToolRow({ tool }: { tool: Tool }) {
   );
 }
 
+const seqOf = (item: Item): number => (item.kind === "tool" ? item.seq : item.stored.seq);
+
+/** The files a finished edit changed, as its diff names them. */
+function changedFiles({ use, result }: Tool): string[] {
+  if (use?.diff === undefined || result?.ok !== true) return [];
+  const named = [...use.diff.matchAll(/^--- (.+)\n\+\+\+ (.+)$/gm)].map(([, before, after]) =>
+    after === "/dev/null" ? before! : after!,
+  );
+  return named.length === 0 ? [use.id] : named;
+}
+
+function runLabel(finished: readonly Tool[]): string {
+  const failed = finished.filter(({ result }) => result?.ok === false).length;
+  const files = new Set(finished.flatMap(changedFiles)).size;
+  return [
+    `${finished.length} ${finished.length === 1 ? "step" : "steps"}`,
+    failed === 0 ? "" : `${failed} failed`,
+    files === 0 ? "" : `${files} ${files === 1 ? "file" : "files"} changed`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/**
+ * What the agent did between two messages. Finished steps fold into one line that opens; a step
+ * that failed or still runs is always shown. A single finished step is a line by itself already.
+ */
+function Run({ parts }: { parts: readonly Item[] }) {
+  const [open, setOpen] = useState(false);
+  const tools = parts.filter((part) => part.kind === "tool");
+  const finished = tools.filter(({ result }) => result !== undefined);
+  const folds = finished.filter(({ result }) => result?.ok === true).length > 1;
+  const shown =
+    open || !folds
+      ? parts
+      : tools.filter(({ result }) => result === undefined || result.ok === false);
+  return (
+    <div className="chat-tools">
+      {folds ? (
+        <button
+          type="button"
+          className="chat-steps-head"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
+          {runLabel(finished)}
+        </button>
+      ) : null}
+      {shown.map((part) =>
+        part.kind === "tool" ? (
+          <ToolRow key={part.seq} tool={part} />
+        ) : part.stored.event.type === "assistant_thinking_summary" ? (
+          <Thinking key={part.stored.seq} text={part.stored.event.summary} />
+        ) : null,
+      )}
+    </div>
+  );
+}
+
 interface Approvals {
   /** The requests of the session by Holt's id for them. */
   byId: ReadonlyMap<string, ApprovalDto>;
@@ -278,6 +339,15 @@ function formatDuration(ms: number): string {
 const Message = memo(function Message({ text }: { text: string }) {
   return <SafeMarkdown showHtml>{text}</SafeMarkdown>;
 });
+
+function Thinking({ text }: { text: string }) {
+  return (
+    <details className="chat-thinking">
+      <summary>Thinking</summary>
+      <Message text={text} />
+    </details>
+  );
+}
 
 function EventRow({
   event,
@@ -309,13 +379,6 @@ function EventRow({
         <div className="chat-assistant">
           <Message text={event.text} />
         </div>
-      );
-    case "assistant_thinking_summary":
-      return (
-        <details className="chat-thinking">
-          <summary>Thinking</summary>
-          <Message text={event.summary} />
-        </details>
       );
     case "permission_request": {
       const approval =
@@ -743,12 +806,8 @@ export function ChatView({
             </div>
           ) : null}
           {blocks.map((block) =>
-            block.kind === "tools" ? (
-              <div key={`tools-${block.tools[0]!.seq}`} className="chat-tools">
-                {block.tools.map((tool) => (
-                  <ToolRow key={tool.seq} tool={tool} />
-                ))}
-              </div>
+            block.kind === "run" ? (
+              <Run key={seqOf(block.parts[0]!)} parts={block.parts} />
             ) : (
               <EventRow
                 key={block.stored.seq}

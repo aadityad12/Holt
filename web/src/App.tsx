@@ -48,6 +48,7 @@ import { ChatPage } from "./components/ChatPage.js";
 import { EvaluationsPage } from "./components/EvaluationsPage.js";
 import { HistoryPage } from "./components/HistoryPage.js";
 import { InboxPage } from "./components/InboxPage.js";
+import { LoadError } from "./components/LoadError.js";
 import { ApplierPage } from "./applier/ApplierPage.js";
 import { ArenaPage } from "./arena/ArenaPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
@@ -183,6 +184,7 @@ function DashboardPage({
   titles,
   onUnauthorized,
   onDispatched,
+  onRetry,
 }: {
   status: StatusResponse | null;
   syncState: SyncState;
@@ -196,6 +198,7 @@ function DashboardPage({
   titles: ReadonlyMap<string, string>;
   onUnauthorized: () => void;
   onDispatched: () => Promise<void>;
+  onRetry: () => void;
 }) {
   const navigate = useNavigate();
   const [workError, setWorkError] = useState<string | null>(null);
@@ -337,7 +340,7 @@ function DashboardPage({
         </>
       ) : scoutError ? (
         <div className="card">
-          <p className="error-text">Unable to load activity feed.</p>
+          <LoadError message="Unable to load activity feed." onRetry={onRetry} />
         </div>
       ) : (
         <div className="card">
@@ -447,7 +450,7 @@ function PicksPage({
         </>
       ) : scoutError ? (
         <div className="card">
-          <p className="error-text">Unable to load picks.</p>
+          <LoadError message="Unable to load picks." onRetry={() => void onRefreshScout()} />
         </div>
       ) : (
         <div className="card">
@@ -548,6 +551,7 @@ function WorkPage({
           sessionsError={sessionsError}
           titles={titles}
           picks={picks}
+          onRetry={() => void onSessionsChanged?.()}
           onUnauthorized={handleUnauthorized}
         />
       )}
@@ -567,6 +571,7 @@ function HistoryRoute({
   const [entries, setEntries] = useState<HistoryEntryDto[] | null>(null);
   const [transcript, setTranscript] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [attempt, setAttempt] = useState(0);
   const transcriptController = useRef<AbortController | null>(null);
   useEffect(() => () => transcriptController.current?.abort(), []);
 
@@ -587,13 +592,17 @@ function HistoryRoute({
       },
     );
     return () => controller.abort();
-  }, [loadHistory, handleUnauthorized]);
+  }, [loadHistory, handleUnauthorized, attempt]);
 
   return (
     <HistoryPage
       entries={entries}
       transcript={transcript}
       error={error}
+      onRetry={() => {
+        setError("");
+        setAttempt((value) => value + 1);
+      }}
       onView={(id) => {
         transcriptController.current?.abort();
         const controller = new AbortController();
@@ -1059,7 +1068,6 @@ function AppShell({
     <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
       <header className="topbar">
         <Link to="/" className="topbar-brand">
-          <span className="brand-mark" aria-hidden="true" />
           <span>Holt</span>
         </Link>
         <div className="topbar-controls">
@@ -1113,6 +1121,7 @@ function AppShell({
                   titles={titles}
                   onUnauthorized={handleUnauthorized}
                   onDispatched={refreshAfterDispatch}
+                  onRetry={() => void refreshScoutForPicks()}
                 />
               }
             />
@@ -1154,6 +1163,7 @@ function AppShell({
                   handleUnauthorized={handleUnauthorized}
                   picks={picks}
                   ownerShellEnabled={status?.owner_shell_enabled}
+                  onSessionsChanged={refreshSessionsForPicks}
                 />
               }
             />

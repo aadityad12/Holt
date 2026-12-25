@@ -27,7 +27,7 @@
   justify-content: center;
   min-height: 2.75rem;
   margin: 0;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
 }
 
 .arena-page .btn-link:focus-visible,
@@ -39,14 +39,14 @@
 .arena-field input:focus-visible,
 .arena-field textarea:focus-visible,
 .arena-choice input:focus-visible {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 /* Secondary text. It takes its own line under a name or a number. */
 .arena-note {
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   font-weight: 400;
 }
 
@@ -75,7 +75,7 @@ dd .arena-note,
   display: inline-flex;
   align-items: center;
   min-height: 2.75rem;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
 }
 
 .arena-back::before {
@@ -93,12 +93,12 @@ dd .arena-note,
 .arena-page .arena-empty h2,
 .arena-page .arena-verdict {
   margin: 0 0 0.375rem;
-  font-size: 1.5rem;
+  font-size: var(--text-xl);
   line-height: 1.25;
 }
 
 .arena-page .arena-empty h2 {
-  font-size: 1.25rem;
+  font-size: var(--text-lg);
 }
 
 .arena-empty p,
@@ -128,7 +128,7 @@ dd .arena-note,
   padding: 2px;
   gap: 2px;
   border: 1px solid var(--line);
-  border-radius: 0.625rem;
+  border-radius: var(--radius-m);
   background: var(--surface-alt);
 }
 
@@ -138,11 +138,11 @@ dd .arena-note,
   min-height: 2.75rem;
   padding: 0.25rem;
   border: 0;
-  border-radius: 0.5rem;
+  border-radius: var(--radius-s);
   background: none;
   color: var(--muted);
   font: inherit;
-  font-size: 0.9375rem;
+  font-size: var(--text-base);
   font-weight: 600;
   cursor: pointer;
 }
@@ -196,7 +196,7 @@ dd .arena-note,
 }
 
 .arena-bar-value > strong {
-  font-size: 1.25rem;
+  font-size: var(--text-lg);
   line-height: 1.2;
 }
 
@@ -211,14 +211,14 @@ dd .arena-note,
 }
 
 .arena-range {
-  stroke: var(--blue);
+  stroke: var(--accent);
   stroke-width: 6;
   stroke-linecap: round;
   opacity: 0.4;
 }
 
 .arena-dot {
-  fill: var(--blue);
+  fill: var(--accent);
   stroke: var(--surface);
   stroke-width: 2;
 }
@@ -226,13 +226,13 @@ dd .arena-note,
 /* No margin of error yet. */
 .arena-dot--unsure {
   fill: var(--surface);
-  stroke: var(--blue);
+  stroke: var(--accent);
 }
 
 .arena-scale {
   margin-bottom: 0.75rem;
   color: var(--muted);
-  font-size: 0.8125rem;
+  font-size: var(--text-xs);
 }
 
 .arena-scale > span {
@@ -277,7 +277,7 @@ dd .arena-note,
 
 .arena-numbers dt {
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
 }
 
 .arena-numbers dd {
@@ -299,7 +299,7 @@ dd .arena-note,
   width: 100%;
   height: 0.625rem;
   margin: 0.75rem 0 0.5rem;
-  accent-color: var(--blue);
+  accent-color: var(--accent);
 }
 
 .arena-summary > .btn-link,
@@ -321,7 +321,7 @@ dd .arena-note,
 }
 
 .arena-page .arena-contender h2 {
-  font-size: 1.125rem;
+  font-size: var(--text-lg);
 }
 
 .arena-page .arena-score {
@@ -336,7 +336,7 @@ dd .arena-note,
 .arena-page .arena-runs-title {
   margin: 1rem 0 0.25rem;
   color: var(--muted);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
 }
 
 .arena-runs {
@@ -442,7 +442,7 @@ dd .arena-note,
   min-height: 2.75rem;
   padding: 0.375rem 0.625rem;
   border: 1px solid var(--line);
-  border-radius: 0.5rem;
+  border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
@@ -493,7 +493,7 @@ dd .arena-note,
   width: 1.25rem;
   height: 1.25rem;
   margin: 0;
-  accent-color: var(--blue);
+  accent-color: var(--accent);
 }
 
 .arena-form .error-text,

@@ -8,12 +8,15 @@ export interface ProjectsState {
   failed: boolean;
   /** Shows a project just added or changed, before the next load. */
   put: (project: ProjectDto) => void;
+  /** Loads them again after a failure. */
+  retry: () => void;
 }
 
 /** The owner's projects, by name. */
 export function useProjects(onUnauthorized: () => void): ProjectsState {
   const [projects, setProjects] = useState<readonly ProjectDto[] | null>(null);
   const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
     void fetchProjects({ signal: abort.signal }).then(
@@ -27,7 +30,7 @@ export function useProjects(onUnauthorized: () => void): ProjectsState {
       },
     );
     return () => abort.abort();
-  }, [onUnauthorized]);
+  }, [onUnauthorized, attempt]);
   const put = useCallback((project: ProjectDto) => {
     setProjects((current) =>
       [...(current ?? []).filter(({ id }) => id !== project.id), project].sort((a, b) =>
@@ -35,7 +38,11 @@ export function useProjects(onUnauthorized: () => void): ProjectsState {
       ),
     );
   }, []);
-  return { projects, failed, put };
+  const retry = useCallback(() => {
+    setFailed(false);
+    setAttempt((value) => value + 1);
+  }, []);
+  return { projects, failed, put, retry };
 }
 
 export function projectPagePath(id: string): string {

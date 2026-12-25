@@ -77,7 +77,7 @@ for (const width of [390, 1280]) {
     await page.screenshot({ path: test.info().outputPath(`picks-${width}.png`), fullPage: true });
 
     await page.getByRole("button", { name: /^Work/ }).first().click();
-    await expect(page.getByRole("alert")).toContainText(CLOSED);
+    await expect(page.getByRole("alert").filter({ hasText: CLOSED })).toBeVisible();
     await page.getByRole("button", { name: "Start anyway" }).first().click();
     await expect.poll(() => bodies.length).toBe(2);
     expect(bodies[0]).not.toHaveProperty("start_anyway");

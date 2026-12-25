@@ -1,5 +1,7 @@
 import type { HistoryEntryDto } from "@holt/shared";
 import { useState } from "react";
+import { LoadError } from "./LoadError.js";
+import { providerLabel } from "./session-status.js";
 
 export interface HistoryPageProps {
   /** Null until they are loaded. */
@@ -8,6 +10,8 @@ export interface HistoryPageProps {
   transcript?: string | null;
   error?: string;
   onView: (id: number) => void;
+  /** Asks for the list again after a failure. */
+  onRetry: () => void;
 }
 
 function formatWhen(iso: string): string {
@@ -36,7 +40,13 @@ function formatDuration(seconds: number | null): string {
  * Past sessions and one transcript. The transcript is a text child of `<pre>`,
  * so the browser escapes it. Nothing here parses the transcript as HTML.
  */
-export function HistoryPage({ entries, transcript = null, error = "", onView }: HistoryPageProps) {
+export function HistoryPage({
+  entries,
+  transcript = null,
+  error = "",
+  onView,
+  onRetry,
+}: HistoryPageProps) {
   const [openId, setOpenId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
@@ -51,11 +61,7 @@ export function HistoryPage({ entries, transcript = null, error = "", onView }: 
         History
       </h1>
       <p className="page-lead">Past sessions and their redacted transcripts.</p>
-      {error !== "" && openId === null ? (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
-      ) : null}
+      {error !== "" && openId === null ? <LoadError message={error} onRetry={onRetry} /> : null}
       {entries === null ? (
         error === "" ? (
           <div className="card">
@@ -92,11 +98,12 @@ export function HistoryPage({ entries, transcript = null, error = "", onView }: 
                       <h2 className="feed-card-title">{entry.title ?? entry.key ?? "Chat"}</h2>
                       <p className="feed-meta">
                         <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
-                        {entry.provider} · {entry.key === null ? "" : `${entry.mode} · `}
+                        {providerLabel(entry.provider)} ·{" "}
+                        {entry.key === null ? "" : `${entry.mode} · `}
                         {formatDuration(entry.duration_seconds)}
                         {entry.exit_code === null || entry.exit_code === 0
                           ? ""
-                          : ` · exit code ${entry.exit_code}`}
+                          : ` · ended with an error (code ${entry.exit_code})`}
                         {entry.transcript_available ? "" : " · no transcript"}
                       </p>
                       {entry.outcome_note === "cleaned up" ||
@@ -125,9 +132,7 @@ export function HistoryPage({ entries, transcript = null, error = "", onView }: 
                   {!open ? null : transcript !== null ? (
                     <pre className="transcript">{transcript}</pre>
                   ) : error !== "" ? (
-                    <p className="error-text" role="alert">
-                      {error}
-                    </p>
+                    <LoadError message={error} onRetry={() => onView(entry.id)} />
                   ) : (
                     <p className="feed-meta" role="status">
                       Loading transcript…

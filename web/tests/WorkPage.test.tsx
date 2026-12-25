@@ -85,7 +85,9 @@ describe("work page clean up", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm clean up" }));
     expect(server.posted).toEqual(["{}"]);
     await server.reply(answer(409, { error: "uncommitted files" }));
-    expect(screen.getByRole("alert").textContent).toBe("uncommitted files");
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toContain(
+      "uncommitted files",
+    );
   });
 
   it("ends the signed-in view on a 401", async () => {
@@ -223,13 +225,13 @@ describe("work sessions list (/work)", () => {
     const alphaLink = within(waitingSection).getByRole("link", { name: "org/alpha#12" });
     expect(alphaLink.getAttribute("href")).toBe("/work/holt-1111aaaa");
     expect(waitingSection.textContent).toContain("pair");
-    expect(waitingSection.textContent).toContain("claude");
+    expect(waitingSection.textContent).toContain("Claude");
     expect(waitingSection.textContent).toContain("2m 05s");
 
     const betaLink = within(activeSection).getByRole("link", { name: "org/beta#34" });
     expect(betaLink.getAttribute("href")).toBe("/work/holt-2222bbbb/chat");
     expect(activeSection.textContent).toContain("Running");
-    expect(activeSection.textContent).toContain("codex");
+    expect(activeSection.textContent).toContain("Codex");
     expect(activeSection.textContent).toContain("1m 00s");
 
     // Recent ended sessions caps at 5 and links to History.
@@ -237,8 +239,9 @@ describe("work sessions list (/work)", () => {
     expect(
       within(endedSection).getByRole("link", { name: "org/ended#1" }).getAttribute("href"),
     ).toBe("/work/holt-00000000");
-    expect(endedSection.textContent).toContain("Exited · Exit code 0");
-    expect(endedSection.textContent).toContain("Ended · Stopped");
+    expect(endedSection.textContent).toContain("Finished");
+    expect(endedSection.textContent).toContain("Stopped");
+    expect(endedSection.textContent).not.toMatch(/Exited|Ended ·|exit code/i);
     expect(within(endedSection).queryByRole("link", { name: "org/ended#6" })).toBeNull();
     expect(
       within(endedSection)
@@ -315,7 +318,7 @@ describe("work sessions list (/work)", () => {
     const list = screen.getByRole("main");
     const row = await within(list).findByRole("link", { name: "Fix the crash" });
     expect(row.getAttribute("href")).toBe(`/work/${FIRST}/chat`);
-    expect(list.textContent).toContain("o/r#7 · claude");
+    expect(list.textContent).toContain("o/r#7 · Claude");
     const rail = screen.getByRole("list", { name: "Chats" });
     expect(
       within(rail)
@@ -351,17 +354,22 @@ describe("work sessions list (/work)", () => {
     expect(screen.getByText("Loading sessions…")).toBeTruthy();
     view.unmount();
 
+    let online = false;
     render(
       <App
         initialEntries={["/work"]}
         loadStatus={never}
         loadScout={never}
         loadSessions={async () => {
-          throw new Error("offline");
+          if (!online) throw new Error("offline");
+          return { sessions: [], providers: [], max_sessions: 2 };
         }}
       />,
     );
     expect(await screen.findByText("Unable to load sessions.")).toBeTruthy();
+    online = true;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText("No sessions yet")).toBeTruthy();
   });
 
   it("navigates into a session when clicked from the /work list", async () => {

@@ -30,7 +30,12 @@ describe("history transcript", () => {
   it("renders a transcript containing a script tag as escaped text", () => {
     const hostile = "<script>alert(1)</script>";
     const { container } = render(
-      <HistoryPage entries={[ENTRY]} transcript={hostile} onView={() => undefined} />,
+      <HistoryPage
+        onRetry={() => undefined}
+        entries={[ENTRY]}
+        transcript={hostile}
+        onView={() => undefined}
+      />,
     );
     fireEvent.click(screen.getByRole("button", { name: "View transcript" }));
     expect(container.querySelector("script")).toBeNull();
@@ -48,14 +53,41 @@ describe("history list", () => {
   });
 
   it("says it is loading, not that there is no history, until the entries arrive", () => {
-    const view = render(<HistoryPage entries={null} onView={() => undefined} />);
+    const view = render(
+      <HistoryPage onRetry={() => undefined} entries={null} onView={() => undefined} />,
+    );
     expect(screen.getByText("Loading history…")).toBeTruthy();
     expect(screen.queryByText("No history yet")).toBeNull();
-    view.rerender(<HistoryPage entries={null} error="Unable to load history." onView={vi.fn()} />);
+    view.rerender(
+      <HistoryPage
+        onRetry={() => undefined}
+        entries={null}
+        error="Unable to load history."
+        onView={vi.fn()}
+      />,
+    );
     expect(screen.getByRole("alert").textContent).toBe("Unable to load history.");
     expect(screen.queryByText("Loading history…")).toBeNull();
-    view.rerender(<HistoryPage entries={[]} onView={() => undefined} />);
+    view.rerender(<HistoryPage onRetry={() => undefined} entries={[]} onView={() => undefined} />);
     expect(screen.getByText("No history yet")).toBeTruthy();
+  });
+
+  it("asks again for the list, or for the open transcript, after a failure", () => {
+    const onRetry = vi.fn();
+    const onView = vi.fn();
+    const view = render(
+      <HistoryPage entries={null} error="Unable to load." onView={onView} onRetry={onRetry} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onRetry).toHaveBeenCalledOnce();
+    view.rerender(<HistoryPage entries={[ENTRY]} onView={onView} onRetry={onRetry} />);
+    fireEvent.click(screen.getByRole("button", { name: "View transcript" }));
+    view.rerender(
+      <HistoryPage entries={[ENTRY]} error="Unable to load." onView={onView} onRetry={onRetry} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(onView.mock.calls).toEqual([[1], [1]]);
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it("finds an entry by the words of its title, issue or outcome", () => {
@@ -64,7 +96,7 @@ describe("history list", () => {
       { ...ENTRY, id: 2, key: null, title: "Plan the balcony garden", outcome_note: "" },
       { ...ENTRY, id: 3, key: "acme/widget#42", outcome_note: "Opened a pull request" },
     ];
-    render(<HistoryPage entries={entries} onView={vi.fn()} />);
+    render(<HistoryPage onRetry={() => undefined} entries={entries} onView={vi.fn()} />);
     const titles = () =>
       screen.queryAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
     const search = (value: string) =>
@@ -87,12 +119,28 @@ describe("history list", () => {
 
   it("shows the transcript's own loading and error state, and hides it again", () => {
     const onView = vi.fn();
-    const view = render(<HistoryPage entries={[ENTRY]} onView={onView} />);
+    const view = render(
+      <HistoryPage onRetry={() => undefined} entries={[ENTRY]} onView={onView} />,
+    );
     fireEvent.click(screen.getByRole("button", { name: "View transcript" }));
     expect(screen.getByRole("status").textContent).toBe("Loading transcript…");
-    view.rerender(<HistoryPage entries={[ENTRY]} error="Unable to load it." onView={onView} />);
+    view.rerender(
+      <HistoryPage
+        onRetry={() => undefined}
+        entries={[ENTRY]}
+        error="Unable to load it."
+        onView={onView}
+      />,
+    );
     expect(screen.getByRole("alert").textContent).toBe("Unable to load it.");
-    view.rerender(<HistoryPage entries={[ENTRY]} transcript="hello" onView={onView} />);
+    view.rerender(
+      <HistoryPage
+        onRetry={() => undefined}
+        entries={[ENTRY]}
+        transcript="hello"
+        onView={onView}
+      />,
+    );
     expect(screen.getByText("hello")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Hide transcript" }));
     expect(screen.queryByText("hello")).toBeNull();

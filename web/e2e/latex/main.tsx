@@ -12,6 +12,7 @@ import {
   type LatexOutcome,
 } from "../../src/applier/latex/LatexDocument.js";
 import { initTheme } from "../../src/theme.js";
+import "../../src/styles/tokens.css";
 import "../../src/styles/app.css";
 
 initTheme();

@@ -13,6 +13,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { ExperimentsSection } from "./ExperimentsSection.js";
+import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
 import { formatCostUsd, formatTokensShort, providerName } from "./UsagePage.js";
 
@@ -298,11 +299,7 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
       </div>
       {busy && <p role="status">{data === null ? "Loading evaluations…" : "Updating results…"}</p>}
       {updated && <p role="status">Results updated.</p>}
-      {error && (
-        <p className="error-text" role="alert">
-          {error}
-        </p>
-      )}
+      {error && <LoadError message={error} onRetry={() => load(data !== null)} />}
       {data !== null && rows !== undefined && (
         <div className="card">
           {rows.length === 0 ? (

@@ -1,0 +1,166 @@
+/* Colours, type and shape of the whole app. Water is where the owner speaks, stone is around
+   what is read, and amber is for what waits for the owner or needs care. */
+
+/* Atkinson Hyperlegible Next and Mono, under the licence in fonts/OFL.txt. */
+@font-face {
+  font-family: "Atkinson Next";
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("./fonts/atkinson-next-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Atkinson Next";
+  font-style: italic;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("./fonts/atkinson-next-latin-italic.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Atkinson Next";
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("./fonts/atkinson-next-latin-ext.woff2") format("woff2");
+  unicode-range:
+    U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F,
+    U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Atkinson Mono";
+  font-weight: 200 800;
+  font-display: swap;
+  src: url("./fonts/atkinson-mono-latin.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  /* Stone: the navigation, and wells in the page. Paper: what is read. */
+  --bg: #ebefed;
+  --surface: #fcfdfc;
+  --surface-alt: #e4eae7;
+  --ink: #17211f;
+  --muted: #51605b;
+  --line: #d5dcd9;
+  /* The edge of what can be pressed or typed in. */
+  --line-strong: #a3afaa;
+  --accent: #0b5b66;
+  --on-accent: #ffffff;
+  --accent-bg: #dcebec;
+  --green: #3b661c;
+  --green-bg: #e6f0da;
+  --amber: #854d00;
+  --amber-bg: #fbedcd;
+  --red: #ab2c24;
+  --red-bg: #fae7e4;
+  /* Full access of a chat, and nothing else. */
+  --full: #a8370a;
+  --full-bg: #ffe9dc;
+  --pool: #0f3d46;
+  --shadow: 0 12px 32px rgb(15 40 40 / 18%);
+
+  /* The old names of the accent, still used by the styles of Applier and Changes. */
+  --blue: var(--accent);
+  --on-blue: var(--on-accent);
+  --blue-bg: var(--accent-bg);
+
+  --font: "Atkinson Next", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Atkinson Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Few sizes, far apart. Nothing is smaller than the first. */
+  --text-xs: 0.8125rem;
+  --text-sm: 0.875rem;
+  --text-base: 0.9375rem;
+  --text-read: 1.0625rem;
+  --text-lg: 1.1875rem;
+  --text-xl: 1.625rem;
+
+  --radius-s: 0.375rem;
+  --radius-m: 0.625rem;
+  --radius-l: 1rem;
+
+  color-scheme: light;
+  font-family: var(--font);
+  line-height: 1.5;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0f1514;
+    --surface: #171f1d;
+    --surface-alt: #232d2a;
+    --ink: #e4eae7;
+    --muted: #a0aea9;
+    --line: #2c3835;
+    --line-strong: #56655f;
+    --accent: #86cdd2;
+    --on-accent: #0a2b30;
+    --accent-bg: #1d3a3e;
+    --green: #a9d182;
+    --green-bg: #24321a;
+    --amber: #f0b65a;
+    --amber-bg: #35290f;
+    --red: #f59b8f;
+    --red-bg: #3a201d;
+    --full: #ff9f6b;
+    --full-bg: #3a1d10;
+    --pool: #1c4a53;
+    --shadow: 0 12px 32px rgb(0 0 0 / 45%);
+
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #0f1514;
+  --surface: #171f1d;
+  --surface-alt: #232d2a;
+  --ink: #e4eae7;
+  --muted: #a0aea9;
+  --line: #2c3835;
+  --line-strong: #56655f;
+  --accent: #86cdd2;
+  --on-accent: #0a2b30;
+  --accent-bg: #1d3a3e;
+  --green: #a9d182;
+  --green-bg: #24321a;
+  --amber: #f0b65a;
+  --amber-bg: #35290f;
+  --red: #f59b8f;
+  --red-bg: #3a201d;
+  --full: #ff9f6b;
+  --full-bg: #3a1d10;
+  --pool: #1c4a53;
+  --shadow: 0 12px 32px rgb(0 0 0 / 45%);
+
+  color-scheme: dark;
+}
+
+/* The composer is water in both themes: a dark field with light words. Whatever is inside it, its
+   menus too, takes its colours from here. */
+.chat-composer-box {
+  --surface: var(--pool);
+  --surface-alt: color-mix(in srgb, var(--pool), #ffffff 12%);
+  --ink: #f1f7f6;
+  --muted: #c6dada;
+  --line: color-mix(in srgb, var(--pool), #ffffff 20%);
+  --line-strong: color-mix(in srgb, var(--pool), #ffffff 45%);
+  --accent: #bdeaec;
+  --on-accent: #0b2f36;
+  --accent-bg: color-mix(in srgb, var(--pool), #ffffff 16%);
+  --amber: #f5c67c;
+  --amber-bg: #4a3a1a;
+  --red: #ffb3a8;
+  --red-bg: #55292a;
+  --full: #ffb68c;
+  --full-bg: #573220;
+}

@@ -1,6 +1,7 @@
 import type { UsageDevice, UsageDevicesResponse } from "@holt/shared";
 import { useEffect, useState } from "react";
 import { fetchUsageDevices, UnauthorizedError } from "../api.js";
+import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
 import { formatTokens } from "./UsagePage.js";
 
@@ -76,6 +77,7 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
   const [data, setData] = useState<UsageDevicesResponse | null>(null);
   const [error, setError] = useState(false);
   const [detail, setDetail] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -100,7 +102,7 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       window.clearInterval(timer);
       controller.abort();
     };
-  }, [loadDevices, onUnauthorized]);
+  }, [loadDevices, onUnauthorized, attempt]);
 
   const stale = data?.devices.filter((device) => device.stale && !device.revoked) ?? [];
 
@@ -116,9 +118,10 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       </p>
 
       {error ? (
-        <p className="error-text" role="alert">
-          Unable to load the devices.
-        </p>
+        <LoadError
+          message="Unable to load the devices."
+          onRetry={() => setAttempt((value) => value + 1)}
+        />
       ) : null}
 
       {stale.length > 0 && data !== null ? (

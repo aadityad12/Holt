@@ -17,12 +17,14 @@ import {
 } from "../api.js";
 import { TerminalView } from "../terminal/TerminalView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
+import { LoadError } from "./LoadError.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet, type PublishState } from "./PublishSheet.js";
 import { SessionApprovals } from "./SessionApprovals.js";
 import {
   formatRuntime,
   formatSessionEndDetail,
+  providerLabel,
   SESSION_STATUS_LABELS,
   SessionRuntime,
 } from "./session-status.js";
@@ -208,9 +210,7 @@ export function WorkView({
           loadError === "" ? (
             <p className="page-lead">Loading the session…</p>
           ) : (
-            <p className="error-text" role="status">
-              {loadError}
-            </p>
+            <LoadError message={loadError} onRetry={load} />
           )
         ) : (
           <>
@@ -226,7 +226,7 @@ export function WorkView({
               </div>
               <div className="status-item">
                 <dt>Provider</dt>
-                <dd>{session.provider}</dd>
+                <dd>{providerLabel(session.provider)}</dd>
               </div>
               <div className="status-item">
                 <dt>Runtime</dt>

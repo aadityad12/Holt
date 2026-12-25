@@ -1,7 +1,13 @@
 import { isActiveSessionStatus, type SessionDto, type SessionStatus } from "@holt/shared";
 import { Link } from "react-router-dom";
 import { sessionWorkPath } from "../pick-helpers.js";
-import { formatSessionEndDetail, SessionRuntime, sessionStatusLabel } from "./session-status.js";
+import {
+  formatSessionEndDetail,
+  isPaused,
+  providerLabel,
+  SessionRuntime,
+  sessionStatusLabel,
+} from "./session-status.js";
 
 /** The agent does nothing more until the owner opens or answers it. */
 export function needsOwner(status: SessionStatus): boolean {
@@ -42,13 +48,14 @@ export function SessionRow({
             ? null
             : `${session.project.name} · `}
           {session.separate_copy === true ? "separate copy · " : null}
-          {session.provider} · {session.mode === "draft" ? null : `${session.mode} · `}
+          {providerLabel(session.provider)} ·{" "}
+          {session.mode === "draft" ? null : `${session.mode} · `}
           {session.kind === "chat" ? null : "terminal · "}
           <SessionRuntime session={session} />
         </p>
       </div>
       <span className="session-state" data-status={session.status}>
-        {endDetail !== null ? `${label} · ${endDetail}` : label}
+        {endDetail === null ? label : isPaused(session) ? `${label} · ${endDetail}` : endDetail}
       </span>
     </article>
   );

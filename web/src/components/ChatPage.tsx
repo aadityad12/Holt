@@ -34,7 +34,7 @@ import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.j
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { useAvailability } from "../use-availability.js";
-import { SessionRuntime, sessionStatusLabel } from "./session-status.js";
+import { providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
 import { WorkBriefing } from "./WorkBriefing.js";
 
@@ -555,7 +555,8 @@ export function ChatPage({
                     <dt>Experiment</dt>
                     <dd data-testid="session-experiment">
                       {session.experiment.experiment_name} · Arm{" "}
-                      {session.experiment.arm_slot === 0 ? "A" : "B"} ({session.experiment.provider}
+                      {session.experiment.arm_slot === 0 ? "A" : "B"} (
+                      {providerLabel(session.experiment.provider)}
                       {session.experiment.model === null ? "" : ` / ${session.experiment.model}`})
                       {session.experiment.setting_changed ? " · excluded (settings changed)" : ""}
                     </dd>
@@ -581,9 +582,12 @@ export function ChatPage({
       </header>
 
       {loadError === "" ? null : (
-        <p className="chat-banner chat-banner--error" role="alert">
-          {loadError}
-        </p>
+        <div className="chat-banner chat-banner--error">
+          <span role="alert">{loadError}</span>
+          <button type="button" className="btn-secondary" onClick={load}>
+            Try again
+          </button>
+        </div>
       )}
       {session?.own_banner == null ? null : (
         <p className="chat-banner chat-banner--error" role="alert">

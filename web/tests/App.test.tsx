@@ -4,7 +4,6 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { StrictMode } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { UnauthorizedError } from "../src/api.js";
 import { App } from "../src/App.js";
@@ -92,22 +91,22 @@ describe("App shell layout, routing, and styles", () => {
   });
 
   it("renders Holt shell, navigation tabs, and direct <a href='/audit'> link", () => {
-    const html = renderToStaticMarkup(
-      <App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={okScout} />,
-    );
-    expect(html).toContain("Holt");
-    expect(html).toContain("Dashboard");
-    expect(html).toContain("Picks");
-    expect(html).toContain("Work");
-    expect(html).toMatch(/<a href="\/audit" class="nav-item[^"]*">.*?<span>Audit<\/span><\/a>/);
+    render(<App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={okScout} />);
+    expect(screen.getByText("Holt")).toBeTruthy();
+    for (const name of ["Dashboard", "Picks", "Work"]) {
+      expect(screen.getByRole("link", { name })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("link", { name: "Audit" }).getAttribute("href")).toBe("/audit");
   });
 
-  it("opens into a new chat, with the dashboard one step away", async () => {
+  it("opens into a new chat, with the dashboard behind More", async () => {
     render(<App initialEntries={["/"]} loadStatus={okStatus} loadScout={okScout} />);
     expect(screen.getByRole("heading", { name: "New chat" })).toBeTruthy();
     expect(screen.queryByRole("heading", { name: "Dashboard" })).toBeNull();
     expect(screen.getByRole("link", { name: "New chat" }).className).toContain("active");
 
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
     expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "New chat" }).className).not.toContain("active");
@@ -219,6 +218,7 @@ describe("App shell layout, routing, and styles", () => {
   });
 
   it("defines scout colour role CSS variables and responsive phone breakpoint", () => {
+    const tokens = readFileSync(resolve(WEB_DIR, "src/styles/tokens.css"), "utf8");
     const css = readFileSync(resolve(WEB_DIR, "src/styles/app.css"), "utf8");
     for (const token of [
       "--ink:",
@@ -230,7 +230,7 @@ describe("App shell layout, routing, and styles", () => {
       "--bg:",
       "--surface:",
     ]) {
-      expect(css).toContain(token);
+      expect(tokens).toContain(token);
     }
     expect(css).toContain("@media (max-width: 640px)");
   });
@@ -362,6 +362,7 @@ describe("App shell layout, routing, and styles", () => {
     expect(screen.queryByText("Couldn't refresh activity feed.")).toBeNull();
 
     fireEvent.click(screen.getByRole("link", { name: "Picks" }));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
     await waitFor(() => {
       expect(screen.getByText("Couldn't refresh activity feed.")).toBeTruthy();

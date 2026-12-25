@@ -22,7 +22,9 @@ import { isSendKey } from "./ChatView.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
+import { readDraft, writeDraft } from "../new-chat-draft.js";
 import { useProjects } from "../use-projects.js";
+import { LoadError } from "./LoadError.js";
 
 const LAST_PROJECT = "holt-last-project";
 
@@ -63,9 +65,12 @@ export function NewChatPage({
   );
   const [localCatalog, setLocalCatalog] = useState<ChatModelsResponse | null>(null);
   const [modelsError, setModelsError] = useState("");
-  const [message, setMessage] = useState(() =>
-    typeof navState?.prefillMessage === "string" ? navState.prefillMessage : "",
+  const [modelsAttempt, setModelsAttempt] = useState(0);
+  // A message that comes from an Inbox item is not the draft, and leaves the draft as it is.
+  const [prefill] = useState(() =>
+    typeof navState?.prefillMessage === "string" ? navState.prefillMessage : null,
   );
+  const [message, setMessage] = useState(() => prefill ?? readDraft());
   const [selected, setSelected] = useState<ChatModelChoice | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -73,7 +78,12 @@ export function NewChatPage({
   const request = useRef<{ id: string; key: string } | null>(null);
   const navigate = useNavigate();
   const [search] = useSearchParams();
-  const { projects, failed: projectsFailed, put } = useProjects(onUnauthorized);
+  const {
+    projects,
+    failed: projectsFailed,
+    put,
+    retry: retryProjects,
+  } = useProjects(onUnauthorized);
   const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
   const [adding, setAdding] = useState(false);
   const project = projects?.find(({ id }) => id === projectId);
@@ -99,7 +109,7 @@ export function NewChatPage({
       else setModelsError("Unable to load chat models.");
     });
     return () => abort.abort();
-  }, [catalog, onUnauthorized]);
+  }, [catalog, onUnauthorized, modelsAttempt]);
 
   const available = catalog ?? localCatalog;
   const providers = available?.providers ?? [];
@@ -174,6 +184,8 @@ export function NewChatPage({
                   { onUnauthorized },
                 ).catch(() => undefined);
               }
+              // Unless another message was begun meanwhile, on this page opened again.
+              if (prefill === null && readDraft() === message) writeDraft("");
               void onStarted();
               navigate(sessionWorkPath(session));
             } catch (failure: unknown) {
@@ -236,7 +248,10 @@ export function NewChatPage({
             rows={3}
             value={message}
             readOnly={busy}
-            onChange={(event) => setMessage(event.target.value)}
+            onChange={(event) => {
+              setMessage(event.target.value);
+              if (prefill === null) writeDraft(event.target.value);
+            }}
             onKeyDown={(event) => {
               if (!isSendKey(event)) return;
               event.preventDefault();
@@ -289,12 +304,23 @@ export function NewChatPage({
         {available !== null && first === undefined ? (
           <p role="status">No chat provider is available.</p>
         ) : null}
-        {error || modelsError || projectsFailed ? (
+        {error !== "" ? (
           <p className="error-text" role="alert">
-            {error ||
-              modelsError ||
-              "Unable to load your projects. This chat will start without one."}
+            {error}
           </p>
+        ) : modelsError !== "" ? (
+          <LoadError
+            message={modelsError}
+            onRetry={() => {
+              setModelsError("");
+              setModelsAttempt((value) => value + 1);
+            }}
+          />
+        ) : projectsFailed ? (
+          <LoadError
+            message="Unable to load your projects. This chat will start without one."
+            onRetry={retryProjects}
+          />
         ) : null}
       </form>
     </section>
