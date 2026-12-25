@@ -304,7 +304,7 @@ export function PrepareButton({
   return (
     <button
       type="button"
-      className={again ? "btn-secondary" : "btn-primary"}
+      className={!again && role.status === "queued" ? "btn-primary" : "btn-secondary"}
       aria-label={`${again ? "Prepare again" : "Prepare"}: ${name}`}
       disabled={actions.busy || choice === null}
       onClick={() => void actions.prepare()}
@@ -352,7 +352,7 @@ export function ModelBar({
   }
   return (
     <div className="applier-model">
-      <span className="applier-model-label">Model</span>
+      <span className="applier-model-label">Prepare with</span>
       <ModelPicker
         providers={index.models}
         choice={choice}

@@ -3055,8 +3055,11 @@ a `.applier-audit.key.<random>` file behind; it is safe to delete.
 
 Add a role with its link and the pasted text of the posting. If the link, the
 text, or the company and title match a role you have, Holt shows it and you
-decide. Change a role's status in its row. **⋯ → Change columns** hides, shows
-and reorders columns and adds text columns of your own.
+decide. Change a role's status in its row. The list is in the order of what needs
+you: roles to review, to prepare or with a dealbreaker first, then the ones Holt is
+preparing, the ones you sent, and the closed ones. A row has a button for its next
+step only; the rest, such as **Prepare again**, is under its **⋯**. **⋯ → Change
+columns** hides, shows and reorders columns and adds text columns of your own.
 
 A move to **Applied** asks which version you sent and on what day. That record
 cannot be changed later, and neither can a saved version. Roles that were already
@@ -3066,7 +3069,7 @@ nothing was drafted) and **Closed** into **Withdrawn**.
 
 ### Prepare
 
-**Model**, above the tracker, sets the model and effort for every later run. Each
+**Prepare with**, above the tracker, sets the model and effort for every later run. Each
 run keeps the model it started with. Only configured Claude Code providers that
 take `--model` and `--effort` are offered. **Prepare** works on one role;
 **⋯ → Prepare all** says how many queued roles and which model before it starts.

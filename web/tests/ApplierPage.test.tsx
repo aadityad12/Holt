@@ -107,6 +107,33 @@ it("runs Prepare with the model at the top, and a change counts for later runs o
   ]);
 });
 
+it("lists the roles that need the owner first, each with only its next step", async () => {
+  const rejected = role(2, { role: "Map Editor", status: "rejected" });
+  const sent = serve(
+    { index: indexOf([rejected, role(1), preparedRole(3, { role: "Night Baker" })]) },
+    () => rejected,
+  );
+  page("/applier");
+  const table = await screen.findByRole("table", { name: "Roles" });
+  expect([...table.querySelectorAll("tbody th")].map((cell) => cell.textContent)).toEqual([
+    "Needs you 2",
+    "Night Baker",
+    "Cloud Orchard Technician",
+    "Closed 1",
+    "Map Editor",
+  ]);
+  expect(screen.getByRole("link", { name: "Review: Night Baker" }).getAttribute("href")).toBe(
+    `/applier/roles/${roleId(3)}`,
+  );
+  expect(screen.getByRole("button", { name: "Prepare: Cloud Orchard Technician" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Prepare: Map Editor" })).toBeNull();
+  click("More for Map Editor");
+  fireEvent.click(screen.getByRole("menuitem", { name: "Prepare" }));
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.path).toBe(`/applications/${roleId(2)}/runs`);
+  expect(sent[0]!.body["anyway"]).toBe(false);
+});
+
 it("says how many roles and which model before it prepares them all", async () => {
   const index = indexOf([role(1), role(2), preparedRole(3), dealbreakerRole(4)]);
   const sent = serve({ index }, () => index);

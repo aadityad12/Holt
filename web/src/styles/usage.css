@@ -49,7 +49,7 @@
   font-weight: 400;
 }
 
-th > .usage-note,
+th .usage-note,
 td .usage-note,
 dd .usage-note {
   display: block;
@@ -77,7 +77,8 @@ th > .usage-warning {
 /* One choice out of a few: the period, the grouping. */
 .usage-segments {
   display: flex;
-  max-width: 34rem;
+  width: fit-content;
+  max-width: 100%;
   margin: 0 0 1rem;
   padding: 2px;
   gap: 2px;
@@ -89,8 +90,8 @@ th > .usage-warning {
 .usage-segments button {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: 2.75rem;
-  padding: 0.25rem;
+  min-height: 2.5rem;
+  padding: 0.25rem 1rem;
   border: 0;
   border-radius: var(--radius-s);
   background: none;
@@ -146,7 +147,7 @@ th > .usage-warning {
   min-width: 0;
   min-height: 2.75rem;
   padding: 0.35rem 0.625rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-s);
   background: var(--surface);
   color: var(--ink);
@@ -332,6 +333,43 @@ th > .usage-warning {
   background: var(--surface-alt);
 }
 
+/* Words start at the left, under their heading. Only the count is a number. */
+.usage-devices th:not(:last-child),
+.usage-devices td:not(:last-child) {
+  text-align: left;
+}
+
+/* With room, a row is one line: the name, what it is, and its share of the cost. */
+@media (min-width: 900px) {
+  .usage-breakdown th,
+  .usage-breakdown td {
+    padding-block: 0.625rem;
+  }
+
+  .usage-row {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) 9rem;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .usage-row .usage-name a {
+    margin-block: -0.625rem;
+    padding-block: 0.625rem;
+    min-height: 0;
+  }
+
+  .usage-row .usage-share {
+    grid-column: 3;
+    height: 0.5rem;
+    margin: 0;
+  }
+
+  .usage-breakdown td {
+    vertical-align: middle;
+  }
+}
+
 .usage-table .usage-detail-row td {
   padding-top: 0;
   border-top: 0;
@@ -364,12 +402,16 @@ th > .usage-warning {
   font-weight: 600;
 }
 
-/* Secondary parts, closed until asked for. */
-.usage-disclosure {
-  margin-bottom: 0.5rem;
+/* Secondary parts, closed until asked for: one list, a line between each. */
+.usage-disclosures {
+  margin-bottom: 1.5rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-m);
   background: var(--surface);
+}
+
+.usage-disclosure + .usage-disclosure {
+  border-top: 1px solid var(--line);
 }
 
 .usage-disclosure > summary {
@@ -611,7 +653,13 @@ th > .usage-warning {
 
 /* A phone has no room for four columns: each row becomes a small list. */
 @media (max-width: 640px) {
+  .usage-segments {
+    width: auto;
+  }
+
   .usage-segments button {
+    min-height: 2.75rem;
+    padding: 0.25rem;
     font-size: var(--text-sm);
   }
 

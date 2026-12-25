@@ -793,73 +793,79 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
 
           <MonthlyValue monthly={data.monthly} />
 
-          <h2 className="usage-section-title">More</h2>
+          <h2 className="usage-section-title">Where the limits go</h2>
           <p className="usage-note">
             Percentages cover your whole plan. Costs and tokens cover the{" "}
             {coverageLabel(data.devices)}.
           </p>
-          <Disclosure title="Usage over time">
-            <label className="usage-field">
-              Show
-              <select value={unit} onChange={(event) => setUnit(event.target.value as UsageUnit)}>
-                <option value="dollars">Cost at API prices</option>
-                <option value="tokens">Tokens, without cache reads</option>
-              </select>
-            </label>
-            <div className="limit-items">
-              {views.map((view) => (
-                <BurnChart key={`${view.provider}-${view.window}`} view={view} unit={unit} />
-              ))}
-            </div>
-          </Disclosure>
-          <Disclosure title="What 1% of a limit is worth">
-            <p className="usage-note">
-              Based on finished windows; tokens leave out cache reads, and usage Holt can’t see
-              makes these too low.
-            </p>
-            <div className="limit-items">
-              {views.map((view) => (
-                <OnePercent key={`${view.provider}-${view.window}`} view={view} />
-              ))}
-            </div>
-          </Disclosure>
-          <Disclosure title="Which model goes furthest">
-            <p className="usage-note">
-              How much a full limit gives when almost all of it goes to one model.
-            </p>
-            <div className="limit-items">
-              {views.map((view) => (
-                <ModelComparison key={`${view.provider}-${view.window}`} view={view} />
-              ))}
-            </div>
-          </Disclosure>
-          <Disclosure title="Phone alerts">
-            <p className="usage-note">The mark on each bar above is the first alert.</p>
-            <div className="limit-items">
-              {settings.map((item) => (
-                <AlertForm key={`${item.provider}-${item.window}`} settings={item} save={save} />
-              ))}
-            </div>
-          </Disclosure>
-          <details
-            className="usage-disclosure"
-            open={readingOpen}
-            onToggle={(event) => setReadingOpen(event.currentTarget.open)}
-          >
-            <summary>Add a reading by hand</summary>
-            <div>
-              <ReadingForm
-                key={reading.request}
-                save={save}
-                provider={reading.provider}
-                window={reading.window}
-                focus={reading.request > 0}
-              />
-            </div>
-          </details>
-          <Disclosure title="Plan prices">
-            <PlanForm save={save} />
-          </Disclosure>
+          <div className="usage-disclosures">
+            <Disclosure title="Usage over time">
+              <label className="usage-field">
+                Show
+                <select value={unit} onChange={(event) => setUnit(event.target.value as UsageUnit)}>
+                  <option value="dollars">Cost at API prices</option>
+                  <option value="tokens">Tokens, without cache reads</option>
+                </select>
+              </label>
+              <div className="limit-items">
+                {views.map((view) => (
+                  <BurnChart key={`${view.provider}-${view.window}`} view={view} unit={unit} />
+                ))}
+              </div>
+            </Disclosure>
+            <Disclosure title="What 1% of a limit is worth">
+              <p className="usage-note">
+                Based on finished windows; tokens leave out cache reads, and usage Holt can’t see
+                makes these too low.
+              </p>
+              <div className="limit-items">
+                {views.map((view) => (
+                  <OnePercent key={`${view.provider}-${view.window}`} view={view} />
+                ))}
+              </div>
+            </Disclosure>
+            <Disclosure title="Which model goes furthest">
+              <p className="usage-note">
+                How much a full limit gives when almost all of it goes to one model.
+              </p>
+              <div className="limit-items">
+                {views.map((view) => (
+                  <ModelComparison key={`${view.provider}-${view.window}`} view={view} />
+                ))}
+              </div>
+            </Disclosure>
+          </div>
+
+          <h2 className="usage-section-title">Alerts, readings and prices</h2>
+          <div className="usage-disclosures">
+            <Disclosure title="Phone alerts">
+              <p className="usage-note">The mark on each bar above is the first alert.</p>
+              <div className="limit-items">
+                {settings.map((item) => (
+                  <AlertForm key={`${item.provider}-${item.window}`} settings={item} save={save} />
+                ))}
+              </div>
+            </Disclosure>
+            <details
+              className="usage-disclosure"
+              open={readingOpen}
+              onToggle={(event) => setReadingOpen(event.currentTarget.open)}
+            >
+              <summary>Add a reading by hand</summary>
+              <div>
+                <ReadingForm
+                  key={reading.request}
+                  save={save}
+                  provider={reading.provider}
+                  window={reading.window}
+                  focus={reading.request > 0}
+                />
+              </div>
+            </details>
+            <Disclosure title="Plan prices">
+              <PlanForm save={save} />
+            </Disclosure>
+          </div>
         </>
       )}
     </section>

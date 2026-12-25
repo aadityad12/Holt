@@ -12,11 +12,10 @@ const formatTime = new Intl.DateTimeFormat(undefined, {
   day: "numeric",
   hour: "numeric",
   minute: "2-digit",
-  timeZoneName: "short",
 });
 
 function when(iso: string | null): string {
-  return iso === null ? "never" : formatTime.format(Date.parse(iso));
+  return iso === null ? "Never" : formatTime.format(Date.parse(iso));
 }
 
 export interface UsageDevicesPageProps {
@@ -37,7 +36,7 @@ function DeviceRow({ device, detail }: { device: UsageDevice; detail: boolean })
           )}
         </th>
         <td data-label="Status">
-          {device.paired ? "paired" : device.revoked ? "revoked" : "signed out"}
+          {device.paired ? "Paired" : device.revoked ? "Revoked" : "Signed out"}
         </td>
         <td data-label="Last sent">
           <time dateTime={device.last_push_at ?? undefined}>{when(device.last_push_at)}</time>
@@ -146,7 +145,7 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
             </p>
           ) : (
             <>
-              <table className="usage-table usage-stack">
+              <table className="usage-table usage-stack usage-devices">
                 <thead>
                   <tr>
                     <th scope="col">Device</th>

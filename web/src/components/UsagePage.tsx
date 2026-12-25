@@ -292,8 +292,10 @@ function sessionRow(row: UsageSessionRowDto): BreakdownRow {
     const onBox = row.source === "box";
     return {
       id: `other:${row.source}:${row.provider}:${row.app ?? ""}`,
-      name: row.app ?? (onBox ? "No session" : row.source),
-      note: [row.app !== null ? "app" : onBox ? "mini PC" : "other device", provider].join(" · "),
+      name: row.app ?? (onBox ? "Other work on the mini PC" : row.source),
+      note: [row.app !== null ? "app" : onBox ? "not in a chat" : "other device", provider].join(
+        " · ",
+      ),
       totals: row,
     };
   }
@@ -449,11 +451,13 @@ function Breakdown({
                     <Fragment key={id}>
                       <tr>
                         <th scope="row">
-                          <span className="usage-name">{name}</span>
-                          {note !== undefined && <span className="usage-note">{note}</span>}
-                          <svg className="usage-share" aria-hidden="true">
-                            <rect width={`${Math.min(100, share * 100)}%`} height="100%" />
-                          </svg>
+                          <div className="usage-row">
+                            <span className="usage-name">{name}</span>
+                            {note !== undefined && <span className="usage-note">{note}</span>}
+                            <svg className="usage-share" aria-hidden="true">
+                              <rect width={`${Math.min(100, share * 100)}%`} height="100%" />
+                            </svg>
+                          </div>
                         </th>
                         <td>
                           <strong>{costOrUnknown(totals.cost_usd)}</strong>
@@ -597,7 +601,7 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
   return (
     <section className="usage-page" aria-labelledby="usage-heading">
       <h1 id="usage-heading" className="page-title">
-        Cost
+        Usage
       </h1>
       <UsageNav />
 
