@@ -87,8 +87,7 @@ const NETWORK =
   /https?:|\bfetch\b|\brequests?\b|axios|urllib|urlopen|http\.client|httpx|aiohttp|node:https?|require\(\s*["']https?/i;
 const CODE_SENDS =
   /\.(?:post|put|patch|delete|request)\(|method["']?\s*[:=]\s*["'](?!GET|HEAD)|\bdata=|\bbody\s*:|authorization|cookie|smtplib|nodemailer|\bsocket\b|sendto\(|ftplib|paramiko|(?:node:|["'])(?:net|tls|dgram|dns|http2)["']/i;
-const CODE_RUNS =
-  /subprocess|os\.system|popen|child_process|exec(?:File)?(?:Sync)?\(|spawn|system\(/i;
+const CODE_RUNS = /subprocess|os\.system|popen|child_process|exec[a-z]*\(|spawn|system\(/i;
 const CODE_READS =
   /readFile|\bopen\(|\.read_(?:text|bytes)|os\.environ|process\.env|subprocess|child_process/;
 const CODE_WRITES =
@@ -556,8 +555,9 @@ function programReason(run, command, text, reading) {
     return WHY.secret;
   if (program === "eval") return inner(args.join(" "));
   if (program === "trap") return inner(args[0] ?? "");
-  // `bash <(curl …)` runs what comes back, as `curl … | sh` does.
-  if ((SHELLS.has(program) || program === "source" || program === ".") && plain[0] === "$()")
+  // `bash <(curl …)` and `. /dev/stdin` run what comes in, as `curl … | sh` does.
+  const comesIn = plain[0] === "$()" || /^\/(?:dev|proc)\//.test(plain[0] ?? "");
+  if ((SHELLS.has(program) || program === "source" || program === ".") && comesIn)
     return WHY.hidden;
   if (program === "alias") return firstOf(args, (word) => inner(word.replace(/^[^=]*=?/, "")));
   if (program === "openssl" && args[0] === "s_client") return WHY.send;
@@ -758,7 +758,7 @@ function gitReason(args, reading, inner) {
       return WHY.settings;
   }
   if (/^(?:submodule|bisect|rebase)$/.test(sub)) {
-    const from = rest.findIndex((word) => /^(?:foreach|run|-x|--exec(?:=.*)?)$/.test(word));
+    const from = rest.findIndex((word) => /^(?:foreach|run|-x|--exec|--exec=.*)$/.test(word));
     if (from !== -1) {
       const run = [rest[from]?.match(/^--exec=(.*)/s)?.[1] ?? "", ...rest.slice(from + 1)];
       const why = inner(run.filter((word) => !word.startsWith("-") || run.length < 3).join(" "));

@@ -28,7 +28,7 @@ const descriptionOf = (level: ChatPermission, mode: SessionMode): string =>
   ({
     read: "Reads and searches in its folder. Changes nothing.",
     edit: EDIT[mode],
-    full: "Works without asking, except to send something, touch secrets or write outside its folder. It does not see what a script does, and a script can use the internet. Pushing and posting to GitHub stay blocked.",
+    full: "Works without asking, except to send something, touch secrets or write outside its folder. Holt does not see what a script does, and a script can use the internet. Pushing and posting to GitHub stay blocked.",
   })[level];
 
 export function PermissionPicker({
