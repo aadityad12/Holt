@@ -145,9 +145,9 @@ export function registerAuditApi(api: FastifyInstance, db: Db): void {
  */
 const STYLE =
   PAGE_BASE_STYLE +
-  ".top{display:flex;justify-content:space-between;margin:0;padding:0.75rem 1.25rem;" +
+  "body{padding:0 1.25rem 1.5rem}" +
+  ".top{display:flex;justify-content:space-between;margin:0 -1.25rem 1.5rem;padding:0.75rem 1.25rem;" +
   "border-bottom:1px solid var(--line);background:var(--bg);font-weight:600}" +
-  "main{max-width:90rem;margin:0 auto;padding:1.5rem 1.25rem}" +
   "form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:0.75rem;margin-bottom:1rem}" +
   "label{flex:0 1 14rem;min-width:0}" +
   ".note,.pages{color:var(--muted);font-size:var(--text-sm)}" +
@@ -173,7 +173,7 @@ const STYLE =
   "td:nth-child(1),td:nth-child(8){grid-row:1}td:nth-child(2),td:nth-child(3){grid-row:2}" +
   "td:nth-child(3),td:nth-child(8){grid-column:2;text-align:right}" +
   "td[data-label]::before{content:attr(data-label);display:inline-block;width:4rem;font-weight:600}}" +
-  "@media (max-width:640px){.top{padding:0.75rem 1rem}main{padding:1rem}label,button{flex:1 1 100%}}";
+  "@media (max-width:640px){body{padding:0 1rem 1rem}.top{margin:0 -1rem 1rem;padding:0.75rem 1rem}label,button{flex:1 1 100%}}";
 if (escapeHtml(STYLE) !== STYLE) {
   throw new Error("the audit page style may not contain characters HTML escapes");
 }
@@ -287,7 +287,6 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 </head>
 <body>
 <p class="top"><span>Holt</span> <a href="/new">New chat</a></p>
-<main>
 <h1>Audit log</h1>
 <form method="get" action="/audit">
 <label>Action starts with <input name="action" value="${query.action}" maxlength="64"></label>
@@ -298,7 +297,6 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 ${query.tz === undefined ? markup`<p class="note">Times are in UTC. Choose a time zone to see local times too.</p>` : ""}
 ${body}
 <p class="pages">${newest} ${older}</p>
-</main>
 </body>
 </html>
 `.text;

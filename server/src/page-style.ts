@@ -11,7 +11,7 @@ export const LIGHT_TOKENS =
   "--bg:#ebefed;--surface:#fcfdfc;--surface-alt:#e4eae7;--ink:#17211f;--muted:#51605b;" +
   "--line:#d5dcd9;--line-strong:#a3afaa;--accent:#0b5b66;--on-accent:#ffffff;" +
   "--amber:#854d00;--amber-bg:#fbedcd;--red:#ab2c24;" +
-  "--text-xs:0.8125rem;--text-sm:0.875rem;--text-base:0.9375rem;--text-lg:1.1875rem;" +
+  "--text-xs:0.8125rem;--text-sm:0.875rem;--text-base:0.9375rem;" +
   "--text-xl:1.625rem;--radius-s:0.375rem;--radius-m:0.625rem;--radius-l:1rem;" +
   "color-scheme:light;";
 

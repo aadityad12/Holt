@@ -4,7 +4,10 @@ import { renderPairPage } from "../src/auth/pair-routes.js";
 import { escapeHtml } from "../src/html.js";
 import { DARK_TOKENS, LIGHT_TOKENS, PAGE_BASE_STYLE } from "../src/page-style.js";
 
-const css = readFileSync(new URL("../../web/src/styles/tokens.css", import.meta.url), "utf8");
+const css = readFileSync(
+  new URL("../../web/src/styles/tokens.css", import.meta.url),
+  "utf8",
+).replace(/\/\*.*?\*\//gs, "");
 
 /** The declarations of the first block of tokens.css that opens with `selector`. */
 function appTokens(selector: string): string[] {

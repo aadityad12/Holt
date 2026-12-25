@@ -121,7 +121,7 @@ const PAGE_STYLE =
   "#code{min-height:4rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;" +
   "font-size:var(--text-xl);text-align:center;text-transform:uppercase}" +
   "button{width:100%}" +
-  // What the script says is a refusal or a failure, except in the moment before it leaves the page.
+  // Amber for all of it: only a refusal or a failure stays on the page long enough to read.
   "#status{margin:1rem 0 0}#status:not(:empty){padding:0.75rem 1rem;border-radius:var(--radius-m);" +
   "background:var(--amber-bg);color:var(--amber);font-weight:600}" +
   "@media (max-width:640px){body{background:var(--surface)}" +
