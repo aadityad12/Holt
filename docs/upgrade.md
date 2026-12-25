@@ -65,12 +65,14 @@ A backup holds the database only: no token is ever in it
 copy the file somewhere only you can read. It holds your chats, Applier's
 roles, postings and prepared versions, and the audit log.
 
-To restore one, stop Holt first:
+To restore one, stop Holt first (and `holt-local.socket` too if
+[local browser access](operations.md#use-a-browser-on-this-computer) is on, so a
+browser tab cannot wake Holt up while the database is being replaced):
 
 ```bash
-sudo systemctl stop holt
+sudo systemctl stop holt-local.socket holt
 sudo -u holt holt-admin restore /var/lib/holt/backups/holt-<UTC time>.db
-sudo systemctl start holt
+sudo systemctl start holt-local.socket holt   # omit holt-local.socket if local browser access is off
 ```
 
 `restore` refuses while Holt runs, checks that the file is a sound Holt

@@ -970,6 +970,11 @@ EOF
     systemctl enable holt-local.socket >/dev/null 2>&1
     changed
   fi
+  # install.sh and upgrade.sh start the socket together with holt, once the app
+  # and database are in place.
+  if [[ ${HOLT_LOCAL_SOCKET_START:-yes} == no ]]; then
+    return
+  fi
   if ! systemctl is-active --quiet holt-local.socket; then
     # systemd refuses to start a socket while its service runs, and Holt gets
     # the port only when it starts. Provisioning never stops Holt.

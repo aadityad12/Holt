@@ -98,7 +98,7 @@ an upgrade, run the same `upgrade.sh` command again. It finds
 If that fails too, this is what it does, by hand:
 
 ```bash
-sudo systemctl stop holt
+sudo systemctl stop holt-local.socket holt
 sudo cat /opt/holt/upgrade-state                 # backup= names the database backup
 ls /opt/holt                                     # app.old is the old app, if it is there
 sudo mv /opt/holt/app /opt/holt/app.failed       # only when app.old is there
@@ -106,5 +106,5 @@ sudo mv /opt/holt/app.old /opt/holt/app          # only when app.old is there
 sudo -u holt node /opt/holt/app.failed/server/dist/cli.js restore <the backup>
 sudo HOLT_OWNER=<owner> HOLT_LATEX=<latex> /opt/holt/app/deploy/provision.sh   # the values in /etc/holt/install.conf
 sudo rm /opt/holt/upgrade-state
-sudo systemctl start holt
+sudo systemctl start holt-local.socket holt      # omit holt-local.socket if local browser access is off
 ```

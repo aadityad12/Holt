@@ -367,10 +367,13 @@ class AppStepTest(unittest.TestCase):
         self.app = Path(self.folder, "opt", "app")
         (self.app / "arena").mkdir(parents=True)
 
-    def step(self, kept_schema: int = 0) -> subprocess.CompletedProcess[str]:
+    def step(self, kept_schema: int = 0, local_socket_active: bool = False) -> subprocess.CompletedProcess[str]:
+        active = "true" if local_socket_active else "false"
         paths = (
             f"APP_DIR={self.app}; OPT_DIR={self.folder}/opt; RELEASE_DIR={self.release}\n"
-            "prepare_app() { :; }\nneed_space() { :; }\n"
+            f"prepare_app() {{ :; }}\nneed_space() {{ :; }}\n"
+            f"local_socket_active() {{ {active}; }}\n"
+            f"systemctl() {{ echo \"systemctl $*\"; }}\n"
             f"database_schema() {{ echo {kept_schema}; }}\nrelease_schema() {{ echo 27; }}\n"
         )
         return bash(common(paths) + function(INSTALL, "step_app") + "step_app; echo APP_CHANGED=${APP_CHANGED:-0}")
@@ -408,6 +411,123 @@ class AppStepTest(unittest.TestCase):
         result = self.step()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.app / "half").exists())
+
+    def test_stops_local_socket_before_replacing_app_folder(self) -> None:
+        result = self.step(local_socket_active=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("systemctl stop holt-local.socket", result.stdout)
+
+
+class InstallCliTest(unittest.TestCase):
+    """install.sh's option parsing and step_service socket activation handling."""
+
+    def test_unknown_option_always_exits_even_if_usage_fails(self) -> None:
+        source = INSTALL.read_text()
+        self.assertNotIn("usage >&2 && die", source)
+        result = subprocess.run([str(INSTALL), "--no-such-flag"], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unknown option: --no-such-flag", result.stderr)
+        # Even if stderr is closed so usage fails, die still runs and exits non-zero.
+        closed = bash(f'"{INSTALL}" --no-such-flag 2>&-')
+        self.assertEqual(closed.returncode, 1)
+
+    def test_missing_option_values_report_clearly(self) -> None:
+        for flag in ("--tailscale-login", "--owner", "--origin"):
+            with self.subTest(flag=flag):
+                result = subprocess.run([str(INSTALL), flag], capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"{flag} takes a value", result.stderr)
+
+    def run_service_step(
+        self,
+        *,
+        holt_enabled: bool,
+        holt_active: bool,
+        sock_enabled: bool,
+        sock_active: bool,
+        app_changed: int = 0,
+        config_changed: int = 0,
+    ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, "log")
+            enabled = set()
+            active = set()
+            if holt_enabled:
+                enabled.add("holt")
+            if holt_active:
+                active.add("holt")
+            if sock_enabled:
+                enabled.add("holt-local.socket")
+            if sock_active:
+                active.add("holt-local.socket")
+            stubs = f"""
+UNIT_DIR={folder}/units
+CREDENTIALS_MISSING=0; APP_CHANGED={app_changed}; CONFIG_CHANGED={config_changed}
+ENABLED=" {' '.join(sorted(enabled))} "
+ACTIVE=" {' '.join(sorted(active))} "
+systemctl() {{
+  case $1 in
+    is-enabled) [[ $ENABLED == *" ${{*: -1}} "* ]] ;;
+    is-active) [[ $ACTIVE == *" ${{*: -1}} "* ]] ;;
+    *) echo "systemctl $*" >>{log} ;;
+  esac
+}}
+"""
+            result = bash(common(stubs) + function(INSTALL, "step_service") + "step_service")
+            calls = log.read_text().splitlines() if log.exists() else []
+            return result, calls
+
+    def test_step_service_starts_local_socket_with_holt_only_when_enabled(self) -> None:
+        res_on, calls_on = self.run_service_step(
+            holt_enabled=True, holt_active=False, sock_enabled=True, sock_active=False
+        )
+        self.assertEqual(res_on.returncode, 0, res_on.stderr)
+        self.assertIn("systemctl start holt-local.socket holt", calls_on)
+
+        res_off, calls_off = self.run_service_step(
+            holt_enabled=True, holt_active=False, sock_enabled=False, sock_active=False
+        )
+        self.assertEqual(res_off.returncode, 0, res_off.stderr)
+        self.assertIn("systemctl start holt", calls_off)
+        self.assertFalse(any("holt-local.socket" in c for c in calls_off))
+
+    def test_step_service_restarts_with_socket_when_enabled_but_not_active(self) -> None:
+        res, calls = self.run_service_step(
+            holt_enabled=True, holt_active=True, sock_enabled=True, sock_active=False
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("service                changed", res.stdout)
+        self.assertIn("systemctl stop holt", calls)
+        self.assertIn("systemctl start holt-local.socket holt", calls)
+
+    def test_step_service_is_unchanged_when_both_are_already_active(self) -> None:
+        res, calls = self.run_service_step(
+            holt_enabled=True, holt_active=True, sock_enabled=True, sock_active=True
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("service                unchanged", res.stdout)
+        self.assertEqual(calls, [])
+
+    def test_start_holt_stops_local_socket_if_start_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder, "log")
+            stubs = f"""
+systemctl() {{
+  echo "systemctl $*" >>{log}
+  [[ $1 != start ]] || return 1
+}}
+journalctl() {{ :; }}
+"""
+            res = bash(common(stubs) + "start_holt 1")
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(
+                log.read_text().splitlines(),
+                [
+                    "systemctl reset-failed holt",
+                    "systemctl start holt-local.socket holt",
+                    "systemctl stop holt-local.socket",
+                ],
+            )
 
 
 class SchemaTest(unittest.TestCase):
@@ -451,17 +571,36 @@ class RollbackTest(unittest.TestCase):
         (path / "deploy").mkdir(parents=True)
         (path / "RELEASE").write_text(version + "\n")
 
-    def rollback(self, stage: int, backup: str = "/backups/holt-1.db") -> subprocess.CompletedProcess[str]:
+    def rollback(
+        self,
+        stage: int,
+        backup: str = "/backups/holt-1.db",
+        *,
+        local_socket_active: int = 0,
+        local_socket_enabled: bool = False,
+        provision_fails: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
         app = self.app
+        unit_dir = Path(self.folder, "units")
+        unit_dir.mkdir(exist_ok=True)
+        (unit_dir / "holt-local.socket").write_text("")
+        sock_enabled_cmd = "true" if local_socket_enabled else "false"
+        provision_body = (
+            'echo "boom from provision"; return 1' if provision_fails else 'log "provision $(cat "$1/../RELEASE")"'
+        )
         stubs = f"""
-APP_DIR={app}; NEW_DIR={app}.new; OLD_DIR={app}.old; FAILED_DIR={app}.failed
+OPT_DIR={self.folder}; APP_DIR={app}; NEW_DIR={app}.new; OLD_DIR={app}.old; FAILED_DIR={app}.failed
+ROLLBACK_LOG={self.folder}/rollback-provision.log
 DATA_DIR={self.folder}/data; UPGRADE_STATE={self.folder}/state; MARKER={self.folder}/marker
-STAGE={stage}; BACKUP={backup}; OLD_VERSION=0.1.0
+UNIT_DIR={unit_dir}
+STAGE={stage}; BACKUP={backup}; OLD_VERSION=0.1.0; LOCAL_SOCKET_ACTIVE={local_socket_active}
 log() {{ echo "$*" >>{self.log}; }}
+local_socket_active() {{ return 1; }}
+local_socket_enabled() {{ {sock_enabled_cmd}; }}
 systemctl() {{ log systemctl "$@"; }}
 holt_admin() {{ log "holt_admin $(cat "$1/RELEASE") ${{*:2}}"; }}
-run_provision() {{ log "provision $(cat "$1/../RELEASE")"; }}
-start_holt() {{ log "start $(cat {app}/RELEASE)"; }}
+run_provision() {{ {provision_body}; }}
+start_holt() {{ log "start $(cat {app}/RELEASE) socket=${{1:-0}}"; }}
 """
         Path(self.folder, "state").write_text("stage=4\n")
         return bash(common() + stubs + function(UPGRADE, "rollback") + "rollback")
@@ -480,15 +619,43 @@ start_holt() {{ log "start $(cat {app}/RELEASE)"; }}
         self.assertEqual(
             self.calls(),
             [
-                "systemctl stop holt",
+                "systemctl stop holt-local.socket holt",
                 "holt_admin 0.2.0 restore /backups/holt-1.db",
                 "provision 0.1.0",
-                "start 0.1.0",
+                "start 0.1.0 socket=0",
                 "holt_admin 0.1.0 check",
             ],
         )
         self.assertFalse(Path(self.folder, "state").exists())
+        self.assertFalse(Path(self.folder, "rollback-provision.log").exists())
         self.assertIn("Holt 0.1.0 is running again", result.stdout)
+
+    def test_brings_back_local_socket_only_if_it_was_active_before(self) -> None:
+        self.make(self.app, "0.2.0")
+        self.make(Path(f"{self.app}.old"), "0.1.0")
+        res_on = self.rollback(4, local_socket_active=1, local_socket_enabled=True)
+        self.assertEqual(res_on.returncode, 0, res_on.stderr)
+        self.assertIn("start 0.1.0 socket=1", self.calls())
+
+        # Enabled, but was NOT active before the upgrade: stays off.
+        self.log.unlink()
+        self.make(Path(f"{self.app}.old"), "0.1.0")
+        Path(self.app, "RELEASE").write_text("0.2.0\n")
+        res_off = self.rollback(4, local_socket_active=0, local_socket_enabled=True)
+        self.assertEqual(res_off.returncode, 0, res_off.stderr)
+        self.assertIn("start 0.1.0 socket=0", self.calls())
+
+    def test_writes_failed_rollback_provision_log_under_opt_holt_with_0600_and_names_it(self) -> None:
+        self.make(self.app, "0.2.0")
+        self.make(Path(f"{self.app}.old"), "0.1.0")
+        result = self.rollback(4, provision_fails=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        log_path = Path(self.folder, "rollback-provision.log")
+        self.assertTrue(log_path.exists())
+        self.assertEqual(stat.S_IMODE(log_path.stat().st_mode), 0o600)
+        self.assertIn("boom from provision", log_path.read_text())
+        self.assertIn(f"FAILED (see {log_path})", result.stdout)
+        self.assertTrue(Path(self.folder, "state").exists())
 
     def test_after_the_first_move_only(self) -> None:
         self.make(Path(f"{self.app}.old"), "0.1.0")
@@ -566,11 +733,13 @@ class UpgradeScriptTest(unittest.TestCase):
     def test_every_failure_after_the_stop_rolls_back(self) -> None:
         source = UPGRADE.read_text()
         trap = source.index("trap on_exit EXIT")
-        self.assertLess(trap, source.index("systemctl stop holt\n"))
+        self.assertLess(trap, source.index("stop_holt\n"))
         self.assertIn("trap 'echo; say \"stopped\"; exit 130' INT TERM HUP", source)
         # The tarball is checked, and Holt keeps running, before the trap is set.
         for check in ("sha256sum --check", "version_lt", "need_space", "need_network"):
             self.assertLess(source.index(check), trap, check)
+        self.assertNotIn("/tmp/", source)
+        self.assertNotIn("/run/lock/", COMMON.read_text())
 
     def test_rollback_cannot_be_stopped_halfway(self) -> None:
         self.assertTrue(function(UPGRADE, "rollback").startswith("rollback() {\n  trap '' INT TERM HUP\n"))
@@ -578,12 +747,28 @@ class UpgradeScriptTest(unittest.TestCase):
     def test_the_stages_come_in_order(self) -> None:
         source = UPGRADE.read_text()
         order = [
-            "set_stage 1", "systemctl stop holt\n", "backup) ||", "set_stage 2", "set_stage 3",
+            "set_stage 1", "stop_holt\n", "backup) ||", "set_stage 2", "set_stage 3",
             'run_provision "$NEW_DIR/deploy"', "set_stage 4", 'mv "$APP_DIR" "$OLD_DIR"',
-            "migrate ||", "start_holt ||", "check 2>&1)", 'rm -f "$UPGRADE_STATE"',
+            "migrate ||", 'start_holt "$bring_socket" ||', "check 2>&1)", 'rm -f "$UPGRADE_STATE"',
         ]
         positions = [source.index(item) for item in order[:-1]] + [source.rindex(order[-1])]
         self.assertEqual(positions, sorted(positions))
+
+    def test_state_file_persists_local_socket_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            script = (
+                common(f"OPT_DIR={folder}; UPGRADE_STATE={folder}/state")
+                + "STAGE=3; BACKUP=/b/1.db; OLD_VERSION=0.1.0; NEW_VERSION=0.2.0; LOCAL_SOCKET_ACTIVE=1\n"
+                + function(UPGRADE, "save_state")
+                + function(UPGRADE, "load_state")
+                + "save_state\n"
+                + "STAGE=0; BACKUP=''; OLD_VERSION=''; NEW_VERSION=''; LOCAL_SOCKET_ACTIVE=0\n"
+                + "load_state\n"
+                + 'printf "%s|%s|%s|%s|%s\\n" "$STAGE" "$BACKUP" "$OLD_VERSION" "$NEW_VERSION" "$LOCAL_SOCKET_ACTIVE"\n'
+            )
+            result = bash(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "3|/b/1.db|0.1.0|0.2.0|1\n")
 
 
 class PurgeTest(unittest.TestCase):
@@ -613,8 +798,125 @@ class PurgeTest(unittest.TestCase):
     def test_keeps_data_unless_purged(self) -> None:
         files = re.search(r"^FILES=\((.*?)\)$", UNINSTALL.read_text(), re.MULTILINE | re.DOTALL)
         assert files is not None
-        for kept in ("/var/lib/holt", "/etc/holt\"", "/etc/holt/credentials", "/srv/agent", "/home/agent"):
+        for kept in ("/var/lib/holt", "/etc/holt\"", "/etc/holt/credentials", "/etc/holt/local-browser", "/srv/agent", "/home/agent"):
             self.assertNotIn(kept, files.group(1))
+        data = re.search(r"^DATA=\((.*?)\)$", UNINSTALL.read_text(), re.MULTILINE | re.DOTALL)
+        assert data is not None
+        # /etc/holt holds /etc/holt/local-browser certificates as well as config and credentials.
+        self.assertIn("/etc/holt", data.group(1))
+
+    def test_every_systemd_unit_is_uninstalled_and_sockets_stop_before_their_services(self) -> None:
+        match = re.search(r"^UNITS=\((.*?)\)$", UNINSTALL.read_text(), re.MULTILINE | re.DOTALL)
+        assert match is not None
+        units = match.group(1).split()
+        disk_units = sorted(p.name for p in (DEPLOY / "systemd").iterdir() if p.is_file())
+        self.assertEqual(sorted(units), disk_units)
+        self.assertLess(units.index("holt-local.socket"), units.index("holt.service"))
+        self.assertLess(units.index("holt-latex.socket"), units.index("holt-latex@.service"))
+        self.assertLess(units.index("holt-backup.timer"), units.index("holt-backup.service"))
+        self.assertLess(units.index("holt-oss-scout-update.timer"), units.index("holt-oss-scout-update.service"))
+
+    def test_removes_only_holts_hosts_lines_and_preserves_everything_else(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            hosts = Path(folder, "hosts")
+            original = (
+                "127.0.0.1 localhost\n"
+                "::1 localhost ip6-localhost\n"
+                "127.0.0.1 holt.internal # added by Holt's provision.sh\n"
+                "10.0.0.5 custom.local\n"
+                "::1 holt.internal # added by Holt's provision.sh\n"
+                "127.0.0.1 holt.internal # owner's own line\n\n"
+            )
+            hosts.write_text(original)
+            hosts.chmod(0o644)
+            inode_before = hosts.stat().st_ino
+            setup = (
+                f'HOSTS_FILE={hosts}\n'
+                'LOCAL_BROWSER_HOSTS=(\n'
+                '  "127.0.0.1 holt.internal # added by Holt\'s provision.sh"\n'
+                '  "::1 holt.internal # added by Holt\'s provision.sh"\n'
+                ')\n'
+            )
+            first = bash(common(setup) + function(UNINSTALL, "step_hosts") + "step_hosts")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertIn("hosts                  changed", first.stdout)
+            self.assertEqual(
+                hosts.read_text(),
+                "127.0.0.1 localhost\n"
+                "::1 localhost ip6-localhost\n"
+                "10.0.0.5 custom.local\n"
+                "127.0.0.1 holt.internal # owner's own line\n\n",
+            )
+            self.assertEqual(hosts.stat().st_ino, inode_before)
+            self.assertEqual(stat.S_IMODE(hosts.stat().st_mode), 0o644)
+
+            second = bash(common(setup) + function(UNINSTALL, "step_hosts") + "step_hosts")
+            self.assertEqual(second.returncode, 0, second.stderr)
+            self.assertIn("hosts                  unchanged", second.stdout)
+
+    def test_step_hosts_refuses_a_symlink(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder, "real-hosts")
+            target.write_text("127.0.0.1 holt.internal # added by Holt's provision.sh\n")
+            link = Path(folder, "hosts")
+            link.symlink_to(target)
+            setup = (
+                f'HOSTS_FILE={link}\n'
+                'LOCAL_BROWSER_HOSTS=(\n'
+                '  "127.0.0.1 holt.internal # added by Holt\'s provision.sh"\n'
+                '  "::1 holt.internal # added by Holt\'s provision.sh"\n'
+                ')\n'
+            )
+            result = bash(common(setup) + function(UNINSTALL, "step_hosts") + "step_hosts")
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("refusing to modify symlink", result.stderr)
+            self.assertIn("holt.internal", target.read_text())
+
+
+class ProvisionLocalBrowserDeferTest(unittest.TestCase):
+    def test_defer_flag_enables_local_socket_without_starting_it(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            cfg = tmp / "config.toml"
+            cfg.write_text("[local_browser]\nenabled = true\n")
+            hosts = tmp / "hosts"
+            hosts.write_text("127.0.0.1 localhost\n")
+            port_start = tmp / "port_start"
+            port_start.write_text("1024\n")
+            unit = tmp / "holt-local.socket"
+            local_dir = tmp / "local-browser"
+            script = (
+                "set -euo pipefail\nSTATUS=unchanged\nWARNINGS=()\n"
+                f"SYSTEMD_FILES_DIR={DEPLOY / 'systemd'}\nLOCAL_SOCKET_UNIT={unit}\n"
+                f"HOLT_CONFIG={cfg}\nHOSTS_FILE={hosts}\nLOCAL_BROWSER_DIR={local_dir}\n"
+                f"UNPRIVILEGED_PORT_START={port_start}\n"
+                'LOCAL_BROWSER_HOSTS=("127.0.0.1 holt.internal # added by Holt\'s provision.sh" "::1 holt.internal # added by Holt\'s provision.sh")\n'
+                'die() { echo "die: $*" >&2; exit 1; }\n'
+                'changed() { [[ $STATUS == skipped ]] || STATUS=changed; }\n'
+                'refuse_symlink() { [[ ! -L $1 ]] || die "symlink $1"; }\n'
+                'ensure_file() { cmp -s "$1" "$2" || { cp "$1" "$2"; changed; }; }\n'
+                'ensure_dir() { :; }\nensure_mode() { :; }\napt_install() { :; }\n'
+                'mint_local_browser_certificate() { mkdir "$LOCAL_BROWSER_DIR"; }\n'
+                'exec 3>&1\n'
+                'systemctl() {\n'
+                '  case $1 in\n'
+                '    is-enabled|is-active) return 1 ;;\n'
+                '    *) echo "systemctl $*" >&3 ;;\n'
+                '  esac\n'
+                '}\n'
+                + function(PROVISION, "foreign_local_browser_hosts")
+                + function(PROVISION, "ensure_local_browser_hosts")
+                + function(PROVISION, "remove_local_browser_hosts")
+                + function(PROVISION, "step_local_browser")
+                + "HOLT_LOCAL_SOCKET_START=no step_local_browser\n"
+            )
+            result = bash(script)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = result.stdout.splitlines()
+            self.assertIn("systemctl enable holt-local.socket", lines)
+            self.assertNotIn("systemctl start holt-local.socket", lines)
+            self.assertTrue(local_dir.is_dir())
+            self.assertIn("127.0.0.1 holt.internal # added by Holt's provision.sh", hosts.read_text())
 
 
 class ProvisionLatexTest(unittest.TestCase):

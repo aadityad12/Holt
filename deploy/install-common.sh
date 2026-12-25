@@ -13,8 +13,10 @@ CREDENTIALS_DIR=$HOLT_ETC/credentials
 MARKER=$HOLT_ETC/install.conf
 DATA_DIR=/var/lib/holt
 UNIT_DIR=/etc/systemd/system
-# One install, upgrade or uninstall at a time.
-LOCK_FILE=/run/lock/holt-install.lock
+LOCAL_SOCKET=holt-local.socket
+# One install, upgrade or uninstall at a time. Lives in /run (root-owned 0755),
+# not /run/lock (world-writable 1777).
+LOCK_FILE=/run/holt-install.lock
 # Written by upgrade.sh while it changes things, so an upgrade cut off by a crash
 # or a power cut is rolled back by the next run.
 UPGRADE_STATE=$OPT_DIR/upgrade-state
@@ -115,10 +117,11 @@ free_mb() {
 
 # need_space PATH MB WHAT
 need_space() {
-  local free
-  free=$(free_mb "$1")
+  local free path=$1
+  while [[ ! -e $path ]]; do path=$(dirname "$path"); done
+  free=$(free_mb "$path")
   ((free >= $2)) ||
-    die "$3 needs about $2 MB free on $(df --output=target "$1" 2>/dev/null | tail -n1), and only $free MB are free: make room (df -h shows where) and run this again"
+    die "$3 needs about $2 MB free on $(df --output=target "$path" 2>/dev/null | tail -n1), and only $free MB are free: make room (df -h shows where) and run this again"
 }
 
 # need_network: every host provision.sh downloads from answers
@@ -149,16 +152,45 @@ holt_admin() {
   (cd / && runuser -u holt -- env HOLT_CONFIG="$CONFIG" /usr/bin/node "$app/server/dist/cli.js" "$@")
 }
 
-# start_holt: starts the service and waits until it is ready (Type=notify)
+local_socket_active() {
+  systemctl is-active --quiet "$LOCAL_SOCKET" 2>/dev/null
+}
+
+local_socket_enabled() {
+  systemctl is-enabled --quiet "$LOCAL_SOCKET" 2>/dev/null
+}
+
+# stop_holt: stops holt-local.socket with holt so a connection on port 844
+# cannot start holt again while the app or database is being changed.
+stop_holt() {
+  if [[ -e $UNIT_DIR/$LOCAL_SOCKET ]] || local_socket_active; then
+    systemctl stop "$LOCAL_SOCKET" holt
+  else
+    systemctl stop holt
+  fi
+}
+
+# start_holt [WITH_LOCAL_SOCKET]: starts holt (and holt-local.socket first when 1)
+# and waits until it is ready (Type=notify).
 start_holt() {
+  local with_socket=${1:-0}
   systemctl reset-failed holt >/dev/null 2>&1 || true
+  if ((with_socket)); then
+    if ! systemctl start "$LOCAL_SOCKET" holt; then
+      systemctl stop "$LOCAL_SOCKET" >/dev/null 2>&1 || true
+      journalctl -u holt -n 20 --no-pager -o cat >&2 || true
+      return 1
+    fi
+    return 0
+  fi
   if ! systemctl start holt; then
     journalctl -u holt -n 20 --no-pager -o cat >&2 || true
     return 1
   fi
 }
 
-# run_provision DEPLOY_DIR LATEX OWNER: the release's own provision.sh
+# run_provision DEPLOY_DIR LATEX OWNER: the release's own provision.sh.
+# Local socket activation stays off until the caller starts holt itself.
 run_provision() {
-  HOLT_LATEX=$2 HOLT_OWNER=$3 "$1/provision.sh"
+  HOLT_LATEX=$2 HOLT_OWNER=$3 HOLT_LOCAL_SOCKET_START=no "$1/provision.sh"
 }

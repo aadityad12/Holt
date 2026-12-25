@@ -21,6 +21,8 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 NEW_DIR=$APP_DIR.new
 OLD_DIR=$APP_DIR.old
 FAILED_DIR=$APP_DIR.failed
+# Root-only path for provision.sh output if rollback fails.
+ROLLBACK_LOG=$OPT_DIR/rollback-provision.log
 
 # How far the upgrade got. Each stage is undone by rollback, from the last back.
 #   1 Holt is stopped   2 the database is backed up   3 the new provision.sh ran
@@ -29,6 +31,7 @@ STAGE=0
 BACKUP=''
 OLD_VERSION=''
 NEW_VERSION=''
+LOCAL_SOCKET_ACTIVE=0
 
 usage() {
   echo "usage: sudo deploy/upgrade.sh <holt-<version>-linux-x64.tar.gz>"
@@ -38,7 +41,8 @@ usage() {
 save_state() {
   local tmp
   tmp=$(mktemp "$OPT_DIR/.upgrade-state.XXXXXX")
-  printf 'stage=%s\nbackup=%s\nold=%s\nnew=%s\n' "$STAGE" "$BACKUP" "$OLD_VERSION" "$NEW_VERSION" >"$tmp"
+  printf 'stage=%s\nbackup=%s\nold=%s\nnew=%s\nlocal_socket=%s\n' \
+    "$STAGE" "$BACKUP" "$OLD_VERSION" "$NEW_VERSION" "$LOCAL_SOCKET_ACTIVE" >"$tmp"
   sync "$tmp"
   mv -f "$tmp" "$UPGRADE_STATE"
 }
@@ -53,16 +57,19 @@ load_state() {
   BACKUP=$(sed -n 's/^backup=//p' "$UPGRADE_STATE")
   OLD_VERSION=$(sed -n 's/^old=//p' "$UPGRADE_STATE")
   NEW_VERSION=$(sed -n 's/^new=//p' "$UPGRADE_STATE")
-  [[ $STAGE =~ ^[0-4]$ ]] || die "$UPGRADE_STATE is damaged: see docs/troubleshooting.md, \"An upgrade was cut off\""
+  LOCAL_SOCKET_ACTIVE=$(sed -n 's/^local_socket=//p' "$UPGRADE_STATE")
+  LOCAL_SOCKET_ACTIVE=${LOCAL_SOCKET_ACTIVE:-0}
+  [[ $STAGE =~ ^[0-4]$ && $LOCAL_SOCKET_ACTIVE =~ ^[01]$ ]] ||
+    die "$UPGRADE_STATE is damaged: see docs/troubleshooting.md, \"An upgrade was cut off\""
 }
 
 # Puts back what the stages changed, newest first. Ctrl-C cannot stop it.
 rollback() {
   trap '' INT TERM HUP
-  local ok=1 cli
+  local ok=1 cli bring_socket=0
   echo
   say "rolling back to Holt $OLD_VERSION"
-  systemctl stop holt || ok=0
+  stop_holt || ok=0
   if ((STAGE >= 4)); then
     # The old app is in $OLD_DIR once the first of the two moves happened.
     if [[ -d $OLD_DIR ]]; then
@@ -89,15 +96,27 @@ rollback() {
     fi
   fi
   if ((STAGE >= 3)); then
-    if run_provision "$APP_DIR/deploy" "$(marker_get latex)" "$(marker_get owner)" >/tmp/holt-rollback-provision.log 2>&1; then
+    rm -f -- "$ROLLBACK_LOG"
+    if (
+      umask 077
+      run_provision "$APP_DIR/deploy" "$(marker_get latex)" "$(marker_get owner)" >"$ROLLBACK_LOG" 2>&1
+    ); then
+      rm -f -- "$ROLLBACK_LOG"
       report provision "back to $OLD_VERSION"
     else
       ok=0
-      report provision "FAILED (see /tmp/holt-rollback-provision.log)"
+      report provision "FAILED (see $ROLLBACK_LOG)"
+    fi
+    # An older release's provision.sh may start holt-local.socket anyway; keep it off if it was off.
+    if ((!LOCAL_SOCKET_ACTIVE)) && local_socket_active; then
+      systemctl stop "$LOCAL_SOCKET" >/dev/null 2>&1 || true
     fi
   fi
   rm -rf "$NEW_DIR"
-  if start_holt && holt_admin "$APP_DIR" check >/dev/null 2>&1; then
+  if ((LOCAL_SOCKET_ACTIVE)) && { ((STAGE < 3)) || local_socket_enabled; }; then
+    bring_socket=1
+  fi
+  if start_holt "$bring_socket" && holt_admin "$APP_DIR" check >/dev/null 2>&1; then
     report service "running $OLD_VERSION"
   else
     ok=0
@@ -146,9 +165,11 @@ if [[ -f $UPGRADE_STATE ]]; then
   say "an earlier upgrade from $OLD_VERSION to $NEW_VERSION did not finish"
   if ((STAGE >= 1)); then
     rollback
+  else
+    rm -f "$UPGRADE_STATE"
   fi
-  rm -f "$UPGRADE_STATE"
   rm -rf "$NEW_DIR"
+  [[ ! -f $UPGRADE_STATE ]] || die "fix the problem above, then run this again to finish rolling back"
   die "run this again to upgrade"
 fi
 
@@ -194,14 +215,19 @@ tar -xzf "$TARBALL" -C "$OPT_DIR/.unpack" --no-same-owner
 prepare_app "$OPT_DIR/.unpack/$top"
 mv "$OPT_DIR/.unpack/$top" "$NEW_DIR"
 rmdir "$OPT_DIR/.unpack"
-rm -rf "$FAILED_DIR" "$OLD_DIR"
+rm -rf "$FAILED_DIR" "$OLD_DIR" "$ROLLBACK_LOG"
 report unpack "Holt $NEW_VERSION"
+
+LOCAL_SOCKET_ACTIVE=0
+if local_socket_active; then
+  LOCAL_SOCKET_ACTIVE=1
+fi
 
 trap on_exit EXIT
 trap 'echo; say "stopped"; exit 130' INT TERM HUP
 
 set_stage 1
-systemctl stop holt
+stop_holt
 report stop "Holt $OLD_VERSION"
 
 if [[ -f $DATA_DIR/holt.db ]]; then
@@ -223,7 +249,11 @@ mv "$APP_DIR" "$OLD_DIR"
 mv "$NEW_DIR" "$APP_DIR"
 report app "Holt $NEW_VERSION"
 holt_admin "$APP_DIR" migrate || die "the migrations of $NEW_VERSION failed (see above)"
-start_holt || die "Holt $NEW_VERSION did not start (see above)"
+bring_socket=0
+if ((LOCAL_SOCKET_ACTIVE)) && local_socket_enabled; then
+  bring_socket=1
+fi
+start_holt "$bring_socket" || die "Holt $NEW_VERSION did not start (see above)"
 check=$(holt_admin "$APP_DIR" check 2>&1) || {
   printf '%s\n' "$check" | sed 's/^/  /'
   die "holt-admin check of $NEW_VERSION failed (see above)"

@@ -39,20 +39,50 @@ LOGIN='' OWNER_USER='' ORIGIN='' SCOUT_DATA='' SCOUT_BRANCH='' SCOUT_TOOL=''
 OWNER_SHELL=0 ADOPT=0 LATEX=''
 while (($#)); do
   case $1 in
-  --tailscale-login) LOGIN=${2-} && shift 2 ;;
-  --owner) OWNER_USER=${2-} && shift 2 ;;
-  --origin) ORIGIN=${2-} && shift 2 ;;
+  --tailscale-login)
+    (($# >= 2)) || die "--tailscale-login takes a value"
+    LOGIN=$2
+    shift 2
+    ;;
+  --owner)
+    (($# >= 2)) || die "--owner takes a value"
+    OWNER_USER=$2
+    shift 2
+    ;;
+  --origin)
+    (($# >= 2)) || die "--origin takes a value"
+    ORIGIN=$2
+    shift 2
+    ;;
   --scout)
     (($# >= 4)) || die "--scout takes three values: <data repo> <branch> <tool repo>"
     SCOUT_DATA=$2 SCOUT_BRANCH=$3 SCOUT_TOOL=$4
     shift 4
     ;;
-  --owner-shell) OWNER_SHELL=1 && shift ;;
-  --no-latex) LATEX=no && shift ;;
-  --latex) LATEX=yes && shift ;;
-  --adopt) ADOPT=1 && shift ;;
-  -h | --help) usage && exit 0 ;;
-  *) usage >&2 && die "unknown option: $1" ;;
+  --owner-shell)
+    OWNER_SHELL=1
+    shift
+    ;;
+  --no-latex)
+    LATEX=no
+    shift
+    ;;
+  --latex)
+    LATEX=yes
+    shift
+    ;;
+  --adopt)
+    ADOPT=1
+    shift
+    ;;
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  *)
+    usage >&2 || true
+    die "unknown option: $1"
+    ;;
   esac
 done
 
@@ -181,6 +211,10 @@ step_app() {
     -z $(find "$APP_DIR/arena" -mindepth 1 -print -quit 2>/dev/null) ]] ||
     die "$APP_DIR holds files that are not Holt's: move them away and run this again"
   need_space "$OPT_DIR" 500 "Copying the app"
+  # Keep port 844 from starting holt while the app folder is being replaced.
+  if local_socket_active; then
+    systemctl stop "$LOCAL_SOCKET"
+  fi
   rm -rf "$staging"
   cp -a "$RELEASE_DIR" "$staging"
   prepare_app "$staging"
@@ -377,13 +411,18 @@ step_service() {
     report service "needs you"
     return
   fi
-  local status=unchanged
+  local status=unchanged need_socket=0
+  local_socket_enabled && need_socket=1
   if ! systemctl is-enabled --quiet holt; then
     systemctl enable holt >/dev/null 2>&1
     status=changed
   fi
   if ! systemctl is-active --quiet holt; then
-    start_holt || die "Holt did not start: the lines above say why. Fix it and run this again (docs/troubleshooting.md)"
+    start_holt "$need_socket" || die "Holt did not start: the lines above say why. Fix it and run this again (docs/troubleshooting.md)"
+    status=changed
+  elif ((need_socket)) && ! local_socket_active; then
+    stop_holt
+    start_holt 1 || die "Holt did not restart: see 'journalctl -u holt -n 50' and docs/troubleshooting.md"
     status=changed
   elif ((APP_CHANGED || CONFIG_CHANGED)); then
     systemctl restart holt || die "Holt did not restart: see 'journalctl -u holt -n 50' and docs/troubleshooting.md"
