@@ -34,6 +34,9 @@ UNITS=(holt-backup.timer holt-backup.service holt-oss-scout-update.timer holt-os
   holt-latex.socket holt-latex@.service holt-local.socket holt.service holt-chat.service holt-usage.service
   holt-owner-shell.service holt-tmux.service)
 HOSTS_FILE=/etc/hosts
+BWRAP_APPARMOR_DIR=/etc/apparmor.d
+BWRAP_APPARMOR_PROFILE=$BWRAP_APPARMOR_DIR/holt-bwrap
+APPARMOR_SECURITYFS=/sys/kernel/security/apparmor
 # Exact lines provision.sh adds for local browser access.
 LOCAL_BROWSER_HOSTS=(
   "127.0.0.1 holt.internal # added by Holt's provision.sh"
@@ -129,6 +132,55 @@ EOF
   report hosts "$status"
 }
 
+# Lists non-Holt top-level AppArmor profile files in $BWRAP_APPARMOR_DIR that
+# cover /usr/bin/bwrap (skipping disabled, backup and dpkg files).
+other_bwrap_apparmor_profiles() {
+  local path name
+  [[ -d $BWRAP_APPARMOR_DIR ]] || return 0
+  for path in "$BWRAP_APPARMOR_DIR"/*; do
+    [[ -f $path ]] || continue
+    [[ $path != "$BWRAP_APPARMOR_PROFILE" ]] || continue
+    name=${path##*/}
+    case $name in
+    .* | *~ | *.dpkg-* | *.ucf-* | *.rpmnew | *.rpmsave | *.orig | *.rej | *.bak) continue ;;
+    esac
+    [[ ! -e $BWRAP_APPARMOR_DIR/disable/$name ]] || continue
+    if sed 's/#.*//' "$path" 2>/dev/null | grep -Eq \
+      '^[[:space:]]*(profile[[:space:]]+(bwrap([[:space:]]|\{)|[^[:space:]:][^[:space:]]*[[:space:]]+"?(/usr/bin/bwrap|/\{[^}]*\}bin/bwrap)"?([[:space:]]|\{))|"?(/usr/bin/bwrap|/\{[^}]*\}bin/bwrap)"?([[:space:]]+flags[[:space:]]*=|[[:space:]]*\{))'; then
+      printf '%s\n' "$path"
+    fi
+  done
+}
+
+# Removes only Holt's bwrap AppArmor profile. If another profile covers
+# /usr/bin/bwrap (for example after an Ubuntu upgrade that ships its own),
+# reloads that profile instead of unloading bwrap.
+step_apparmor() {
+  local status=unchanged other path
+  if [[ -L $BWRAP_APPARMOR_PROFILE ]]; then
+    die "refusing to modify symlink: $BWRAP_APPARMOR_PROFILE"
+  fi
+  if [[ -e $BWRAP_APPARMOR_PROFILE ]]; then
+    other=$(other_bwrap_apparmor_profiles)
+    if [[ -n $other ]]; then
+      rm -f -- "$BWRAP_APPARMOR_PROFILE"
+      if command -v apparmor_parser >/dev/null && [[ -w $APPARMOR_SECURITYFS/.load ]]; then
+        while IFS= read -r path; do
+          [[ -n $path ]] || continue
+          apparmor_parser -r "$path" >/dev/null 2>&1 || true
+        done <<<"$other"
+      fi
+    else
+      if command -v apparmor_parser >/dev/null && [[ -w $APPARMOR_SECURITYFS/.remove ]]; then
+        apparmor_parser -R "$BWRAP_APPARMOR_PROFILE" >/dev/null 2>&1 || true
+      fi
+      rm -f -- "$BWRAP_APPARMOR_PROFILE"
+    fi
+    status=changed
+  fi
+  report apparmor "$status"
+}
+
 step_files() {
   local path status=unchanged
   for path in "${FILES[@]}"; do
@@ -199,6 +251,7 @@ trap 'echo; die "stopped. Run the same command again to finish."' INT TERM HUP
 
 step_services
 step_hosts
+step_apparmor
 step_tailscale
 step_files
 if ((PURGE)); then

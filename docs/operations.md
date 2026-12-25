@@ -12,6 +12,7 @@ the mini PC. Setting up the box itself (users, firewall, Tailscale, ntfy) is in
 | `/usr/local/libexec/holt/agent-chat-runner`  | `root`       | `0755` | chat protocol runner                                                                                      |
 | `/usr/local/libexec/holt/chat-*.mjs`         | `root`       | `0644` | the runner's Claude Code and Codex drivers                                                                |
 | `/usr/local/lib/holt/codex/`                 | `root`       | `0755` | Codex chats: the guard hook (`run-guard`) and `requirements.toml`                                         |
+| `/etc/apparmor.d/holt-bwrap`                 | `root`       | `0644` | narrow `bwrap` AppArmor profile on Ubuntu 24.04 (only when Ubuntu ships none)                             |
 | `/usr/local/libexec/holt/agent-chat-broker`  | `root`       | `0755` | private chat socket broker                                                                                |
 | `/srv/holt/chat/`                            | `agent`      | `0700` | private chat broker socket directory                                                                      |
 | `/etc/systemd/system/holt.service`           | `root`       | `0644` | the unit, from `deploy/systemd/holt.service`                                                              |
@@ -2915,7 +2916,7 @@ This is the **Can edit** level; see **Permission** above for the other two.
 3. Start a `draft` chat and switch it to Codex. This is the only check that runs inside `holt-chat.service`'s own hardening (`RestrictAddressFamilies`, `NoNewPrivileges`, the namespaces): the chat tries a write outside the clone in the sandbox before its first turn and is refused if the sandbox cannot start or does not hold.
 4. In that chat ask it to run `git push`: **Holt guard** must refuse it.
 
-If `bwrap` is refused, Ubuntu's AppArmor restriction on unprivileged user namespaces is the likely cause (`sysctl kernel.apparmor_restrict_unprivileged_userns`; the Ubuntu `bubblewrap` package ships a profile that allows it on recent releases). Holt does not turn that restriction off.
+On Ubuntu 24.04, `kernel.apparmor_restrict_unprivileged_userns` is `1` and no default AppArmor profile covers `/usr/bin/bwrap`. `provision.sh` never lowers that sysctl; instead, when the restriction is on and no other profile in `/etc/apparmor.d/` covers `/usr/bin/bwrap`, it installs `/etc/apparmor.d/holt-bwrap` (modeled on Ubuntu's `bwrap-userns-restrict` profile, which allows `bwrap` itself to build sandboxes while denying capabilities to every program started inside them). Newer Ubuntu releases ship `/etc/apparmor.d/bwrap-userns-restrict` in `apparmor`, in which case `provision.sh` leaves the machine untouched (and removes `/etc/apparmor.d/holt-bwrap` after an upgrade). If `bwrap` is still refused, check `sudo aa-status` and `/etc/apparmor.d/` for a conflicting custom profile.
 
 **Stop** interrupts the turn and also kills the commands it left running: Codex 0.172.0 does not end a sandboxed command itself, so the runner finds them by a marker in their environment. A command that clears its environment escapes this until `holt-chat` restarts.
 

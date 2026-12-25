@@ -1,0 +1,49 @@
+# Narrow AppArmor profile for /usr/bin/bwrap on Ubuntu 24.04, modeled on
+# Ubuntu's bwrap-userns-restrict profile (apparmor-profiles extra-profiles on
+# 24.04; enabled by default in apparmor on 25.04+). Managed by Holt's
+# deploy/provision.sh and removed by deploy/uninstall.sh.
+#
+# Allows /usr/bin/bwrap to create unprivileged user namespaces while stacking
+# unpriv_bwrap (audit deny capability) onto every program started inside the
+# sandbox, so no child can exercise capabilities or use bwrap to bypass
+# kernel.apparmor_restrict_unprivileged_userns=1.
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+  allow pix /** -> &bwrap//&unpriv_bwrap,
+}
+
+profile unpriv_bwrap flags=(attach_disconnected,mediate_deleted) {
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+
+  allow pix /** -> &unpriv_bwrap,
+
+  audit deny capability,
+}

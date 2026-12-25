@@ -16,9 +16,9 @@ issues for you, is optional, and needs its own data repository if you want it
   same tailnet. In the [Tailscale admin page](https://login.tailscale.com/admin/dns),
   turn on **MagicDNS** and **HTTPS Certificates**.
 - A **Claude** or **ChatGPT** subscription, for the agents. On Ubuntu 24.04,
-  ChatGPT (Codex) chats and Arena runs are refused until you allow the sandbox
-  they need; see [troubleshooting.md](troubleshooting.md#verify-boundarysh-on-a-new-machine).
-  Claude chats work without it.
+  the installer adds a narrow AppArmor profile for `/usr/bin/bwrap` when Ubuntu
+  does not ship one, so ChatGPT (Codex) chats and Arena runs work while keeping
+  Ubuntu's system-wide user-namespace restriction on.
 - A keyboard and screen on the machine, or an SSH session over Tailscale. The
   firewall closes every other way in, so an SSH session over your home network
   stops working for new connections once Tailscale is up.
@@ -186,7 +186,9 @@ when you run [upgrade.sh](upgrade.md).
 sudo /opt/holt/app/deploy/uninstall.sh
 ```
 
-This stops and removes Holt's services and programs. It keeps the database and
+This stops and removes Holt's services, programs, and any AppArmor profile
+Holt added for `/usr/bin/bwrap` (`/etc/apparmor.d/holt-bwrap`, leaving any
+profile shipped by Ubuntu or added by you alone). It keeps the database and
 its backups, the config and tokens, the agent's logins and clones, and the
 users, so running `install.sh` of the same release or a newer one puts Holt
 back as it was.
@@ -211,7 +213,7 @@ backup and a restore, uninstall and a reinstall that kept the data, local
 certificate and signed-in devices, a `--purge` that left no Holt unit, file or
 `/etc/hosts` line, and `verify-boundary.sh`. Tailscale cannot log in there, so
 the steps after its login were checked against a stand-in for its local API (as
-the server's tests use), and not against a real tailnet; the five
+the server's tests use), and not against a real tailnet; the three
 `verify-boundary.sh` checks that need a real tailnet (`ufw`, `tailscale serve`,
-and the tailnet HTTPS probe) or unprivileged user namespaces (`bwrap` and Arena
-namespaces under Ubuntu 24.04's default AppArmor restriction) failed as expected.
+and the tailnet HTTPS probe) failed as expected, while the `bwrap` and Arena
+namespace checks passed with `kernel.apparmor_restrict_unprivileged_userns = 1`.

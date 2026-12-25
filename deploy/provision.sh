@@ -54,6 +54,12 @@ MANAGED_SETTINGS_FILE=$MANAGED_SETTINGS_DIR/50-holt-guard.json
 # holt-chat.service sees this directory as /etc/codex.
 CODEX_CHAT_DIR=/usr/local/lib/holt/codex
 CODEX_SYSTEM_DIR=/etc/codex
+# Narrow AppArmor profile for /usr/bin/bwrap on Ubuntu 24.04 when unprivileged
+# user namespaces are restricted and no system profile covers bwrap yet.
+BWRAP_APPARMOR_DIR=/etc/apparmor.d
+BWRAP_APPARMOR_PROFILE=$BWRAP_APPARMOR_DIR/holt-bwrap
+BWRAP_USERNS_SYSCTL=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+APPARMOR_SECURITYFS=/sys/kernel/security/apparmor
 # The hook that tells Holt, over /run/holt/agent.sock, what an agent session is doing.
 HOLT_HOOK=/usr/local/libexec/holt/holt-hook
 
@@ -694,6 +700,73 @@ step_firewall() {
   fi
 }
 
+# Lists non-Holt top-level AppArmor profile files in $BWRAP_APPARMOR_DIR that
+# cover /usr/bin/bwrap (skipping disabled, backup and dpkg files).
+other_bwrap_apparmor_profiles() {
+  local path name
+  [[ -d $BWRAP_APPARMOR_DIR ]] || return 0
+  for path in "$BWRAP_APPARMOR_DIR"/*; do
+    [[ -f $path ]] || continue
+    [[ $path != "$BWRAP_APPARMOR_PROFILE" ]] || continue
+    name=${path##*/}
+    case $name in
+    .* | *~ | *.dpkg-* | *.ucf-* | *.rpmnew | *.rpmsave | *.orig | *.rej | *.bak) continue ;;
+    esac
+    [[ ! -e $BWRAP_APPARMOR_DIR/disable/$name ]] || continue
+    if sed 's/#.*//' "$path" 2>/dev/null | grep -Eq \
+      '^[[:space:]]*(profile[[:space:]]+(bwrap([[:space:]]|\{)|[^[:space:]:][^[:space:]]*[[:space:]]+"?(/usr/bin/bwrap|/\{[^}]*\}bin/bwrap)"?([[:space:]]|\{))|"?(/usr/bin/bwrap|/\{[^}]*\}bin/bwrap)"?([[:space:]]+flags[[:space:]]*=|[[:space:]]*\{))'; then
+      printf '%s\n' "$path"
+    fi
+  done
+}
+
+# Installs a narrow AppArmor profile for /usr/bin/bwrap when Ubuntu restricts
+# unprivileged user namespaces and no other profile covers bwrap. Never changes
+# the sysctl; leaves machines that already ship a bwrap profile untouched, and
+# retires Holt's file if an Ubuntu upgrade later brings its own.
+step_bwrap_apparmor() {
+  refuse_symlink "$BWRAP_APPARMOR_PROFILE"
+  local other path
+  other=$(other_bwrap_apparmor_profiles)
+  if [[ -n $other ]]; then
+    if [[ -e $BWRAP_APPARMOR_PROFILE ]]; then
+      rm -f -- "$BWRAP_APPARMOR_PROFILE"
+      if command -v apparmor_parser >/dev/null && [[ -w $APPARMOR_SECURITYFS/.load ]]; then
+        while IFS= read -r path; do
+          [[ -n $path ]] || continue
+          apparmor_parser -r "$path"
+        done <<<"$other"
+      fi
+      changed
+    fi
+    return
+  fi
+
+  [[ -r $BWRAP_USERNS_SYSCTL && $(<"$BWRAP_USERNS_SYSCTL") == 1 ]] || return 0
+  [[ -d $BWRAP_APPARMOR_DIR && -r $APPARMOR_SECURITYFS/profiles ]] || return 0
+  command -v apparmor_parser >/dev/null || return 0
+
+  # If something else already allows bwrap to make a sandbox, leave the host alone.
+  if [[ ! -e $BWRAP_APPARMOR_PROFILE ]] &&
+    runuser -u agent -- /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true >/dev/null 2>&1; then
+    return
+  fi
+
+  local before=$STATUS profile_changed
+  STATUS=unchanged
+  ensure_file "$FILES_DIR/holt-bwrap.apparmor" "$BWRAP_APPARMOR_PROFILE" root root 0644
+  profile_changed=$STATUS
+  STATUS=$before
+  [[ $profile_changed == changed ]] && changed
+
+  if [[ $profile_changed == changed ]] ||
+    ! grep -qx 'bwrap (enforce)' "$APPARMOR_SECURITYFS/profiles" ||
+    ! grep -qx 'unpriv_bwrap (enforce)' "$APPARMOR_SECURITYFS/profiles"; then
+    apparmor_parser -r -W "$BWRAP_APPARMOR_PROFILE"
+    changed
+  fi
+}
+
 step_bridge() {
   ensure_dir /usr/local/libexec/holt root root 755
   ensure_file "$FILES_DIR/agentctl" /usr/local/libexec/holt/agentctl root root 0755
@@ -747,10 +820,11 @@ step_codex_chat() {
   refuse_symlink "$CODEX_SYSTEM_DIR"
   # Only made when missing: what an owner keeps there is left as it is.
   [[ -d $CODEX_SYSTEM_DIR ]] || ensure_dir "$CODEX_SYSTEM_DIR" root root 755
-  # Codex's sandbox. Ubuntu may forbid unprivileged user namespaces (AppArmor); that is
-  # not turned off from here, and a chat refuses to start without the sandbox.
+  # Codex and Arena sandboxes. step_bwrap_apparmor installs a narrow AppArmor
+  # profile on Ubuntu 24.04 when needed; the sysctl is never turned off, and
+  # chats and Arena runs refuse to start without the sandbox.
   if ! runuser -u agent -- /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true >/dev/null 2>&1; then
-    WARNINGS+=("bwrap cannot make a sandbox for agent, so Codex chats will be refused: see docs/operations.md, 'Codex chats'")
+    WARNINGS+=("bwrap cannot make a sandbox for agent, so Codex chats and Arena runs will be refused: see docs/operations.md, 'Codex chats'")
   fi
 }
 
@@ -1616,6 +1690,7 @@ step users step_users
 step folders step_folders
 step tailscale step_tailscale
 step firewall step_firewall
+step bwrap-apparmor step_bwrap_apparmor
 step agentctl-bridge step_bridge
 step codex-chat step_codex_chat
 step workspaces step_workspaces
