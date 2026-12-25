@@ -15,6 +15,27 @@ The first use is open source work: Holt takes a pick from [oss-scout](https://gi
 - **Inbox.** Save a thought or a link, get a short summary and a suggestion, and start a chat from it with one tap.
 - **Audit log.** Every decision, append-only.
 
+## Try the demo
+
+Run Holt locally with made-up data, with no provider login, no Tailscale and no `sudo`:
+
+```bash
+pnpm install
+pnpm demo
+```
+
+It builds the web app, starts Holt on `127.0.0.1` in a temporary folder, and prints one link to open in your browser. Nothing it does leaves your computer, every model answer is scripted, and Ctrl+C stops it and removes its data. See [docs/demo.md](docs/demo.md) to edit the sample data, regenerate the screenshots (`pnpm demo:screenshots`), or read the video shot list.
+
+![Chat with a working agent in the demo](docs/screenshots/chat-working-light.png)
+
+![Changes view beside a chat in the demo](docs/screenshots/changes-light.png)
+
+![OSS Scout picks and briefing in the demo](docs/screenshots/picks-light.png)
+
+![Usage cost and token breakdown in the demo](docs/screenshots/usage-light.png)
+
+![Applier role tracker in the demo](docs/screenshots/applier-light.png)
+
 ## What is planned
 
 - **First public release (v0.1):** Applier's role tracker with a fit score ([#120](https://github.com/aadityad12/Holt/issues/120)) and LaTeX resumes ([#121](https://github.com/aadityad12/Holt/issues/121)), a demo on made-up data ([#122](https://github.com/aadityad12/Holt/issues/122)), and an install other people can follow ([#31](https://github.com/aadityad12/Holt/issues/31)).

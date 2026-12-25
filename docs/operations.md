@@ -2601,6 +2601,13 @@ It has no effect when `NODE_ENV=production`.
 and needs `CREDENTIALS_DIRECTORY` pointing at a directory that holds the
 credential files.
 
+### The demo
+
+`pnpm demo` runs Holt with made-up data on `127.0.0.1`, for screenshots and for
+a look before installing ([demo.md](demo.md)). It is not part of a release, no
+install starts it, and nothing in `config.toml` or the environment of an install
+turns it on.
+
 ## systemd hardening
 
 The unit sets `User=holt`, `UMask=0077`, `ProtectSystem=strict`,

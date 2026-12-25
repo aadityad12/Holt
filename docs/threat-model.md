@@ -175,6 +175,17 @@ the session's label, and audits counts only (`server/tests/usage-push.test.ts`,
 `server/tests/usage-push-client.test.ts`). The session secret is never on a
 command line, in the state file or in output (`deploy/tests/test_usage_push.py`).
 
+The demo (`pnpm demo`, [demo.md](demo.md)) is a separate entry point in `demo/`,
+outside what a release packs or an install starts. It runs Holt's own server
+with made-up data in a new temporary folder, on `127.0.0.1` and one port, and
+replaces only what leaves the machine or starts a process. Its identity check
+lets every caller through, so its listener stands in for Tailscale: it refuses
+any `Host` but its own `127.0.0.1:<port>` (DNS rebinding), drops
+`X-Forwarded-For`, and Holt's own Origin and cookie rules then run unchanged.
+It refuses to start as `root`, `holt` or `agent`. Nothing in the server knows of
+it: the server has no demo setting, variable or flag (`demo/tests/release.test.ts`,
+`demo/tests/demo.test.ts`, `demo/e2e/demo.spec.ts`).
+
 Subscription limits use the same broker and owner API boundary. Manual readings,
 plan prices and threshold edits are audited. Limits are reported without access
 to the provider login. Phone alerts send the provider, window, percentage and
