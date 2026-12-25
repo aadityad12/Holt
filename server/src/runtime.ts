@@ -47,7 +47,7 @@ import { migrate } from "./migrate.js";
 import { notifyReady, type ExecFn } from "./notify.js";
 import { createLimitAlerts } from "./limits/alerts.js";
 import { NtfyNotifier } from "./notify/ntfy.js";
-import { ChatWork, endedNote, visibleWork, type WorkSpawn, type WorkStopFn } from "./chat/work.js";
+import { ChatWork, endedNote, type WorkSpawn, type WorkStopFn } from "./chat/work.js";
 import { OwnerShellChecks } from "./owner-shell/checks.js";
 import { OwnerShellHub } from "./owner-shell/hub.js";
 import { readPublishBase } from "./publish/briefing.js";
@@ -626,6 +626,7 @@ export async function startServer(
     const chatWork = new ChatWork({
       db,
       isChat: (id) => sessions.get(id)?.kind === "chat",
+      turnStartedAt: (id) => chat.turnStartedAt(id),
       onEnded: (ended) => {
         try {
           chat.note(ended.sessionId, endedNote(ended, Date.now()));
@@ -671,7 +672,7 @@ export async function startServer(
       },
       work: {
         list: (id) => chatWork.list(id),
-        visible: (id) => visibleWork(chatWork.list(id), chat.turnStartedAt(id)),
+        visible: (id) => chatWork.visible(id),
         stop: (id, workId) => chatWork.stop(id, workId),
       },
       onFinished: (session) => {

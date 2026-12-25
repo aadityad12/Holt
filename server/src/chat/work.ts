@@ -147,6 +147,8 @@ export interface ChatWorkOptions {
   db: Db;
   /** A chat session Holt knows: work filed under anything else is not shown. */
   isChat: (sessionId: string) => boolean;
+  /** When the turn running in a chat began, or undefined between turns. */
+  turnStartedAt?: (sessionId: string) => number | undefined;
   onEnded: (ended: EndedWork) => void;
   spawn?: WorkSpawn;
   stop?: WorkStopFn;
@@ -167,6 +169,8 @@ interface Row {
 export class ChatWork {
   /** By chat, then by id. Until the broker answers, what was kept, marked unchecked. */
   private readonly items = new Map<string, Map<string, ChatWorkDto>>();
+  /** Entries seen outside their starting turn: only those get an ended note and alert. */
+  private readonly shown = new Set<string>();
   private readonly stopping = new Set<string>();
   private child: ChildProcess | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -196,6 +200,7 @@ export class ChatWork {
         progress: null,
         checked: false,
       });
+      this.shown.add(`${row.session_id} ${row.work_id}`);
     }
     return this.items;
   }
@@ -203,6 +208,13 @@ export class ChatWork {
   /** What runs in a chat, oldest first. */
   list(sessionId: string): ChatWorkDto[] {
     return [...(this.loaded().get(sessionId)?.values() ?? [])];
+  }
+
+  /** What the owner sees in a chat: hides work started during the turn that still runs. */
+  visible(sessionId: string): ChatWorkDto[] {
+    const items = visibleWork(this.list(sessionId), this.options.turnStartedAt?.(sessionId));
+    for (const item of items) this.shown.add(`${sessionId} ${item.id}`);
+    return items;
   }
 
   has(sessionId: string): boolean {
@@ -306,6 +318,7 @@ export class ChatWork {
     const next = new Map<string, Map<string, ChatWorkDto>>();
     for (const [sessionId, raw] of snapshot) {
       if (!this.options.isChat(sessionId)) continue;
+      const turnStartedAt = this.options.turnStartedAt?.(sessionId);
       const items = new Map<string, ChatWorkDto>();
       for (const item of raw) {
         const before = this.items.get(sessionId)?.get(item.id);
@@ -320,6 +333,12 @@ export class ChatWork {
           progress: progressOf(shown),
           checked: true,
         };
+        if (
+          turnStartedAt === undefined ||
+          Date.parse(dto.started_at) < turnStartedAt - TURN_SLACK_MS
+        ) {
+          this.shown.add(`${sessionId} ${dto.id}`);
+        }
         keep.run(sessionId, dto.id, dto.command, dto.started_at);
         items.set(dto.id, dto);
       }
@@ -332,12 +351,16 @@ export class ChatWork {
         if (next.get(sessionId)?.has(id) === true) continue;
         forget.run(sessionId, id);
         const key = `${sessionId} ${id}`;
+        const stopped = this.stopping.delete(key);
+        const wasShown = this.shown.delete(key);
+        // A command that started and finished within one running turn was never left running.
+        if (watched && !stopped && !wasShown) continue;
         ended.push({
           sessionId,
           command: item.command,
           started_at: item.started_at,
           watched,
-          stopped: this.stopping.delete(key),
+          stopped,
         });
       }
     }

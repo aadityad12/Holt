@@ -138,6 +138,24 @@ class WorkTest(unittest.TestCase):
         wait_until(lambda: len([p for p, i in broker.scan_processes().items() if i[1] == proc.pid]) >= 3)
         self.assertEqual(self.look(), {})
 
+    def test_wrapped_cli_is_plumbing_and_its_detached_child_is_still_found(self):
+        proc = self.runner()
+        self.tracker.runners.add(proc.pid)
+        # Runner -> wrapper -> CLI (all in runner's group, pipes) -> detached child in its own group.
+        started = self.tmp / "detached.pid"
+        log = self.tmp / "wrapped.log"
+        self.run_in(
+            proc,
+            f"sh -c 'setsid sh -c \"echo [2/9] ok; sleep 30\" > {shlex.quote(str(log))} 2>&1 & "
+            f"echo $! > {shlex.quote(str(started))}; sleep 30'",
+        )
+        pid = int(wait_until(lambda: started.exists() and started.read_text().strip()))
+        self.groups.append(pid)
+        item = wait_until(lambda: (e := self.entry(CHAT, pid)) and e["line"] and e)
+        self.assertEqual(item["line"], "[2/9] ok")
+        # Only the detached build appears, never the runner, wrapper or CLI.
+        self.assertEqual([entry["id"] for entry in self.look()[CHAT]], [item["id"]])
+
     def test_a_background_task_in_the_runner_group_counts_when_it_writes_to_a_file(self):
         proc = self.runner()
         self.tracker.runners.add(proc.pid)
@@ -191,6 +209,11 @@ class WorkTest(unittest.TestCase):
         self.assertIsNone(broker.latest_line(proc.pid))
         log.write_bytes(b"z" * 900 + b"\n")
         self.assertEqual(broker.latest_line(proc.pid), "z" * broker.WORK_LINE_MAX)
+        # Long carriage-return redraws with no newline at all still keep the last drawn line.
+        redraws = b"".join(f"\r\x1b[32m[{i}/289]\x1b[0m step {i}".encode() for i in range(1, 300))
+        self.assertGreater(len(redraws), broker.WORK_TAIL_BYTES)
+        log.write_bytes(redraws)
+        self.assertEqual(broker.latest_line(proc.pid), "[299/289] step 299")
 
     def test_stop_ends_the_entry_and_what_it_started_only(self):
         proc = self.runner()
@@ -354,6 +377,11 @@ class BrokerWorkTest(unittest.TestCase):
         # A second watcher (Holt after a restart) is told at once.
         _, again = self.connect({"work": "watch"})
         self.assertEqual([i["id"] for i in json.loads(again.readline())["chats"][CHAT]], [work_id])
+        # A brand-new tracker with work already running also reports it on the very first line.
+        fresh = broker.WorkTracker()
+        with patch.object(broker, "work", fresh):
+            _, initial = self.connect({"work": "watch"})
+            self.assertEqual([i["id"] for i in json.loads(initial.readline())["chats"][CHAT]], [work_id])
         (self.tmp / "stop").touch()
         wait_until(lambda: next_chats() == {})
         # Nothing runs any more: the broker stops looking until a runner starts.

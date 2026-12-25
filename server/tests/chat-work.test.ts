@@ -58,13 +58,18 @@ const item = (pid: number, extra: Record<string, unknown> = {}) => ({
 /** Lets the relay's stream deliver what was written. */
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(db: Db = migrated(), stop?: WorkStopFn) {
+function setup(
+  db: Db = migrated(),
+  stop?: WorkStopFn,
+  turnStartedAt?: (sessionId: string) => number | undefined,
+) {
   const relays: FakeRelay[] = [];
   const spawned: (readonly string[])[] = [];
   const ended: EndedWork[] = [];
   const work = new ChatWork({
     db,
     isChat: (id) => id === CHAT || id === OTHER,
+    ...(turnStartedAt === undefined ? {} : { turnStartedAt }),
     onEnded: (end) => ended.push(end),
     spawn: (file, args) => {
       spawned.push([file, ...args]);
@@ -210,6 +215,29 @@ describe("when work ends, and across restarts", () => {
     const note = endedNote(ended[0]!, STARTED * 1000 + 42 * 60_000);
     expect(note).toBe('"make release" ended after 42 min');
     expect(note).not.toMatch(/succe|finished|passed|fail/i);
+  });
+
+  it("does not note or alert for a command that started and ended within one turn", async () => {
+    let turnAt: number | undefined = STARTED * 1000;
+    const { work, relay, ended } = setup(migrated(), undefined, () => turnAt);
+    work.start();
+    // Started during the active turn and gone before the turn finishes: never left running.
+    relay().send({ [CHAT]: [item(41, { started: STARTED + 1 })] });
+    await flush();
+    expect(work.visible(CHAT)).toEqual([]);
+    relay().send({});
+    await flush();
+    expect(ended).toEqual([]);
+    // Now a detached build outlives the turn, and finishes during a later turn: noted.
+    relay().send({ [CHAT]: [item(42, { started: STARTED + 2 })] });
+    await flush();
+    turnAt = undefined;
+    expect(work.visible(CHAT).map((entry) => entry.id)).toEqual(["42-420"]);
+    turnAt = (STARTED + 60) * 1000;
+    relay().send({});
+    await flush();
+    expect(ended).toEqual([expect.objectContaining({ sessionId: CHAT, watched: true })]);
+    work.close();
   });
 
   it("keeps showing work across a restart of Holt, unchecked until the broker answers", async () => {
