@@ -155,6 +155,8 @@ export const chatEventSchema = z.discriminatedUnion("type", [
     command: z.string().optional(),
     file_path: z.string().optional(),
     diff: z.string().optional(),
+    /** The chat is at Can edit and Full access would run this without asking. */
+    full_runs: z.boolean().optional(),
     approval_id: z.string().max(200).optional(),
   }),
   z.strictObject({ type: z.literal("status"), state: z.string().max(40) }),

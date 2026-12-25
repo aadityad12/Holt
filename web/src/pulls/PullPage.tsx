@@ -19,6 +19,7 @@ import { CodeLines } from "../changes/Changes.js";
 import { diffLines, type ChangeLine } from "../changes/lines.js";
 import { LoadError } from "../components/LoadError.js";
 import { SafeMarkdown } from "../components/SafeMarkdown.js";
+import { useReturn } from "../phone.js";
 import { relativeTime } from "../relative-time.js";
 import { turnLabel } from "./PullLists.js";
 import "./pulls.css";
@@ -27,6 +28,7 @@ import "./pulls.css";
 const REREAD_MS = 120_000;
 /** Of the lines a comment was written about, when they are not in the pull request any more. */
 const HUNK_LINES = 8;
+const SENT = "/picks/sent";
 
 const VERDICT = {
   approved: "approved it",
@@ -407,7 +409,7 @@ function PullView({
               async () => {
                 await postPullUnfollow(pull.key);
                 onChanged();
-                if (here.current) navigate("/picks/sent");
+                if (here.current) navigate(SENT);
               },
               "It could not be taken off the list.",
             )
@@ -475,10 +477,20 @@ function PullView({
 export function PullPage(props: { onChanged: () => void; onUnauthorized: () => void }) {
   const { owner = "", repo = "", number = "" } = useParams();
   const key = `${owner}/${repo}#${number}`;
+  const leave = useReturn(SENT);
   return (
     <section className="pull-page">
       <p className="pull-back">
-        <Link to="/picks/sent">All sent pull requests</Link>
+        <Link
+          to={SENT}
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+            event.preventDefault();
+            leave();
+          }}
+        >
+          All sent pull requests
+        </Link>
       </p>
       {/* A page of its own for each: nothing carries over. */}
       <PullView key={key} pullKey={key} {...props} />

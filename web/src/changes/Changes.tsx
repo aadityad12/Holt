@@ -19,6 +19,8 @@ import {
 import { flushSync } from "react-dom";
 import { Link, useLocation } from "react-router-dom";
 import { ApiResponseError, apiRequest } from "../api.js";
+import { BackIcon } from "../components/icons.js";
+import { usePhone, useReturn } from "../phone.js";
 import { renderPiece, useColours } from "./code.js";
 import { diffLines, wholeLines, type ChangeLine } from "./lines.js";
 import { createQueue } from "./queue.js";
@@ -408,6 +410,8 @@ export function ChangesPanel({
   const storageKey = `holt:changes:read:${id}`;
   const [marks, setMarks] = useState(() => readMarks(storageKey));
   const { files, error, loading, scope, setScope, reload } = changes;
+  const phone = usePhone();
+  const leave = useReturn(changes.to);
   const back = useRef<HTMLAnchorElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState<ReadonlySet<string> | null>(null);
@@ -507,6 +511,49 @@ export function ChangesPanel({
     }
   }, [marks, storageKey]);
 
+  const compare = (
+    <select
+      aria-label="Compare changes"
+      value={scope}
+      onChange={(event) =>
+        setScope(event.target.value === "everything" ? "everything" : "uncommitted")
+      }
+    >
+      <option value="everything">Everything</option>
+      <option value="uncommitted">Not committed yet</option>
+    </select>
+  );
+  const toolbar = (
+    <div className="changes-toolbar">
+      {phone ? null : compare}
+      <button type="button" onClick={reload} disabled={loading}>
+        Refresh
+      </button>
+      {files === null || files.length === 0 ? null : (
+        <div className="changes-steps">
+          {phone && open?.size !== 0 ? null : (
+            <button type="button" onClick={() => setAll(true)}>
+              Expand all
+            </button>
+          )}
+          {phone && open?.size === 0 ? null : (
+            <button type="button" onClick={() => setAll(false)}>
+              Collapse all
+            </button>
+          )}
+          <button type="button" onClick={() => step(-1)} title="Previous file (k)">
+            <span aria-hidden="true">↑</span>
+            <span className="changes-sr"> Previous file</span>
+          </button>
+          <button type="button" onClick={() => step(1)} title="Next file (j)">
+            <span aria-hidden="true">↓</span>
+            <span className="changes-sr"> Next file</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <section className="changes-panel" aria-labelledby="changes-heading">
       <header className="changes-header">
@@ -523,43 +570,21 @@ export function ChangesPanel({
             · {files.filter((file) => marks[file.id] === file.version).length} read
           </p>
         )}
-        <Link to={changes.to} ref={back}>
-          Back to chat
-        </Link>
-      </header>
-      <div className="changes-toolbar">
-        <select
-          aria-label="Compare changes"
-          value={scope}
-          onChange={(event) =>
-            setScope(event.target.value === "everything" ? "everything" : "uncommitted")
-          }
+        <Link
+          to={changes.to}
+          ref={back}
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+            event.preventDefault();
+            leave();
+          }}
+          aria-label="Back to chat"
         >
-          <option value="everything">Everything</option>
-          <option value="uncommitted">Not committed yet</option>
-        </select>
-        <button type="button" onClick={reload} disabled={loading}>
-          Refresh
-        </button>
-        {files === null || files.length === 0 ? null : (
-          <div className="changes-steps">
-            <button type="button" onClick={() => setAll(true)}>
-              Expand all
-            </button>
-            <button type="button" onClick={() => setAll(false)}>
-              Collapse all
-            </button>
-            <button type="button" onClick={() => step(-1)} title="Previous file (k)">
-              <span aria-hidden="true">↑</span>
-              <span className="changes-sr"> Previous file</span>
-            </button>
-            <button type="button" onClick={() => step(1)} title="Next file (j)">
-              <span aria-hidden="true">↓</span>
-              <span className="changes-sr"> Next file</span>
-            </button>
-          </div>
-        )}
-      </div>
+          {phone ? <BackIcon /> : "Back to chat"}
+        </Link>
+        {phone ? compare : null}
+      </header>
+      {phone ? null : toolbar}
       <div className="changes-scroll" ref={scroller} aria-busy={loading}>
         {error === "" ? null : (
           <p className="changes-message" role="alert">
@@ -604,6 +629,7 @@ export function ChangesPanel({
           </>
         )}
       </div>
+      {phone ? toolbar : null}
     </section>
   );
 }

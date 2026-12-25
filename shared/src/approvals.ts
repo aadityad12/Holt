@@ -56,6 +56,8 @@ export const approvalSchema = z.strictObject({
    * approved, because the owner would be approving text they cannot read.
    */
   truncated: z.boolean().optional(),
+  /** Full access would not ask about this: the card offers "Allow and stop asking". */
+  full_runs: z.boolean().optional(),
   status: approvalStatusSchema,
   /** The owner's note of a denial, or why a request expired. */
   decision_message: z.string().nullable(),
@@ -72,9 +74,13 @@ export const approvalsResponseSchema = z.strictObject({ approvals: z.array(appro
 export type ApprovalsResponse = z.infer<typeof approvalsResponseSchema>;
 
 /** `POST /api/approvals/:id`. `sessionId`, when sent, must be the session the request belongs to. */
-export const decideApprovalRequestSchema = z.strictObject({
-  decision: z.enum(["approve", "deny"]),
-  message: z.string().max(APPROVAL_MESSAGE_MAX_CHARS).optional(),
-  sessionId: z.string().optional(),
-});
+export const decideApprovalRequestSchema = z
+  .strictObject({
+    decision: z.enum(["approve", "deny"]),
+    message: z.string().max(APPROVAL_MESSAGE_MAX_CHARS).optional(),
+    sessionId: z.string().optional(),
+    /** With an approval: the chat also goes to Full access. */
+    stop_asking: z.literal(true).optional(),
+  })
+  .refine((body) => body.stop_asking === undefined || body.decision === "approve");
 export type DecideApprovalRequest = z.infer<typeof decideApprovalRequestSchema>;

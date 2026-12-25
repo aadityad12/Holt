@@ -4,8 +4,6 @@
  * Installed root-owned beside the runner; Node's built-ins only.
  */
 import { spawn } from "node:child_process";
-import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
 
 export const MODES = ["draft", "pair", "own"];
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -105,6 +103,21 @@ export function validateChoice(choice, requireModel = false) {
 export const cap = (text) => (text.length > CAP ? `${text.slice(0, CAP)}…` : text);
 export const plain = (value) => (typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
 
+/** One diff text of a patch's changes, as the chat and the approval card show it. */
+export function diffOfChanges(changes) {
+  const parts = changes.map((change) => {
+    const path = plain(change?.path);
+    const body = plain(change?.diff ?? "").replace(/\n$/, "");
+    const kind = change?.kind?.type;
+    const marked = (mark) => body.split("\n").map((line) => mark + line);
+    if (kind === "add") return ["--- /dev/null", `+++ ${path}`, ...marked("+")].join("\n");
+    if (kind === "delete") return [`--- ${path}`, "+++ /dev/null", ...marked("-")].join("\n");
+    const moved = change?.kind?.move_path;
+    return [`--- ${path}`, `+++ ${moved ?? path}`, body].join("\n");
+  });
+  return cap(parts.join("\n"));
+}
+
 /** One short line of plain text from the stderr tail; a cut start loses its partial first word. */
 export const compactTail = (text, cut = false) =>
   (cut ? text.replace(/^\S+/, "") : text)
@@ -127,8 +140,8 @@ export function stderrTail(stream) {
 
 /**
  * The permission levels of a chat (docs/threat-model.md, section 6), the strictest first.
- * `edit` is what a chat could do before there were levels. No level turns off the guard, the
- * sandbox or the ask for what leaves this server.
+ * `full` asks only about what is really the owner's to decide (`callReason`). No level turns off
+ * the guard, the sandbox or the ask for what leaves this server.
  */
 export const LEVELS = ["read", "edit", "full"];
 
@@ -176,15 +189,36 @@ export function askGuard(guard, event) {
   });
 }
 
+/** A shell of a script: the script itself, or one that `( )` or `$( )` opened inside it. */
+/** @typedef {{ up?: Shell }} Shell */
+/**
+ * One simple command. `targets` are all files of its redirects and `writes` the ones it writes;
+ * `end` is what stands after it (`&&`, `|`, `;` …). A variable in a word is always `${name}`, and
+ * what a `$( )` prints is `$()`.
+ * @typedef {{ words: string[]; targets: string[]; writes: string[]; vars: string[]; heredoc: boolean; end: string; shell: Shell }} Command
+ */
+
+/** What a command inside a `$( )` surely prints, when that is known: a place to work in. */
+export function printed(command) {
+  if (command === "pwd" || command === "git rev-parse --show-toplevel") return "${PWD}";
+  const temporary = /^mktemp(?: -[dqu]*t [\w.-]+| -[dqu]+| \/(?:var\/)?tmp\/[\w.-]+)*$/.test(
+    command,
+  );
+  return temporary ? "/tmp/mktemp" : undefined;
+}
+
+/** The longest script that is read. A longer one is put to the owner. */
+export const MAX_SCRIPT = 30_000;
+
 /**
  * The simple commands of a shell script, or undefined when it holds something this does not
  * read for sure. A caller must treat undefined as "do not decide this alone".
  * @param {string} text
- * @returns {{ words: string[]; targets: string[]; vars: string[]; heredoc: boolean }[] | undefined}
+ * @returns {Command[] | undefined}
  */
 export function shellCommands(text) {
-  if (text.length > 10_000 || /[\0\r]/.test(text)) return undefined;
-  /** @type {{ words: string[]; targets: string[]; vars: string[]; heredoc: boolean }[]} */
+  if (text.length > MAX_SCRIPT || /[\0\r]/.test(text)) return undefined;
+  /** @type {Command[]} */
   const out = [];
   const unsure = Symbol("unsure");
   const fail = () => {
@@ -192,18 +226,25 @@ export function shellCommands(text) {
   };
   let i = 0;
 
-  /** `$name`, `${name}`, `$?` or `$(…)` at `i`; returns its text. */
-  const dollar = (vars) => {
-    const rest = text.slice(i);
+  /** `$name`, `${name}`, `${name%.c}`, `$?`, `$((…))` or `$(…)` at `i`; returns its text. */
+  const dollar = (vars, shell) => {
+    const rest = text.slice(i, i + 1000);
+    const sum = rest.match(/^\$\(\((?:[\w\s+*/%<>=-]|\$\w+)*\)\)/);
+    if (sum !== null) {
+      i += sum[0].length;
+      return "0";
+    }
     if (rest.startsWith("$((") || rest.startsWith("$'") || rest.startsWith('$"')) fail();
     if (rest.startsWith("$(")) {
       i += 2;
-      script(true);
+      const from = out.length;
+      script({ up: shell });
       vars.push("()");
-      return "$()";
+      const said = out.length === from + 1 ? out[from]?.words.join(" ") : "";
+      return printed(said ?? "") ?? "$()";
     }
     const found = rest.match(
-      /^\$(?:([A-Za-z_][A-Za-z0-9_]*|[0-9?#@*!$-])|\{([A-Za-z_][A-Za-z0-9_]*)\})/,
+      /^\$(?:([A-Za-z_][A-Za-z0-9_]*|[0-9?#@*!$-])|\{(#?)([A-Za-z_][A-Za-z0-9_]*)((?:\[[\w@*]+\])?(?:(?:[-+=?:#%/^,])[^{}$`'"\\]*)?)\})/,
     );
     if (found === null) {
       if (rest.startsWith("${")) fail();
@@ -211,36 +252,64 @@ export function shellCommands(text) {
       return "$";
     }
     i += found[0].length;
-    vars.push(/** @type {string} */ (found[1] ?? found[2]));
-    return found[0];
+    const name = /** @type {string} */ (found[1] ?? found[3]);
+    vars.push(name);
+    if (found[2] === "#") return "0";
+    // Changed on the way, so what it is in the end is not known.
+    return `\${${name}}${found[4] ? "$()" : ""}`;
   };
 
-  /** Commands up to the end, or up to the `)` that closes a `$(` or `<(`. */
-  const script = (nested) => {
-    const fresh = () => ({ words: [], targets: [], vars: [], heredoc: false });
-    /** @type {{ words: string[]; targets: string[]; vars: string[]; heredoc: boolean }} */
+  /**
+   * Commands up to the end, or up to the `)` that closes a `$(` or `<(`.
+   * @param {Shell} shell
+   */
+  const script = (shell) => {
+    const nested = shell.up !== undefined;
+    /** The shells that a `(` opened here and that are not closed yet. */
+    const open = [shell];
+    const inner = () => /** @type {Shell} */ (open.at(-1));
+    /** @returns {Command} */
+    const fresh = () => ({
+      words: [],
+      targets: [],
+      writes: [],
+      vars: [],
+      heredoc: false,
+      end: "",
+      shell: inner(),
+    });
     let command = fresh();
     /** @type {string | undefined} */
     let word;
     let quoted = false;
     /** What the next word is: an argument, a redirect's file, or a heredoc's end mark. */
     let next = "word";
-    let depth = 0;
+    /** Whether a `( )` stands where the command would. */
+    let closed = false;
     /** @type {{ mark: string; literal: boolean; tabs: boolean }[]} */
     let docs = [];
     const endWord = () => {
       if (word === undefined) return;
       if (next === "word") command.words.push(word);
-      else if (next === "target") command.targets.push(word);
-      else docs.push({ mark: word, literal: quoted, tabs: next === "doc-" });
+      else if (next === "target" || next === "source") {
+        command.targets.push(word);
+        if (next === "target") command.writes.push(word);
+      } else docs.push({ mark: word, literal: quoted, tabs: next === "doc-" });
       word = undefined;
       quoted = false;
       next = "word";
     };
-    const endCommand = () => {
+    const endCommand = (end = "") => {
       endWord();
       if (next !== "word") fail();
+      command.end = end;
       if (command.words.length + command.targets.length > 0) out.push(command);
+      else if (closed && end !== "&&" && end !== "|") {
+        // What stands after a `( )` ends the command before it too.
+        const last = out.filter((one) => one.shell === inner()).at(-1);
+        if (last !== undefined) last.end = end;
+      }
+      closed = false;
       command = fresh();
     };
     while (i < text.length) {
@@ -249,7 +318,7 @@ export function shellCommands(text) {
         endWord();
         i += 1;
       } else if (c === "\n") {
-        endCommand();
+        endCommand(";");
         i += 1;
         for (const doc of docs) {
           for (;;) {
@@ -263,26 +332,32 @@ export function shellCommands(text) {
         }
         docs = [];
       } else if (c === ";" || c === "|") {
-        endCommand();
-        i += 1;
+        const end = text.startsWith("||", i) ? "||" : c;
+        endCommand(end);
+        i += end.length;
       } else if (c === "&") {
         if (text[i + 1] === ">") {
           endWord();
           i += text[i + 2] === ">" ? 3 : 2;
           next = "target";
         } else {
-          endCommand();
-          i += 1;
+          const end = text[i + 1] === "&" ? "&&" : "&";
+          endCommand(end);
+          i += end.length;
         }
       } else if (c === "(") {
         if (word !== undefined || command.words.length > 0) fail();
-        depth += 1;
+        open.push({ up: inner() });
+        command = fresh();
         i += 1;
       } else if (c === ")") {
         endCommand();
         i += 1;
-        if (depth > 0) depth -= 1;
-        else if (nested) {
+        if (open.length > 1) {
+          open.pop();
+          command = fresh();
+          closed = true;
+        } else if (nested) {
           if (docs.length > 0) fail();
           return;
         } else fail();
@@ -308,7 +383,7 @@ export function shellCommands(text) {
         i += 1;
         while (text[i] !== '"') {
           if (i >= text.length || text[i] === "`") fail();
-          if (text[i] === "$") word += dollar(command.vars);
+          if (text[i] === "$") word += dollar(command.vars, inner());
           else {
             if (text[i] === "\\" && /["\\$`\n]/.test(text[i + 1] ?? "")) i += 1;
             word += text[i] ?? "";
@@ -316,7 +391,7 @@ export function shellCommands(text) {
           }
         }
         i += 1;
-      } else if (c === "$") word = (word ?? "") + dollar(command.vars);
+      } else if (c === "$") word = (word ?? "") + dollar(command.vars, inner());
       else if (c === "<" || c === ">") {
         if (word !== undefined && /^[0-9]$/.test(word) && !quoted) word = undefined;
         endWord();
@@ -326,7 +401,7 @@ export function shellCommands(text) {
         )[0];
         i += op.length;
         if (op === "<(") {
-          script(true);
+          script({ up: inner() });
           command.vars.push("()");
           word = "$()";
         } else if (op === ">(") fail();
@@ -338,19 +413,19 @@ export function shellCommands(text) {
           const fd = text.slice(i).match(/^[0-9-](?=[\s;|&)]|$)/);
           if (fd === null) fail();
           else i += 1;
-        } else next = "target";
+        } else next = op === "<" ? "source" : "target";
       } else {
         word = (word ?? "") + c;
         i += 1;
       }
     }
-    if (nested || depth > 0) fail();
+    if (nested || open.length > 1) fail();
     endCommand();
     if (docs.length > 0) fail();
   };
 
   try {
-    script(false);
+    script({});
   } catch (error) {
     if (error === unsure) return undefined;
     throw error;
@@ -358,17 +433,40 @@ export function shellCommands(text) {
   return out;
 }
 
-const list = (text) => new Set(text.trim().split(/\s+/));
+export const list = (text) => new Set(text.trim().split(/\s+/));
 
 /** Commands that only show something, whatever their arguments but the ones named below. */
-const LOOKS = list(
+export const LOOKS = list(
   "ls cat head tail grep egrep fgrep rg wc pwd echo printf which file stat du df diff cmp cut tr uniq nl basename dirname realpath readlink true false test [ sort find tree jq date column",
 );
 const LOOK_FLAGS_NOT =
   /^(?:-(?:exec|execdir|ok|okdir|delete|fprint|fprintf|fprint0|fls|o.*)|--(?:output|pre|compress-program|files0-from|ext-diff|textconv|open-files-in-pager|set|compile).*)$/;
-const GIT_LOOKS = list(
+export const GIT_LOOKS = list(
   "status log diff show blame grep ls-files ls-tree rev-parse rev-list describe shortlog cat-file show-ref merge-base",
 );
+
+/** Git without the options before its command that change nothing, or only name its folder. */
+function gitArgs(args) {
+  let at = 0;
+  while (args[at] === "--no-pager" || args[at] === "--no-optional-locks" || args[at] === "-C")
+    at += args[at] === "-C" ? 2 : 1;
+  return args.slice(at);
+}
+
+/** Whether git, without those options, only shows something. */
+export function gitLooks([sub = "", ...rest]) {
+  if (GIT_LOOKS.has(sub)) return true;
+  const only = (pattern) => rest.every((word) => pattern.test(word));
+  if (sub === "branch") return only(/^(?:-[avr]+|--show-current|--list|--all)$/);
+  if (sub === "remote") return only(/^-v$/);
+  if (sub === "stash" || sub === "worktree") return rest.length === 1 && rest[0] === "list";
+  if (sub === "config")
+    return (
+      only(/^[^-]|^--(?:local|global)$|^-l$|^--(?:get|list)$/) &&
+      rest.some((word) => /^(?:-l|--get|--list)$/.test(word))
+    );
+  return false;
+}
 
 /** Short flags and second files that make a command that only looks write or run something. */
 function writesByFlag(program, rest) {
@@ -390,16 +488,17 @@ function writesByFlag(program, rest) {
 export function readOnlyProblem(command) {
   const commands = shellCommands(command);
   if (commands === undefined || commands.length === 0) return READ_ONLY;
-  for (const { words, targets, heredoc } of commands) {
-    const [program, ...rest] = words;
-    if (program === undefined || heredoc || targets.some((t) => t !== "/dev/null"))
-      return READ_ONLY;
-    if (program === "cd" && rest.length === 1) continue;
-    if (program === "git" ? !GIT_LOOKS.has(rest[0] ?? "") : !LOOKS.has(program)) return READ_ONLY;
-    if (rest.some((word) => LOOK_FLAGS_NOT.test(word))) return READ_ONLY;
-    if (writesByFlag(program, rest)) return READ_ONLY;
-  }
-  return undefined;
+  return commands.every(onlyLooks) ? undefined : READ_ONLY;
+}
+
+/** Whether one simple command only shows something. @param {Command} command */
+export function onlyLooks({ words, targets, heredoc }) {
+  const [program, ...given] = words;
+  if (program === undefined || heredoc || targets.some((t) => t !== "/dev/null")) return false;
+  if (program === "cd" && given.length === 1) return true;
+  const rest = program === "git" ? gitArgs(given) : given;
+  if (program === "git" ? !gitLooks(rest) : !LOOKS.has(program)) return false;
+  return !rest.some((word) => LOOK_FLAGS_NOT.test(word)) && !writesByFlag(program, rest);
 }
 
 /** Tools of Claude that read, plan or hand on work whose own calls are checked again. */
@@ -413,264 +512,4 @@ export function readOnlyRefusal(tool, input) {
   // A helper with a checkout of its own would make one.
   if (input?.isolation !== undefined) return READ_ONLY;
   return READ_TOOLS.has(tool) ? undefined : READ_ONLY;
-}
-
-const KEYWORDS = list("if then elif else fi do done while until ! { } time");
-const INTERPRETERS = list(
-  "node nodejs python python3 ruby perl php deno bun tsx ts-node bash sh Rscript",
-);
-const PACKAGE_MANAGERS = list("npm pnpm yarn bun pip pip3 uv poetry cargo gem bundle composer");
-/** Programs an ordinary piece of work runs. Anything else is asked about. */
-const ORDINARY = new Set([
-  ...LOOKS,
-  ...INTERPRETERS,
-  ...PACKAGE_MANAGERS,
-  ...list(
-    "cd git mkdir rmdir touch rm mv cp ln chmod sed awk gawk tee sleep wait exit return break continue unset ps seq yes tar gzip gunzip zip unzip patch curl wget",
-  ),
-  ...list(
-    "go gofmt rustc rustfmt make cmake ninja gcc g++ clang clang-format javac java mvn gradle dotnet swift sqlite3 ffmpeg convert pandoc",
-  ),
-  ...list(
-    "tsc eslint prettier vitest jest mocha playwright vite webpack rollup esbuild turbo nx next astro biome oxlint pytest ruff black mypy pyright flake8 isort tox nox shellcheck rspec rubocop phpunit pre-commit",
-  ),
-]);
-const GIT_ORDINARY = new Set([
-  ...GIT_LOOKS,
-  ...list(
-    "add commit checkout switch restore stash merge rebase cherry-pick reset revert fetch pull clone tag branch clean mv rm init worktree apply am format-patch bisect reflog",
-  ),
-]);
-/** What sends something out, or signs in somewhere, in the name of a command or a script. */
-const SENDS =
-  /(?:^|[^a-z])(?:un)?(?:publish|deploy|deployment|release|upload|push|send|post|tweet|toot|announce|notify|submit|yank|login|logout|adduser|token|owner|access|deprecate|dist-tags?|mail|email|webhook)(?:$|[^a-z])/i;
-/** Code given in the command itself that talks to the network. */
-const NETWORK =
-  /https?:|\bfetch\b|\brequests?\b|axios|urllib|urlopen|http\.client|httpx|aiohttp|smtplib|nodemailer|socket|node:(?:http|https|http2|net|tls|dgram|dns)|require\(\s*["'](?:http|https|http2|net|tls|dgram|dns)|child_process|subprocess|os\.system|popen/i;
-const PRIVATE =
-  /HOLT_|CLAUDE_|CODEX_|API_KEY|AUTH_TOKEN|OPENAI_|printenv|\/proc\/|\.ssh\b|\.aws\b|\.netrc|\.npmrc|\.pypirc|\.gnupg|\.config\/gh|credential|\.sock\b|\.claude\b|\.codex\b|\.mcp\.json/i;
-const HARMFUL_VARS =
-  /^(?:PATH|IFS|HOME|ENV|BASH_ENV|SHELLOPTS|LD_.*|DYLD_.*|NODE_OPTIONS|PYTHON.*|PERL.*|RUBY.*|GIT_.*|npm_config_.*|.*_?PROXY)$/i;
-
-const SYSTEM_BIN = /^\/(?:usr\/)?(?:local\/)?bin\/([\w.+-]+)$/;
-
-/** Whether a word names a place outside `cwd`. Doubt counts as yes. */
-function leaves(word, cwd) {
-  if (/(?:^|[=:,\s"'(])~/.test(word)) return true;
-  if (/(?:^|[^\w.])\.\.(?:$|[^\w.])/.test(word)) return true;
-  for (const found of word.matchAll(
-    /(?:(?<![\w.:/)\]}*-])|(?<=^-[A-Za-z]))\/([\w.@+-]*)[^\s"'`;:,)]*/g,
-  )) {
-    const path = resolve(found[0]);
-    if (/^\/dev\/(?:null|stdin|stdout|stderr)$/.test(path)) continue;
-    if (path === cwd || path.startsWith(`${cwd}/`)) continue;
-    // A pattern like `/start/,/end/p` names no place on this machine.
-    if (found[1] === "" ? word === "/" : existsSync(`/${found[1]}`)) return true;
-  }
-  if (word === "" || word.startsWith("-") || word.length > 1024) return false;
-  // A link in the folder may lead out of it, also to a file that is not there yet.
-  for (let path = resolve(cwd, word); path !== "/"; path = dirname(path)) {
-    try {
-      const real = realpathSync(path);
-      const root = realpathSync(cwd);
-      return real !== root && !real.startsWith(`${root}/`);
-    } catch {
-      /* Not there: what holds it decides. */
-    }
-  }
-  return false;
-}
-
-/** `curl` and `wget` only to fetch one plain address. */
-function onlyFetches(program, rest) {
-  const short = program === "curl" ? /^-[sSfLIivOo#]+$/ : /^-(?:q|nv|c|N|O|qO|qO-|O-)$/;
-  const long =
-    /^--(?:silent|show-error|fail|location|head|include|compressed|output|remote-name|quiet|no-verbose|output-document)(?:=.*)?$/;
-  return rest.every((word) => (word.startsWith("-") ? short.test(word) || long.test(word) : true));
-}
-
-/** Takes `timeout 5`, `npx`, `pnpm exec` and the like off, or returns undefined when unsure. */
-function unwrapped(words) {
-  let rest = words;
-  for (;;) {
-    while (rest.length > 0 && KEYWORDS.has(/** @type {string} */ (rest[0]))) rest = rest.slice(1);
-    const [first, second] = rest;
-    let at;
-    if (first === "nohup" || first === "command" || first === "exec") at = 1;
-    else if (first === "timeout" || first === "nice" || first === "xargs") {
-      at = 1;
-      while (/^(?:-.*|\d+(?:\.\d+)?[smhd]?|\{\})$/.test(rest[at] ?? "")) at += 1;
-      if (first === "xargs" && at >= rest.length) return ["echo"];
-    } else if (first === "env") {
-      at = 1;
-      if ((rest[at] ?? "-").startsWith("-")) return undefined;
-    } else if (first === "npx" || first === "pnpx" || first === "bunx" || first === "uvx") {
-      at = rest[1] === "-y" || rest[1] === "--yes" || rest[1] === "--no-install" ? 2 : 1;
-    } else if (
-      (second === "exec" && /^(?:p?npm|yarn|bundle)$/.test(first ?? "")) ||
-      (second === "dlx" && /^(?:pnpm|yarn)$/.test(first ?? "")) ||
-      (second === "run" && /^(?:uv|poetry)$/.test(first ?? ""))
-    ) {
-      at = rest[2] === "--" ? 3 : 2;
-    }
-    if (at === undefined) return rest;
-    if (at >= rest.length) return undefined;
-    rest = rest.slice(at);
-  }
-}
-
-/**
- * Why Full access still asks the owner about a command, or undefined for ordinary work in the
- * chat's folder. It reads the command only: what a script does when it runs is not seen here,
- * and is held by the guard, the sandbox and the `agent` user as it is at every level. In doubt
- * it asks, so a mistake costs a question and never a yes.
- * @param {unknown} command @param {string} cwd @param {number} [nesting]
- * @returns {string | undefined}
- */
-export function askReason(command, cwd, nesting = 0) {
-  if (typeof command !== "string" || command.trim() === "") return "there is no command to read";
-  if (PRIVATE.test(command)) return "it may touch secrets or Holt's own things";
-  const commands = shellCommands(command);
-  if (commands === undefined || nesting > 2) return "it is hard to read";
-  const known = new Set(["()", "?", "#", "@", "*", "PWD"]);
-  for (const { words } of commands) {
-    const at = KEYWORDS.has(words[0] ?? "") ? 1 : 0;
-    if (words[at] === "for" && words[at + 1] !== undefined) known.add(words[at + 1]);
-    if (words[at] === "read") words.slice(at + 1).forEach((name) => known.add(name));
-    for (const word of words) {
-      const name = word.match(/^([A-Za-z_][A-Za-z0-9_]*)=/)?.[1];
-      if (name !== undefined) known.add(name);
-    }
-  }
-  for (const { words, targets, vars, heredoc } of commands) {
-    if (vars.some((name) => !known.has(name))) return "it uses a variable that is not set in it";
-    if (
-      [...words, ...targets].some(
-        (word, at) => !(at === 0 && SYSTEM_BIN.test(word)) && leaves(word, cwd),
-      )
-    )
-      return "it names a place outside this folder";
-    if (
-      targets.some(
-        (word) => /[$*?[]/.test(word) || /(?:^|\/)\.(?:git|claude|codex)(?:\/|$)/.test(word),
-      )
-    )
-      return "it writes to a place that is not plain";
-    let rest = words;
-    if (KEYWORDS.has(rest[0] ?? "")) rest = rest.slice(1);
-    if (["for", "read", "export"].includes(rest[0] ?? "")) {
-      if (rest.length < 2 || rest.some((w) => w.startsWith("-") && w !== "-r"))
-        return "it is hard to read";
-      if (rest.some((w) => HARMFUL_VARS.test(w.split("=")[0] ?? "")))
-        return "it changes how commands run";
-      continue;
-    }
-    if (rest[0] === "set") {
-      if (rest.length < 2 || rest.slice(1).some((w) => !/^(?:[-+][euxo]+|pipefail)$/.test(w)))
-        return "it is hard to read";
-      continue;
-    }
-    if (rest[0] === "env") rest = rest.slice(1);
-    while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0] ?? "")) {
-      if (HARMFUL_VARS.test(/** @type {string} */ (rest[0]).split("=")[0] ?? ""))
-        return "it changes how commands run";
-      rest = rest.slice(1);
-    }
-    if (rest.length === 0) {
-      if (words[0] === "env") return "it shows the environment";
-      continue;
-    }
-    const run = unwrapped(rest);
-    if (run === undefined) return "it is hard to read";
-    if (run.length === 0) continue;
-    const [first, ...args] = /** @type {[string, ...string[]]} */ (run);
-    const system = first.match(SYSTEM_BIN)?.[1];
-    const local = system === undefined && first.includes("/");
-    const program = system ?? (local ? basename(first) : first.replace(/(.)@[\w.^~-]+$/, "$1"));
-    if (first.includes("$")) return "the program is not plain";
-    if (SENDS.test(local ? first : program)) return "it may send something out";
-    if (!local && !ORDINARY.has(program))
-      return `Holt does not know what ${program.slice(0, 40)} does`;
-    if (local) {
-      if (args.some((word) => SENDS.test(word))) return "it may send something out";
-      continue;
-    }
-    if (program === "cd" && (args.length !== 1 || args[0] === "-"))
-      return "it names a place outside this folder";
-    if (program === "git") {
-      if (!GIT_ORDINARY.has(args[0] ?? "")) return "that git command is not everyday work";
-      if (
-        args.some((word) => /^(?:--upload-pack|--receive-pack|--exec|-u.+|-x.*|ext::)/.test(word))
-      )
-        return "it changes how commands run";
-      continue;
-    }
-    if (program === "curl" || program === "wget") {
-      if (vars.length > 0 || heredoc || !onlyFetches(program, args))
-        return "it may send something out";
-      continue;
-    }
-    if (program === "find" && args.some((word) => /^-(?:exec|execdir|ok|okdir)$/.test(word)))
-      return "it runs another command for each file";
-    if (["awk", "gawk", "sed"].includes(program) && /system|getline|\|/.test(args.join(" ")))
-      return "it may run another command";
-    if (LOOKS.has(program)) continue;
-    // A hook or a setting there runs with the next git command.
-    if (args.some((word) => /(?:^|[/=])\.git(?:\/|$)/.test(word)))
-      return "it changes git's own files";
-    if (INTERPRETERS.has(program)) {
-      const inline = args.findIndex((word) => /^(?:-l?c|-[ep]|-pe|--eval|--print|-r)$/.test(word));
-      if (program === "bash" || program === "sh") {
-        if (inline !== -1) {
-          const why = askReason(args[inline + 1], cwd, nesting + 1);
-          if (why !== undefined) return why;
-          continue;
-        }
-        if (heredoc) return "it is hard to read";
-      }
-      if ((inline !== -1 || heredoc) && (NETWORK.test(command) || leavesInText(command, cwd)))
-        return "its code may reach outside this folder";
-      if (inline === -1 && !heredoc && !args.some((word) => !word.startsWith("-")))
-        return "it runs code that is not shown";
-      if (inline === -1 && args.some((word) => SENDS.test(word)))
-        return "it may send something out";
-      continue;
-    }
-    // A test or source file may be called anything; a script or a task that sends may not.
-    if (
-      args.some(
-        (word) =>
-          word !== "--release" && !/[/.]/.test(word.replace(/^\.+/, "")) && SENDS.test(word),
-      )
-    )
-      return "it may send something out";
-  }
-  return undefined;
-}
-
-/**
- * Whether Full access must ask about a call that a rule in the agent's or the folder's own
- * settings may already allow: a script could have written that rule at this very level.
- * @param {string} tool @param {any} input @param {string} cwd
- */
-export function mustAsk(tool, input, cwd) {
-  if (tool === "Bash") {
-    if (readOnlyRefusal(tool, input) !== undefined)
-      return askReason(input?.command, cwd) !== undefined;
-    // What only shows something is asked about when it looks outside the folder.
-    return (shellCommands(input.command) ?? []).some(({ words }) =>
-      words.some((w) => leaves(w, cwd)),
-    );
-  }
-  if (!["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(tool)) return false;
-  const path = input?.file_path ?? input?.notebook_path;
-  if (typeof path !== "string") return true;
-  return /(?:^|\/)\.(?:claude|git)(?:\/|$)/.test(path) || !resolve(cwd, path).startsWith(`${cwd}/`);
-}
-
-/** The same check as `leaves` for code inside a command, which is one long text. */
-function leavesInText(text, cwd) {
-  return text
-    .split(/[\s"'`(),;]+/)
-    .some((word) => /^(?:\/|~|\.\.)/.test(word) && leaves(word, cwd));
 }

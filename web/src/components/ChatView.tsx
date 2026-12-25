@@ -29,6 +29,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -336,6 +337,7 @@ function Run({ parts }: { parts: readonly Item[] }) {
 interface Approvals {
   /** The requests of the session by Holt's id for them. */
   byId: ReadonlyMap<string, ApprovalDto>;
+  level: ChatPermission | undefined;
   onUpdate: (approval: ApprovalDto) => void;
   onUnauthorized: (() => void) | undefined;
 }
@@ -410,6 +412,7 @@ function EventRow({
         return (
           <ApprovalCard
             approval={approval}
+            level={approvals.level}
             onUpdate={approvals.onUpdate}
             {...(approvals.onUnauthorized === undefined
               ? {}
@@ -509,6 +512,7 @@ export function ChatView({
   const log = useRef<HTMLDivElement | null>(null);
   const input = useRef<HTMLTextAreaElement | null>(null);
   const follow = useRef(true);
+  const lastTop = useRef(0);
   // The latest callbacks, so the socket is made once.
   const callbacks = useRef({ onStatus, onUnauthorized, onLiveState, onTurnFinished, onContinued });
   callbacks.current = { onStatus, onUnauthorized, onLiveState, onTurnFinished, onContinued };
@@ -623,12 +627,17 @@ export function ChatView({
 
   const toLatest = useCallback((): void => {
     const element = log.current;
-    if (element !== null) element.scrollTop = element.scrollHeight;
+    if (element === null) return;
+    element.scrollTop = element.scrollHeight;
+    lastTop.current = element.scrollTop;
   }, []);
 
-  useEffect(() => {
+  const permission = livePermission?.permission ?? session?.permission;
+  // Before it is painted, so that streamed text never shows out of place first. An approval card
+  // has more to say once the permission is known.
+  useLayoutEffect(() => {
     if (follow.current) toLatest();
-  }, [events, streaming, approvals, agent, toLatest]);
+  }, [events, streaming, approvals, agent, permission, toLatest]);
 
   // The log shrinks when a phone's keyboard opens: keep the newest lines in sight.
   useEffect(() => {
@@ -655,18 +664,18 @@ export function ChatView({
   const approvalProps = useMemo<Approvals>(
     () => ({
       byId: approvals,
+      level: permission,
       onUpdate: (approval) =>
         setApprovals((current) => new Map(current).set(approval.id, approval)),
       onUnauthorized: unauthorized,
     }),
-    [approvals, unauthorized],
+    [approvals, permission, unauthorized],
   );
   // True once the history has arrived: the server takes nothing before that.
   const working = agent === "working" || agent === "waiting";
   const tooBig = textBytes(draft) > CHAT_MAX_USER_MESSAGE_BYTES;
   const choice = modelState?.pending ?? modelState?.active;
   const pending = modelState?.pending ?? null;
-  const permission = livePermission?.permission ?? session?.permission;
   const answering = formatModelLabel(
     streaming?.model ?? modelState?.active.model,
     providers,
@@ -812,8 +821,13 @@ export function ChatView({
         tabIndex={0}
         onScroll={(event) => {
           const element = event.currentTarget;
-          follow.current =
-            element.scrollHeight - element.scrollTop - element.clientHeight < FOLLOW_PX;
+          const below = element.scrollHeight - element.scrollTop - element.clientHeight;
+          // Up, by however little, is to read on there: new words must not pull it back down.
+          // Told late of what `toLatest` did: there may be more under it by now.
+          if (element.scrollTop === lastTop.current) return;
+          const up = element.scrollTop < lastTop.current;
+          lastTop.current = element.scrollTop;
+          follow.current = below < (up ? 2 : FOLLOW_PX);
           setAway(!follow.current);
         }}
       >

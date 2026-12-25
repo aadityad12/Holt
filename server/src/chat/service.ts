@@ -171,6 +171,11 @@ export type SendMessageOutcome =
 export type SetPermissionOutcome =
   { ok: true; state: ChatPermissionState } | { ok: false; status: 404 | 409; error: string };
 
+/** A new level that is kept and recorded. `apply` tells the runner and the viewers. */
+type PermissionChange =
+  | { ok: true; recorded: boolean; apply: () => ChatPermissionState }
+  | Extract<SetPermissionOutcome, { ok: false }>;
+
 /** Longer than the chat broker's WORK_POLL_SECONDS. */
 const TURN_SETTLE_MS = 5000;
 
@@ -898,46 +903,71 @@ export class ChatService implements ChatBackend {
     level: ChatPermission,
     by: { actor: string; peer: string },
   ): SetPermissionOutcome {
+    const change = this.changePermission(sessionId, level, by);
+    return change.ok ? { ok: true, state: change.apply() } : change;
+  }
+
+  /**
+   * The owner's "Allow and stop asking": Full access for a chat at Can edit. It runs in the
+   * transaction of the answer, so what is kept and recorded here stands or falls with it.
+   */
+  stopAsking(sessionId: string, by: { actor: string; peer: string }): (() => void) | undefined {
+    if (this.live.get(sessionId)?.permission === "read") return undefined;
+    const change = this.changePermission(sessionId, "full", by);
+    if (!change.ok) return undefined;
+    if (!change.recorded) throw new Error("the audit log is not writable");
+    return change.apply;
+  }
+
+  /** Nothing but the database changes before `apply`. */
+  private changePermission(
+    sessionId: string,
+    level: ChatPermission,
+    by: { actor: string; peer: string },
+  ): PermissionChange {
     const session = isSessionId(sessionId) ? this.options.sessions.get(sessionId) : undefined;
     if (session?.kind !== "chat") return { ok: false, status: 404, error: "no such chat" };
     const from = session.permission ?? "read";
-    const answer = (outcome: SetPermissionOutcome): SetPermissionOutcome => {
+    const record = (refusal?: { status: number; error: string }): boolean =>
       this.options.audit({
         ...by,
         action: "chat.permission_change",
         target: sessionId,
-        result: outcome.ok ? "ok" : "refused",
+        result: refusal === undefined ? "ok" : "refused",
         detail: {
           session_id: sessionId,
           from,
           to: level,
-          ...(outcome.ok ? {} : { status: outcome.status, reason: plain(outcome.error, 140) }),
+          ...(refusal && { status: refusal.status, reason: plain(refusal.error, 140) }),
         },
-      });
-      return outcome;
+      }).ok;
+    const refuse = (error: string): PermissionChange => {
+      record({ status: 409, error });
+      return { ok: false, status: 409, error };
     };
     if (session.status === "ended" || session.status === "exited") {
-      return answer({ ok: false, status: 409, error: "the chat has ended" });
+      return refuse("the chat has ended");
     }
     const problem = level === "full" ? fullAccessProblem(session) : undefined;
-    if (problem !== undefined) return answer({ ok: false, status: 409, error: problem });
+    if (problem !== undefined) return refuse(problem);
     const live = this.live.get(sessionId);
     if (live === undefined) {
       // Not started yet: its runner starts with what is kept here.
       this.keepPermission(sessionId, level);
-      return answer({ ok: true, state: { permission: level, next_turn: false } });
+      const state = { permission: level, next_turn: false };
+      return { ok: true, recorded: record(), apply: () => state };
     }
-    if (live.dead || live.stopping) {
-      return answer({ ok: false, status: 409, error: "the chat has ended" });
-    }
+    if (live.dead || live.stopping) return refuse("the chat has ended");
     if (level === live.permission) {
-      return { ok: true, state: this.permissionStateOf(live) };
+      return { ok: true, recorded: true, apply: () => this.permissionStateOf(live) };
     }
-    if (live.started && live.heldPermission === undefined) {
-      return answer({ ok: false, status: 409, error: OLD_RUNNER });
-    }
+    if (live.started && live.heldPermission === undefined) return refuse(OLD_RUNNER);
     // Kept before the runner hears of it: a crash in between comes back with the owner's choice.
     this.keepPermission(sessionId, level);
+    return { ok: true, recorded: record(), apply: () => this.applyPermission(live, level) };
+  }
+
+  private applyPermission(live: Live, level: ChatPermission): ChatPermissionState {
     const before = live.permissionChange?.from ?? live.permission;
     clearTimeout(live.permissionChange?.timer);
     live.permission = level;
@@ -953,14 +983,14 @@ export class ChatService implements ChatBackend {
     live.permissionChange = { from: before, timer };
     if (level === "read") {
       this.options.approvals?.expireSession(
-        sessionId,
+        live.id,
         "The chat was switched to Read only",
         (tool) => !allowedAtReadOnly(tool),
       );
     }
     live.proc.write({ type: "set_permission", level });
     this.broadcastPermission(live);
-    return answer({ ok: true, state: this.permissionStateOf(live) });
+    return this.permissionStateOf(live);
   }
 
   private keepPermission(sessionId: string, level: ChatPermission): void {
@@ -1310,13 +1340,24 @@ export class ChatService implements ChatBackend {
       (display.file_path !== undefined && wasCut(display.file_path)) ||
       (display.diff !== undefined && wasCut(display.diff)) ||
       (shown === undefined && wasCut(event.input_summary));
+    // The runner says what Full access would do. Holt offers it only where the owner may take it.
+    const fullRuns =
+      event.full_runs === true &&
+      live.permission === "edit" &&
+      !truncated &&
+      !guardWarning &&
+      fullAccessProblem(live) === undefined;
     const opened = approvals.open({
       sessionId: live.id,
       requestId: event.id,
       source: "chat",
       tool: event.tool,
       summary: event.input_summary,
-      display: truncated ? { ...display, truncated: true } : display,
+      display: {
+        ...display,
+        ...(truncated ? { truncated: true } : {}),
+        ...(fullRuns ? { full_runs: true } : {}),
+      },
       guardWarning,
     });
     if (!opened.ok) {

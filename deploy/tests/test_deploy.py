@@ -4920,14 +4920,37 @@ class AgentExecTest(AgentctlSessionTestCase):
             (code, out, _), execvpe = self.run_handover(path)
         self.assertEqual((code, out), (1, ""))  # execvpe is mocked, so it returns
         (program, argv, env), _ = execvpe.call_args
-        self.assertEqual((program, argv), ("claude", ["claude", "/contribute o/r#7"]))
+        self.assertEqual(program, "claude")
+        self.assertEqual(argv[-1], "/contribute o/r#7")
         self.assertEqual(
             env,
-            {**agentctl.tmux_env(), "OSS_HOLT_MODE": "1", "HOLT_SESSION_TOKEN": "t"},
+            {
+                **agentctl.tmux_env(),
+                "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1",
+                "OSS_HOLT_MODE": "1",
+                "HOLT_SESSION_TOKEN": "t",
+            },
         )
         self.assertEqual(env["DISABLE_AUTOUPDATER"], "1")
         self.assertTrue(env["PATH"].startswith("/opt/holt/agent-cli/bin:"))
         self.assertNotIn("GITHUB_TOKEN", env)
+
+    def test_claude_code_reads_nothing_a_clone_sets_up_but_its_instructions(self) -> None:
+        flags = ["--setting-sources=user", "--strict-mcp-config", f"--add-dir={os.getcwd()}"]
+        for name in ("claude", "/opt/holt/agent-cli/bin/claude"):
+            with self.subTest(name=name):
+                # Before the arguments of the config: after `--` they would be the prompt.
+                _, execvpe = self.run_handover(self.env_file(), [name, "--model", "opus", "--", "hi"])
+                (program, argv, env), _ = execvpe.call_args
+                self.assertEqual((program, argv), (name, [name, *flags, "--model", "opus", "--", "hi"]))
+                self.assertEqual(env["CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD"], "1")
+
+    def test_another_program_is_run_as_it_was_given(self) -> None:
+        for argv in (["codex", "--", "hi"], ["/usr/bin/env", "claude"]):
+            with self.subTest(argv=argv):
+                _, execvpe = self.run_handover(self.env_file({}), argv)
+                (_, given, env), _ = execvpe.call_args
+                self.assertEqual((given, env), (argv, agentctl.tmux_env()))
 
     def test_its_fixed_environment_is_the_one_agentctl_gives_tmux(self) -> None:
         self.assertEqual(agent_exec.tmux_env(), agentctl.tmux_env())
@@ -6750,7 +6773,13 @@ systemctl() {
 
 
 CHAT_RUNNER_SOURCE = DEPLOY.parent / "agent-runner" / "runner.mjs"
-CHAT_RUNNER_MODULES = ("chat-common.mjs", "chat-claude.mjs", "chat-codex.mjs")
+CHAT_RUNNER_MODULES = (
+    "chat-common.mjs",
+    "chat-commands.mjs",
+    "chat-claude.mjs",
+    "chat-codex-rules.mjs",
+    "chat-codex.mjs",
+)
 
 
 def install_chat_runner_modules(folder: Path) -> None:
@@ -6774,7 +6803,7 @@ rl.on("line", (line) => {
     say({ type: "control_response", response: { subtype: "success", request_id: msg.request_id, response: {} } });
   if (msg.type !== "user") return;
   if (msg.message.content === "ask") {
-    say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+    say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm publish" } } });
     return;
   }
   say({ type: "system", subtype: "init" });
@@ -6957,6 +6986,8 @@ class ChatRunnerTest(unittest.TestCase):
             ["--settings", "{}"],
             ["--bare"],
             ["--setting-sources=user"],
+            ["--setting-sources", "user,project,local"],
+            ["--add-dir=/"],
             ["-xp"],
             ["-p"],
             ["--print"],
@@ -7009,8 +7040,8 @@ class ChatRunnerTest(unittest.TestCase):
                 "type": "permission_request",
                 "id": "req-1",
                 "tool": "Bash",
-                "input_summary": '{"command":"ls"}',
-                "command": "ls",
+                "input_summary": '{"command":"npm publish"}',
+                "command": "npm publish",
             },
             events,
         )
@@ -7024,7 +7055,7 @@ class ChatRunnerTest(unittest.TestCase):
                     "response": {
                         "subtype": "success",
                         "request_id": "req-1",
-                        "response": {"behavior": "allow", "updatedInput": {"command": "ls"}},
+                        "response": {"behavior": "allow", "updatedInput": {"command": "npm publish"}},
                     },
                 }
             ],
@@ -7186,7 +7217,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   if (msg.type !== "user") return;
   say({ type: "system", subtype: "init", session_id: "sess-12345678" });
   if (msg.message.content === "ask")
-    return say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "ls" } } });
+    return say({ type: "control_request", request_id: "req-1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "npm publish" } } });
   if (msg.message.content === "wait") return;
   say({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: "hi " } } });
   say({ type: "stream_event", parent_tool_use_id: "t1", event: { type: "content_block_delta", delta: { type: "text_delta", text: "subagent" } } });
@@ -7709,6 +7740,7 @@ class ChatRunnerProvisionTest(unittest.TestCase):
 CODEX_GUARD = FILES / "holt-codex-guard"
 CODEX_REQUIREMENTS = FILES / "codex-requirements.toml"
 CODEX_RUNNER = CHAT_RUNNER_SOURCE.parent / "chat-codex.mjs"
+CODEX_RULES = CODEX_RUNNER.parent / "chat-codex-rules.mjs"
 
 # A stand-in for guard.py: it refuses `git push` and any path under /secret, records what it
 # was asked, and can be made to crash or hang.
@@ -7839,7 +7871,7 @@ class CodexChatDeployTest(unittest.TestCase):
             self.assertIs(requirements["features"][name], pinned, name)
         hooks = requirements["hooks"]["PreToolUse"]
         self.assertEqual([group["matcher"] for group in hooks], ["*"])
-        source = CODEX_RUNNER.read_text()
+        source = CODEX_RULES.read_text()
         common = (CODEX_RUNNER.parent / "chat-common.mjs").read_text()
         guard = re.search(r'^export const GUARD = "([^"]+)";', common, re.MULTILINE)
         command = re.search(r"^export const HOOK_COMMAND = `([^`]+)`;", source, re.MULTILINE)
@@ -7852,7 +7884,7 @@ class CodexChatDeployTest(unittest.TestCase):
         self.assertIn("|| { echo 'Holt guard: refused' >&2; exit 2; }", hooks[0]["hooks"][0]["command"])
 
     def test_no_codex_flag_or_policy_turns_the_sandbox_off(self) -> None:
-        source = CODEX_RUNNER.read_text()
+        source = CODEX_RUNNER.read_text() + CODEX_RULES.read_text()
         code = "\n".join(
             line for line in source.splitlines() if not line.lstrip().startswith(("*", "/*", "//"))
         )

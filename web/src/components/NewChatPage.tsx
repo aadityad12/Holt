@@ -2,6 +2,8 @@ import {
   CHAT_MAX_USER_MESSAGE_BYTES,
   fullAccessProblem,
   isInboxId,
+  limitPermission,
+  pullKeyParts,
   type ChatModelChoice,
   type ChatModelsResponse,
   type ChatPermission,
@@ -107,7 +109,17 @@ export function NewChatPage({
   const project = projects?.find(({ id }) => id === projectId);
   // The owner's choice holds for the project it was made in, and is not kept anywhere.
   const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
-  const startsAt = project === undefined ? "edit" : (project.default_permission ?? "read");
+  // The owner's own pull request is like a pick: they chose to work on it, whoever's project it is.
+  const forPull =
+    pull !== null &&
+    project?.repo != null &&
+    pullKeyParts(pull.key)?.repo.toLowerCase() === project.repo.toLowerCase();
+  const startsAt =
+    project === undefined
+      ? "full"
+      : forPull
+        ? limitPermission("full", { mode: project.chat_mode ?? "own" })
+        : (project.default_permission ?? "read");
   const permission =
     chosenLevel !== undefined && chosenLevel.in === project?.id ? chosenLevel.level : startsAt;
   const mode = project === undefined ? "draft" : project.chat_mode;

@@ -193,7 +193,10 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
         for name in ("hosts", "resolv.conf"):
             dest = f"/etc/{name}"
             args += ["--ro-bind", os.path.realpath(dest), dest]
-        for filename in ("arena-runner.mjs", "chat-common.mjs", "chat-claude.mjs", "chat-codex.mjs"):
+        for filename in (
+            "arena-runner.mjs", "chat-common.mjs", "chat-commands.mjs",
+            "chat-claude.mjs", "chat-codex-rules.mjs", "chat-codex.mjs",
+        ):
             path = str(LIBEXEC / filename)
             args += ["--ro-bind", path, path]
         logdir = ".claude/projects" if tool == "claude" else ".codex/sessions"

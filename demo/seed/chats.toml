@@ -309,8 +309,8 @@ diff = """
 
 [[chat.turns.steps]]
 ask = "Bash"
-input = "pnpm test -- --run retry"
-command = "pnpm test -- --run retry"
+input = "pnpm install && pnpm test -- --run retry"
+command = "pnpm install && pnpm test -- --run retry"
 
 [[chat.changes]]
 path = "src/request.ts"

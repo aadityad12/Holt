@@ -100,3 +100,16 @@
 .board-measure {
   margin-top: 0.5rem;
 }
+
+@media (max-width: 640px) {
+  .board-head {
+    align-items: center;
+  }
+
+  .board-title {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    min-height: 2.75rem;
+  }
+}

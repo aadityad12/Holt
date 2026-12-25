@@ -2,7 +2,8 @@
  * The chat page of a pick: a slim header, the conversation with its composer, and
  * the briefing beside it (a sheet on a phone, closed until asked for). Publish is in
  * the header; the rest that acts on the session (stop, drop, clean up) and its usage
- * are in one menu.
+ * are in one menu. On a phone the header keeps its room for the title: Publish and the
+ * briefing are in the menu too, which opens at the bottom, in reach of a thumb.
  */
 import {
   isActiveSessionStatus,
@@ -32,10 +33,11 @@ import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
-import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, PlusIcon } from "./icons.js";
+import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
+import { OPENED, useBackCloses, usePhone } from "../phone.js";
 import { useAvailability } from "../use-availability.js";
 import { isPaused, providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
@@ -118,6 +120,7 @@ function Modal({
   useEffect(() => close.current?.focus(), []);
   // A terminal inside needs Escape for itself.
   useEscape(size !== "shell", onClose);
+  useBackCloses(true, onClose);
   return (
     <div className="chat-modal-backdrop">
       <div
@@ -185,6 +188,7 @@ export function ChatPage({
   const view = useRef(new AbortController());
   const menu = useRef<HTMLDivElement | null>(null);
 
+  const phone = usePhone();
   useVisibleHeight();
 
   const load = useCallback(() => {
@@ -264,6 +268,7 @@ export function ChatPage({
     setStopAsked(false);
   };
   useEscape(menuOpen, closeMenu);
+  useBackCloses(menuOpen, closeMenu);
   useEffect(() => {
     if (!menuOpen) return undefined;
     const onDown = (event: MouseEvent) => {
@@ -285,6 +290,7 @@ export function ChatPage({
   useEscape(briefingOpen && !menuOpen && sheet === null, () => {
     if (!window.matchMedia?.(BRIEFING_BESIDE).matches) setBriefingOpen(false);
   });
+  useBackCloses(briefingOpen && !changes.open, () => setBriefingOpen(false));
 
   /** Runs one button's request; a failure is shown where `show` says. */
   const run = <T,>(
@@ -423,16 +429,7 @@ export function ChatPage({
             )}
           </p>
         </div>
-        <Link
-          to={session?.project == null ? "/new" : `/new?project=${session.project.id}`}
-          className="chat-icon-btn chat-new-link"
-          aria-label="New chat"
-          title="New chat"
-        >
-          <PlusIcon />
-          <span>New chat</span>
-        </Link>
-        {itemKey === null ? null : (
+        {itemKey === null || phone ? null : (
           <button
             type="button"
             className="chat-icon-btn"
@@ -452,11 +449,16 @@ export function ChatPage({
           </button>
         )}
         {hasClone ? (
-          <Link className="changes-toggle" to={changes.to} aria-expanded={changes.open}>
+          <Link
+            className="changes-toggle"
+            to={changes.to}
+            {...(changes.open ? {} : { state: OPENED })}
+            aria-expanded={changes.open}
+          >
             Changes{changes.files === null ? "" : ` (${changes.files.length})`}
           </Link>
         ) : null}
-        {!canPublish ? null : (
+        {!canPublish || phone ? null : (
           <button
             type="button"
             className="btn-secondary chat-publish"
@@ -478,9 +480,48 @@ export function ChatPage({
           >
             <MoreIcon />
           </button>
+          {menuOpen && session !== null && phone ? (
+            <div className="chat-menu-backdrop" aria-hidden="true" onClick={closeMenu} />
+          ) : null}
           {menuOpen && session !== null ? (
             <div className="chat-menu-popover">
+              {phone ? <p className="chat-menu-title">{title}</p> : null}
               <div role="menu" aria-label="Session actions">
+                {phone && canPublish ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-menu-item"
+                    onClick={() => {
+                      closeMenu();
+                      setSheet("publish");
+                    }}
+                  >
+                    Publish…
+                  </button>
+                ) : null}
+                {phone && itemKey !== null ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="chat-menu-item"
+                    onClick={() => {
+                      closeMenu();
+                      setBriefingOpen(true);
+                    }}
+                  >
+                    Briefing
+                  </button>
+                ) : null}
+                {phone && session.project != null ? (
+                  <Link
+                    role="menuitem"
+                    className="chat-menu-item"
+                    to={`/new?project=${session.project.id}`}
+                  >
+                    New chat in this project
+                  </Link>
+                ) : null}
                 <button
                   type="button"
                   role="menuitem"

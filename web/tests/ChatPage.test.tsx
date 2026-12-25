@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
+import { stubPhone } from "./fixtures/phone.js";
 
 vi.mock("../src/components/ChatView.js", () => ({
   ChatView: ({ sessionId, notice }: { sessionId: string; notice?: string }) => (
@@ -119,6 +120,41 @@ const never = () => new Promise<never>(() => undefined);
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("ChatPage on a phone", () => {
+  it("has Publish and the briefing in its menu, and each closes on the back gesture", async () => {
+    const { watchers } = stubPhone();
+    stubServer({ over: { project: { id: "p1", name: "acme/widget", repo: "acme/widget" } } });
+    render(<App initialEntries={[`/work/${ID}/chat`]} loadStatus={never} loadScout={never} />);
+    await screen.findByRole("heading", { name: "Fix empty list crash in loader" });
+    expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Briefing" })).toBeNull();
+
+    const openMenu = () => fireEvent.click(screen.getByRole("button", { name: "Session menu" }));
+    const back = () => act(() => watchers.at(-1)!.onclose?.());
+    openMenu();
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items.slice(0, 3)).toEqual(["Publish…", "Briefing", "New chat in this project"]);
+    expect(
+      screen.getByRole("menuitem", { name: "New chat in this project" }).getAttribute("href"),
+    ).toBe("/new?project=p1");
+    back();
+    expect(screen.queryByRole("menu")).toBeNull();
+
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Briefing" }));
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(await screen.findByText("Crashes when input is empty.")).toBeTruthy();
+    back();
+    expect(screen.queryByText("Crashes when input is empty.")).toBeNull();
+
+    openMenu();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Publish…" }));
+    expect(screen.getByRole("dialog", { name: "Publish" })).toBeTruthy();
+    back();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });
 
 describe("ChatPage (/work/:id/chat)", () => {

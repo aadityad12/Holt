@@ -8,6 +8,8 @@ export interface ApprovalDisplay {
   diff?: string;
   /** Part of the request was cut: it cannot be approved. */
   truncated?: boolean;
+  /** Full access would run it unasked, so it may be answered with "Allow and stop asking". */
+  full_runs?: boolean;
 }
 
 export interface ApprovalRecord {
@@ -55,7 +57,8 @@ function displayOf(text: string): ApprovalDisplay {
       const part = (value as Record<string, unknown>)[key];
       if (typeof part === "string") shown[key] = part;
     }
-    if ((value as Record<string, unknown>)["truncated"] === true) shown.truncated = true;
+    for (const key of ["truncated", "full_runs"] as const)
+      if ((value as Record<string, unknown>)[key] === true) shown[key] = true;
     return shown;
   } catch {
     return {};

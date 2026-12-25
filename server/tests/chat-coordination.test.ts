@@ -67,6 +67,7 @@ function boot(s: SessionSetup, overrides: Partial<CoordinationOptions> = {}) {
     keyOf: () => undefined,
     respond: (approval, answer) => chat.respondPermission(approval, answer),
     canRespond: (approval) => chat.canRespond(approval),
+    stopAsking: (approval, by) => chat.stopAsking(approval.session_id, by),
     changed: (approval) => {
       chat.broadcastApproval(approval);
     },

@@ -4,7 +4,7 @@
 # owner's own Codex, and terminal sessions, read the machine's /etc/codex as before.
 #
 # Codex will not let a config file, a repo or a flag undo any of these. The chat runner
-# (agent-runner/chat-codex.mjs) refuses to start a chat unless Codex reports them.
+# (agent-runner/chat-codex-rules.mjs) refuses to start a chat unless Codex reports them.
 
 # Only the hook below runs: no hook of a user's or a repo's config, which could rewrite
 # a command after the guard has read it.

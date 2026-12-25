@@ -297,8 +297,18 @@
     background: none;
   }
 
+  /* Under the page, where the thumb is. */
+  .latex-zoom {
+    order: 1;
+  }
+
+  .latex-actions :is(.btn-primary, .btn-secondary) {
+    padding-inline: 0.625rem;
+  }
+
   .latex-tabs button {
-    min-height: 2.375rem;
+    min-height: 2.75rem;
+    padding-inline: 0.625rem;
   }
 }
 

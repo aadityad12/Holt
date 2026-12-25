@@ -708,6 +708,7 @@ th > .usage-warning {
   }
 
   .usage-segments button {
+    min-width: 2.75rem;
     min-height: 2.75rem;
     padding: 0.25rem;
     font-size: var(--text-sm);

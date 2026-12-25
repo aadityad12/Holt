@@ -17,7 +17,8 @@ is agent's own regular file that nobody else can read, and removed before it is
 parsed, so a session never leaves its variables on disk.
 
 The program is started with the fixed environment of tmux_env() and the variables
-of the file, looked up on that fixed PATH, with no shell.
+of the file, looked up on that fixed PATH, with no shell. Claude Code also gets
+the flags of without_repository_settings().
 
 Exit status: 126 the program could not be run, 127 it was not found, 2 the
 arguments or the file were refused, 1 any other failure.
@@ -131,6 +132,24 @@ def read_env_file(path: str) -> dict[str, str]:
     return check_env_values(env)
 
 
+def without_repository_settings(program: list[str]) -> tuple[list[str], dict[str, str]]:
+    """The command and the extra variables that keep Claude Code from what a clone sets up.
+
+    The clone is somebody else's, and its files can name programs that run before any
+    tool call: hooks, MCP servers, helpers for a login, plugins, `env`. So the settings,
+    skills and agents of the agent user are read and no others, and no MCP server that a
+    file names is started. The clone's CLAUDE.md goes with them; --add-dir and the
+    variable bring it back. Keep in step with agent-runner/chat-claude.mjs.
+    """
+    if os.path.basename(program[0]) != "claude":
+        return program, {}
+    flags = ["--setting-sources=user", "--strict-mcp-config", f"--add-dir={os.getcwd()}"]
+    return (
+        [program[0], *flags, *program[1:]],
+        {"CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD": "1"},
+    )
+
+
 def fail(message: str) -> int:
     print(f"agent-exec: {message}", file=sys.stderr)
     return 2
@@ -154,7 +173,8 @@ def main(argv: list[str]) -> int:
         or ("/" in program[0] and not program[0].startswith("/"))
     ):
         return fail("the program is not a plain name or an absolute path")
-    environment = {**tmux_env(), **env}
+    program, extra = without_repository_settings(program)
+    environment = {**tmux_env(), **extra, **env}
     # Looked up on the fixed PATH, not on the one this was started with.
     try:
         os.execvpe(program[0], program, environment)
