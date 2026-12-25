@@ -19,16 +19,16 @@ const ICONS: Readonly<Record<ChatPermission, () => React.JSX.Element>> = {
 };
 
 const EDIT: Readonly<Record<SessionMode, string>> = {
-  draft: "Changes files in its folder. Asks you before most other steps.",
-  pair: "Changes files in its folder. Asks you before each step.",
-  own: "Asks you before commands. You write the code.",
+  draft: "Changes files, builds and tests in its folder. Asks you before other steps.",
+  pair: "Builds and tests in its folder. Asks you before each change and other steps.",
+  own: "Reads and looks around. Asks you before other commands. You write the code.",
 };
 
 const descriptionOf = (level: ChatPermission, mode: SessionMode): string =>
   ({
     read: "Reads and searches in its folder. Changes nothing.",
     edit: EDIT[mode],
-    full: "Edits and runs ordinary commands and scripts without asking. A script can use the internet. Pushing and posting to GitHub stay blocked.",
+    full: "Works without asking, except to send something, touch secrets or write outside its folder. Holt does not see what a script does, and a script can use the internet. Pushing and posting to GitHub stay blocked.",
   })[level];
 
 export function PermissionPicker({

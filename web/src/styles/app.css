@@ -2954,6 +2954,12 @@ button.page-tab {
   margin: 0 auto;
 }
 
+.approval-stop-hint {
+  margin: 0;
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
+
 .approval-note-form {
   display: flex;
   flex-direction: column;

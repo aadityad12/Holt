@@ -4,7 +4,8 @@
  * The plugin's hooks require sign-in, and the Origin rule of every mutating route
  * applies before a handler runs: without a cookie the answer is 401, with a wrong
  * Origin 403, and nothing is decided. The cookie's age is not asked here: an answer
- * can only let the agent act inside its clone and under the guard, never publish.
+ * can only let the agent act as `agent` and under the guard, never publish. "Allow and stop
+ * asking" gives no more than `PUT /api/sessions/:id/permission`, which asks for the same.
  */
 import {
   approvalResponseSchema,

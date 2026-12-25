@@ -711,14 +711,15 @@ export class SessionManager {
   }
 
   /**
-   * The level a new chat starts at. A repository of somebody else starts at Read only, and so
-   * does one whose owner cannot be told: only the owner's name in the synced data counts.
+   * The level a new chat starts at, before its mode limits it. A repository of somebody else
+   * starts at Read only, and so does one whose owner cannot be told: only the owner's name in
+   * the synced data counts. A pick is one the owner chose to work on, and starts at Full access.
    */
   private defaultPermission(repo: string | null | undefined): ChatPermission {
-    if (repo === null || repo === undefined) return "edit";
+    if (repo === null || repo === undefined) return "full";
     const login = this.options.ownerLogin?.() ?? "";
     const owner = repo.slice(0, repo.indexOf("/"));
-    return login !== "" && owner.toLowerCase() === login.toLowerCase() ? "edit" : "read";
+    return login !== "" && owner.toLowerCase() === login.toLowerCase() ? "full" : "read";
   }
 
   /** What a chat in a project may be given: its mode, null while unknown, and its first level. */
@@ -729,7 +730,10 @@ export class SessionManager {
     const rules = this.projectMode(repo);
     return {
       chat_mode: rules.ok ? rules.mode : null,
-      default_permission: this.defaultPermission(repo),
+      // While the rules are not known, the strictest hold.
+      default_permission: limitPermission(this.defaultPermission(repo), {
+        mode: rules.ok ? rules.mode : "own",
+      }),
     };
   }
 
@@ -1062,7 +1066,7 @@ export class SessionManager {
               .prepare(
                 "INSERT INTO agent_sessions (id, key, slug, repo, mode, provider, tmux_name, status, dir, " +
                   "briefing_dir, started_at, started_by, initial_workspace_status, kind, model, effort, permission, task_kind, project_id) " +
-                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'edit', ?, " +
+                  "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, " +
                   "(SELECT id FROM projects WHERE repo = ?))",
               )
               .run(
@@ -1083,6 +1087,7 @@ export class SessionManager {
                 kind,
                 finalModel,
                 finalEffort,
+                limitPermission("full", { mode }),
                 taskKind,
                 repo,
               );

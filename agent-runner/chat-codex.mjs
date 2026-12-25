@@ -12,9 +12,10 @@
  *  - every command or edit Codex asks about goes to the same guard again and
  *    then to the owner, one request at a time, never for the whole session;
  *  - the permission level picks the sandbox of a turn (read-only or the clone) and who
- *    answers: nobody at Read only, the owner at Can edit, and at Full access this driver for
- *    an ordinary command only. Codex cannot change the sandbox of a turn that runs, so a
- *    change to or from Read only is done with the next one, and approvals change at once.
+ *    answers: nobody at Read only, and at Can edit and Full access this driver for what the level
+ *    runs unasked (`editRuns`, `callReason`) and the owner for the rest. Codex cannot change the
+ *    sandbox of a turn that runs, so a change to or from Read only is done with the next one, and
+ *    approvals change at once.
  * Anything this cannot be sure of ends in a refusal.
  */
 import { spawn } from "node:child_process";
@@ -22,10 +23,11 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
 import { createInterface } from "node:readline";
+import { askReason, callReason, editRuns } from "./chat-commands.mjs";
 import {
   askGuard,
-  askReason,
   cap,
+  diffOfChanges,
   effectiveLevel,
   EFFORTS,
   GRACE_MS,
@@ -151,21 +153,6 @@ export function readableCommand(command) {
     /^(?:\/usr)?(?:\/bin\/)?(?:bash|sh) -l?c (?:'([^']*)'|([A-Za-z0-9_@%+=:,./-]+))$/s,
   );
   return found ? (found[1] ?? found[2] ?? command) : command;
-}
-
-/** One diff text of a patch's changes, as the chat and the approval card show it. */
-export function diffOfChanges(changes) {
-  const parts = changes.map((change) => {
-    const path = plain(change?.path);
-    const body = plain(change?.diff ?? "").replace(/\n$/, "");
-    const kind = change?.kind?.type;
-    const marked = (mark) => body.split("\n").map((line) => mark + line);
-    if (kind === "add") return ["--- /dev/null", `+++ ${path}`, ...marked("+")].join("\n");
-    if (kind === "delete") return [`--- ${path}`, "+++ /dev/null", ...marked("-")].join("\n");
-    const moved = change?.kind?.move_path;
-    return [`--- ${path}`, `+++ ${moved ?? path}`, body].join("\n");
-  });
-  return cap(parts.join("\n"));
 }
 
 /**
@@ -579,7 +566,9 @@ export function createCodexDriver(config, host, paths = {}) {
     if (level === "read") return decline(rpcId);
     let events;
     let request;
-    let ordinary = false;
+    /** Whether Can edit and Full access have nothing to ask the owner. */
+    let edit = false;
+    let full;
     if (method === "item/commandExecution/requestApproval") {
       const command = params.command;
       // Writing to a running shell and network-only grants have nothing to show the owner.
@@ -596,11 +585,12 @@ export function createCodexDriver(config, host, paths = {}) {
         ),
         command: cap(text),
       };
-      ordinary =
+      // A request for more than this one command is always the owner's to answer.
+      const plainly =
         (params.networkApprovalContext ?? null) === null &&
-        (params.additionalPermissions ?? null) === null &&
-        (relative(cwd, at) === "" || !/^\.\.(?:\/|$)/.test(relative(cwd, at))) &&
-        askReason(command, cwd) === undefined;
+        (params.additionalPermissions ?? null) === null;
+      full = plainly && askReason(command, cwd, at) === undefined;
+      edit = full && host.arena === undefined && editRuns(command, cwd, config.mode, at);
     } else {
       const item = items.get(params.itemId);
       const changes = Array.isArray(item?.changes) ? item.changes : [];
@@ -613,6 +603,11 @@ export function createCodexDriver(config, host, paths = {}) {
         tool_input: { file_path: join(isAbsolute(path) ? "/" : cwd, path) },
         cwd,
       }));
+      full =
+        (params.grantRoot ?? null) === null &&
+        events.every(
+          ({ tool_name: tool, tool_input: input }) => callReason(tool, input, cwd) === undefined,
+        );
       request = {
         tool: changes.every((c) => c?.kind?.type === "add") ? "Write" : "Edit",
         input_summary: cap(paths.map(shown).join("\n")),
@@ -633,11 +628,12 @@ export function createCodexDriver(config, host, paths = {}) {
         return;
       }
     }
-    if (ordinary && level === "full")
+    if ((full && level === "full") || (edit && level === "edit"))
       return void send({ id: rpcId, result: { decision: "accept" } });
     const id = `codex-${randomUUID()}`;
     asked.set(id, { rpcId });
-    emit({ type: "permission_request", id, ...request });
+    const stops = full && level === "edit" && effectiveLevel("full", config) === "full";
+    emit({ type: "permission_request", id, ...request, ...(stops ? { full_runs: true } : {}) });
     emit({ type: "status", state: "waiting" });
   };
 
