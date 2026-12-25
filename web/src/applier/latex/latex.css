@@ -110,6 +110,8 @@
 /* The paper lies on stone, with the zoom above it. */
 .latex-pdf {
   display: grid;
+  /* Never wider for a long line below the pages: they would be drawn again at that width. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.75rem;
   min-width: 0;
   padding: 0.75rem;

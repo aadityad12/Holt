@@ -518,8 +518,8 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
                 disabled: choice === null || queued.length === 0,
                 onPick: () => setPanel("prepare"),
               },
-              { label: "Save from LinkedIn or Handshake", onPick: () => setPanel("save") },
               { label: "Change columns", onPick: () => setPanel("columns") },
+              { label: "Save from LinkedIn or Handshake", onPick: () => setPanel("save") },
             ]}
           >
             <MoreDots />

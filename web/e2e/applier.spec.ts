@@ -455,6 +455,11 @@ for (const width of [1280, 390]) {
       }
       await highlight(page, "one buffer.", "Undergraduate");
       await expect(bar).toContainText("“one buffer. Undergraduate”");
+      // From the first word to the last: the pages stay as wide as they are.
+      const width = (await page.locator(".latex-page").boundingBox())!.width;
+      await page.locator(".latex-text-layer").selectText();
+      await expect(bar).toContainText("“Juniper Marlowe");
+      expect((await page.locator(".latex-page").boundingBox())!.width).toBe(width);
       // Pressing elsewhere lets go of it.
       await page.getByRole("heading", { name: "Cloud Orchard Technician" }).click();
       await expect(bar).toHaveCount(0);
@@ -465,7 +470,12 @@ for (const width of [1280, 390]) {
       const sent = await mockApplier(page, [shown]);
       await page.goto(`/applier/roles/${shown.id}`);
       await page.getByRole("tab", { name: "Posting" }).click();
-      await page.locator(".applier-posting").selectText();
+      const posting = page.locator(".applier-posting");
+      const before = await posting.boundingBox();
+      await posting.selectText();
+      // A long passage makes nothing wider.
+      await expect(page.getByRole("button", { name: "Discuss" })).toBeVisible();
+      expect((await posting.boundingBox())!.width).toBe(before!.width);
       await page.getByRole("button", { name: "Discuss" }).click();
       await expect(page.getByText("About the posting")).toBeVisible();
       await page.getByLabel("Your question, or what to change").fill("What does this mean?");
