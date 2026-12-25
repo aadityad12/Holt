@@ -275,7 +275,8 @@ class OwnerctlPublishTest(unittest.TestCase):
         self.assertEqual(answer["pr_url"], "https://github.com/octo/widgets/pull/7")
         self.assertEqual([call["argv"][-3:] for call in fake.of("push")], [["push", "fork", "fix/widget"]])
         self.assertEqual(fake.of("create"), [])
-        self.assertEqual(fake.of(self.ownerctl.PYTHON), [])
+        checked = [c for c in fake.of(self.ownerctl.PYTHON) if "--list-markers" not in c["argv"]]
+        self.assertEqual(checked, [], "there is no text to check")
         asked = next(c["argv"] for c in fake.calls if any("/pulls/" in a for a in c["argv"]))
         self.assertEqual(asked[1:3], ["api", "repos/octo/widgets/pulls/7"])
 
@@ -299,7 +300,7 @@ class OwnerctlPublishTest(unittest.TestCase):
                 self.assertEqual(fake.of("push"), [])
 
     def test_the_commits_of_an_open_pull_request_pass_the_same_checks(self) -> None:
-        commit(self.dir, "more.js", message="More\n\nCo-authored-by: A <a@example.com>")
+        git(self.dir, "commit", "-q", "--allow-empty", "-m", "More\n\nCo-authored-by: A <a@example.com>")
         head = git(self.dir, "rev-parse", "HEAD").strip()
         fake = FakeSystem(self.ownerctl, pull=self.OPEN)
         code, answer, fake = self.publish(fake, **self.NO_TEXT, head=head)

@@ -732,7 +732,7 @@ describe("the projects migration", () => {
         "0027_chat_continue.sql",
         "0028_applier_latex.sql",
         "0029_chat_work.sql",
-      "0031_scout_pulls.sql",
+        "0031_scout_pulls.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

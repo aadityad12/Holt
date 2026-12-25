@@ -587,16 +587,16 @@ describe("a push to an open pull request", () => {
     keyOfChat: string | undefined = "octo/widgets#7",
   ) => {
     const asked: unknown[][] = [];
-    const published: unknown[][] = [];
+    const listed: unknown[][] = [];
     return {
       asked,
-      published,
+      listed,
       keyOfChat: () => keyOfChat,
       pushTarget: async (...args: unknown[]) => {
         asked.push(args);
         return answer;
       },
-      published: (...args: unknown[]) => void published.push(args),
+      published: (...args: unknown[]) => void listed.push(args),
     };
   };
   const commits = { title: "", body: "" };
@@ -630,7 +630,7 @@ describe("a push to an open pull request", () => {
     });
     expect(JSON.parse(t.rows("publish.push")[0]!.detail)).toMatchObject({ pull: 7 });
     expect(t.rows("publish.pr")).toEqual([]);
-    expect(pulls.published).toEqual([["octo/widgets#7", "octo/widgets#1", SESSION]]);
+    expect(pulls.listed).toEqual([["octo/widgets#7", "octo/widgets#1", SESSION]]);
   });
 
   it("works from a chat that was begun for the pull request and not for a pick", async () => {
@@ -638,7 +638,7 @@ describe("a push to an open pull request", () => {
     const t = build({ plain: true, pulls });
     expect(await t.service.publish(request(commits), context())).toMatchObject({ ok: true });
     expect(pulls.asked[0]).toEqual([SESSION, "octo/widgets", null, "fix/widget"]);
-    expect(pulls.published).toEqual([["octo/widgets#7", null, SESSION]]);
+    expect(pulls.listed).toEqual([["octo/widgets#7", null, SESSION]]);
   });
 
   it("refuses any other chat without a pick", async () => {
@@ -700,7 +700,7 @@ describe("a push to an open pull request", () => {
     const pulls = follower();
     const t = build({ pulls, answer });
     expect(await t.service.publish(request(commits), context())).toMatchObject({ status: 502 });
-    expect(pulls.published).toEqual([]);
+    expect(pulls.listed).toEqual([]);
   });
 
   it("puts a new pull request on Scout's list, and is a success when that fails", async () => {
@@ -708,7 +708,7 @@ describe("a push to an open pull request", () => {
     expect(await build({ pulls }).service.publish(request(), context())).toMatchObject({
       ok: true,
     });
-    expect(pulls.published).toEqual([["octo/widgets#7", "octo/widgets#1", SESSION]]);
+    expect(pulls.listed).toEqual([["octo/widgets#7", "octo/widgets#1", SESSION]]);
     const broken = build({
       pulls: {
         ...pulls,
