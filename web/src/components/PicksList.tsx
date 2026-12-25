@@ -496,7 +496,13 @@ function PickCard({
     </button>
   );
 
-  const facts = [difficulty, estimate].filter((fact) => fact !== undefined);
+  const facts = [difficulty, estimate]
+    .filter((fact) => fact !== undefined)
+    .map((fact) => (
+      <span key={fact} className="pick-fact">
+        {fact}
+      </span>
+    ));
   const snoozed =
     (groupId === "snoozed" || status === "snoozed") && snoozedUntil !== undefined
       ? snoozedUntilLabel(snoozedUntil)
@@ -694,16 +700,18 @@ function PickCard({
         </div>
       ) : null}
 
-      {known !== undefined && (known.state === "free" || known.state === "unknown") ? (
-        <p className="pick-note">
-          {known.state === "free"
-            ? `Checked on GitHub ${agoLabel(known.checked_at)}. ${known.reason}`
-            : `${known.reason} Holt checks again when you start.`}
-        </p>
-      ) : null}
-      {modeNote !== undefined ? <p className="pick-note">{modeNote}</p> : null}
-      {claimedNote !== undefined ? <p className="pick-note">{claimedNote}</p> : null}
-      {fieldWhy !== undefined ? <p className="pick-note">{fieldWhy}</p> : null}
+      <div className="pick-notes">
+        {known !== undefined && (known.state === "free" || known.state === "unknown") ? (
+          <p className="pick-note pick-checked" data-state={known.state}>
+            {known.state === "free"
+              ? `Checked on GitHub ${agoLabel(known.checked_at)}. ${known.reason}`
+              : `${known.reason} Holt checks again when you start.`}
+          </p>
+        ) : null}
+        {modeNote !== undefined ? <p className="pick-note">{modeNote}</p> : null}
+        {claimedNote !== undefined ? <p className="pick-note">{claimedNote}</p> : null}
+        {fieldWhy !== undefined ? <p className="pick-note">{fieldWhy}</p> : null}
+      </div>
 
       {showWork && mode !== undefined && chatProvider !== undefined && taskKinds.length > 0 ? (
         <div className="pick-task-kind">
@@ -837,8 +845,8 @@ function PickCard({
       <p className="item-row-meta">
         {[snoozed, ...facts, item.key !== "" ? item.key : repo]
           .filter((part) => part !== undefined)
-          .map((part) => (
-            <span key={part} className="meta-part">
+          .map((part, index) => (
+            <span key={index} className="meta-part">
               {part}
             </span>
           ))}

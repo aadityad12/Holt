@@ -1476,12 +1476,6 @@ a.chat-key:hover {
   background: var(--surface);
 }
 
-@media (min-width: 1100px) {
-  .picks-model-bar {
-    align-self: flex-start;
-  }
-}
-
 .picks-model-bar-label {
   color: var(--muted);
   font-size: var(--text-xs);
@@ -1571,7 +1565,7 @@ a.chat-key:hover {
 .chat-modal {
   width: min(42rem, 100%);
   max-height: 100%;
-  padding: 0.5rem 0.75rem 0.75rem;
+  padding: 0.5rem 1rem 1rem;
   overflow-y: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius-l);
@@ -1610,13 +1604,30 @@ a.chat-key:hover {
     display: grid;
     flex: 1 1 0;
     grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-    gap: 2rem;
+    gap: 1.5rem;
     min-height: 0;
+    padding: 1rem 0;
   }
 
   .chat-modal--publish .publish-columns > * {
-    padding: 0 0.25rem 1rem;
+    margin: 0;
+    /* Room for the ring around a field. */
+    padding-inline: 0.25rem;
     overflow-y: auto;
+  }
+
+  .chat-modal--publish .publish-changes {
+    padding: 1rem 1.25rem;
+  }
+
+  .chat-modal--publish .publish-head {
+    min-height: 3rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  /* The commands scroll, so that the button under them is always in sight. */
+  .chat-modal--publish .publish-confirm .publish-pre {
+    max-height: 34vh;
   }
 
   .chat-modal--publish .chat-diff {
@@ -1625,8 +1636,7 @@ a.chat-key:hover {
 
   .chat-modal--publish .publish-foot {
     flex: none;
-    max-height: 45%;
-    padding-top: 0.25rem;
+    max-height: 60%;
     overflow-y: auto;
     border-top: 1px solid var(--line);
   }

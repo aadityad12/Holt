@@ -133,9 +133,11 @@ export function workButtonLabel(mode: SessionMode): string {
   return mode === "draft" ? "Work on it" : "Work on it with me";
 }
 
+const DAY = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+
 export function snoozedUntilLabel(raw: string): string {
-  const datePart = /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : raw;
-  return `Snoozed until ${datePart}`;
+  const day = /^\d{4}-\d{2}-\d{2}/.test(raw) ? Date.parse(raw.slice(0, 10)) : Number.NaN;
+  return `Snoozed until ${Number.isNaN(day) ? raw : DAY.format(day)}`;
 }
 
 export function modeSessionNote(mode: SessionMode): string | undefined {
@@ -392,7 +394,7 @@ function markdownField(record: ItemRecord, key: string): string | undefined {
   return typeof value === "string" && value.trim() !== "" ? value : undefined;
 }
 
-function stringOrListMarkdown(raw: unknown): string | undefined {
+function stringOrListMarkdown(raw: unknown, ordered: boolean): string | undefined {
   if (typeof raw === "string" && raw.trim() !== "") {
     return raw;
   }
@@ -400,9 +402,13 @@ function stringOrListMarkdown(raw: unknown): string | undefined {
     return undefined;
   }
   const lines: string[] = [];
+  const add = (text: string): void => {
+    const numbered = /^\s*\d+[.)]\s/.test(text);
+    lines.push(!ordered ? `- ${text}` : numbered ? text : `${lines.length + 1}. ${text}`);
+  };
   for (const entry of raw) {
     if (typeof entry === "string" && entry.trim() !== "") {
-      lines.push(`- ${entry}`);
+      add(entry);
       continue;
     }
     if (isPlainObject(entry)) {
@@ -411,7 +417,7 @@ function stringOrListMarkdown(raw: unknown): string | undefined {
         markdownField(entry, "step") ??
         markdownField(entry, "body");
       if (text !== undefined) {
-        lines.push(`- ${text}`);
+        add(text);
       }
     }
   }
@@ -424,22 +430,23 @@ export function briefingSections(briefing: unknown): BriefingSection[] {
     return [];
   }
   const sections: BriefingSection[] = [];
-  const ordered: readonly { key: string; title: string; listCapable?: boolean }[] = [
+  const fields: readonly { key: string; title: string; list?: "steps" | "points" }[] = [
     { key: "summary", title: "Summary" },
     { key: "why", title: "Why" },
-    { key: "walkthrough", title: "Walkthrough", listCapable: true },
-    { key: "plan", title: "Plan", listCapable: true },
-    { key: "plan_steps", title: "Plan", listCapable: true },
-    { key: "risks", title: "Risks", listCapable: true },
+    { key: "walkthrough", title: "Walkthrough", list: "steps" },
+    { key: "plan", title: "Plan", list: "steps" },
+    { key: "plan_steps", title: "Plan", list: "steps" },
+    { key: "risks", title: "Risks", list: "points" },
   ];
   const seenTitles = new Set<string>();
-  for (const { key, title, listCapable } of ordered) {
+  for (const { key, title, list } of fields) {
     if (seenTitles.has(title)) {
       continue;
     }
-    const markdown = listCapable
-      ? stringOrListMarkdown(briefing[key])
-      : markdownField(briefing, key);
+    const markdown =
+      list === undefined
+        ? markdownField(briefing, key)
+        : stringOrListMarkdown(briefing[key], list === "steps");
     if (markdown !== undefined) {
       sections.push({ title, markdown });
       seenTitles.add(title);

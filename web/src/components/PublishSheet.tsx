@@ -14,6 +14,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { DiffView } from "./DiffView.js";
+import { CheckIcon } from "./icons.js";
 
 /** How long the owner stops typing before the text is checked. */
 const CHECK_DELAY_MS = 300;
@@ -90,6 +91,15 @@ function Lines({ text, label }: { text: string; label: string }) {
     <pre className="publish-pre" tabIndex={0} aria-label={label}>
       <code>{showHidden(text)}</code>
     </pre>
+  );
+}
+
+/** The length of a text, once it comes near its limit. */
+function Count({ length, limit }: { length: number; limit: number }) {
+  return length < limit * 0.8 ? null : (
+    <p className="publish-count">
+      {length} of {limit} characters
+    </p>
   );
 }
 
@@ -283,9 +293,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
               spellCheck
               onChange={(event) => setTitle(event.target.value)}
             />
-            <p className="publish-count">
-              {title.length} of {MAX_TITLE_CHARS} characters
-            </p>
+            <Count length={title.length} limit={MAX_TITLE_CHARS} />
             <label htmlFor="publish-body">Text</label>
             <textarea
               id="publish-body"
@@ -295,9 +303,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
               spellCheck
               onChange={(event) => setBody(event.target.value)}
             />
-            <p className="publish-count">
-              {body.length} of {MAX_BODY_CHARS} characters
-            </p>
+            <Count length={body.length} limit={MAX_BODY_CHARS} />
             {found.disclosure === null ? null : (
               <div
                 className={disclosureMissing === null ? "publish-disclosure" : "work-notice"}
@@ -306,7 +312,10 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
                 <p>This project asks for an AI-use disclosure. The text must keep this sentence:</p>
                 <blockquote>{found.disclosure}</blockquote>
                 {disclosureMissing === null ? (
-                  <p>The sentence is in the text.</p>
+                  <p className="publish-ok">
+                    <CheckIcon />
+                    The sentence is in the text.
+                  </p>
                 ) : (
                   <>
                     <p role="alert">The sentence is missing from the text.</p>
@@ -317,7 +326,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
                 )}
               </div>
             )}
-            {found.disclosure_note === null ? null : (
+            {found.disclosure_note === null || found.disclosure_note === found.disclosure ? null : (
               <p className="publish-count">Policy note: {found.disclosure_note}</p>
             )}
             {found.requires_attestation ? (
@@ -339,7 +348,12 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
                   {check.message}
                 </p>
               ) : null}
-              {check.kind === "done" && check.ok ? <p>The text check passed.</p> : null}
+              {check.kind === "done" && check.ok ? (
+                <p className="publish-ok">
+                  <CheckIcon />
+                  The text check passed.
+                </p>
+              ) : null}
               {check.kind === "done" && !check.ok ? (
                 <div className="error-text" role="alert">
                   <p>The text check found:</p>
@@ -355,7 +369,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
         </div>
         <section aria-label="What will be sent" className="publish-changes">
           <h3>Branch</h3>
-          <p>
+          <p className="publish-branch">
             <code>{showHidden(found.branch ?? "(none)")}</code> into{" "}
             <code>{showHidden(found.base ?? "(unknown)")}</code> of <code>{found.repo}</code>
           </p>
@@ -366,7 +380,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
             <Lines text={found.commits.join("\n")} label="Commits" />
           )}
           {found.authors.length === 0 ? null : (
-            <p>
+            <p className="publish-count">
               Written by: <code>{showHidden(found.authors.join(", "))}</code>
             </p>
           )}
@@ -395,7 +409,12 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
 
       <div className="publish-foot">
         {sent.kind === "none" ? (
-          <div className="work-actions">
+          <div className="publish-buttons">
+            {canReview ? null : (
+              <p className="publish-count" data-testid="publish-reasons">
+                Not yet: {reasons.join("; ")}.
+              </p>
+            )}
             <button
               type="button"
               className="btn-primary"
@@ -404,31 +423,37 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
             >
               Review and publish
             </button>
-            {canReview ? null : (
-              <p className="publish-count" data-testid="publish-reasons">
-                Not yet: {reasons.join("; ")}.
-              </p>
-            )}
           </div>
         ) : null}
         {sent.kind === "confirm" || sent.kind === "sending" || sent.kind === "failed" ? (
           <section aria-label="Confirm publishing" className="publish-confirm">
             <h3>These commands will run as you</h3>
             <Lines text={found.commands.join("\n")} label="Commands" />
-            <p>
-              The commit <code>{found.head?.slice(0, 12)}</code> you reviewed is pushed to your fork
-              and a pull request is opened with the title and text above. Nothing is ever force
-              pushed.
-            </p>
-            <div className="work-actions">
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={sent.kind === "sending" || !canReview}
-                onClick={send}
-              >
-                {sent.kind === "failed" ? "Try again" : "Publish now"}
-              </button>
+            {sent.kind === "failed" ? (
+              <div className="error-text" role="alert">
+                <p>{sent.message}</p>
+                {sent.problems.length === 0 ? null : (
+                  <ul>
+                    {sent.problems.map((problem, index) => (
+                      <li key={index}>{problem}</li>
+                    ))}
+                  </ul>
+                )}
+                {sent.stale ? (
+                  <p>
+                    Make a code on the box with <code>sudo -u holt holt-admin pair</code>, then{" "}
+                    <a href="/pair">pair this browser again</a>.
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="publish-buttons">
+              <p>
+                The commit <code>{found.head?.slice(0, 12)}</code> you reviewed is pushed to your
+                fork and a pull request is opened with the title and text above. Nothing is ever
+                force pushed.
+              </p>
+              {sent.kind === "sending" ? <p role="status">Publishing…</p> : null}
               <button
                 type="button"
                 className="btn-secondary"
@@ -437,27 +462,16 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
               >
                 Back
               </button>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={sent.kind === "sending" || !canReview}
+                onClick={send}
+              >
+                {sent.kind === "failed" ? "Try again" : "Publish now"}
+              </button>
             </div>
-            {sent.kind === "sending" ? <p role="status">Publishing…</p> : null}
           </section>
-        ) : null}
-        {sent.kind === "failed" ? (
-          <div className="error-text" role="alert">
-            <p>{sent.message}</p>
-            {sent.problems.length === 0 ? null : (
-              <ul>
-                {sent.problems.map((problem, index) => (
-                  <li key={index}>{problem}</li>
-                ))}
-              </ul>
-            )}
-            {sent.stale ? (
-              <p>
-                Make a code on the box with <code>sudo -u holt holt-admin pair</code>, then{" "}
-                <a href="/pair">pair this browser again</a>.
-              </p>
-            ) : null}
-          </div>
         ) : null}
         {sent.kind === "done" ? (
           <div role="status" className="publish-done">
