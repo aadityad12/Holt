@@ -443,6 +443,7 @@ for (const width of [1280, 390]) {
       await expect(bar).toContainText("“Rebuilt the queue”");
       await expect(bar).toBeInViewport({ ratio: 1 });
       await expectNoSidewaysScroll(page);
+      if (width === 390) await expectFits(page);
       await bar.getByRole("button", { name: "Discuss" }).click();
 
       // The place goes to Holt in the points of the PDF: pdftotext has these words here.
@@ -456,6 +457,7 @@ for (const width of [1280, 390]) {
 
       const question = page.getByLabel("Your question, or what to change");
       await expect(question).toBeFocused();
+      if (width === 390) await expectFits(page);
       await question.fill("Start with the number.");
       await page.getByRole("button", { name: "Ask", exact: true }).click();
       await expect(page.getByText("Holt is writing an answer…")).toBeVisible();
@@ -473,6 +475,7 @@ for (const width of [1280, 390]) {
       await expect(card.locator("ins").first()).toBeVisible();
       await expect(card.getByText("After")).toBeVisible();
       await expectNoSidewaysScroll(page);
+      if (width === 390) await expectFits(page);
       await card.getByRole("button", { name: "Accept" }).click();
       await expect(card).toContainText("Accepted. It is version 2.");
       expect(sent.at(-1)).toMatchObject({ path: expect.stringMatching(/2\/accept$/), body: {} });

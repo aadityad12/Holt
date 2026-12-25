@@ -216,3 +216,21 @@
   color: var(--amber);
   font-size: var(--text-xs);
 }
+
+@media (max-width: 640px) {
+  /* A browser on a phone zooms in on a field with smaller text. */
+  .pull-add input {
+    font-size: 1rem;
+  }
+
+  /* All of the card opens a comment of a bot. */
+  .pull-message > summary {
+    margin: -0.75rem -1rem;
+    padding: 0.75rem 1rem;
+    line-height: 1.25rem;
+  }
+
+  .pull-message[open] > summary {
+    margin-bottom: 0;
+  }
+}
