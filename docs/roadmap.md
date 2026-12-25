@@ -27,7 +27,7 @@ No other feature goes into v0.1. The owner publishes it.
 
 ### Next, in this order
 
-1. **Unattended work** that runs until it is done, blocked or over budget ([#124](https://github.com/aadityad12/Holt/issues/124)), then low-priority jobs that use quota before it resets ([#70](https://github.com/aadityad12/Holt/issues/70)).
+1. **Unattended work** that runs until it is done, blocked or over budget ([#124](https://github.com/aadityad12/Holt/issues/124)), then jobs that go to the subscription with room and use quota before it resets ([#70](https://github.com/aadityad12/Holt/issues/70)): both built, for the version after v0.1. Applier and Inbox can move to another subscription once their documents run on more than Claude Code.
 2. **Scout follows a pull request until it is merged** ([#127](https://github.com/aadityad12/Holt/issues/127)): built, for the version after v0.1.
 3. **Gemini** as the third chat provider ([#126](https://github.com/aadityad12/Holt/issues/126)).
 4. **A container per session** ([#29](https://github.com/aadityad12/Holt/issues/29)).
