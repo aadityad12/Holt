@@ -209,6 +209,35 @@ class WorkTest(unittest.TestCase):
         self.assertTrue(alive(proc.pid))
         self.assertEqual(self.tracker.stop(CHAT, f"{pid}-{start}"), "gone")
 
+    def test_stop_ends_the_process_group_of_the_entry_only(self):
+        proc = self.runner()
+        self.tracker.runners.add(proc.pid)
+        # The build starts something that leaves its group, as a daemon would: no Stop reaches it.
+        escaped = self.tmp / "escaped"
+        pid = self.detached(f"setsid sh -c 'echo $$ > {escaped}; sleep 60' & sleep 60", self.tmp / "g.log")
+        away = int(wait_until(lambda: escaped.exists() and escaped.read_text().strip()))
+        self.groups.append(away)
+        wait_until(lambda: self.entry(CHAT, pid))
+        in_group = wait_until(lambda: [p for p, i in broker.scan_processes().items() if i[1] == pid and p != pid])
+        self.assertEqual(self.tracker.stop(CHAT, f"{pid}-{broker.read_stat(pid)[2]}"), "stopped")
+        wait_until(lambda: not alive(pid) and not any(alive(member) for member in in_group))
+        self.assertTrue(alive(away))
+        self.assertTrue(alive(proc.pid))
+
+    def test_stop_of_a_task_in_the_runner_group_spares_the_runner(self):
+        proc = self.runner()
+        self.tracker.runners.add(proc.pid)
+        self.run_in(proc, f"sh -c 'sleep 60 & echo started; wait' > {self.tmp / 'task.log'}")
+        found = wait_until(lambda: (f := self.look().get(CHAT)) and f[0]["line"] and f)
+        task = int(found[0]["id"].split("-")[0])
+        child = wait_until(lambda: [p for p, i in broker.scan_processes().items() if i[0] == task])
+        self.assertEqual(broker.read_stat(task)[1], proc.pid)
+        self.assertEqual(self.tracker.stop(CHAT, found[0]["id"]), "stopped")
+        wait_until(lambda: not alive(task) and not any(alive(member) for member in child))
+        self.assertTrue(alive(proc.pid))
+        # The runner's own shell, also in its group, was no child of the task.
+        self.assertTrue(any(i[1] == proc.pid and p != proc.pid for p, i in broker.scan_processes().items()))
+
     def test_stop_refuses_a_reused_pid(self):
         pid = self.detached("sleep 60", self.tmp / "r.log")
         wait_until(lambda: self.entry(CHAT, pid))

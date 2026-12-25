@@ -7,7 +7,6 @@ import json
 import os
 import re
 import secrets
-import select
 import selectors
 import shutil
 import signal
@@ -74,13 +73,16 @@ CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
 
 
 def read_stat(pid):
-    """(parent, group, start time in clock ticks) of a process of this user, or None."""
+    """(parent, group, start time in clock ticks) of a live process of this user, or None."""
     try:
         if os.stat(f'/proc/{pid}').st_uid != os.getuid():
             return None
         with open(f'/proc/{pid}/stat', 'rb') as f:
             raw = f.read(4096)
         fields = raw[raw.rindex(b')') + 2:].split()
+        # A zombie has ended: only its parent has yet to hear of it.
+        if fields[0] == b'Z':
+            return None
         return int(fields[1]), int(fields[2]), int(fields[19])
     except (OSError, ValueError, IndexError):
         return None
@@ -199,9 +201,13 @@ class WorkTracker:
             self.runners.add(pid)
             self.wake = True
             self.cond.notify_all()
-            if not self.started:
-                self.started = True
-                threading.Thread(target=self.loop, daemon=True).start()
+            self.start_loop()
+
+    def start_loop(self):
+        # Called with the condition held.
+        if not self.started:
+            self.started = True
+            threading.Thread(target=self.loop, daemon=True).start()
 
     def remove_runner(self, pid):
         with self.cond:
@@ -330,6 +336,8 @@ class WorkTracker:
                 if len(self.watchers) >= WORK_MAX_WATCHERS:
                     return
                 self.watchers.append(conn)
+                # One look, also when no runner has started since the broker did.
+                self.start_loop()
                 data = self.line()
             if not self.send(conn, data):
                 self.drop(conn)
@@ -366,33 +374,58 @@ class WorkTracker:
             again = read_stat(pid)
             if again is None or again[2] != start or chat_of(pid) != chat:
                 return 'gone'
-            self.signal_tree(pid, procs, held, signal.SIGTERM)
-            ready = select.poll()
-            ready.register(top, select.POLLIN)
-            if not ready.poll(WORK_STOP_GRACE * 1000):
-                self.signal_tree(pid, self.scan(), held, signal.SIGKILL)
+            group = again[1]
+            members = self.members(pid, start, group, procs)
+            self.signal_members(members, group, held, signal.SIGTERM)
+            deadline = time.monotonic() + WORK_STOP_GRACE
+            while True:
+                procs = self.scan()
+                # Still the same processes, and what they started since.
+                members = {
+                    member: began for member, began in members.items()
+                    if procs.get(member, (0, 0, -1))[1:] == (group, began)
+                } | self.members(pid, start, group, procs)
+                if not members or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+            self.signal_members(members, group, held, signal.SIGKILL)
             return 'stopped'
         finally:
             for fd in held:
                 os.close(fd)
             self.poke()
 
-    def signal_tree(self, pid, procs, held, signum):
-        tree, queue = [], [pid]
+    @staticmethod
+    def members(pid, start, group, procs):
+        """{pid: start time} of what a Stop ends: never more than the process group of the entry.
+
+        A detached command leads a group of its own and what it started is in it. One left in the
+        runner's group (a CLI's background task) is ended with its own children in that group only.
+        """
+        if group == pid:
+            return {member: info[2] for member, info in procs.items() if info[1] == group}
+        if procs.get(pid, (0, 0, -1))[2] != start:
+            return {}
+        tree, queue = {}, [pid]
         while queue:
             current = queue.pop()
-            if current in tree or current not in procs:
+            if current in tree or current not in procs or procs[current][1] != group:
                 continue
-            tree.append(current)
+            tree[current] = procs[current][2]
             queue.extend(child for child, info in procs.items() if info[0] == current)
-        for member in tree:
+        return tree
+
+    @staticmethod
+    def signal_members(members, group, held, signum):
+        for member, began in members.items():
             try:
                 fd = os.pidfd_open(member)
             except OSError:
                 continue
             held.append(fd)
+            # Read through the held descriptor's process: a reused number is another process.
             again = read_stat(member)
-            if again is None or again[2] != procs[member][2]:
+            if again is None or again[1:] != (group, began):
                 continue
             try:
                 signal.pidfd_send_signal(fd, signum)
