@@ -1203,7 +1203,7 @@ class HoltServiceProvisionTest(unittest.TestCase):
             # A warning may tell the owner to start it.
             if stripped.startswith("#") or stripped.startswith("WARNINGS+="):
                 continue
-            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-usage|-owner-shell|-oss-scout-update|-latex\.socket|-local\.socket)\b")
+            self.assertNotRegex(stripped, r"systemctl\s+(enable|start|restart)\s+.*holt(?!-tmux|-chat|-arena|-usage|-owner-shell|-oss-scout-update|-latex\.socket|-local\.socket)\b")
 
     def test_provision_installs_and_starts_the_tmux_unit_but_never_restarts_it(self) -> None:
         source = PROVISION.read_text()
@@ -7525,10 +7525,14 @@ class AgentctlChatStartTest(AgentctlSessionTestCase):
         self.assertEqual(agentctl.ARENA_SOCKET_DIR, "/srv/holt/arena")
         mine, theirs = socket.socketpair()
         self.addCleanup(mine.close)
+        read_end, write_end = os.pipe()
+        os.close(write_end)
+        stdin = io.TextIOWrapper(os.fdopen(read_end, "rb"))
+        self.addCleanup(stdin.close)
         with (
             mock.patch.object(agentctl, "arena_socket", return_value=contextlib.nullcontext(mine)),
             mock.patch.object(agentctl, "chat_socket") as chat,
-            mock.patch.object(sys, "stdin", io.TextIOWrapper(open(os.devnull, "rb"))),
+            mock.patch.object(sys, "stdin", stdin),
         ):
             header = []
             answered = threading.Thread(target=lambda: (header.append(theirs.recv(4096)), theirs.close()))
