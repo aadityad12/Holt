@@ -25,6 +25,7 @@ export const NOTIFICATION_KINDS = [
   "send_failed",
   "unattended_warning",
   "disk_full",
+  "work_ended",
 ] as const;
 export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
 
@@ -95,6 +96,14 @@ const TEMPLATES: Readonly<Record<NotificationKind, Template>> = {
     priority: "high",
     tags: "stopwatch",
     text: () => "Unattended session will stop in 5 minutes",
+  },
+  // Never the command: the agent wrote it. And never "succeeded": nobody knows that.
+  work_ended: {
+    title: "Holt: work ended",
+    priority: "default",
+    tags: "checkered_flag",
+    text: (key) =>
+      key === undefined ? "A command a chat left running ended" : `A command ended (${key})`,
   },
   disk_full: {
     title: "Holt: disk almost full",

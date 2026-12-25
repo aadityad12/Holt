@@ -143,6 +143,8 @@ export interface SessionCleanupOptions {
   audit: AuditFn;
   archiveDir: string;
   taskKinds?: readonly string[];
+  /** Whether a chat left something running. Its folder may not go while it runs. */
+  hasWork?: (id: string) => boolean;
   /** Optional. Issue #18 sets this so cleanup revokes the session's hook token. */
   revokeHookToken?: HookTokenRevoker;
   now?: () => number;
@@ -266,6 +268,14 @@ export class SessionCleanup {
         context,
         409,
         "cleanup is already in progress",
+        request.force === true,
+      );
+    if (this.options.hasWork?.(id) === true)
+      return this.refuse(
+        row,
+        context,
+        409,
+        "something this chat started is still running: stop it first",
         request.force === true,
       );
     this.cleaning.add(id);

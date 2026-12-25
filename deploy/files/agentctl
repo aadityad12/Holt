@@ -37,6 +37,11 @@ Subcommands:
     chat-start <name> <scratch>    create/open the named chat's private workspace
     chat-cleanup <name> [--delete-files]
                                     remove that chat's workspace after it ends
+    chat-work                       relay what the chats left running, one JSON
+                                    line from the chat broker each time it changes,
+                                    until standard input closes
+    chat-work-stop <name> <id>      end one entry of that list (its command and
+                                    what it started); print "stopped" or "gone"
     chat-start <name> --temporary   the same for a private document run: the
                                     broker runs the document runner in an empty
                                     temporary folder of its own; the documents
@@ -107,7 +112,8 @@ USAGE = (
     "agentctl folder-remove <owner/repo|copy-id8|project-id8> [--delete-files] | "
     "agentctl workspace-status <owner/repo|copy-id8> | "
     "agentctl start <name> <dir> <provider> | agentctl chat-start <name> <dir|--temporary> [--general] | "
-    "agentctl chat-cleanup <name> [--delete-files] | "
+    "agentctl chat-cleanup <name> [--delete-files] | agentctl chat-work | "
+    "agentctl chat-work-stop <name> <id> | "
     "agentctl chat-attachment <put|get|cleanup> <name> ... | agentctl arena-run <name> | agentctl stop <name> | agentctl list | "
     "agentctl status <name> | agentctl capture <name> | agentctl attach <name> | "
     "agentctl export-transcript <id8> | agentctl delete-transcript <id8> | "
@@ -2698,6 +2704,55 @@ def describe(name: str, panes: list[tuple[bool, int | None]]) -> dict[str, objec
     return {"name": name, "state": state, "exit_code": code}
 
 
+WORK_ID = re.compile(r"[1-9][0-9]{0,9}-[0-9]{1,20}")
+
+
+def cmd_chat_work(args: list[str], runner, root: str) -> int:
+    if args:
+        return fail("chat-work takes no arguments")
+    set_no_new_privs()
+    with chat_socket() as sock:
+        sock.sendall(b'{"work": "watch"}\n')
+        with selectors.DefaultSelector() as sel:
+            sel.register(sys.stdin.buffer, selectors.EVENT_READ, "stdin")
+            sel.register(sock, selectors.EVENT_READ, "socket")
+            while True:
+                for key, _ in sel.select():
+                    data = os.read(key.fileobj.fileno(), 65536)
+                    # Holt went (stdin) or the broker did (socket): either ends the relay.
+                    if not data or key.data == "stdin":
+                        return 0
+                    sys.stdout.buffer.write(data)
+                    sys.stdout.buffer.flush()
+
+
+def cmd_chat_work_stop(args: list[str], runner, root: str) -> int:
+    if len(args) != 2:
+        return fail("chat-work-stop takes <name> <id>")
+    try:
+        name = session_name(args[0])
+    except ArgumentError as error:
+        return fail(str(error))
+    if not WORK_ID.fullmatch(args[1]):
+        return fail("bad work id")
+    set_no_new_privs()
+    with chat_socket() as sock:
+        # The broker waits a few seconds for the work to end before it answers.
+        sock.settimeout(20)
+        header = {"work": "stop", "session_id": name, "id": args[1]}
+        sock.sendall((json.dumps(header) + "\n").encode())
+        with sock.makefile("rb") as response:
+            answer = response.readline(64)
+    try:
+        result = json.loads(answer)["result"]
+    except (ValueError, KeyError, TypeError):
+        raise Failure("the work could not be stopped")
+    if result not in ("stopped", "gone"):
+        raise Failure("the work could not be stopped")
+    print(result)
+    return 0
+
+
 def cmd_list(args: list[str], runner, root: str) -> int:
     if args:
         return fail("list takes no arguments")
@@ -3103,6 +3158,8 @@ COMMANDS = {
     "start": cmd_start,
     "chat-start": cmd_chat_start,
     "chat-cleanup": cmd_chat_cleanup,
+    "chat-work": cmd_chat_work,
+    "chat-work-stop": cmd_chat_work_stop,
     "chat-attachment": cmd_chat_attachment,
     "arena-run": cmd_arena_run,
     "stop": cmd_stop,

@@ -199,6 +199,8 @@ interface Live {
     | undefined;
   /** The owner pressed Stop on this turn. */
   stopRequested: boolean;
+  /** When the turn that runs began; undefined between turns. */
+  turnStartedAt: number | undefined;
 }
 
 /** What the agent does once it has been answered: the first of these shows it went on. */
@@ -334,6 +336,7 @@ export class ChatService implements ChatBackend {
                 : {}),
             },
       stopRequested: false,
+      turnStartedAt: undefined,
     };
     this.live.set(id, live);
     proc.onLine((line) => {
@@ -450,6 +453,22 @@ export class ChatService implements ChatBackend {
     this.clearStreaming(live);
     await live.proc.stop();
     this.forget(live);
+  }
+
+  /** When the turn that runs in a chat began, or undefined when none runs. */
+  turnStartedAt(id: string): number | undefined {
+    const live = this.live.get(id);
+    return live === undefined || live.dead || !live.working ? undefined : live.turnStartedAt;
+  }
+
+  /** A line of Holt's own in a chat, running or not; viewers of a running one see it at once. */
+  note(sessionId: string, text: string): void {
+    const live = this.live.get(sessionId);
+    if (live !== undefined && !live.dead) {
+      this.record(live, { type: "note", text });
+      return;
+    }
+    this.store.append(sessionId, sanitizeEvent({ type: "note", text }));
   }
 
   status(id: string): TmuxSessionInfo {
@@ -888,6 +907,7 @@ export class ChatService implements ChatBackend {
       case "result":
         live.turns += 1;
         live.working = false;
+        live.turnStartedAt = undefined;
         // The turn is over: a request still open belongs to it and can no longer be answered.
         this.options.approvals?.expireSession(live.id, "The turn ended");
         this.advance(live);
@@ -1034,6 +1054,7 @@ export class ChatService implements ChatBackend {
 
   private send(live: Live, text: string, attachments?: readonly StoredAttachmentRecord[]): boolean {
     live.working = true;
+    live.turnStartedAt = (this.options.now ?? Date.now)();
     live.state = "working";
     live.stopRequested = false;
     const body =

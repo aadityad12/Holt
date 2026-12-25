@@ -1,4 +1,5 @@
 import {
+  CHAT_WORK_ID_RE,
   changeIdSchema,
   changesScopeSchema,
   cleanupRequestSchema,
@@ -33,6 +34,7 @@ export interface SessionServices {
     | "startGeneral"
     | "rename"
     | "stop"
+    | "stopWork"
     | "continueChat"
     | "list"
     | "get"
@@ -388,6 +390,33 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
           return answer(reply, { ok: false, status: 400, error: "bad session id" });
         }
         return answer(reply, await deps.manager.stop(id, contextOf(request)));
+      },
+    );
+
+    scope.post<{ Params: { id: string; workId: string } }>(
+      "/sessions/:id/work/:workId/stop",
+      {
+        bodyLimit: STOP_BODY_LIMIT,
+        onRequest: (request, reply, done) => {
+          if (refuseNonInteractive(request, reply, "stopped") === undefined) done();
+        },
+        config: { auditRefusals: true },
+      },
+      async (request, reply) => {
+        const { id, workId } = request.params;
+        if (!isSessionId(id) || !CHAT_WORK_ID_RE.test(workId)) {
+          return answer(reply, { ok: false, status: 400, error: "bad session or work id" });
+        }
+        const outcome = await deps.manager.stopWork(id, workId, contextOf(request));
+        const session = outcome.ok ? deps.manager.get(id) : undefined;
+        return answer(
+          reply,
+          !outcome.ok
+            ? outcome
+            : session === undefined
+              ? { ok: false, status: 404, error: "no such session" }
+              : { ok: true, session },
+        );
       },
     );
 
