@@ -68,11 +68,6 @@
   --pool: #0f3d46;
   --shadow: 0 12px 32px rgb(15 40 40 / 18%);
 
-  /* The old names of the accent, still used by the styles of Applier and Changes. */
-  --blue: var(--accent);
-  --on-blue: var(--on-accent);
-  --blue-bg: var(--accent-bg);
-
   --font: "Atkinson Next", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "Atkinson Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 

@@ -31,6 +31,14 @@ export const STAGE_LABELS: Record<ApplierStatus, string> = {
   dealbreaker: "Dealbreaker",
 };
 
+/** The order of the tracker: first what waits for the owner, last what is over. */
+export const STAGE_GROUPS: readonly { title: string; stages: readonly ApplierStatus[] }[] = [
+  { title: "Needs you", stages: ["ready", "queued", "dealbreaker"] },
+  { title: "Holt is preparing", stages: ["preparing"] },
+  { title: "Sent", stages: ["offer", "interview", "assessment", "applied"] },
+  { title: "Closed", stages: ["rejected", "withdrawn"] },
+];
+
 const COLUMN_LABELS: Record<string, string> = {
   company: "Company",
   role: "Role",

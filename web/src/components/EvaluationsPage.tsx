@@ -353,18 +353,20 @@ export function EvaluationsPage({ onUnauthorized }: { onUnauthorized: () => void
           onUnauthorized={onUnauthorized}
         />
       )}
-      <details className="usage-disclosure">
-        <summary>How to read this</summary>
-        <div>
-          <ul>
-            <li>Compare rows with the same kind of task.</li>
-            <li>“Likely” is a 95% interval. “Mostly” is the middle half of the sessions.</li>
-            <li>Costs are estimates at API prices. Times and costs are medians.</li>
-            <li>Cost per merged PR only counts PRs where every session has a known price.</li>
-            <li>Each PR counts once in a row. A very quick review round can be missed.</li>
-          </ul>
-        </div>
-      </details>
+      <div className="usage-disclosures">
+        <details className="usage-disclosure">
+          <summary>How to read this</summary>
+          <div>
+            <ul>
+              <li>Compare rows with the same kind of task.</li>
+              <li>“Likely” is a 95% interval. “Mostly” is the middle half of the sessions.</li>
+              <li>Costs are estimates at API prices. Times and costs are medians.</li>
+              <li>Cost per merged PR only counts PRs where every session has a known price.</li>
+              <li>Each PR counts once in a row. A very quick review round can be missed.</li>
+            </ul>
+          </div>
+        </details>
+      </div>
       <footer className="usage-footer">
         <button type="button" className="btn-quiet" disabled={busy} onClick={() => load(true)}>
           Update results

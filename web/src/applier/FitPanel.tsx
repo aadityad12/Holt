@@ -43,7 +43,7 @@ function Override({ role, actions }: { role: ApplierApplication; actions: RoleAc
       <div className="applier-actions">
         <button
           type="button"
-          className="btn-secondary"
+          className="btn-quiet"
           onClick={() => setDraft(String(role.score_override ?? role.score ?? ""))}
         >
           Set your own score
@@ -97,30 +97,32 @@ export function FitPanel({ role, actions }: { role: ApplierApplication; actions:
   const requirements = fit?.requirements ?? [];
   return (
     <div className="applier-stack">
-      {shown === null ? (
-        <p>
-          {fit === null
-            ? "Not scored yet. Prepare compares the posting with your profile."
-            : "The posting names no requirements that Holt could score."}
-        </p>
-      ) : (
-        <p className="applier-big-score">
-          <strong>{shown}</strong>
-          <span>
-            {applierFitLabel(shown)}
-            {own !== null && (
-              <span className="applier-meta">
-                {" "}
-                Your score.{" "}
-                {score === null
-                  ? "Holt has none."
-                  : `Holt's own is ${score}, ${applierFitLabel(score)}.`}
-              </span>
-            )}
-          </span>
-        </p>
-      )}
-      <Override role={role} actions={actions} />
+      <div className="applier-fit-head">
+        {shown === null ? (
+          <p>
+            {fit === null
+              ? "Not scored yet. Prepare compares the posting with your profile."
+              : "The posting names no requirements that Holt could score."}
+          </p>
+        ) : (
+          <p className="applier-big-score">
+            <strong>{shown}</strong>
+            <span>
+              {applierFitLabel(shown)}
+              {own !== null && (
+                <span className="applier-meta">
+                  {" "}
+                  Your score.{" "}
+                  {score === null
+                    ? "Holt has none."
+                    : `Holt's own is ${score}, ${applierFitLabel(score)}.`}
+                </span>
+              )}
+            </span>
+          </p>
+        )}
+        <Override role={role} actions={actions} />
+      </div>
       <Requirements title="Must have" items={requirements.filter(({ kind }) => kind === "must")} />
       <Requirements
         title="Nice to have"

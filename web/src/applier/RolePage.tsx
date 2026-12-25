@@ -284,7 +284,11 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
             {[role.company || "Company not named yet", role.location].filter(Boolean).join(" · ")}
             {role.deadline !== null && ` · Deadline ${formatDay(role.deadline)}`}
           </p>
-          <div className="applier-actions">
+          <div className="applier-actions applier-role-stage">
+            <StageSelect role={role} actions={actions} />
+            {sent && <p className="applier-meta">{sent}</p>}
+          </div>
+          <div className="applier-actions applier-role-links">
             {role.link !== null && (
               <a href={role.link} target="_blank" rel="noopener noreferrer">
                 Open the posting&apos;s page
@@ -298,7 +302,13 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
           </div>
         </div>
         <div className="applier-role-controls">
-          <StageSelect role={role} actions={actions} />
+          {tracker.data && (
+            <ModelBar
+              index={tracker.data}
+              onIndex={tracker.setData}
+              onUnauthorized={onUnauthorized}
+            />
+          )}
           <PrepareButton role={role} actions={actions} choice={choice} />
           {role.status === "dealbreaker" && !isActive(role.latest_run) && (
             <button
@@ -310,16 +320,8 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
               Prepare anyway
             </button>
           )}
-          {tracker.data && (
-            <ModelBar
-              index={tracker.data}
-              onIndex={tracker.setData}
-              onUnauthorized={onUnauthorized}
-            />
-          )}
         </div>
       </header>
-      {sent && <p className="applier-meta">{sent}</p>}
       {hasRoleNotes(role, actions) && <RoleNotes role={role} actions={actions} />}
       {(page.error || tracker.error) && (
         <p className="applier-error" role="alert">

@@ -12,7 +12,7 @@ import {
   type ApplierUpdate,
   type ChatModelChoice,
 } from "@holt/shared";
-import { Fragment, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../api.js";
 import { AddRole } from "./AddRole.js";
@@ -27,6 +27,7 @@ import {
   modelText,
   roleTitle,
   scoreText,
+  STAGE_GROUPS,
   useApplierData,
   useNarrow,
   type AuthProps,
@@ -107,7 +108,7 @@ function Score({ role }: { role: ApplierApplicationSummary }) {
   if (role.score_override !== null) {
     return (
       <span className="applier-score">
-        <strong>{scoreText(role.score_override)}</strong>
+        <strong className="applier-fit">{scoreText(role.score_override)}</strong>
         <span className="applier-meta">
           Yours. {role.score === null ? "Holt has no score yet" : `Holt's: ${role.score}`}
         </span>
@@ -117,7 +118,7 @@ function Score({ role }: { role: ApplierApplicationSummary }) {
   return role.score === null ? (
     <span className="applier-meta">Not scored</span>
   ) : (
-    <strong>{scoreText(role.score)}</strong>
+    <strong className="applier-fit">{scoreText(role.score)}</strong>
   );
 }
 
@@ -238,16 +239,34 @@ function Row({
       onPick: () => window.open(link, "_blank", "noopener,noreferrer"),
     });
   }
-  if (role.status === "dealbreaker" && !isActive(role.latest_run)) {
+  const isRunning = isActive(role.latest_run);
+  if (!isRunning && role.status !== "queued") {
+    const isBlocked = role.status === "dealbreaker";
     items.push({
-      label: "Prepare anyway",
+      label: isBlocked
+        ? "Prepare anyway"
+        : role.latest_version === null
+          ? "Prepare"
+          : "Prepare again",
       disabled: actions.busy || index.choice === null,
-      onPick: () => void actions.prepare(true),
+      onPick: () => void actions.prepare(isBlocked),
     });
   }
   const buttons = (
     <div className="applier-row-actions">
-      <PrepareButton role={role} actions={actions} choice={index.choice} />
+      {isRunning || role.status === "queued" ? (
+        <PrepareButton role={role} actions={actions} choice={index.choice} />
+      ) : (
+        role.status === "ready" && (
+          <Link
+            className="btn-primary"
+            to={`/applier/roles/${role.id}`}
+            aria-label={`Review: ${roleTitle(role)}`}
+          >
+            Review
+          </Link>
+        )
+      )}
       <ActionMenu label={`More for ${roleTitle(role)}`} items={items}>
         <MoreDots />
       </ActionMenu>
@@ -421,18 +440,34 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
     );
   };
   const close = () => setPanel(undefined);
-  const rows = applications.map((role) => (
-    <Fragment key={role.id}>
-      <Row
-        role={role}
-        columns={columns}
-        index={index}
-        isCard={isCard}
-        onChange={change}
-        onUnauthorized={onUnauthorized}
-      />
-    </Fragment>
-  ));
+  const rows = STAGE_GROUPS.flatMap(({ title, stages }) => {
+    const group = stages.flatMap((stage) => applications.filter(({ status }) => status === stage));
+    if (group.length === 0) return [];
+    return [
+      ...(isCard
+        ? []
+        : [
+            <tbody key={title} className="applier-group">
+              <tr>
+                <th scope="colgroup" colSpan={columns.length + 1}>
+                  {title} <span className="applier-group-count">{group.length}</span>
+                </th>
+              </tr>
+            </tbody>,
+          ]),
+      ...group.map((role) => (
+        <Row
+          key={role.id}
+          role={role}
+          columns={columns}
+          index={index}
+          isCard={isCard}
+          onChange={change}
+          onUnauthorized={onUnauthorized}
+        />
+      )),
+    ];
+  });
 
   return (
     <div className="applier-stack">

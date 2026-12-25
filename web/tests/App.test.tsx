@@ -225,8 +225,8 @@ describe("App shell layout, routing, and styles", () => {
       "--muted:",
       "--line:",
       "--red:",
-      "--blue:",
-      "--on-blue:",
+      "--accent:",
+      "--on-accent:",
       "--bg:",
       "--surface:",
     ]) {

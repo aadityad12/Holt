@@ -211,7 +211,7 @@ for (const width of [1280, 390]) {
           record(event.violatedDirective),
         );
       });
-      await page.getByRole("link", { name: "Cloud Orchard Technician" }).click();
+      await page.getByRole("link", { name: "Cloud Orchard Technician", exact: true }).click();
       const canvas = page.getByRole("img", { name: "Resume, page 1 of 1" });
       await expect(canvas).toHaveAttribute("data-drawn", "true");
       await expect(page.getByRole("region", { name: "Resume PDF" })).toContainText(

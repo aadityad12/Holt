@@ -49,10 +49,10 @@ describe("usage devices page", () => {
     const rows = within(table).getAllByRole("row");
     expect(rows).toHaveLength(4);
     expect(within(rows[1]!).getByText("desk")).toBeTruthy();
-    expect(within(rows[1]!).getByText("never")).toBeTruthy();
+    expect(within(rows[1]!).getByText("Never")).toBeTruthy();
     expect(within(rows[2]!).getByText("laptop")).toBeTruthy();
     expect(within(rows[2]!).getByText("1,180")).toBeTruthy();
-    expect(within(rows[3]!).getByText("revoked")).toBeTruthy();
+    expect(within(rows[3]!).getByText("Revoked")).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toMatch(/Nothing received for 24 hours: desk\./);
     expect(screen.queryByText("1,230")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Show record detail" }));
