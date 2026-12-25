@@ -1851,3 +1851,34 @@ a.chat-key:hover {
     display: none;
   }
 }
+
+/* Above the message box: the work is paused, or the agent is off. */
+.pause-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6875rem 0.875rem;
+  border-radius: var(--radius-m);
+  background: var(--amber-bg);
+  color: var(--ink);
+  font-size: var(--text-sm);
+}
+
+.pause-strip p {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.pause-strip strong {
+  color: var(--amber);
+}
+
+.pause-strip .btn-primary {
+  flex: none;
+}
+
+.pause-strip[data-kind="idle"] {
+  background: var(--surface-alt);
+  color: var(--muted);
+}

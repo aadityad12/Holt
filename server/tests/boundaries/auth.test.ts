@@ -138,6 +138,7 @@ const ROUTES = [
   "PUT /api/sessions/:id/permission",
   "PUT /api/usage/limits/alerts",
   "PUT /api/usage/limits/plan",
+  "PUT /api/usage/limits/unattended",
 ];
 
 /**

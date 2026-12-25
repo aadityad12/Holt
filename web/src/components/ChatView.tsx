@@ -21,6 +21,7 @@ import {
   type ChatPermissionState,
   type ChatProviderModelsDto,
   type ChatServerMessage,
+  type PauseReason,
   type SessionDto,
   type StoredChatEvent,
 } from "@holt/shared";
@@ -80,10 +81,15 @@ export interface ChatViewProps {
   onLiveState?: (state: ChatLiveState) => void;
   /** A newly received result ends a turn. */
   onTurnFinished?: () => void;
+  /** The owner's message or Continue made a paused or ended chat go on. */
+  onContinued?: () => void;
   /** The model controls to show before the history arrives. */
   initialModelState?: ChatModelState | null;
   /** What the chat is about and its rules, which say what permission it may have. */
-  session?: Pick<SessionDto, "key" | "mode" | "permission" | "can_continue" | "work"> | null;
+  session?:
+    | (Pick<SessionDto, "key" | "mode" | "permission" | "can_continue" | "work" | "paused"> &
+        Partial<Pick<SessionDto, "end_reason">>)
+    | null;
   /** Called when the owner stops a running command from the strip above the composer. */
   onWorkStopped?: (session: SessionDto) => void;
   /** A line shown above the conversation, such as what the session's mode means. */
@@ -455,12 +461,21 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   model_change_unavailable: "Model switching is not available on this server.",
 };
 
+const PAUSE_TEXTS: Readonly<Record<PauseReason, string>> = {
+  approval: "Nobody answered the agent in time. It asks again when you continue.",
+  quota:
+    "The subscription is close to its limit. If you continue, stay here: it pauses again once you leave.",
+  time: "Nobody watched for a long time, and Holt cannot tell how much quota is left.",
+  restart: "Holt restarted while the agent was working.",
+};
+
 export function ChatView({
   sessionId,
   wsPath,
   onStatus,
   onLiveState,
   onTurnFinished,
+  onContinued,
   initialModelState = null,
   session = null,
   onWorkStopped,
@@ -491,12 +506,13 @@ export function ChatView({
   const input = useRef<HTMLTextAreaElement | null>(null);
   const follow = useRef(true);
   // The latest callbacks, so the socket is made once.
-  const callbacks = useRef({ onStatus, onUnauthorized, onLiveState, onTurnFinished });
-  callbacks.current = { onStatus, onUnauthorized, onLiveState, onTurnFinished };
+  const callbacks = useRef({ onStatus, onUnauthorized, onLiveState, onTurnFinished, onContinued });
+  callbacks.current = { onStatus, onUnauthorized, onLiveState, onTurnFinished, onContinued };
   const unauthorized = useCallback(() => callbacks.current.onUnauthorized?.(), []);
   const connected = shown === "connected";
   const ended = shown === "disconnected" || agent === "ended" || agent === "error";
-  const paused = ended && session?.can_continue === true;
+  const canContinue = ended && session?.can_continue === true;
+  const paused = session?.paused ?? null;
   const attachments = useAttachments({
     sessionId,
     disabled: !connected || ended || sending,
@@ -654,27 +670,33 @@ export function ChatView({
   );
   const provider = providers.find((group) => group.provider === modelState?.active.provider)?.label;
   const canSend =
-    (paused || (connected && !ended)) &&
+    (canContinue || (connected && !ended)) &&
     !sending &&
     !tooBig &&
     !attachments.hasFailed &&
     (draft.trim() !== "" || attachments.items.length > 0);
 
-  /** Starts the agent of an ended chat again, then gives it the message. */
-  const continueWith = async (text: string): Promise<void> => {
+  /**
+   * Makes a paused or ended chat go on: with a message of the owner's, or, for `goOn`, with what
+   * a pause cut short. With neither, the agent is only started.
+   */
+  const continueWith = async (text: string, goOn = false): Promise<void> => {
     const options = { onUnauthorized: unauthorized };
     setSending(true);
     setProblem("");
     try {
-      await postContinueSession(sessionId, options);
+      await postContinueSession(sessionId, goOn, options);
       try {
-        await postChatMessage(sessionId, { text, attachment_ids: [] }, options);
-        setDraft("");
+        if (text !== "") {
+          await postChatMessage(sessionId, { text, attachment_ids: [] }, options);
+          setDraft("");
+        }
         follow.current = true;
         setAway(false);
       } finally {
         // The chat runs again, whatever became of the message.
-        connection.current?.connect();
+        if (ended) connection.current?.connect();
+        callbacks.current.onContinued?.();
       }
     } catch (failure: unknown) {
       if (failure instanceof UnauthorizedError) return unauthorized();
@@ -692,7 +714,7 @@ export function ChatView({
     event?.preventDefault();
     const text = draft.trim();
     if (!canSend) return;
-    if (paused) {
+    if (canContinue) {
       if (text !== "") void continueWith(text);
       return;
     }
@@ -703,6 +725,7 @@ export function ChatView({
         setProblem("");
         follow.current = true;
         setAway(false);
+        if (paused !== null) callbacks.current.onContinued?.();
       }
       return;
     }
@@ -895,11 +918,33 @@ export function ChatView({
               {permission === "read" ? "; press Stop to end it now." : "."}
             </p>
           )}
-          {paused ? (
+          {paused !== null && (ended || !sending) ? (
+            <div className="pause-strip" role="status">
+              <p>
+                <strong>Paused.</strong>{" "}
+                {sending ? "Starting the agent again…" : PAUSE_TEXTS[paused.reason]}
+              </p>
+              <button
+                type="button"
+                className="btn-primary"
+                disabled={sending}
+                onClick={() => void continueWith("", true)}
+              >
+                Continue
+              </button>
+            </div>
+          ) : canContinue && !sending && session?.end_reason === "idle" ? (
+            <div className="pause-strip" data-kind="idle" role="status">
+              <p>The agent is off to free memory. Your message starts it again.</p>
+              <button type="button" className="btn-secondary" onClick={() => void continueWith("")}>
+                Start now
+              </button>
+            </div>
+          ) : canContinue ? (
             <p className="chat-hint" role="status">
               {sending
                 ? "Starting the agent again…"
-                : "This chat is paused. Send a message to pick up where you left off."}
+                : "The agent is not running. Send a message to pick up where you left off."}
             </p>
           ) : null}
           {session?.work !== undefined && session.work.length > 0 ? (
@@ -910,7 +955,7 @@ export function ChatView({
               onUnauthorized={unauthorized}
             />
           ) : null}
-          {ended && !paused ? (
+          {ended && !canContinue ? (
             <p className="chat-ended" role="status">
               This chat has ended.
             </p>
@@ -937,7 +982,7 @@ export function ChatView({
                 value={draft}
                 readOnly={sending}
                 placeholder={
-                  paused
+                  canContinue
                     ? "Message the agent to continue…"
                     : working
                       ? "Queue a message…"

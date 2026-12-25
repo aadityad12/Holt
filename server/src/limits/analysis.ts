@@ -15,6 +15,7 @@ import {
   type LimitWindowView,
 } from "@holt/shared";
 import type { Db } from "../db.js";
+import { unattendedSettings } from "../sessions/unattended.js";
 import { listUsageDevices } from "../usage/push.js";
 import { priceForRecord, type PriceCatalog, type UsageCostInput } from "../usage/prices.js";
 import { utcMonthKey } from "../usage/store.js";
@@ -595,6 +596,7 @@ export function queryLimits(db: Db, catalog: PriceCatalog, now: number): LimitsR
     settings: LIMIT_PROVIDERS.flatMap((provider) =>
       LIMIT_WINDOWS.map((window) => limitSettings(db, provider, window)),
     ),
+    unattended: unattendedSettings(db),
     monthly: queryMonthlyValue(db, catalog, now),
   };
 }

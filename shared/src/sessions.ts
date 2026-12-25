@@ -54,6 +54,13 @@ export const SESSION_KINDS = ["terminal", "chat"] as const;
 export const sessionKindSchema = z.enum(SESSION_KINDS);
 export type SessionKind = z.infer<typeof sessionKindSchema>;
 
+/**
+ * Why Holt paused the work of a chat: nobody answered a request for approval, the subscription
+ * is close to its limit, nobody watched for long, or Holt restarted in the middle of a turn.
+ */
+export const PAUSE_REASONS = ["approval", "quota", "time", "restart"] as const;
+export type PauseReason = (typeof PAUSE_REASONS)[number];
+
 /** The banner an `own` session shows once its project's files changed. */
 export const OWN_CHANGED_BANNER = "files changed in an own project";
 
@@ -227,12 +234,17 @@ export const sessionSchema = z.object({
   agent_started_at: z.string().nullable(),
   ended_at: z.string().nullable(),
   exit_code: z.number().int().nullable(),
-  /** Why the session ended, such as `stopped`, `attach_timeout` or `unattended`. */
+  /** Why the session ended, such as `stopped`, `attach_timeout`, `idle` or `paused`. */
   end_reason: z.string().nullable(),
   /** It ended, and a new message continues it. Absent in an answer of an older server. */
   can_continue: z.boolean().optional(),
+  /** Holt paused its work, which goes on when the owner says so. */
+  paused: z
+    .object({ reason: z.enum(PAUSE_REASONS), at: z.string() })
+    .nullable()
+    .optional(),
   started_by: z.string(),
-  /** Since when nobody watches a `pair` or `own` session that is running. */
+  /** Since when nobody watches a session that is running. */
   unattended_since: z.string().nullable(),
   own_changed: z.boolean(),
   own_changed_at: z.string().nullable(),
@@ -271,6 +283,9 @@ export const sessionResponseSchema = z.object({
   owner_shell_enabled: z.boolean().optional(),
   evaluation_task_kinds: z.array(z.string().regex(EVALUATION_NAME_RE)).optional(),
 });
+
+/** `POST /api/sessions/:id/continue`. `go_on`: the agent finishes the turn a pause cut short. */
+export const continueSessionRequestSchema = z.strictObject({ go_on: z.boolean().optional() });
 
 /** `POST /api/sessions/:id/cleanup`. Every field is optional; `force` needs `confirmKey`. */
 export const cleanupRequestSchema = z.strictObject({

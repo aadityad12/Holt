@@ -234,8 +234,8 @@ describe("work sessions list (/work)", () => {
     expect(activeSection.textContent).toContain("Codex");
     expect(activeSection.textContent).toContain("1m 00s");
 
-    // Recent ended sessions caps at 5 and links to History.
-    const endedSection = screen.getByRole("region", { name: "Recent ended sessions" });
+    // Recent sessions caps at 5 and links to History.
+    const endedSection = screen.getByRole("region", { name: "Recent sessions" });
     expect(
       within(endedSection).getByRole("link", { name: "org/ended#1" }).getAttribute("href"),
     ).toBe("/work/holt-00000000");

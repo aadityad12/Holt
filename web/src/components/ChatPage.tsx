@@ -35,7 +35,7 @@ import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
 import { useAvailability } from "../use-availability.js";
-import { providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
+import { isPaused, providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./UsagePage.js";
 import { WorkBriefing } from "./WorkBriefing.js";
 
@@ -236,6 +236,8 @@ export function ChatPage({
   const availability = useAvailability(slug != null, slug ?? undefined);
   const issue = [...availability.values()][0];
   const active = session !== null && isActiveSessionStatus(session.status);
+  // A paused chat may have ended to free its memory: Stop gives up what waits in it.
+  const canStop = active || session?.paused != null;
   const work = session?.work ?? [];
   const hasWork = work.length > 0;
   const hadWork = useRef(false);
@@ -265,6 +267,14 @@ export function ChatPage({
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [menuOpen]);
+
+  // The Stop of an alert opens this page, and only the owner's press here stops the chat.
+  useEffect(() => {
+    if (hash !== "#stop" || !canStop) return;
+    setMenuOpen(true);
+    setStopAsked(true);
+    navigate({ hash: "" }, { replace: true });
+  }, [hash, canStop, navigate]);
 
   // Only the sheet over the conversation closes on Escape, not the panel beside it.
   useEscape(briefingOpen && !menuOpen && sheet === null, () => {
@@ -320,8 +330,8 @@ export function ChatPage({
     );
 
   const [state, kind] =
-    session !== null && !active
-      ? [sessionStatusLabel(session), "ended"]
+    session !== null && (!active || session.paused != null)
+      ? [sessionStatusLabel(session), isPaused(session) ? "warn" : "ended"]
       : liveState.connection === "reconnecting"
         ? ["Reconnecting", "warn"]
         : liveState.connection !== "connected"
@@ -464,7 +474,7 @@ export function ChatPage({
                   type="button"
                   role="menuitem"
                   className="chat-menu-item"
-                  disabled={busy || !active}
+                  disabled={busy || !canStop}
                   onClick={() => {
                     if (hasWork) {
                       setDropAsked(false);
@@ -537,12 +547,14 @@ export function ChatPage({
                   </button>
                 ) : null}
               </div>
-              {stopAsked && active ? (
+              {stopAsked && canStop ? (
                 <div className="chat-menu-confirm" role="group" aria-label="Confirm stop session">
                   <p>
-                    {work.length === 1
-                      ? "Stopping this chat also ends the running command."
-                      : `Stopping this chat also ends the ${work.length} running commands.`}
+                    {work.length === 0
+                      ? "Stop this chat? The agent ends what it is doing."
+                      : work.length === 1
+                        ? "Stopping this chat also ends the running command."
+                        : `Stopping this chat also ends the ${work.length} running commands.`}
                   </p>
                   <div className="chat-menu-confirm-actions">
                     <button
@@ -676,12 +688,6 @@ export function ChatPage({
           </span>
         </p>
       ) : null}
-      {active && session.unattended_since !== null ? (
-        <p className="chat-banner chat-banner--warn" role="status">
-          Unattended since {new Date(session.unattended_since).toLocaleTimeString()}. A{" "}
-          {session.mode} chat nobody watches is paused; your next message continues it.
-        </p>
-      ) : null}
       {note === "" ? null : (
         <div className="chat-banner chat-banner--info" role="status">
           <span>{note}</span>
@@ -722,8 +728,12 @@ export function ChatPage({
           notice={
             session === null || session.mode === "draft"
               ? undefined
-              : "You write every post and the PR text. The agent never runs on its own."
+              : "You write every post and the PR text."
           }
+          onContinued={() => {
+            load();
+            void onSessionsChanged?.();
+          }}
           onStatus={load}
           onLiveState={setLiveState}
           onTurnFinished={() => {

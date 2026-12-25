@@ -401,13 +401,15 @@ export function createCodexDriver(config, host, paths = {}) {
     killStrays(mark, group);
   };
 
-  const interrupt = () => {
+  /** A pause (`keep`) comes between two steps: what an earlier turn left running goes on. */
+  const interrupt = (keep = false) => {
     if (turn?.id === undefined) return;
     const { id } = turn;
-    endCommands();
+    const end = keep ? () => undefined : endCommands;
+    end();
     rpc("turn/interrupt", { threadId, turnId: id })
       .catch(() => undefined)
-      .then(endCommands);
+      .then(end);
   };
 
   const buildInput = (text, images) => [
@@ -903,7 +905,7 @@ export function createCodexDriver(config, host, paths = {}) {
       if (turn === undefined) return;
       turn.interrupt = true;
       cancelAsked();
-      interrupt();
+      interrupt(msg.keep_commands === true);
       return;
     }
     if (msg?.type === "permission_response") {

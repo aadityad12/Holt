@@ -49,13 +49,39 @@ describe("what a notification says", () => {
     expect(notificationText("waiting")).toBe("Session waiting for you");
     expect(notificationText("finished", "o/r#7")).toBe("Session finished");
     expect(notificationText("send_failed", "o/r#7")).toBe("Send failed");
-    expect(notificationText("unattended_warning", "o/r#7")).toBe(
-      "Unattended session will stop in 5 minutes",
+    expect(
+      notificationText("unattended", "o/r#7", undefined, {
+        progress: { minutes: 125, steps: 34, left_percent: 61.9 },
+      }),
+    ).toBe("o/r#7 works for 2 hours without you, 34 steps, 61% of the quota left");
+    expect(
+      notificationText("unattended", undefined, undefined, {
+        progress: { minutes: 60, steps: undefined, left_percent: undefined },
+      }),
+    ).toBe("A session works for 1 hour without you");
+    expect(notificationText("paused", "o/r#7", undefined, { paused: "approval" })).toBe(
+      "o/r#7 is paused: nobody answered the request for approval",
+    );
+    expect(notificationText("paused", undefined, undefined, { paused: "quota" })).toBe(
+      "A chat is paused: the subscription is close to its limit",
     );
     expect(notificationText("disk_full", "o/r#7")).toBe("Disk almost full");
     // Never the command the agent ran, and never that it worked.
     expect(notificationText("work_ended", "o/r#7")).toBe("A command ended (o/r#7)");
     expect(notificationText("work_ended")).toBe("A command a chat left running ended");
+  });
+
+  it("puts a Stop on the alert that only opens the page, where the owner is signed in", async () => {
+    const { notifier, calls } = setup();
+    await notifier.notify({ kind: "unattended", sessionId: "holt-00000001", chat: true });
+    await notifier.notify({ kind: "unattended", sessionId: "holt-00000002" });
+    await notifier.notify({ kind: "paused", sessionId: "holt-00000001", chat: true });
+    const sent = calls.map((call) => call.init.headers as Record<string, string>);
+    expect(sent.map((headers) => [headers["Click"], headers["Actions"]])).toEqual([
+      [`${ORIGIN}/work/holt-00000001/chat`, `view, Stop, ${ORIGIN}/work/holt-00000001/chat#stop`],
+      [`${ORIGIN}/work/holt-00000002`, `view, Stop, ${ORIGIN}/work/holt-00000002#stop`],
+      [`${ORIGIN}/work/holt-00000001/chat`, undefined],
+    ]);
   });
 
   it("sends the topic, the token, the title, the priority, the tags and a link to the session", async () => {
@@ -126,9 +152,7 @@ describe("when nothing is sent", () => {
     expect(await notifier.notify({ kind: "finished", sessionId: "holt-ffffffff" })).toBe("dropped");
     expect(await notifier.notify({ kind: "waiting", sessionId: "holt-eeeeeeee" })).toBe("dropped");
     // Critical alerts bypass the routine hourly cap so active sessions cannot starve them.
-    expect(await notifier.notify({ kind: "unattended_warning", sessionId: "holt-00000001" })).toBe(
-      "sent",
-    );
+    expect(await notifier.notify({ kind: "unattended", sessionId: "holt-00000001" })).toBe("sent");
     expect(await notifier.notify({ kind: "disk_full" })).toBe("sent");
     expect(await notifier.notify({ kind: "send_failed" })).toBe("sent");
     expect(notifier.stats()).toMatchObject({ sent: 33, dropped: 2 });

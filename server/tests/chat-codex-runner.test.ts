@@ -3,7 +3,7 @@
  * switch between a fake claude and that fake codex. The real CLIs are not run.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { chmodSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -110,6 +110,11 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       if (text === "ask a question")
         return say({ id: 901, method: "item/tool/requestUserInput",
           params: { threadId: "thread-fake1", questions: [{ id: "q1", question: "Which?" }] } });
+      if (text === "leave a command running") {
+        // In a group of its own, as Codex starts a sandboxed command.
+        const left = require("node:child_process").spawn("sleep", ["60"], { detached: true, stdio: "ignore" });
+        return fs.writeFileSync(${JSON.stringify(join(dir, "left.pid"))}, String(left.pid));
+      }
       if (text.startsWith("run ")) {
         commands = text.slice(4).split(" ;; ");
         return ask();
@@ -118,6 +123,9 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       notify("item/completed", { item: { id: "m1", type: "agentMessage", text: "Hello from codex" } });
       return end();
     }
+    case "turn/interrupt":
+      reply({});
+      return notify("turn/completed", { turn: { id: "turn-1", status: "interrupted" } });
     default:
       if (msg.id !== undefined) reply({});
   }
@@ -226,6 +234,34 @@ describe("the codex driver", () => {
     expect(turn?.["params"]).toMatchObject({
       sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
     });
+  });
+
+  it.each([
+    ["ends what the turn left running when the owner stops it", {}, false],
+    ["leaves it alone when Holt pauses the turn", { keep_commands: true }, true],
+  ])("%s", async (_what, extra, stays) => {
+    const { dir, made, of } = driver("pair");
+    await made.start({ announce: true });
+    made.handle({ type: "user_message", text: "leave a command running" });
+    const file = join(dir, "left.pid");
+    await until(() => existsSync(file) && readFileSync(file, "utf8") !== "");
+    const pid = Number(readFileSync(file, "utf8"));
+    // A process that was killed is a zombie until the fake reaps it.
+    const runs = () => {
+      try {
+        return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+      } catch {
+        return false;
+      }
+    };
+    expect(runs()).toBe(true);
+    made.handle({ type: "cancel", ...extra });
+    await until(() => of("result").length === 1);
+    if (!stays) await until(() => !runs());
+    expect(runs()).toBe(stays);
+    // The end of the chat's process ends it in either case.
+    await made.stop();
+    await until(() => !runs());
   });
 
   it("asks the owner in pair mode and answers that one request only", async () => {

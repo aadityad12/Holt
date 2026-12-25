@@ -137,6 +137,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "session.refused": ["key", "reason", "status", "mode", "provider"],
   "session.continue": ["key", "session_id", "mode", "provider"],
   "session.stop": ["key", "session_id", "reason"],
+  "session.pause": ["key", "session_id", "reason"],
   "session.exit": ["key", "session_id", "exit_code", "reason"],
   "session.own_changed": [
     "key",
@@ -230,6 +231,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "usage.limit_snapshot": ["window", "saved"],
   "usage.limit_plan": ["effective_date"],
   "usage.limit_alert_settings": ["window", "threshold", "second_threshold"],
+  "usage.unattended_settings": ["reserve_percent", "alert_hours"],
   "arena.recipe_create": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
   "arena.recipe_update": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
   "arena.match_create": [

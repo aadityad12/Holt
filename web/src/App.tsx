@@ -53,7 +53,12 @@ import { ApplierPage } from "./applier/ApplierPage.js";
 import { ArenaPage } from "./arena/ArenaPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PrimaryNav, type NavSession } from "./components/PrimaryNav.js";
-import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./components/SessionRow.js";
+import {
+  activeSessionsFirstWaiting,
+  isUnderWay,
+  needsOwner,
+  SessionRow,
+} from "./components/SessionRow.js";
 import { PicksList } from "./components/PicksList.js";
 import { LimitsPage } from "./components/LimitsPage.js";
 import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
@@ -144,11 +149,9 @@ function navSessionsOf(
   titles: ReadonlyMap<string, string>,
 ): NavSession[] {
   const hasWork = (session: SessionDto): boolean => (session.work?.length ?? 0) > 0;
-  const endedWithWork = sessions.filter(
-    (session) => !isActiveSessionStatus(session.status) && hasWork(session),
-  );
+  const endedWithWork = sessions.filter((session) => !isUnderWay(session) && hasWork(session));
   const ended = sessions
-    .filter((session) => !isActiveSessionStatus(session.status) && !hasWork(session))
+    .filter((session) => !isUnderWay(session) && !hasWork(session))
     .slice(0, RAIL_ENDED_CHATS);
   return [...activeSessionsFirstWaiting(sessions), ...endedWithWork, ...ended].map((session) => ({
     id: session.id,
@@ -156,11 +159,8 @@ function navSessionsOf(
     title:
       session.title ??
       (session.key === null ? "Chat" : (titles.get(canonicalItemKey(session.key)) ?? session.key)),
-    state: !isActiveSessionStatus(session.status)
-      ? "ended"
-      : needsOwner(session.status)
-        ? "waiting"
-        : "active",
+    state: !isUnderWay(session) ? "ended" : needsOwner(session) ? "waiting" : "active",
+    ...(session.paused == null ? {} : { paused: true }),
     ...(hasWork(session) ? { runningWork: true } : {}),
   }));
 }

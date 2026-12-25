@@ -212,6 +212,8 @@ export const PROVIDERS: HoltConfig["providers"] = {
 
 export interface SessionSetup {
   h: Harness;
+  /** The clock that `h.advance` moves. */
+  now: () => number;
   manager: SessionManager;
   runner: FakeSessionRunner;
   clones: ReturnType<typeof fakeClones>;
@@ -303,6 +305,7 @@ export async function withSessions(
   const items = new Map<string, Record<string, unknown>>();
   const unattended: SessionDto[] = [];
   let manager: SessionManager | undefined;
+  let clock: (() => number) | undefined;
   let workspaces: WorkspaceManager | undefined;
   let build: ((overrides?: Partial<SessionManagerOptions>) => SessionManager) | undefined;
   await withActions(
@@ -310,6 +313,7 @@ export async function withSessions(
       const request = (init: InjectOptions & { url: string }) => h.request(init);
       await test({
         h,
+        now: () => clock!(),
         manager: manager!,
         runner,
         clones: fake,
@@ -397,6 +401,7 @@ export async function withSessions(
     },
     {
       sessions: ({ db, dispatcher, audit, now }) => {
+        clock = now;
         const config = makeConfig(contribDir, {
           sessions: { briefings_dir: briefingsDir, archive_dir: archiveDir, ...options.sessions },
           providers: options.providers ?? PROVIDERS,
