@@ -2805,6 +2805,13 @@ or ⌘K on a Mac) has Work, Dashboard (`/dashboard`: the activity feed and the
 server's state), Usage, Arena, History, Audit and the theme; use the arrow keys, or
 a page's first letter. In a terminal, Ctrl+K goes to the terminal.
 
+On a phone the navigation is a bar at the bottom of every page, a chat included, and it
+goes away while the on-screen keyboard is open. **Chats** opens the list of chats over
+the page, with Work behind **All chats and projects**; **More** has the other pages. In a
+chat, **Publish…** and **Briefing** are in the session menu (the three dots). On Android
+the back gesture closes an open list, menu or sheet first (Chrome 126 or newer), and then
+goes back a page.
+
 In a chat, finished steps in a row are folded into one line, such as "4 steps, 1
 file changed"; select it to see them. A step that failed, a step that is running and a
 request for approval are never folded.

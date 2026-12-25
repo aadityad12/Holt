@@ -15,12 +15,6 @@
   overflow: hidden;
 }
 
-@media (max-width: 640px) {
-  .app-shell--chat > .topbar {
-    display: none;
-  }
-}
-
 .app-shell--chat .shell-body {
   min-height: 0;
   overflow: hidden;
@@ -39,9 +33,16 @@
   overflow: hidden;
 }
 
+/* The conversation ends where the bar begins, and gets its room while one types. */
 @media (max-width: 640px) {
-  .app-shell--chat .nav-rail {
+  /* The chat says itself that the connection is lost. */
+  .app-shell--chat > .topbar {
     display: none;
+  }
+
+  .app-shell--chat .nav-rail {
+    position: static;
+    order: 1;
   }
 }
 
@@ -1658,8 +1659,7 @@ a.chat-key:hover {
 @media (max-width: 640px) {
   .chat-header {
     gap: 0;
-    padding-right: 0.25rem;
-    padding-left: 0.25rem;
+    padding: 0.375rem 0.25rem;
   }
 
   .chat-header-sub {
@@ -1682,20 +1682,86 @@ a.chat-key:hover {
     flex-basis: 100%;
   }
 
-  .chat-header .chat-icon-btn {
-    width: 2.25rem;
+  .chat-icon-btn,
+  .chat-banner .chat-icon-btn {
+    width: 2.75rem;
+    height: 2.75rem;
   }
 
-  .chat-header :is(.chat-publish, .changes-toggle) {
-    padding: 0 0.4375rem;
+  .chat-header .changes-toggle {
+    min-height: 2.75rem;
+    margin-inline-start: 0.375rem;
+  }
+
+  /* The owner of the repository would push out the issue's number. */
+  .chat-key span:first-child:not(:last-child) {
+    display: none;
   }
 
   .chat-log {
     padding: 0.875rem 0.75rem 0.5rem;
   }
 
+  /* A finger needs taller lines; the space around them gives way for it. */
+  .chat-tools {
+    margin-block: -0.375rem;
+  }
+
+  .chat-steps-head,
+  .chat-tool-head,
+  .chat-thinking > summary {
+    min-height: 2.75rem;
+  }
+
+  .chat-thinking > summary {
+    padding-block: 0.625rem;
+  }
+
   .chat-composer {
-    padding: 0.25rem 0.75rem calc(0.5rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.25rem 0.75rem 0.5rem;
+  }
+
+  .chat-jump {
+    min-height: 2.75rem;
+    padding-inline: 1rem;
+  }
+
+  /* The menu of the chat is a sheet too. */
+  .chat-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    background: rgb(0 0 0 / 45%);
+  }
+
+  .chat-menu-popover {
+    position: fixed;
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    max-height: 80%;
+    padding: 0.5rem 0.5rem calc(0.75rem + env(safe-area-inset-bottom));
+    overflow-y: auto;
+    border-width: 1px 0 0;
+    border-radius: 1.125rem 1.125rem 0 0;
+  }
+
+  .chat-menu-title {
+    margin: 0;
+    padding: 0.375rem 0.625rem 0.5rem;
+    font-weight: 700;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .chat-menu-item {
+    display: flex;
+    align-items: center;
+    min-height: 3rem;
+    font-size: var(--text-base);
+    text-decoration: none;
   }
 
   /* Lists and panels open as sheets from the bottom edge. */
@@ -1716,7 +1782,8 @@ a.chat-key:hover {
     left: 0;
     width: auto;
     max-height: 75%;
-    padding: 0.5rem 0.5rem calc(0.75rem + env(safe-area-inset-bottom, 0px));
+    padding: 0.5rem 0.5rem calc(0.75rem + env(safe-area-inset-bottom));
+    overscroll-behavior: contain;
     border-radius: 1.125rem 1.125rem 0 0;
   }
 
@@ -1733,25 +1800,112 @@ a.chat-key:hover {
     min-height: 3rem;
   }
 
-  /* The three pickers have a line of their own, always: they stay readable, and nothing jumps
-     when Stop comes. */
-  .chat-composer-bar:has(.permission-picker) {
+  .chat-attach-btn,
+  .chat-round {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .model-picker-trigger {
+    height: 2.75rem;
+  }
+
+  /* Send is beside the words, and the file and the three pickers have the line under them. They
+     stay readable that way, and nothing jumps when Stop comes. */
+  .chat-composer .chat-composer-box {
+    display: flex;
     flex-wrap: wrap;
-    row-gap: 0.125rem;
+    align-items: flex-end;
+    padding: 0.375rem 0.375rem 0.125rem;
   }
 
-  .chat-composer-bar .model-picker {
-    order: -2;
-    flex: 0 1 auto;
-    max-width: calc(100% - 8.25rem);
+  .chat-composer .chat-attachments-wrap {
+    flex: 1 0 100%;
+    margin-top: 0.375rem;
   }
 
-  .chat-composer-bar .permission-picker {
-    order: -2;
+  .chat-composer .chat-input {
+    flex: 1 1 50%;
+    width: 0;
+    padding: 0.5625rem 0.375rem;
+  }
+
+  .chat-composer .chat-composer-bar {
+    display: contents;
+  }
+
+  .chat-composer .chat-composer-actions {
+    order: 1;
   }
 
   /* Ends the line. */
-  .chat-composer-bar:has(.permission-picker)::before {
+  .chat-composer .chat-composer-box::after {
+    content: "";
+    order: 2;
+    flex-basis: 100%;
+  }
+
+  .chat-composer .chat-attach-btn {
+    order: 3;
+  }
+
+  .chat-composer .model-picker {
+    order: 4;
+    flex: 1 1 0;
+    max-width: max-content;
+  }
+
+  /* When there is no room for all, the name of the model is cut. */
+  .chat-composer .model-picker-control:last-child:not(:first-child) {
+    flex: none;
+  }
+
+  .chat-composer .permission-picker {
+    order: 5;
+  }
+
+  /* Without their arrows all three fit whole at 360 px. A fill says that they can be pressed. */
+  .chat-composer .model-picker {
+    gap: 0;
+  }
+
+  .chat-composer .model-picker-trigger {
+    padding: 0 0.5rem;
+    border: solid transparent;
+    border-width: 0.375rem 0.1875rem;
+    background: var(--surface-alt) padding-box;
+  }
+
+  .chat-composer .permission-picker[data-level="full"] .model-picker-trigger {
+    background: var(--full-bg) padding-box;
+  }
+
+  .chat-composer .model-picker-trigger > .icon:last-child {
+    display: none;
+  }
+
+  /* Out of the way of the words, across from "Latest". */
+  .chat-queued {
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 0.5rem);
+  }
+
+  .new-chat-composer .chat-composer-bar {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .new-chat-composer .model-picker {
+    order: -2;
+    max-width: calc(100% - 7.5rem);
+  }
+
+  .new-chat-composer .permission-picker {
+    order: -2;
+  }
+
+  .new-chat-composer .chat-composer-bar::before {
     content: "";
     order: -1;
     flex-basis: 100%;
@@ -1817,10 +1971,6 @@ a.chat-key:hover {
   margin-block: 0.5rem 0;
 }
 
-.chat-header .chat-new-link {
-  display: none;
-}
-
 .chat-rename {
   display: grid;
   gap: 0.75rem;
@@ -1834,20 +1984,20 @@ a.chat-key:hover {
   justify-self: start;
 }
 
+/* The box is above the bar or the keyboard, where the thumb is. */
 @media (max-width: 640px) {
-  .chat-header .chat-new-link {
-    display: inline-flex;
-    width: auto;
-    gap: 0.125rem;
-    padding-inline: 0.375rem;
-    font-size: var(--text-xs);
-    font-weight: 600;
-    text-decoration: none;
-    white-space: nowrap;
+  .main-content:has(> .new-chat) {
+    display: flex;
+    flex-direction: column;
   }
 
-  /* Its icon says it; the title needs the room. */
-  .chat-header .chat-new-link > span {
-    display: none;
+  .new-chat {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+  }
+
+  .new-chat > form {
+    margin-top: auto;
   }
 }
