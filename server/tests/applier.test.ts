@@ -37,6 +37,7 @@ import {
 import { loadProviders } from "../src/sessions/providers.js";
 import { parsePriceCatalog } from "../src/usage/prices.js";
 import { makeTempDir } from "./helpers.js";
+import { noPages } from "./applier-helpers.js";
 import { FakeLatexCompiler } from "./latex-helpers.js";
 
 afterEach(() => {
@@ -587,6 +588,7 @@ it("records a run that Holt's shutdown ends as interrupted", async () => {
     db,
     sessions,
     latex: new FakeLatexCompiler(),
+    readPage: noPages,
     audit: () => ({ ok: false }),
   });
   if (applier === undefined) throw new Error("Applier is migrated");

@@ -1,4 +1,4 @@
-import type { LatexError } from "@holt/shared";
+import type { ApplierLinesRequest, LatexError } from "@holt/shared";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { LatexEditor, type LatexEditorHandle } from "./LatexEditor.js";
 import { PdfView } from "./PdfView.js";
@@ -41,6 +41,8 @@ export interface LatexDocumentProps {
    * saved, and says itself what went wrong when it is not.
    */
   onSave?: (source: string) => Promise<boolean>;
+  /** Takes a passage highlighted in the PDF. Offered while the PDF is of the saved source. */
+  onDiscuss?: (passage: ApplierLinesRequest) => void;
 }
 
 const VIEWS = ["pdf", "latex"] as const;
@@ -62,6 +64,7 @@ export function LatexDocument({
   readOnly = false,
   onEdit,
   onSave,
+  onDiscuss,
 }: LatexDocumentProps) {
   const id = useId();
   const [view, setView] = useState<View>(compiled === null ? "latex" : "pdf");
@@ -255,7 +258,9 @@ export function LatexDocument({
             There is no PDF yet.{!readOnly && " Compile the document to see it."}
           </p>
         ) : (
-          pdfWasShown && <PdfView data={shown.pdf} label={title} />
+          pdfWasShown && (
+            <PdfView data={shown.pdf} label={title} onDiscuss={isStale ? undefined : onDiscuss} />
+          )
         )}
       </div>
       <div

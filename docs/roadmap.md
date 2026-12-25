@@ -28,12 +28,11 @@ No other feature goes into v0.1. The owner publishes it.
 ### Next, in this order
 
 1. **Unattended work** that runs until it is done, blocked or over budget ([#124](https://github.com/aadityad12/Holt/issues/124)), then low-priority jobs that use quota before it resets ([#70](https://github.com/aadityad12/Holt/issues/70)).
-2. **Applier:** discussing a highlighted line, reading links, and Save to Holt from the laptop ([#123](https://github.com/aadityad12/Holt/issues/123)).
-3. **Scout follows a pull request until it is merged** ([#127](https://github.com/aadityad12/Holt/issues/127)).
-4. **Gemini** as the third chat provider ([#126](https://github.com/aadityad12/Holt/issues/126)).
-5. **A container per session** ([#29](https://github.com/aadityad12/Holt/issues/29)).
-6. **Agents in the same project coordinate** ([#125](https://github.com/aadityad12/Holt/issues/125)).
-7. **The app format,** so owners can add their own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).
+2. **Scout follows a pull request until it is merged** ([#127](https://github.com/aadityad12/Holt/issues/127)).
+3. **Gemini** as the third chat provider ([#126](https://github.com/aadityad12/Holt/issues/126)).
+4. **A container per session** ([#29](https://github.com/aadityad12/Holt/issues/29)).
+5. **Agents in the same project coordinate** ([#125](https://github.com/aadityad12/Holt/issues/125)).
+6. **The app format,** so owners can add their own apps ([#67](https://github.com/aadityad12/Holt/issues/67)).
 
 The home screen also gets a short "Needs you" list, with open GitHub pull requests in it.
 

@@ -1,31 +1,58 @@
 // @vitest-environment jsdom
-import type { ApplierApplication, ApplierContext, ApplierIndex } from "@holt/shared";
+import type {
+  ApplierApplication,
+  ApplierContext,
+  ApplierIndex,
+  ApplierLinesRequest,
+  ApplierSuggestion,
+} from "@holt/shared";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import { ApplierPage } from "../src/applier/ApplierPage.js";
 import { daysSince } from "../src/applier/data.js";
+import { bookmarkFor } from "../src/applier/save.js";
 import {
   checkRequest,
   dealbreakerRole,
   HOSTILE,
   index as indexOf,
   markdownVersion,
+  plainMessage,
   preparedRole,
   profile,
   role,
   roleId,
   run,
+  unreadRole,
   version,
 } from "./fixtures/applier.js";
 
+const PASSAGE = {
+  from: { page: 1, x: 50, y: 60 },
+  to: { page: 1, x: 90, y: 60 },
+  text: "Wind gauge",
+};
 // jsdom draws nothing. web/e2e/latex.spec.ts shows a real PDF in a real browser.
 vi.mock("../src/applier/latex/PdfView.js", () => ({
-  PdfView: ({ data, label }: { data: Uint8Array; label: string }) => (
-    <p>
-      {label} PDF: {new TextDecoder().decode(data)}
-    </p>
+  PdfView: ({
+    data,
+    label,
+    onDiscuss,
+  }: {
+    data: Uint8Array;
+    label: string;
+    onDiscuss?: (passage: ApplierLinesRequest) => void;
+  }) => (
+    <div>
+      <p>
+        {label} PDF: {new TextDecoder().decode(data)}
+      </p>
+      {onDiscuss && (
+        <button onClick={() => onDiscuss(PASSAGE)}>Discuss a line of the {label}</button>
+      )}
+    </div>
   ),
 }));
 
@@ -74,6 +101,17 @@ function page(path: string, state?: unknown) {
         <Route path="/applier/*" element={<ApplierPage onUnauthorized={vi.fn()} />} />
       </Routes>
     </MemoryRouter>,
+  );
+}
+function ApplierPageAt() {
+  const { pathname, hash } = useLocation();
+  return (
+    <>
+      <p data-testid="address">{pathname + hash}</p>
+      <Routes>
+        <Route path="/applier/*" element={<ApplierPage onUnauthorized={vi.fn()} />} />
+      </Routes>
+    </>
   );
 }
 const click = (name: string | RegExp) => fireEvent.click(screen.getByRole("button", { name }));
@@ -270,6 +308,147 @@ it("points out a likely duplicate and lets the owner decide", async () => {
   click("Add it anyway");
   expect(await screen.findByRole("link", { name: "Second Look" })).toBeTruthy();
   expect(sent.map(({ body }) => body["allow_duplicate"])).toEqual([false, true]);
+});
+
+it("adds roles from several links, and says what became of each", async () => {
+  const known = preparedRole(3);
+  const base = "https://jobs.example/";
+  let again = 0;
+  const sent = serve({ index: indexOf([known]) }, (_method, _path, { link, allow_duplicate }) => {
+    const at = { link: link as string };
+    if (link === `${base}known` && allow_duplicate !== true) {
+      return Response.json({ error: "duplicate", duplicate: known }, { status: 409 });
+    }
+    if (link === `${base}member`) {
+      return { application: unreadRole(12, at), problem: "sign_in" };
+    }
+    if (link === `${base}down` && ++again === 1) {
+      return Response.json({ error: "links_busy" }, { status: 409 });
+    }
+    const n = { [`${base}one`]: 11, [`${base}known`]: 13 }[at.link] ?? 14;
+    return { application: role(n, { ...at, role: `Job ${n}`, company: "" }), problem: null };
+  });
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "Add role" }));
+  const box = screen.getByLabelText("Links to the postings");
+  const type = (text: string) => fireEvent.change(box, { target: { value: text } });
+  type(`${base}one\nmy notes`);
+  click("Read 3 links");
+  expect(screen.getByRole("alert").textContent).toMatch(/“my” is not a web address/);
+  type(Array.from({ length: 21 }, (_, n) => `${base}${n}`).join("\n"));
+  click("Read 21 links");
+  expect(screen.getByRole("alert").textContent).toMatch(/up to 20 links/);
+  expect(sent).toEqual([]);
+
+  type(`${base}one ${base}member\n\n${base}known\n${base}down\n${base}one`);
+  click("Read 4 links");
+  const list = screen.getByRole("list", { name: "Links" });
+  await screen.findByText("Holt has gone through the links.");
+  const [one, member, duplicate, down] = within(list).getAllByRole("listitem");
+  expect(within(one!).getByRole("link", { name: "Job 11" }).getAttribute("href")).toBe(
+    `/applier/roles/${roleId(11)}`,
+  );
+  expect(member!.textContent).toMatch(/Added, but needs its text\..*people who are signed in/);
+  expect(within(member!).getByRole("link", { name: "Paste the posting" })).toBeTruthy();
+  expect(duplicate!.textContent).toMatch(/You may already have this role/);
+  expect(down!.textContent).toMatch(/Not added\. Holt is still reading other links/);
+
+  fireEvent.click(within(duplicate!).getByRole("button", { name: "Add it anyway" }));
+  await within(duplicate!).findByRole("link", { name: "Job 13" });
+  fireEvent.click(within(down!).getByRole("button", { name: "Try again" }));
+  await within(down!).findByRole("link", { name: "Job 14" });
+  expect(sent.map(({ body }) => body["allow_duplicate"])).toEqual([
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+  ]);
+  // The tracker has them too, and one of them waits for its text.
+  const table = screen.getByRole("table", { name: "Roles" });
+  expect(within(table).getByRole("link", { name: "Job 11" })).toBeTruthy();
+  expect(
+    within(table).getByRole("link", { name: "Add the posting: Role not named yet" }),
+  ).toBeTruthy();
+  expect(within(table).getByText("Needs posting text.")).toBeTruthy();
+});
+
+it("only fills in a link that comes from the Inbox, and reads it when asked", async () => {
+  const sent = serve({ index: indexOf([]) });
+  page("/applier", { prefillPosting: "https://jobs.example/orchard" });
+  const box = await screen.findByLabelText("Links to the postings");
+  expect((box as HTMLTextAreaElement).value).toBe("https://jobs.example/orchard");
+  expect(sent).toEqual([]);
+});
+
+it("fills in a posting that the bookmark brought, and adds it only when told", async () => {
+  const known = role(9, { role: "Tide Keeper" });
+  const sent = serve({ index: indexOf([]) }, () => Response.json(known, { status: 201 }));
+  const saved = { link: "https://jobs.example/tide", text: `Tide Keeper\n\n${HOSTILE}` };
+  render(
+    <MemoryRouter initialEntries={[`/applier#save=${encodeURIComponent(JSON.stringify(saved))}`]}>
+      <ApplierPageAt />
+    </MemoryRouter>,
+  );
+  const text = (await screen.findByLabelText("Text of the posting")) as HTMLTextAreaElement;
+  expect(text.value).toBe(saved.text);
+  expect((screen.getByLabelText("Link to the posting") as HTMLInputElement).value).toBe(saved.link);
+  expect(screen.getByText(/text of the page you were on/)).toBeTruthy();
+  // The address no longer has it.
+  expect(screen.getByTestId("address").textContent).toBe("/applier");
+  expect(sent).toEqual([]);
+  fireEvent.submit(screen.getByRole("form", { name: "Add a role" }));
+  expect(await screen.findByText("Tide Keeper was added.")).toBeTruthy();
+  expect(sent[0]).toMatchObject({
+    path: "/applications",
+    body: { link: saved.link, posting: saved.text },
+  });
+});
+
+it("gives the owner the bookmark to drag or copy", async () => {
+  serve({ index: indexOf([]) });
+  const writeText = vi.fn(async () => undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "More for the tracker" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Save from LinkedIn or Handshake" }));
+  const link = screen.getByRole("link", { name: "Save to Holt" });
+  const address = bookmarkFor(window.location.origin);
+  expect(link.getAttribute("href")).toBe(address);
+  expect(fireEvent.click(link)).toBe(false);
+  expect(screen.getByText(/Drag it to the bookmarks bar\./)).toBeTruthy();
+  click("Copy the bookmark's address");
+  expect(await screen.findByText(/^Copied\./)).toBeTruthy();
+  expect(writeText).toHaveBeenCalledWith(address);
+});
+
+it("asks for the posting's text before anything else when a link gave none", async () => {
+  const unread = unreadRole(3);
+  const sent = serve({ index: indexOf([unread, role(1)]), role: unread }, (_m, _p, body) =>
+    role(3, body as Partial<ApplierApplication>),
+  );
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "More for the tracker" }));
+  // It is not among the roles that Prepare all takes.
+  expect(
+    screen.getByRole("menuitem", { name: "Prepare all: 1 role with Sonnet · High" }),
+  ).toBeTruthy();
+  cleanup();
+
+  page(`/applier/roles/${unread.id}`);
+  const box = await screen.findByLabelText("Text of the posting");
+  expect(screen.getByRole("tab", { name: "Posting" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("button", { name: /^Prepare/ })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
+  fireEvent.change(screen.getByLabelText("Ask about this role"), { target: { value: "Well?" } });
+  expect((screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: "Posting" }));
+  fireEvent.change(box, { target: { value: "We need a tide keeper." } });
+  click("Save posting");
+  expect(await screen.findByText("We need a tide keeper.")).toBeTruthy();
+  expect(sent[0]!.body).toEqual({ posting: "We need a tide keeper." });
+  expect(screen.getByRole("button", { name: /^Prepare/ })).toBeTruthy();
 });
 
 it("moves, hides and adds columns, and edits a cell in place", async () => {
@@ -620,6 +799,7 @@ it("asks about the role, and asks again after a failure without a second copy", 
         author: "owner" as const,
         text: "Which project?",
         created_at: "2026-12-17T10:00:00Z",
+        ...plainMessage,
       },
     ],
     question_run: run({ state: "failed" as const, reason: "provider" as const, check: null }),
@@ -641,6 +821,178 @@ it("asks about the role, and asks again after a failure without a second copy", 
   await waitFor(() => expect(sent).toHaveLength(2));
   const choice = { provider: "claude", model: "sonnet", effort: "high" };
   expect(sent.map(({ body }) => body)).toEqual([{ choice, text: "Which project?" }, { choice }]);
+});
+
+it("asks about a highlighted line, and stays with it for the next question", async () => {
+  const shown = preparedRole(3);
+  let failing = true;
+  const sent = serve({ index: indexOf([shown]), role: shown }, (_method, path) => {
+    if (!path.endsWith("/lines")) return shown;
+    return failing ? Response.json({ error: "no_lines" }, { status: 404 }) : { start: 4, end: 5 };
+  });
+  page(`/applier/roles/${shown.id}`);
+  fireEvent.click(await screen.findByRole("button", { name: "Discuss a line of the Resume" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/could not tell which lines/);
+  failing = false;
+  click("Discuss a line of the Resume");
+  const box = await screen.findByLabelText("Your question, or what to change");
+  expect(sent.at(-1)).toEqual({
+    method: "POST",
+    path: `/applications/${shown.id}/versions/1/resume/lines`,
+    body: PASSAGE,
+  });
+  expect(screen.queryByText(/could not tell which lines/)).toBeNull();
+  const selection = {
+    kind: "document",
+    version: 1,
+    part: "resume",
+    start: 4,
+    end: 5,
+    text: "Wind gauge",
+  };
+  for (const text of ["Shorter.", "Shorter still."]) {
+    fireEvent.change(box, { target: { value: text } });
+    click("Ask");
+    await waitFor(() => expect((box as HTMLTextAreaElement).value).toBe(""));
+    expect(sent.at(-1)!.body).toMatchObject({ text, selection });
+  }
+  click("Ask about the whole role");
+  fireEvent.change(screen.getByLabelText("Ask about this role"), { target: { value: "Well?" } });
+  click("Ask");
+  await waitFor(() => expect(sent.at(-1)!.body["text"]).toBe("Well?"));
+  expect(sent.at(-1)!.body).not.toHaveProperty("selection");
+});
+
+it("does not offer to discuss a PDF that is not of the saved text", async () => {
+  rolePage();
+  await screen.findByRole("button", { name: "Discuss a line of the Resume" });
+  fireEvent.click(screen.getByRole("tab", { name: "LaTeX" }));
+  fireEvent.change(screen.getByLabelText("LaTeX source of the resume"), {
+    target: { value: "changed" },
+  });
+  fireEvent.click(screen.getByRole("tab", { name: "PDF" }));
+  expect(screen.queryByRole("button", { name: "Discuss a line of the Resume" })).toBeNull();
+});
+
+describe("a suggested edit", () => {
+  const EDIT: ApplierSuggestion = {
+    state: "open",
+    part: "resume",
+    version: 1,
+    start: 4,
+    end: 4,
+    before: "Built a gauge.",
+    after: `Built ${HOSTILE} two gauges.`,
+    saved_version: null,
+  };
+  const AT = "2026-12-17T10:00:00.000Z";
+  const withEdit = (over: Partial<ApplierSuggestion> = {}) =>
+    preparedRole(3, {
+      messages: [
+        {
+          id: 7,
+          author: "holt",
+          text: "Here.",
+          created_at: AT,
+          selection: null,
+          suggestion: { ...EDIT, ...over },
+        },
+      ],
+    });
+  async function open(role: ApplierApplication, onChange: () => unknown = () => ({})) {
+    const sent = serve({ index: indexOf([role]), role }, onChange);
+    page(`/applier/roles/${role.id}`);
+    fireEvent.click(await screen.findByRole("tab", { name: "Chat" }));
+    return {
+      sent,
+      card: screen.getByRole("region", { name: "Suggested edit of the resume" }),
+    };
+  }
+
+  it("shows the lines before and after as text, and is accepted without sending any", async () => {
+    const next = withEdit({ state: "accepted", saved_version: 2 });
+    next.versions.unshift(version({ version: 2, source: "owner" }));
+    next.latest_version = 2;
+    const { sent, card } = await open(withEdit(), () => ({
+      ok: true,
+      version: 2,
+      application: next,
+    }));
+    const [before, after] = card.querySelectorAll("dd");
+    expect(before!.textContent).toBe(EDIT.before);
+    expect(after!.textContent).toBe(EDIT.after);
+    expect(card.querySelector("img")).toBeNull();
+    expect(before!.querySelector("del")).toBeTruthy();
+    expect(after!.querySelector("ins")).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    expect(await screen.findByText("Accepted. It is version 2.")).toBeTruthy();
+    expect(sent).toEqual([
+      { method: "POST", path: `/applications/${next.id}/suggestions/7/accept`, body: {} },
+    ]);
+    expect(within(card).queryByRole("button", { name: "Accept" })).toBeNull();
+    expect((screen.getByLabelText("Version") as HTMLSelectElement).value).toBe("2");
+  });
+
+  it("stays open when the edit does not compile, and says why", async () => {
+    const { card } = await open(withEdit(), () => ({
+      ok: false,
+      error: { code: "tex", message: "Undefined control sequence.", line: 4 },
+    }));
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    expect((await within(card).findByRole("alert")).textContent).toBe(
+      "Nothing was saved, because it does not compile: Undefined control sequence.",
+    );
+    expect(within(card).getByRole("button", { name: "Reject" })).toBeTruthy();
+  });
+
+  it("can be rejected", async () => {
+    const { sent, card } = await open(withEdit(), () => withEdit({ state: "rejected" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("Rejected. Nothing was changed.")).toBeTruthy();
+    expect(sent[0]!.path).toMatch(/\/suggestions\/7\/reject$/);
+  });
+
+  it("says when the lines have changed since", async () => {
+    const { card } = await open(withEdit(), () =>
+      Response.json({ error: "lines_changed" }, { status: 409 }),
+    );
+    fireEvent.click(within(card).getByRole("button", { name: "Accept" }));
+    expect((await within(card).findByRole("alert")).textContent).toMatch(/have changed since/);
+  });
+
+  it("cannot be accepted when Holt refused it", async () => {
+    const { card } = await open(withEdit({ state: "refused", after: "" }));
+    expect(within(card).getByText(/Holt refused this edit/)).toBeTruthy();
+    expect(within(card).getByText("These lines are taken out.")).toBeTruthy();
+    expect(within(card).queryByRole("button")).toBeNull();
+  });
+});
+
+it("takes a highlighted passage of the posting to the chat", async () => {
+  const shown = preparedRole(3, { posting: "We need a tide keeper. Bring a lamp." });
+  const sent = serve({ index: indexOf([shown]), role: shown }, () => shown);
+  page(`/applier/roles/${shown.id}`);
+  fireEvent.click(await screen.findByRole("tab", { name: "Posting" }));
+  const words = screen.getByText(shown.posting).firstChild!;
+  const select = (node: Node, start: number, end: number) => {
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, end);
+    document.getSelection()!.removeAllRanges();
+    document.getSelection()!.addRange(range);
+    fireEvent(document, new Event("selectionchange"));
+  };
+  // A selection elsewhere on the page is none of its business.
+  select(screen.getByRole("heading", { level: 1 }).firstChild!, 0, 5);
+  expect(screen.queryByRole("button", { name: "Discuss" })).toBeNull();
+  select(words, 23, 36);
+  click("Discuss");
+  fireEvent.change(await screen.findByLabelText("Your question, or what to change"), {
+    target: { value: "Why?" },
+  });
+  click("Ask");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.body["selection"]).toEqual({ kind: "posting", text: "Bring a lamp." });
 });
 
 it("keeps exact facts and files apart, and removes a file that cannot be used", async () => {

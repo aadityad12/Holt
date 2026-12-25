@@ -2998,6 +2998,8 @@ tap it:
 - **Start chat** opens **New chat** with the text filled in, for you to edit and
   send. The item moves to **Done** once the chat has started.
 - **Open in Applier** opens Applier's **Add role** form with the text as the posting.
+  An item that is only a link fills in **From links** instead. Nothing is read or
+  saved until you press the button there.
 - **Keep** holds an item for good. Items left in the Inbox move to **Archived**
   after 30 days; **Back to Inbox** starts the 30 days again. Holt never deletes one
   by itself.
@@ -3063,9 +3065,9 @@ a `.applier-audit.key.<random>` file behind; it is safe to delete.
 
 ### Roles
 
-Add a role with its link and the pasted text of the posting. If the link, the
-text, or the company and title match a role you have, Holt shows it and you
-decide. Change a role's status in its row. The list is in the order of what needs
+**Add role** takes links (**From links**) or the pasted text of a posting (**Paste the
+text**). If the link, the text, or the company and title match a role you have, Holt
+shows it and you decide. Change a role's status in its row. The list is in the order of what needs
 you: roles to review, to prepare or with a dealbreaker first, then the ones Holt is
 preparing, the ones you sent, and the closed ones. A row has a button for its next
 step only; the rest, such as **Prepare again**, is under its **⋯**. **⋯ → Change
@@ -3076,6 +3078,54 @@ cannot be changed later, and neither can a saved version. Roles that were alread
 sent before migration 0026 are in **Applied** and show **Not recorded**. The same
 migration turns the old **Drafting** into **Ready to review** (or **Queued** when
 nothing was drafted) and **Closed** into **Withdrawn**.
+
+### Reading links
+
+Put up to 20 links in **From links**, one on each line. Holt reads three at a time and
+saves the posting as text, because listings disappear. Keep the page open until it has
+gone through them: links it has not started are not saved anywhere.
+
+- Greenhouse, Lever and Ashby links are read through the public job API of the board.
+  The APIs of Lever and Ashby do not name the company, so Holt starts from the short name
+  in the link. Correct it on the role's page.
+- Any other link is opened as a page. Holt runs none of its scripts, so a page that
+  builds its text with JavaScript has nothing to read. It uses the job data that many
+  pages carry for search engines, or else the page's words when they look like a posting.
+- LinkedIn and Handshake show postings to people who are signed in. Holt has no login
+  there and does not ask them. Use [Save to Holt](#save-to-holt).
+
+A link that cannot be read still becomes a role. It says **Needs posting text**, and
+Prepare waits until you paste the text on its page. The reason is shown when you add the
+link, and is not kept.
+
+| Limit   | Value                                                                   |
+| ------- | ----------------------------------------------------------------------- |
+| Address | `https` on its usual port, to a public host; `http` is tried as `https` |
+| Page    | 3 MiB, or 16 MiB for a board's API, after unpacking                     |
+| Time    | 20 seconds for each page, with up to 5 redirects                        |
+| Posting | 64 KiB of text; a longer one is not cut, you paste the part you need    |
+
+Holt never opens an address on this machine, your network or your tailnet: see
+[Reading a link](threat-model.md#reading-a-link). The audit log holds
+`applier.link.read` with the way it was read or the reason it was not, never the link
+or the text.
+
+### Save to Holt
+
+For a posting on LinkedIn or Handshake, use the **Save to Holt** bookmark on your
+laptop. **⋯ → Save from LinkedIn or Handshake**, above the tracker, has it: drag it
+to the bookmarks bar once. On a posting, press it. Holt opens in a new tab with the
+link and the text filled in. Check them and press **Add role**; nothing is saved
+before that. Select a part of the page first to send only that part.
+
+The bookmark holds Holt's address and no key. It puts the text behind the `#` of the
+address it opens, which a browser keeps to itself: it is in no request and no log. Holt
+takes it out of the address bar at once. If you open Holt under another address, make
+the bookmark again there.
+
+It can fail. Some browsers let a site's own security policy stop a bookmark (this has
+been reported for Firefox and Safari), and a browser can block the new tab. Then copy
+the posting and use **Paste the text**. That is also the way on a phone.
 
 ### Prepare
 
@@ -3111,6 +3161,22 @@ takes three requests, and up to two more when a document has to be corrected:
 
 **Chat** on a role's page answers questions about it in the same private way, one
 request per question.
+
+Select text in the posting, or in the PDF of the resume or cover letter, and press
+**Discuss** to ask about that passage. For a document, Holt finds the lines of LaTeX the
+passage comes from and shows them. Ask for a change, and the answer can hold an edit of
+those lines, shown before and after:
+
+- **Accept** saves a new version with those lines changed and compiles its PDF. The old
+  version stays as it was. When it does not compile, nothing is saved. When the compiler is
+  missing or busy, the version is saved without a PDF.
+- **Reject** changes nothing.
+- **Refused** means that the edit would change more than those lines, or the layout. The
+  server checks this when the answer comes in and again when you accept.
+
+If you saved a newer version in between, Holt applies the edit to it as long as these
+lines are still in it, unchanged and once. If not, it says so: highlight them again.
+Lines can only be found in a version with its own PDF; **Compile** makes one.
 
 The chat broker runs each request as one tool-free turn with the agent's existing
 provider login. The text goes to the CLI on standard input only. Nothing is
@@ -3149,7 +3215,8 @@ scripts, including Latin Extended; other scripts print as missing-glyph boxes.
 
 The audit log holds `applier.version.save`, `applier.version.pdf`, `applier.template.save` and
 `applier.template.remove` with the document, its size and the number of pages, never its text
-or file name.
+or file name. An answer to a suggested edit is `applier.suggestion.accept` or
+`applier.suggestion.reject`.
 
 ### LaTeX
 

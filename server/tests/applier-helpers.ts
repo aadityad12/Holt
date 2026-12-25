@@ -7,6 +7,7 @@ import {
 } from "@holt/shared";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 import { expect, vi } from "vitest";
+import type { ReadPage } from "../src/applier/links/posting.js";
 import { startFullApp } from "./boundaries/full-app.js";
 import type { FakeChatProcess } from "./chat-helpers.js";
 
@@ -66,6 +67,9 @@ export const DRAFT = {
 };
 export const SONNET: ChatModelChoice = { provider: "orchard", model: "sonnet", effort: "high" };
 export const HAIKU: ChatModelChoice = { provider: "orchard", model: "haiku", effort: null };
+
+/** A web where nothing answers. */
+export const noPages: ReadPage = () => Promise.reject(new Error("offline"));
 
 export async function fixture({ profile = true, maxSessions = 4 } = {}) {
   const app = await startFullApp({

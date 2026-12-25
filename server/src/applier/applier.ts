@@ -14,6 +14,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   APPLIER_COLUMN_LIMIT,
+  APPLIER_LINKS,
+  APPLIER_LINKS_PARALLEL,
   APPLIER_PARALLEL,
   applierFitScore,
   CHAT_EFFORTS,
@@ -27,9 +29,14 @@ import {
   type ApplierEdit,
   type ApplierFacts,
   type ApplierIndex,
+  type ApplierLines,
+  type ApplierLinesRequest,
+  type ApplierLinkProblem,
+  type ApplierLinkResponse,
   type ApplierPart,
   type ApplierRun,
   type ApplierRunReason,
+  type ApplierSelection,
   type ApplierTemplateSave,
   type ApplierUpdate,
   type ChatEffort,
@@ -47,10 +54,13 @@ import {
 import { flagClaims, vocabulary } from "./claims.js";
 import { LayoutError, writeDocuments } from "./drafts.js";
 import type { LatexCompiler, LatexResult } from "./latex/compiler.js";
+import { findLines, linesText, replaceLines } from "./latex/edit.js";
 import { BUILT_IN_TEMPLATES } from "./latex/samples.js";
+import { linesOf } from "./latex/synctex.js";
 import { checkTemplate } from "./latex/template.js";
 import { latexText, templateText } from "./latex/text.js";
 import { ContextLibrary } from "./library.js";
+import { readPosting, type ReadPage } from "./links/posting.js";
 import {
   checkInput,
   draftInput,
@@ -62,10 +72,11 @@ import {
   questionInput,
   ReplyError,
   scoreInput,
+  type Highlight,
   type Posting,
   type ProfileTexts,
 } from "./prompts.js";
-import { ApplierStore, type RunKind } from "./store.js";
+import { ApplierStore, type NewSuggestion, type RunKind } from "./store.js";
 
 const AUDIT_KEY_FILE = "applier-audit.key";
 const AUDIT_KEY_BYTES = 32;
@@ -77,7 +88,10 @@ type StartError =
   | "empty_context"
   | "context_invalid"
   | "context_too_large"
-  | "template_broken";
+  | "template_broken"
+  | "needs_posting"
+  | "invalid_selection";
+type AcceptError = "not_found" | "busy" | "suggestion_answered" | "lines_changed" | "edit_refused";
 type UpdateError =
   | "not_found"
   | "busy"
@@ -92,6 +106,8 @@ interface ApplierOptions {
   db: Db;
   sessions: DocumentSessions;
   latex: LatexCompiler;
+  /** Loads a public page of a job posting. */
+  readPage: ReadPage;
   audit: AuditFn;
   /** How often a waiting run looks for a free session. Tests only. */
   capacityPollMs?: number;
@@ -207,11 +223,14 @@ export class Applier {
   private readonly closing = new AbortController();
   /** The roles and templates a PDF is being made for: one at a time for each. */
   private readonly compiling = new Set<string>();
+  /** Links being read, and those that wait for one to end. */
+  private reading = 0;
+  private readonly nextLink: (() => void)[] = [];
   private readonly builtInPdfs = new Map<ApplierPart, Promise<LatexResult>>();
 
   static open(options: ApplierOptions): Applier | undefined {
     const migrated = options.db
-      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'applier_pdfs'")
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'applier_suggestions'")
       .get();
     return migrated === undefined ? undefined : new Applier(options);
   }
@@ -458,6 +477,63 @@ export class Applier {
     return { id };
   }
 
+  /**
+   * Adds a role from its link. It goes on when the owner leaves the page: a link that cannot be
+   * read, also because Holt is stopping, is added without its text and never lost.
+   */
+  async addLink(
+    input: { link: string; date: string; allow_duplicate: boolean },
+    peer: string,
+  ): Promise<ApplierLinkResponse | { duplicate: ApplierDuplicate } | "links_busy"> {
+    const empty = { company: "", role: "", posting: "", location: "" };
+    const { allow_duplicate: isAllowed, ...given } = input;
+    const duplicateOf = (found: typeof empty): ApplierDuplicate | undefined =>
+      isAllowed ? undefined : this.store.duplicateOf({ ...given, ...found });
+    const known = duplicateOf(empty);
+    if (known !== undefined) return { duplicate: known };
+    if (this.closed || this.reading + this.nextLink.length >= APPLIER_LINKS) return "links_busy";
+
+    const work = this.readLink(input.link);
+    const job: Promise<void> = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.jobs.add(job);
+    void job.finally(() => this.jobs.delete(job));
+    const result = await work;
+
+    const found = result.ok ? result : empty;
+    this.audit("link.read", "", peer, result.ok ? "ok" : "error", {
+      ...(result.ok
+        ? { from: result.from, posting_bytes: Buffer.byteLength(result.posting) }
+        : { reason: result.problem }),
+    });
+    const { company, role, posting, location } = found;
+    const same = duplicateOf({ company, role, posting, location });
+    if (same !== undefined) return { duplicate: same };
+    const id = this.store.create({ ...given, company, role, posting, location });
+    this.audit("application.create", id, peer, "ok", {
+      posting_bytes: Buffer.byteLength(posting),
+    });
+    const application = this.get(id);
+    if (application === undefined) throw new Error("the role is gone");
+    const problem: ApplierLinkProblem | null = result.ok ? null : result.problem;
+    return { application, problem };
+  }
+
+  private async readLink(link: string) {
+    if (this.reading < APPLIER_LINKS_PARALLEL) this.reading += 1;
+    // The link that ends hands over its place.
+    else await new Promise<void>((resolve) => this.nextLink.push(resolve));
+    try {
+      return await readPosting(link, this.options.readPage, this.closing.signal);
+    } finally {
+      const next = this.nextLink.shift();
+      if (next === undefined) this.reading -= 1;
+      else next();
+    }
+  }
+
   get(id: string): ApplierApplication | undefined {
     const summary = this.store.summary(id);
     const role = this.store.role(id);
@@ -595,6 +671,81 @@ export class Applier {
     return this.store.pdf(id, version, part);
   }
 
+  // Highlighted lines, and the edits suggested for them.
+
+  /** The lines a passage of a PDF comes from. Undefined: no such PDF. */
+  lines(
+    id: string,
+    version: number,
+    part: ApplierPart,
+    place: ApplierLinesRequest,
+  ): ApplierLines | "no_lines" | undefined {
+    const document = this.store.document(id, version, part);
+    const synctex = this.store.synctex(id, version, part);
+    if (document?.format !== "latex" || this.store.pdf(id, version, part) === undefined) {
+      return undefined;
+    }
+    return (synctex && linesOf(synctex, document.text, place)) ?? "no_lines";
+  }
+
+  /** What a question is about, with the lines as Holt has them and not as the page sent them. */
+  private highlight(id: string, selection: ApplierSelection | null): Highlight | undefined {
+    if (selection === null) return undefined;
+    if (selection.kind === "posting") return selection;
+    const document = this.store.document(id, selection.version, selection.part);
+    if (document?.format !== "latex") return undefined;
+    const lines = linesText(document.text, selection);
+    return lines === undefined ? undefined : { ...selection, source: document.text, lines };
+  }
+
+  /**
+   * Accepts a suggested edit: its lines, in the newest version, become the suggested ones. The
+   * request holds no text, so nothing but what the owner was shown can be saved, and the edit is
+   * checked again here against the text it goes into. A failed compile saves nothing.
+   */
+  async accept(
+    id: string,
+    messageId: number,
+    peer: string,
+    signal: AbortSignal,
+  ): Promise<ApplierCompileResponse | AcceptError> {
+    const suggestion = this.store.suggestion(id, messageId);
+    const version = this.store.summary(id)?.latest_version ?? undefined;
+    if (suggestion === undefined || version === undefined) return "not_found";
+    if (suggestion.state !== "open") return "suggestion_answered";
+    if (this.compiling.has(id)) return "busy";
+    const { part, before, after } = suggestion;
+    const newest = this.store.document(id, version, part);
+    if (newest?.format !== "latex") return "lines_changed";
+    // Another accepted edit or one of the owner's may have moved the lines, or changed them.
+    const lines = version === suggestion.version ? suggestion : findLines(newest.text, before);
+    if (lines === undefined) return "lines_changed";
+    const edited = replaceLines(newest.text, lines, after);
+    if (!edited.ok) return "edit_refused";
+    const result = await this.makePdf(id, edited.source, signal);
+    signal.throwIfAborted();
+    // Without a compiler the owner can still accept, and compile later.
+    if (!result.ok && result.error.code !== "unavailable") return result;
+    const edit = { version, part, source: edited.source };
+    const saved = this.store.acceptSuggestion(id, messageId, edit, result);
+    if (saved === undefined) return "lines_changed";
+    this.audit("suggestion.accept", id, peer, "ok", {
+      version: saved,
+      part,
+      bytes: Buffer.byteLength(edited.source),
+      pages: result.ok ? result.pages : null,
+    });
+    const application = this.get(id);
+    return application === undefined ? "not_found" : { ok: true, version: saved, application };
+  }
+
+  reject(id: string, messageId: number, peer: string): AcceptError | undefined {
+    if (this.store.suggestion(id, messageId) === undefined) return "not_found";
+    if (!this.store.rejectSuggestion(messageId)) return "suggestion_answered";
+    this.audit("suggestion.reject", id, peer);
+    return undefined;
+  }
+
   // Runs.
 
   prepare(
@@ -629,11 +780,15 @@ export class Applier {
     choice: ChatModelChoice,
     text: string | undefined,
     peer: string,
+    selection?: ApplierSelection,
   ): StartError | undefined {
     const messages = this.store.messages(id);
     if (text === undefined && messages.at(-1)?.author !== "owner") return "not_found";
+    if (selection !== undefined && this.highlight(id, selection) === undefined) {
+      return "invalid_selection";
+    }
     return this.start("question", id, choice, false, peer, () => {
-      if (text !== undefined) this.store.addMessage(id, "owner", text);
+      if (text !== undefined) this.store.addMessage(id, "owner", text, selection);
     });
   }
 
@@ -663,6 +818,7 @@ export class Applier {
   ): StartError | undefined {
     const role = this.store.role(id);
     if (role === undefined) return "not_found";
+    if (role.posting === "") return "needs_posting";
     if (this.closed || !this.offers(choice)) return "provider_unavailable";
     try {
       this.profileFor(role, kind);
@@ -779,21 +935,36 @@ export class Applier {
   private async runQuestion(job: Job, role: Posting, profile: ProfileTexts): Promise<void> {
     const prepared = this.get(job.roleId);
     if (prepared === undefined) throw new Error("the role is gone");
+    const asked = prepared.messages.at(-1);
+    const highlight = this.highlight(job.roleId, asked?.selection ?? null);
+    const about =
+      highlight?.kind === "document"
+        ? prepared.versions.find(({ version }) => version === highlight.version)
+        : prepared.versions[0];
     const reply = await this.call(
       job,
       null,
       questionInput(
         role,
         profile,
-        {
-          check: prepared.latest_run?.check ?? null,
-          fit: prepared.fit,
-          version: prepared.versions[0],
-        },
+        { check: prepared.latest_run?.check ?? null, fit: prepared.fit, version: about },
         prepared.messages,
+        highlight,
       ),
     );
-    this.store.answer(job.runId, job.roleId, parseAnswer(reply));
+    const { answer, replacement } = parseAnswer(reply, highlight);
+    let suggestion: NewSuggestion | undefined;
+    if (highlight?.kind === "document" && replacement !== undefined) {
+      const { version, part, start, end, source, lines } = highlight;
+      const edited = replaceLines(source, { start, end }, replacement);
+      const after = edited.ok ? edited.after : replacement;
+      // An edit that changes nothing is none.
+      if (after !== lines) {
+        const state = edited.ok ? "open" : "refused";
+        suggestion = { version, part, start, end, after, state };
+      }
+    }
+    this.store.answer(job.runId, job.roleId, answer, suggestion);
   }
 
   /** One model call, once a session is free: roles wait rather than fail when Holt is busy. */

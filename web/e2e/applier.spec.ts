@@ -1,19 +1,27 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ApplierApplication, ApplierContext, ApplierIndex, ApplierPart } from "@holt/shared";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import type {
+  ApplierApplication,
+  ApplierContext,
+  ApplierIndex,
+  ApplierMessage,
+  ApplierPart,
+} from "@holt/shared";
+import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
 import {
   checkRequest,
   dealbreakerRole,
   HOSTILE,
   index as indexOf,
+  plainMessage,
   preparedRole,
   profile,
   role,
   roleId,
   run,
   TRACKER,
+  unreadRole,
   version,
 } from "../tests/fixtures/applier.js";
 
@@ -22,7 +30,7 @@ const PDF = fileURLToPath(new URL("latex/public/resume.pdf", import.meta.url));
 
 /** Applier's API over made-up roles: what a request changes, the next answer shows. */
 async function mockApplier(
-  page: Page,
+  page: Page | BrowserContext,
   roles: ApplierApplication[],
   context: ApplierContext = profile(),
 ) {
@@ -37,9 +45,10 @@ async function mockApplier(
       checkRequest(method, path, body);
       sent.push({ method, path, body });
     }
-    const [, , id, action] = path.split("/");
+    const [, , id, action, item] = path.split("/");
     const found = roles.find((entry) => entry.id === id);
 
+    if (path.endsWith("/lines")) return route.fulfill({ json: { start: 4, end: 4 } });
     if (path.endsWith("/pdf")) {
       return route.fulfill({ path: PDF, contentType: "application/pdf" });
     }
@@ -81,6 +90,21 @@ async function mockApplier(
         entry.latest_run = run({ state: "queued", check: null });
       }
     }
+    if (path === "/links") {
+      const link = String(body["link"]);
+      const same = roles.find((entry) => entry.link === link);
+      if (same) {
+        return route.fulfill({ status: 409, json: { error: "duplicate", duplicate: same } });
+      }
+      const isUnread = link.includes("linkedin");
+      const number = 80 + roles.length;
+      const added = isUnread
+        ? unreadRole(number, { link })
+        : role(number, { link, role: "Tide Keeper", company: "Glass Orchard" });
+      roles.unshift(added);
+      const problem = isUnread ? "sign_in" : null;
+      return route.fulfill({ status: 201, json: { application: added, problem } });
+    }
     if (path === "/applications") {
       const same = roles.find((entry) => entry.link === body["link"]);
       if (same && body["allow_duplicate"] !== true) {
@@ -103,8 +127,22 @@ async function mockApplier(
         author: "owner",
         text: String(body["text"]),
         created_at: "2026-12-18T10:00:00.000Z",
+        ...plainMessage,
+        selection: (body["selection"] ?? null) as ApplierMessage["selection"],
       });
       found.question_run = run({ state: "running", check: null });
+    } else if (action === "suggestions") {
+      const { suggestion } = found.messages.find(({ id: known }) => String(known) === item)!;
+      if (path.endsWith("/reject")) suggestion!.state = "rejected";
+      else {
+        const number = found.versions.length + 1;
+        const base = found.versions[0]!;
+        const resume = base.resume.replace(suggestion!.before, suggestion!.after);
+        found.versions.unshift(version({ ...base, version: number, source: "owner", resume }));
+        found.latest_version = number;
+        Object.assign(suggestion!, { state: "accepted", saved_version: number });
+        return route.fulfill({ json: { ok: true, version: number, application: found } });
+      }
     } else if (action === "compile") {
       const { part, source } = body as { part: ApplierPart; source: string };
       if (source.includes("\\sektion")) {
@@ -121,6 +159,7 @@ async function mockApplier(
     } else if (method === "PATCH") {
       const { sent: record, cells, ...fields } = body as Partial<ApplierApplication>;
       Object.assign(found, fields);
+      found.needs_posting = found.posting === "";
       Object.assign(found.cells, cells);
       if (record) found.sent = { ...record, recorded_at: "2026-12-18T10:00:00.000Z" };
     }
@@ -142,6 +181,50 @@ async function expectNoSidewaysScroll(page: Page) {
   }
 }
 
+/** Drags over the resume's words, from the start of one to the end of another. */
+async function highlight(page: Page, first: string, last = first, beyond = -0.2) {
+  const piece = (word: string) =>
+    page.locator(".latex-text-layer span").filter({ hasText: word }).first();
+  // Where the word is within its piece of text.
+  const box = (word: string) =>
+    piece(word).evaluate((element, wanted) => {
+      const node = element.firstChild!;
+      const at = node.textContent!.indexOf(wanted);
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + wanted.length);
+      const { left, right, top, height } = range.getBoundingClientRect();
+      return { left, right, y: top + height / 2 };
+    }, word);
+  await piece(first).evaluate((element) => element.scrollIntoView({ block: "center" }));
+  const from = await box(first);
+  const to = await box(last);
+  await page.mouse.move(from.left + 0.5, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.left + to.right) / 2, (from.y + to.y) / 2, { steps: 4 });
+  await page.mouse.move(to.right + beyond, to.y, { steps: 4 });
+  await page.mouse.up();
+}
+
+/** An answer of Holt's that suggests to change one line of the resume. */
+const SUGGESTED: ApplierMessage = {
+  id: 2,
+  author: "holt",
+  text: "The number says more than the tool does, so it comes first.",
+  created_at: "2026-12-18T10:01:00.000Z",
+  selection: null,
+  suggestion: {
+    state: "open",
+    part: "resume",
+    version: 1,
+    start: 4,
+    end: 4,
+    before: "\\textbf{Wind gauge:} calibrated a six-cup wind gauge in Python.",
+    after: "\\textbf{Wind gauge:} cut the error of a six-cup wind gauge from 9\\% to 2\\%.",
+    saved_version: null,
+  },
+};
+
 for (const width of [1280, 390]) {
   test.describe(`at ${width}px`, () => {
     test.use({ viewport: { width, height: width === 390 ? 844 : 900 } });
@@ -152,6 +235,7 @@ for (const width of [1280, 390]) {
       await expect(page.locator(width === 390 ? ".applier-cards" : ".applier-table")).toBeVisible();
 
       await page.getByRole("button", { name: "Add role" }).click();
+      await page.getByRole("button", { name: "Paste the text" }).click();
       await page.getByLabel("Link to the posting").fill("https://jobs.example/orchard");
       await page.getByLabel("Text of the posting").fill(`${HOSTILE} We need a tide keeper.`);
       const form = page.getByRole("form", { name: "Add a role" });
@@ -187,6 +271,68 @@ for (const width of [1280, 390]) {
       await expectNoSidewaysScroll(page);
       await expect(page.locator("img[src='/test-image']")).toHaveCount(0);
       expect(await page.evaluate(() => Reflect.has(window, "hostile"))).toBe(false);
+    });
+
+    test("roles come from several links, and one waits for its text", async ({ page }) => {
+      const sent = await mockApplier(page, []);
+      await page.goto("/applier");
+      await page.getByRole("button", { name: "Add role" }).click();
+      await page
+        .getByLabel("Links to the postings")
+        .fill("https://jobs.example/orchard/7\nhttps://www.linkedin.com/jobs/view/7");
+      await page.getByRole("button", { name: "Read 2 links" }).click();
+      await expect(page.getByText("Holt has gone through the links.")).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      expect(sent.map(({ path }) => path)).toEqual(["/links", "/links"]);
+      await page.getByRole("button", { name: "Done" }).click();
+      await page.getByRole("link", { name: "Add the posting: Role not named yet" }).click();
+      await page.getByLabel("Text of the posting").fill("We need a tide keeper.");
+      await expectNoSidewaysScroll(page);
+      await page.getByRole("button", { name: "Save posting" }).click();
+      await expect(page.getByRole("button", { name: /^Prepare/ })).toBeVisible();
+      expect(sent.at(-1)!.body).toEqual({ posting: "We need a tide keeper." });
+    });
+
+    test("a posting comes from another site with the bookmark, and is only filled in", async ({
+      page,
+      context,
+    }) => {
+      const sent = await mockApplier(context, []);
+      await page.goto("/applier");
+      await page.getByRole("button", { name: "More for the tracker" }).click();
+      await page.getByRole("menuitem", { name: "Save from LinkedIn or Handshake" }).click();
+      const bookmark = page.getByRole("link", { name: "Save to Holt" });
+      await expectNoSidewaysScroll(page);
+      const address = (await bookmark.getAttribute("href"))!;
+
+      // A made-up site for members, whose policy allows no script, request or form of another.
+      const site = "https://members.example/jobs/7";
+      await context.route("https://members.example/**", (route) =>
+        route.fulfill({
+          contentType: "text/html; charset=utf-8",
+          headers: {
+            "content-security-policy": "default-src 'none'; form-action 'none'; base-uri 'none'",
+            "cross-origin-opener-policy": "same-origin",
+          },
+          body: `<title>Tide Keeper</title><nav>Menu</nav><main>We need a tide keeper. &lt;b&gt;</main>`,
+        }),
+      );
+      await page.goto(site);
+      const opened = context.waitForEvent("page");
+      // As the browser itself starts it: a bookmark is not a link of the page. It never "loads".
+      await page.goto(address).catch(() => undefined);
+      const holt = await opened;
+      const text = holt.getByLabel("Text of the posting");
+      await expect(text).toHaveValue("Tide Keeper\n\nWe need a tide keeper. <b>");
+      await expect(holt.getByLabel("Link to the posting")).toHaveValue(site);
+      await expect(holt).toHaveURL(/\/applier$/);
+      expect(sent).toEqual([]);
+      await holt
+        .getByRole("form", { name: "Add a role" })
+        .getByRole("button", { name: "Add role" })
+        .click();
+      await expect(holt.getByText("was added.")).toBeVisible();
+      expect(sent).toHaveLength(1);
     });
 
     test("an edit keeps the last PDF, asks before it is lost, and becomes a version", async ({
@@ -248,6 +394,94 @@ for (const width of [1280, 390]) {
       await expect(page).toHaveURL(/\/applier$/);
       expect(asked).toHaveLength(2);
       expect(violations).toEqual([]);
+    });
+
+    test("a highlighted line is discussed, and its edit accepted as a new version", async ({
+      page,
+    }) => {
+      const shown = preparedRole(3);
+      const sent = await mockApplier(page, [shown]);
+      await page.goto(`/applier/roles/${shown.id}`);
+      await highlight(page, "Rebuilt", "queue");
+      const bar = page.getByRole("group", { name: "Highlighted text" });
+      await expect(bar).toContainText("“Rebuilt the queue”");
+      await expect(bar).toBeInViewport({ ratio: 1 });
+      await expectNoSidewaysScroll(page);
+      await bar.getByRole("button", { name: "Discuss" }).click();
+
+      // The place goes to Holt in the points of the PDF: pdftotext has these words here.
+      await expect(page.getByText("About the resume")).toBeVisible();
+      const place = sent[0]!.body as Record<"from" | "to", { page: number; x: number; y: number }>;
+      expect(sent[0]!.path).toMatch(/versions\/1\/resume\/lines$/);
+      expect(place.from.page).toBe(1);
+      expect(Math.abs(place.from.x - 63.4)).toBeLessThan(1);
+      expect(Math.abs(place.to.x - 141.2)).toBeLessThan(6);
+      for (const { y } of [place.from, place.to]) expect(Math.abs(y - 203.6)).toBeLessThan(1);
+
+      const question = page.getByLabel("Your question, or what to change");
+      await expect(question).toBeFocused();
+      await question.fill("Start with the number.");
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      await expect(page.getByText("Holt is writing an answer…")).toBeVisible();
+      expect(sent.at(-1)!.body["selection"]).toEqual({
+        kind: "document",
+        version: 1,
+        part: "resume",
+        start: 4,
+        end: 4,
+        text: "Rebuilt the queue",
+      });
+      shown.messages.push(structuredClone(SUGGESTED));
+      shown.question_run = run({ check: null });
+      const card = page.getByRole("region", { name: "Suggested edit of the resume" });
+      await expect(card.locator("ins").first()).toBeVisible();
+      await expect(card.getByText("After")).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await card.getByRole("button", { name: "Accept" }).click();
+      await expect(card).toContainText("Accepted. It is version 2.");
+      expect(sent.at(-1)).toMatchObject({ path: expect.stringMatching(/2\/accept$/), body: {} });
+      if (width === 390) await page.getByRole("tab", { name: "Documents" }).click();
+      await expect(page.locator(".applier-version select")).toHaveValue("2");
+    });
+
+    test("a drag past the end of a line stays on that line", async ({ page }) => {
+      const shown = preparedRole(3);
+      await mockApplier(page, [shown]);
+      await page.goto(`/applier/roles/${shown.id}`);
+      const bar = page.getByRole("group", { name: "Highlighted text" });
+      for (const beyond of [3, 15]) {
+        await highlight(page, "cut missed", "35%", beyond);
+        await expect(bar).toContainText("“cut missed launches by 35%.”");
+      }
+      await highlight(page, "one buffer.", "Undergraduate");
+      await expect(bar).toContainText("“one buffer. Undergraduate”");
+      // From the first word to the last: the pages stay as wide as they are.
+      const width = (await page.locator(".latex-page").boundingBox())!.width;
+      await page.locator(".latex-text-layer").selectText();
+      await expect(bar).toContainText("“Juniper Marlowe");
+      expect((await page.locator(".latex-page").boundingBox())!.width).toBe(width);
+      // Pressing elsewhere lets go of it.
+      await page.getByRole("heading", { name: "Cloud Orchard Technician" }).click();
+      await expect(bar).toHaveCount(0);
+    });
+
+    test("a passage of the posting is discussed too", async ({ page }) => {
+      const shown = preparedRole(3);
+      const sent = await mockApplier(page, [shown]);
+      await page.goto(`/applier/roles/${shown.id}`);
+      await page.getByRole("tab", { name: "Posting" }).click();
+      const posting = page.locator(".applier-posting");
+      const before = await posting.boundingBox();
+      await posting.selectText();
+      // A long passage makes nothing wider.
+      await expect(page.getByRole("button", { name: "Discuss" })).toBeVisible();
+      expect((await posting.boundingBox())!.width).toBe(before!.width);
+      await page.getByRole("button", { name: "Discuss" }).click();
+      await expect(page.getByText("About the posting")).toBeVisible();
+      await page.getByLabel("Your question, or what to change").fill("What does this mean?");
+      await page.getByRole("button", { name: "Ask", exact: true }).click();
+      await expect.poll(() => sent.length).toBe(1);
+      expect(sent[0]!.body["selection"]).toEqual({ kind: "posting", text: shown.posting });
     });
 
     test("My profile takes a template of the owner's own", async ({ page }) => {
@@ -347,12 +581,32 @@ if (process.env["HOLT_APPLIER_SCREENSHOTS"]) {
             fullPage: true,
           });
         };
-        await mockApplier(page, TRACKER());
+        const roles = TRACKER();
+        await mockApplier(page, roles);
         await page.goto("/applier");
         await expect(page.getByText("Signal Engineer")).toBeVisible();
         await shot("tracker");
+        await page.getByRole("button", { name: "Add role" }).click();
+        await shot("add-links");
+        await page
+          .getByLabel("Links to the postings")
+          .fill(
+            "https://jobs.example/orchard/7\nhttps://www.linkedin.com/jobs/view/7\nhttps://jobs.example/orchard",
+          );
+        await page.getByRole("button", { name: "Read 3 links" }).click();
+        await expect(page.getByText("Holt has gone through the links.")).toBeVisible();
+        await shot("add-links-read");
+        await page.getByRole("button", { name: "Paste the text" }).click();
+        await shot("add-text");
+        await page.getByRole("link", { name: /^Add the posting/ }).click();
+        await expect(page.getByLabel("Text of the posting")).toBeVisible();
+        await shot("role-unread");
+        await page.goto("/applier");
         await page.getByLabel("Status of Cloud Orchard Technician").selectOption("applied");
         await shot("tracker-sent");
+        await page.getByRole("button", { name: "More for the tracker" }).click();
+        await page.getByRole("menuitem", { name: "Save from LinkedIn or Handshake" }).click();
+        await shot("save-to-holt");
         await page.getByRole("button", { name: "More for the tracker" }).click();
         await page.getByRole("menuitem", { name: "Change columns" }).click();
         await shot("tracker-columns");
@@ -367,6 +621,33 @@ if (process.env["HOLT_APPLIER_SCREENSHOTS"]) {
           await page.getByRole("tab", { name: tab }).click();
           await shot(`role-${tab.toLowerCase()}`);
         }
+        const asked = roles.find(({ id }) => id === roleId(3))!;
+        asked.messages = [
+          {
+            id: 1,
+            author: "owner",
+            text: "Start with the number.",
+            created_at: "2026-12-18T10:00:00.000Z",
+            selection: {
+              kind: "document",
+              version: 1,
+              part: "resume",
+              start: 4,
+              end: 4,
+              text: "Wind gauge: calibrated a six-cup wind gauge in Python.",
+            },
+            suggestion: null,
+          },
+          structuredClone(SUGGESTED),
+        ];
+        await page.goto(`/applier/roles/${roleId(3)}`);
+        await highlight(page, "Rebuilt", "queue");
+        await page.screenshot({
+          path: join(directory, `highlight-${width}-${colorScheme}.png`),
+        });
+        await page.getByRole("button", { name: "Discuss" }).click();
+        await expect(page.getByText("About the resume", { exact: true })).toBeVisible();
+        await shot("discuss");
         await page.goto("/applier/profile");
         await expect(page.getByText("about-me.md")).toBeVisible();
         await shot("profile");
