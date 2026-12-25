@@ -105,7 +105,9 @@ export function QuestionsPanel({
         <div className="applier-actions">
           <button
             className="btn-primary"
-            disabled={actions.busy || active || choice === null || text.trim() === ""}
+            disabled={
+              actions.busy || active || choice === null || role.needs_posting || text.trim() === ""
+            }
           >
             Ask
           </button>

@@ -15,7 +15,7 @@ import {
 import { useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../api.js";
-import { AddRole } from "./AddRole.js";
+import { AddRole, type NewRole } from "./AddRole.js";
 import { ColumnsEditor } from "./ColumnsEditor.js";
 import {
   API,
@@ -248,13 +248,21 @@ function Row({
         : role.latest_version === null
           ? "Prepare"
           : "Prepare again",
-      disabled: actions.busy || index.choice === null,
+      disabled: actions.busy || index.choice === null || role.needs_posting,
       onPick: () => void actions.prepare(isBlocked),
     });
   }
   const buttons = (
     <div className="applier-row-actions">
-      {isRunning || role.status === "queued" ? (
+      {role.needs_posting ? (
+        <Link
+          className="btn-primary"
+          to={`/applier/roles/${role.id}`}
+          aria-label={`Add the posting: ${roleTitle(role)}`}
+        >
+          Add posting
+        </Link>
+      ) : isRunning || role.status === "queued" ? (
         <PrepareButton role={role} actions={actions} choice={index.choice} />
       ) : (
         role.status === "ready" && (
@@ -403,7 +411,7 @@ function ProfileGap({ profile }: { profile: ApplierIndex["profile"] }) {
   );
 }
 
-function prefillOf(state: unknown): { link: string; posting: string } | undefined {
+function prefillOf(state: unknown): NewRole | undefined {
   const text = (state as { prefillPosting?: unknown } | null)?.prefillPosting;
   if (typeof text !== "string" || text === "") return undefined;
   const link = extractFirstHttpUrl(text);
@@ -424,7 +432,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
   const { applications, choice } = index;
   const columns = index.columns.filter(({ shown }) => shown);
   const queued = applications
-    .filter(({ status }) => status === "queued")
+    .filter(({ status, needs_posting }) => status === "queued" && !needs_posting)
     .slice(0, PREPARE_ALL_LIMIT)
     .map(({ id }) => id);
   const change = (next: ApplierApplication) => {
@@ -509,6 +517,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           initial={prefill ?? { link: "", posting: "" }}
           onUnauthorized={onUnauthorized}
           onCancel={close}
+          onLinkAdded={change}
           onAdded={(role) => {
             change(role);
             close();
@@ -546,8 +555,8 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           <div className="applier-empty">
             <h2>No roles yet</h2>
             <p>
-              Add a job posting. Prepare then looks for dealbreakers, scores how well you fit, and
-              writes a resume and cover letter for it.
+              Add the link of a job posting, or its text. Prepare then looks for dealbreakers,
+              scores how well you fit, and writes a resume and cover letter for it.
             </p>
           </div>
         )

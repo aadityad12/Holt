@@ -8,12 +8,14 @@ import {
   dealbreakerRole,
   HOSTILE,
   index as indexOf,
+  plainMessage,
   preparedRole,
   profile,
   role,
   roleId,
   run,
   TRACKER,
+  unreadRole,
   version,
 } from "../tests/fixtures/applier.js";
 
@@ -81,6 +83,21 @@ async function mockApplier(
         entry.latest_run = run({ state: "queued", check: null });
       }
     }
+    if (path === "/links") {
+      const link = String(body["link"]);
+      const same = roles.find((entry) => entry.link === link);
+      if (same) {
+        return route.fulfill({ status: 409, json: { error: "duplicate", duplicate: same } });
+      }
+      const isUnread = link.includes("linkedin");
+      const number = 80 + roles.length;
+      const added = isUnread
+        ? unreadRole(number, { link })
+        : role(number, { link, role: "Tide Keeper", company: "Glass Orchard" });
+      roles.unshift(added);
+      const problem = isUnread ? "sign_in" : null;
+      return route.fulfill({ status: 201, json: { application: added, problem } });
+    }
     if (path === "/applications") {
       const same = roles.find((entry) => entry.link === body["link"]);
       if (same && body["allow_duplicate"] !== true) {
@@ -103,6 +120,7 @@ async function mockApplier(
         author: "owner",
         text: String(body["text"]),
         created_at: "2026-12-18T10:00:00.000Z",
+        ...plainMessage,
       });
       found.question_run = run({ state: "running", check: null });
     } else if (action === "compile") {
@@ -121,6 +139,7 @@ async function mockApplier(
     } else if (method === "PATCH") {
       const { sent: record, cells, ...fields } = body as Partial<ApplierApplication>;
       Object.assign(found, fields);
+      found.needs_posting = found.posting === "";
       Object.assign(found.cells, cells);
       if (record) found.sent = { ...record, recorded_at: "2026-12-18T10:00:00.000Z" };
     }
@@ -152,6 +171,7 @@ for (const width of [1280, 390]) {
       await expect(page.locator(width === 390 ? ".applier-cards" : ".applier-table")).toBeVisible();
 
       await page.getByRole("button", { name: "Add role" }).click();
+      await page.getByRole("button", { name: "Paste the text" }).click();
       await page.getByLabel("Link to the posting").fill("https://jobs.example/orchard");
       await page.getByLabel("Text of the posting").fill(`${HOSTILE} We need a tide keeper.`);
       const form = page.getByRole("form", { name: "Add a role" });
@@ -187,6 +207,26 @@ for (const width of [1280, 390]) {
       await expectNoSidewaysScroll(page);
       await expect(page.locator("img[src='/test-image']")).toHaveCount(0);
       expect(await page.evaluate(() => Reflect.has(window, "hostile"))).toBe(false);
+    });
+
+    test("roles come from several links, and one waits for its text", async ({ page }) => {
+      const sent = await mockApplier(page, []);
+      await page.goto("/applier");
+      await page.getByRole("button", { name: "Add role" }).click();
+      await page
+        .getByLabel("Links to the postings")
+        .fill("https://jobs.example/orchard/7\nhttps://www.linkedin.com/jobs/view/7");
+      await page.getByRole("button", { name: "Read 2 links" }).click();
+      await expect(page.getByText("Holt has gone through the links.")).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      expect(sent.map(({ path }) => path)).toEqual(["/links", "/links"]);
+      await page.getByRole("button", { name: "Done" }).click();
+      await page.getByRole("link", { name: "Add the posting: Role not named yet" }).click();
+      await page.getByLabel("Text of the posting").fill("We need a tide keeper.");
+      await expectNoSidewaysScroll(page);
+      await page.getByRole("button", { name: "Save posting" }).click();
+      await expect(page.getByRole("button", { name: /^Prepare/ })).toBeVisible();
+      expect(sent.at(-1)!.body).toEqual({ posting: "We need a tide keeper." });
     });
 
     test("an edit keeps the last PDF, asks before it is lost, and becomes a version", async ({
@@ -351,6 +391,22 @@ if (process.env["HOLT_APPLIER_SCREENSHOTS"]) {
         await page.goto("/applier");
         await expect(page.getByText("Signal Engineer")).toBeVisible();
         await shot("tracker");
+        await page.getByRole("button", { name: "Add role" }).click();
+        await shot("add-links");
+        await page
+          .getByLabel("Links to the postings")
+          .fill(
+            "https://jobs.example/orchard/7\nhttps://www.linkedin.com/jobs/view/7\nhttps://jobs.example/orchard",
+          );
+        await page.getByRole("button", { name: "Read 3 links" }).click();
+        await expect(page.getByText("Holt has gone through the links.")).toBeVisible();
+        await shot("add-links-read");
+        await page.getByRole("button", { name: "Paste the text" }).click();
+        await shot("add-text");
+        await page.getByRole("link", { name: /^Add the posting/ }).click();
+        await expect(page.getByLabel("Text of the posting")).toBeVisible();
+        await shot("role-unread");
+        await page.goto("/applier");
         await page.getByLabel("Status of Cloud Orchard Technician").selectOption("applied");
         await shot("tracker-sent");
         await page.getByRole("button", { name: "More for the tracker" }).click();

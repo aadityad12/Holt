@@ -8,6 +8,8 @@ import {
   applierEditSchema,
   applierFactsSchema,
   applierFitScore,
+  applierLinesRequestSchema,
+  applierLinkSchema,
   applierPrepareAllSchema,
   applierQuestionSchema,
   applierRunRequestSchema,
@@ -139,6 +141,7 @@ export const role = (n: number, over: Partial<ApplierApplication> = {}): Applier
   sent: null,
   latest_version: null,
   latest_run: null,
+  needs_posting: false,
   posting: "Maintain a floating orchard. You read instruments and keep careful notes.",
   versions: [],
   fit: null,
@@ -194,6 +197,13 @@ export const dealbreakerRole = (n: number, over: Partial<ApplierApplication> = {
     ...over,
   });
 
+/** A question about the whole role, or an answer that suggests no edit. */
+export const plainMessage = { selection: null, suggestion: null };
+
+/** A role that was added from a link Holt could not read. */
+export const unreadRole = (n: number, over: Partial<ApplierApplication> = {}) =>
+  role(n, { company: "", role: "", posting: "", needs_posting: true, ...over });
+
 export const TRACKER = (): ApplierApplication[] => [
   role(1, { company: "Tidewater Clockmakers", role: "Junior Firmware Engineer", source: "Friend" }),
   role(2, {
@@ -214,12 +224,13 @@ export const TRACKER = (): ApplierApplication[] => [
       },
     }),
     messages: [
-      { id: 1, author: "owner", text: "Which project fits best?", created_at: AT },
+      { id: 1, author: "owner", text: "Which project fits best?", created_at: AT, ...plainMessage },
       {
         id: 2,
         author: "holt",
         text: "The **wind gauge**. The posting asks for instruments, and your profile has numbers for it.",
         created_at: AT,
+        ...plainMessage,
       },
     ],
     question_run: run({ check: null }),
@@ -288,11 +299,17 @@ const REQUESTS = [
   [/^DELETE \/columns\/[^/]+$/, z.strictObject({})],
   [/^POST \/prepare$/, applierPrepareAllSchema],
   [/^POST \/applications$/, applierCreateSchema],
+  [/^POST \/links$/, applierLinkSchema],
   [/^PATCH \/applications\/[^/]+$/, applierUpdateSchema],
   [/^POST \/applications\/[^/]+\/runs$/, applierRunRequestSchema],
   [/^POST \/applications\/[^/]+\/stop$/, applierStopSchema],
   [/^POST \/applications\/[^/]+\/messages$/, applierQuestionSchema],
   [/^POST \/applications\/[^/]+\/(?:versions|compile)$/, applierEditSchema],
+  [
+    /^POST \/applications\/[^/]+\/versions\/\d+\/(?:resume|cover_letter)\/lines$/,
+    applierLinesRequestSchema,
+  ],
+  [/^POST \/applications\/[^/]+\/suggestions\/\d+\/(?:accept|reject)$/, z.strictObject({})],
   [/^PUT \/templates\/(?:resume|cover_letter)$/, applierTemplateSaveSchema],
   [/^DELETE \/templates\/(?:resume|cover_letter)$/, z.strictObject({})],
 ] as const;

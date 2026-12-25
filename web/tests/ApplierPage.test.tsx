@@ -12,11 +12,13 @@ import {
   HOSTILE,
   index as indexOf,
   markdownVersion,
+  plainMessage,
   preparedRole,
   profile,
   role,
   roleId,
   run,
+  unreadRole,
   version,
 } from "./fixtures/applier.js";
 
@@ -270,6 +272,106 @@ it("points out a likely duplicate and lets the owner decide", async () => {
   click("Add it anyway");
   expect(await screen.findByRole("link", { name: "Second Look" })).toBeTruthy();
   expect(sent.map(({ body }) => body["allow_duplicate"])).toEqual([false, true]);
+});
+
+it("adds roles from several links, and says what became of each", async () => {
+  const known = preparedRole(3);
+  const base = "https://jobs.example/";
+  let again = 0;
+  const sent = serve({ index: indexOf([known]) }, (_method, _path, { link, allow_duplicate }) => {
+    const at = { link: link as string };
+    if (link === `${base}known` && allow_duplicate !== true) {
+      return Response.json({ error: "duplicate", duplicate: known }, { status: 409 });
+    }
+    if (link === `${base}member`) {
+      return { application: unreadRole(12, at), problem: "sign_in" };
+    }
+    if (link === `${base}down` && ++again === 1) {
+      return Response.json({ error: "links_busy" }, { status: 409 });
+    }
+    const n = { [`${base}one`]: 11, [`${base}known`]: 13 }[at.link] ?? 14;
+    return { application: role(n, { ...at, role: `Job ${n}`, company: "" }), problem: null };
+  });
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "Add role" }));
+  const box = screen.getByLabelText("Links to the postings");
+  const type = (text: string) => fireEvent.change(box, { target: { value: text } });
+  type(`${base}one\nmy notes`);
+  click("Read 3 links");
+  expect(screen.getByRole("alert").textContent).toMatch(/“my” is not a web address/);
+  type(Array.from({ length: 21 }, (_, n) => `${base}${n}`).join("\n"));
+  click("Read 21 links");
+  expect(screen.getByRole("alert").textContent).toMatch(/up to 20 links/);
+  expect(sent).toEqual([]);
+
+  type(`${base}one ${base}member\n\n${base}known\n${base}down\n${base}one`);
+  click("Read 4 links");
+  const list = screen.getByRole("list", { name: "Links" });
+  await screen.findByText("Holt has gone through the links.");
+  const [one, member, duplicate, down] = within(list).getAllByRole("listitem");
+  expect(within(one!).getByRole("link", { name: "Job 11" }).getAttribute("href")).toBe(
+    `/applier/roles/${roleId(11)}`,
+  );
+  expect(member!.textContent).toMatch(/Added, but needs its text\..*people who are signed in/);
+  expect(within(member!).getByRole("link", { name: "Paste the posting" })).toBeTruthy();
+  expect(duplicate!.textContent).toMatch(/You may already have this role/);
+  expect(down!.textContent).toMatch(/Not added\. Holt is still reading other links/);
+
+  fireEvent.click(within(duplicate!).getByRole("button", { name: "Add it anyway" }));
+  await within(duplicate!).findByRole("link", { name: "Job 13" });
+  fireEvent.click(within(down!).getByRole("button", { name: "Try again" }));
+  await within(down!).findByRole("link", { name: "Job 14" });
+  expect(sent.map(({ body }) => body["allow_duplicate"])).toEqual([
+    false,
+    false,
+    false,
+    false,
+    true,
+    false,
+  ]);
+  // The tracker has them too, and one of them waits for its text.
+  const table = screen.getByRole("table", { name: "Roles" });
+  expect(within(table).getByRole("link", { name: "Job 11" })).toBeTruthy();
+  expect(
+    within(table).getByRole("link", { name: "Add the posting: Role not named yet" }),
+  ).toBeTruthy();
+  expect(within(table).getByText("Needs posting text.")).toBeTruthy();
+});
+
+it("only fills in a link that comes from the Inbox, and reads it when asked", async () => {
+  const sent = serve({ index: indexOf([]) });
+  page("/applier", { prefillPosting: "https://jobs.example/orchard" });
+  const box = await screen.findByLabelText("Links to the postings");
+  expect((box as HTMLTextAreaElement).value).toBe("https://jobs.example/orchard");
+  expect(sent).toEqual([]);
+});
+
+it("asks for the posting's text before anything else when a link gave none", async () => {
+  const unread = unreadRole(3);
+  const sent = serve({ index: indexOf([unread, role(1)]), role: unread }, (_m, _p, body) =>
+    role(3, body as Partial<ApplierApplication>),
+  );
+  page("/applier");
+  fireEvent.click(await screen.findByRole("button", { name: "More for the tracker" }));
+  // It is not among the roles that Prepare all takes.
+  expect(
+    screen.getByRole("menuitem", { name: "Prepare all: 1 role with Sonnet · High" }),
+  ).toBeTruthy();
+  cleanup();
+
+  page(`/applier/roles/${unread.id}`);
+  const box = await screen.findByLabelText("Text of the posting");
+  expect(screen.getByRole("tab", { name: "Posting" }).getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("button", { name: /^Prepare/ })).toBeNull();
+  fireEvent.click(screen.getByRole("tab", { name: "Chat" }));
+  fireEvent.change(screen.getByLabelText("Ask about this role"), { target: { value: "Well?" } });
+  expect((screen.getByRole("button", { name: "Ask" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("tab", { name: "Posting" }));
+  fireEvent.change(box, { target: { value: "We need a tide keeper." } });
+  click("Save posting");
+  expect(await screen.findByText("We need a tide keeper.")).toBeTruthy();
+  expect(sent[0]!.body).toEqual({ posting: "We need a tide keeper." });
+  expect(screen.getByRole("button", { name: /^Prepare/ })).toBeTruthy();
 });
 
 it("moves, hides and adds columns, and edits a cell in place", async () => {
@@ -620,6 +722,7 @@ it("asks about the role, and asks again after a failure without a second copy", 
         author: "owner" as const,
         text: "Which project?",
         created_at: "2026-12-17T10:00:00Z",
+        ...plainMessage,
       },
     ],
     question_run: run({ state: "failed" as const, reason: "provider" as const, check: null }),

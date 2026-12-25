@@ -110,8 +110,17 @@ function DetailsForm({
 }
 
 /** The posting is somebody else's text: always shown as plain characters. */
-function PostingPanel({ role, actions }: { role: ApplierApplication; actions: RoleActions }) {
-  const [draft, setDraft] = useState<string>();
+function PostingPanel({
+  role,
+  actions,
+  onSaved,
+}: {
+  role: ApplierApplication;
+  actions: RoleActions;
+  onSaved: () => void;
+}) {
+  const [edited, setDraft] = useState<string>();
+  const draft = edited ?? (role.needs_posting ? "" : undefined);
   const [error, setError] = useState("");
   if (draft === undefined) {
     return (
@@ -139,7 +148,10 @@ function PostingPanel({ role, actions }: { role: ApplierApplication; actions: Ro
       setError("This posting is longer than 64 KB, so it was not saved.");
       return;
     }
-    if (await actions.update({ posting: draft })) setDraft(undefined);
+    if (await actions.update({ posting: draft })) {
+      setDraft(undefined);
+      onSaved();
+    }
   }
   return (
     <form className="applier-stack" onSubmit={(event) => void save(event)}>
@@ -153,6 +165,12 @@ function PostingPanel({ role, actions }: { role: ApplierApplication; actions: Ro
           onChange={(event) => setDraft(event.target.value)}
         />
       </label>
+      {role.needs_posting && (
+        <p className="field-hint">
+          Open the posting&apos;s page, copy the whole posting and paste it here. Then Holt can
+          prepare this role.
+        </p>
+      )}
       {(error || actions.error) && (
         <p className="applier-error" role="alert">
           {error || actions.error}
@@ -162,9 +180,11 @@ function PostingPanel({ role, actions }: { role: ApplierApplication; actions: Ro
         <button className="btn-primary" disabled={actions.busy}>
           Save posting
         </button>
-        <button type="button" className="btn-quiet" onClick={() => setDraft(undefined)}>
-          Cancel
-        </button>
+        {!role.needs_posting && (
+          <button type="button" className="btn-quiet" onClick={() => setDraft(undefined)}>
+            Cancel
+          </button>
+        )}
       </div>
     </form>
   );
@@ -228,7 +248,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
   const page = useApplierData(roleApi(id), applierApplicationSchema, onUnauthorized, isBusy);
   const tracker = useApplierData(API, applierIndexSchema, onUnauthorized);
   const narrow = useNarrow();
-  const [picked, setPicked] = useState<Tab>("documents");
+  const [chosen, setPicked] = useState<Tab>();
   const [isEditing, setIsEditing] = useState(false);
   const choice = tracker.data?.choice ?? null;
   const role = page.data;
@@ -251,6 +271,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
     );
   }
 
+  const picked = chosen ?? (role.needs_posting ? "posting" : "documents");
   const tab = !narrow && picked === "documents" ? "fit" : picked;
   const models = tracker.data?.models ?? [];
   const sent = sentText(role);
@@ -314,7 +335,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
             <button
               type="button"
               className="btn-secondary"
-              disabled={actions.busy || choice === null}
+              disabled={actions.busy || choice === null || role.needs_posting}
               onClick={() => void actions.prepare(true)}
             >
               Prepare anyway
@@ -347,7 +368,14 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
           />,
         )}
         {panel("fit", <FitPanel role={role} actions={actions} />)}
-        {panel("posting", <PostingPanel role={role} actions={postingActions} />)}
+        {panel(
+          "posting",
+          <PostingPanel
+            role={role}
+            actions={postingActions}
+            onSaved={() => setPicked("posting")}
+          />,
+        )}
         {panel("chat", <QuestionsPanel role={role} choice={choice} actions={questionActions} />)}
       </div>
     </div>

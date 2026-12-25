@@ -2,6 +2,7 @@ import {
   applierFitLabel,
   type ApplierApplicationSummary,
   type ApplierContextIssue,
+  type ApplierLinkProblem,
   type ApplierRun,
   type ApplierRunReason,
   type ApplierStatus,
@@ -77,6 +78,8 @@ const ERRORS: Record<string, string> = {
     "My profile and this posting are too large to send together. Shorten one of them. Nothing was cut.",
   template_broken: "Open My profile to fix, replace or remove the template that did not compile.",
   busy: "Holt is already working on this role.",
+  needs_posting: "This role needs its posting first. Paste the text under Posting.",
+  links_busy: "Holt is still reading other links. Try again in a moment.",
   no_documents: "This role has no prepared documents yet.",
   sent_required: "Say which version you sent first.",
   sent_recorded: "What you sent is already recorded and does not change.",
@@ -89,6 +92,15 @@ export const ISSUES: Record<ApplierContextIssue, string> = {
   not_utf8: "not plain text",
   unsafe: "not a private file Holt can read safely",
   too_many: "over the 32-file limit",
+};
+
+/** Why a link gave no posting. The role is added all the same. */
+export const LINK_PROBLEMS: Record<ApplierLinkProblem, string> = {
+  sign_in: "This site shows postings only to people who are signed in.",
+  refused: "Holt opens only public https pages.",
+  unreachable: "The page did not answer.",
+  no_text: "Holt found no posting on the page.",
+  too_large: "The page or its posting is too long.",
 };
 
 export const RUN_FAILURES: Record<ApplierRunReason, string> = {

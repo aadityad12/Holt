@@ -64,6 +64,44 @@
   background: var(--surface);
 }
 
+.applier-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+/* The links Holt was given, and what became of each */
+.applier-links {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.applier-links li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem 1rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.applier-link-address {
+  flex: 1 1 100%;
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+
+.applier-link-problem {
+  flex: 1 1 16rem;
+  color: var(--amber);
+}
+
 .applier-empty {
   display: grid;
   gap: 0.5rem;
@@ -344,7 +382,7 @@
   justify-content: flex-end;
 }
 
-.applier-row-actions button {
+.applier-row-actions :is(a, button) {
   white-space: nowrap;
 }
 
