@@ -1673,7 +1673,13 @@ export class SessionManager {
       return { ok: false, status: 404, error: "no such session" };
     }
     if (first.status === "exited" || first.status === "ended") {
-      this.giveUpWork(id);
+      if (first.paused_reason !== null) {
+        this.giveUpWork(id);
+        this.options.db
+          .prepare("UPDATE agent_sessions SET end_reason = ? WHERE id = ?")
+          .run(reason, id);
+        this.record("session.stop", context, "ok", id, { key: first.key, session_id: id, reason });
+      }
       return { ok: true, session: this.get(id)! };
     }
     if (this.stopping.has(id)) {

@@ -954,6 +954,12 @@ describe("owner limit routes", () => {
     const unset = await server.inject({ method: "GET", url: "/usage/limits" });
     expect(unset.json().unattended).toEqual({ reserve_percent: 25, alert_hours: 2 });
     expect((await unattended(numbers)).json()).toEqual({ saved: true });
+    expect(
+      db
+        .prepare("SELECT detail FROM audit WHERE action = 'usage.unattended_settings'")
+        .pluck()
+        .all(),
+    ).toEqual([JSON.stringify(numbers)]);
     const after = await server.inject({ method: "GET", url: "/usage/limits" });
     expect(after.json().unattended).toEqual(numbers);
     expect(after.json().windows[2].latest).toEqual({

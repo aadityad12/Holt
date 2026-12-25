@@ -86,7 +86,7 @@ test("picks a paused chat up again with the next message at 390px", async ({ pag
 
   await page.goto(`/work/${ID}/chat`);
   await expect(page.locator(".chat-state")).toHaveText("Paused");
-  await expect(page.getByText(/This chat is paused/)).toBeVisible();
+  await expect(page.getByText(/The agent is not running/)).toBeVisible();
   const input = page.getByRole("textbox", { name: "Message" });
   await input.fill("It is free, go on");
   const directory = process.env["HOLT_CHAT_SCREENSHOTS"];
@@ -95,7 +95,7 @@ test("picks a paused chat up again with the next message at 390px", async ({ pag
 
   await expect(page.locator(".chat-state")).toHaveText("Working");
   await expect(page.getByText("It is free, go on")).toBeVisible();
-  await expect(page.getByText(/This chat is paused/)).toHaveCount(0);
+  await expect(page.getByText(/The agent is not running/)).toHaveCount(0);
   await expect(input).toHaveValue("");
   expect(calls).toEqual(["continue", "It is free, go on"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

@@ -118,7 +118,7 @@ describe("who must be watching", () => {
   });
 
   it.each(["pair", "own"])(
-    "runs a %s session once watched and stops it after 30 unwatched minutes",
+    "runs a %s session once watched, and goes on when nobody watches any more",
     async (mode) => {
       await withSessions(async (s) => {
         const id = await started(s, mode);
@@ -132,19 +132,12 @@ describe("who must be watching", () => {
         s.manager.detachViewer(id, "laptop");
         expect(s.manager.get(id)?.unattended_since).not.toBeNull();
 
-        // Coming back in time cancels the stop.
-        s.h.advance(29 * 60_000);
+        s.h.advance(24 * 3600_000);
         await s.manager.tick();
+        expect(s.manager.get(id)?.status).toBe("running");
+        expect(s.runner.commands).not.toContainEqual(["stop", id]);
         await s.manager.attachViewer(id, "phone");
-        s.h.advance(60 * 60_000);
-        await s.manager.tick();
         expect(s.manager.get(id)).toMatchObject({ status: "running", unattended_since: null });
-
-        s.manager.detachViewer(id, "phone");
-        s.h.advance(30 * 60_000);
-        await s.manager.tick();
-        expect(s.manager.get(id)).toMatchObject({ status: "ended", end_reason: "unattended" });
-        expect(s.runner.commands).toContainEqual(["stop", id]);
       }, providers);
     },
   );
@@ -156,7 +149,7 @@ describe("who must be watching", () => {
       s.manager.detachViewer(id, "phone");
       s.h.advance(24 * 3600_000);
       await s.manager.tick();
-      expect(s.manager.get(id)).toMatchObject({ status: "running", unattended_since: null });
+      expect(s.manager.get(id)?.status).toBe("running");
     }, providers);
   });
 });

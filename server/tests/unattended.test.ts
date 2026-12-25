@@ -265,7 +265,13 @@ describe("a request nobody answers", () => {
       s.say(RESULT);
       expect(s.told).toHaveLength(1);
       expect(s.chats.get(id)?.paused?.reason).toBe("approval");
-      expect(s.rows("session.pause")).toHaveLength(1);
+      expect(s.rows("session.pause")).toMatchObject([
+        {
+          actor: "system",
+          target: id,
+          detail: JSON.stringify({ key: KEY, session_id: id, reason: "approval" }),
+        },
+      ]);
       expect(s.prompts()).toHaveLength(1);
     });
   });
@@ -633,7 +639,15 @@ describe("a paused chat", () => {
         .prepare("INSERT INTO chat_queue (session_id, text, attachment_ids) VALUES (?, 'x', '[]')")
         .run(id);
       await s.chats.stop(id, OWNER);
-      expect(s.chats.get(id)?.paused).toBeNull();
+      await s.chats.stop(id, OWNER);
+      expect(s.chats.get(id)).toMatchObject({ paused: null, end_reason: "stopped" });
+      // Once, whatever is pressed twice; the other row is Holt's, when it freed the memory.
+      expect(
+        s.h.db
+          .prepare("SELECT actor FROM audit WHERE action = 'session.stop' ORDER BY id")
+          .pluck()
+          .all(),
+      ).toEqual(["system", OWNER.actor]);
       await s.chats.continueChat(id, OWNER, true);
       expect(s.prompts()).toEqual([]);
     });

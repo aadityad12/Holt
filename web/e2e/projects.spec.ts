@@ -169,7 +169,7 @@ test("works through a project with hostile names by keyboard at 390px", async ({
 
   await page.goto("/work");
   await expect(page.getByRole("heading", { level: 2 })).toHaveText(
-    ["Waiting for you", "No project", "Recent ended sessions", "Projects"].flatMap((name) =>
+    ["Waiting for you", "No project", "Recent sessions", "Projects"].flatMap((name) =>
       name === "No project" ? [/^<img src=/, name] : [name],
     ),
   );

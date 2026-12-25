@@ -246,6 +246,8 @@ month-end value linearly from time elapsed after the first 24 hours of the month
 The private API serves the report at `GET /api/usage/limits` and accepts manual
 readings at `POST /api/usage/limits/snapshots`, prices at
 `PUT /api/usage/limits/plan` and thresholds at `PUT /api/usage/limits/alerts`.
+The two numbers for [unattended work](operations.md#unattended-work) are set at
+`PUT /api/usage/limits/unattended`.
 The page polls the report every 30 seconds, so the report reads and prices
 only completed windows that reset in the last 90 days
 (`LIMIT_RULES.estimateHistoryDays`), never the whole history. A completed

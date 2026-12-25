@@ -944,7 +944,7 @@ export function ChatView({
             <p className="chat-hint" role="status">
               {sending
                 ? "Starting the agent again…"
-                : "This chat is paused. Send a message to pick up where you left off."}
+                : "The agent is not running. Send a message to pick up where you left off."}
             </p>
           ) : null}
           {session?.work !== undefined && session.work.length > 0 ? (

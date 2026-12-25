@@ -1016,25 +1016,25 @@ top-level `mode` is a suggestion from the scout state and is ignored.
 | Mode    | Starts                                              | Ends                                                                          |
 | ------- | --------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `draft` | at once, and goes on after you have closed the page | when the agent exits, or you stop it                                          |
-| `pair`  | when the first viewer attaches                      | as `draft`; and stopped after `pair_unattended_stop_minutes` with no viewer   |
+| `pair`  | when the first viewer attaches                      | as `draft`                                                                    |
 | `own`   | as `pair`, with the provider's `read_only_args`     | as `pair`. A change in the clone while it runs shows a red banner (see below) |
 
 A `pair` or `own` session is `pending_attach` until a viewer attaches. If nobody
 does within `pending_attach_timeout_seconds` (60), it ends and the agent is
-never started. When the last viewer of a running `pair` or `own` session leaves,
-the session is unattended: a viewer who attaches again before
-`pair_unattended_stop_minutes` (30) clears that, and otherwise the session is
-stopped. The server code calls `attachViewer(id, viewer)` and
-`detachViewer(id, viewer)` on the session manager; the terminal (#16) uses them.
+never started. Once it runs it goes on when you leave: see
+[Unattended work](#unattended-work). The server code calls
+`attachViewer(id, viewer)` and `detachViewer(id, viewer)` on the session manager;
+the terminal (#16) uses them.
 
 **A chat that ended can be continued.** Its page keeps the message box, and shows
-**Paused** when nobody watched it or Holt restarted. The next message starts the agent
+**Paused** when its work was cut, or **Idle** when it had nothing to do. The next
+message starts the agent
 again in the same session, folder, mode and permission level
 (`POST /api/sessions/:id/continue`, then the message). The runner names the CLI's own
 conversation while it runs (`agent_sessions.conversation_id`), and hands it back to
 the CLI; when that is not there any more, the agent gets the stored conversation as
-after a [switch of provider](#chat-sessions). Only the owner's message continues a chat,
-so a `pair` or `own` agent still never runs unwatched. It is refused when the chat was
+after a [switch of provider](#chat-sessions). Only the owner's message, or their press of
+**Continue**, continues a chat; Holt never does it alone. It is refused when the chat was
 cleaned up or archived, when another session is on the item or in the folder, and when
 `max_sessions` are active.
 
@@ -1046,6 +1046,89 @@ records the clone's state (`agentctl workspace-status`) when the agent starts
 porcelain digest change, the session gets `own_changed = true` (the banner
 "files changed in an own project") and a `session.own_changed` audit row whose
 detail names what moved (`head_changed`, `tree_changed` and the others).
+
+### Unattended work
+
+A chat goes on when you close its page, in every mode, until it is done, blocked or
+over budget. Nothing here lets an agent do more: the mode, the permission level, the
+guard and the approvals are what they are while you watch.
+
+**Unattended** means: no browser has the session's page or terminal open. The clock
+(`agent_sessions.unattended_since`) starts when the last viewer leaves, when the work
+starts without one, when you press **Continue** from elsewhere, and when Holt
+restarts. Opening the session stops the clock and sets it back to zero. A page left
+open on another device counts as watching.
+
+Two numbers rule it. Set them on **Usage → Limits → Work while you are away**
+(`PUT /api/usage/limits/unattended`, table `unattended_settings`):
+
+| Setting            | Default | Allowed   | Does                                                                |
+| ------------------ | ------- | --------- | ------------------------------------------------------------------- |
+| Pause below % left | `25`    | 0 to 90   | unattended work pauses when any window of its subscription has less |
+| Alert me after     | `2`     | 1 to 24 h | one alert with the progress; where the quota is not known, a pause  |
+
+**What pauses a chat:**
+
+| Reason     | When                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `approval` | a request was not answered within `sessions.approval_timeout_minutes`, watched or not                                    |
+| `quota`    | unattended, and a window has less left than the first number                                                             |
+| `time`     | unattended for the second number of hours, and no window has a reading from the last 30 minutes that has not reset since |
+| `restart`  | Holt restarted during a turn or with messages waiting                                                                    |
+
+Holt uses the readings behind the [Limits page](usage.md#subscription-limits). Codex
+writes its own; Claude Code's are the ones you type in, so a Claude chat usually
+pauses for `time`. An old reading counts as none.
+
+**Pause waits for a safe point.** Holt never cuts a step in half. The pause is taken
+when the running tool calls have ended and no request waits, or at the end of the
+turn, whichever is first. Then the runner is told to interrupt the turn, and commands
+the agent left running go on. Work that ends before the pause is taken is done, not
+paused, unless messages still wait. If you open the chat before a `quota` or `time`
+pause is taken, it is dropped. A single long step (a build, a sub-agent) runs to its
+end first.
+
+**What is kept.** The files stay as they are in the folder, the conversation stays
+with the CLI and in `chat_events`, messages that wait are in `chat_queue`, and
+`agent_sessions` has `paused_reason`, `paused_at` and whether a turn was cut
+(`work_unfinished`). All of it survives a restart of Holt. A paused chat gives up its
+process 15 seconds later, or after 60 seconds if the turn does not end, and with it
+its place in `max_sessions` and its hold on the folder.
+
+**What you see.** The header says **Paused**, the chat has a note with the reason, and
+a strip above the message box says it with one button, **Continue**. The side bar and
+the Work list mark it and count it under "waiting for you". The phone gets one alert.
+
+**Continue** (`POST /api/sessions/:id/continue` with `{"go_on": true}`) starts the
+agent again if it has ended, in the same conversation. If a turn was cut, Holt sends
+one fixed text that asks the agent to look at the state of its work and go on; then
+the messages that waited go out in their order. A message of yours does the same,
+with your text in place of the fixed one. Nothing resumes by itself, not after a
+restart and not when a window resets. Work paused for `quota` goes on while you
+watch, and pauses again if you leave while the window is still short.
+
+**An approval is never carried over.** The request that ran out was refused and is
+closed for good (see [Phone approvals](#phone-approvals)). When the work goes on the
+agent asks again, and you read what it asks then.
+
+**After two hours** the alert says how long, how many steps, and how much quota is left
+if that is known. It comes once for each time you left. It has a **Stop** button that
+only opens the chat with the question "Stop this chat?". You must be signed in and
+press **Confirm stop** there; the alert itself holds no key and stops nothing.
+**Stop** on a paused chat gives up what waited.
+
+**A chat with nothing to do** gives up its process after 10 minutes without a viewer,
+to free memory. It says **Idle**, sends no alert, and the next message starts it
+again. Holt never does this to a chat with a turn, a waiting message, a waiting
+request or question, or a command left running, nor while the list of commands is not
+known because `holt-chat.service` cannot be reached.
+
+**Limits.** A terminal session gets the two-hour alert, but Holt cannot pause one or
+start it again where it was, so it goes on until it ends or you stop it. The same
+holds for a command a chat left running after its turn: you are told, and nothing
+stops it. Another chat may take the folder while one is paused; **Continue** is then
+refused until the folder is free. Commands left running in a Codex chat outlive a
+pause only with the runner of this version (`sudo deploy/provision.sh`).
 
 ### Providers
 
@@ -1082,17 +1165,17 @@ any number of words, so it would otherwise swallow the prompt; Holt also puts
 
 All routes are behind sign-in and the Origin check, and none is cached.
 
-| Route                              | Does                                                                                                             |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `POST /api/sessions`               | body `{"key", "provider"}`; `201` and the session. Refusals: see below                                           |
-| `GET /api/sessions`                | `{sessions, providers, max_sessions}`                                                                            |
-| `GET /api/sessions/:id`            | `{session}`; `400` for a bad id, `404` for an unknown one                                                        |
-| `PUT /api/sessions/:id/permission` | the [permission](#chat-sessions) of a chat: `{"permission"}`; `409` when it has ended or may not have that level |
-| `POST /api/sessions/:id/stop`      | `{session}`; stopping a session that has ended changes nothing                                                   |
-| `POST /api/sessions/:id/continue`  | `{session}`; starts the agent of an ended chat again. `409` when it cannot be continued, `429` at the limit      |
-| `POST /api/sessions/:id/cleanup`   | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up)         |
-| `GET /api/history`                 | past sessions, newest first                                                                                      |
-| `GET /api/history/:id/transcript`  | the redacted transcript as JSON `{transcript}` or `text/plain`                                                   |
+| Route                              | Does                                                                                                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/sessions`               | body `{"key", "provider"}`; `201` and the session. Refusals: see below                                                                         |
+| `GET /api/sessions`                | `{sessions, providers, max_sessions}`                                                                                                          |
+| `GET /api/sessions/:id`            | `{session}`; `400` for a bad id, `404` for an unknown one                                                                                      |
+| `PUT /api/sessions/:id/permission` | the [permission](#chat-sessions) of a chat: `{"permission"}`; `409` when it has ended or may not have that level                               |
+| `POST /api/sessions/:id/stop`      | `{session}`; on a paused chat it gives up what waits; on one that has ended it changes nothing                                                 |
+| `POST /api/sessions/:id/continue`  | body `{"go_on"?: true}`; `{session}`; starts the agent of an ended or paused chat again. `409` when it cannot be continued, `429` at the limit |
+| `POST /api/sessions/:id/cleanup`   | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up)                                       |
+| `GET /api/history`                 | past sessions, newest first                                                                                                                    |
+| `GET /api/history/:id/transcript`  | the redacted transcript as JSON `{transcript}` or `text/plain`                                                                                 |
 
 `POST /api/sessions` and `…/stop` need a signed-in browser. A request that came
 in on the internal agent socket is refused with `403`, however it is signed, and
@@ -1142,7 +1225,7 @@ Sessions outlive Holt: the tmux server and the agents run in their own unit,
 `holt-tmux.service`, so stopping or restarting `holt.service` leaves them
 alone. When Holt starts it lists the `holt-*` tmux sessions
 (`agentctl list`), matches them with the database and goes on watching the
-running ones. A running `pair` or `own` session counts as unattended from then,
+running ones. A running session counts as unattended from then,
 as no viewer is attached after a restart. Every 2 seconds (`poll_interval_ms`)
 `agentctl status` is read for each running session; when an agent has exited,
 its exit code is recorded and `session.exit` is written. A session's hook token
@@ -1673,23 +1756,23 @@ the session state did not change to at most once every 10 seconds per
 session. The texts are fixed, and none carries the item's title, summary or
 briefing, or anything the agent wrote:
 
-| Kind               | Text                                        |
-| ------------------ | ------------------------------------------- |
-| waiting            | `Session waiting for you (<owner/repo#n>)`  |
-| finished           | `Session finished`                          |
-| send failed        | `Send failed`                               |
-| unattended warning | `Unattended session will stop in 5 minutes` |
-| disk               | `Disk almost full`                          |
+| Kind        | Text                                       |
+| ----------- | ------------------------------------------ |
+| waiting     | `Session waiting for you (<owner/repo#n>)` |
+| finished    | `Session finished`                         |
+| send failed | `Send failed`                              |
+| unattended  | how long, and how far: see below           |
+| paused      | why the work paused: see below             |
+| disk        | `Disk almost full`                         |
 
-The unattended warning is given once, when an unattended `pair` or `own` terminal session
-has 5 minutes left of `pair_unattended_stop_minutes` (not at all when that is 5
-or less), and again after a viewer came back and left. `Send failed` and
+The two about [unattended work](#unattended-work) carry numbers and fixed words only,
+with the project's name as in the others. `Send failed` and
 `Disk almost full` are for the features that send them (#19, #28).
 
 At most one message per session and kind every 60 seconds, and 30 routine
 session notifications (`waiting`, `finished`) in any hour: the 31st is dropped,
 counted and logged at `warn` with the number dropped so far. Critical alerts
-(`unattended_warning`, `disk_full`, `send_failed`) are exempt from the 30/hour
+(`unattended`, `paused`, `disk_full`, `send_failed`) are exempt from the 30/hour
 routine cap so active session pushes cannot starve them. A message that cannot
 be sent (ntfy down, slow, or refusing) is logged, redacted, and never holds up
 an event: the request is answered first. With no `ntfy.topic` nothing is sent.
@@ -2260,6 +2343,7 @@ so a request without a valid session answers `401`.
 | `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                               | `dispatch_id`, `run_id`, `status`, `reason`                    |
 | `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                                | `dispatch_id`, `run_id`, `status`, `reason`                    |
 | `dispatch.nightly_finished` | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                                                                                              | `dispatch_id`, `run_id`, `status`, `reason`                    |
+| `usage.unattended_settings` | `owner:<device>`                   | the two numbers for unattended work were changed                                                                                                                                                                               | `reserve_percent`, `alert_hours`                               |
 | `usage.ingest`              | `device:<label>`                   | a `usage:push` device pushed usage (#36); never a record                                                                                                                                                                       | `device_label`, `inserted`, `updated`, `duplicate`, `rejected` |
 
 The two dispatch rows have the item's key as `target` and the details `key`,
@@ -2310,17 +2394,18 @@ The `session.*` rows (see [Agent sessions](#agent-sessions)) have the session id
 as `target` (the item's key for a refusal) and the actor of the caller, or `system`
 for what Holt does by itself:
 
-| Action                | When                                                                   | `detail` keys                                                                                      |
-| --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)       | `key`, `mode`, `provider`, `session_id`                                                            |
-| `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)            | `key`, `reason`, `status`, `mode`, `provider`                                                      |
-| `session.continue`    | an ended chat was started again by the owner's next message            | `key`, `session_id`, `mode`, `provider`                                                            |
-| `session.stop`        | a session was stopped, or timed out waiting for a viewer or unattended | `key`, `session_id`, `reason`                                                                      |
-| `session.exit`        | the agent ended by itself, was lost, or could not be started           | `key`, `session_id`, `exit_code`, `reason`                                                         |
-| `session.own_changed` | the clone of an `own` session changed                                  | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |
-| `cleanup.done`        | a session was cleaned up                                               | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
-| `cleanup.forced`      | clean up was forced, after the exact key was typed                     | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
-| `cleanup.refused`     | clean up was refused or failed                                         | `key`, `session_id`, `reason`, `status`, `forced`                                                  |
+| Action                | When                                                                  | `detail` keys                                                                                      |
+| --------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)      | `key`, `mode`, `provider`, `session_id`                                                            |
+| `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)           | `key`, `reason`, `status`, `mode`, `provider`                                                      |
+| `session.continue`    | an ended chat was started again by the owner                          | `key`, `session_id`, `mode`, `provider`                                                            |
+| `session.pause`       | the work of a chat was paused                                         | `key`, `session_id`, `reason`                                                                      |
+| `session.stop`        | a session was stopped, timed out waiting for a viewer, or was at rest | `key`, `session_id`, `reason`                                                                      |
+| `session.exit`        | the agent ended by itself, was lost, or could not be started          | `key`, `session_id`, `exit_code`, `reason`                                                         |
+| `session.own_changed` | the clone of an `own` session changed                                 | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |
+| `cleanup.done`        | a session was cleaned up                                              | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
+| `cleanup.forced`      | clean up was forced, after the exact key was typed                    | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
+| `cleanup.refused`     | clean up was refused or failed                                        | `key`, `session_id`, `reason`, `status`, `forced`                                                  |
 
 The `terminal.*` rows (see [Agent sessions](#agent-sessions)) record only who
 opened and closed a terminal stream — never any terminal input or output bytes:
@@ -2529,23 +2614,23 @@ The `[actions]` section (see [Scout actions](#scout-actions)):
 The `[sessions]` section and the `[providers.<name>]` tables (see
 [Agent sessions](#agent-sessions)):
 
-| Key                                       | Default                 | Notes                                           |
-| ----------------------------------------- | ----------------------- | ----------------------------------------------- |
-| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                       |
-| `sessions.pair_unattended_stop_minutes`   | `30`                    | whole minutes from 1 to 1440                    |
-| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                    |
-| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                    |
-| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders    |
-| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`               |
-| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000            |
-| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000         |
-| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64       |
-| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key    |
-| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                |
-| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                       |
-| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions) |
-| `providers.<name>.default_effort`         | none                    | chats only                                      |
-| `providers.<name>.models`                 | none                    | chats only                                      |
+| Key                                       | Default                 | Notes                                                      |
+| ----------------------------------------- | ----------------------- | ---------------------------------------------------------- |
+| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                                  |
+| `sessions.pair_unattended_stop_minutes`   |                         | read and ignored since [Unattended work](#unattended-work) |
+| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                               |
+| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                               |
+| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders               |
+| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`                          |
+| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000                       |
+| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000                    |
+| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64                  |
+| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key               |
+| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                           |
+| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                                  |
+| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions)            |
+| `providers.<name>.default_effort`         | none                    | chats only                                                 |
+| `providers.<name>.models`                 | none                    | chats only                                                 |
 
 The `[terminal]` section:
 
@@ -2887,9 +2972,9 @@ The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay
 
 Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model_change`, `chat.permission_change` (the session id and the two levels), `chat.preferences`, `chat.work_stop` (ids and outcome only, never the command) and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
 
-**Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is not stopped as unattended and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces Ready with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
+**Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is never shut down to free memory and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces Ready with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
 
-**Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
+**Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. One that was in a turn, or had messages waiting, is then **Paused** and goes on with **Continue** (see [Unattended work](#unattended-work)); one with nothing to do is **Idle**. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
 
 ### Codex chats
 
@@ -2952,7 +3037,7 @@ An agent that must ask before it acts is paused until the owner answers, and the
 
 An approval is valid for its exact request and session, once: the id is made by Holt and unguessable, the row names its session, and the runner ignores a `permission_response` for an id it is not waiting for.
 
-**Time and failure always deny.** A request not answered within `sessions.approval_timeout_minutes` (default 30) is denied: the runner is sent `permission_response {id, allow: false, message: "Approval timed out"}`, the row becomes `expired` and the viewers are told. If the chat socket drops, the request stays `pending` and the runner keeps waiting; it is never approved on its own. If Holt is down, the runner is waiting on a pipe that ends with it. A restart of Holt ends the runners (their pipes close), so at start the requests of the last run are closed as `expired` with the note `Holt restarted`: nothing is ever approved, and nobody can answer a runner that is gone. A request whose runner ended while it waited is closed the same way (`The agent ended`). More than 20 requests pending in one session are denied without being asked (requests that ran out of time are expired first, so they do not count).
+**Time and failure always deny.** A request not answered within `sessions.approval_timeout_minutes` (default 30) is denied: the runner is sent `permission_response {id, allow: false, message}` with a fixed text that asks the agent to stop there and ask again later, the row becomes `expired`, the viewers are told and the [work pauses](#unattended-work). The refused request is never revived: the agent asks anew when the work goes on, under a new id, with what the request says then. An answer to the old one gets `410`, and an id the agent uses again for a request Holt has closed is refused without asking. If the chat socket drops, the request stays `pending` and the runner keeps waiting; it is never approved on its own. If Holt is down, the runner is waiting on a pipe that ends with it. A restart of Holt ends the runners (their pipes close), so at start the requests of the last run are closed as `expired` with the note `Holt restarted`: nothing is ever approved, and nobody can answer a runner that is gone. A request whose runner ended while it waited is closed the same way (`The agent ended`). More than 20 requests pending in one session are denied without being asked (requests that ran out of time are expired first, so they do not count).
 
 **A request ends with its turn.** The runner drops its pending requests when the owner presses Stop (`cancel`), when a turn ends (`result`) and when Claude Code withdraws one (`control_cancel_request`, which the runner turns into a `permission_cancelled` line). Holt closes the same requests, as `expired` (`The turn was stopped`, `The turn ended`, `The agent cancelled the request`) and sends the agent nothing, so a card never keeps buttons for a request the agent will no longer hear and a late tap gets `410` with no `approval.decided` or `approval.resumed` row. The agent's next `permission_request` is not credited as the agent going on: `resume_ms` ends at its next tool call, tool result, message or end of turn. Before it records an answer, Holt checks that the runner's input can still be written to.
 
