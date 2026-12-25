@@ -1,4 +1,4 @@
-import { isActiveSessionStatus, type SessionDto, type SessionStatus } from "@holt/shared";
+import { isActiveSessionStatus, type SessionDto } from "@holt/shared";
 import { Link } from "react-router-dom";
 import { sessionWorkPath } from "../pick-helpers.js";
 import { WorkSpinner } from "./RunningWork.js";
@@ -11,15 +11,20 @@ import {
 } from "./session-status.js";
 
 /** The agent does nothing more until the owner opens or answers it. */
-export function needsOwner(status: SessionStatus): boolean {
-  return status === "waiting" || status === "pending_attach";
+export function needsOwner(session: Pick<SessionDto, "status" | "paused">): boolean {
+  return (
+    session.paused != null || session.status === "waiting" || session.status === "pending_attach"
+  );
 }
 
-/** Active sessions, those waiting for the owner first. */
+/** Whether it is under way: active, or paused, when its process may have ended meanwhile. */
+export function isUnderWay(session: Pick<SessionDto, "status" | "paused">): boolean {
+  return session.paused != null || isActiveSessionStatus(session.status);
+}
+
+/** Sessions under way, those waiting for the owner first. */
 export function activeSessionsFirstWaiting(sessions: readonly SessionDto[]): SessionDto[] {
-  return sessions
-    .filter((session) => isActiveSessionStatus(session.status))
-    .sort((a, b) => Number(needsOwner(b.status)) - Number(needsOwner(a.status)));
+  return sessions.filter(isUnderWay).sort((a, b) => Number(needsOwner(b)) - Number(needsOwner(a)));
 }
 
 /** One session on one line; the whole row opens it. `title` is what it is about, when known. */
@@ -33,7 +38,11 @@ export function SessionRow({
   /** Not where the rows stand under their project's name already. */
   showProject?: boolean;
 }) {
-  const endDetail = isActiveSessionStatus(session.status) ? null : formatSessionEndDetail(session);
+  const endDetail =
+    isActiveSessionStatus(session.status) && !isPaused(session)
+      ? null
+      : formatSessionEndDetail(session);
+  const status = session.paused == null ? session.status : "waiting";
   const label = sessionStatusLabel(session);
   const work = session.work ?? [];
   const hasWork = work.length > 0;
@@ -59,9 +68,9 @@ export function SessionRow({
           <SessionRuntime session={session} />
         </p>
       </div>
-      {hasWork && needsOwner(session.status) ? (
+      {hasWork && needsOwner(session) ? (
         <div className="session-row-states">
-          <span className="session-state" data-status={session.status}>
+          <span className="session-state" data-status={status}>
             {label}
           </span>
           <span
@@ -79,7 +88,7 @@ export function SessionRow({
           <span className="session-state--work-text">{workText}</span>
         </span>
       ) : (
-        <span className="session-state" data-status={session.status}>
+        <span className="session-state" data-status={status}>
           {endDetail === null ? label : isPaused(session) ? `${label} · ${endDetail}` : endDetail}
         </span>
       )}

@@ -384,6 +384,13 @@ a {
   background: var(--amber);
 }
 
+.nav-session-mark {
+  flex: none;
+  margin-left: auto;
+  color: var(--amber);
+  font-size: var(--text-xs);
+}
+
 .nav-session-title {
   overflow: hidden;
   text-overflow: ellipsis;

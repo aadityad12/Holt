@@ -10,18 +10,33 @@ export const SESSION_STATUS_LABELS: Record<SessionStatus, string> = {
   ended: "Ended",
 };
 
-/** Ended without the owner asking for it, and a message continues it. */
-export function isPaused(session: Pick<SessionDto, "can_continue" | "end_reason">): boolean {
-  return session.can_continue === true && ["unattended", "lost"].includes(session.end_reason ?? "");
+/** Its work was cut without the owner asking for it, and goes on when they say so. */
+export function isPaused(
+  session: Pick<SessionDto, "can_continue" | "end_reason" | "paused">,
+): boolean {
+  return (
+    session.paused != null ||
+    // Chats that ended before Holt kept why it paused them.
+    (session.can_continue === true && ["unattended", "lost"].includes(session.end_reason ?? ""))
+  );
 }
 
+/** Ended to free its memory while it had nothing to do. */
+export const isIdle = (session: Pick<SessionDto, "can_continue" | "end_reason">): boolean =>
+  session.can_continue === true && session.end_reason === "idle";
+
 export function sessionStatusLabel(
-  session: Pick<SessionDto, "status" | "can_continue" | "end_reason">,
+  session: Pick<SessionDto, "status" | "can_continue" | "end_reason" | "paused">,
 ): string {
-  return isPaused(session) ? "Paused" : SESSION_STATUS_LABELS[session.status];
+  if (isPaused(session)) return "Paused";
+  return isIdle(session) ? "Idle" : SESSION_STATUS_LABELS[session.status];
 }
 
 const PAUSE_REASON_LABELS: Record<string, string> = {
+  approval: "A request was not answered",
+  quota: "Close to the limit",
+  time: "Nobody was watching",
+  restart: "Holt restarted",
   unattended: "Nobody was watching",
   lost: "Holt restarted",
 };
@@ -32,6 +47,8 @@ const END_REASON_LABELS: Record<string, string> = {
   unattended: "Stopped, nobody was watching",
   start_failed: "The agent did not start",
   lost: "Cut off when Holt restarted",
+  paused: "Paused",
+  idle: "Idle",
 };
 
 /** What a provider is called: the config may name its chat `claude-chat`. */
@@ -51,9 +68,10 @@ export function formatRuntime(seconds: number): string {
 
 /** How a session ended, in plain words, or null when nothing says. */
 export function formatSessionEndDetail(
-  session: Pick<SessionDto, "status" | "exit_code" | "end_reason" | "can_continue">,
+  session: Pick<SessionDto, "status" | "exit_code" | "end_reason" | "can_continue" | "paused">,
 ): string | null {
-  if (isPaused(session)) return PAUSE_REASON_LABELS[session.end_reason ?? ""] ?? null;
+  if (isPaused(session))
+    return PAUSE_REASON_LABELS[session.paused?.reason ?? session.end_reason ?? ""] ?? null;
   const rawReason = session.end_reason?.trim() ?? "";
   const exitCode = session.exit_code;
 

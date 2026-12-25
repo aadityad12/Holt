@@ -106,6 +106,8 @@ export interface NavSession {
   title: string;
   /** `waiting`: the agent does nothing more until the owner answers. */
   state: "waiting" | "active" | "ended";
+  /** Holt paused its work, which waits for the owner's word. */
+  paused?: boolean;
   /** True when the chat has a command running in the background. */
   runningWork?: boolean;
 }
@@ -264,6 +266,9 @@ export function PrimaryNav({
                       <span className="nav-session-dot" aria-hidden="true" />
                     )}
                     <span className="nav-session-title">{session.title}</span>
+                    {session.paused === true ? (
+                      <span className="nav-session-mark">Paused</span>
+                    ) : null}
                     {session.runningWork === true ? (
                       <span className="visually-hidden">
                         {session.state === "waiting"

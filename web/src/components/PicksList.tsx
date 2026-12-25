@@ -59,6 +59,7 @@ import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
 import { ScoutNotConnected } from "./ScoutNotConnected.js";
+import { isIdle } from "./session-status.js";
 import { needsOwner } from "./SessionRow.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
@@ -259,7 +260,10 @@ function PickCard({
       ? undefined
       : pickChatProvider(mode, sessions.providers, chatProviderName);
 
-  const buttonsLocked = pendingState?.kind === "running" || busy || activeSession !== undefined;
+  const buttonsLocked =
+    pendingState?.kind === "running" ||
+    busy ||
+    (activeSession !== undefined && !isIdle(activeSession));
   const showLater = actionAllowed("later", enabledActions) && canLaterOrSkip(status);
   const showSkip = actionAllowed("skip", enabledActions) && canLaterOrSkip(status);
   const showWork = activeSession === undefined && canStartWork(status, mode, enabledActions);
@@ -824,9 +828,11 @@ function PickCard({
       : pendingState?.kind === "running"
         ? { kind: "warn", text: waitingForGithubLabel(pendingState.action) }
         : activeSession !== undefined
-          ? needsOwner(activeSession.status)
+          ? needsOwner(activeSession)
             ? { kind: "warn", text: "The agent is waiting for you" }
-            : { kind: "ok", text: "The agent is on it" }
+            : isIdle(activeSession)
+              ? { kind: "ok", text: "The agent is done for now" }
+              : { kind: "ok", text: "The agent is on it" }
           : known !== undefined && (known.state === "taken" || known.state === "maybe")
             ? { kind: known.state === "taken" ? "error" : "warn", text: known.reason }
             : undefined;

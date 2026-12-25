@@ -340,7 +340,7 @@ describe("PicksList", () => {
       });
       expect(screen.getByRole("button", { name: "Work on it with me" })).toBeTruthy();
       expect(
-        screen.getByText("You write every post; the agent never runs on its own."),
+        screen.getByText("You write every post. The agent starts when you open its chat."),
       ).toBeTruthy();
       expect(screen.queryByText(/Run in background/i)).toBeNull();
       expect(screen.queryByText(/Start unattended/i)).toBeNull();

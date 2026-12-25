@@ -9,6 +9,7 @@ import {
   type LimitsResponse,
   type LimitWindow,
   type LimitWindowView,
+  type UnattendedSettings,
 } from "@holt/shared";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
@@ -692,6 +693,47 @@ function AlertForm({ settings, save }: { settings: LimitAlertRequest; save: Save
   );
 }
 
+function UnattendedForm({ settings, save }: { settings: UnattendedSettings; save: Save }) {
+  return (
+    <SettingsForm
+      save={save}
+      button="Save"
+      change={(form) => ({
+        path: "unattended",
+        input: {
+          reserve_percent: Number(form.get("reserve")),
+          alert_hours: Number(form.get("hours")),
+        },
+      })}
+    >
+      <label className="usage-field">
+        Pause below % left
+        <input
+          name="reserve"
+          type="number"
+          inputMode="numeric"
+          min="0"
+          max="90"
+          defaultValue={settings.reserve_percent}
+          required
+        />
+      </label>
+      <label className="usage-field">
+        Alert me after hours
+        <input
+          name="hours"
+          type="number"
+          inputMode="numeric"
+          min="1"
+          max="24"
+          defaultValue={settings.alert_hours}
+          required
+        />
+      </label>
+    </SettingsForm>
+  );
+}
+
 function Disclosure({ title, children }: { title: string; children: ReactNode }) {
   return (
     <details className="usage-disclosure">
@@ -846,6 +888,16 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                 ))}
               </div>
             </Disclosure>
+            {data.unattended === undefined ? null : (
+              <Disclosure title="Work while you are away">
+                <p className="usage-note">
+                  Chats go on when you leave them. They pause when less than this is left of a
+                  limit. After the hours, your phone shows how far they are; without a recent
+                  reading of the limit, they pause then.
+                </p>
+                <UnattendedForm settings={data.unattended} save={save} />
+              </Disclosure>
+            )}
             <details
               className="usage-disclosure"
               open={readingOpen}

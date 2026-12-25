@@ -192,7 +192,7 @@ const loaded = () => screen.findByRole("heading", { name: "Summary" });
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const paths = () => screen.queryAllByTestId("terminal").map((el) => el.getAttribute("data-path"));
 
-const RULE = "You write every post and the PR text. The agent never runs on its own.";
+const RULE = "You write every post and the PR text.";
 
 beforeEach(() => {
   terminals.clear();
