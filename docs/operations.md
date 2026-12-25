@@ -1216,6 +1216,21 @@ would otherwise skip Holt's phone approval flow) do not work for the owner eithe
 The pinned `permissions.deny` list is deliberately not copied, so nothing else
 changes for the owner. `verify-boundary.sh` checks that both settings are there.
 
+**What Claude Code reads of a repository.** Chats and terminal sessions start
+Claude Code with `--setting-sources=user --strict-mcp-config`, because the clone
+is somebody else's (see `docs/threat-model.md`, section 5). Of the repository it
+reads the `CLAUDE.md` at the top, what that imports, and `.claude/rules`. It does
+not read `.claude/settings.json`, `.claude/settings.local.json` or `.mcp.json`,
+nor the repository's skills, commands, agents and plugins, nor a `CLAUDE.md` in a
+subfolder (the agent can still open it as a file). The same holds for your own
+projects. What an agent should always have belongs in `/home/agent/.claude`:
+settings, skills and agents there are read. MCP servers are not, also not those of
+the Claude account: name the ones you want in the provider's `argv`, with
+`--mcp-config` and a file that `agent` can read but not write. `provision.sh`
+installs both files that set the flags, so an upgrade is enough; a session that is
+open keeps what it started with. Your own Claude Code on this machine is not
+touched.
+
 **Personal `/contribute` skill for `agent`.** Agent sessions run in clones under
 `/srv/agent/oss-contrib`, so project skills inside `/opt/oss-scout` do not load
 from the working directory. `provision.sh` creates

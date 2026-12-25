@@ -59,6 +59,20 @@ function withoutFlag(args, flag) {
 /** Every tool call is put to the driver before it runs; `matcher` left out means all of them. */
 const HOOKS = { PreToolUse: [{ hookCallbackIds: ["holt-level"], timeout: 60 }] };
 
+/**
+ * The folder is somebody else's repository, and what its files set up would run before any tool
+ * call: hooks, MCP servers, helpers for a login, plugins, `env`. So the CLI reads settings, skills
+ * and agents of the agent user only, and starts no MCP server that a file names. That leaves out
+ * the folder's CLAUDE.md too, which the last flag brings back (with `MEMORY` set). Terminal
+ * sessions get the same from deploy/files/agent-exec.
+ */
+const repositoryFlags = () => [
+  "--setting-sources=user",
+  "--strict-mcp-config",
+  `--add-dir=${process.cwd()}`,
+];
+const MEMORY = { CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD: "1" };
+
 /** The CLI's own mode: `pair` asks about each edit until the owner gives Full access. Never `bypassPermissions`, `auto` or `dontAsk`: every ask must reach Holt. */
 export const permissionModeOf = (mode, level) =>
   (mode === "draft" && level !== "read") || (mode === "pair" && level === "full")
@@ -88,6 +102,7 @@ export function buildArgs(config, run = {}) {
     "host",
     "--permission-prompt-tool",
     "stdio",
+    ...repositoryFlags(),
   ];
   if (config.general === true) args.push("--disable-slash-commands");
   if (config.mode === "own") args.push("--disallowed-tools=Edit,Write,MultiEdit,NotebookEdit");
@@ -574,6 +589,8 @@ export function createClaudeDriver(config, host, paths = {}) {
       LOGNAME: process.env.LOGNAME,
       LANG: "C.UTF-8",
       DISABLE_AUTOUPDATER: "1",
+      // An Arena run compares recipes, so it is not told what the folder says.
+      ...(host.arena === undefined ? MEMORY : {}),
       ...config.env,
     };
     const run = cli.resumeId === undefined ? choice : { ...choice, resume: cli.resumeId };
