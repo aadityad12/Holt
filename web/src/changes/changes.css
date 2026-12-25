@@ -106,8 +106,37 @@
   border-bottom: 1px solid var(--line);
 }
 
+.changes-toolbar {
+  flex-wrap: wrap;
+  row-gap: 0.4rem;
+}
+
+.changes-summary {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
+.changes-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The name stays in sight while its diff scrolls by. */
 .changes-file-row {
+  position: sticky;
+  top: 0;
+  z-index: 1;
   padding: 0.65rem 0.85rem;
+  background: var(--surface);
+}
+
+details[open] > .changes-file-row {
+  border-bottom: 1px solid var(--line);
 }
 
 .changes-file-row:hover {
@@ -153,7 +182,7 @@
 
 .changes-code {
   font:
-    0.8125rem/1.55 ui-monospace,
+    0.8125rem/1.25rem ui-monospace,
     monospace;
   tab-size: 4;
 }
@@ -161,6 +190,8 @@
 .changes-line {
   display: grid;
   grid-template-columns: 3.2em 3.2em 1.2em minmax(0, 1fr);
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 1.25rem;
 }
 
 .changes-line code {
@@ -228,6 +259,9 @@
   }
   .changes-panel {
     border-inline-start: 0;
+  }
+  .changes-summary {
+    flex-basis: 100%;
   }
   .changes-line {
     grid-template-columns: 2.75em 2.75em 1em minmax(0, 1fr);

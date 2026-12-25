@@ -1,62 +1,51 @@
-import { common, createLowlight } from "lowlight";
-import type { ReactNode } from "react";
+import { startTransition, useEffect, useState, type ReactNode } from "react";
+import type { Piece } from "./highlight.js";
+import type { ColourJob } from "./highlight.worker.js";
+import type { ChangeLine } from "./lines.js";
 
-const grammar = createLowlight(common);
-const registered = new Set(grammar.listLanguages());
-const languages: Record<string, string> = {
-  c: "c",
-  h: "c",
-  cpp: "cpp",
-  cc: "cpp",
-  cxx: "cpp",
-  hpp: "cpp",
-  cs: "csharp",
-  go: "go",
-  html: "xml",
-  xml: "xml",
-  svg: "xml",
-  css: "css",
-  js: "javascript",
-  jsx: "javascript",
-  mjs: "javascript",
-  ts: "typescript",
-  tsx: "typescript",
-  py: "python",
-  rs: "rust",
-  java: "java",
-  kt: "kotlin",
-  json: "json",
-  yaml: "yaml",
-  yml: "yaml",
-  sh: "bash",
-  bash: "bash",
-  sql: "sql",
-  rb: "ruby",
-  swift: "swift",
-};
+type Colours = (Piece[] | null)[] | null;
 
-type Token = ReturnType<typeof grammar.highlight>["children"][number];
+const waiting = new Map<number, (colours: Colours) => void>();
+let worker: Worker | undefined;
+let lastId = 0;
 
-function render(token: Token, index: number): ReactNode {
-  if (token.type === "text") return token.value;
-  if (token.type !== "element") return null;
-  const classes = token.properties.className;
-  return (
-    <span key={index} className={Array.isArray(classes) ? classes.join(" ") : undefined}>
-      {token.children.map(render)}
-    </span>
-  );
+function startWorker(): Worker {
+  const started = new Worker(new URL("./highlight.worker.ts", import.meta.url), {
+    type: "module",
+  });
+  started.onmessage = (event: MessageEvent<{ id: number; colours: Colours }>) => {
+    waiting.get(event.data.id)?.(event.data.colours);
+    waiting.delete(event.data.id);
+  };
+  started.onerror = () => {
+    started.terminate();
+    waiting.clear();
+    worker = undefined;
+  };
+  return started;
 }
 
-export function colourLine(path: string, text: string): ReactNode {
-  const extension = path.split("/").at(-1)?.split(".").at(-1)?.toLowerCase();
-  const language = extension === undefined ? undefined : languages[extension];
-  if (language === undefined || !registered.has(language) || text.length > 3000) {
-    return text;
-  }
-  try {
-    return grammar.highlight(language, text).children.map(render);
-  } catch {
-    return text;
-  }
+/** Colours for `rows` once they are ready. Until then, and if they cannot be made, undefined. */
+export function useColours(path: string, rows: ChangeLine[], whole: string | null) {
+  const [result, setResult] = useState<{ rows: ChangeLine[]; colours: Colours }>();
+  useEffect(() => {
+    if (typeof Worker === "undefined") return undefined;
+    const id = ++lastId;
+    waiting.set(id, (colours) => startTransition(() => setResult({ rows, colours })));
+    worker ??= startWorker();
+    worker.postMessage({ id, path, rows, whole } satisfies ColourJob);
+    return () => {
+      waiting.delete(id);
+    };
+  }, [path, rows, whole]);
+  return result?.rows === rows ? (result.colours ?? undefined) : undefined;
+}
+
+export function renderPiece(piece: Piece, index: number): ReactNode {
+  if (typeof piece === "string") return piece;
+  return (
+    <span key={index} className={piece.name}>
+      {piece.pieces.map(renderPiece)}
+    </span>
+  );
 }
