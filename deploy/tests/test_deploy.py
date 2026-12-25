@@ -7924,7 +7924,7 @@ class ChatHardeningTest(unittest.TestCase):
             self.assertEqual(arena.get(key), chat[key], key)
         # On, the kernel refuses the sandbox a /proc of its own (#151).
         self.assertNotIn("ProtectKernelTunables", arena)
-        self.assertEqual(arena["ReadOnlyPaths"], ["/sys"])
+        self.assertEqual(arena["ReadOnlyPaths"], ["/sys/devices /sys/fs /sys/kernel /sys/module -/sys/firmware -/sys/power"])
         self.assertNotIn("SupplementaryGroups", arena)
         self.assertNotIn("BindPaths", arena)
         self.assertEqual(arena["BindReadOnlyPaths"], ["/home/agent"])

@@ -34,9 +34,10 @@ ReadWritePaths=/srv/holt/arena /srv/holt/arena-logs
 InaccessiblePaths=/var/lib/holt /srv/agent
 # Workspaces and homes of the runs are here.
 PrivateTmp=yes
-# The half of ProtectKernelTunables that does not cover /proc. What is left out, /proc/sys
+# The part of ProtectKernelTunables that does not cover /proc. What is left out, /proc/sys
 # and its like, belongs to root: agent cannot write it, with or without the setting.
-ReadOnlyPaths=/sys
+# Not /sys itself: systemd 255 drops that when ProtectControlGroups is on too.
+ReadOnlyPaths=/sys/devices /sys/fs /sys/kernel /sys/module -/sys/firmware -/sys/power
 ProtectKernelModules=yes
 ProtectControlGroups=yes
 # AF_NETLINK: the sandbox brings up the loopback of its own network namespace.
