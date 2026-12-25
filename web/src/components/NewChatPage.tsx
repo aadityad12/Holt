@@ -89,7 +89,7 @@ export function NewChatPage({
   const project = projects?.find(({ id }) => id === projectId);
   // The owner's choice holds for the project it was made in, and is not kept anywhere.
   const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
-  const startsAt = project === undefined ? "edit" : (project.default_permission ?? "read");
+  const startsAt = project === undefined ? "full" : (project.default_permission ?? "read");
   const permission =
     chosenLevel !== undefined && chosenLevel.in === project?.id ? chosenLevel.level : startsAt;
   const mode = project === undefined ? "draft" : project.chat_mode;

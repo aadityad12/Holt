@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { ApprovalDto, ChatServerMessage, StoredChatEvent } from "@holt/shared";
+import type { ApprovalDto, ChatPermission, ChatServerMessage, StoredChatEvent } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApprovalCard } from "../src/components/ApprovalCard.js";
@@ -114,6 +114,53 @@ describe("ApprovalCard", () => {
     expect(screen.getByRole("note").textContent).toContain("the guard will block this");
     rerender(<ApprovalCard approval={approval()} onUpdate={vi.fn()} />);
     expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  const stopAsking = () => screen.queryByRole("button", { name: "Allow and stop asking" });
+
+  it("offers to stop asking only at Can edit, for a request Full access would run", async () => {
+    const calls = fakeFetch(json(200, { approval: approval({ status: "approved" }) }));
+    const onUpdate = vi.fn();
+    const card = (over: Partial<ApprovalDto>, level?: ChatPermission) => (
+      <ApprovalCard approval={approval(over)} level={level} onUpdate={onUpdate} />
+    );
+    const { rerender } = render(card({ full_runs: true }, "edit"));
+    expect(screen.getByText(/switches this chat to Full access/)).toBeTruthy();
+    fireEvent.click(stopAsking()!);
+    await waitFor(() => expect(onUpdate).toHaveBeenCalled());
+    expect(calls).toEqual([
+      {
+        url: `/api/approvals/${ID}`,
+        body: { decision: "approve", sessionId: SESSION, stop_asking: true },
+      },
+    ]);
+    for (const [over, level] of [
+      [{}, "edit"],
+      [{ full_runs: true, truncated: true }, "edit"],
+      [{ full_runs: true, guard_warning: true }, "edit"],
+      [{ full_runs: true, status: "approved" }, "edit"],
+      [{ full_runs: true }, "read"],
+      [{ full_runs: true }, "full"],
+      [{ full_runs: true }, undefined],
+    ] as const) {
+      rerender(card(over, level));
+      expect(stopAsking()).toBeNull();
+      expect(screen.queryByText(/switches this chat/)).toBeNull();
+    }
+  });
+
+  it("says so when the chat could not be switched, and the request still waits", async () => {
+    fakeFetch(
+      json(409, { error: "this answer cannot switch the chat to Full access" }),
+      json(200, { approvals: [approval({ full_runs: true })] }),
+    );
+    render(
+      <ApprovalCard approval={approval({ full_runs: true })} level="edit" onUpdate={vi.fn()} />,
+    );
+    fireEvent.click(stopAsking()!);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain("cannot be switched to Full access"),
+    );
   });
 
   it("has three buttons and no approve-all", () => {

@@ -221,7 +221,7 @@ describe("a new chat", () => {
   const MINE = project("project-00000001", {
     repo: "me/app",
     chat_mode: "draft",
-    default_permission: "edit",
+    default_permission: "full",
   });
   const THEIRS = project("project-00000002", {
     repo: "o/r",
@@ -266,14 +266,14 @@ describe("a new chat", () => {
 
   it("starts where the project says, and keeps a choice for that project only", async () => {
     await open();
-    expect(shown()).toMatch(/Can edit$/);
-    pick("Full access");
     expect(shown()).toMatch(/Full access$/);
+    pick("Can edit");
+    expect(shown()).toMatch(/Can edit$/);
     choose(THEIRS.id);
     expect(shown()).toMatch(/Read only$/);
     expect(screen.getByText(/o\/r is not known to be your own repository/)).toBeTruthy();
     choose(MINE.id);
-    expect(shown()).toMatch(/Can edit$/);
+    expect(shown()).toMatch(/Full access$/);
     choose(UNKNOWN.id);
     expect(shown()).toMatch(/Read only$/);
   });
@@ -295,19 +295,19 @@ describe("a new chat", () => {
 
   it("sends the level, as another request when it changed, and never remembers it", async () => {
     const sent = await open();
-    pick("Full access");
+    pick("Can edit");
     await send();
     await send();
     pick("Read only");
     await send();
     const levels = sent.map(({ body }) => body["permission"]);
-    expect(levels).toEqual(["full", "full", "read"]);
+    expect(levels).toEqual(["edit", "edit", "read"]);
     const ids = sent.map(({ body }) => body["request_id"]);
     expect(ids[1]).toBe(ids[0]);
     expect(ids[2]).not.toBe(ids[0]);
-    expect(JSON.stringify({ ...window.localStorage })).not.toMatch(/full|permission/i);
+    expect(JSON.stringify({ ...window.localStorage })).not.toMatch(/edit|permission/i);
     cleanup();
     await open();
-    expect(shown()).toMatch(/Can edit$/);
+    expect(shown()).toMatch(/Full access$/);
   });
 });

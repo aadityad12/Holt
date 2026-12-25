@@ -1,7 +1,8 @@
 /**
  * One request of an agent for the owner's approval: what it wants to run or change,
- * shown exactly, and three ways to answer. Approve once, Deny, Deny with a message.
- * There is no "approve all" and nothing is remembered: every request is answered on its own.
+ * shown exactly, and the ways to answer. Approve once, Deny and Deny with a message answer
+ * this request and nothing else. "Allow and stop asking" also switches the chat to Full access;
+ * it is there only for a request that Full access would not have asked about.
  *
  * Everything the agent wrote is shown as text, in <pre><code> or as a diff of text
  * lines: a command that contains `<b>x</b>`, or a diff that contains `</pre>`, is
@@ -13,6 +14,8 @@ import {
   APPROVAL_TRUNCATED_NOTE,
   type ApprovalDto,
   type ApprovalStatus,
+  type ChatPermission,
+  type DecideApprovalRequest,
 } from "@holt/shared";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ApiResponseError, fetchApprovals, postApproval, UnauthorizedError } from "../api.js";
@@ -26,6 +29,8 @@ const STATUS_LABELS: Record<Exclude<ApprovalStatus, "pending">, string> = {
 
 export interface ApprovalCardProps {
   approval: ApprovalDto;
+  /** What the chat may do without asking. A terminal session has no level. */
+  level?: ChatPermission | undefined;
   /** The request changed: answered, expired or read again. */
   onUpdate: (approval: ApprovalDto) => void;
   /** The sign-in ended. */
@@ -58,7 +63,7 @@ function Request({ approval }: { approval: ApprovalDto }) {
   );
 }
 
-export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCardProps) {
+export function ApprovalCard({ approval, level, onUpdate, onUnauthorized }: ApprovalCardProps) {
   const [noting, setNoting] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -67,6 +72,12 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
   const pending = approval.status === "pending";
   // Part of the request is hidden: it can be denied, never approved.
   const truncated = approval.truncated === true;
+  const canStopAsking =
+    pending &&
+    approval.full_runs === true &&
+    !truncated &&
+    !approval.guard_warning &&
+    level === "edit";
 
   // A tap on the notification opens the chat at `#approval-<id>`: this is the card to show.
   useEffect(() => {
@@ -77,18 +88,17 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
 
   const unauthorized = onUnauthorized === undefined ? {} : { onUnauthorized };
 
-  const answer = async (decision: "approve" | "deny", message?: string): Promise<void> => {
+  const answer = async (
+    decision: "approve" | "deny",
+    more: Pick<DecideApprovalRequest, "message" | "stop_asking"> = {},
+  ): Promise<void> => {
     if (busy) return;
     setBusy(true);
     setProblem("");
     try {
       const done = await postApproval(
         approval.id,
-        {
-          decision,
-          sessionId: approval.session_id,
-          ...(message === undefined || message.trim() === "" ? {} : { message: message.trim() }),
-        },
+        { decision, sessionId: approval.session_id, ...more },
         unauthorized,
       );
       onUpdate(done.approval);
@@ -106,6 +116,10 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
           const current = listed.approvals.find((other) => other.id === approval.id);
           if (current !== undefined) {
             onUpdate(current);
+            if (current.status === "pending" && more.stop_asking === true)
+              setProblem(
+                "This chat cannot be switched to Full access now. Answer only this request.",
+              );
             return;
           }
         } catch (refreshError) {
@@ -129,7 +143,7 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
 
   const sendNote = (event: FormEvent): void => {
     event.preventDefault();
-    void answer("deny", note);
+    void answer("deny", { message: note.trim() });
   };
 
   return (
@@ -180,6 +194,17 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
           >
             Approve once
           </button>
+          {canStopAsking ? (
+            <button
+              type="button"
+              className="btn-secondary approval-stop-asking"
+              disabled={busy}
+              aria-describedby={`stop-${approval.id}`}
+              onClick={() => void answer("approve", { stop_asking: true })}
+            >
+              Allow and stop asking
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn-secondary approval-deny"
@@ -198,6 +223,12 @@ export function ApprovalCard({ approval, onUpdate, onUnauthorized }: ApprovalCar
             Deny with message
           </button>
         </div>
+      ) : null}
+      {canStopAsking ? (
+        <p className="approval-stop-hint" id={`stop-${approval.id}`}>
+          “Allow and stop asking” switches this chat to Full access. It still asks before a command
+          that sends something, touches secrets or writes outside its folder.
+        </p>
       ) : null}
       {pending && noting ? (
         <form className="approval-note-form" onSubmit={sendNote}>

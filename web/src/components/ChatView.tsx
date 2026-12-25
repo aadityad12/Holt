@@ -329,6 +329,7 @@ function Run({ parts }: { parts: readonly Item[] }) {
 interface Approvals {
   /** The requests of the session by Holt's id for them. */
   byId: ReadonlyMap<string, ApprovalDto>;
+  level: ChatPermission | undefined;
   onUpdate: (approval: ApprovalDto) => void;
   onUnauthorized: (() => void) | undefined;
 }
@@ -401,6 +402,7 @@ function EventRow({
         return (
           <ApprovalCard
             approval={approval}
+            level={approvals.level}
             onUpdate={approvals.onUpdate}
             {...(approvals.onUnauthorized === undefined
               ? {}
@@ -635,21 +637,22 @@ export function ChatView({
   const blocks = useMemo(() => toBlocks(toItems(events)), [events]);
   const modelState = liveModelState ?? initialModelState;
   const providers = useMemo(() => modelState?.providers ?? [], [modelState]);
+  const permission = livePermission?.permission ?? session?.permission;
   const approvalProps = useMemo<Approvals>(
     () => ({
       byId: approvals,
+      level: permission,
       onUpdate: (approval) =>
         setApprovals((current) => new Map(current).set(approval.id, approval)),
       onUnauthorized: unauthorized,
     }),
-    [approvals, unauthorized],
+    [approvals, permission, unauthorized],
   );
   // True once the history has arrived: the server takes nothing before that.
   const working = agent === "working" || agent === "waiting";
   const tooBig = textBytes(draft) > CHAT_MAX_USER_MESSAGE_BYTES;
   const choice = modelState?.pending ?? modelState?.active;
   const pending = modelState?.pending ?? null;
-  const permission = livePermission?.permission ?? session?.permission;
   const answering = formatModelLabel(
     streaming?.model ?? modelState?.active.model,
     providers,
