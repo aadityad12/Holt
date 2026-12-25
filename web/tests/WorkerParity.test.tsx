@@ -376,6 +376,7 @@ describe("picks and activity use the same actions", () => {
             path="/picks"
             element={
               <PicksList
+                stage="find"
                 scout={scout([prItem()])}
                 pending={[]}
                 sessions={sessions()}
