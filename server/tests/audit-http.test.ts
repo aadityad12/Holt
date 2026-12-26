@@ -327,7 +327,7 @@ describe("GET /audit", () => {
     });
   });
 
-  it("shows times in <time> elements, and a red mark for refused and error", async () => {
+  it("shows times in <time> elements, and a distinct mark for each result", async () => {
     await withSetup(true, async (s) => {
       s.audit({ actor: "system", action: "x.ok", result: "ok" });
       s.audit({ actor: "system", action: "x.refused", result: "refused" });
@@ -337,10 +337,11 @@ describe("GET /audit", () => {
       expect(page).toContain(
         '<time datetime="2026-11-29T08:15:30.123Z">2026-11-29 08:15:30.123 UTC</time>',
       );
-      expect(page).toContain('<td><span class="bad">✗ refused</span></td>');
+      expect(page).toContain('<td><span class="warn">⊘ refused</span></td>');
       expect(page).toContain('<td><span class="bad">✗ error</span></td>');
-      expect(page).toContain("<td>ok</td>");
-      expect(page.match(/class="bad"/g)).toHaveLength(2);
+      expect(page).toContain("<td>✓ ok</td>");
+      expect(page.match(/class="bad"/g)).toHaveLength(1);
+      expect(page.match(/class="warn"/g)).toHaveLength(1);
     });
   });
 
@@ -359,7 +360,7 @@ describe("GET /audit", () => {
         "#",
       ]);
       expect(page).toMatch(
-        /<tr>\n<td><time [^>]*>[^<]*<\/time><\/td>\n<td>x\.ok<\/td>\n<td>ok<\/td>\n<td data-label="Target">&lt;t&gt;<\/td>\n<td data-label="Actor">owner<\/td>\n<td data-label="Peer">local<\/td>\n<td><code>\{\}<\/code><\/td>\n<td>1<\/td>\n<\/tr>/,
+        /<tr>\n<td><time [^>]*>[^<]*<\/time><\/td>\n<td>x\.ok<\/td>\n<td>✓ ok<\/td>\n<td data-label="Target">&lt;t&gt;<\/td>\n<td data-label="Actor">owner<\/td>\n<td data-label="Peer">local<\/td>\n<td><code>\{\}<\/code><\/td>\n<td>1<\/td>\n<\/tr>/,
       );
     });
   });
@@ -377,6 +378,21 @@ describe("GET /audit", () => {
       expect(second).toContain("<td>1</td>");
       expect(second).not.toContain(">older<");
       expect(second).toContain('<a href="/audit?limit=2&amp;action=test.">newest</a>');
+    });
+  });
+
+  it("offers to clear the filters, keeping the limit and zone but not the page", async () => {
+    await withSetup(true, async (s) => {
+      many(s, 3);
+      const none = (await s.app.inject({ url: "/audit?result=error&before=2&limit=2&tz=UTC" }))
+        .body;
+      expect(none).toContain("<p>No matching entries.</p>");
+      expect(none).toContain('<a class="clear" href="/audit?limit=2&amp;tz=UTC">Clear filters</a>');
+      const some = (await s.app.inject({ url: "/audit?action=test." })).body;
+      expect(some).toContain('<a class="clear" href="/audit">Clear filters</a>');
+      const plain = (await s.app.inject({ url: "/audit?before=1&limit=2" })).body;
+      expect(plain).toContain("<p>No entries.</p>");
+      expect(plain).not.toContain("Clear filters");
     });
   });
 

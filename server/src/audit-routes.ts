@@ -150,10 +150,11 @@ const STYLE =
   "border-bottom:1px solid var(--line);background:var(--bg);font-weight:600}" +
   "form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:0.75rem;margin-bottom:1rem}" +
   "label{flex:0 1 14rem;min-width:0}" +
+  ".clear{display:inline-block;padding:0.625rem 0;font-size:var(--text-sm);font-weight:600}" +
   ".note,.pages{color:var(--muted);font-size:var(--text-sm)}" +
   ".pages{margin-top:1rem}.pages a{display:inline-block;margin-right:1rem;padding:0.5rem 0;" +
   "font-weight:600;text-transform:capitalize}" +
-  ".bad{color:var(--red);font-weight:600}" +
+  ".bad{color:var(--red);font-weight:600}.warn{color:var(--amber);font-weight:600}" +
   "table{width:100%;border-collapse:collapse}" +
   "th,td{padding:0.625rem 0.75rem;border-bottom:1px solid var(--line);text-align:left;" +
   "vertical-align:baseline;overflow-wrap:anywhere}" +
@@ -173,7 +174,11 @@ const STYLE =
   "td:nth-child(1),td:nth-child(8){grid-row:1}td:nth-child(2),td:nth-child(3){grid-row:2}" +
   "td:nth-child(3),td:nth-child(8){grid-column:2;text-align:right}" +
   "td[data-label]::before{content:attr(data-label);display:inline-block;width:4rem;font-weight:600}}" +
-  "@media (max-width:640px){body{padding:0 1rem 1rem}.top{margin:0 -1rem 1rem;padding:0.75rem 1rem}label,button{flex:1 1 100%}}";
+  "@media (max-width:640px){body{padding:0 1rem 1rem}.top{margin:0 -1rem 0.75rem;padding:0.5rem 1rem}h1{margin-bottom:0.75rem}" +
+  // Action and result share a row. Zone names need the full width.
+  "form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0.5rem 0.75rem;margin-bottom:0.75rem}" +
+  "form label:last-of-type,form button:last-child{grid-column:1/-1}" +
+  ".clear{min-height:2.75rem;justify-self:center}.note{margin-bottom:0.25rem}}";
 if (escapeHtml(STYLE) !== STYLE) {
   throw new Error("the audit page style may not contain characters HTML escapes");
 }
@@ -209,8 +214,12 @@ function pageLink(query: ParsedAuditQuery, before: number | undefined): string {
   return text === "" ? "/audit" : `/audit?${text}`;
 }
 
+/** Each result differs by its mark and word, not by colour alone. */
 function resultCell(result: string): SafeHtml {
-  return result === "ok" ? markup`${result}` : markup`<span class="bad">✗ ${result}</span>`;
+  if (result === "ok") return markup`✓ ${result}`;
+  return result === "refused"
+    ? markup`<span class="warn">⊘ ${result}</span>`
+    : markup`<span class="bad">✗ ${result}</span>`;
 }
 
 function rowHtml(row: AuditRow, localTime: Intl.DateTimeFormat | undefined): SafeHtml {
@@ -264,11 +273,15 @@ export function renderAuditPage(
   const older = more ? markup`<a href="${pageLink(query, rows.at(-1)?.id)}">older</a>` : "";
   const newest =
     query.before === undefined ? "" : markup`<a href="${pageLink(query, undefined)}">newest</a>`;
+  const filtered = query.action !== "" || query.result !== "";
+  const clear = filtered
+    ? markup`<a class="clear" href="${pageLink({ ...query, action: "", result: "" }, undefined)}">Clear filters</a>`
+    : "";
   let body: SafeHtml;
   if (problem !== undefined) {
     body = markup`<p class="bad">${problem}</p>`;
   } else if (rows.length === 0) {
-    body = markup`<p>No entries.</p>`;
+    body = filtered ? markup`<p>No matching entries.</p>` : markup`<p>No entries.</p>`;
   } else {
     body = markup`<table>
 <thead><tr><th>Time</th><th>Action</th><th>Result</th><th>Target</th><th>Actor</th><th>Peer</th><th>Detail</th><th>#</th></tr></thead>
@@ -293,6 +306,7 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 <label>Result <select name="result">${options}</select></label>
 <label>Time zone <select name="tz">${zones}</select></label>
 <button type="submit">Filter</button>
+${clear}
 </form>
 ${query.tz === undefined ? markup`<p class="note">Times are in UTC. Choose a time zone to see local times too.</p>` : ""}
 ${body}
