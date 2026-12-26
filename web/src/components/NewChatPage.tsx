@@ -1,5 +1,6 @@
 import {
   CHAT_MAX_USER_MESSAGE_BYTES,
+  currentLogo,
   fullAccessProblem,
   isInboxId,
   type ChatModelChoice,
@@ -142,6 +143,15 @@ export function NewChatPage({
   return (
     <section className="new-chat" aria-labelledby="new-chat-heading">
       <h1 id="new-chat-heading" className="page-title">
+        <svg
+          className="new-chat-mark"
+          aria-hidden="true"
+          width="38"
+          height="34"
+          viewBox="0 0 120 108"
+        >
+          <path fill="currentColor" fillRule="evenodd" d={currentLogo.symbol} />
+        </svg>
         New chat
       </h1>
       <form

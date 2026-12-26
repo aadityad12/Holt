@@ -52,9 +52,9 @@
   --line: #d5dcd9;
   /* The edge of what can be pressed or typed in. */
   --line-strong: #a3afaa;
-  --accent: #0b5b66;
+  --accent: #066b59;
   --on-accent: #ffffff;
-  --accent-bg: #dcebec;
+  --accent-bg: #d9eee8;
   --green: #3b661c;
   --green-bg: #e6f0da;
   --amber: #854d00;
@@ -95,9 +95,9 @@
     --muted: #a0aea9;
     --line: #2c3835;
     --line-strong: #56655f;
-    --accent: #86cdd2;
-    --on-accent: #0a2b30;
-    --accent-bg: #1d3a3e;
+    --accent: #7fd4bd;
+    --on-accent: #08291f;
+    --accent-bg: #1c3b33;
     --green: #a9d182;
     --green-bg: #24321a;
     --amber: #f0b65a;
@@ -120,9 +120,9 @@
   --muted: #a0aea9;
   --line: #2c3835;
   --line-strong: #56655f;
-  --accent: #86cdd2;
-  --on-accent: #0a2b30;
-  --accent-bg: #1d3a3e;
+  --accent: #7fd4bd;
+  --on-accent: #08291f;
+  --accent-bg: #1c3b33;
   --green: #a9d182;
   --green-bg: #24321a;
   --amber: #f0b65a;

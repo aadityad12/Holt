@@ -115,7 +115,7 @@ describe("App shell layout, routing, and styles", () => {
 
   it("renders Holt shell, navigation tabs, and direct <a href='/audit'> link", () => {
     render(<App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={okScout} />);
-    expect(screen.getByText("Holt")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Holt" }).getAttribute("href")).toBe("/");
     for (const name of ["Dashboard", "Picks"]) {
       expect(screen.getByRole("link", { name })).toBeTruthy();
     }
@@ -240,7 +240,8 @@ describe("App shell layout, routing, and styles", () => {
         onApplyUpdate={onApplyUpdate}
       />,
     );
-    const btn = screen.getByRole("button", { name: /Update available/i });
+    expect(screen.getByText("Update available")).toBeTruthy();
+    const btn = screen.getByRole("button", { name: "Reload Holt" });
     fireEvent.click(btn);
     expect(onApplyUpdate).toHaveBeenCalledOnce();
   });

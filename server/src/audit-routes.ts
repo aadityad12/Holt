@@ -7,6 +7,7 @@ import {
   type AuditResult,
   type AuditRow,
 } from "./audit.js";
+import { holtLogo } from "./brand.js";
 import type { Db } from "./db.js";
 import { escapeHtml, markup, type SafeHtml } from "./html.js";
 import { PAGE_BASE_STYLE } from "./page-style.js";
@@ -146,7 +147,7 @@ export function registerAuditApi(api: FastifyInstance, db: Db): void {
 const STYLE =
   PAGE_BASE_STYLE +
   "body{padding:0 1.25rem 1.5rem}" +
-  ".top{display:flex;justify-content:space-between;margin:0 -1.25rem 1.5rem;padding:0.75rem 1.25rem;" +
+  ".top{display:flex;justify-content:space-between;align-items:center;margin:0 -1.25rem 1.5rem;padding:0.75rem 1.25rem;" +
   "border-bottom:1px solid var(--line);background:var(--bg);font-weight:600}" +
   "form{display:flex;flex-wrap:wrap;align-items:flex-end;gap:0.75rem;margin-bottom:1rem}" +
   "label{flex:0 1 14rem;min-width:0}" +
@@ -299,7 +300,7 @@ ${rows.map((row) => rowHtml(row, localTime))}</tbody>
 <style>${STYLE}</style>
 </head>
 <body>
-<p class="top"><span>Holt</span> <a href="/new">New chat</a></p>
+<p class="top">${holtLogo} <a href="/new">New chat</a></p>
 <h1>Audit log</h1>
 <form method="get" action="/audit">
 <label>Action starts with <input name="action" value="${query.action}" maxlength="64"></label>

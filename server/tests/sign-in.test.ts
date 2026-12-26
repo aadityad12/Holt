@@ -315,6 +315,7 @@ describe("pairing", () => {
       expect(page.statusCode).toBe(200);
       expect(page.headers["content-type"]).toBe("text/html; charset=utf-8");
       expect(page.body).toContain('<script src="/pair.js" defer></script>');
+      expect(page.body).toContain('<svg role="img" aria-label="Holt"');
       // No inline script: every <script> has a src.
       expect(page.body.match(/<script/g)).toHaveLength(1);
       expect(page.body).not.toMatch(/\son[a-z]+=/i);

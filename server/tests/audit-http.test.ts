@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { createAudit, type AuditEntry, type AuditRow } from "../src/audit.js";
 import { AUDIT_PAGE_CSP, MAX_AUDIT_LIMIT } from "../src/audit-routes.js";
+import { holtLogo } from "../src/brand.js";
 import { CONTENT_SECURITY_POLICY } from "../src/security-headers.js";
 import { openDatabase, type Db } from "../src/db.js";
 import { buildApp, listRoutes, type HoltApp } from "../src/http.js";
@@ -311,7 +312,10 @@ describe("GET /audit", () => {
       expect(page).toContain("&lt;b&gt;peer&lt;/b&gt;");
       expect(page).toContain("&lt;/code&gt;&lt;iframe src=x&gt;");
       expect(page).not.toMatch(/<img|<script|<iframe|<b>/i);
-      expect([...tagNames(page)].filter((tag) => !PAGE_TAGS.includes(tag))).toEqual([]);
+      // The logo is the page's own markup; no row may add a tag outside it.
+      expect(page).toContain(holtLogo.text);
+      const pageTags = tagNames(page.replace(holtLogo.text, ""));
+      expect([...pageTags].filter((tag) => !PAGE_TAGS.includes(tag))).toEqual([]);
     });
   });
 
@@ -475,6 +479,7 @@ describe("GET /audit", () => {
       expect(csp).toMatch(/^default-src 'none'; /);
       expect(csp).not.toContain("script-src");
       expect(csp).not.toContain("unsafe");
+      expect(response.body).toContain('<svg role="img" aria-label="Holt"');
       const style = /<style>([^<]*)<\/style>/.exec(response.body)?.[1] ?? "";
       const hash = createHash("sha256").update(style).digest("base64");
       expect(csp).toContain(`style-src 'sha256-${hash}'`);

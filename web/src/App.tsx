@@ -1,4 +1,5 @@
 import {
+  currentLogo,
   isActiveSessionStatus,
   type ActionDispatchResponse,
   isSessionId,
@@ -1112,8 +1113,15 @@ function AppShell({
     <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
       {banner}
       <header className="topbar">
-        <Link to="/" className="topbar-brand">
-          <span>Holt</span>
+        <Link to="/" className="topbar-brand" aria-label="Holt">
+          <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
+            <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
+            <path
+              fill="currentColor"
+              transform="translate(136 0) skewX(-8)"
+              d={currentLogo.lettering}
+            />
+          </svg>
         </Link>
         <div className="topbar-controls">
           <SyncBadge syncState={syncState} />
@@ -1122,9 +1130,9 @@ function AppShell({
 
       {updateAvailable ? (
         <div className="update-banner" role="status">
-          <span>A new version of Holt is ready.</span>
+          <span>Update available</span>
           <button type="button" className="update-btn" onClick={onApplyUpdate}>
-            Update available — reload
+            Reload Holt
           </button>
         </div>
       ) : null}

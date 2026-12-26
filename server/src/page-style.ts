@@ -9,7 +9,7 @@
  */
 export const LIGHT_TOKENS =
   "--bg:#ebefed;--surface:#fcfdfc;--surface-alt:#e4eae7;--ink:#17211f;--muted:#51605b;" +
-  "--line:#d5dcd9;--line-strong:#a3afaa;--accent:#0b5b66;--on-accent:#ffffff;" +
+  "--line:#d5dcd9;--line-strong:#a3afaa;--accent:#066b59;--on-accent:#ffffff;" +
   "--amber:#854d00;--amber-bg:#fbedcd;--red:#ab2c24;" +
   "--text-xs:0.8125rem;--text-sm:0.875rem;--text-base:0.9375rem;" +
   "--text-xl:1.625rem;--radius-s:0.375rem;--radius-m:0.625rem;--radius-l:1rem;" +
@@ -17,7 +17,7 @@ export const LIGHT_TOKENS =
 
 export const DARK_TOKENS =
   "--bg:#0f1514;--surface:#171f1d;--surface-alt:#232d2a;--ink:#e4eae7;--muted:#a0aea9;" +
-  "--line:#2c3835;--line-strong:#56655f;--accent:#86cdd2;--on-accent:#0a2b30;" +
+  "--line:#2c3835;--line-strong:#56655f;--accent:#7fd4bd;--on-accent:#08291f;" +
   "--amber:#f0b65a;--amber-bg:#35290f;--red:#f59b8f;" +
   "color-scheme:dark;";
 
