@@ -222,7 +222,18 @@ th > .usage-warning {
   border-bottom: 1px solid var(--muted);
 }
 
+.usage-chart svg:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.usage-chart-grid {
+  stroke: var(--line);
+  vector-effect: non-scaling-stroke;
+}
+
 .usage-chart-max,
+.usage-chart-mid,
 .usage-chart-min {
   position: absolute;
   left: 0;
@@ -233,6 +244,11 @@ th > .usage-warning {
 
 .usage-chart-max {
   top: 0;
+}
+
+.usage-chart-mid {
+  top: 4.5rem;
+  transform: translateY(-50%);
 }
 
 .usage-chart-min {
@@ -249,7 +265,13 @@ th > .usage-warning {
 }
 
 .usage-chart g[data-picked] .usage-chart-hit {
-  fill: var(--surface-alt);
+  fill: var(--accent-bg);
+  stroke: var(--accent);
+  vector-effect: non-scaling-stroke;
+}
+
+.usage-chart g[data-picked] .usage-chart-bar {
+  fill: var(--ink);
 }
 
 .usage-chart-ticks {
@@ -266,9 +288,45 @@ th > .usage-warning {
   white-space: nowrap;
 }
 
-.usage-chart figcaption {
+.usage-chart-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
   margin-top: 0.5rem;
+}
+
+/* Room for two lines, so the buttons stay put while the text changes. */
+.usage-chart-value {
+  min-width: 0;
+  min-height: 2lh;
+  align-content: center;
   font-size: var(--text-base);
+}
+
+/* Bars are too thin for a thumb, so touch and narrow screens can step through them. */
+.usage-chart-steps {
+  display: none;
+  flex: none;
+  gap: 0.5rem;
+}
+
+.usage-page .usage-chart-steps button {
+  min-width: 2.75rem;
+  padding: 0;
+  font-size: var(--text-xl);
+  line-height: 1;
+}
+
+.usage-page .usage-chart-steps button[aria-disabled="true"] {
+  opacity: 0.4;
+  cursor: default;
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  .usage-chart-steps {
+    display: flex;
+  }
 }
 
 /* Tables: a name on the left, numbers on the right. */

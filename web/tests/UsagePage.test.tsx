@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { USAGE_ESTIMATE_NOTICE, type UsageResponse } from "@holt/shared";
 import { App } from "../src/App.js";
 import { UnauthorizedError } from "../src/api.js";
-import { chartBars, periodParams } from "../src/components/UsagePage.js";
+import { chartBars, periodParams, scaleMax } from "../src/components/UsagePage.js";
 
 const okStatus = async () => ({
   version: "0.1.0",
@@ -328,7 +328,54 @@ describe("UsagePage", () => {
     expect(months.bars).toHaveLength(7);
 
     await show();
-    expect(screen.getByRole("img", { name: /Cost per day/ })).toBeTruthy();
+    expect(screen.getByRole("slider", { name: /Cost per day/ })).toBeTruthy();
+  });
+
+  it("tops the chart at a round value close to the highest cost", () => {
+    expect([25.52, 30, 31, 1.25, 0.0004, 0.3, 0].map(scaleMax)).toEqual([
+      30, 30, 40, 1.6, 0.0004, 0.3, 1,
+    ]);
+  });
+
+  it("explores the chart with keys and buttons, keeping empty days and unknown prices", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-18T12:00:00.000Z"));
+    const day = sampleUsage().by_day[0]!;
+    await show(
+      sampleUsage({
+        by_day: [
+          { ...day, period: "2026-12-16", cost_usd: null, unknown_count: 3 },
+          { ...day, cost_usd: 25.52, unknown_count: 1 },
+        ],
+      }),
+    );
+    const chart = screen.getByRole("slider", { name: /Cost per day/ });
+    const readout = () => document.querySelector(".usage-chart-value")!.textContent;
+    expect(screen.getByText("$30")).toBeTruthy();
+    expect(screen.getByText("$15")).toBeTruthy();
+    expect(readout()).toMatch(/^Highest day: Dec 17, 2026, \$25\.52$/);
+
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(readout()).toBe("Dec 16, 2026: unknown, 2.6K tokens");
+    fireEvent.click(screen.getByRole("button", { name: "Next day" }));
+    expect(readout()).toMatch(/^Dec 17, 2026/);
+    fireEvent.pointerLeave(chart, { pointerType: "mouse" });
+    fireEvent.focus(chart);
+    fireEvent.keyDown(chart, { key: "End" });
+    expect(readout()).toBe("Dec 18, 2026: no usage");
+    fireEvent.keyDown(chart, { key: "ArrowLeft" });
+    expect(readout()).toBe("Dec 17, 2026: $25.52 (plus 1 message with unknown price), 2.6K tokens");
+    expect(chart.getAttribute("aria-valuetext")).toBe(readout());
+    fireEvent.keyDown(chart, { key: "Home" });
+    const lastAsked = Number(chart.getAttribute("aria-valuemax"));
+    expect(chart.getAttribute("aria-valuenow")).toBe("1");
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(chart.getAttribute("aria-valuenow")).toBe("1");
+    fireEvent.keyDown(chart, { key: "End" });
+    expect(chart.getAttribute("aria-valuenow")).toBe(String(lastAsked));
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    fireEvent.click(screen.getByRole("button", { name: "Previous day" }));
+    expect(readout()).toBe("Dec 16, 2026: unknown, 2.6K tokens");
   });
 
   it("does not show one period's cost under another period's dates", async () => {
