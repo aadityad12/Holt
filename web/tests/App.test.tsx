@@ -70,7 +70,6 @@ describe("App without Scout", () => {
     expect(screen.queryByText(/scout/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
 
-    openMore();
     fireEvent.click(screen.getByRole("link", { name: "Work" }));
     expect((await screen.findByText(/^Start a/)).textContent).toBe("Start a new chat.");
   });
@@ -119,8 +118,10 @@ describe("App shell layout, routing, and styles", () => {
     for (const name of ["Dashboard", "Picks"]) {
       expect(screen.getByRole("link", { name })).toBeTruthy();
     }
+    for (const name of ["Work", "Usage"]) {
+      expect(screen.getByRole("link", { name })).toBeTruthy();
+    }
     openMore();
-    expect(screen.getByRole("link", { name: "Work" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Audit" }).getAttribute("href")).toBe("/audit");
   });
 
@@ -150,7 +151,6 @@ describe("App shell layout, routing, and styles", () => {
       expect(loadSpy).toHaveBeenCalledTimes(2);
     });
 
-    openMore();
     fireEvent.click(screen.getByRole("link", { name: "Work" }));
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
     await waitFor(() => {

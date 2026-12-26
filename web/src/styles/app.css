@@ -1539,10 +1539,29 @@ a {
     min-height: 3rem;
   }
 
-  /* The list scrolls; what it is, and the way to all of them, stay in sight. */
+  /* The list scrolls; what it is, and the way to Work, stay in sight. */
   .nav-more--chats {
     padding-bottom: 0;
     overflow: hidden;
+  }
+
+  .nav-sheet-head {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.375rem;
+  }
+
+  .nav-sheet-work {
+    background: var(--accent-bg);
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .nav-sheet-work .icon {
+    color: inherit;
   }
 
   .nav-sheet-title {
@@ -1591,6 +1610,11 @@ a {
 
   .nav-more .nav-session-title {
     flex: 1 1 auto;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .nav-session-state {
@@ -1606,14 +1630,6 @@ a {
 
   .nav-session[data-state="waiting"] .nav-session-state {
     color: var(--amber);
-  }
-
-  .nav-sheet-all {
-    justify-content: center;
-    margin-inline: -0.5rem;
-    border-top: 1px solid var(--line);
-    border-radius: 0;
-    color: var(--accent);
   }
 
   .nav-more-theme {
@@ -1712,6 +1728,19 @@ a {
 
   .inbox-page .item-row-head:has([aria-expanded="false"]) + .inbox-summary {
     padding-left: 2.25rem;
+  }
+}
+
+/* A low window gives the chats more of the rail. */
+@media (min-width: 641px) and (max-height: 700px) {
+  .nav-rail .nav-item {
+    padding-block: 0.3125rem;
+  }
+
+  .nav-chats {
+    min-height: 8rem;
+    margin-top: 0.375rem;
+    padding-top: 0.5rem;
   }
 }
 

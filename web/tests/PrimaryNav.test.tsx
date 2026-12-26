@@ -38,9 +38,9 @@ describe("PrimaryNav", () => {
       within(sheet)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Work", "Dashboard", "Usage", "Arena", "History", "Audit"]);
+    ).toEqual(["Dashboard", "Arena", "History", "Audit"]);
     expect(within(sheet).getByRole("button", { name: "Dark" })).toBeTruthy();
-    expect(document.activeElement?.textContent).toBe("Work");
+    expect(document.activeElement?.textContent).toBe("Dashboard");
 
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("group", { name: "More pages" })).toBeNull();
@@ -88,13 +88,20 @@ describe("PrimaryNav", () => {
   const current = () =>
     [...document.querySelectorAll('[aria-current="page"]')].map((link) => link.textContent);
 
-  it("has the daily pages first, and a page behind More only while it is open", () => {
+  const DAILY = ["New chat", "Work", "Usage", "Picks", "Inbox", "Applier"];
+
+  it("has New chat, Work and Usage first, and a page behind More only while it is open", () => {
     renderNav("/", ["applier"]);
-    expect(inRail()).toEqual(["New chat", "Picks", "Inbox", "Applier"]);
+    expect(inRail()).toEqual(DAILY);
     cleanup();
-    renderNav("/usage/limits", ["applier"]);
-    expect(inRail()).toEqual(["New chat", "Picks", "Inbox", "Applier", "Usage"]);
-    expect(current()).toEqual(["Usage"]);
+    renderNav("/history", ["applier"]);
+    expect(inRail()).toEqual([...DAILY, "History"]);
+    expect(current()).toEqual(["History"]);
+  });
+
+  it("counts the active chats on Work", () => {
+    renderNav("/", [], CHATS);
+    expect(screen.getByRole("link", { name: /^Work/ }).textContent).toBe("Work2");
   });
 
   const CHATS: NavSession[] = [
@@ -163,13 +170,20 @@ describe("PrimaryNav", () => {
     expect(key({ key: "k", ctrlKey: true }), "the browser's own search bar stays shut").toBe(false);
     expect(isOpen()).toBe(true);
     key({ key: "ArrowDown" });
-    expect(document.activeElement?.textContent).toBe("Dashboard");
+    expect(document.activeElement?.textContent).toBe("Arena");
     key({ key: "ArrowUp" });
     key({ key: "ArrowUp" });
     expect(document.activeElement?.textContent).toBe("Audit");
-    key({ key: "u" });
+    key({ key: "h" });
     expect(isOpen()).toBe(false);
-    expect(current()).toEqual(["Usage"]);
+    expect(current()).toEqual(["History"]);
+  });
+
+  it.each(["Work", "Usage"])("keeps the Ctrl+K shortcut for %s", (label) => {
+    renderNav("/");
+    fireEvent.keyDown(document, { key: "k", ctrlKey: true });
+    fireEvent.keyDown(document.activeElement!, { key: label[0]!.toLowerCase() });
+    expect(current()).toEqual([label]);
   });
 
   it("leaves Ctrl+K to a terminal", () => {
@@ -205,12 +219,12 @@ describe("PrimaryNav on a phone", () => {
     fireEvent.click(chats());
     const links = within(sheet()!).getAllByRole("link");
     expect(links.map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["Work and projects", "/work"],
       ["Firstwaiting for you", CHATS[0]!.to],
       ["Secondrunning", CHATS[1]!.to],
       ["Third", CHATS[2]!.to],
-      ["All chats and projects", "/work"],
     ]);
-    fireEvent.click(links[1]!);
+    fireEvent.click(links[2]!);
     expect(sheet()).toBeNull();
     expect(chats().className).toContain("active");
 
@@ -225,7 +239,8 @@ describe("PrimaryNav on a phone", () => {
     renderNav("/picks", [], CHATS);
     fireEvent.click(chats());
     const field = () => within(sheet()!).getByRole("searchbox", { name: "Search chats" });
-    expect(document.activeElement?.textContent).toContain("First");
+    // The way to Work, not the field: that would raise the keyboard.
+    expect(document.activeElement?.textContent).toBe("Work and projects");
 
     act(() => field().focus());
     act(() => resizeTo(390, 520));
@@ -235,7 +250,7 @@ describe("PrimaryNav on a phone", () => {
       within(sheet()!)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["Third", "All chats and projects"]);
+    ).toEqual(["Work and projects", "Third"]);
 
     // The first Escape empties the field, the next one closes the sheet.
     fireEvent.keyDown(field(), { key: "Escape" });
@@ -247,6 +262,22 @@ describe("PrimaryNav on a phone", () => {
     expect(document.activeElement).toBe(chats());
     fireEvent.click(chats());
     expect((field() as HTMLInputElement).value).toBe("");
+  });
+
+  it("keeps the tabs of the bar, with Usage behind More", () => {
+    stubPhone();
+    renderNav("/new", ["applier"]);
+    const rail = screen.getByRole("navigation", { name: "Primary" });
+    expect([...rail.querySelectorAll(".nav-item")].map((item) => item.textContent)).toEqual([
+      "New chat",
+      "Picks",
+      "Inbox",
+      "Applier",
+      "Chats",
+      expect.stringMatching(/^More/),
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    expect(screen.getByRole("link", { name: "Usage" })).toBeTruthy();
   });
 
   it("does not repeat Work behind More, and says when there is no chat", () => {

@@ -173,7 +173,12 @@ test("the back gesture closes the sheets of a chat and leaves the chat open", as
   await mockChat(page);
   await page.goto("/picks");
   await page.getByRole("button", { name: /^Chats/ }).tap();
-  await page.getByRole("group", { name: "Chats" }).getByRole("link").first().tap();
+  await page
+    .getByRole("group", { name: "Chats" })
+    .getByRole("list")
+    .getByRole("link")
+    .first()
+    .tap();
   await expect(page.getByRole("button", { name: "Approve once" })).toBeVisible();
 
   const open: [string | RegExp, () => Promise<void>, ReturnType<Page["locator"]>][] = [
@@ -224,7 +229,11 @@ test("filtering chats keeps the field still and the result above the keyboard", 
   await page.setViewportSize(KEYBOARD);
   await expectFits(page);
   await page.getByRole("button", { name: "Clear chat search" }).tap();
-  const result = page.getByRole("group", { name: "Chats" }).getByRole("link").first();
+  const result = page
+    .getByRole("group", { name: "Chats" })
+    .getByRole("list")
+    .getByRole("link")
+    .first();
   await expect(result).toBeInViewport({ ratio: 1 });
   await result.tap();
   await expect(page).toHaveURL(new RegExp(`/work/${ID}/chat$`));
