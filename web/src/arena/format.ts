@@ -105,10 +105,15 @@ const helpers = ({ helper_agents: { length } }: ArenaRecipeDto): string[] =>
   length > 0 ? [plural(length, "helper")] : [];
 
 /** "Opus 5.5 · High effort · 1 helper" */
-export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string {
+export function describeRecipe(
+  recipe: ArenaRecipeDto,
+  providers: Catalog["providers"],
+): string | undefined {
+  const model = modelName(recipe, providers);
+  if (recipe.name === autoSetupName(model, recipe.effort)) return helpers(recipe)[0];
   const effort = formatEffortLabel(recipe.effort);
   return [
-    modelName(recipe, providers),
+    model,
     recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
     ...helpers(recipe),
   ].join(" · ");
@@ -122,10 +127,7 @@ export function setupModel(setup: ArenaSetupKeyDto, catalog: Catalog): string | 
   const recipe = catalog.recipes?.find(
     (entry) => entry.id === setup.recipe_id && entry.version === setup.recipe_version,
   );
-  if (recipe === undefined) return undefined;
-  const auto = autoSetupName(modelName(recipe, catalog.providers), recipe.effort);
-  if (recipe.name !== auto) return describeRecipe(recipe, catalog.providers);
-  return helpers(recipe)[0];
+  return recipe === undefined ? undefined : describeRecipe(recipe, catalog.providers);
 }
 
 const lookup = (table: Readonly<Record<string, string>>, code: string): string | undefined =>

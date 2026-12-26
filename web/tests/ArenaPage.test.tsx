@@ -346,6 +346,14 @@ describe("starting an Arena match", () => {
   };
   const seeCost = () => fireEvent.click(screen.getByRole("button", { name: "See the cost" }));
 
+  it("keeps an automatic setup name concise in the match picker", async () => {
+    serve({
+      "GET /api/arena/recipes": { recipes: [recipe("a", "Opus 5.5, high effort"), RECIPES[2]] },
+    });
+    open("/arena/new");
+    expect(await screen.findByRole("checkbox", { name: "Opus 5.5, high effort" })).toBeTruthy();
+  });
+
   it("starts nothing before the owner confirms the server's estimate", async () => {
     const server = serve({
       "POST /api/arena/estimate": ESTIMATE,
