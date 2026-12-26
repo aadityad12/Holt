@@ -154,6 +154,59 @@ it("says how many roles and which model before it prepares them all", async () =
   });
 });
 
+it("finds roles by name or company and by stage, and still prepares all that are queued", async () => {
+  const index = indexOf([
+    role(1, { company: "Brindle Comet" }),
+    role(2, { role: "Map Editor", company: "Quarry" }),
+    role(3, { role: "Night Baker", status: "rejected" }),
+  ]);
+  const sent = serve({ index }, () => index);
+  page("/applier");
+  const search = await screen.findByRole("searchbox", { name: "Search by role or company" });
+  const shown = (name: string) => screen.queryByRole("link", { name }) !== null;
+
+  fireEvent.change(search, { target: { value: "quarry editor" } });
+  expect(shown("Map Editor")).toBe(true);
+  expect(shown("Cloud Orchard Technician")).toBe(false);
+  expect(screen.getByRole("option", { name: "Needs you (1)" })).toBeTruthy();
+  expect(screen.getByText("Showing 1 of 3 roles")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Filter by stage"), { target: { value: "Closed" } });
+  expect(screen.getByRole("heading", { name: "No matching roles" })).toBeTruthy();
+
+  click("More for the tracker");
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: "Prepare all: 2 roles with Sonnet · High" }),
+  );
+  expect(screen.getByText(/including roles hidden by filters/)).toBeTruthy();
+  click("Prepare 2 roles");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.body["ids"]).toEqual([roleId(1), roleId(2)]);
+
+  click("Clear filters");
+  expect(shown("Map Editor") && shown("Cloud Orchard Technician") && shown("Night Baker")).toBe(
+    true,
+  );
+});
+
+it("keeps the filter behind a button on a narrow page, and closing it clears it", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  serve({ index: indexOf([role(1), role(2, { role: "Map Editor" })]) });
+  page("/applier");
+  const find = await screen.findByRole("button", { name: "Find roles" });
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(screen.getByRole("heading", { level: 2, name: "Needs you 2" })).toBeTruthy();
+  fireEvent.click(find);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "map" } });
+  expect(screen.queryByRole("link", { name: "Cloud Orchard Technician" })).toBeNull();
+  fireEvent.click(find);
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(screen.getByRole("link", { name: "Cloud Orchard Technician" })).toBeTruthy();
+});
+
 it("shows the posting's own line for a dealbreaker, and prepares anyway only when asked", async () => {
   const sent = serve({ index: indexOf([dealbreakerRole(4)]) }, () => dealbreakerRole(4));
   page("/applier");

@@ -246,6 +246,38 @@
   outline-offset: 1px;
 }
 
+/* Finding a role in a long list */
+.applier-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.applier-filter input {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+.applier-filter select {
+  flex: 0 1 15rem;
+}
+
+.applier-filter button {
+  min-height: 2.75rem;
+}
+
+.applier-find {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.applier-table-frame[hidden],
+.applier-card[hidden],
+.applier-card-group[hidden] {
+  display: none;
+}
+
 /* The tracker as a table. With many columns it scrolls in its own frame. */
 .applier-table-frame {
   overflow-x: auto;
@@ -285,10 +317,15 @@
 /* One heading for the roles that wait for the same thing. */
 .applier-table .applier-group th {
   max-width: none;
-  padding-block: 1.25rem 0.5rem;
+  padding-block: 1.75rem 0.625rem;
+  border-bottom: 1px solid var(--line);
   color: var(--ink);
   font-size: var(--text-base);
   font-weight: 700;
+}
+
+.applier-group:first-of-type th {
+  padding-top: 1rem;
 }
 
 .applier-group + tbody {
@@ -296,9 +333,16 @@
 }
 
 .applier-group-count {
-  margin-left: 0.25rem;
+  display: inline-block;
+  min-width: 1.5rem;
+  margin-left: 0.375rem;
+  padding: 0 0.375rem;
+  border-radius: var(--radius-s);
+  background: var(--surface-alt);
   color: var(--muted);
-  font-weight: 400;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: center;
 }
 
 .applier-fit {
@@ -538,8 +582,21 @@ p.applier-verdict {
   overflow-wrap: anywhere;
 }
 
-.applier-card h2 {
+.applier-card-group h2 {
+  font-size: var(--text-base);
+}
+
+.applier-card-group:not(:first-child) {
+  margin-top: 0.75rem;
+}
+
+.applier-card h3 {
   font-size: var(--text-read);
+}
+
+.applier-card-head p {
+  color: var(--muted);
+  font-size: var(--text-base);
 }
 
 .applier-card dl {
@@ -932,6 +989,17 @@ p.applier-verdict {
     position: absolute;
     top: 0;
     right: 0;
+  }
+
+  .applier-filter select {
+    flex: 1 1 10rem;
+    font-size: 1rem;
+  }
+
+  .applier-filter input {
+    flex: 1 1 100%;
+    max-width: none;
+    font-size: 1rem;
   }
 
   .applier-stage,
