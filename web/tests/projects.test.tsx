@@ -335,6 +335,56 @@ describe("chats by project in Work", () => {
     );
     expect(screen.getByRole("region", { name: "Projects" }).textContent).toContain("2 running");
   });
+
+  it("can retry the project list independently of sessions", () => {
+    const retry = vi.fn();
+    render(
+      <MemoryRouter>
+        <WorkSessionsList
+          sessions={{ sessions: [], providers: [], max_sessions: 3 }}
+          sessionsError={false}
+          onRetry={() => undefined}
+          onRetryProjects={retry}
+          titles={new Map()}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Projects" }));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it("filters to one kind of row, with its count", () => {
+    render(
+      <MemoryRouter>
+        <WorkSessionsList
+          onRetry={() => undefined}
+          sessions={{
+            sessions: [chat("a", inAlpha), chat("w", { status: "waiting" })],
+            providers: [],
+            max_sessions: 3,
+          }}
+          sessionsError={false}
+          titles={new Map()}
+          projects={PROJECTS}
+        />
+      </MemoryRouter>,
+    );
+    const headings = () =>
+      screen.queryAllByRole("heading", { level: 2 }).map((node) => node.textContent);
+    const show = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+    const total = 2 + PROJECTS.length;
+
+    expect(screen.getByRole("button", { name: `All ${total}` }).ariaPressed).toBe("true");
+    show("Active 2");
+    expect(headings()).toEqual(["Waiting for you", "Alpha"]);
+    show("Ended 0");
+    expect(headings()).toEqual([]);
+    expect(screen.getByText("No recent ended sessions.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "View history and transcripts" })).toBeTruthy();
+    show(`Projects ${PROJECTS.length}`);
+    expect(headings()).toEqual(["Projects"]);
+  });
 });
 
 describe("a project's page", () => {

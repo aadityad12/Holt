@@ -1,5 +1,6 @@
 import type { HistoryEntryDto } from "@holt/shared";
 import { useState } from "react";
+import { SearchIcon } from "./icons.js";
 import { LoadError } from "./LoadError.js";
 import { providerLabel } from "./session-status.js";
 
@@ -49,11 +50,15 @@ export function HistoryPage({
 }: HistoryPageProps) {
   const [openId, setOpenId] = useState<number | null>(null);
   const [search, setSearch] = useState("");
+  const [transcriptsOnly, setTranscriptsOnly] = useState(false);
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
-  const found = entries?.filter((entry) => {
-    const text = `${entry.title ?? ""} ${entry.key ?? ""} ${entry.outcome_note}`.toLowerCase();
+  const matches = entries?.filter((entry) => {
+    const text =
+      `${entry.title ?? ""} ${entry.key ?? ""} ${entry.outcome_note} ${providerLabel(entry.provider)}`.toLowerCase();
     return words.every((word) => text.includes(word));
   });
+  const withTranscript = matches?.filter((entry) => entry.transcript_available);
+  const found = transcriptsOnly ? withTranscript : matches;
 
   return (
     <section aria-labelledby="history-heading">
@@ -79,24 +84,55 @@ export function HistoryPage({
         </div>
       ) : (
         <>
-          <input
-            type="search"
-            className="text-field history-search"
-            aria-label="Search history"
-            placeholder="Search by title, repository or issue"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
+          <div className="history-tools">
+            <div className="history-search" role="search">
+              <SearchIcon />
+              <input
+                type="search"
+                aria-label="Search history"
+                placeholder="Title, issue or provider"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="history-filter"
+              aria-pressed={transcriptsOnly}
+              onClick={() => setTranscriptsOnly(!transcriptsOnly)}
+            >
+              With transcript <span>{withTranscript?.length}</span>
+            </button>
+          </div>
           {found?.length === 0 ? (
-            <p className="page-lead" role="status">
-              Nothing in your history matches “{search.trim()}”.
-            </p>
+            <div className="history-empty">
+              <p className="page-lead" role="status">
+                {words.length === 0
+                  ? "No entry in your history has a transcript."
+                  : `Nothing ${transcriptsOnly ? "with a transcript " : ""}matches “${search.trim()}”.`}
+              </p>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setSearch("");
+                  setTranscriptsOnly(false);
+                }}
+              >
+                {words.length === 0
+                  ? "Show all history"
+                  : transcriptsOnly
+                    ? "Clear search and filter"
+                    : "Clear search"}
+              </button>
+            </div>
           ) : null}
-          <ul className="history-list row-list">
+          <ul className="history-list row-list" hidden={found?.length === 0}>
             {found?.map((entry) => {
               const open = openId === entry.id;
+              const failed = entry.exit_code !== null && entry.exit_code !== 0;
               return (
-                <li key={entry.id} className="card history-item">
+                <li key={entry.id} className="card history-item" data-failed={failed || undefined}>
                   <div className="history-head">
                     <div>
                       <h2 className="feed-card-title">{entry.title ?? entry.key ?? "Chat"}</h2>
@@ -107,9 +143,12 @@ export function HistoryPage({
                       <p className="feed-meta">
                         <time dateTime={entry.created_at}>{formatWhen(entry.created_at)}</time> ·{" "}
                         {providerLabel(entry.provider)} · {formatDuration(entry.duration_seconds)}
-                        {entry.exit_code === null || entry.exit_code === 0
-                          ? ""
-                          : ` · ended with an error (code ${entry.exit_code})`}
+                        {failed ? (
+                          <span className="history-error">
+                            {" "}
+                            · ended with an error (code {entry.exit_code})
+                          </span>
+                        ) : null}
                         {entry.transcript_available ? "" : " · no transcript"}
                       </p>
                     </div>

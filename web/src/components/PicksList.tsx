@@ -7,7 +7,16 @@ import type {
   ScoutSummaryResponse,
   SessionsResponse,
 } from "@holt/shared";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -136,6 +145,31 @@ function timeEstimate(item: InboxItem): string | undefined {
 /** From this width a pick is read beside the list; under it, in its own row, or on a phone on a
  * page of its own. */
 const PANE_BESIDE = "(min-width: 1100px)";
+
+/** Moves from the focused title to another pick, across groups, and selects it. */
+function onPickKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const titles = Array.from(
+    event.currentTarget
+      .closest(".pick-column")
+      ?.querySelectorAll<HTMLButtonElement>(".pick-item-open") ?? [],
+  );
+  const at = titles.indexOf(event.currentTarget);
+  const to = {
+    ArrowUp: Math.max(at - 1, 0),
+    ArrowDown: Math.min(at + 1, titles.length - 1),
+    Home: 0,
+    End: titles.length - 1,
+  }[event.key];
+  if (to === undefined) return;
+  // At either end too, so that the page does not scroll away from the list.
+  event.preventDefault();
+  const next = titles[to];
+  if (next === undefined || next === event.currentTarget) return;
+  next.focus({ preventScroll: true });
+  next.click();
+  next.closest(".pick-item")?.scrollIntoView?.({ block: "nearest" });
+}
 
 /** What names a pick in the list, and in the address when it is the one being read. */
 function pickId(item: InboxItem): string {
@@ -864,6 +898,10 @@ function PickCard({
           className="pick-item-open"
           aria-current={selected}
           onClick={beside.onSelect}
+          // On a phone the pane covers the list, so there is nothing to step through.
+          {...(beside.onBack === undefined
+            ? { onKeyDown: onPickKeyDown, "aria-keyshortcuts": "ArrowUp ArrowDown Home End" }
+            : {})}
         >
           {headline}
         </button>
@@ -1072,7 +1110,14 @@ export function PicksList({
       ) : null}
       {wide || phone ? (
         <div className="pick-columns">
-          <div className="pick-column">{list}</div>
+          <div className="pick-column">
+            {wide && !phone && ids.length > 1 ? (
+              <p className="pick-keys">
+                <kbd>↑</kbd> <kbd>↓</kbd> <kbd>Home</kbd> <kbd>End</kbd> move between picks
+              </p>
+            ) : null}
+            {list}
+          </div>
           <div ref={setPane} className="pick-pane" hidden={chosen === undefined} />
         </div>
       ) : (

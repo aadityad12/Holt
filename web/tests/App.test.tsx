@@ -75,6 +75,26 @@ describe("App without Scout", () => {
     expect((await screen.findByText(/^Start a/)).textContent).toBe("Start a new chat.");
   });
 
+  it("lets the owner retry a failed session check without Scout", async () => {
+    const loadSessions = vi.fn(noSessions).mockRejectedValueOnce(new Error("offline"));
+    render(
+      <App
+        initialEntries={["/dashboard"]}
+        loadStatus={okStatus}
+        loadScout={async () => ({
+          ...(await okScout()),
+          generated_at: null,
+          not_connected: { missing, had_data: false },
+        })}
+        loadSessions={loadSessions}
+      />,
+    );
+    expect(await screen.findByText("Unable to load sessions.")).toBeTruthy();
+    expect(screen.queryByText(/Checking what's running/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/Nothing is running/)).toBeTruthy();
+  });
+
   it("says on the dashboard that the setting is gone, above the old feed", async () => {
     const loadScout = async () => ({
       ...(await okScout()),
@@ -523,6 +543,9 @@ describe("App shell layout, routing, and styles", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       requests.push(`${init?.method ?? "GET"} ${url}`);
+      if (url === "/api/sessions") {
+        return jsonResponse({ sessions: [], max_sessions: 3, providers: [] });
+      }
       if (url === "/api/run-again") return jsonResponse(body, status);
       if (url === "/api/status") return jsonResponse(await okStatus());
       if (url === "/api/scout") return jsonResponse(await okScout());

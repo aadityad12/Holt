@@ -5,13 +5,24 @@ import {
   type SessionDto,
   type SessionsResponse,
 } from "@holt/shared";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { canonicalItemKey } from "../pick-helpers.js";
 import { projectPagePath } from "../use-projects.js";
+import { ChevronRightIcon } from "./icons.js";
 import { LoadError } from "./LoadError.js";
 import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./SessionRow.js";
 
 const RECENT_ENDED_LIMIT = 5;
+
+type Filter = "all" | "active" | "ended" | "projects";
+
+const FILTERS: readonly { value: Filter; label: string }[] = [
+  { value: "all", label: "All" },
+  { value: "active", label: "Active" },
+  { value: "ended", label: "Ended" },
+  { value: "projects", label: "Projects" },
+];
 
 export interface WorkSessionsListProps {
   sessions: SessionsResponse | null;
@@ -20,6 +31,7 @@ export interface WorkSessionsListProps {
   titles: ReadonlyMap<string, string>;
   /** null while they are not known. */
   projects?: readonly ProjectDto[] | null;
+  onRetryProjects?: (() => void) | undefined;
   /** Whether there can be picks to start from. */
   picks?: boolean;
   onRetry: () => void;
@@ -72,9 +84,12 @@ export function WorkSessionsList({
   sessionsError,
   titles,
   projects = null,
+  onRetryProjects,
   picks = true,
   onRetry,
 }: WorkSessionsListProps) {
+  const [filter, setFilter] = useState<Filter>("all");
+
   if (sessions === null) {
     if (sessionsError) {
       return (
@@ -95,6 +110,24 @@ export function WorkSessionsList({
   const groups = byProject(active.filter((session) => !needsOwner(session.status)));
   const ended = sessions.sessions.filter((session) => !isActiveSessionStatus(session.status));
   const recentEnded = ended.slice(0, RECENT_ENDED_LIMIT);
+  const showActive = filter === "all" || filter === "active";
+  const showEnded = filter === "all" || filter === "ended";
+  const showProjects = filter === "all" || filter === "projects";
+  // Count only rows available in each view.
+  const counts: Record<Filter, number | null> = {
+    all: active.length + recentEnded.length + (projects?.length ?? 0),
+    active: active.length,
+    ended: recentEnded.length,
+    projects: projects?.length ?? null,
+  };
+
+  const historyLink = (
+    <p className="work-sessions-history">
+      <Link to="/history" className="feed-link">
+        View history and transcripts
+      </Link>
+    </p>
+  );
 
   return (
     <div className="work-sessions">
@@ -104,7 +137,27 @@ export function WorkSessionsList({
         </div>
       ) : null}
 
-      {active.length === 0 && recentEnded.length === 0 ? (
+      <div className="work-filters" role="group" aria-label="Work views">
+        {FILTERS.map(({ value, label }) => (
+          <button
+            key={value}
+            type="button"
+            className="work-filter"
+            aria-pressed={filter === value}
+            onClick={() => setFilter(value)}
+          >
+            {label}
+            {counts[value] === null ? null : (
+              <>
+                {" "}
+                <span className="work-filter-count">{counts[value]}</span>
+              </>
+            )}
+          </button>
+        ))}
+      </div>
+
+      {filter === "all" && active.length === 0 && recentEnded.length === 0 ? (
         <div className="card">
           <h2>No sessions yet</h2>
           <p className="page-lead">
@@ -118,7 +171,7 @@ export function WorkSessionsList({
             .
           </p>
         </div>
-      ) : active.length === 0 ? (
+      ) : showActive && active.length === 0 ? (
         <div className="card">
           <p className="page-lead work-sessions-empty">
             No active sessions right now. Start a <Link to="/new">new chat</Link>.
@@ -126,7 +179,7 @@ export function WorkSessionsList({
         </div>
       ) : null}
 
-      {waiting.length > 0 ? (
+      {showActive && waiting.length > 0 ? (
         <section className="feed-section" aria-labelledby="work-waiting-heading">
           <h2 id="work-waiting-heading" className="feed-section-title">
             Waiting for you
@@ -135,7 +188,7 @@ export function WorkSessionsList({
         </section>
       ) : null}
 
-      {groups.map(({ project, sessions: running }) => {
+      {(showActive ? groups : []).map(({ project, sessions: running }) => {
         const heading = `work-project-${project?.id ?? "none"}`;
         return (
           <section key={heading} className="feed-section" aria-labelledby={heading}>
@@ -147,7 +200,10 @@ export function WorkSessionsList({
                   "No project"
                 )
               ) : (
-                <Link to={projectPagePath(project.id)}>{project.name}</Link>
+                <Link to={projectPagePath(project.id)}>
+                  {project.name}
+                  <ChevronRightIcon />
+                </Link>
               )}
             </h2>
             <SessionRows sessions={running} titles={titles} showProject={false} />
@@ -155,21 +211,22 @@ export function WorkSessionsList({
         );
       })}
 
-      {recentEnded.length > 0 ? (
+      {showEnded && recentEnded.length > 0 ? (
         <section className="feed-section" aria-labelledby="work-ended-heading">
           <h2 id="work-ended-heading" className="feed-section-title">
             Recent ended sessions
           </h2>
           <SessionRows sessions={recentEnded} titles={titles} showProject />
-          <p className="work-sessions-history">
-            <Link to="/history" className="feed-link">
-              View history and transcripts
-            </Link>
-          </p>
+          {historyLink}
         </section>
+      ) : filter === "ended" ? (
+        <div className="card">
+          <p className="page-lead work-sessions-empty">No recent ended sessions.</p>
+          {historyLink}
+        </div>
       ) : null}
 
-      {projects !== null && projects.length > 0 ? (
+      {showProjects && projects !== null && projects.length > 0 ? (
         <section className="feed-section" aria-labelledby="work-projects-heading">
           <h2 id="work-projects-heading" className="feed-section-title">
             Projects
@@ -199,6 +256,20 @@ export function WorkSessionsList({
             })}
           </div>
         </section>
+      ) : showProjects && onRetryProjects ? (
+        <LoadError message="Unable to load projects." onRetry={onRetryProjects} />
+      ) : filter === "projects" ? (
+        <div className="card">
+          <p className="page-lead work-sessions-empty">
+            {projects === null ? (
+              "Loading projects…"
+            ) : (
+              <>
+                No projects yet. Add one when you start a <Link to="/new">new chat</Link>.
+              </>
+            )}
+          </p>
+        </div>
       ) : null}
     </div>
   );

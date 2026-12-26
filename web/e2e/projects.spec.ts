@@ -159,6 +159,24 @@ async function expectNoHorizontalScroll(page: Page) {
   );
 }
 
+test("Work and Dashboard keep waiting sessions accessible at 360px", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockProjects(page, false);
+  await page.goto("/dashboard");
+  const working = page.getByRole("region", { name: /Working now/ });
+  await working.getByRole("button", { name: /Working now/ }).click();
+  await expect(working.getByRole("link", { name: /Choose a test runner/ })).toBeVisible();
+  await expect(working.getByRole("link", { name: /Update the search docs/ })).toBeHidden();
+  await working.getByRole("link", { name: "Open Work" }).click();
+  await page.getByRole("button", { name: "Projects 2" }).click();
+  await expect(page.getByRole("link", { name: "Garden notes" })).toBeVisible();
+  await page.getByRole("button", { name: "Ended 1" }).click();
+  await expect(page.getByRole("link", { name: "View history and transcripts" })).toBeVisible();
+  await page.getByRole("button", { name: "Active 3" }).click();
+  await expect(page.getByRole("heading", { name: "Waiting for you" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+});
+
 test("works through a project with hostile names by keyboard at 390px", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const posted = await mockProjects(page, true);

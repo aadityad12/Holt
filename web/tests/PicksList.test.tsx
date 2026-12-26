@@ -1221,6 +1221,52 @@ describe("PicksList on a wide screen", () => {
     expect(open("First pick").getAttribute("aria-current")).toBe("true");
   });
 
+  it("steps through the picks of every group with the arrows, Home and End", () => {
+    const scrolled: Element[] = [];
+    HTMLElement.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this);
+    };
+    renderPicks({
+      scout: makeScout(items, {
+        inbox: [
+          { id: "ready", label: "Ready", items: [items[0]!] },
+          { id: "pairing", label: "Pairing", items: [items[1]!] },
+        ],
+      }),
+    });
+    const press = (name: string, key: string) => fireEvent.keyDown(open(name), { key });
+    const reads = (name: string) => {
+      expect(open(name).getAttribute("aria-current")).toBe("true");
+      expect(document.activeElement).toBe(open(name));
+      expect(within(pane()).getByRole("heading", { level: 2 }).textContent).toBe(name);
+    };
+    open("First pick").focus();
+
+    for (const [from, key, to] of [
+      ["First pick", "ArrowDown", "Second pick"],
+      ["Second pick", "ArrowUp", "First pick"],
+      ["First pick", "End", "Second pick"],
+      ["Second pick", "Home", "First pick"],
+    ] as const) {
+      expect(press(from, key)).toBe(false);
+      reads(to);
+      expect(scrolled.at(-1)).toBe(open(to).closest(".pick-item"));
+    }
+
+    // Held at the end of the list, without scrolling the page.
+    expect(press("First pick", "ArrowUp")).toBe(false);
+    reads("First pick");
+    // Keys that mean something else are left alone, as are keys outside the titles.
+    expect(fireEvent.keyDown(open("First pick"), { key: "ArrowDown", altKey: true })).toBe(true);
+    expect(press("First pick", "j")).toBe(true);
+    expect(
+      fireEvent.keyDown(within(pane()).getByRole("button", { name: "Skip" }), { key: "End" }),
+    ).toBe(true);
+    reads("First pick");
+    expect(screen.getByText(/move between picks/)).toBeTruthy();
+    delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
+  });
+
   it("puts sending first for a finished draft", () => {
     renderPicks({
       items: [item({ key: "o/r#1", slug: "o__r__1", status: "ready", headline: "A pick" })],
@@ -1324,6 +1370,13 @@ describe("PicksList on a phone", () => {
     expect(direct.state.location.pathname).toBe("/picks");
     await act(() => direct.navigate(-1));
     expect(direct.state.location.pathname).toBe("/dashboard");
+  });
+
+  it("leaves the arrow keys to the page", () => {
+    const router = at(["/picks"]);
+    expect(fireEvent.keyDown(open("First pick"), { key: "ArrowDown" })).toBe(true);
+    expect(router.state.location.hash).toBe("");
+    expect(screen.queryByText(/move between picks/)).toBeNull();
   });
 
   it("keeps the terminal out of the row of what one decides", () => {
