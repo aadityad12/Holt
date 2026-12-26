@@ -102,6 +102,12 @@ type Shown = ConnectionStatus | "connecting";
 const FOLLOW_PX = 80;
 const INPUT_MAX_PX = 160;
 
+/** As tall as its words, up to a few lines. */
+function fitInput(element: HTMLTextAreaElement): void {
+  element.style.height = "auto";
+  element.style.height = `${Math.min(element.scrollHeight, INPUT_MAX_PX)}px`;
+}
+
 const textBytes = (text: string): number => new TextEncoder().encode(text).length;
 
 /** Put in the composer by a tap, to be read or changed before it is sent. */
@@ -632,11 +638,32 @@ export function ChatView({
 
   // The composer grows with what is typed, up to a few lines.
   useEffect(() => {
-    const element = input.current;
-    if (element === null) return;
-    element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, INPUT_MAX_PX)}px`;
+    if (input.current !== null) fitInput(input.current);
   }, [draft]);
+
+  // And again when its width changes, as the words then wrap elsewhere. A ref, as the box comes
+  // and goes. Only a new width counts: the height set here is a change of size too.
+  const watchInput = useCallback((element: HTMLTextAreaElement | null) => {
+    input.current = element;
+    if (element === null || typeof ResizeObserver === "undefined") return undefined;
+    let width = element.clientWidth;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      // In the next frame, so that the observer's own delivery changes no size.
+      frame = requestAnimationFrame(() => {
+        if (element.clientWidth === width) return;
+        fitInput(element);
+        width = element.clientWidth;
+      });
+    });
+    observer.observe(element);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      input.current = null;
+    };
+  }, []);
 
   const blocks = useMemo(() => toBlocks(toItems(events)), [events]);
   const modelState = liveModelState ?? initialModelState;
@@ -944,7 +971,7 @@ export function ChatView({
                 onRemove={attachments.remove}
               />
               <textarea
-                ref={input}
+                ref={watchInput}
                 className="chat-input"
                 aria-label="Message"
                 rows={1}

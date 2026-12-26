@@ -12,12 +12,13 @@ import type {
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
-import { useBackCloses } from "../phone.js";
+import { PHONE, useBackCloses } from "../phone.js";
 import { CheckIcon, ChevronDownIcon } from "./icons.js";
 
 const EFFORT_LABELS: Readonly<Record<ChatEffort, string>> = {
@@ -62,6 +63,37 @@ export function formatModelLabel(
   return modelId;
 }
 
+/** The space between a list and its button, and between a list and the window's edge. */
+const GAP = 8;
+
+/**
+ * Puts an open list wholly inside the window: on the asked side of its button if it fits there,
+ * else on the side with more room, no taller than that room. A phone's sheet is left to the CSS.
+ */
+function place(popover: HTMLElement, trigger: HTMLElement, placement: "up" | "down"): void {
+  const scrolled = popover.scrollTop;
+  popover.removeAttribute("style");
+  if (typeof window.matchMedia === "function" && window.matchMedia(PHONE).matches) return;
+  const { clientWidth, clientHeight } = document.documentElement;
+  const button = trigger.getBoundingClientRect();
+  const own = popover.getBoundingClientRect();
+  // What the offsets are measured from: the control, or the composer's bar where it is static.
+  const base = (popover.offsetParent ?? popover.parentElement!).getBoundingClientRect();
+  const above = button.top - 2 * GAP;
+  const below = clientHeight - button.bottom - 2 * GAP;
+  const [preferred, other] = placement === "up" ? [above, below] : [below, above];
+  const flip = own.height > preferred && other > preferred;
+  const up = (placement === "up") !== flip;
+  const left = Math.max(GAP, Math.min(own.left, clientWidth - own.width - GAP));
+  Object.assign(popover.style, {
+    top: up ? "auto" : `${button.bottom + GAP - base.top}px`,
+    bottom: up ? `${base.bottom - button.top + GAP}px` : "auto",
+    left: `${left - base.left}px`,
+    maxHeight: `${Math.max(0, Math.min(own.height, up ? above : below))}px`,
+  });
+  popover.scrollTop = scrolled;
+}
+
 /** A button and the list it opens. Arrow keys move in the list, Escape closes it. */
 export function Menu({
   label,
@@ -88,9 +120,20 @@ export function Menu({
   const control = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
+  const popover = useRef<HTMLDivElement | null>(null);
   const latest = useRef(onOpen);
   latest.current = onOpen;
   useBackCloses(open, () => onOpen(false));
+
+  // Before the focus below, which would scroll the window to a list outside it. After each
+  // render, since the list may have grown.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const fit = () => place(popover.current!, trigger.current!, placement);
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -148,7 +191,12 @@ export function Menu({
       {open ? (
         <>
           <div className="model-picker-backdrop" aria-hidden="true" onClick={close} />
-          <div className="model-picker-popover" data-placement={placement} onKeyDown={onKeyDown}>
+          <div
+            ref={popover}
+            className="model-picker-popover"
+            data-placement={placement}
+            onKeyDown={onKeyDown}
+          >
             <p className="model-picker-title">{listLabel}</p>
             <div
               ref={panel}

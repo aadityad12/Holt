@@ -885,13 +885,19 @@ a.chat-key:hover {
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-l);
   background: var(--surface);
-  box-shadow: 0 2px 8px rgb(15 40 40 / 6%);
+  /* A lit top edge and two shadows lift it off the page, in the dark theme too. */
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 1px 2px rgb(0 0 0 / 14%),
+    0 8px 22px -10px rgb(0 0 0 / 22%);
   color: var(--ink);
 }
 
 .chat-composer-box:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 8px 22px -10px rgb(0 0 0 / 22%);
 }
 
 .chat-composer-box[data-drag-over="true"] {
@@ -900,22 +906,34 @@ a.chat-key:hover {
   background: var(--accent-bg);
 }
 
-/* With a mouse the controls have an edge; on a phone they keep their own shapes, below. */
+/* With a mouse the controls are quiet until pointed at; only Full access keeps an edge. On a
+   phone they keep their own shapes, below. */
 @media (min-width: 641px) {
   .chat-composer-box .chat-attach-btn,
   .chat-composer-box .model-picker-trigger {
-    border: 1px solid var(--line);
+    border: 1px solid transparent;
     color: var(--ink);
   }
 
+  .chat-composer-box .chat-attach-btn {
+    background: transparent;
+  }
+
   .chat-composer-box .chat-attach-btn:hover:not(:disabled),
-  .chat-composer-box .model-picker-trigger:hover:not(:disabled) {
-    border-color: var(--line-strong);
+  .chat-composer-box .model-picker-trigger:hover:not(:disabled),
+  .chat-composer-box .model-picker-trigger[aria-expanded="true"] {
+    background: var(--surface-alt);
   }
 
   .chat-composer-box .permission-picker[data-level="full"] .model-picker-trigger {
     border-color: var(--full);
+    background: var(--full-bg);
     color: var(--full);
+  }
+
+  .chat-composer-box .chat-composer-bar,
+  .chat-composer-box .model-picker {
+    gap: 0.5rem;
   }
 }
 
@@ -1348,6 +1366,7 @@ a.chat-key:hover {
   width: min(19rem, calc(100vw - 2rem));
   max-height: min(24rem, 60vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0.375rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-m);
@@ -1878,7 +1897,8 @@ a.chat-key:hover {
   }
 
   /* When there is no room for all, the name of the model is cut. */
-  .chat-composer .model-picker-control:last-child:not(:first-child) {
+  .chat-composer .model-picker-control:last-child:not(:first-child),
+  .new-chat-composer .model-picker-control:last-child:not(:first-child) {
     flex: none;
   }
 
@@ -1887,22 +1907,28 @@ a.chat-key:hover {
   }
 
   /* Without their arrows all three fit whole at 360 px. A fill says that they can be pressed. */
-  .chat-composer .model-picker {
+  .chat-composer .model-picker,
+  .new-chat-composer .model-picker {
     gap: 0;
   }
 
-  .chat-composer .model-picker-trigger {
+  .chat-composer .model-picker-trigger,
+  .new-chat-composer .model-picker-trigger {
+    min-width: 2.75rem;
+    justify-content: center;
     padding: 0 0.5rem;
     border: solid transparent;
     border-width: 0.375rem 0.1875rem;
     background: var(--surface-alt) padding-box;
   }
 
-  .chat-composer .permission-picker[data-level="full"] .model-picker-trigger {
+  .chat-composer .permission-picker[data-level="full"] .model-picker-trigger,
+  .new-chat-composer .permission-picker[data-level="full"] .model-picker-trigger {
     background: var(--full-bg) padding-box;
   }
 
-  .chat-composer .model-picker-trigger > .icon:last-child {
+  .chat-composer .model-picker-trigger > .icon:last-child,
+  .new-chat-composer .model-picker-trigger > .icon:last-child {
     display: none;
   }
 
@@ -1913,24 +1939,8 @@ a.chat-key:hover {
     bottom: calc(100% + 0.5rem);
   }
 
-  .new-chat-composer .chat-composer-bar {
-    flex-wrap: wrap;
-    row-gap: 0;
-  }
-
-  .new-chat-composer .model-picker {
-    order: -2;
-    max-width: calc(100% - 7.5rem);
-  }
-
-  .new-chat-composer .permission-picker {
-    order: -2;
-  }
-
-  .new-chat-composer .chat-composer-bar::before {
-    content: "";
-    order: -1;
-    flex-basis: 100%;
+  .new-chat-composer {
+    padding: 0.625rem 0.375rem 0.375rem;
   }
 
   .chat-briefing {
@@ -2051,6 +2061,56 @@ a.chat-key:hover {
   margin-inline-start: auto;
 }
 
+/* Too narrow for one line, on a phone or beside the rail: the model and its effort have the
+   first, the file, the permission and Send the second. */
+@media (max-width: 799px) {
+  .new-chat-composer .chat-composer-bar {
+    position: relative;
+    flex-wrap: wrap;
+    row-gap: 0.125rem;
+  }
+
+  .new-chat-composer .model-picker {
+    order: -1;
+    flex: 1 0 100%;
+  }
+}
+
+/* A chat beside the rail has the same two lines. On a phone it has its own, above. */
+@media (min-width: 641px) and (max-width: 799px) {
+  .chat-composer .chat-composer-bar {
+    position: relative;
+    flex-wrap: wrap;
+  }
+
+  .chat-composer .model-picker {
+    order: -1;
+    flex: 1 0 100%;
+  }
+
+  /* The lists open from the edge of the box, so that none runs off the screen. */
+  .chat-composer-box .model-picker-control {
+    position: static;
+  }
+}
+
+@media (max-width: 799px), (pointer: coarse) {
+  .chat-composer-box .chat-attach-btn,
+  .chat-composer-box .chat-round {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .chat-composer-box .model-picker-trigger {
+    min-width: 2.75rem;
+    height: 2.75rem;
+  }
+
+  .new-chat-send {
+    min-height: 2.75rem;
+  }
+}
+
 .new-chat-keys {
   margin: 0.375rem 0 0;
   color: var(--muted);
@@ -2089,6 +2149,37 @@ a.chat-key:hover {
   .new-chat .project-choice-line {
     justify-content: flex-end;
   }
+
+  .new-chat .project-choice-line .text-field {
+    width: auto;
+    min-width: 11rem;
+    max-width: min(18rem, 100%);
+  }
+}
+
+/* The project is a detail beside the heading, not a second one. */
+.new-chat .project-choice-line {
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.new-chat .project-choice-line label {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+/* Smaller only with a mouse: under 16px a phone zooms, and a finger needs the height. */
+@media (min-width: 800px) and (pointer: fine) {
+  .new-chat .project-choice-line {
+    min-height: 2.75rem;
+  }
+
+  .new-chat .project-choice-line .text-field {
+    min-height: 2.25rem;
+    padding-block: 0.25rem;
+    font-size: var(--text-sm);
+  }
 }
 
 .new-chat .load-error {
@@ -2125,7 +2216,8 @@ a.chat-key:hover {
     flex-direction: column;
   }
 
-  .new-chat > form {
+  /* The heading stays with the form, at the bottom. */
+  .new-chat > .page-title {
     margin-top: auto;
   }
 

@@ -4,7 +4,7 @@ import { useLocation, useNavigate, type To } from "react-router-dom";
 import { useMediaQuery } from "./use-media-query.js";
 
 /** The width of the phone rules in the stylesheets. */
-const PHONE = "(max-width: 640px)";
+export const PHONE = "(max-width: 640px)";
 /** Less than any keyboard, and more than an address bar that comes and goes. */
 const KEYBOARD_PX = 150;
 
