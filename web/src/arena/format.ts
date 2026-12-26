@@ -5,6 +5,7 @@ import type {
   ArenaRunDto,
   ArenaSetupKeyDto,
   ArenaTaskSummaryDto,
+  ChatEffort,
   ChatProviderModelsDto,
 } from "@holt/shared";
 import { formatEffortLabel, formatModelLabel } from "../components/ModelPicker.js";
@@ -90,23 +91,41 @@ export function setupNames(
   );
 }
 
+/** "Opus 5.5, high effort": what a setup is called when the owner gives it no name. */
+export function autoSetupName(model: string, effort: ChatEffort | null | undefined): string {
+  return effort === null || effort === undefined
+    ? model
+    : `${model}, ${formatEffortLabel(effort).toLowerCase()} effort`;
+}
+
+const modelName = (recipe: ArenaRecipeDto, providers: Catalog["providers"]): string =>
+  formatModelLabel(recipe.model, providers) ?? recipe.model;
+
+const helpers = ({ helper_agents: { length } }: ArenaRecipeDto): string[] =>
+  length > 0 ? [plural(length, "helper")] : [];
+
 /** "Opus 5.5 · High effort · 1 helper" */
 export function describeRecipe(recipe: ArenaRecipeDto, providers: Catalog["providers"]): string {
-  const model = formatModelLabel(recipe.model, providers) ?? recipe.model;
   const effort = formatEffortLabel(recipe.effort);
   return [
-    model,
+    modelName(recipe, providers),
     recipe.effort === null || recipe.effort === undefined ? effort : `${effort} effort`,
-    ...(recipe.helper_agents.length > 0 ? [plural(recipe.helper_agents.length, "helper")] : []),
+    ...helpers(recipe),
   ].join(" · ");
 }
 
-/** The model behind a setup, when that version of it is the one in the catalog. */
+/**
+ * What a result says under a setup's name, when that version of it is in the catalog. A name
+ * Holt made from the model and effort already says both, so only the rest is left.
+ */
 export function setupModel(setup: ArenaSetupKeyDto, catalog: Catalog): string | undefined {
   const recipe = catalog.recipes?.find(
     (entry) => entry.id === setup.recipe_id && entry.version === setup.recipe_version,
   );
-  return recipe === undefined ? undefined : describeRecipe(recipe, catalog.providers);
+  if (recipe === undefined) return undefined;
+  const auto = autoSetupName(modelName(recipe, catalog.providers), recipe.effort);
+  if (recipe.name !== auto) return describeRecipe(recipe, catalog.providers);
+  return helpers(recipe)[0];
 }
 
 const lookup = (table: Readonly<Record<string, string>>, code: string): string | undefined =>

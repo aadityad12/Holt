@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ArenaPage } from "../src/arena/ArenaPage.js";
 import { ARENA_POLL_MS } from "../src/arena/common.js";
+import { setupModel } from "../src/arena/format.js";
 import { verdictOf } from "../src/arena/verdict.js";
 import {
   ESTIMATE,
@@ -15,6 +16,7 @@ import {
   match,
   matchId,
   MODELS,
+  recipe,
   RECIPES,
   results,
   run,
@@ -195,6 +197,50 @@ describe("Arena overview", () => {
     server.set("GET /api/arena/matches", { matches: [] });
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "No matches yet" })).toBeTruthy();
+  });
+});
+
+describe("Arena result labels", () => {
+  const said = (name: string, over: Parameters<typeof recipe>[2] = {}) =>
+    setupModel(
+      { recipe_id: "a", recipe_version: 1 },
+      { tasks: TASKS, recipes: [recipe("a", name, over)], providers: MODELS.providers },
+    );
+
+  it("does not repeat what an automatic name already says", () => {
+    expect(said("Opus 5.5, high effort")).toBeUndefined();
+    expect(said("Opus 5.5", { effort: null })).toBeUndefined();
+    expect(said("Opus 5.5, high effort", { helper_agents: [{ name: "c", model: "haiku" }] })).toBe(
+      "1 helper",
+    );
+  });
+
+  it("keeps the model and effort under any other name", () => {
+    expect(said("Opus on its own")).toBe("Opus 5.5 · High effort");
+    expect(said("Opus 5.5, high effort", { effort: "low" })).toBe("Opus 5.5 · Low effort");
+    expect(said("Opus 5.5")).toBe("Opus 5.5 · High effort");
+  });
+});
+
+describe("Arena chart", () => {
+  it("draws values as bars with their ranges, and an unknown one as empty", async () => {
+    const cost = setupResult("c", "Codex", 32, 16);
+    cost.cost_usd = { ...cost.cost_usd, n: 0, mean: null, median: null, iqr: null };
+    serve({
+      ...matches(FINISHED),
+      "GET /api/arena/results": results([setupResult("opus-high", "Opus", 32, 30), cost]),
+    });
+    open("/arena");
+    const chart = await screen.findByRole("region", { name: "Results chart" });
+    const bars = () => within(chart).getAllByRole("listitem");
+    expect(chart.querySelector("circle")).toBeNull();
+    expect(bars()[1]!.querySelector(".arena-fill")?.getAttribute("width")).toBe("50%");
+    expect(bars()[1]!.querySelector(".arena-range")).toBeTruthy();
+
+    fireEvent.click(within(chart).getByRole("button", { name: "Cost" }));
+    expect(bars()[1]!.textContent).toContain("Unknown");
+    expect(bars()[1]!.querySelector(".arena-track--unknown")).toBeTruthy();
+    expect(bars()[1]!.querySelector(".arena-fill")).toBeNull();
   });
 });
 

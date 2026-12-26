@@ -126,7 +126,7 @@ dd .arena-note,
   padding-left: 1.25rem;
 }
 
-/* The chart: a setup's value as a dot on a line from nothing to the most. */
+/* The chart: a setup's value as a bar from nothing towards the most. Nothing in it moves. */
 .arena-chart {
   margin-top: 1.25rem;
 }
@@ -216,27 +216,34 @@ dd .arena-note,
 }
 
 .arena-track {
-  stroke: var(--line);
+  fill: var(--surface-alt);
+}
+
+/* No value: an empty outline, so it does not read as 0. */
+.arena-track--unknown {
+  fill: none;
+  stroke: var(--muted);
+  stroke-dasharray: 3 3;
+}
+
+.arena-fill {
+  fill: var(--accent);
+  fill-opacity: 0.45;
+}
+
+/* No margin of error yet. */
+.arena-fill--unsure {
+  fill-opacity: 0.2;
+}
+
+.arena-end {
+  stroke: var(--accent);
   stroke-width: 2;
 }
 
 .arena-range {
-  stroke: var(--accent);
-  stroke-width: 6;
-  stroke-linecap: round;
-  opacity: 0.4;
-}
-
-.arena-dot {
-  fill: var(--accent);
-  stroke: var(--surface);
-  stroke-width: 2;
-}
-
-/* No margin of error yet. */
-.arena-dot--unsure {
-  fill: var(--surface);
-  stroke: var(--accent);
+  stroke: var(--ink);
+  stroke-width: 1.5;
 }
 
 .arena-scale {
