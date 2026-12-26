@@ -38,6 +38,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { relativeTime } from "../relative-time.js";
+import { CloseIcon, SearchIcon } from "./icons.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
 
@@ -94,6 +95,13 @@ function summaryFailureMessage(item: InboxEntry): string {
     : SUMMARY_ERROR_LABELS.provider;
 }
 
+/** `query` is already trimmed and lower-cased. */
+function matchesSearch(item: InboxEntry, query: string): boolean {
+  return [displayTitle(item), item.text, item.note, item.url, item.summary_text].some(
+    (field) => field?.toLowerCase().includes(query) === true,
+  );
+}
+
 export interface InboxPageProps {
   applierEnabled?: boolean;
   onUnauthorized: () => void;
@@ -119,7 +127,11 @@ export function InboxPage({
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [rowErrors, setRowErrors] = useState<Readonly<Record<string, string>>>({});
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const textRef = useRef<HTMLTextAreaElement | null>(null);
+  const searchRef = useRef<HTMLInputElement | null>(null);
+  const searchToggleRef = useRef<HTMLButtonElement | null>(null);
   const onCountChangeRef = useRef(onCountChange);
   onCountChangeRef.current = onCountChange;
 
@@ -242,6 +254,8 @@ export function InboxPage({
       setText("");
       setNote("");
       setTab("new");
+      setQuery("");
+      setSearchOpen(false);
     } catch (failure: unknown) {
       if (failure instanceof UnauthorizedError) {
         onUnauthorized();
@@ -339,23 +353,93 @@ export function InboxPage({
     });
   };
 
-  const visibleItems = useMemo(
-    () => (items ?? []).filter((item) => item.status === tab),
-    [items, tab],
+  useEffect(() => {
+    if (searchOpen) searchRef.current?.focus();
+  }, [searchOpen]);
+
+  const closeSearch = () => {
+    setQuery("");
+    setSearchOpen(false);
+    searchToggleRef.current?.focus();
+  };
+
+  const needle = query.trim().toLowerCase();
+  const searching = needle !== "" && items !== null;
+  const matchingItems = useMemo(
+    () =>
+      needle === "" ? (items ?? []) : (items ?? []).filter((item) => matchesSearch(item, needle)),
+    [items, needle],
   );
+  const visibleItems = matchingItems.filter((item) => item.status === tab);
+  // While searching, the tabs count matches; the navigation badge keeps the real count.
+  const tabCounts = { ...counts };
+  if (searching) {
+    for (const entry of TABS) {
+      tabCounts[entry.id] = matchingItems.filter((item) => item.status === entry.id).length;
+    }
+  }
   const activeTabInfo = TABS.find((entry) => entry.id === tab) ?? TABS[0]!;
   const canSave = !saving && text.trim() !== "";
 
   return (
     <section aria-labelledby="inbox-heading" className="inbox-page">
-      <h1 id="inbox-heading" className="page-title">
-        Inbox
-      </h1>
+      <div className="inbox-head">
+        <h1 id="inbox-heading" className="page-title">
+          Inbox
+        </h1>
+        <button
+          ref={searchToggleRef}
+          type="button"
+          className="btn-quiet inbox-search-toggle"
+          aria-label="Search Inbox"
+          aria-expanded={searchOpen}
+          aria-controls={searchOpen ? "inbox-search" : undefined}
+          onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+        >
+          <SearchIcon />
+        </button>
+      </div>
 
-      <form
-        className="chat-composer-box inbox-capture"
-        onSubmit={(event) => void handleSave(event)}
-      >
+      {searchOpen ? (
+        <div id="inbox-search" className="inbox-search" role="search">
+          <input
+            ref={searchRef}
+            type="search"
+            className="inbox-search-input"
+            aria-label="Search Inbox in all tabs"
+            placeholder="Search all tabs"
+            autoComplete="off"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                closeSearch();
+              }
+            }}
+          />
+          {query !== "" ? (
+            <button
+              type="button"
+              className="btn-quiet inbox-search-clear"
+              aria-label="Clear search"
+              onClick={() => {
+                setQuery("");
+                searchRef.current?.focus();
+              }}
+            >
+              <CloseIcon />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      <p className="visually-hidden" role="status">
+        {searching
+          ? `${matchingItems.length} ${matchingItems.length === 1 ? "match" : "matches"} in all tabs`
+          : ""}
+      </p>
+
+      <form className="inbox-capture" onSubmit={(event) => void handleSave(event)}>
         <label className="visually-hidden" htmlFor="inbox-text">
           Text or link
         </label>
@@ -403,7 +487,7 @@ export function InboxPage({
 
       <div className="page-tabs" role="tablist" aria-label="Inbox views">
         {TABS.map((entry) => {
-          const count = counts[entry.id];
+          const count = tabCounts[entry.id];
           return (
             <button
               key={entry.id}
@@ -414,7 +498,7 @@ export function InboxPage({
               onClick={() => setTab(entry.id)}
             >
               {entry.label}
-              {count > 0 ? <span className="inbox-tab-count"> {count}</span> : null}
+              {count > 0 || searching ? <span className="inbox-tab-count"> {count}</span> : null}
             </button>
           );
         })}
@@ -432,7 +516,13 @@ export function InboxPage({
         ) : null
       ) : visibleItems.length === 0 ? (
         <div className="card feed-empty">
-          <p className="feed-empty-text">{activeTabInfo.empty}</p>
+          <p className="feed-empty-text">
+            {!searching
+              ? activeTabInfo.empty
+              : matchingItems.length === 0
+                ? "No saved items match your search."
+                : `No matches in ${activeTabInfo.label}. Try a tab with matches.`}
+          </p>
         </div>
       ) : (
         <div className="row-list">
