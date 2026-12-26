@@ -23,6 +23,7 @@ import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft } from "../new-chat-draft.js";
+import { useMediaQuery } from "../use-media-query.js";
 import { useProjects } from "../use-projects.js";
 import { LoadError } from "./LoadError.js";
 
@@ -75,6 +76,8 @@ export function NewChatPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
+  // As `isSendKey`: by touch, Enter is a new line.
+  const touch = useMediaQuery("(pointer: coarse)");
   const request = useRef<{ id: string; key: string } | null>(null);
   const navigate = useNavigate();
   const [search] = useSearchParams();
@@ -246,6 +249,7 @@ export function NewChatPage({
             className="chat-input"
             placeholder="Ask a question or describe some work"
             rows={3}
+            aria-describedby={touch ? undefined : "new-chat-keys"}
             value={message}
             readOnly={busy}
             onChange={(event) => {
@@ -290,6 +294,11 @@ export function NewChatPage({
             </button>
           </div>
         </div>
+        {touch ? null : (
+          <p id="new-chat-keys" className="new-chat-keys">
+            Enter to send · Shift+Enter for a new line
+          </p>
+        )}
         {project?.repo != null && startsAt === "read" && permission === "read" ? (
           <p className="field-hint">
             {project.repo} is not known to be your own repository, so its chats start at Read only.

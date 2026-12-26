@@ -1,5 +1,4 @@
-/* Colours, type and shape of the whole app. Water is where the owner speaks, stone is around
-   what is read, and amber is for what waits for the owner or needs care. */
+/* Shared colours, type and shape for light and dark themes. */
 
 /* Atkinson Hyperlegible Next and Mono, under the licence in fonts/OFL.txt. */
 @font-face {
@@ -65,7 +64,6 @@
   /* Full access of a chat, and nothing else. */
   --full: #a8370a;
   --full-bg: #ffe9dc;
-  --pool: #0f3d46;
   --shadow: 0 12px 32px rgb(15 40 40 / 18%);
 
   --font: "Atkinson Next", system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -108,7 +106,6 @@
     --red-bg: #3a201d;
     --full: #ff9f6b;
     --full-bg: #3a1d10;
-    --pool: #1c4a53;
     --shadow: 0 12px 32px rgb(0 0 0 / 45%);
 
     color-scheme: dark;
@@ -134,28 +131,7 @@
   --red-bg: #3a201d;
   --full: #ff9f6b;
   --full-bg: #3a1d10;
-  --pool: #1c4a53;
   --shadow: 0 12px 32px rgb(0 0 0 / 45%);
 
   color-scheme: dark;
-}
-
-/* The composer is water in both themes: a dark field with light words. Whatever is inside it, its
-   menus too, takes its colours from here. */
-.chat-composer-box {
-  --surface: var(--pool);
-  --surface-alt: color-mix(in srgb, var(--pool), #ffffff 12%);
-  --ink: #f1f7f6;
-  --muted: #c6dada;
-  --line: color-mix(in srgb, var(--pool), #ffffff 20%);
-  --line-strong: color-mix(in srgb, var(--pool), #ffffff 45%);
-  --accent: #bdeaec;
-  --on-accent: #0b2f36;
-  --accent-bg: color-mix(in srgb, var(--pool), #ffffff 16%);
-  --amber: #f5c67c;
-  --amber-bg: #4a3a1a;
-  --red: #ffb3a8;
-  --red-bg: #55292a;
-  --full: #ffb68c;
-  --full-bg: #573220;
 }
