@@ -492,3 +492,24 @@ for (const path of ["/work", "/dashboard", "/usage", "/arena", "/arena/setups/ne
     }
   });
 }
+
+test("device setup commands wrap at 320px and keep the dry run separate", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  await mockChat(page);
+  await page.route("**/api/usage/devices", (route) =>
+    route.fulfill({
+      json: { stale_after_hours: 24, devices: [] },
+    }),
+  );
+  await page.goto("/usage/devices");
+  await page.getByText("Connect a device", { exact: true }).tap();
+  const commands = page.locator(".usage-connect pre");
+  await expect(commands.nth(3)).toHaveText("holt usage push --dry-run");
+  await expect(commands.nth(4)).toHaveText("holt usage push");
+  await expectFits(page);
+  expect(
+    await commands.evaluateAll((items) =>
+      items.every((item) => item.scrollWidth <= item.clientWidth),
+    ),
+  ).toBe(true);
+});

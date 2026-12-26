@@ -40,6 +40,11 @@ const PROVIDER_SHORT: Record<LimitProvider, string> = { claude: "Claude", codex:
 const WINDOW_TEXT: Record<LimitWindow, string> = { "5h": "5 hours", "7d": "7 days" };
 const limitName = ({ provider, window }: { provider: LimitProvider; window: LimitWindow }) =>
   `${PROVIDER_SHORT[provider]} ${WINDOW_TEXT[window]}`;
+/** Where a reading came from: typed in, or imported from Codex logs on some machine. */
+const sourceText = (source: string) =>
+  source === "manual"
+    ? "by hand"
+    : `imported from ${source === "codex_log" ? "mini PC" : source} logs`;
 const unitName = (unit: UsageUnit) => (unit === "dollars" ? "cost" : "tokens");
 
 /** A length of time in its two largest units, such as "2 h 10 min" or "3 days 4 h". */
@@ -97,16 +102,28 @@ export function LimitTile({
 }) {
   const heading = `limit-${provider}-${window}`;
   const latest = view?.latest ?? null;
+  const title = (
+    <h3 id={heading}>
+      <span className="visually-hidden">{PROVIDER_SHORT[provider]}</span> {WINDOW_TEXT[window]}
+    </h3>
+  );
   if (view === undefined || latest === null) {
     const reset = view?.last_reset_at ?? null;
     return (
-      <article className="limit-tile" aria-labelledby={heading}>
-        <h2 id={heading}>{limitName({ provider, window })}</h2>
+      <article className="limit-tile" aria-labelledby={heading} tabIndex={-1}>
+        {title}
         <p className="limit-none">No reading</p>
         {reset !== null && (
           <p>
             Reset <Moment time={reset * 1_000}>{ago(reset * 1_000, now)}</Moment>, nothing read
             since.
+          </p>
+        )}
+        {reset === null && (
+          <p className="usage-note">
+            {provider === "claude"
+              ? "Claude Code limits are entered by hand."
+              : "None imported from Codex logs yet. You can enter one by hand."}
           </p>
         )}
         <button type="button" className="btn-secondary" onClick={onAdd}>
@@ -119,20 +136,32 @@ export function LimitTile({
   const used = latest.used_percent;
   const state = limitState(used, settings);
   const threshold = settings?.threshold ?? LIMIT_RULES.defaultThreshold;
+  const second = settings?.second_threshold ?? null;
+  const marks = second === null ? [threshold] : [threshold, second];
+  // Alerts only trust a reading this fresh, so the page does not treat an older one as current.
+  const stale = now - latest.observed_at > LIMIT_RULES.alertFreshForMs;
   return (
-    <article className="limit-tile" data-level={state.level} aria-labelledby={heading}>
-      <h2 id={heading}>{limitName({ provider, window })}</h2>
+    <article
+      className="limit-tile"
+      data-level={state.level}
+      data-stale={stale || undefined}
+      aria-labelledby={heading}
+      tabIndex={-1}
+    >
+      {title}
       <p className="limit-used">
         <strong>{formatPercent.format(used)}% used</strong>{" "}
-        <span>
-          {used > 100
-            ? "over 100%, as reported"
-            : `${formatPercent.format(Math.round((100 - used) * 100) / 100)}% left`}
+        {used > 100 && <span>over 100%, as reported</span>}
+        <span className="limit-mark usage-note">
+          {marks.length === 1 ? "Warning mark at " : "Warning marks at "}
+          {marks.map((mark) => `${mark}%`).join(" and ")}
         </span>
       </p>
       <svg className="limit-bar" aria-hidden="true">
         <rect className="limit-bar-used" width={`${Math.min(100, used)}%`} height="100%" />
-        <rect className="limit-bar-alert" x={`${threshold}%`} width="2" height="100%" />
+        {marks.map((mark) => (
+          <rect key={mark} className="limit-bar-alert" x={`${mark}%`} width="2" height="100%" />
+        ))}
       </svg>
       {state.text !== null && (
         <p className="limit-status">
@@ -162,7 +191,8 @@ export function LimitTile({
           )}
           <p className="usage-note">
             Read <Moment time={latest.observed_at}>{ago(latest.observed_at, now)}</Moment>
-            {latest.source === "manual" && ", by hand"}
+            {`, ${sourceText(latest.source)}`}
+            {stale && <strong className="limit-stale">. May have changed since.</strong>}
           </p>
         </div>
         {latest.source === "manual" && (
@@ -530,6 +560,14 @@ function ProviderField({ initial }: { initial: LimitProvider }) {
   );
 }
 
+/** Scrolls back up to one limit and puts the keyboard on it. */
+function showLimit({ provider, window }: { provider: LimitProvider; window: LimitWindow }) {
+  const tile = document.getElementById(`limit-${provider}-${window}`)?.closest("article");
+  if (!tile) return;
+  tile.scrollIntoView?.({ block: "center" });
+  (tile.querySelector("button") ?? tile).focus({ preventScroll: true });
+}
+
 function ReadingForm({
   save,
   provider,
@@ -541,10 +579,18 @@ function ReadingForm({
   window: LimitWindow;
   focus: boolean;
 }) {
+  // The way back: to the limit just saved, or to the one whose button opened this form.
+  const [saved, setSaved] = useState<{ provider: LimitProvider; window: LimitWindow } | null>(null);
+  const back = saved ?? (focus ? { provider, window } : null);
+  const saveReading: Save = async (change) => {
+    const result = await save(change);
+    if (change.path === "snapshots") setSaved(change.input);
+    return result;
+  };
   return (
     <>
       <SettingsForm
-        save={save}
+        save={saveReading}
         button="Save reading"
         change={(form) => {
           const observed = String(form.get("observed"));
@@ -594,6 +640,11 @@ function ReadingForm({
           <input name="observed" type="datetime-local" />
         </label>
       </SettingsForm>
+      {back !== null && (
+        <button type="button" className="btn-secondary" onClick={() => showLimit(back)}>
+          Back to {limitName(back)}
+        </button>
+      )}
       <p className="usage-note">
         Copy the percentage and reset time from your provider. Times are in your time zone.
       </p>
@@ -774,22 +825,31 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       {data === null && !error && <p role="status">Loading limits…</p>}
       {data !== null && (
         <>
-          <div className="limit-tiles">
-            {limits.map(({ provider, window: name }) => (
-              <LimitTile
-                key={`${provider}-${name}`}
-                provider={provider}
-                window={name}
-                view={find(data.windows, provider, name)}
-                settings={find(data.settings, provider, name)}
-                now={now}
-                onAdd={() => {
-                  setReading((last) => ({ provider, window: name, request: last.request + 1 }));
-                  setReadingOpen(true);
-                }}
-              />
-            ))}
-          </div>
+          {PROVIDERS.map((provider) => (
+            <section
+              key={provider}
+              className="limit-provider"
+              aria-labelledby={`limit-${provider}`}
+            >
+              <h2 id={`limit-${provider}`}>{LIMIT_PROVIDER_NAMES[provider]}</h2>
+              <div className="limit-tiles">
+                {LIMIT_WINDOWS.map((name) => (
+                  <LimitTile
+                    key={name}
+                    provider={provider}
+                    window={name}
+                    view={find(data.windows, provider, name)}
+                    settings={find(data.settings, provider, name)}
+                    now={now}
+                    onAdd={() => {
+                      setReading((last) => ({ provider, window: name, request: last.request + 1 }));
+                      setReadingOpen(true);
+                    }}
+                  />
+                ))}
+              </div>
+            </section>
+          ))}
 
           <MonthlyValue monthly={data.monthly} />
 
@@ -839,7 +899,11 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           <h2 className="usage-section-title">Alerts, readings and prices</h2>
           <div className="usage-disclosures">
             <Disclosure title="Phone alerts">
-              <p className="usage-note">The mark on each bar above is the first alert.</p>
+              <p className="usage-note">
+                The marks on the bars above are these levels. Phone messages are sent only if ntfy
+                is set up on the mini PC, and only for a reading under 30 minutes old with a known
+                reset time.
+              </p>
               <div className="limit-items">
                 {settings.map((item) => (
                   <AlertForm key={`${item.provider}-${item.window}`} settings={item} save={save} />

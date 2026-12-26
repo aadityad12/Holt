@@ -4,7 +4,7 @@ import type { UsageDevicesResponse } from "@holt/shared";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
-import { UsageDevicesPage } from "../src/components/UsageDevicesPage.js";
+import { pairingUrl, UsageDevicesPage } from "../src/components/UsageDevicesPage.js";
 
 afterEach(() => {
   cleanup();
@@ -68,6 +68,32 @@ describe("usage devices page", () => {
     renderPage({ stale_after_hours: 24, devices: [] });
     expect(await screen.findByText(/holt-admin pair --scope usage:push/)).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers the steps to connect a device, closed until asked, even with devices", async () => {
+    renderPage({ stale_after_hours: 24, devices: [{ ...device, label: "desk" }] });
+    await screen.findByRole("table");
+    const summary = screen.getByText("Connect a device");
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(false);
+    fireEvent.click(summary);
+    expect(details.open).toBe(true);
+    expect(details.textContent).toContain("holt usage pair https://holt.example.ts.net/pair");
+    expect(details.textContent).toContain("Replace the example");
+    expect(details.textContent).toContain("holt usage push --dry-run");
+  });
+
+  it("uses this page's address only when another device can reach it", () => {
+    expect(pairingUrl("https://box.tail1234.ts.net")).toBe("https://box.tail1234.ts.net/pair");
+    for (const origin of [
+      "http://localhost:3000",
+      "https://localhost",
+      "http://127.0.0.1:8080",
+      "http://[::1]:8080",
+      "http://box.lan",
+    ]) {
+      expect(pairingUrl(origin)).toBeNull();
+    }
   });
 
   it("is a route of the app, behind the devices API", async () => {

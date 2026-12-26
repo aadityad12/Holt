@@ -721,6 +721,40 @@ it("keeps exact facts and files apart, and removes a file that cannot be used", 
   });
 });
 
+it("wraps a long fact and keeps it one line, saved by Enter", async () => {
+  const context = profile();
+  const sent = serve({ context }, () => context);
+  page("/applier/profile");
+  const box = (await screen.findByLabelText("Work authorization")) as HTMLTextAreaElement;
+  expect(box.tagName).toBe("TEXTAREA");
+  expect(box.maxLength).toBe(300);
+  fireEvent.change(box, { target: { value: "Citizen.\r\nNo visa needed." } });
+  expect(box.value).toBe("Citizen. No visa needed.");
+  // Not cancelled would mean a line break is typed into the box.
+  expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(false);
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0]!.body).toEqual({
+    ...context.facts,
+    work_authorization: "Citizen. No visa needed.",
+  });
+});
+
+it("jumps to a section of My profile without leaving the page", async () => {
+  serve({ context: profile() });
+  page("/applier/profile");
+  const jumps = await screen.findByRole("navigation", { name: "Profile sections" });
+  const sections: [string, string][] = [
+    ["Key facts", "Your key facts"],
+    ["About me", "About me"],
+    ["Instructions", "Instructions"],
+    ["Templates", "Templates"],
+  ];
+  for (const [button, heading] of sections) {
+    fireEvent.click(within(jumps).getByRole("button", { name: button }));
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: heading }));
+  }
+});
+
 it("saves a long profile whole and refuses one that is too long, without cutting it", async () => {
   const context = profile({ documents: [] });
   const sent = serve({ context }, () => context);

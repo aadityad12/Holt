@@ -397,6 +397,79 @@ th > .usage-warning {
   text-align: left;
 }
 
+.usage-devices tbody th .usage-name {
+  font-weight: 650;
+}
+
+/* The detail row spans the table, so it is not one of the number columns. */
+.usage-devices .usage-detail-row td {
+  text-align: left;
+}
+
+.usage-status {
+  display: inline-block;
+  padding: 0.125rem 0.625rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.usage-status[data-status="paired"] {
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.usage-status[data-status="signed-out"] {
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+/* How to add a device. */
+.usage-connect {
+  max-width: 44rem;
+  margin-bottom: 1rem;
+}
+
+.usage-connect summary {
+  min-height: 2.75rem;
+  align-content: center;
+}
+
+.usage-connect summary:focus-visible {
+  outline-offset: -2px;
+}
+
+.usage-steps {
+  margin: 0 0 0.75rem;
+  padding-left: 1.25rem;
+}
+
+.usage-steps li + li {
+  margin-top: 1rem;
+}
+
+.usage-page .usage-steps h2 {
+  margin: 0 0 0.375rem;
+  font-size: 1rem;
+}
+
+.usage-connect code {
+  overflow-wrap: anywhere;
+}
+
+/* Long commands wrap rather than scroll, so a phone shows all of each one. */
+.usage-connect pre {
+  margin: 0 0 0.5rem;
+  padding: 0.625rem 0.75rem;
+  border-radius: var(--radius-s);
+  background: var(--surface-alt);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+}
+
 /* With room, a row is one line: the name, what it is, and its share of the cost. */
 @media (min-width: 900px) {
   .usage-breakdown th,
@@ -499,8 +572,13 @@ th > .usage-warning {
   gap: 0.75rem;
 }
 
-.limit-tiles {
+.limit-provider {
   margin-bottom: 1rem;
+}
+
+.limit-provider > h2 {
+  margin: 0 0 0.375rem;
+  font-size: var(--text-lg);
 }
 
 .limit-items {
@@ -527,7 +605,7 @@ th > .usage-warning {
   border-color: var(--red);
 }
 
-.limit-tile h2 {
+.limit-tile h3 {
   margin: 0;
   font-size: 1rem;
 }
@@ -545,6 +623,25 @@ th > .usage-warning {
   align-items: flex-end;
   justify-content: space-between;
   gap: 0.75rem;
+}
+
+.limit-stale {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+/* The same stroke as on the bar, so the words explain it. */
+.limit-mark::before {
+  display: inline-block;
+  width: 2px;
+  height: 0.75em;
+  margin-right: 0.375rem;
+  background: var(--ink);
+  content: "";
+}
+
+[data-stale] .limit-bar-used {
+  opacity: 0.55;
 }
 
 .limit-runway {
@@ -583,7 +680,7 @@ th > .usage-warning {
 }
 
 .limit-bar-alert {
-  fill: var(--muted);
+  fill: var(--ink);
 }
 
 [data-level="warn"] .limit-bar-used {
@@ -764,6 +861,24 @@ th > .usage-warning {
   .usage-stack td {
     padding: 0;
     border-top: 0;
+  }
+
+  /* A device's name and its status share the first line. */
+  .usage-devices tbody tr:not(.usage-detail-row) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 0.75rem;
+  }
+
+  .usage-devices tbody th {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .usage-devices tbody td[data-label] {
+    flex: 0 0 100%;
   }
 
   .usage-stack td[data-label] {

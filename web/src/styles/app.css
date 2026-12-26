@@ -11,6 +11,7 @@ body {
   min-height: 100%;
   background: var(--surface);
   color: var(--ink);
+  accent-color: var(--accent);
 }
 
 body {
@@ -1663,7 +1664,8 @@ a {
     margin-bottom: 0;
   }
 
-  .work-sessions-history a {
+  .work-sessions-history a,
+  .work-sessions-new a {
     display: inline-flex;
     align-items: center;
     min-height: 2.75rem;
@@ -2955,6 +2957,11 @@ button.page-tab {
 
 .work-sessions-history {
   margin: 0.25rem 0 0;
+}
+
+.work-sessions-new {
+  margin: 0;
+  text-align: right;
 }
 
 .work-view {

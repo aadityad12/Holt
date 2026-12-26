@@ -2041,6 +2041,10 @@ a.chat-key:hover {
 }
 
 @media (min-width: 641px) {
+  .new-chat:has(.new-project) {
+    padding-top: 1rem;
+  }
+
   .new-chat {
     padding-top: 18vh;
   }
@@ -2148,6 +2152,12 @@ a.chat-key:hover {
 
   .new-chat .project-choice-line {
     justify-content: flex-end;
+  }
+
+  /* A project being added needs the whole width, under the heading. */
+  .new-chat > form > .project-choice:has(> .new-project) {
+    grid-area: 2 / 1 / auto / -1;
+    margin-top: 1rem;
   }
 
   .new-chat .project-choice-line .text-field {

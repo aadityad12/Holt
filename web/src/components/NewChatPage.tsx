@@ -61,7 +61,11 @@ export function NewChatPage({
   onUnauthorized: () => void;
 }) {
   const location = useLocation();
-  const navState = location.state as { prefillMessage?: unknown; inboxItemId?: unknown } | null;
+  const navState = location.state as {
+    prefillMessage?: unknown;
+    inboxItemId?: unknown;
+    newProject?: unknown;
+  } | null;
   const inboxItemId = useRef<string | undefined>(
     isInboxId(navState?.inboxItemId) ? navState.inboxItemId : undefined,
   );
@@ -89,7 +93,9 @@ export function NewChatPage({
     retry: retryProjects,
   } = useProjects(onUnauthorized);
   const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
-  const [adding, setAdding] = useState(false);
+  // Asked for by the link that led here.
+  const [openAdding] = useState(() => navState?.newProject === true);
+  const [adding, setAdding] = useState(openAdding);
   const project = projects?.find(({ id }) => id === projectId);
   // The owner's choice holds for the project it was made in, and is not kept anywhere.
   const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
@@ -103,7 +109,15 @@ export function NewChatPage({
       : fullAccessProblem({ mode });
   const attachments = useAttachments({ disabled: busy, onUnauthorized });
 
-  useEffect(() => input.current?.focus(), []);
+  useEffect(() => {
+    // Otherwise the name of the new project has the focus.
+    if (!openAdding) input.current?.focus();
+  }, [openAdding]);
+  // It holds once: not again after a reload, or on coming back.
+  useEffect(() => {
+    if (navState?.newProject === undefined) return;
+    navigate(location, { replace: true, state: { ...navState, newProject: undefined } });
+  }, [location, navState, navigate]);
   useEffect(() => {
     if (catalog !== null) return;
     const abort = new AbortController();

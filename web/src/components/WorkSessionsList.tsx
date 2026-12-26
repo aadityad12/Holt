@@ -157,6 +157,14 @@ export function WorkSessionsList({
         ))}
       </div>
 
+      {filter === "projects" ? (
+        <p className="work-sessions-new">
+          <Link to="/new" state={{ newProject: true }} className="feed-link">
+            New project
+          </Link>
+        </p>
+      ) : null}
+
       {filter === "all" && active.length === 0 && recentEnded.length === 0 ? (
         <div className="card">
           <h2>No sessions yet</h2>
@@ -261,13 +269,7 @@ export function WorkSessionsList({
       ) : filter === "projects" ? (
         <div className="card">
           <p className="page-lead work-sessions-empty">
-            {projects === null ? (
-              "Loading projects…"
-            ) : (
-              <>
-                No projects yet. Add one when you start a <Link to="/new">new chat</Link>.
-              </>
-            )}
+            {projects === null ? "Loading projects…" : "No projects yet."}
           </p>
         </div>
       ) : null}
