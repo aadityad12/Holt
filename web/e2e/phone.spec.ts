@@ -208,6 +208,28 @@ test("the back gesture closes the sheets of a chat and leaves the chat open", as
   }
 });
 
+test("filtering chats keeps the field still and the result above the keyboard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockChat(page);
+  await page.goto("/picks");
+  await page.getByRole("button", { name: /^Chats/ }).tap();
+  const field = page.getByRole("searchbox", { name: "Search chats" });
+  await field.tap();
+  const top = (await field.boundingBox())!.y;
+  await field.fill("missing chat");
+  await expect(page.getByText("No matching chats.")).toBeVisible();
+  expect((await field.boundingBox())!.y).toBe(top);
+  await page.setViewportSize(KEYBOARD);
+  await expectFits(page);
+  await page.getByRole("button", { name: "Clear chat search" }).tap();
+  const result = page.getByRole("group", { name: "Chats" }).getByRole("link").first();
+  await expect(result).toBeInViewport({ ratio: 1 });
+  await result.tap();
+  await expect(page).toHaveURL(new RegExp(`/work/${ID}/chat$`));
+});
+
 test("a new chat is sent from above the keyboard at 360px", async ({ page }) => {
   await page.setViewportSize({ width: KEYBOARD.width, height: 740 });
   await mockChat(page);
