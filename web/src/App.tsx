@@ -1099,6 +1099,7 @@ function AppShell({
   const newChat = (
     <NewChatPage
       catalog={chatModels}
+      onCatalogRefresh={setChatModels}
       sessions={sessions?.sessions ?? []}
       onPreference={handleChangeChatPreference}
       onStarted={refreshSessionsForPicks}

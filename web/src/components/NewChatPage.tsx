@@ -49,12 +49,14 @@ function rememberProject(id: string | null): void {
 
 export function NewChatPage({
   catalog,
+  onCatalogRefresh,
   sessions = [],
   onPreference,
   onStarted,
   onUnauthorized,
 }: {
   catalog: ChatModelsResponse | null;
+  onCatalogRefresh?: (value: ChatModelsResponse) => void;
   sessions?: readonly SessionDto[];
   onPreference: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
@@ -69,7 +71,12 @@ export function NewChatPage({
   const inboxItemId = useRef<string | undefined>(
     isInboxId(navState?.inboxItemId) ? navState.inboxItemId : undefined,
   );
-  const [localCatalog, setLocalCatalog] = useState<ChatModelsResponse | null>(null);
+  // What was fetched here, and the catalog it was fetched over: a newer one from above wins.
+  const [fetched, setFetched] = useState<{
+    over: ChatModelsResponse | null;
+    value: ChatModelsResponse;
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
   const [modelsError, setModelsError] = useState("");
   const [modelsAttempt, setModelsAttempt] = useState(0);
   // A message that comes from an Inbox item is not the draft, and leaves the draft as it is.
@@ -119,17 +126,28 @@ export function NewChatPage({
     navigate(location, { replace: true, state: { ...navState, newProject: undefined } });
   }, [location, navState, navigate]);
   useEffect(() => {
-    if (catalog !== null) return;
+    // A retry asks the server even when there is a catalog from above.
+    if (catalog !== null && modelsAttempt === 0) return;
     const abort = new AbortController();
-    void fetchChatModels({ signal: abort.signal }).then(setLocalCatalog, (failure: unknown) => {
-      if (abort.signal.aborted) return;
-      if (failure instanceof UnauthorizedError) onUnauthorized();
-      else setModelsError("Unable to load chat models.");
-    });
+    void fetchChatModels({ signal: abort.signal }).then(
+      (value) => {
+        if (abort.signal.aborted) return;
+        setFetched({ over: catalog, value });
+        if (modelsAttempt > 0) onCatalogRefresh?.(value);
+        if (catalog !== null || onCatalogRefresh) setModelsAttempt(0);
+        setChecking(false);
+      },
+      (failure: unknown) => {
+        if (abort.signal.aborted) return;
+        setChecking(false);
+        if (failure instanceof UnauthorizedError) onUnauthorized();
+        else setModelsError("Unable to load chat models.");
+      },
+    );
     return () => abort.abort();
-  }, [catalog, onUnauthorized, modelsAttempt]);
+  }, [catalog, onUnauthorized, modelsAttempt, onCatalogRefresh]);
 
-  const available = catalog ?? localCatalog;
+  const available = fetched !== null && fetched.over === catalog ? fetched.value : catalog;
   const providers = available?.providers ?? [];
   const first = providers.find((group) => group.unavailable === undefined);
   const saved = selected ?? available?.last_choice;
@@ -144,6 +162,18 @@ export function NewChatPage({
           model: first.default_model,
           effort: first.default_effort,
         };
+
+  const fullShown =
+    choice != null &&
+    !adding &&
+    permission === "full" &&
+    fullProblem === undefined &&
+    (projects !== null || projectsFailed);
+  const retryModels = () => {
+    setModelsError("");
+    setChecking(true);
+    setModelsAttempt((value) => value + 1);
+  };
 
   const canSubmit =
     !busy &&
@@ -313,11 +343,21 @@ export function NewChatPage({
                 }
               />
             )}
-            <button className="btn-primary new-chat-send" type="submit" disabled={!canSubmit}>
+            <button
+              className="btn-primary new-chat-send"
+              type="submit"
+              disabled={!canSubmit}
+              aria-describedby={fullShown ? "new-chat-full" : undefined}
+            >
               {busy ? (attachments.hasUploading ? "Uploading…" : "Starting…") : "Send"}
             </button>
           </div>
         </div>
+        {fullShown ? (
+          <p id="new-chat-full" className="new-chat-full">
+            Full access: scripts can run and go online without asking.
+          </p>
+        ) : null}
         {touch ? null : (
           <p id="new-chat-keys" className="new-chat-keys">
             Enter to send · Shift+Enter for a new line
@@ -334,21 +374,38 @@ export function NewChatPage({
           </p>
         ) : null}
         {available === null && modelsError === "" ? <p role="status">Loading models…</p> : null}
-        {available !== null && first === undefined ? (
-          <p role="status">No chat provider is available.</p>
+        {available !== null && first === undefined && modelsError === "" ? (
+          <div className="new-chat-unavailable">
+            <div role="status">
+              {providers.length === 0 ? (
+                <p>
+                  Chat is not set up. Add a Claude or Codex provider that supports chat to Holt’s
+                  config file (usually <code>/etc/holt/config.toml</code>), then restart Holt.
+                </p>
+              ) : (
+                providers.map((group) => (
+                  <p key={group.provider}>
+                    {group.label}: {group.unavailable}
+                  </p>
+                ))
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={checking}
+              onClick={retryModels}
+            >
+              {checking ? "Checking…" : "Try again"}
+            </button>
+          </div>
         ) : null}
         {error !== "" ? (
           <p className="error-text" role="alert">
             {error}
           </p>
         ) : modelsError !== "" ? (
-          <LoadError
-            message={modelsError}
-            onRetry={() => {
-              setModelsError("");
-              setModelsAttempt((value) => value + 1);
-            }}
-          />
+          <LoadError message={modelsError} onRetry={retryModels} />
         ) : projectsFailed ? (
           <LoadError
             message="Unable to load your projects. This chat will start without one."

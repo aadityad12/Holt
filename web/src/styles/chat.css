@@ -2115,6 +2115,21 @@ a.chat-key:hover {
   }
 }
 
+.new-chat-full {
+  margin: 0.5rem 0 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.new-chat-unavailable {
+  margin-top: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.new-chat-unavailable p {
+  margin: 0 0 0.5rem;
+}
+
 .new-chat-keys {
   margin: 0.375rem 0 0;
   color: var(--muted);
