@@ -1,8 +1,8 @@
 /**
  * The app's navigation: a rail beside the page with the daily pages, the chats under them, and
- * every other page (and the theme) behind "More", which Ctrl+K opens too. On a phone it is a bar
- * under every page, in reach of a thumb: the daily pages, and the chats and the other pages in
- * sheets that open above it. It makes room for the on-screen keyboard.
+ * every other page (and the theme) behind "More", which Ctrl+K opens too. The chats can be searched
+ * by title. On a phone it is a bar under every page, in reach of a thumb. The daily pages stay
+ * visible, with chats and other pages in sheets above the bar. The bar makes room for the keyboard.
  */
 import {
   useEffect,
@@ -18,12 +18,14 @@ import {
   ApplierIcon,
   ArenaIcon,
   AuditIcon,
+  CloseIcon,
   DashboardIcon,
   HistoryIcon,
   InboxIcon,
   MoreIcon,
   PicksIcon,
   PlusIcon,
+  SearchIcon,
   UsageIcon,
   WorkIcon,
 } from "./icons.js";
@@ -156,6 +158,73 @@ function ChatLink({
   );
 }
 
+/** The chats, and a field that leaves those whose title has every word typed. */
+function ChatList({
+  sessions,
+  pathname,
+  stateShown,
+}: {
+  sessions: readonly NavSession[];
+  pathname: string;
+  stateShown: boolean;
+}) {
+  const [query, setQuery] = useState("");
+  const field = useRef<HTMLInputElement | null>(null);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = sessions.filter(({ title }) => {
+    const lower = title.toLowerCase();
+    return words.every((word) => lower.includes(word));
+  });
+  return (
+    <>
+      <div className="nav-search">
+        <SearchIcon />
+        <input
+          ref={field}
+          type="search"
+          className="nav-search-field"
+          aria-label="Search chats"
+          placeholder="Filter recent chats"
+          autoComplete="off"
+          enterKeyHint="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            // The first Escape empties the field; only the next one closes the sheet.
+            if (event.key !== "Escape" || query === "") return;
+            event.preventDefault();
+            event.stopPropagation();
+            setQuery("");
+          }}
+        />
+        {query === "" ? null : (
+          <button
+            type="button"
+            className="nav-search-clear"
+            aria-label="Clear chat search"
+            onClick={() => {
+              setQuery("");
+              field.current?.focus();
+            }}
+          >
+            <CloseIcon />
+          </button>
+        )}
+      </div>
+      <p className="nav-search-empty" role="status">
+        {found.length === 0 ? "No matching chats." : ""}
+      </p>
+      <ul className="nav-sessions" aria-labelledby="nav-chats-heading">
+        {found.map((session) => (
+          <li key={session.id}>
+            <ChatLink session={session} current={session.to === pathname} stateShown={stateShown} />
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
 const onMac = (): boolean => /Mac|iPhone|iPad/.test(window.navigator.platform);
 
 export function PrimaryNav({
@@ -257,15 +326,6 @@ export function PrimaryNav({
       </span>
     ) : null;
 
-  const listOf = (stateShown: boolean): ReactNode => (
-    <ul className="nav-sessions" aria-labelledby="nav-chats-heading">
-      {sessions.map((session) => (
-        <li key={session.id}>
-          <ChatLink session={session} current={session.to === pathname} stateShown={stateShown} />
-        </li>
-      ))}
-    </ul>
-  );
   const isMore = more.some(({ to }) => to === here && to !== "/work");
 
   return (
@@ -335,7 +395,7 @@ export function PrimaryNav({
                 </Link>
               ) : null}
             </div>
-            {listOf(false)}
+            <ChatList sessions={sessions} pathname={pathname} stateShown={false} />
           </div>
         ) : null}
       </nav>
@@ -346,7 +406,7 @@ export function PrimaryNav({
         <div
           id="nav-chats"
           ref={sheet}
-          className="nav-more nav-more--chats"
+          className={`nav-more nav-more--chats${keyboard ? " nav-more--typing" : ""}`}
           role="group"
           aria-labelledby="nav-chats-heading"
           onClick={(event) => {
@@ -357,7 +417,11 @@ export function PrimaryNav({
           <h2 id="nav-chats-heading" className="nav-sheet-title">
             Chats
           </h2>
-          {sessions.length === 0 ? <p className="nav-sheet-empty">No chats yet.</p> : listOf(true)}
+          {sessions.length === 0 ? (
+            <p className="nav-sheet-empty">No chats yet.</p>
+          ) : (
+            <ChatList sessions={sessions} pathname={pathname} stateShown />
+          )}
           <Link to="/work" className="nav-item nav-sheet-all">
             All chats and projects
           </Link>

@@ -123,6 +123,36 @@ describe("PrimaryNav", () => {
     expect(screen.queryByText(/waiting for you/)).toBeNull();
   });
 
+  const search = () => screen.getByRole("searchbox", { name: "Search chats" });
+  const type = (value: string) => fireEvent.change(search(), { target: { value } });
+  const listed = () =>
+    [...document.querySelectorAll(".nav-session-title")].map((title) => title.textContent);
+
+  it("searches the chats by title, and empties the search on Escape or its button", () => {
+    renderNav("/", [], CHATS);
+    type("  IR ");
+    expect(listed()).toEqual(["First", "Third"]);
+    type("ird th");
+    expect(listed()).toEqual(["Third"]);
+    type("nothing");
+    expect(listed()).toEqual([]);
+    expect(screen.getByRole("status").textContent).toBe("No matching chats.");
+    fireEvent.keyDown(search(), { key: "Escape" });
+    expect(listed()).toHaveLength(3);
+    expect(screen.getByRole("status").textContent).toBe("");
+
+    type("sec");
+    fireEvent.click(screen.getByRole("button", { name: "Clear chat search" }));
+    expect(listed()).toHaveLength(3);
+    expect(document.activeElement).toBe(search());
+    expect(screen.queryByRole("button", { name: "Clear chat search" })).toBeNull();
+  });
+
+  it("has no search when there is no chat", () => {
+    renderNav("/");
+    expect(screen.queryByRole("searchbox")).toBeNull();
+  });
+
   it("opens More with Ctrl+K, moves with the arrows and opens a page by its first letter", () => {
     renderNav("/");
     const key = (init: KeyboardEventInit) => fireEvent.keyDown(document.activeElement!, init);
@@ -188,6 +218,35 @@ describe("PrimaryNav on a phone", () => {
     fireEvent.click(chats());
     fireEvent.click(within(sheet()!).getByRole("link", { name: /Second/ }));
     expect(sheet()).toBeNull();
+  });
+
+  it("searches in the sheet without opening the keyboard first, and forgets it on close", () => {
+    const { resizeTo } = stubPhone();
+    renderNav("/picks", [], CHATS);
+    fireEvent.click(chats());
+    const field = () => within(sheet()!).getByRole("searchbox", { name: "Search chats" });
+    expect(document.activeElement?.textContent).toContain("First");
+
+    act(() => field().focus());
+    act(() => resizeTo(390, 520));
+    expect(sheet()!.className).toContain("nav-more--typing");
+    fireEvent.change(field(), { target: { value: "third" } });
+    expect(
+      within(sheet()!)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["Third", "All chats and projects"]);
+
+    // The first Escape empties the field, the next one closes the sheet.
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect((field() as HTMLInputElement).value).toBe("");
+    fireEvent.change(field(), { target: { value: "third" } });
+    fireEvent.keyDown(field(), { key: "Escape" });
+    fireEvent.keyDown(field(), { key: "Escape" });
+    expect(sheet()).toBeNull();
+    expect(document.activeElement).toBe(chats());
+    fireEvent.click(chats());
+    expect((field() as HTMLInputElement).value).toBe("");
   });
 
   it("does not repeat Work behind More, and says when there is no chat", () => {
