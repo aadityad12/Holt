@@ -51,7 +51,7 @@ pnpm install --frozen-lockfile
 pnpm -r build
 
 mkdir -p "$stage"/{server,shared,web}
-cp -r package.json pnpm-lock.yaml pnpm-workspace.yaml .nvmrc LICENSE README.md \
+cp -r package.json pnpm-lock.yaml pnpm-workspace.yaml .nvmrc LICENSE README.md CHANGELOG.md CONTRIBUTING.md \
   agent-runner arena deploy docs prices "$stage/"
 cp -r server/{package.json,config.example.toml,migrations,dist} "$stage/server/"
 cp -r shared/{package.json,dist} "$stage/shared/"
