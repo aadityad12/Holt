@@ -8,7 +8,7 @@ Holt runs Claude Code and Codex on a Linux machine you own. Start a task on your
 
 ## Try it locally
 
-Install [Node.js 22](.nvmrc) (22.12 or newer in the 22.x line) and pnpm, then run the demo as your regular user.
+You need git, [Node.js 22](.nvmrc) (22.12 or newer in the 22.x line) and pnpm (`corepack enable` provides it). On Linux, also install a C++ toolchain, `make` and Python 3 (`build-essential` and `python3` on Ubuntu). Run the demo as your regular user.
 
 ```sh
 git clone https://github.com/aadityad12/Holt.git
@@ -23,9 +23,7 @@ Open the link it prints. Pick **Keep hot tiles in the cache** from Chats, then o
 
 Use an always-on Ubuntu 24.04+ x86-64 machine, Tailscale and a Claude or ChatGPT subscription. You can connect either provider or both.
 
-1. [Set up the host from source](deploy/README.md) and [start Holt](docs/operations.md#install). The [release installer](docs/install.md) is experimental.
-2. Sign in to the providers you use on the host. Pair each browser with a [one-time code](docs/install.md#3-the-steps-a-script-cannot-do).
-3. Open **New chat**, choose a model and check its permissions. A project is optional.
+[Getting started](docs/getting-started.md) takes you from the demo to a source setup, a first read-only task and a second device. Read its firewall warning before you change a machine.
 
 Holt is for one owner. Chats share a Linux user and may have network access. **Full access** allows commands without asking first. Review the [security model](docs/threat-model.md) before connecting sensitive projects.
 
