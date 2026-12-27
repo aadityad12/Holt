@@ -1,5 +1,5 @@
 /**
- * What the chat runner's parts share (runner.mjs, chat-claude.mjs, chat-codex.mjs):
+ * What the chat runner's parts share (runner.mjs, chat-claude.mjs, chat-codex.mjs, chat-gemini.mjs):
  * the allowlists of a model choice, the permission levels and small text helpers.
  * Installed root-owned beside the runner; Node's built-ins only.
  */
@@ -52,13 +52,15 @@ export function safeImagePaths(images, attachmentsDir) {
 
 /**
  * Which CLI a command is, or undefined. The command's own name decides, never
- * anything else the config says.
- * @param {unknown} command @returns {"claude" | "codex" | undefined}
+ * anything else the config says. `agy` is the official Antigravity CLI for Gemini.
+ * @param {unknown} command @returns {"claude" | "codex" | "gemini" | undefined}
  */
 export function kindOf(command) {
   if (typeof command !== "string" || command.split("/").includes("..")) return undefined;
-  const found = command.match(/^(?:\/[A-Za-z0-9_./-]*\/)?(claude|codex)$/);
-  return /** @type {"claude" | "codex" | undefined} */ (found?.[1]);
+  const found = command.match(/^(?:\/[A-Za-z0-9_./-]*\/)?(claude|codex|agy)$/);
+  const bin = found?.[1];
+  if (bin === "agy") return "gemini";
+  return /** @type {"claude" | "codex" | undefined} */ (bin);
 }
 
 /** @param {any} choice @param {boolean} [requireModel] */

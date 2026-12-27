@@ -556,9 +556,16 @@ export function queryMonthlyValue(
       ...monthValue(usage.cost_usd, usage.unpriced, plan?.price_usd ?? null, fraction),
     };
   });
-  const plans = providers.every((entry) => entry.plan_usd !== null)
-    ? providers.reduce((sum, entry) => sum + (entry.plan_usd ?? 0), 0)
-    : null;
+  const relevant = providers.filter(
+    (entry) =>
+      entry.plan_usd !== null ||
+      (entry.cost_usd !== null && entry.cost_usd > 0) ||
+      entry.unpriced > 0,
+  );
+  const plans =
+    relevant.length > 0 && relevant.every((entry) => entry.plan_usd !== null)
+      ? relevant.reduce((sum, entry) => sum + (entry.plan_usd ?? 0), 0)
+      : null;
   const total = overall.value();
   return {
     month,

@@ -268,8 +268,8 @@ describe("limits page", () => {
       const card = await screen.findByRole("article", { name: "Codex 5 hours" });
       expect(within(card).getByText("32% used")).toBeTruthy();
       expect(within(card).getByText(/run out/)).toBeTruthy();
-      // All four limits are on the page at once, also the ones the server left out.
-      expect(screen.getAllByRole("article")).toHaveLength(4);
+      // All six limits (Claude, Codex, Gemini × 5h/7d) are on the page at once, also the ones the server left out.
+      expect(screen.getAllByRole("article")).toHaveLength(6);
       expect(screen.getByText(/Costs and tokens cover the mini PC only/)).toBeTruthy();
 
       fireEvent.click(screen.getByText("Usage over time"));

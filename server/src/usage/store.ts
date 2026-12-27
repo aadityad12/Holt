@@ -134,7 +134,7 @@ export const OTHER_DEVICES_LABEL = "other devices";
 export interface StoredUsageEventRow {
   id: number;
   ts: number;
-  provider: "claude" | "codex";
+  provider: "claude" | "codex" | "gemini";
   model: string;
   session_id: string | null;
   source: string;

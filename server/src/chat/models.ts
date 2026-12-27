@@ -69,9 +69,47 @@ export const DEFAULT_CODEX_MODELS: readonly ChatModelOption[] = [
   },
 ];
 
+/**
+ * What Gemini (Antigravity) offers before `agy acp` has reported the account's live
+ * list. The first Gemini chat replaces this with the live list of the owner's account.
+ */
+export const DEFAULT_GEMINI_MODELS: readonly ChatModelOption[] = [
+  {
+    id: "default",
+    display_name: "Gemini default",
+    description: "The model your Antigravity account is set to",
+    supported_efforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "gemini-4-neon",
+    display_name: "Gemini Neon",
+    description: "Frontier reasoning and coding model",
+    supported_efforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "gemini-4-carbon",
+    display_name: "Gemini Carbon",
+    description: "Deep reasoning flagship model",
+    supported_efforts: ["low", "medium", "high"],
+  },
+  {
+    id: "gemini-helium",
+    display_name: "Gemini Helium",
+    description: "Balanced reasoning model",
+    supported_efforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "gemini-4-hydrogen",
+    display_name: "Gemini Hydrogen",
+    description: "Fast everyday model",
+    supported_efforts: ["low", "medium", "high", "xhigh"],
+  },
+];
+
 const PROVIDER_LABELS: Readonly<Record<string, string>> = {
   claude: "Claude",
   codex: "Codex",
+  gemini: "Gemini",
 };
 
 function labelOf(name: string): string {
@@ -224,7 +262,14 @@ export class ChatModelRegistry {
       models = [...provider.models];
       source = "config";
     } else {
-      models = [...(chatKind(provider) === "codex" ? DEFAULT_CODEX_MODELS : DEFAULT_CLAUDE_MODELS)];
+      const kind = chatKind(provider);
+      models = [
+        ...(kind === "codex"
+          ? DEFAULT_CODEX_MODELS
+          : kind === "gemini"
+            ? DEFAULT_GEMINI_MODELS
+            : DEFAULT_CLAUDE_MODELS),
+      ];
       source = "default";
     }
     const argModel = staticFlagValue(provider.argv.slice(1), "--model");

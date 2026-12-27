@@ -280,17 +280,19 @@ export async function seedArena({ api, db, seed, clock }: AppsContext): Promise<
     upsert(
       {
         ts: at + duration,
-        provider: setup.tool === "codex" ? "codex" : "claude",
+        provider: setup.tool === "codex" ? "codex" : setup.tool === "gemini" ? "gemini" : "claude",
         model: setup.model,
         native_session_id: randomUUID(),
         dedupe_id: `demo:arena:${sessionId}`,
         service_tier: "standard",
         input_tokens: Math.round(60_000 * scale),
         cache_read_tokens: Math.round(900_000 * scale),
-        cache_write_5m_tokens: setup.tool === "codex" ? 0 : Math.round(80_000 * scale),
+        cache_write_5m_tokens:
+          setup.tool === "codex" || setup.tool === "gemini" ? 0 : Math.round(80_000 * scale),
         cache_write_1h_tokens: 0,
         output_tokens: Math.round(22_000 * scale),
-        reasoning_tokens: setup.tool === "codex" ? Math.round(9_000 * scale) : 0,
+        reasoning_tokens:
+          setup.tool === "codex" || setup.tool === "gemini" ? Math.round(9_000 * scale) : 0,
         web_search_requests: 0,
         cache_split_assumed: false,
         parser_version: 1,

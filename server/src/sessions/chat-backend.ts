@@ -1,5 +1,6 @@
 import type { ChatEffort, ChatPermission, SessionMode } from "@holt/shared";
 import type { StoredAttachmentRecord } from "../chat/attachments.js";
+import type { ChatKind } from "./providers.js";
 import type { TmuxSessionInfo } from "./runner.js";
 
 /** What the session manager gives the chat to start the runner of a session. */
@@ -10,7 +11,7 @@ export interface ChatStartRequest {
   mode: SessionMode;
   /** The provider name (e.g. "claude"). */
   provider?: string;
-  /** The agent CLI (`claude` or `codex`) and the arguments the provider adds to its own. */
+  /** The agent CLI (`claude`, `codex`, or `agy`) and the arguments the provider adds to its own. */
   command: string;
   args: readonly string[];
   /** OSS_* and HOLT_SESSION_* variables only: the runner refuses any other. */
@@ -40,7 +41,7 @@ export interface ChatStartRequest {
   /** The opening prompt of another provider, for a chat switched before it went out. */
   openingFor?: (provider: string) => string | undefined;
   /** What an agent joining later must know of the session beyond what was said. */
-  about?: (cli: "claude" | "codex") => string;
+  about?: (cli: ChatKind) => string;
 }
 
 /**

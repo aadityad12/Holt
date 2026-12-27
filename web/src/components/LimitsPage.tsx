@@ -36,8 +36,12 @@ const when = (time: number) => formatTime.format(time);
 
 const MINUTE = 60_000;
 /** The order on the page. */
-const PROVIDERS: readonly LimitProvider[] = ["claude", "codex"];
-const PROVIDER_SHORT: Record<LimitProvider, string> = { claude: "Claude", codex: "Codex" };
+const PROVIDERS: readonly LimitProvider[] = ["claude", "codex", "gemini"];
+const PROVIDER_SHORT: Record<LimitProvider, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  gemini: "Gemini",
+};
 const WINDOW_TEXT: Record<LimitWindow, string> = { "5h": "5 hours", "7d": "7 days" };
 const limitName = ({ provider, window }: { provider: LimitProvider; window: LimitWindow }) =>
   `${PROVIDER_SHORT[provider]} ${WINDOW_TEXT[window]}`;
