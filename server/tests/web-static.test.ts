@@ -135,20 +135,41 @@ describe("Server static asset and SPA serving", () => {
         expect(wrongIdentity.json()).toEqual({ error: "forbidden" });
       }
 
-      // Signed-out browser document navigations redirect 303 -> /pair when webDistDir is set.
-      for (const [label, opts] of [
-        ["GET / Sec-Fetch-Mode", { url: "/", headers: { "sec-fetch-mode": "navigate" } }],
-        ["GET /picks Accept", { url: "/picks", headers: { accept: "text/html,*/*;q=0.8" } }],
-        ["GET /work/9 Accept", { url: "/work/9", headers: { accept: "text/html" } }],
-        ["GET /audit navigate", { url: "/audit", headers: { "sec-fetch-mode": "navigate" } }],
+      // Signed-out browser document navigations redirect 303 -> /pair (preserving ?next= for deep links).
+      for (const [label, opts, expectedLocation] of [
+        ["GET / Sec-Fetch-Mode", { url: "/", headers: { "sec-fetch-mode": "navigate" } }, "/pair"],
+        [
+          "GET /picks Accept",
+          { url: "/picks", headers: { accept: "text/html,*/*;q=0.8" } },
+          "/pair?next=%2Fpicks",
+        ],
+        [
+          "GET /work/9 Accept",
+          { url: "/work/9", headers: { accept: "text/html" } },
+          "/pair?next=%2Fwork%2F9",
+        ],
+        [
+          "GET /audit navigate",
+          { url: "/audit", headers: { "sec-fetch-mode": "navigate" } },
+          "/pair?next=%2Faudit",
+        ],
+        [
+          "GET /inbox?url=... navigate",
+          {
+            url: "/inbox?url=https%3A%2F%2Fexample.com",
+            headers: { "sec-fetch-mode": "navigate" },
+          },
+          "/pair?next=%2Finbox%3Furl%3Dhttps%253A%252F%252Fexample.com",
+        ],
         [
           "HEAD / navigate",
           { method: "HEAD", url: "/", headers: { origin: ORIGIN, "sec-fetch-mode": "navigate" } },
+          "/pair",
         ],
       ] as const) {
         const res = await request({ ...opts });
         expect(res.statusCode, label).toBe(303);
-        expect(res.headers["location"], label).toBe("/pair");
+        expect(res.headers["location"], label).toBe(expectedLocation);
         expect(res.headers["cache-control"], label).toBe("no-store");
         expect(res.body, label).toBe("");
         expectSecurityHeaders(res, label);
@@ -344,7 +365,8 @@ describe("Server static asset and SPA serving", () => {
 
       const pairJs = await request({ url: "/pair.js" });
       expect(pairJs.statusCode).toBe(200);
-      expect(pairJs.body).toContain('window.location.assign("/")');
+      expect(pairJs.body).toContain('window.location.assign(dest + (window.location.hash || ""))');
+      expect(pairJs.body).toContain(': "/";');
       expect(pairJs.body).not.toContain('"/audit"');
 
       const audit = await request({ url: "/audit", headers: { cookie } });

@@ -5,7 +5,7 @@ import {
   type ApplierSuggestion,
 } from "@holt/shared";
 import { diffWordsWithSpace } from "diff";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { apiRequest } from "../api.js";
 import { errorText, PARTS, roleApi, type AuthProps } from "./data.js";
 
@@ -28,7 +28,7 @@ export function Suggestion({
   const [error, setError] = useState("");
   const { state, before, after, part, saved_version } = suggestion;
   const name = PARTS[part].toLowerCase();
-  const words = diffWordsWithSpace(before, after);
+  const words = useMemo(() => diffWordsWithSpace(before, after), [before, after]);
 
   async function answer(to: "accept" | "reject") {
     setBusy(to);

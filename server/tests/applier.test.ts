@@ -450,7 +450,9 @@ it("keeps the Markdown versions of before readable and downloadable, and not edi
   const md = await inject("GET", `${path}/versions/1/resume/md`);
   expect(md.body).toBe(resume);
   expect(md.headers["cache-control"]).toContain("no-store");
-  expect(md.headers["content-disposition"]).toBe('attachment; filename="resume-v1.md"');
+  expect(md.headers["content-disposition"]).toBe(
+    'attachment; filename="brindle-comet-cartography-cloud-orchard-technician-resume-v1.md"',
+  );
   for (const part of ["resume", "cover_letter"]) {
     const pdf = await inject("GET", `${path}/versions/1/${part}/pdf`);
     expect(pdf.statusCode).toBe(200);

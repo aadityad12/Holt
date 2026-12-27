@@ -493,32 +493,44 @@ export class Applier {
     if (known !== undefined) return { duplicate: known };
     if (this.closed || this.reading + this.nextLink.length >= APPLIER_LINKS) return "links_busy";
 
-    const work = this.readLink(input.link);
-    const job: Promise<void> = work.then(
+    const task = (async (): Promise<ApplierLinkResponse | { duplicate: ApplierDuplicate }> => {
+      const result = await this.readLink(input.link);
+      const found = result.ok ? result : empty;
+      this.audit("link.read", "", peer, result.ok ? "ok" : "error", {
+        ...(result.ok
+          ? { from: result.from, posting_bytes: Buffer.byteLength(result.posting) }
+          : { reason: result.problem }),
+      });
+      const { company, role, posting, location } = found;
+      const same = duplicateOf({ company, role, posting, location });
+      if (same !== undefined) return { duplicate: same };
+      const id = this.store.create({ ...given, company, role, posting, location });
+      this.audit("application.create", id, peer, "ok", {
+        posting_bytes: Buffer.byteLength(posting),
+      });
+      const application = this.get(id);
+      if (application === undefined) throw new Error("the role is gone");
+      const problem: ApplierLinkProblem | null = result.ok ? null : result.problem;
+      return { application, problem };
+    })();
+    const job: Promise<void> = task.then(
       () => undefined,
       () => undefined,
     );
     this.jobs.add(job);
     void job.finally(() => this.jobs.delete(job));
-    const result = await work;
+    return await task;
+  }
 
-    const found = result.ok ? result : empty;
-    this.audit("link.read", "", peer, result.ok ? "ok" : "error", {
-      ...(result.ok
-        ? { from: result.from, posting_bytes: Buffer.byteLength(result.posting) }
-        : { reason: result.problem }),
-    });
-    const { company, role, posting, location } = found;
-    const same = duplicateOf({ company, role, posting, location });
-    if (same !== undefined) return { duplicate: same };
-    const id = this.store.create({ ...given, company, role, posting, location });
-    this.audit("application.create", id, peer, "ok", {
-      posting_bytes: Buffer.byteLength(posting),
-    });
-    const application = this.get(id);
-    if (application === undefined) throw new Error("the role is gone");
-    const problem: ApplierLinkProblem | null = result.ok ? null : result.problem;
-    return { application, problem };
+  /** Removes a role and stops any active run for it. */
+  remove(id: string, peer: string): boolean {
+    const existing = this.store.role(id);
+    if (existing === undefined) return false;
+    this.stop(id, "prepare", peer);
+    this.stop(id, "question", peer);
+    const removed = this.store.remove(id);
+    if (removed) this.audit("application.delete", id, peer);
+    return removed;
   }
 
   private async readLink(link: string) {
@@ -718,7 +730,16 @@ export class Applier {
     const newest = this.store.document(id, version, part);
     if (newest?.format !== "latex") return "lines_changed";
     // Another accepted edit or one of the owner's may have moved the lines, or changed them.
-    const lines = version === suggestion.version ? suggestion : findLines(newest.text, before);
+    // If this part is unchanged since `suggestion.version` (e.g. only the other part changed),
+    // use the original line span directly instead of requiring unique text match.
+    const original =
+      version === suggestion.version
+        ? undefined
+        : this.store.document(id, suggestion.version, part);
+    const lines =
+      version === suggestion.version || original?.text === newest.text
+        ? suggestion
+        : findLines(newest.text, before);
     if (lines === undefined) return "lines_changed";
     const edited = replaceLines(newest.text, lines, after);
     if (!edited.ok) return "edit_refused";

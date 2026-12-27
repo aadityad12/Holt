@@ -159,7 +159,13 @@ export class ApiResponseError extends Error {
 
 export function redirectToPair(): void {
   if (typeof window !== "undefined") {
-    window.location.replace("/pair");
+    const { pathname, search, hash } = window.location;
+    const next = `${pathname}${search}`;
+    const query =
+      next !== "" && next !== "/" && !pathname.startsWith("/pair")
+        ? `?next=${encodeURIComponent(next)}`
+        : "";
+    window.location.replace(`/pair${query}${hash}`);
   }
 }
 

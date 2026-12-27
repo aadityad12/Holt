@@ -82,13 +82,22 @@ describe("API client", () => {
     );
   });
 
-  it("uses window.location.replace('/pair') for redirectToPair", () => {
+  it("uses window.location.replace('/pair') for redirectToPair and preserves deep links", () => {
     const replaceSpy = vi.fn();
     const originalLocation = window.location;
     vi.stubGlobal("location", { ...originalLocation, replace: replaceSpy });
     try {
       redirectToPair();
       expect(replaceSpy).toHaveBeenCalledWith("/pair");
+      vi.stubGlobal("location", {
+        ...originalLocation,
+        pathname: "/applier",
+        search: "",
+        hash: "#save=abc",
+        replace: replaceSpy,
+      });
+      redirectToPair();
+      expect(replaceSpy).toHaveBeenLastCalledWith("/pair?next=%2Fapplier#save=abc");
     } finally {
       vi.unstubAllGlobals();
     }

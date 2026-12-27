@@ -20,6 +20,7 @@ import {
 } from "./data.js";
 import { Loading } from "./parts.js";
 import { Templates, type ChangeProfile } from "./Templates.js";
+import { useUnsavedGuard } from "./unsaved.js";
 
 const USES: Record<ApplierDocumentUse, { title: string; hint: string; file: string }> = {
   about: {
@@ -108,6 +109,11 @@ function WrappingField({
 function Facts({ facts, save }: { facts: ApplierContext["facts"]; save: Save }) {
   const [draft, setDraft] = useState(facts);
   const [state, setState] = useState<{ error?: string; saved?: boolean; saving?: boolean }>({});
+  const isDirty =
+    draft.work_authorization !== facts.work_authorization ||
+    draft.degree !== facts.degree ||
+    draft.graduation !== facts.graduation;
+  useUnsavedGuard(isDirty);
   const set = (change: Partial<typeof facts>) => {
     setDraft({ ...draft, ...change });
     setState({});
@@ -189,6 +195,7 @@ function Editor({
   const bytes = byteLength(draft.text);
   const isTooLarge = bytes > APPLIER_PROFILE_FILE_BYTES;
   const isChanged = draft.text !== initial.text || draft.use !== initial.use;
+  useUnsavedGuard(isChanged);
 
   async function send(method: "PUT" | "DELETE", json: unknown) {
     setSaving(true);

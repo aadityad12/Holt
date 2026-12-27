@@ -139,13 +139,14 @@ export class ApplierStore {
 
   list(): ApplierApplicationSummary[] {
     const rows = this.db
-      .prepare(`${SUMMARY} ORDER BY a.date DESC, a.rowid DESC`)
+      .prepare(`${SUMMARY} WHERE a.removed_at IS NULL ORDER BY a.date DESC, a.rowid DESC`)
       .all() as RoleRow[];
     return this.summaries(rows);
   }
 
   summary(id: string): ApplierApplicationSummary | undefined {
-    const row = this.db.prepare(`${SUMMARY} WHERE a.id = ?`).get(id) as RoleRow | undefined;
+    const row = this.db.prepare(`${SUMMARY} WHERE a.id = ? AND a.removed_at IS NULL`).get(id) as
+      RoleRow | undefined;
     return row === undefined ? undefined : this.summaries([row])[0];
   }
 
@@ -170,7 +171,9 @@ export class ApplierStore {
 
   role(id: string): Role | undefined {
     return this.db
-      .prepare(`SELECT ${ROLE}, a.posting FROM applier_applications a WHERE a.id = ?`)
+      .prepare(
+        `SELECT ${ROLE}, a.posting FROM applier_applications a WHERE a.id = ? AND a.removed_at IS NULL`,
+      )
       .get(id) as Role | undefined;
   }
 
@@ -181,7 +184,8 @@ export class ApplierStore {
     const title = input.company === "" || input.role === "" ? undefined : titleOf(input);
     const rows = this.db
       .prepare(
-        "SELECT id, company, role, status, link, posting FROM applier_applications ORDER BY rowid DESC",
+        "SELECT id, company, role, status, link, posting FROM applier_applications " +
+          "WHERE removed_at IS NULL ORDER BY rowid DESC",
       )
       .iterate() as IterableIterator<ApplierDuplicate & { link: string | null; posting: string }>;
     for (const { link: other, posting: text, ...row } of rows) {
@@ -245,6 +249,16 @@ export class ApplierStore {
           .run(id, column, value);
       }
     })();
+  }
+
+  remove(id: string): boolean {
+    return (
+      this.db
+        .prepare(
+          "UPDATE applier_applications SET removed_at = ? WHERE id = ? AND removed_at IS NULL",
+        )
+        .run(now(), id).changes === 1
+    );
   }
 
   // Columns.
@@ -378,7 +392,7 @@ export class ApplierStore {
         .prepare(
           "INSERT INTO applier_runs (id, application_id, kind, provider, model, effort, anyway, state, " +
             "previous_status, created_at) SELECT ?, id, ?, ?, ?, ?, ?, 'queued', status, ? " +
-            "FROM applier_applications WHERE id = ? ON CONFLICT DO NOTHING",
+            "FROM applier_applications WHERE id = ? AND removed_at IS NULL ON CONFLICT DO NOTHING",
         )
         .run(
           runId,
