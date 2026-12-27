@@ -128,8 +128,18 @@ def check(event):
             raise Refused(said[:2000] or "the guard refused it")
 
 
+def _is_read_tool(event):
+    if isinstance(event.get("toolCall"), dict):
+        tc = event["toolCall"]
+        name = tc.get("toolName") or tc.get("name")
+    else:
+        name = event.get("tool_name")
+    return isinstance(name, str) and name in READ_TOOLS
+
+
 def main():
     is_agy_hook = False
+    is_read = False
     try:
         raw = sys.stdin.buffer.read(MAX_EVENT + 1)
         if len(raw) > MAX_EVENT:
@@ -137,22 +147,34 @@ def main():
         event = json.loads(raw)
         if not isinstance(event, dict):
             raise Refused("the tool call is not one the guard can read")
-        is_agy_hook = isinstance(event.get("toolCall"), dict) or "hookEvent" in event
+        is_agy_hook = (
+            isinstance(event.get("toolCall"), dict)
+            or "hookEventName" in event
+            or "hookEvent" in event
+        )
+        is_read = _is_read_tool(event)
         check(event)
     except Refused as refused:
         msg = f"Holt guard: {refused}"
-        if is_agy_hook:
-            print(json.dumps({"allow_tool": False, "decision": "deny", "deny_reason": msg, "reason": msg}))
         print(msg, file=sys.stderr)
+        if is_agy_hook:
+            # Antigravity PreToolUse user hooks must exit 0 with strict camelCase JSON;
+            # non-zero exit codes or unknown keys fail open.
+            print(json.dumps({"decision": "deny", "reason": msg}))
+            return 0
         return 2
     except BaseException as error:  # noqa: B036 - nothing may leave this as "go on"
         msg = f"Holt guard: it could not run ({type(error).__name__}), so the call is refused"
-        if is_agy_hook:
-            print(json.dumps({"allow_tool": False, "decision": "deny", "deny_reason": msg, "reason": msg}))
         print(msg, file=sys.stderr)
+        if is_agy_hook:
+            print(json.dumps({"decision": "deny", "reason": msg}))
+            return 0
         return 2
     if is_agy_hook:
-        print(json.dumps({"allow_tool": True, "decision": "allow"}))
+        if os.environ.get("HOLT_GEMINI_FORCE_ASK") == "1" and not is_read:
+            print(json.dumps({"decision": "force_ask", "reason": "Holt permission check"}))
+        else:
+            print(json.dumps({"decision": "allow"}))
     return 0
 
 

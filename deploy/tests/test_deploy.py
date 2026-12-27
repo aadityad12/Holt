@@ -7887,7 +7887,13 @@ class CodexChatDeployTest(unittest.TestCase):
     def test_the_chat_unit_lets_the_sandbox_start_and_sees_holts_requirements(self) -> None:
         settings = unit_settings(DEPLOY / "systemd" / "holt-chat.service")
         self.assertEqual(settings["RestrictAddressFamilies"], ["AF_UNIX AF_INET AF_INET6 AF_NETLINK"])
-        self.assertEqual(settings["BindReadOnlyPaths"], ["-/usr/local/lib/holt/codex:/etc/codex"])
+        self.assertEqual(
+            settings["BindReadOnlyPaths"],
+            [
+                "-/usr/local/lib/holt/codex:/etc/codex",
+                "-/usr/local/lib/holt/gemini/hooks.json:/home/agent/.gemini/config/hooks.json",
+            ],
+        )
         self.assertEqual(settings["NoNewPrivileges"], ["yes"])
 
     def test_provision_installs_the_guard_the_requirements_and_the_sandbox(self) -> None:

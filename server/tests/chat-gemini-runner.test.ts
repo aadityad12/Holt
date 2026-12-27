@@ -48,6 +48,14 @@ interface GeminiModule {
     currentModel?: string;
     currentEffort?: string;
   };
+  extractTurnUsage: (result: unknown) =>
+    | {
+        input_tokens: number;
+        cache_read_tokens: number;
+        output_tokens: number;
+        reasoning_tokens: number;
+      }
+    | undefined;
   classifyToolCall: (
     toolCall: unknown,
     cwd: string,
@@ -638,5 +646,76 @@ describe("Gemini server, Arena, pricing, and migration integration", () => {
     });
     expect(priced.priceStatus).toBe("known");
     expect(priced.costUsd).toBeCloseTo(18.3, 6);
+  });
+
+  it("narrows per-model efforts from legacyModels and avoids double-counting thoughtTokens", () => {
+    const parsed = gemini.parseGeminiConfig(
+      [
+        {
+          id: "model",
+          category: "model",
+          currentValue: "gemini-4-neon",
+          options: [
+            { value: "gemini-4-neon", name: "Gemini Neon" },
+            { value: "gemini-4-carbon", name: "Gemini Carbon" },
+            { value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+          ],
+        },
+        {
+          id: "thought_level",
+          category: "thought_level",
+          currentValue: "high",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "medium", name: "Medium" },
+            { value: "high", name: "High" },
+            { value: "xhigh", name: "Extra" },
+          ],
+        },
+      ],
+      {
+        availableModels: [
+          { modelId: "gemini-4-neon-low" },
+          { modelId: "gemini-4-neon-medium" },
+          { modelId: "gemini-4-neon-high" },
+          { modelId: "gemini-4-neon-xhigh" },
+          { modelId: "gemini-4-carbon-low" },
+          { modelId: "gemini-4-carbon-medium" },
+          { modelId: "gemini-4-carbon-high" },
+          { modelId: "gemini-pro-orchestrator" },
+        ],
+      },
+    );
+    expect(parsed.models.find((m) => m.id === "gemini-4-neon")?.supported_efforts).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+    ]);
+    expect(parsed.models.find((m) => m.id === "gemini-4-carbon")?.supported_efforts).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+    expect(
+      parsed.models.find((m) => m.id === "gemini-pro-orchestrator")?.supported_efforts,
+    ).toEqual([]);
+
+    // Antigravity's outputTokens already includes thoughtTokens (totalTokens = input + cached + output).
+    const usage = gemini.extractTurnUsage({
+      usage: {
+        inputTokens: 4581,
+        cachedReadTokens: 20152,
+        outputTokens: 254,
+        thoughtTokens: 181,
+        totalTokens: 24987,
+      },
+    });
+    expect(usage).toMatchObject({
+      input_tokens: 4581,
+      cache_read_tokens: 20152,
+      output_tokens: 73,
+      reasoning_tokens: 181,
+    });
   });
 });

@@ -834,12 +834,45 @@ step_codex_chat() {
 }
 
 # What holds Gemini (Antigravity) chats (docs/decisions/gemini-provider.md): the
-# fail-closed guard wrapper that chat-gemini.mjs runs before every tool permission
-# request and that agy hooks can invoke as defense in depth.
+# fail-closed guard wrapper and the PreToolUse hooks.json that forces every
+# non-read tool call through Holt's guard and ACP permission prompt.
 step_gemini_chat() {
   ensure_dir /usr/local/lib/holt root root 755
   ensure_dir "$GEMINI_CHAT_DIR" root root 755
   ensure_file "$FILES_DIR/holt-gemini-guard" "$GEMINI_CHAT_DIR/run-guard" root root 0755
+  ensure_file "$FILES_DIR/gemini-hooks.json" "$GEMINI_CHAT_DIR/hooks.json" root root 0644
+  # Prepare the mount target inside agent's home strictly as agent so root never
+  # creates paths under /home/agent; holt-chat.service bind-mounts hooks.json RO here.
+  if [[ -d $AGENT_HOME ]]; then
+    local created
+    # shellcheck disable=SC2016
+    created=$(runuser -u agent -- sh -c '
+      home=$1
+      [ ! -L "$home" ] && [ -d "$home" ] || exit 1
+      made=0
+      for sub in .gemini .gemini/config; do
+        p="$home/$sub"
+        if [ -L "$p" ] || { [ -e "$p" ] && [ ! -d "$p" ]; }; then
+          exit 2
+        elif [ ! -d "$p" ]; then
+          mkdir -m 700 "$p" || exit 1
+          made=1
+        fi
+      done
+      h="$home/.gemini/config/hooks.json"
+      if [ -L "$h" ] || { [ -e "$h" ] && [ ! -f "$h" ]; }; then
+        exit 2
+      elif [ ! -f "$h" ]; then
+        : > "$h" || exit 1
+        chmod 600 "$h" || exit 1
+        made=1
+      fi
+      printf "%s\n" "$made"
+    ' _ "$AGENT_HOME") || die "could not prepare $AGENT_HOME/.gemini/config/hooks.json as agent"
+    if [[ $created == 1 ]]; then
+      changed
+    fi
+  fi
 }
 
 # What the owner needs to use the clones in /srv/agent/oss-contrib that agent

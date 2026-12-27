@@ -210,6 +210,11 @@ if [[ $(sudo stat -c '%F %a %U:%G' /usr/local/lib/holt/gemini/run-guard 2>/dev/n
 else
   fail "holt-gemini-guard is a regular file, 0755 root:root"
 fi
+if [[ $(sudo stat -c '%F %a %U:%G' /usr/local/lib/holt/gemini/hooks.json 2>/dev/null) == "regular file 644 root:root" ]]; then
+  pass "gemini hooks.json is a regular file, 0644 root:root"
+else
+  fail "gemini hooks.json is a regular file, 0644 root:root"
+fi
 if [[ $(sudo stat -c '%F %a %U:%G' /usr/local/libexec/holt/agent-document-runner 2>/dev/null) == "regular file 755 root:root" ]]; then
   pass "agent-document-runner is a regular file, 0755 root:root"
 else

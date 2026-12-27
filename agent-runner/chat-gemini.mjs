@@ -1,17 +1,9 @@
 /**
- * The chat runner's driver of the unmodified Antigravity CLI (`agy`), through
- * `agy acp` (Agent Client Protocol v1, JSON-RPC 2.0 over stdin and stdout). It
- * speaks the runner's line protocol to Holt, so the server and the web do not
- * know which CLI answers (docs/decisions/gemini-provider.md).
- *
- * What holds a Gemini chat (docs/threat-model.md):
- *  - the command line is fixed (`acp --stdio --disable-telemetry`), updates are
- *    off (`AGY_CLI_DISABLE_AUTO_UPDATE=1`), and session mode is forced to
- *    `default` so edits and commands pause for Holt;
- *  - every permission request goes to Holt's guard (`askGuard`, fail-closed)
- *    first, before any permission level or owner prompt runs;
- *  - `allow_once` is the only approval option ever selected, never `allow_always`;
- *  - `holt-gemini-guard` stays installed as a PreToolUse hook for defense in depth.
+ * Chat runner driver for the unmodified Antigravity CLI (`agy`) over ACP v1
+ * (`agy acp --stdio --disable-telemetry`, JSON-RPC 2.0). Speaks Holt's runner
+ * protocol with `AGY_CLI_DISABLE_AUTO_UPDATE=1`, `HOLT_GEMINI_FORCE_ASK=1`,
+ * mode forced to `default`, fail-closed `askGuard` before every permission
+ * decision, and `allow_once` only (never `allow_always`).
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -51,17 +43,8 @@ const EDIT_TOOL_RE =
   /^(?:write_to_file|replace_file_content|multi_replace_file_content|edit|write|edit_file|write_file|create_file|delete_file|apply_patch|patch|file_write)$/i;
 const READ_TOOL_RE =
   /^(?:view_file|view_file_outline|view_code_item|read_file|list_dir|find_by_name|grep_search|glob|grep|ls|read|search)$/i;
-const PATH_KEYS = [
-  "TargetFile",
-  "AbsolutePath",
-  "File",
-  "Path",
-  "file_path",
-  "filePath",
-  "path",
-  "DirectoryPath",
-  "SearchPath",
-];
+const PATH_KEYS =
+  "TargetFile AbsolutePath File Path file_path filePath path DirectoryPath SearchPath".split(" ");
 
 function flattenOptions(options) {
   if (!Array.isArray(options)) return [];
@@ -125,14 +108,25 @@ export function parseGeminiConfig(configOptions, legacyModels) {
       ? effortOpt.currentValue
       : undefined;
 
+  const legacyList = Array.isArray(legacyModels?.availableModels)
+    ? legacyModels.availableModels
+        .map((m) => m?.modelId ?? m?.id)
+        .filter((id) => typeof id === "string")
+    : [];
   const models = rawModels.slice(0, 64).map((m) => {
     const name = m.name.trim().slice(0, 120);
     const description = m.description.trim().slice(0, 300);
+    let efforts = [...supportedEfforts];
+    if (modelOpt && legacyList.length > 0) {
+      const matched = supportedEfforts.filter((e) => legacyList.includes(`${m.id}-${e}`));
+      if (matched.length > 0) efforts = matched;
+      else if (legacyList.includes(m.id)) efforts = [];
+    }
     return {
       id: m.id,
       display_name: name || m.id,
       ...(description ? { description } : {}),
-      supported_efforts: [...supportedEfforts],
+      supported_efforts: efforts,
     };
   });
 
@@ -287,7 +281,7 @@ function isAuthError(error) {
   return error?.code === -32000 || /auth|sign in|login|unauthenticated|unauthorized/.test(msg);
 }
 
-function extractTurnUsage(result) {
+export function extractTurnUsage(result) {
   const raw = result?.usage ?? result?._meta?.antigravity?.turnUsage ?? result?._meta?.usage;
   if (!raw || typeof raw !== "object") return undefined;
   const int = (v) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.trunc(v) : 0);
@@ -295,12 +289,19 @@ function extractTurnUsage(result) {
   const cached = int(
     raw.cachedReadTokens ?? raw.cache_read_tokens ?? raw.cachedContentTokenCount ?? 0,
   );
-  const output = int(
+  const outputRaw = int(
     raw.outputTokens ?? raw.output_tokens ?? raw.candidatesTokenCount ?? raw.completion_tokens,
   );
   const reasoning = int(
     raw.thoughtTokens ?? raw.reasoning_tokens ?? raw.thoughtsTokenCount ?? raw.thinkingTokens ?? 0,
   );
+  const total = int(raw.totalTokens ?? raw.total_tokens ?? 0);
+  // Antigravity's outputTokens includes thoughtTokens (totalTokens === input + cached + output).
+  // Subtract reasoning so Holt's output + reasoning pricing does not double-count thinking tokens.
+  const output =
+    reasoning > 0 && total > 0 && input + cached + outputRaw === total && outputRaw >= reasoning
+      ? outputRaw - reasoning
+      : outputRaw;
   const webSearch = int(raw.webSearchRequests ?? raw.web_search_requests ?? 0);
   if (input + cached + output + reasoning + webSearch === 0) return undefined;
   return {
@@ -521,15 +522,16 @@ export function createGeminiDriver(config, host, paths = {}) {
     const update = params?.update;
     if (!update || typeof update !== "object") return;
     const kind = update.sessionUpdate ?? update.type;
+    const textOf = (u) =>
+      typeof u.content?.text === "string"
+        ? u.content.text
+        : typeof u.text === "string"
+          ? u.text
+          : typeof u.delta === "string"
+            ? u.delta
+            : "";
     if (kind === "agent_message_chunk") {
-      const chunk =
-        typeof update.content?.text === "string"
-          ? update.content.text
-          : typeof update.text === "string"
-            ? update.text
-            : typeof update.delta === "string"
-              ? update.delta
-              : "";
+      const chunk = textOf(update);
       if (chunk !== "") {
         if (turn !== undefined) turn.text += chunk;
         emit({ type: "assistant_delta", text: chunk });
@@ -722,6 +724,7 @@ export function createGeminiDriver(config, host, paths = {}) {
       SHELL: "/bin/bash",
       LANG: "C.UTF-8",
       AGY_CLI_DISABLE_AUTO_UPDATE: "1",
+      HOLT_GEMINI_FORCE_ASK: "1",
       ...config.env,
     };
     child = spawn(config.command, ACP_ARGS, {

@@ -48,6 +48,9 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 # Holt's managed requirements for the Codex of chats (the guard hook among them), seen
 # as the system's Codex configuration by this service only (provision.sh installs both).
 BindReadOnlyPaths=-/usr/local/lib/holt/codex:/etc/codex
+# Holt's managed PreToolUse hook for Gemini (Antigravity) chats: forces every
+# non-read tool call through Holt's guard and ACP permission prompt, read-only.
+BindReadOnlyPaths=-/usr/local/lib/holt/gemini/hooks.json:/home/agent/.gemini/config/hooks.json
 RestrictSUIDSGID=yes
 LockPersonality=yes
 # A hard core-size limit of 0: a session running as the same UID cannot raise it

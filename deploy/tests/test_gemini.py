@@ -40,14 +40,18 @@ class GeminiGuardTest(unittest.TestCase):
         )
         self.wrapper.chmod(0o755)
 
-    def run_guard(self, payload: bytes | str) -> subprocess.CompletedProcess:
+    def run_guard(self, payload: bytes | str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
         data = payload.encode() if isinstance(payload, str) else payload
+        env = dict(os.environ)
+        if extra_env:
+            env.update(extra_env)
         return subprocess.run(
             [sys.executable, "-I", str(self.wrapper)],
             input=data,
             capture_output=True,
             timeout=10,
             check=False,
+            env=env,
         )
 
     def test_runner_shape_allows_safe_and_blocks_push(self) -> None:
@@ -72,28 +76,55 @@ class GeminiGuardTest(unittest.TestCase):
         self.assertEqual(blocked.returncode, 2)
         self.assertIn(b"pushes are done by the owner", blocked.stderr)
 
-    def test_agy_hook_shape_emits_json_allow_and_deny(self) -> None:
+    def test_agy_hook_shape_emits_strict_protojson_decisions(self) -> None:
         ok = self.run_guard(
             json.dumps({
-                "hookEvent": "PreToolUse",
-                "toolCall": {"toolName": "run_command", "args": {"CommandLine": "ls -la"}},
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "ls -la"}},
                 "workspacePaths": ["/tmp"],
             })
         )
         self.assertEqual(ok.returncode, 0)
-        self.assertEqual(json.loads(ok.stdout)["allow_tool"], True)
+        self.assertEqual(json.loads(ok.stdout), {"decision": "allow"})
 
+        # With HOLT_GEMINI_FORCE_ASK=1, non-read tools return force_ask so agy
+        # always sends session/request_permission to Holt; read tools stay allow.
+        forced = self.run_guard(
+            json.dumps({
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "write_file", "args": {"Path": "/tmp/a.txt"}},
+                "workspacePaths": ["/tmp"],
+            }),
+            extra_env={"HOLT_GEMINI_FORCE_ASK": "1"},
+        )
+        self.assertEqual(forced.returncode, 0)
+        self.assertEqual(json.loads(forced.stdout)["decision"], "force_ask")
+
+        read_ok = self.run_guard(
+            json.dumps({
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "read_file", "args": {"Path": "/tmp/a.txt"}},
+                "workspacePaths": ["/tmp"],
+            }),
+            extra_env={"HOLT_GEMINI_FORCE_ASK": "1"},
+        )
+        self.assertEqual(read_ok.returncode, 0)
+        self.assertEqual(json.loads(read_ok.stdout), {"decision": "allow"})
+
+        # Antigravity user PreToolUse hooks must exit 0 with decision=deny (non-zero fails open).
         blocked = self.run_guard(
             json.dumps({
-                "hookEvent": "PreToolUse",
-                "toolCall": {"toolName": "run_command", "args": {"CommandLine": "git push"}},
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "git push"}},
                 "workspacePaths": ["/tmp"],
-            })
+            }),
+            extra_env={"HOLT_GEMINI_FORCE_ASK": "1"},
         )
-        self.assertEqual(blocked.returncode, 2)
+        self.assertEqual(blocked.returncode, 0)
         body = json.loads(blocked.stdout)
-        self.assertIs(body["allow_tool"], False)
         self.assertEqual(body["decision"], "deny")
+        self.assertIn("pushes are done by the owner", body["reason"])
+        self.assertEqual(set(body.keys()), {"decision", "reason"})
 
     def test_fails_closed_on_malformed_or_crash(self) -> None:
         bad = self.run_guard(b"{not json")
@@ -101,13 +132,13 @@ class GeminiGuardTest(unittest.TestCase):
 
         crashed = self.run_guard(
             json.dumps({
-                "hookEvent": "PreToolUse",
-                "toolCall": {"toolName": "write_to_file", "args": {"TargetFile": "/tmp/crash.txt"}},
+                "hookEventName": "PreToolUse",
+                "toolCall": {"name": "write_to_file", "args": {"TargetFile": "/tmp/crash.txt"}},
                 "workspacePaths": ["/tmp"],
             })
         )
-        self.assertEqual(crashed.returncode, 2)
-        self.assertIs(json.loads(crashed.stdout)["allow_tool"], False)
+        self.assertEqual(crashed.returncode, 0)
+        self.assertEqual(json.loads(crashed.stdout)["decision"], "deny")
 
 
 class GeminiUsageExtractTest(unittest.TestCase):
