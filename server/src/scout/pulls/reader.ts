@@ -90,7 +90,14 @@ const commit = z.object({
 });
 const checkRuns = z.object({
   check_runs: z.array(
-    z.object({ name: z.string(), status: z.string(), conclusion: z.string().nullable() }),
+    z.object({
+      id: z.number().int().positive().optional(),
+      name: z.string(),
+      status: z.string(),
+      conclusion: z.string().nullable(),
+      started_at: z.string().nullable().optional(),
+      completed_at: z.string().nullable().optional(),
+    }),
   ),
 });
 const statuses = z.object({
@@ -105,6 +112,38 @@ const file = z.object({
 });
 
 const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
+
+type CheckRunItem = z.infer<typeof checkRuns>["check_runs"][number];
+
+function checkRunTimestamp(run: CheckRunItem): number {
+  const raw = run.completed_at ?? run.started_at;
+  if (raw == null) return -Infinity;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : -Infinity;
+}
+
+/** Keeps only the newest check run for each check name across re-triggered suites. */
+function latestCheckRuns(items: readonly CheckRunItem[]): CheckRunItem[] {
+  const byName = new Map<string, { run: CheckRunItem; index: number }>();
+  items.forEach((run, index) => {
+    const key = plain(run.name);
+    const prior = byName.get(key);
+    if (prior === undefined) {
+      byName.set(key, { run, index });
+      return;
+    }
+    const nextTs = checkRunTimestamp(run);
+    const priorTs = checkRunTimestamp(prior.run);
+    const isNewer =
+      nextTs !== priorTs
+        ? nextTs > priorTs
+        : run.id !== undefined && prior.run.id !== undefined && run.id !== prior.run.id
+          ? run.id > prior.run.id
+          : index > prior.index;
+    if (isNewer) byName.set(key, { run, index });
+  });
+  return [...byName.values()].map(({ run }) => run);
+}
 
 /** One pull request as GitHub had it at `readAt`. */
 export interface PullReading {
@@ -258,6 +297,7 @@ export class PullReader {
       .filter(({ author }) => author?.login === undefined || same(author.login, owner))
       .map((entry) => Date.parse(entry.commit.committer?.date ?? ""))
       .filter((at) => at <= startedAt + CLOCK_SKEW_MS);
+    const dedupedRuns = latestCheckRuns(runs.items);
     return {
       readAt: new Date(startedAt).toISOString(),
       title: pull.title.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").slice(0, 300),
@@ -272,7 +312,7 @@ export class PullReader {
       messagesCut: comments.cut || reviews.cut || lines.cut,
       failing: [
         ...new Set([
-          ...runs.items
+          ...dedupedRuns
             .filter(({ conclusion }) => conclusion !== null && FAILED.has(conclusion))
             .map((run) => plain(run.name)),
           ...contexts.items
@@ -281,7 +321,7 @@ export class PullReader {
         ]),
       ],
       running:
-        runs.items.filter(({ status }) => status !== "completed").length +
+        dedupedRuns.filter(({ status }) => status !== "completed").length +
         contexts.items.filter(({ state }) => state === "pending").length,
       committedAt: committed.length === 0 ? null : new Date(Math.max(...committed)).toISOString(),
     };

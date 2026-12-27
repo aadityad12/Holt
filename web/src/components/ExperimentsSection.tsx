@@ -6,6 +6,7 @@ import type {
 } from "@holt/shared";
 import { useId, useState, type FormEvent } from "react";
 import { ApiResponseError, postExperiment, postStopExperiment, UnauthorizedError } from "../api.js";
+import { SafeMarkdown } from "./SafeMarkdown.js";
 import { providerName } from "./UsagePage.js";
 
 const MIN_COMPARE = 10;
@@ -68,11 +69,15 @@ export function ExperimentsSection({
   const [armBModel, setArmBModel] = useState("");
   const [armAProvider, setArmAProvider] = useState("");
   const [armBProvider, setArmBProvider] = useState("");
+  const [reports, setReports] = useState<
+    Record<number, { loading: boolean; markdown?: string; error?: string }>
+  >({});
 
+  const availableProviders = providers.filter((p) => p.unavailable === undefined);
   const activeTaskKind = taskKinds.includes(taskKind) ? taskKind : (taskKinds[0] ?? "");
   const effectiveModelProvider =
-    providers.find((p) => p.provider === modelProvider) ?? providers[0];
-  const providerModels = effectiveModelProvider?.models ?? [];
+    availableProviders.find((p) => p.provider === modelProvider) ?? availableProviders[0];
+  const providerModels = (effectiveModelProvider?.models ?? []).filter((m) => m.id !== "default");
   const effectiveArmAModel = providerModels.some((m) => m.id === armAModel)
     ? armAModel
     : (providerModels[0]?.id ?? "");
@@ -80,14 +85,49 @@ export function ExperimentsSection({
     ? armBModel
     : (providerModels[1]?.id ?? providerModels[0]?.id ?? "");
 
-  const effectiveArmAProvider = providers.some((p) => p.provider === armAProvider)
+  const effectiveArmAProvider = availableProviders.some((p) => p.provider === armAProvider)
     ? armAProvider
-    : (providers[0]?.provider ?? "");
-  const effectiveArmBProvider = providers.some((p) => p.provider === armBProvider)
+    : (availableProviders[0]?.provider ?? "");
+  const effectiveArmBProvider = availableProviders.some((p) => p.provider === armBProvider)
     ? armBProvider
-    : (providers[1]?.provider ?? providers[0]?.provider ?? "");
+    : (availableProviders[1]?.provider ?? availableProviders[0]?.provider ?? "");
 
-  const canCreate = providers.length > 0 && taskKinds.length > 0;
+  const canCreate = availableProviders.length > 0 && taskKinds.length > 0;
+
+  const toggleReport = async (id: number) => {
+    if (reports[id] !== undefined) {
+      setReports((current) => {
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      return;
+    }
+    setReports((current) => ({ ...current, [id]: { loading: true } }));
+    try {
+      const response = await fetch(`/api/evaluations/report.md?experiment=${id}`, {
+        credentials: "same-origin",
+      });
+      if (response.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      if (!response.ok) {
+        setReports((current) => ({
+          ...current,
+          [id]: { loading: false, error: "Unable to load report." },
+        }));
+        return;
+      }
+      const markdown = await response.text();
+      setReports((current) => ({ ...current, [id]: { loading: false, markdown } }));
+    } catch {
+      setReports((current) => ({
+        ...current,
+        [id]: { loading: false, error: "Unable to load report." },
+      }));
+    }
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -217,7 +257,7 @@ export function ExperimentsSection({
                 onChange={(event) => setVariable(event.target.value as ExperimentVariable)}
               >
                 <option value="model">Two models</option>
-                <option value="provider" disabled={providers.length < 2}>
+                <option value="provider" disabled={availableProviders.length < 2}>
                   Two providers
                 </option>
               </select>
@@ -231,7 +271,7 @@ export function ExperimentsSection({
                     disabled={busy}
                     onChange={(event) => setModelProvider(event.target.value)}
                   >
-                    {providers.map((p) => (
+                    {availableProviders.map((p) => (
                       <option key={p.provider} value={p.provider}>
                         {p.label}
                       </option>
@@ -276,7 +316,7 @@ export function ExperimentsSection({
                     disabled={busy}
                     onChange={(event) => setArmAProvider(event.target.value)}
                   >
-                    {providers.map((p) => (
+                    {availableProviders.map((p) => (
                       <option key={p.provider} value={p.provider}>
                         {p.label}
                       </option>
@@ -290,7 +330,7 @@ export function ExperimentsSection({
                     disabled={busy}
                     onChange={(event) => setArmBProvider(event.target.value)}
                   >
-                    {providers.map((p) => (
+                    {availableProviders.map((p) => (
                       <option key={p.provider} value={p.provider}>
                         {p.label}
                       </option>
@@ -338,6 +378,13 @@ export function ExperimentsSection({
                 <p>{progress(experiment)}</p>
                 {note !== null && <p className="usage-note">{note}</p>}
                 <div className="usage-actions">
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => void toggleReport(experiment.id)}
+                  >
+                    {reports[experiment.id] !== undefined ? "Hide report" : "View report"}
+                  </button>
                   <a
                     className="btn-secondary"
                     href={`/api/evaluations/report.md?experiment=${experiment.id}`}
@@ -363,6 +410,21 @@ export function ExperimentsSection({
                     </button>
                   )}
                 </div>
+                {reports[experiment.id] !== undefined && (
+                  <div className="experiment-report">
+                    {reports[experiment.id]!.loading ? (
+                      <p className="usage-note" role="status">
+                        Loading report…
+                      </p>
+                    ) : reports[experiment.id]!.error !== undefined ? (
+                      <p className="error-text" role="alert">
+                        {reports[experiment.id]!.error}
+                      </p>
+                    ) : (
+                      <SafeMarkdown>{reports[experiment.id]!.markdown ?? ""}</SafeMarkdown>
+                    )}
+                  </div>
+                )}
               </li>
             );
           })}

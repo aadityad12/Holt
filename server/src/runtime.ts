@@ -78,7 +78,7 @@ import { SessionManager } from "./sessions/manager.js";
 import { PrivateDocumentSessions } from "./sessions/private-documents.js";
 import { describeProvider, loadProviders, type Providers } from "./sessions/providers.js";
 import { listRunningExperiments, markExperimentSettingChanged } from "./eval/experiments.js";
-import { rebuildOutcomes } from "./eval/outcomes.js";
+import { rebuildOutcomes, rebuildSessionOutcome } from "./eval/outcomes.js";
 import { SessionCleanup } from "./sessions/cleanup.js";
 import { HistoryStore } from "./sessions/history.js";
 import { createSessionRunner, type SessionRunner } from "./sessions/runner.js";
@@ -736,6 +736,21 @@ export async function startServer(
           chat: session.kind === "chat",
           ...(session.key === null ? {} : { key: session.key }),
         });
+        if (session.key !== null) {
+          try {
+            rebuildSessionOutcome(
+              evaluationDb,
+              priceCatalog,
+              scoutSync.evaluationSnapshot?.(),
+              session.id,
+            );
+          } catch (error) {
+            logger.warn(
+              { err: error, sessionId: session.id },
+              "outcome update after finish failed",
+            );
+          }
+        }
       },
       onStartToFirstOutput: (observation) => {
         metrics.recordStartToFirstOutput(observation);
@@ -759,6 +774,18 @@ export async function startServer(
       archiveDir: config.sessions.archive_dir,
       taskKinds: config.evaluations.task_kinds,
       hasWork: (id) => chatWork.has(id),
+      onCleaned: (sessionId) => {
+        try {
+          rebuildSessionOutcome(
+            evaluationDb,
+            priceCatalog,
+            scoutSync.evaluationSnapshot?.(),
+            sessionId,
+          );
+        } catch (error) {
+          logger.warn({ err: error, sessionId }, "outcome update after cleanup failed");
+        }
+      },
       revokeHookToken: async (id) => {
         sessionTokens.revoke(id);
       },

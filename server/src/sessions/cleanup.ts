@@ -143,6 +143,7 @@ export interface SessionCleanupOptions {
   audit: AuditFn;
   archiveDir: string;
   taskKinds?: readonly string[];
+  onCleaned?: (sessionId: string) => void;
   /** Whether a chat left something running. Its folder may not go while it runs. */
   hasWork?: (id: string) => boolean;
   /** Optional. Issue #18 sets this so cleanup revokes the session's hook token. */
@@ -864,6 +865,7 @@ ${event.text}`,
       if (entry === undefined) {
         return this.refuse(row, context, 500, "the history row was not written", force);
       }
+      this.options.onCleaned?.(row.id);
       return { ok: true, history: entry };
     } finally {
       if (!committed && archived !== null)

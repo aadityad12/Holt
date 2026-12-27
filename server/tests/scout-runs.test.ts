@@ -86,9 +86,9 @@ describe("RunsPoller requests", () => {
     await poller.pollNow();
 
     expect(hub.calls.map((call) => call.url)).toEqual([
-      "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/act.yml/runs?per_page=10",
-      "https://api.github.com/repos/someone/oss-scout/actions/workflows/nightly.yml/runs?per_page=10",
-      "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/track.yml/runs?per_page=10",
+      "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/act.yml/runs?per_page=50",
+      "https://api.github.com/repos/someone/oss-scout/actions/workflows/nightly.yml/runs?per_page=50",
+      "https://api.github.com/repos/someone/oss-scout-data/actions/workflows/track.yml/runs?per_page=50",
     ]);
     for (const [index, call] of hub.calls.entries()) {
       expect(call.init).toMatchObject({ method: "GET", redirect: "error" });
@@ -102,30 +102,36 @@ describe("RunsPoller requests", () => {
     }
   });
 
-  it("maps runs, keeps 10 per workflow and lists them all newest first", async () => {
-    const many = Array.from({ length: 12 }, (_, index) => upstreamRun(index + 1));
+  it("maps runs, keeps 50 per workflow and lists them all newest first", async () => {
+    const many = Array.from({ length: 55 }, (_, index) =>
+      upstreamRun(index + 1, {
+        created_at: `2026-12-01T00:00:${String(Math.min(index + 1, 59)).padStart(2, "0")}Z`,
+      }),
+    );
     const hub = fakeGitHub((workflow) =>
       workflow === "act"
         ? json(many)
         : workflow === "nightly"
-          ? json([upstreamRun(30)])
-          : // The same time as an act run: the higher id comes first.
-            json([upstreamRun(40, { created_at: "2026-12-01T00:00:10Z", conclusion: null })]),
+          ? json([upstreamRun(100, { created_at: "2026-12-01T00:02:00Z" })])
+          : // The same time as the newest act run: the higher id comes first.
+            json([upstreamRun(110, { created_at: "2026-12-01T00:00:55Z", conclusion: null })]),
     );
     const { poller } = makePoller({ fetchFn: hub.fetchFn });
     const snapshot = await poller.pollNow();
 
     expect(runsResponseSchema.parse(snapshot)).toEqual(snapshot);
-    expect(snapshot.workflows.act).toHaveLength(10);
-    expect(snapshot.runs.map((run) => run.id)).toEqual([30, 40, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
+    expect(snapshot.workflows.act).toHaveLength(50);
+    expect(snapshot.runs[0]!.id).toBe(100);
+    expect(snapshot.runs[1]!.id).toBe(110);
+    expect(snapshot.runs[2]!.id).toBe(50);
     expect(snapshot.runs[0]).toEqual({
-      id: 30,
+      id: 100,
       workflow: "nightly",
       status: "completed",
       conclusion: "success",
-      html_url: "https://github.com/o/r/actions/runs/30",
-      created_at: "2026-12-01T00:00:30Z",
-      display_title: "run 30",
+      html_url: "https://github.com/o/r/actions/runs/100",
+      created_at: "2026-12-01T00:02:00Z",
+      display_title: "run 100",
       event: "workflow_dispatch",
     });
     expect(snapshot).toMatchObject({

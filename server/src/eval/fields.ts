@@ -44,7 +44,7 @@ export const sessionOutcome = z.strictObject({
   key: evaluationKey,
   mode: z.enum(["draft", "pair", "own"]),
   provider: evaluationName.nullable(),
-  model: evaluationName.nullable(),
+  model: experimentModelName.nullable(),
   model_mixed: bit,
   task_kind: evaluationName.nullable(),
   context_mode: z.literal("off"),

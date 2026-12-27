@@ -845,6 +845,19 @@ function PickCard({
         )}
         {expandedState?.item !== null && expandedState?.item !== undefined ? (
           <ScoutComposer
+            key={[
+              expandedState.item.key,
+              expandedState.item.status,
+              typeof expandedState.item["draft_pr_body"] === "string"
+                ? expandedState.item["draft_pr_body"]
+                : "",
+              typeof expandedState.item["draft_comment"] === "string"
+                ? expandedState.item["draft_comment"]
+                : "",
+              typeof expandedState.item["draft_reply"] === "string"
+                ? expandedState.item["draft_reply"]
+                : "",
+            ].join("\0")}
             item={expandedState.item}
             briefingShown={expandedState.sections.length > 0}
             login={scout.login}

@@ -135,7 +135,7 @@ export class PullFollower {
   private adopt(): void {
     const { in_flight, public_prs } = this.options.scout();
     const insert = this.options.db.prepare(
-      "INSERT INTO scout_pulls (key, item_key, state, title, added_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
+      "INSERT INTO scout_pulls (key, item_key, state, title, added_at, finished_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (key) DO NOTHING",
     );
     let open = this.rows("state = 'open'").length;
     for (const row of in_flight) {
@@ -144,11 +144,12 @@ export class PullFollower {
       if (pullKeyParts(key) === undefined) continue;
       const item = typeof row["key"] === "string" && !same(row["key"], key) ? row["key"] : null;
       const title = typeof row["title"] === "string" ? row["title"].slice(0, 300) : "";
-      open += insert.run(key, item, "open", title, this.at()).changes;
+      open += insert.run(key, item, "open", title, this.at(), null).changes;
     }
     for (const { key, title, status } of public_prs ?? []) {
       if (status !== "merged" || pullKeyParts(key) === undefined) continue;
-      insert.run(key, null, "merged", title.slice(0, 300), this.at());
+      const nowIso = this.at();
+      insert.run(key, null, "merged", title.slice(0, 300), nowIso, nowIso);
     }
   }
 
@@ -166,8 +167,11 @@ export class PullFollower {
   }
 
   async detail(key: string): Promise<PullDetailResponse | undefined> {
-    if (this.row(key) === undefined) return undefined;
-    await this.refresh(key, OPEN_MAX_AGE_MS);
+    const existing = this.row(key);
+    if (existing === undefined) return undefined;
+    if (existing.state === "open" || !this.readings.has(key.toLowerCase())) {
+      await this.refresh(key, OPEN_MAX_AGE_MS);
+    }
     const row = this.row(key);
     if (row === undefined) return undefined;
     const reading = this.readings.get(key.toLowerCase());
@@ -258,7 +262,19 @@ export class PullFollower {
   settle(key: string, seenAt: string, context: PullContext): PullOutcome {
     const row = this.row(key);
     if (row === undefined) return this.refuse(404, NOT_FOLLOWED, context);
-    const at = Math.min(Date.parse(seenAt), this.now());
+    const seenMs = Date.parse(seenAt);
+    const reading = this.readings.get(key.toLowerCase());
+    const boundedSeenMs = Math.min(seenMs, this.now());
+    // When settling the exact reading currently shown, include every message in that reading
+    // so slight GitHub/host clock skew or in-flight comments cannot turn Settle into a no-op.
+    const latestInShownReading =
+      reading !== undefined && reading.readAt === seenAt
+        ? reading.messages
+            .map((m) => Date.parse(m.at))
+            .filter((ms) => Number.isFinite(ms))
+            .reduce((best, ms) => (ms > best ? ms : best), -Infinity)
+        : -Infinity;
+    const at = Math.max(boundedSeenMs, latestInShownReading);
     this.options.db
       .prepare("UPDATE scout_pulls SET settled_at = max(coalesce(settled_at, ''), ?) WHERE key = ?")
       .run(new Date(at).toISOString(), key);
@@ -339,8 +355,14 @@ export class PullFollower {
         }
         continue;
       }
-      const fork = `${this.options.ownerLogin()}/${repo.slice(repo.indexOf("/") + 1)}`;
-      if (!same(reading.head.repo, fork)) {
+      const owner = this.options.ownerLogin();
+      const fork = `${owner}/${repo.slice(repo.indexOf("/") + 1)}`;
+      const headRepo = reading.head.repo;
+      const headOwner =
+        headRepo !== null && headRepo.includes("/")
+          ? headRepo.slice(0, headRepo.indexOf("/"))
+          : null;
+      if (!same(headOwner, owner)) {
         return `The branch of pull request #${number} is not in your fork ${fork}, so Holt cannot push to it.`;
       }
       return {

@@ -207,7 +207,13 @@ export function NeedsYou({ pulls: { data, failed } }: { pulls: PullsState }) {
   if (data === null) return null;
   const open = data.pulls.filter(({ state }) => state === "open");
   // A list that could not be loaded again may no longer be true.
-  const mine = failed ? [] : open.filter(({ turn }) => turn === "you");
+  // Maintainer questions come first, followed by PRs with failing checks.
+  const mine = failed
+    ? []
+    : [
+        ...open.filter(({ turn }) => turn === "you"),
+        ...open.filter(({ turn }) => turn === "checks"),
+      ];
   const unknown = failed ? open.length : open.filter(({ turn }) => turn === "unknown").length;
   if (mine.length === 0 && unknown === 0) return null;
   return (

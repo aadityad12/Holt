@@ -1267,7 +1267,13 @@ function AppShell({
             <Route path="/picks/merged" element={pullLists("merged")} />
             <Route
               path="/picks/pull/:owner/:repo/:number"
-              element={<PullPage onChanged={refreshPulls} onUnauthorized={handleUnauthorized} />}
+              element={
+                <PullPage
+                  sessions={sessions?.sessions ?? []}
+                  onChanged={refreshPulls}
+                  onUnauthorized={handleUnauthorized}
+                />
+              }
             />
             <Route
               path="/inbox"
