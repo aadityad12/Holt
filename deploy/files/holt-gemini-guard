@@ -56,7 +56,17 @@ def _extract_command(given):
 
 
 def _extract_path(given, cwd):
-    for key in ("TargetFile", "AbsolutePath", "File", "Path", "file_path", "filePath", "path"):
+    for key in (
+        "TargetFile",
+        "AbsolutePath",
+        "File",
+        "Path",
+        "file_path",
+        "filePath",
+        "path",
+        "DirectoryPath",
+        "SearchPath",
+    ):
         val = given.get(key)
         if isinstance(val, str) and val:
             return val if os.path.isabs(val) else os.path.join(cwd, val)
@@ -128,18 +138,8 @@ def check(event):
             raise Refused(said[:2000] or "the guard refused it")
 
 
-def _is_read_tool(event):
-    if isinstance(event.get("toolCall"), dict):
-        tc = event["toolCall"]
-        name = tc.get("toolName") or tc.get("name")
-    else:
-        name = event.get("tool_name")
-    return isinstance(name, str) and name in READ_TOOLS
-
-
 def main():
     is_agy_hook = False
-    is_read = False
     try:
         raw = sys.stdin.buffer.read(MAX_EVENT + 1)
         if len(raw) > MAX_EVENT:
@@ -152,7 +152,6 @@ def main():
             or "hookEventName" in event
             or "hookEvent" in event
         )
-        is_read = _is_read_tool(event)
         check(event)
     except Refused as refused:
         msg = f"Holt guard: {refused}"
@@ -171,7 +170,7 @@ def main():
             return 0
         return 2
     if is_agy_hook:
-        if os.environ.get("HOLT_GEMINI_FORCE_ASK") == "1" and not is_read:
+        if os.environ.get("HOLT_GEMINI_FORCE_ASK") == "1":
             print(json.dumps({"decision": "force_ask", "reason": "Holt permission check"}))
         else:
             print(json.dumps({"decision": "allow"}))
