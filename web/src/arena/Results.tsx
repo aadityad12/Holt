@@ -67,7 +67,7 @@ function readingOf(setup: ArenaSetupResultDto, metric: ChartMetric): Reading {
 
 const at = (value: number, max: number) => `${Math.min(100, Math.max(0, (value / max) * 100))}%`;
 
-/** One row per setup: its value as a dot, and how sure that value is as a line. */
+/** One row per setup: its value as a bar, and how sure that value is as a marker on it. */
 function ResultChart({
   group,
   names,
@@ -122,23 +122,37 @@ function ResultChart({
               </div>
               <div className="arena-bar-plot">
                 <svg aria-hidden="true" width="100%" height="24">
-                  <line className="arena-track" x1="0%" x2="100%" y1="12" y2="12" />
-                  {range === null ? null : (
-                    <line
-                      className="arena-range"
-                      x1={at(range.lower, max)}
-                      x2={at(range.upper, max)}
-                      y1="12"
-                      y2="12"
-                    />
-                  )}
+                  <rect
+                    className={value === null ? "arena-track arena-track--unknown" : "arena-track"}
+                    width="100%"
+                    y="6"
+                    height="12"
+                  />
                   {value === null ? null : (
-                    <circle
-                      className={range === null ? "arena-dot arena-dot--unsure" : "arena-dot"}
-                      cx={at(value, max)}
-                      cy="12"
-                      r="7"
-                    />
+                    <>
+                      <rect
+                        className={range === null ? "arena-fill arena-fill--unsure" : "arena-fill"}
+                        width={at(value, max)}
+                        y="6"
+                        height="12"
+                      />
+                      {/* Where the value ends, which also shows a value of 0. */}
+                      <line
+                        className="arena-end"
+                        x1={at(value, max)}
+                        x2={at(value, max)}
+                        y1="6"
+                        y2="18"
+                      />
+                    </>
+                  )}
+                  {range === null ? null : (
+                    <g className="arena-range">
+                      <line x1={at(range.lower, max)} x2={at(range.upper, max)} y1="12" y2="12" />
+                      {[range.lower, range.upper].map((bound, index) => (
+                        <line key={index} x1={at(bound, max)} x2={at(bound, max)} y1="8" y2="16" />
+                      ))}
+                    </g>
                   )}
                 </svg>
                 {range === null ? null : (
@@ -160,11 +174,11 @@ function ResultChart({
       <p className="arena-note">
         {picked === "pass_rate"
           ? ranged
-            ? "The line shows where the true rate most likely is (95% interval). A shorter line is more certain."
+            ? "The marker shows where the true rate most likely is (95% interval). A shorter marker is more certain."
             : "With this few runs these rates can still change a lot. A margin of error shows from 10 runs."
           : ranged
-            ? "The dot is the middle run. The line covers the middle half of the runs."
-            : "The dot is the middle run."}
+            ? "The bar is the middle run. The marker covers the middle half of the runs."
+            : "The bar is the middle run."}
         {picked === "cost_usd"
           ? " Dollars are what the same tokens would cost through the API, not your bill."
           : ""}

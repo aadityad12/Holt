@@ -128,6 +128,25 @@ describe("limits page", () => {
     expect(screen.getByText(/Read/).textContent).toBe("Read 10 min ago, by hand");
   });
 
+  it("says where an imported reading came from and when it is old", () => {
+    const latest = { observed_at: now - 3 * 60 * 60_000, used_percent: 20, source: "laptop" };
+    tile(windowView({ provider: "codex", latest, end: now + 60 * 60_000 }), settings);
+    expect(screen.getByText(/^Read/).textContent).toBe(
+      "Read 3 h ago, imported from laptop logs. May have changed since.",
+    );
+    expect(screen.getByText("Warning marks at 70% and 90%")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
+  });
+
+  it("explains the default mark and does not call a fresh reading old", () => {
+    tile(windowView({ latest: reading(20), end: now + 60 * 60_000 }));
+    expect(screen.getByText("Warning mark at 80%")).toBeTruthy();
+    expect(screen.getByText(/^Read/).textContent).toBe(
+      "Read 10 min ago, imported from mini PC logs",
+    );
+    expect(screen.queryByText(/May have changed/)).toBeNull();
+  });
+
   it("shows logged usage without an invented percentage or estimate", () => {
     render(
       <>
@@ -232,6 +251,7 @@ describe("limits page", () => {
       };
       const fetch = vi.fn(async (path: string) => {
         if (path === "/api/usage/limits") return Response.json(response);
+        if (path === "/api/usage/limits/snapshots") return Response.json({ saved: true });
         return Response.json({ error: "unknown fixture" }, { status: 404 });
       });
       vi.stubGlobal("fetch", fetch);
@@ -263,6 +283,15 @@ describe("limits page", () => {
       expect(percent.closest("details")!.open).toBe(true);
       expect(document.activeElement).toBe(percent);
       expect((screen.getByLabelText("Limit") as HTMLSelectElement).value).toBe("7d");
+
+      fireEvent.change(percent, { target: { value: "40" } });
+      fireEvent.click(screen.getByRole("button", { name: "Save reading" }));
+      expect(await screen.findByText("Saved.")).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Back to Claude 7 days" }));
+      expect(document.activeElement).toBe(
+        within(claudeWeek).getByRole("button", { name: "Add a reading" }),
+      );
 
       expect(screen.getByRole("link", { name: "Cost" }).getAttribute("href")).toBe("/usage");
       expect(screen.getAllByText("2×")).toHaveLength(2);

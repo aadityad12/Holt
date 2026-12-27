@@ -341,28 +341,31 @@ export function NewMatch({ catalog, onUnauthorized }: AuthProps & { catalog: Cat
           <fieldset className="arena-choices">
             <legend>Setups to compare</legend>
             <div className="row-list">
-              {recipes.map((recipe) => (
-                <label key={recipe.id} className="arena-choice">
-                  <input
-                    type="checkbox"
-                    checked={chosen.includes(recipe.id)}
-                    onChange={(event) => {
-                      const on = event.target.checked;
-                      setChosen((last) =>
-                        on ? [...last, recipe.id] : last.filter((entry) => entry !== recipe.id),
-                      );
-                    }}
-                  />
-                  <span>
-                    <strong>
-                      {names.get(
-                        setupKey({ recipe_id: recipe.id, recipe_version: recipe.version }),
-                      )}
-                    </strong>
-                    <span className="arena-note">{describeRecipe(recipe, catalog.providers)}</span>
-                  </span>
-                </label>
-              ))}
+              {recipes.map((recipe) => {
+                const details = describeRecipe(recipe, catalog.providers);
+                return (
+                  <label key={recipe.id} className="arena-choice">
+                    <input
+                      type="checkbox"
+                      checked={chosen.includes(recipe.id)}
+                      onChange={(event) => {
+                        const on = event.target.checked;
+                        setChosen((last) =>
+                          on ? [...last, recipe.id] : last.filter((entry) => entry !== recipe.id),
+                        );
+                      }}
+                    />
+                    <span>
+                      <strong>
+                        {names.get(
+                          setupKey({ recipe_id: recipe.id, recipe_version: recipe.version }),
+                        )}
+                      </strong>
+                      {details && <span className="arena-note">{details}</span>}
+                    </span>
+                  </label>
+                );
+              })}
             </div>
             <Link to={`/arena/setups/new?${choices}`} className="arena-add">
               Add a setup

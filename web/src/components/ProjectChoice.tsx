@@ -36,7 +36,10 @@ function NewProject({
 }) {
   const ids = useId();
   const [empty, setEmpty] = useState(false);
-  const [text, setText] = useState("");
+  // Each kind keeps what was typed for it.
+  const [repoText, setRepoText] = useState("");
+  const [nameText, setNameText] = useState("");
+  const text = empty ? nameText : repoText;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
@@ -104,7 +107,10 @@ function NewProject({
         autoCapitalize="none"
         spellCheck={false}
         aria-describedby={`${ids}-hint`}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => {
+          (empty ? setNameText : setRepoText)(event.target.value);
+          setError("");
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
@@ -131,7 +137,7 @@ function NewProject({
       <div className="cleanup-actions">
         <button
           type="button"
-          className="btn-secondary"
+          className="btn-primary"
           disabled={busy || text.trim() === ""}
           onClick={add}
         >

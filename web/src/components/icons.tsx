@@ -32,6 +32,17 @@ export const BriefingIcon = () => (
     <path d="M15 4v16" />
   </Icon>
 );
+export const SearchIcon = () => (
+  <Icon>
+    <circle cx="11" cy="11" r="7" />
+    <path d="M20 20l-4-4" />
+  </Icon>
+);
+export const CloseIcon = () => (
+  <Icon size={14}>
+    <path d="M6 6l12 12M18 6L6 18" />
+  </Icon>
+);
 export const MoreIcon = () => (
   <Icon>
     <circle cx="5" cy="12" r="1" />

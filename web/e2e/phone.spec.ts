@@ -173,7 +173,12 @@ test("the back gesture closes the sheets of a chat and leaves the chat open", as
   await mockChat(page);
   await page.goto("/picks");
   await page.getByRole("button", { name: /^Chats/ }).tap();
-  await page.getByRole("group", { name: "Chats" }).getByRole("link").first().tap();
+  await page
+    .getByRole("group", { name: "Chats" })
+    .getByRole("list")
+    .getByRole("link")
+    .first()
+    .tap();
   await expect(page.getByRole("button", { name: "Approve once" })).toBeVisible();
 
   const open: [string | RegExp, () => Promise<void>, ReturnType<Page["locator"]>][] = [
@@ -206,6 +211,32 @@ test("the back gesture closes the sheets of a chat and leaves the chat open", as
     await expect(sheet, String(name)).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/work/${ID}/chat$`));
   }
+});
+
+test("filtering chats keeps the field still and the result above the keyboard", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockChat(page);
+  await page.goto("/picks");
+  await page.getByRole("button", { name: /^Chats/ }).tap();
+  const field = page.getByRole("searchbox", { name: "Search chats" });
+  await field.tap();
+  const top = (await field.boundingBox())!.y;
+  await field.fill("missing chat");
+  await expect(page.getByText("No matching chats.")).toBeVisible();
+  expect((await field.boundingBox())!.y).toBe(top);
+  await page.setViewportSize(KEYBOARD);
+  await expectFits(page);
+  await page.getByRole("button", { name: "Clear chat search" }).tap();
+  const result = page
+    .getByRole("group", { name: "Chats" })
+    .getByRole("list")
+    .getByRole("link")
+    .first();
+  await expect(result).toBeInViewport({ ratio: 1 });
+  await result.tap();
+  await expect(page).toHaveURL(new RegExp(`/work/${ID}/chat$`));
 });
 
 test("a new chat is sent from above the keyboard at 360px", async ({ page }) => {
@@ -470,3 +501,24 @@ for (const path of ["/work", "/dashboard", "/usage", "/arena", "/arena/setups/ne
     }
   });
 }
+
+test("device setup commands wrap at 320px and keep the dry run separate", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 680 });
+  await mockChat(page);
+  await page.route("**/api/usage/devices", (route) =>
+    route.fulfill({
+      json: { stale_after_hours: 24, devices: [] },
+    }),
+  );
+  await page.goto("/usage/devices");
+  await page.getByText("Connect a device", { exact: true }).tap();
+  const commands = page.locator(".usage-connect pre");
+  await expect(commands.nth(3)).toHaveText("holt usage push --dry-run");
+  await expect(commands.nth(4)).toHaveText("holt usage push");
+  await expectFits(page);
+  expect(
+    await commands.evaluateAll((items) =>
+      items.every((item) => item.scrollWidth <= item.clientWidth),
+    ),
+  ).toBe(true);
+});

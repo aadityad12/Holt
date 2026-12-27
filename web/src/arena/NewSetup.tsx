@@ -5,7 +5,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { arenaRefusal, createArenaRecipe, UnauthorizedError } from "../api.js";
 import { formatEffortLabel } from "../components/ModelPicker.js";
 import { refusalText, type AuthProps } from "./common.js";
-import type { Catalog } from "./format.js";
+import { autoSetupName, type Catalog } from "./format.js";
 
 /** The tools a match can run, by the name of the account's provider. */
 const TOOLS = ["claude", "codex"];
@@ -58,9 +58,7 @@ export function NewSetup({
   const efforts = choice?.model.supported_efforts ?? [];
   const kept = effort !== "" && efforts.includes(effort) ? effort : "";
   const suggested =
-    choice === undefined
-      ? ""
-      : `${choice.model.display_name}${kept === "" ? "" : `, ${formatEffortLabel(kept).toLowerCase()} effort`}`;
+    choice === undefined ? "" : autoSetupName(choice.model.display_name, kept || null);
   const back = `/arena/new?${params.toString()}`;
 
   const save = (event: FormEvent) => {

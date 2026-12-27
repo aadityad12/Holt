@@ -214,3 +214,30 @@ if (process.env["HOLT_CHAT_SCREENSHOTS"]) {
     }
   }
 }
+
+test("new chat fits two rows on a small phone and opens menus without moving the page", async ({
+  page,
+}) => {
+  await mockChat(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/new");
+  const permission = page.getByRole("button", { name: /Choose permission/ });
+  await expect(permission).toBeVisible();
+  const controls = page.locator(".new-chat-composer button:visible");
+  const rows = await controls.evaluateAll((buttons) =>
+    buttons.map((button) => {
+      const rect = button.getBoundingClientRect();
+      return { y: Math.round(rect.top + rect.height / 2), height: rect.height, right: rect.right };
+    }),
+  );
+  expect(new Set(rows.map((row) => row.y)).size).toBe(2);
+  expect(rows.every((row) => row.height >= 44 && row.right <= 320)).toBe(true);
+  for (const width of [641, 800]) {
+    await page.setViewportSize({ width, height: 600 });
+    const before = await page.evaluate(() => window.scrollY);
+    await permission.click();
+    await expect(page.locator(".model-picker-popover")).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => window.scrollY)).toBe(before);
+    await page.keyboard.press("Escape");
+  }
+});

@@ -173,30 +173,54 @@ export function chartBars(
   return { unit: "month", bars };
 }
 
-/** The next round number at or above the highest bar, for the top of the scale. */
-function roundUp(value: number): number {
-  if (value <= 0) return 1;
-  const unit = 10 ** Math.floor(Math.log10(value));
-  return [1, 2, 2.5, 5, 10].map((step) => step * unit).find((step) => step >= value)!;
+/** The top of the scale: twice a round step, so the middle line has a round value too. */
+export function scaleMax(highest: number): number {
+  if (highest <= 0) return 1;
+  const half = highest / 2;
+  const unit = 10 ** Math.floor(Math.log10(half));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((nice) => nice >= half / unit - 1e-9)!;
+  // Drop the float noise of a decimal step, such as 0.30000000000000004.
+  return Number((2 * step * unit).toPrecision(12));
 }
+
+const scaleLabel = (value: number) =>
+  `$${value.toLocaleString("en-US", {
+    minimumFractionDigits: Number.isInteger(value) ? 0 : 2,
+    maximumFractionDigits: 20,
+  })}`;
+
+const CHART_KEYS: Record<string, (index: number, last: number) => number> = {
+  ArrowLeft: (index) => index - 1,
+  ArrowDown: (index) => index - 1,
+  ArrowRight: (index) => index + 1,
+  ArrowUp: (index) => index + 1,
+  Home: () => 0,
+  End: (_, last) => last,
+};
 
 function CostChart({ unit, bars }: ReturnType<typeof chartBars>) {
   const [picked, setPicked] = useState<string | null>(null);
+  // Said aloud after a button press. The chart itself announces its own keys.
+  const [announced, setAnnounced] = useState("");
   const highest = bars.reduce<ChartBar | undefined>(
-    (best, bar) =>
-      (bar.row?.cost_usd ?? 0) > (best?.row?.cost_usd ?? 0) ? bar : (best ?? undefined),
+    (best, bar) => ((bar.row?.cost_usd ?? -1) > (best?.row?.cost_usd ?? -1) ? bar : best),
     undefined,
   );
   if (bars.length === 0) return null;
 
-  const max = roundUp(highest?.row?.cost_usd ?? 0);
+  const max = scaleMax(highest?.row?.cost_usd ?? 0);
   const used = bars.filter((bar) => bar.row !== undefined).length;
   const width = 0.8 * Math.min(1, bars.length / 7);
-  const shown = bars.find((bar) => bar.period === picked);
-  const describe = (bar: ChartBar) =>
-    bar.row === undefined
-      ? `${bar.label}: no usage`
-      : `${bar.label}: ${costOrUnknown(bar.row.cost_usd)}, ${formatTokensShort(bar.row.total_tokens)} tokens`;
+  const shownIndex = bars.findIndex((bar) => bar.period === picked);
+  const shown = bars[shownIndex];
+  const last = bars.length - 1;
+  // With nothing picked, the latest bar is where exploring starts.
+  const current = shown === undefined ? last : shownIndex;
+  const describe = (bar: ChartBar) => {
+    if (bar.row === undefined) return `${bar.label}: no usage`;
+    const unpriced = bar.row.cost_usd === null ? null : unknownPriceNote(bar.row);
+    return `${bar.label}: ${costOrUnknown(bar.row.cost_usd)}${unpriced === null ? "" : ` (${unpriced})`}, ${formatTokensShort(bar.row.total_tokens)} tokens`;
+  };
   const summary =
     highest === undefined
       ? `No ${unit} with a known cost`
@@ -206,21 +230,48 @@ function CostChart({ unit, bars }: ReturnType<typeof chartBars>) {
       ? bars
       : [bars[0]!, bars[Math.floor((bars.length - 1) / 2)]!, bars[bars.length - 1]!];
 
+  const moveChart = (event: KeyboardEvent<SVGSVGElement>) => {
+    const move = CHART_KEYS[event.key];
+    if (move === undefined || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    setPicked(bars[Math.max(0, Math.min(last, move(current, last)))]!.period);
+    setAnnounced("");
+  };
+  // The buttons step from the date printed in the caption, initially the peak.
+  const stepFrom = shown ? shownIndex : highest ? bars.indexOf(highest) : last;
+  const step = (by: -1 | 1) => {
+    const next = stepFrom + by;
+    if (next < 0 || next > last) return;
+    setPicked(bars[next]!.period);
+    setAnnounced(describe(bars[next]!));
+  };
+
   return (
     <figure className="usage-chart">
       <h2>Cost per {unit}</h2>
       <div className="usage-chart-plot">
-        <span className="usage-chart-max">${max >= 1 ? max.toLocaleString("en-US") : max}</span>
+        <span className="usage-chart-max">{scaleLabel(max)}</span>
+        <span className="usage-chart-mid">{scaleLabel(max / 2)}</span>
         <span className="usage-chart-min">$0</span>
         <svg
           viewBox={`0 0 ${bars.length} 100`}
           preserveAspectRatio="none"
-          role="img"
-          aria-label={`Cost per ${unit}, ${bars[0]!.label} to ${bars[bars.length - 1]!.label}. ${summary}. Usage on ${used} of ${bars.length} ${unit}s.`}
+          role="slider"
+          tabIndex={0}
+          aria-label={`Cost per ${unit}, ${bars[0]!.label} to ${bars[last]!.label}. ${summary}. Usage on ${used} of ${bars.length} ${unit}s.`}
+          aria-valuemin={1}
+          aria-valuemax={bars.length}
+          aria-valuenow={current + 1}
+          aria-valuetext={describe(bars[current]!)}
+          onKeyDown={moveChart}
+          onFocus={() => {
+            if (shown === undefined) setPicked(bars[last]!.period);
+          }}
           onPointerLeave={(event) => {
             if (event.pointerType === "mouse") setPicked(null);
           }}
         >
+          <line className="usage-chart-grid" x1="0" x2={bars.length} y1="50" y2="50" />
           {bars.map((bar, index) => {
             const height = ((bar.row?.cost_usd ?? 0) / max) * 100;
             return (
@@ -250,7 +301,34 @@ function CostChart({ unit, bars }: ReturnType<typeof chartBars>) {
           ))}
         </div>
       </div>
-      <figcaption>{shown === undefined ? summary : describe(shown)}</figcaption>
+      <figcaption className="usage-chart-readout">
+        <span className="usage-chart-value">{shown === undefined ? summary : describe(shown)}</span>
+        {last > 0 && (
+          <div className="usage-chart-steps">
+            <button
+              type="button"
+              className="btn-secondary"
+              aria-label={`Previous ${unit}`}
+              aria-disabled={stepFrom === 0}
+              onClick={() => step(-1)}
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="btn-secondary"
+              aria-label={`Next ${unit}`}
+              aria-disabled={stepFrom === last}
+              onClick={() => step(1)}
+            >
+              ›
+            </button>
+          </div>
+        )}
+        <span className="visually-hidden" aria-live="polite">
+          {announced}
+        </span>
+      </figcaption>
     </figure>
   );
 }

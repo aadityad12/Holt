@@ -264,6 +264,49 @@ describe("ChatView", () => {
     );
     expect(screen.getByText("new message")).toBeTruthy();
   });
+  it("refits the message box when its width changes, and stops watching it after", () => {
+    const watched = new Map<Element, () => void>();
+    const disconnected: Element[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        element?: Element;
+        constructor(private readonly changed: () => void) {}
+        observe(element: Element) {
+          this.element = element;
+          watched.set(element, this.changed);
+        }
+        disconnect() {
+          if (this.element !== undefined) disconnected.push(this.element);
+        }
+      },
+    );
+    vi.stubGlobal("requestAnimationFrame", (run: () => void) => (run(), 1));
+    vi.stubGlobal("cancelAnimationFrame", () => {});
+    const { unmount } = setup();
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+    let width = 600;
+    let height = 26;
+    Object.defineProperty(input, "clientWidth", { get: () => width });
+    Object.defineProperty(input, "scrollHeight", { get: () => height });
+    watched.get(input)!();
+    expect(input.style.height).toBe("26px");
+
+    width = 250;
+    height = 44;
+    watched.get(input)!();
+    expect(input.style.height).toBe("44px");
+
+    // The same width again, as after its own change of height, sets nothing.
+    height = 70;
+    watched.get(input)!();
+    expect(input.style.height).toBe("44px");
+
+    unmount();
+    expect(disconnected).toContain(input);
+    vi.unstubAllGlobals();
+  });
+
   it("keeps the composer after the scrollable log with phone-width CSS", () => {
     const { container } = setup();
     const view = container.querySelector(".chat-view")!;

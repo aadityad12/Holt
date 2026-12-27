@@ -1,4 +1,5 @@
 import {
+  currentLogo,
   isActiveSessionStatus,
   type ActionDispatchResponse,
   isSessionId,
@@ -192,6 +193,8 @@ function DashboardPage({
   hash,
   pendingKeys,
   sessions,
+  sessionsError,
+  retrySessions,
   titles,
   onUnauthorized,
   onDispatched,
@@ -206,6 +209,8 @@ function DashboardPage({
   hash: string;
   pendingKeys?: ReadonlySet<string> | undefined;
   sessions: SessionsResponse | null;
+  sessionsError: boolean;
+  retrySessions: () => void;
   titles: ReadonlyMap<string, string>;
   onUnauthorized: () => void;
   onDispatched: () => Promise<void>;
@@ -219,6 +224,10 @@ function DashboardPage({
   const workProvider =
     chatProvider ?? sessions?.providers.find((provider) => provider.problems.length === 0);
   const working = activeSessionsFirstWaiting(sessions?.sessions ?? []);
+  const [workingOpen, setWorkingOpen] = useState(true);
+  // A session waiting for the owner stays in sight when the list is collapsed.
+  const waiting = working.filter(needsOwner);
+  const shownWorking = workingOpen ? working : waiting;
   const startKind = chatProvider !== undefined ? "chat" : undefined;
   const notConnected = scout?.not_connected;
   // Without Scout there is no feed: a page about it would say nothing.
@@ -241,14 +250,36 @@ function DashboardPage({
       </h1>
       {working.length > 0 ? (
         <section className="feed-section working-now" aria-labelledby="working-heading">
-          <div className="feed-section-head">
+          <div className="feed-section-head working-now-head">
             <h2 id="working-heading" className="feed-section-title">
-              Working now
+              {waiting.length === working.length ? (
+                <>
+                  Working now <span className="feed-section-count">{working.length}</span>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="working-now-toggle"
+                  aria-expanded={workingOpen}
+                  aria-controls="working-list"
+                  onClick={() => setWorkingOpen((open) => !open)}
+                >
+                  <svg className="working-now-chevron" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M6 4l4 4-4 4" />
+                  </svg>
+                  Working now <span className="feed-section-count">{working.length}</span>
+                </button>
+              )}
             </h2>
-            <span className="feed-section-count">{working.length}</span>
+            {waiting.length > 0 ? (
+              <span className="feed-section-count">{waiting.length} waiting for you</span>
+            ) : null}
+            <Link to="/work" className="working-now-link">
+              Open Work
+            </Link>
           </div>
-          <div className="row-list">
-            {working.map((session) => (
+          <div id="working-list" className="row-list" hidden={shownWorking.length === 0}>
+            {shownWorking.map((session) => (
               <SessionRow
                 key={session.id}
                 session={session}
@@ -261,11 +292,20 @@ function DashboardPage({
 
       {notConnected?.had_data === true ? <ScoutNotConnected {...notConnected} /> : null}
 
+      {sessionsError && sessions === null ? (
+        <LoadError message="Unable to load sessions." onRetry={retrySessions} />
+      ) : null}
       {noFeed ? (
-        working.length === 0 ? (
+        working.length === 0 && !(sessionsError && sessions === null) ? (
           <div className="card">
             <p className="feed-empty-text">
-              Nothing is running. Start a <Link to="/new">new chat</Link>.
+              {sessions === null ? (
+                "Checking what's running…"
+              ) : (
+                <>
+                  Nothing is running. Start a <Link to="/new">new chat</Link>.
+                </>
+              )}
             </p>
           </div>
         ) : null
@@ -501,8 +541,10 @@ function WorkSessionsRoute({
   onUnauthorized,
   ...list
 }: Omit<WorkSessionsListProps, "projects"> & { onUnauthorized: () => void }) {
-  const { projects } = useProjects(onUnauthorized);
-  return <WorkSessionsList {...list} projects={projects} />;
+  const { projects, failed, retry } = useProjects(onUnauthorized);
+  return (
+    <WorkSessionsList {...list} projects={projects} onRetryProjects={failed ? retry : undefined} />
+  );
 }
 
 function ProjectRoute(props: Omit<Parameters<typeof ProjectPage>[0], "projectId">) {
@@ -553,9 +595,6 @@ function WorkPage({
       <h1 id="work-heading" className="page-title">
         {id === undefined ? "Work" : sessionId === undefined ? "Session not found" : `Work · ${id}`}
       </h1>
-      {id === undefined ? (
-        <p className="page-lead">Agent sessions, those waiting for you first.</p>
-      ) : null}
       {sessionId !== undefined ? (
         <WorkView
           // A view of its own for each session: nothing carries over.
@@ -1108,6 +1147,7 @@ function AppShell({
   const newChat = (
     <NewChatPage
       catalog={chatModels}
+      onCatalogRefresh={setChatModels}
       sessions={sessions?.sessions ?? []}
       onPreference={handleChangeChatPreference}
       onStarted={() => {
@@ -1151,8 +1191,15 @@ function AppShell({
     <div className={isChatRoute ? "app-shell app-shell--chat" : "app-shell"}>
       {banner}
       <header className="topbar">
-        <Link to="/" className="topbar-brand">
-          <span>Holt</span>
+        <Link to="/" className="topbar-brand" aria-label="Holt">
+          <svg aria-hidden="true" width="95" height="33" viewBox="0 0 304 104" fillRule="evenodd">
+            <path fill="var(--accent)" transform="translate(0 1)" d={currentLogo.symbol} />
+            <path
+              fill="currentColor"
+              transform="translate(136 0) skewX(-8)"
+              d={currentLogo.lettering}
+            />
+          </svg>
         </Link>
         <div className="topbar-controls">
           <SyncBadge syncState={syncState} />
@@ -1161,9 +1208,9 @@ function AppShell({
 
       {updateAvailable ? (
         <div className="update-banner" role="status">
-          <span>A new version of Holt is ready.</span>
+          <span>Update available</span>
           <button type="button" className="update-btn" onClick={onApplyUpdate}>
-            Update available — reload
+            Reload Holt
           </button>
         </div>
       ) : null}
@@ -1202,6 +1249,8 @@ function AppShell({
                   hash={hash}
                   pendingKeys={effectivePendingKeys}
                   sessions={sessions}
+                  sessionsError={sessionsError}
+                  retrySessions={() => void refreshSessionsForPicks()}
                   titles={titles}
                   onUnauthorized={handleUnauthorized}
                   onDispatched={refreshAfterDispatch}

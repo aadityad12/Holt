@@ -1,3 +1,4 @@
+export { currentLogo } from "./brand.js";
 export {
   apiErrorSchema,
   auditEntrySchema,

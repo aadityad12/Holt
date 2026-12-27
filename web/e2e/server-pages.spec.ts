@@ -15,6 +15,27 @@ async function expectNothingPastTheEdge(page: Page): Promise<void> {
   );
 }
 
+test("audit filters keep the selected zone readable and clear the search at 360px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.setContent(
+    renderAuditPage(
+      { limit: 10, before: undefined, action: "", result: "error", tz: "America/Los_Angeles" },
+      [],
+      false,
+    ),
+  );
+  await expectNothingPastTheEdge(page);
+  const zone = page.getByRole("combobox", { name: "Time zone" });
+  expect((await zone.boundingBox())!.width).toBeGreaterThan(300);
+  await expect(page.getByText("No matching entries.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Clear filters" })).toHaveAttribute(
+    "href",
+    "/audit?limit=10&tz=America%2FLos_Angeles",
+  );
+});
+
 // 1088 is the widest page with entries as blocks, 1089 the narrowest with a table.
 for (const width of [390, 1088, 1089, 1280]) {
   test(`the audit log fits ${width} px, with the time and action first`, async ({ page }) => {

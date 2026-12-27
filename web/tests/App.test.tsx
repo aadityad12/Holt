@@ -70,9 +70,29 @@ describe("App without Scout", () => {
     expect(screen.queryByText(/scout/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Run again" })).toBeNull();
 
-    openMore();
-    fireEvent.click(screen.getByRole("link", { name: "Work" }));
+    // Picks has a tab of that name too; the page of all sessions is in the main navigation.
+    fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
     expect((await screen.findByText(/^Start a/)).textContent).toBe("Start a new chat.");
+  });
+
+  it("lets the owner retry a failed session check without Scout", async () => {
+    const loadSessions = vi.fn(noSessions).mockRejectedValueOnce(new Error("offline"));
+    render(
+      <App
+        initialEntries={["/dashboard"]}
+        loadStatus={okStatus}
+        loadScout={async () => ({
+          ...(await okScout()),
+          generated_at: null,
+          not_connected: { missing, had_data: false },
+        })}
+        loadSessions={loadSessions}
+      />,
+    );
+    expect(await screen.findByText("Unable to load sessions.")).toBeTruthy();
+    expect(screen.queryByText(/Checking what's running/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/Nothing is running/)).toBeTruthy();
   });
 
   it("says on the dashboard that the setting is gone, above the old feed", async () => {
@@ -95,12 +115,14 @@ describe("App shell layout, routing, and styles", () => {
 
   it("renders Holt shell, navigation tabs, and direct <a href='/audit'> link", () => {
     render(<App initialEntries={["/dashboard"]} loadStatus={okStatus} loadScout={okScout} />);
-    expect(screen.getByText("Holt")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Holt" }).getAttribute("href")).toBe("/");
     for (const name of ["Dashboard", "Picks"]) {
       expect(screen.getByRole("link", { name })).toBeTruthy();
     }
+    for (const name of ["Work", "Usage"]) {
+      expect(screen.getByRole("link", { name })).toBeTruthy();
+    }
     openMore();
-    expect(screen.getByRole("link", { name: "Work" })).toBeTruthy();
     expect(screen.getByRole("link", { name: "Audit" }).getAttribute("href")).toBe("/audit");
   });
 
@@ -130,7 +152,6 @@ describe("App shell layout, routing, and styles", () => {
       expect(loadSpy).toHaveBeenCalledTimes(2);
     });
 
-    openMore();
     // Picks has a tab of that name too; the page of all sessions is in the main navigation.
     fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
@@ -221,7 +242,8 @@ describe("App shell layout, routing, and styles", () => {
         onApplyUpdate={onApplyUpdate}
       />,
     );
-    const btn = screen.getByRole("button", { name: /Update available/i });
+    expect(screen.getByText("Update available")).toBeTruthy();
+    const btn = screen.getByRole("button", { name: "Reload Holt" });
     fireEvent.click(btn);
     expect(onApplyUpdate).toHaveBeenCalledOnce();
   });
@@ -524,6 +546,9 @@ describe("App shell layout, routing, and styles", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       requests.push(`${init?.method ?? "GET"} ${url}`);
+      if (url === "/api/sessions") {
+        return jsonResponse({ sessions: [], max_sessions: 3, providers: [] });
+      }
       if (url === "/api/run-again") return jsonResponse(body, status);
       if (url === "/api/status") return jsonResponse(await okStatus());
       if (url === "/api/scout") return jsonResponse(await okScout());

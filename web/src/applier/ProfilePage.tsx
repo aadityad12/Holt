@@ -7,7 +7,7 @@ import {
   type ApplierContextDocument,
   type ApplierDocumentUse,
 } from "@holt/shared";
-import { useState, type FormEvent } from "react";
+import { useId, useState, type FormEvent } from "react";
 import { apiRequest } from "../api.js";
 import {
   API,
@@ -38,6 +38,73 @@ const SIZE_WARNING = 0.8;
 
 type Save = (method: string, path: string, json: unknown) => Promise<string | undefined>;
 
+const SECTIONS = [
+  ["facts-heading", "Key facts"],
+  ["about-heading", USES.about.title],
+  ["instructions-heading", USES.instructions.title],
+  ["templates-heading", "Templates"],
+] as const;
+
+/**
+ * Buttons, not `#` links: a link would add to the history and set off the unsaved-changes
+ * question, though nothing is left.
+ */
+function SectionJumps() {
+  function jump(id: string) {
+    const heading = document.getElementById(id);
+    if (heading === null) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView?.({ block: "start" });
+  }
+  return (
+    <nav className="applier-jumps" aria-label="Profile sections">
+      {SECTIONS.map(([id, title]) => (
+        <button key={id} type="button" className="btn-secondary" onClick={() => jump(id)}>
+          {title}
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+/** One line of text that wraps where an input would cut it off. It never holds a line break. */
+function WrappingField({
+  label,
+  placeholder,
+  value,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const id = useId();
+  return (
+    <div className="applier-field">
+      <label htmlFor={id}>{label}</label>
+      {/* The copy in `data-value` gives the box its height. */}
+      <div className="applier-grow" data-value={value || placeholder}>
+        <textarea
+          id={id}
+          className="text-field"
+          rows={1}
+          maxLength={APPLIER_FACT_CHARS}
+          placeholder={placeholder}
+          value={value}
+          onChange={(event) => onChange(event.target.value.replace(/[\r\n]+/g, " "))}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 function Facts({ facts, save }: { facts: ApplierContext["facts"]; save: Save }) {
   const [draft, setDraft] = useState(facts);
   const [state, setState] = useState<{ error?: string; saved?: boolean; saving?: boolean }>({});
@@ -57,32 +124,24 @@ function Facts({ facts, save }: { facts: ApplierContext["facts"]; save: Save }) 
       aria-labelledby="facts-heading"
       onSubmit={(event) => void submit(event)}
     >
-      <h2 id="facts-heading">Exact facts</h2>
+      <h2 id="facts-heading">Your key facts</h2>
       <p className="field-hint">
-        Holt compares these with each posting to find dealbreakers. That first step sees only these
-        and the posting.
+        Holt checks these against each job posting to find dealbreakers. That first check sees only
+        these facts and the posting.
       </p>
-      <label className="applier-field">
-        Work authorization
-        <input
-          className="text-field"
-          maxLength={APPLIER_FACT_CHARS}
-          placeholder="For example: citizen, or needs a visa from 2028"
-          value={draft.work_authorization}
-          onChange={(event) => set({ work_authorization: event.target.value })}
-        />
-      </label>
+      <WrappingField
+        label="Work authorization"
+        placeholder="For example: citizen, or needs a visa from 2028"
+        value={draft.work_authorization}
+        onChange={(work_authorization) => set({ work_authorization })}
+      />
       <div className="applier-field-row">
-        <label className="applier-field">
-          Degree
-          <input
-            className="text-field"
-            maxLength={APPLIER_FACT_CHARS}
-            placeholder="For example: BSc in Physics"
-            value={draft.degree}
-            onChange={(event) => set({ degree: event.target.value })}
-          />
-        </label>
+        <WrappingField
+          label="Degree"
+          placeholder="For example: BSc in Physics"
+          value={draft.degree}
+          onChange={(degree) => set({ degree })}
+        />
         <label className="applier-field">
           Graduation month
           <input
@@ -405,6 +464,11 @@ export function ProfilePage({ onUnauthorized }: AuthProps) {
           </p>
         )
       )}
+      <p>
+        Fill in your key facts first, then About me. Instructions and your own templates are
+        optional.
+      </p>
+      <SectionJumps />
       <Facts facts={facts} save={save} />
       <Documents use="about" documents={documents} save={save} />
       <Documents use="instructions" documents={documents} save={save} />

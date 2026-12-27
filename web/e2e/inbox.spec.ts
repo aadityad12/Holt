@@ -174,6 +174,21 @@ test("fits 360px, and an item is saved from above the keyboard", async ({ page }
   await expect(page.getByRole("button", { name: "Save" })).toBeInViewport({ ratio: 1 });
 });
 
+test("finds a kept note on a phone without losing the capture draft", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await mockInbox(page, [item(1, { status: "kept", note: "Reading list" })]);
+  await page.goto("/inbox");
+  const draft = page.getByRole("textbox", { name: "Text or link" });
+  await draft.fill("Later");
+  await page.getByRole("button", { name: "Search Inbox" }).click();
+  await page.getByRole("searchbox", { name: /Search Inbox/ }).fill("reading");
+  await page.getByRole("tab", { name: "Kept 1" }).click();
+  await expect(page.getByRole("button", { name: "An idea" })).toBeVisible();
+  await expectFits(page);
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(draft).toHaveValue("Later");
+});
+
 test("shows a summary while the row is closed, as plain text", async ({ page }) => {
   await mockInbox(page, [item(1, { summary_title: "A page", summary_text: HOSTILE })]);
   await page.goto("/inbox");

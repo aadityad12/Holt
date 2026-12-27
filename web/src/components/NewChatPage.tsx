@@ -1,5 +1,6 @@
 import {
   CHAT_MAX_USER_MESSAGE_BYTES,
+  currentLogo,
   fullAccessProblem,
   isInboxId,
   limitPermission,
@@ -26,6 +27,7 @@ import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
 import { readDraft, writeDraft } from "../new-chat-draft.js";
+import { useMediaQuery } from "../use-media-query.js";
 import { useProjects } from "../use-projects.js";
 import { LoadError } from "./LoadError.js";
 
@@ -58,6 +60,7 @@ function pullOfState(value: unknown): { key: string; number: number; material: s
 
 export function NewChatPage({
   catalog,
+  onCatalogRefresh,
   sessions = [],
   onPreference,
   onStarted,
@@ -65,6 +68,7 @@ export function NewChatPage({
   children,
 }: {
   catalog: ChatModelsResponse | null;
+  onCatalogRefresh?: (value: ChatModelsResponse) => void;
   sessions?: readonly SessionDto[];
   onPreference: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
@@ -77,13 +81,19 @@ export function NewChatPage({
     prefillMessage?: unknown;
     inboxItemId?: unknown;
     pull?: unknown;
+    newProject?: unknown;
   } | null;
   /** The pull request the chat is for, with what was written on it as a file. */
   const [pull] = useState(() => pullOfState(navState?.pull));
   const inboxItemId = useRef<string | undefined>(
     isInboxId(navState?.inboxItemId) ? navState.inboxItemId : undefined,
   );
-  const [localCatalog, setLocalCatalog] = useState<ChatModelsResponse | null>(null);
+  // What was fetched here, and the catalog it was fetched over: a newer one from above wins.
+  const [fetched, setFetched] = useState<{
+    over: ChatModelsResponse | null;
+    value: ChatModelsResponse;
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
   const [modelsError, setModelsError] = useState("");
   const [modelsAttempt, setModelsAttempt] = useState(0);
   // A message that comes from an Inbox item is not the draft, and leaves the draft as it is.
@@ -95,6 +105,8 @@ export function NewChatPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const input = useRef<HTMLTextAreaElement>(null);
+  // As `isSendKey`: by touch, Enter is a new line.
+  const touch = useMediaQuery("(pointer: coarse)");
   const request = useRef<{ id: string; key: string } | null>(null);
   const navigate = useNavigate();
   const [search] = useSearchParams();
@@ -105,7 +117,9 @@ export function NewChatPage({
     retry: retryProjects,
   } = useProjects(onUnauthorized);
   const [projectId, setProjectId] = useState(() => search.get("project") ?? lastProject());
-  const [adding, setAdding] = useState(false);
+  // Asked for by the link that led here.
+  const [openAdding] = useState(() => navState?.newProject === true);
+  const [adding, setAdding] = useState(openAdding);
   const project = projects?.find(({ id }) => id === projectId);
   // The owner's choice holds for the project it was made in, and is not kept anywhere.
   const [chosenLevel, setChosenLevel] = useState<{ in?: string; level: ChatPermission }>();
@@ -129,7 +143,6 @@ export function NewChatPage({
       : fullAccessProblem({ mode });
   const attachments = useAttachments({ disabled: busy, onUnauthorized });
 
-  useEffect(() => input.current?.focus(), []);
   const { addFiles } = attachments;
   useEffect(() => {
     if (pull === null) return undefined;
@@ -141,17 +154,37 @@ export function NewChatPage({
     // Once: the owner may take the file off again.
   }, []);
   useEffect(() => {
-    if (catalog !== null) return;
+    // Otherwise the name of the new project has the focus.
+    if (!openAdding) input.current?.focus();
+  }, [openAdding]);
+  // It holds once: not again after a reload, or on coming back.
+  useEffect(() => {
+    if (navState?.newProject === undefined) return;
+    navigate(location, { replace: true, state: { ...navState, newProject: undefined } });
+  }, [location, navState, navigate]);
+  useEffect(() => {
+    // A retry asks the server even when there is a catalog from above.
+    if (catalog !== null && modelsAttempt === 0) return;
     const abort = new AbortController();
-    void fetchChatModels({ signal: abort.signal }).then(setLocalCatalog, (failure: unknown) => {
-      if (abort.signal.aborted) return;
-      if (failure instanceof UnauthorizedError) onUnauthorized();
-      else setModelsError("Unable to load chat models.");
-    });
+    void fetchChatModels({ signal: abort.signal }).then(
+      (value) => {
+        if (abort.signal.aborted) return;
+        setFetched({ over: catalog, value });
+        if (modelsAttempt > 0) onCatalogRefresh?.(value);
+        if (catalog !== null || onCatalogRefresh) setModelsAttempt(0);
+        setChecking(false);
+      },
+      (failure: unknown) => {
+        if (abort.signal.aborted) return;
+        setChecking(false);
+        if (failure instanceof UnauthorizedError) onUnauthorized();
+        else setModelsError("Unable to load chat models.");
+      },
+    );
     return () => abort.abort();
-  }, [catalog, onUnauthorized, modelsAttempt]);
+  }, [catalog, onUnauthorized, modelsAttempt, onCatalogRefresh]);
 
-  const available = catalog ?? localCatalog;
+  const available = fetched !== null && fetched.over === catalog ? fetched.value : catalog;
   const providers = available?.providers ?? [];
   const first = providers.find((group) => group.unavailable === undefined);
   const saved = selected ?? available?.last_choice;
@@ -167,6 +200,18 @@ export function NewChatPage({
           effort: first.default_effort,
         };
 
+  const fullShown =
+    choice != null &&
+    !adding &&
+    permission === "full" &&
+    fullProblem === undefined &&
+    (projects !== null || projectsFailed);
+  const retryModels = () => {
+    setModelsError("");
+    setChecking(true);
+    setModelsAttempt((value) => value + 1);
+  };
+
   const canSubmit =
     !busy &&
     choice != null &&
@@ -179,6 +224,15 @@ export function NewChatPage({
   return (
     <section className="new-chat" aria-labelledby="new-chat-heading">
       <h1 id="new-chat-heading" className="page-title">
+        <svg
+          className="new-chat-mark"
+          aria-hidden="true"
+          width="38"
+          height="34"
+          viewBox="0 0 120 108"
+        >
+          <path fill="currentColor" fillRule="evenodd" d={currentLogo.symbol} />
+        </svg>
         New chat
       </h1>
       <form
@@ -293,6 +347,7 @@ export function NewChatPage({
             className="chat-input"
             placeholder="Ask a question or describe some work"
             rows={3}
+            aria-describedby={touch ? undefined : "new-chat-keys"}
             value={message}
             readOnly={busy}
             onChange={(event) => {
@@ -332,11 +387,26 @@ export function NewChatPage({
                 }
               />
             )}
-            <button className="btn-primary new-chat-send" type="submit" disabled={!canSubmit}>
+            <button
+              className="btn-primary new-chat-send"
+              type="submit"
+              disabled={!canSubmit}
+              aria-describedby={fullShown ? "new-chat-full" : undefined}
+            >
               {busy ? (attachments.hasUploading ? "Uploading…" : "Starting…") : "Send"}
             </button>
           </div>
         </div>
+        {fullShown ? (
+          <p id="new-chat-full" className="new-chat-full">
+            Full access: scripts can run and go online without asking.
+          </p>
+        ) : null}
+        {touch ? null : (
+          <p id="new-chat-keys" className="new-chat-keys">
+            Enter to send · Shift+Enter for a new line
+          </p>
+        )}
         {project?.repo != null && startsAt === "read" && permission === "read" ? (
           <p className="field-hint">
             {project.repo} is not known to be your own repository, so its chats start at Read only.
@@ -348,21 +418,38 @@ export function NewChatPage({
           </p>
         ) : null}
         {available === null && modelsError === "" ? <p role="status">Loading models…</p> : null}
-        {available !== null && first === undefined ? (
-          <p role="status">No chat provider is available.</p>
+        {available !== null && first === undefined && modelsError === "" ? (
+          <div className="new-chat-unavailable">
+            <div role="status">
+              {providers.length === 0 ? (
+                <p>
+                  Chat is not set up. Add a Claude or Codex provider that supports chat to Holt’s
+                  config file (usually <code>/etc/holt/config.toml</code>), then restart Holt.
+                </p>
+              ) : (
+                providers.map((group) => (
+                  <p key={group.provider}>
+                    {group.label}: {group.unavailable}
+                  </p>
+                ))
+              )}
+            </div>
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={checking}
+              onClick={retryModels}
+            >
+              {checking ? "Checking…" : "Try again"}
+            </button>
+          </div>
         ) : null}
         {error !== "" ? (
           <p className="error-text" role="alert">
             {error}
           </p>
         ) : modelsError !== "" ? (
-          <LoadError
-            message={modelsError}
-            onRetry={() => {
-              setModelsError("");
-              setModelsAttempt((value) => value + 1);
-            }}
-          />
+          <LoadError message={modelsError} onRetry={retryModels} />
         ) : projectsFailed ? (
           <LoadError
             message="Unable to load your projects. This chat will start without one."
