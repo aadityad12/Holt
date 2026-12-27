@@ -77,11 +77,24 @@ function matchesReservedPrefix(lowerPath: string): boolean {
 function isKnownSpaRoute(lowerPath: string): boolean {
   return (
     lowerPath === "/" ||
+    lowerPath === "/new" ||
+    lowerPath === "/dashboard" ||
+    lowerPath === "/history" ||
+    lowerPath === "/inbox" ||
     lowerPath === "/picks" ||
+    lowerPath.startsWith("/picks/") ||
     lowerPath === "/usage" ||
+    lowerPath.startsWith("/usage/") ||
     lowerPath === "/evaluations" ||
+    lowerPath.startsWith("/evaluations/") ||
     lowerPath === "/work" ||
-    lowerPath.startsWith("/work/")
+    lowerPath.startsWith("/work/") ||
+    lowerPath === "/projects" ||
+    lowerPath.startsWith("/projects/") ||
+    lowerPath === "/applier" ||
+    lowerPath.startsWith("/applier/") ||
+    lowerPath === "/arena" ||
+    lowerPath.startsWith("/arena/")
   );
 }
 

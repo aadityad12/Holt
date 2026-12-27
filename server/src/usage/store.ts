@@ -613,13 +613,17 @@ export function buildUsageCsv(
     "ts,session_id,key,provider,model,source,tier,input,cache_read,cache_write_5m,cache_write_1h,output,reasoning,web_searches,cost_usd,price_status,app";
   const lines = [`# prices_version=${meta.version} prices_hash=${meta.hash}`, header];
 
+  const csvKeyLabel = (row: (typeof rows)[number]): string =>
+    row.session_key ??
+    (row.session_title !== null ? "General chats" : (row.app ?? OTHER_DEVICES_LABEL));
+
   if (group === "events") {
     for (const row of rows) {
       const priced = priceForRecord(catalog, row);
       const cells = [
         new Date(row.ts).toISOString(),
         row.session_id ?? "",
-        row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
+        csvKeyLabel(row),
         row.provider,
         row.model,
         row.source,
@@ -662,7 +666,7 @@ export function buildUsageCsv(
       template = {
         tsLabel: row.session_started_at ?? new Date(row.ts).toISOString(),
         sessionId: row.session_id ?? "",
-        key: row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
+        key: csvKeyLabel(row),
         provider: row.provider,
         model: "all",
         source: row.source,
@@ -680,11 +684,12 @@ export function buildUsageCsv(
         tier: "",
       };
     } else if (group === "key") {
-      bucketId = row.session_key ?? "__other_devices__";
+      bucketId =
+        row.session_key ?? (row.session_title !== null ? "__general_chats__" : "__other_devices__");
       template = {
         tsLabel: "",
         sessionId: "",
-        key: row.session_key ?? row.app ?? OTHER_DEVICES_LABEL,
+        key: csvKeyLabel(row),
         provider: "",
         model: "",
         source: "",

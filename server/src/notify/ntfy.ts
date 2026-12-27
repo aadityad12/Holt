@@ -293,15 +293,15 @@ export class NtfyNotifier {
     return work;
   }
 
-  /** The limits. True when the notification may be sent now, and then counts as sent. */
-  private admit(request: NotifyRequest): NotifyOutcome | undefined {
+  /** The limits. Returns a refund callback when admitted, or a refusal outcome. */
+  private admit(request: NotifyRequest): { outcome: NotifyOutcome } | { refund: () => void } {
     const now = this.now();
     // Each request is its own: two requests in a minute are two notifications.
     const slot = `${request.kind}:${request.sessionId ?? ""}:${request.approval?.id ?? ""}`;
     const last = this.lastSent.get(slot);
     if (last !== undefined && now - last < SESSION_KIND_INTERVAL_MS) {
       this.counts.throttled += 1;
-      return "throttled";
+      return { outcome: "throttled" };
     }
     const critical = CRITICAL_NOTIFICATION_KINDS.has(request.kind);
     if (request.kind === "approval") return this.admitApproval(request, now, slot);
@@ -312,18 +312,30 @@ export class NtfyNotifier {
         { kind: request.kind, dropped: this.counts.dropped, limit: MAX_PER_HOUR },
         "a notification was dropped: the hourly limit is reached",
       );
-      return "dropped";
+      return { outcome: "dropped" };
     }
     for (const [name, at] of this.lastSent) {
       if (now - at >= SESSION_KIND_INTERVAL_MS) {
         this.lastSent.delete(name);
       }
     }
+    const prevLast = this.lastSent.get(slot);
     this.lastSent.set(slot, now);
     if (!critical) {
       this.sentAt.push(now);
     }
-    return undefined;
+    return {
+      refund: () => {
+        if (this.lastSent.get(slot) === now) {
+          if (prevLast === undefined) this.lastSent.delete(slot);
+          else this.lastSent.set(slot, prevLast);
+        }
+        if (!critical) {
+          const idx = this.sentAt.lastIndexOf(now);
+          if (idx !== -1) this.sentAt.splice(idx, 1);
+        }
+      },
+    };
   }
 
   /** The limits of an approval notification: its own, apart from the routine ones. */
@@ -331,7 +343,7 @@ export class NtfyNotifier {
     request: NotifyRequest,
     now: number,
     slot: string,
-  ): NotifyOutcome | undefined {
+  ): { outcome: NotifyOutcome } | { refund: () => void } {
     const session = request.sessionId ?? "";
     const recent = (this.approvalBySession.get(session) ?? []).filter(
       (at) => now - at < APPROVAL_SESSION_WINDOW_MS,
@@ -339,7 +351,7 @@ export class NtfyNotifier {
     if (recent.length >= APPROVAL_SESSION_BURST) {
       this.approvalBySession.set(session, recent);
       this.counts.throttled += 1;
-      return "throttled";
+      return { outcome: "throttled" };
     }
     this.approvalSentAt = this.approvalSentAt.filter((at) => now - at < HOUR_MS);
     if (this.approvalSentAt.length >= MAX_APPROVALS_PER_HOUR) {
@@ -348,7 +360,7 @@ export class NtfyNotifier {
         { kind: request.kind, dropped: this.counts.dropped, limit: MAX_APPROVALS_PER_HOUR },
         "a notification was dropped: the hourly limit for approvals is reached",
       );
-      return "dropped";
+      return { outcome: "dropped" };
     }
     for (const [name, at] of this.lastSent) {
       if (now - at >= SESSION_KIND_INTERVAL_MS) this.lastSent.delete(name);
@@ -358,18 +370,34 @@ export class NtfyNotifier {
         this.approvalBySession.delete(id);
       }
     }
+    const prevLast = this.lastSent.get(slot);
     this.lastSent.set(slot, now);
     this.approvalSentAt.push(now);
     recent.push(now);
     this.approvalBySession.set(session, recent);
-    return undefined;
+    return {
+      refund: () => {
+        if (this.lastSent.get(slot) === now) {
+          if (prevLast === undefined) this.lastSent.delete(slot);
+          else this.lastSent.set(slot, prevLast);
+        }
+        const idx = this.approvalSentAt.lastIndexOf(now);
+        if (idx !== -1) this.approvalSentAt.splice(idx, 1);
+        const list = this.approvalBySession.get(session);
+        if (list !== undefined) {
+          const rIdx = list.lastIndexOf(now);
+          if (rIdx !== -1) list.splice(rIdx, 1);
+          if (list.length === 0) this.approvalBySession.delete(session);
+        }
+      },
+    };
   }
 
   private async send(request: NotifyRequest): Promise<NotifyOutcome> {
     if (!this.enabled) return "disabled";
-    const refused = this.admit(request);
-    if (refused !== undefined) {
-      return refused;
+    const admission = this.admit(request);
+    if ("outcome" in admission) {
+      return admission.outcome;
     }
     const template = TEMPLATES[request.kind];
     const work =
@@ -381,7 +409,7 @@ export class NtfyNotifier {
       request.approval === undefined || request.sessionId === undefined
         ? page
         : `${work}${request.approval.source === "chat" ? "/chat" : ""}#approval-${encodeURIComponent(request.approval.id)}`;
-    return this.deliver(
+    const outcome = await this.deliver(
       request.kind,
       template,
       click,
@@ -393,6 +421,8 @@ export class NtfyNotifier {
       // It only opens the page, which asks. Nothing in an alert can stop work by itself.
       request.kind === "unattended" ? `view, Stop, ${page}#stop` : undefined,
     );
+    if (outcome === "failed") admission.refund();
+    return outcome;
   }
 
   private async sendLimit(snapshot: LimitNotification): Promise<NotifyOutcome> {
@@ -414,12 +444,17 @@ export class NtfyNotifier {
     const provider = LIMIT_PROVIDER_NAMES[snapshot.provider];
     const window = LIMIT_WINDOW_NAMES[snapshot.window];
     const percent = String(Number(snapshot.used_percent.toFixed(2)));
-    return this.deliver(
+    const outcome = await this.deliver(
       "subscription_limit",
       { title: "Subscription limit", priority: "default", tags: "bar_chart" },
       `${this.options.publicOrigin}/usage/limits`,
       `${provider} ${window} window at ${percent}%, resets ${weekday}${time} UTC`,
     );
+    if (outcome === "failed") {
+      const idx = this.limitSentAt.lastIndexOf(now);
+      if (idx !== -1) this.limitSentAt.splice(idx, 1);
+    }
+    return outcome;
   }
 
   private async deliver(

@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { Db } from "../db.js";
 
 const meta = {
+  provider: z.enum(["codex", "gemini"]).optional(),
   observed_at: z.number().int().min(0).max(253_402_300_799_999),
   resets_at: z.number().int().min(0).max(253_402_300_799),
   used_percent: z.number().min(0).max(LIMIT_RULES.observedPercentCap),

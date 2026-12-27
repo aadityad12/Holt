@@ -351,10 +351,17 @@ export class UsageCollector {
         output.skipped_unknown_shape,
         nowIso,
       );
-      if (providerGroup === "codex" && output.limits !== undefined) {
-        snapshots = storeCodexLimits(db, output.limits, nowMs);
-      } else if (providerGroup === "gemini" && output.limits !== undefined) {
-        snapshots = storeProviderLimits(db, "gemini", output.limits, nowMs, "gemini_usage");
+      if (output.limits !== undefined && output.limits.length > 0) {
+        const codexLimits = output.limits.filter((item) => (item.provider ?? "codex") === "codex");
+        const geminiLimits = output.limits.filter((item) => item.provider === "gemini");
+        const stored: LimitSnapshot[] = [];
+        if (codexLimits.length > 0) {
+          stored.push(...storeCodexLimits(db, codexLimits, nowMs));
+        }
+        if (geminiLimits.length > 0) {
+          stored.push(...storeProviderLimits(db, "gemini", geminiLimits, nowMs, "gemini_usage"));
+        }
+        snapshots = stored;
       }
     }).immediate();
 

@@ -23,11 +23,12 @@ export interface UsageDevicesPageProps {
   loadDevices?: (signal: AbortSignal) => Promise<UsageDevicesResponse>;
 }
 
-/** The address another device can reach: an HTTPS origin, never this machine's loopback. */
+/** The address another device can reach: an HTTPS origin, never loopback or local-only hosts. */
 export function pairingUrl(origin: string): string | null {
   const { protocol, hostname } = new URL(origin);
-  const loopback = /^(localhost|127(\.\d+){3}|\[::1\])$|\.localhost$/.test(hostname);
-  return protocol === "https:" && !loopback ? `${origin}/pair` : null;
+  const localOnly =
+    /^(localhost|127(\.\d+){3}|\[::1\]|holt\.internal)$|\.(localhost|internal)$/.test(hostname);
+  return protocol === "https:" && !localOnly ? `${origin}/pair` : null;
 }
 
 /** The steps to add a device, closed until asked for. From docs/usage-import.md. */

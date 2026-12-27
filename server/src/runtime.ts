@@ -678,6 +678,7 @@ export async function startServer(
         notifier.notifyInBackground({
           kind: "work_ended",
           sessionId: ended.sessionId,
+          chat: true,
           ...(session?.key == null ? {} : { key: session.key }),
         });
       },
@@ -732,6 +733,7 @@ export async function startServer(
         notifier.notifyInBackground({
           kind: "finished",
           sessionId: session.id,
+          chat: session.kind === "chat",
           ...(session.key === null ? {} : { key: session.key }),
         });
       },

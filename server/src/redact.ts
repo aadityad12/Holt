@@ -6,7 +6,16 @@
  */
 
 /** Keys whose values are replaced, at any depth, in objects and arrays (any letter case). */
-export const SECRET_KEYS: ReadonlySet<string> = new Set(["token", "secret", "password", "code"]);
+export const SECRET_KEYS: ReadonlySet<string> = new Set([
+  "token",
+  "secret",
+  "password",
+  "code",
+  "authorization",
+  "cookie",
+  "api_key",
+  "apikey",
+]);
 
 /** What replaces a redacted value. Matches pino's own censor text. */
 export const REDACTED = "[redacted]";
@@ -19,7 +28,7 @@ export const REDACTED = "[redacted]";
  * string such as an error message or a URL.
  */
 export const TOKEN_PATTERN =
-  /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|tk_[A-Za-z0-9]{20,}|hst_[A-Za-z0-9]{20,}/g;
+  /gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|tk_[A-Za-z0-9]{20,}|hst_[A-Za-z0-9]{20,}|sk-ant-[A-Za-z0-9_-]{20,}|sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{35}/g;
 
 /**
  * Exact credential values to remove, longest first, so one value that contains

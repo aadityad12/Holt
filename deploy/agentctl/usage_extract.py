@@ -648,8 +648,28 @@ def extract_from_fd(
             skipped_unknown_shape += int(unknown) + skipped_limits
             emitted_bytes += added_bytes
         except Exception:
-            if has_usage or has_token_count:
+            if has_usage or has_token_count or has_gemini:
                 skipped_unknown_shape += 1
+
+    # Handle files with > MAX_READ_BYTES unread or a single line longer than MAX_READ_BYTES
+    # without permanently stalling at offset + 0.
+    if len(data) == MAX_READ_BYTES:
+        if pos == 0:
+            # Skip past the oversized line until the next newline or EOF.
+            skipped_unparsed += 1
+            extra = 0
+            while True:
+                buf = os.read(fd, 65536)
+                if not buf:
+                    pos = len(data) + extra
+                    break
+                nl_extra = buf.find(b"\n")
+                if nl_extra != -1:
+                    pos = len(data) + extra + nl_extra + 1
+                    break
+                extra += len(buf)
+        if offset + pos < info.st_size:
+            truncated = True
 
     records = [*claude_by_id.values(), *codex_records]
     records.sort(key=lambda r: (r["ts"], r["dedupe_id"]))
