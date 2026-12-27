@@ -225,6 +225,7 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     truncated: z.boolean().optional(),
     status: z.string(),
     queued_count: z.number().int().nonnegative(),
+    queued_messages: z.array(z.string().max(160)).max(50).optional(),
     /** The requests of the session and where each stands, so a card never shows a stale button. */
     approvals: z.array(approvalSchema).optional(),
     /** Live partial assistant output in progress, never stored in history. */
@@ -260,6 +261,7 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("status"),
     state: z.string(),
     queued_count: z.number().int().nonnegative(),
+    queued_messages: z.array(z.string().max(160)).max(50).optional(),
   }),
   z.strictObject({ type: z.literal("error"), reason: z.string().max(100) }),
 ]);
@@ -269,6 +271,7 @@ export type ChatServerMessage = z.infer<typeof chatServerMessageSchema>;
 export const chatClientMessageSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("user_message"), text: z.string().min(1) }),
   z.strictObject({ type: z.literal("cancel") }),
+  z.strictObject({ type: z.literal("clear_queue") }),
   z.strictObject({
     type: z.literal("set_model"),
     provider: z.string().refine((v) => CHAT_PROVIDER_NAME_RE.test(v)),

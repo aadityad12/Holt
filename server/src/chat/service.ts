@@ -1484,6 +1484,8 @@ export class ChatService implements ChatBackend {
     }
     const cleanExit = live.stopping || code === 0 || code === null;
     if (!cleanExit) {
+      // Clear stale persisted queue rows after a crash so continuing later doesn't auto-dispatch them.
+      this.tryWrite(live, "DELETE FROM chat_queue WHERE session_id = ?", [live.id]);
       this.record(live, { type: "error", message: `the chat runner exited with status ${code}` });
     }
     if (live.state !== "ended" && live.state !== "error") {
@@ -1543,8 +1545,24 @@ export class ChatService implements ChatBackend {
     }
   }
 
+  private queuedPreviews(live: Live): string[] | undefined {
+    if (live.queue.length === 0) return undefined;
+    return live.queue.slice(0, 50).map((item) => {
+      const text = item.text.trim();
+      if (text !== "") return text.slice(0, 120);
+      const count = item.attachments?.length ?? 0;
+      return count === 1 ? "[1 attachment]" : `[${count} attachments]`;
+    });
+  }
+
   private broadcastStatus(live: Live): void {
-    this.broadcast(live, { type: "status", state: live.state, queued_count: live.queue.length });
+    const queued_messages = this.queuedPreviews(live);
+    this.broadcast(live, {
+      type: "status",
+      state: live.state,
+      queued_count: live.queue.length,
+      ...(queued_messages === undefined ? {} : { queued_messages }),
+    });
   }
 
   private modelStateOf(live: Live): ChatModelState | undefined {
@@ -1588,6 +1606,7 @@ export class ChatService implements ChatBackend {
         : kept === undefined
           ? undefined
           : { permission: kept, next_turn: false };
+    const queued_messages = live === undefined ? undefined : this.queuedPreviews(live);
     const message: ChatServerMessage = {
       type: "replay",
       session_id: sessionId,
@@ -1595,6 +1614,7 @@ export class ChatService implements ChatBackend {
       ...(truncated ? { truncated } : {}),
       status,
       queued_count: queued,
+      ...(queued_messages === undefined ? {} : { queued_messages }),
       ...(this.options.approvals === undefined
         ? {}
         : { approvals: this.options.approvals.list(sessionId) }),
@@ -1693,10 +1713,23 @@ export class ChatService implements ChatBackend {
       if (!live.dead) {
         live.stopRequested = live.working && !live.paused;
         live.pauseWanted = null;
+        if (live.queue.length > 0) {
+          live.queue.length = 0;
+          this.tryWrite(live, "DELETE FROM chat_queue WHERE session_id = ?", [live.id]);
+          this.broadcastStatus(live);
+        }
         live.proc.write({ type: "cancel" });
       }
       // "Stop" ends what the turn asked: the agent drops its requests, so none can be answered now.
       this.options.approvals?.expireSession(live.id, "The turn was stopped");
+      return;
+    }
+    if (message.type === "clear_queue") {
+      if (!live.dead && live.queue.length > 0) {
+        live.queue.length = 0;
+        this.tryWrite(live, "DELETE FROM chat_queue WHERE session_id = ?", [live.id]);
+        this.broadcastStatus(live);
+      }
       return;
     }
     if (message.type === "set_model") {

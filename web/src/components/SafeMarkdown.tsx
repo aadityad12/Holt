@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { isValidElement, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
@@ -212,25 +212,70 @@ function SafeLink({ href, children }: { href?: string | undefined; children?: Re
   return <span>{children}</span>;
 }
 
+function plainText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(plainText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) return plainText(node.props.children);
+  return "";
+}
+
+function CopyablePre({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    const text = plainText(children).replace(/\n$/, "");
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      },
+      () => undefined,
+    );
+  };
+  return (
+    <div className="safe-md-code">
+      <button
+        type="button"
+        className="safe-md-copy"
+        aria-label={copied ? "Copied code" : "Copy code"}
+        onClick={copy}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+      <pre>{children}</pre>
+    </div>
+  );
+}
+
+const REMARK_PLAIN = [GFM];
+const REMARK_SHOW_HTML = [GFM, remarkHtmlAsText];
+const REHYPE_PLUGINS = [
+  rehypeStripImages,
+  rehypeNormalizeHrefs,
+  [rehypeSanitize, SAFE_SANITIZE_SCHEMA] as [typeof rehypeSanitize, typeof SAFE_SANITIZE_SCHEMA],
+];
+const SAFE_URL_TRANSFORM = (url: string) => {
+  const classified = classifyHref(url);
+  return classified.kind === "disallowed" ? "" : classified.href;
+};
+const SAFE_COMPONENTS = {
+  a: ({ href, children: linkChildren }: { href?: string | undefined; children?: ReactNode }) => (
+    <SafeLink href={href}>{linkChildren}</SafeLink>
+  ),
+  img: ({ alt }: { alt?: string | undefined }) => (alt ? <span>{alt}</span> : null),
+  pre: ({ children: preChildren }: { children?: ReactNode }) => (
+    <CopyablePre>{preChildren}</CopyablePre>
+  ),
+};
+
 export function SafeMarkdown({ children, className, showHtml = false }: SafeMarkdownProps) {
   return (
     <div className={className ? `safe-markdown ${className}` : "safe-markdown"}>
       <Markdown
         // Tables, task lists and strikethrough, which models and GitHub write all the time.
-        remarkPlugins={showHtml ? [GFM, remarkHtmlAsText] : [GFM]}
-        rehypePlugins={[
-          rehypeStripImages,
-          rehypeNormalizeHrefs,
-          [rehypeSanitize, SAFE_SANITIZE_SCHEMA],
-        ]}
-        urlTransform={(url) => {
-          const classified = classifyHref(url);
-          return classified.kind === "disallowed" ? "" : classified.href;
-        }}
-        components={{
-          a: ({ href, children: linkChildren }) => <SafeLink href={href}>{linkChildren}</SafeLink>,
-          img: ({ alt }) => (alt ? <span>{alt}</span> : null),
-        }}
+        remarkPlugins={showHtml ? REMARK_SHOW_HTML : REMARK_PLAIN}
+        rehypePlugins={REHYPE_PLUGINS}
+        urlTransform={SAFE_URL_TRANSFORM}
+        components={SAFE_COMPONENTS}
       >
         {children}
       </Markdown>

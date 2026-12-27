@@ -792,6 +792,7 @@ export function createClaudeDriver(config, host, paths = {}) {
     write(out);
     if (out.type === "control_request") return;
     if (msg.type === "user_message") turn = true;
+    if (msg.type === "permission_response" && pending.size > 0) return;
     if (spawned) emit({ type: "status", state: "working" });
     else workingBeforeSpawn = true;
   };

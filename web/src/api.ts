@@ -392,10 +392,14 @@ export async function postContinueSession(
   id: string,
   goOn: boolean,
   options: FetchStatusOptions = {},
+  choice?: ChatModelChoice,
 ): Promise<SessionResponse> {
   return apiRequest(`/api/sessions/${id}/continue`, {
     method: "POST",
-    json: goOn ? { go_on: true } : {},
+    json: {
+      ...(goOn ? { go_on: true } : {}),
+      ...(choice === undefined ? {} : { choice }),
+    },
     schema: sessionResponseSchema,
     ...options,
   });
