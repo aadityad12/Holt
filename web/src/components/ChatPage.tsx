@@ -52,6 +52,7 @@ export interface ChatPageProps {
   onUnauthorized: () => void;
   onDrop?: (key: string) => Promise<unknown>;
   onSessionsChanged?: () => Promise<void>;
+  onPullsChanged?: () => void;
   ownerShellEnabled?: boolean | undefined;
   /** The pull request the chat was begun for. */
   pull?: PullDto | undefined;
@@ -153,6 +154,7 @@ export function ChatPage({
   onUnauthorized,
   onDrop,
   onSessionsChanged,
+  onPullsChanged,
   ownerShellEnabled: ownerShellProp,
   pull,
 }: ChatPageProps) {
@@ -821,6 +823,7 @@ export function ChatPage({
             sessionId={session.id}
             onUnauthorized={onUnauthorized}
             onClose={() => setSheet(null)}
+            {...(onPullsChanged === undefined ? {} : { onPublished: onPullsChanged })}
           />
         </Modal>
       ) : null}

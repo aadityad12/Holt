@@ -5,7 +5,7 @@
  * rendered as HTML: the diff, the commits and the text are literal text.
  */
 import type { PublishPreview, PublishResponse } from "@holt/shared";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiResponseError,
   checkPublishText,
@@ -30,6 +30,8 @@ export interface PublishSheetProps {
   onUnauthorized: () => void;
   /** What the preview found, so the button that opened this can say so. */
   onState?: (state: PublishState) => void;
+  /** Called once publishing or pushing succeeds so callers can refresh pull request state. */
+  onPublished?: () => void;
 }
 
 type Loaded =
@@ -47,7 +49,13 @@ type Sent =
   | { kind: "none" }
   | { kind: "confirm" }
   | { kind: "sending" }
-  | { kind: "failed"; message: string; problems: readonly string[]; stale: boolean }
+  | {
+      kind: "failed";
+      message: string;
+      problems: readonly string[];
+      stale: boolean;
+      needsReload: boolean;
+    }
   | { kind: "done"; result: PublishResponse };
 
 /**
@@ -104,8 +112,15 @@ function Count({ length, limit }: { length: number; limit: number }) {
   );
 }
 
-export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: PublishSheetProps) {
+export function PublishSheet({
+  sessionId,
+  onClose,
+  onUnauthorized,
+  onState,
+  onPublished,
+}: PublishSheetProps) {
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
+  const [reloadCount, setReloadCount] = useState(0);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [attested, setAttested] = useState(false);
@@ -118,13 +133,20 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
   useEffect(() => {
     const controller = new AbortController();
     view.current = controller;
+    setLoaded({ kind: "loading" });
     void fetchPublishPreview(sessionId, { signal: controller.signal, onUnauthorized }).then(
       (preview) => {
         if (controller.signal.aborted) return;
         setLoaded({ kind: "ready", preview });
-        const draft = readPublishDraft(sessionId, preview);
-        setTitle(draft.title);
-        setBody(draft.body);
+        if (preview.pull !== undefined) {
+          savePublishDraft(sessionId, preview, null);
+          setTitle("");
+          setBody("");
+        } else {
+          const draft = readPublishDraft(sessionId, preview);
+          setTitle(draft.title);
+          setBody(draft.body);
+        }
         onState?.(preview.ready ? "ready" : "blocked");
       },
       (error: unknown) => {
@@ -134,14 +156,24 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
     );
     return () => controller.abort();
     // `onState` and `onUnauthorized` may change on every render of the parent.
-  }, [sessionId]);
+  }, [sessionId, reloadCount]);
 
   const preview = loaded.kind === "ready" ? loaded.preview : undefined;
+  const shownDiff = useMemo(
+    () => (preview === undefined ? "" : showHidden(preview.diff)),
+    [preview],
+  );
   const text = `${title}\u0000${body}`;
 
   // The live text check, once the owner stops typing.
   useEffect(() => {
-    if (preview === undefined || sent.kind === "done" || sent.kind === "sending") return;
+    if (
+      preview === undefined ||
+      preview.pull !== undefined ||
+      sent.kind === "done" ||
+      sent.kind === "sending"
+    )
+      return;
     if (title === "" && body === "") {
       setCheck({ kind: "idle" });
       return;
@@ -227,8 +259,8 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
     void postPublish(
       {
         session_id: sessionId,
-        title,
-        body,
+        title: pull !== undefined ? "" : title,
+        body: pull !== undefined ? "" : body,
         head: found.head,
         ...(found.requires_attestation ? { attested } : {}),
       },
@@ -237,6 +269,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
       (result) => {
         savePublishDraft(sessionId, found, null);
         setSent({ kind: "done", result });
+        onPublished?.();
       },
       (error: unknown) => {
         if (error instanceof UnauthorizedError) return;
@@ -245,9 +278,16 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
           message: messageOf(error, "Publishing failed."),
           problems: error instanceof ApiResponseError ? error.problems : [],
           stale: error instanceof ApiResponseError && error.status === 403,
+          needsReload: error instanceof ApiResponseError && error.status === 409,
         });
       },
     );
+  };
+
+  const reload = (): void => {
+    setSent({ kind: "none" });
+    setDiffRead(false);
+    setReloadCount((n) => n + 1);
   };
 
   const addDisclosure = (): void => {
@@ -316,6 +356,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
               <input
                 id="publish-title"
                 value={title}
+                maxLength={MAX_TITLE_CHARS}
                 disabled={locked}
                 autoComplete="off"
                 spellCheck
@@ -327,6 +368,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
                 id="publish-body"
                 rows={10}
                 value={body}
+                maxLength={MAX_BODY_CHARS}
                 disabled={locked}
                 spellCheck
                 onChange={(event) => write({ body: event.target.value })}
@@ -418,7 +460,7 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
           )}
           <h3>Changes</h3>
           <Lines text={found.diff_stat} label="Diff stat" />
-          <DiffView diff={showHidden(found.diff)} label="Full diff" />
+          <DiffView diff={shownDiff} label="Full diff" />
           {found.diff_truncated ? (
             <div className="work-notice" role="note">
               <p>
@@ -497,18 +539,24 @@ export function PublishSheet({ sessionId, onClose, onUnauthorized, onState }: Pu
               >
                 Back
               </button>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={sent.kind === "sending" || !canReview}
-                onClick={send}
-              >
-                {sent.kind === "failed"
-                  ? "Try again"
-                  : pull === undefined
-                    ? "Publish now"
-                    : "Push now"}
-              </button>
+              {sent.kind === "failed" && sent.needsReload ? (
+                <button type="button" className="btn-primary" onClick={reload}>
+                  Reload preview
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={sent.kind === "sending" || !canReview}
+                  onClick={send}
+                >
+                  {sent.kind === "failed"
+                    ? "Try again"
+                    : pull === undefined
+                      ? "Publish now"
+                      : "Push now"}
+                </button>
+              )}
             </div>
           </section>
         ) : null}

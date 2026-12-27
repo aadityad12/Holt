@@ -560,6 +560,7 @@ function WorkPage({
   handleUnauthorized,
   ownerShellEnabled,
   onSessionsChanged,
+  onPullsChanged,
   picks = true,
   chat = false,
   pulls = null,
@@ -570,6 +571,7 @@ function WorkPage({
   handleUnauthorized: () => void;
   ownerShellEnabled?: boolean | undefined;
   onSessionsChanged?: () => Promise<void>;
+  onPullsChanged?: () => void;
   picks?: boolean;
   /** `/work/:id/chat`: renders the full-height chat page. */
   chat?: boolean;
@@ -587,6 +589,7 @@ function WorkPage({
         pull={pullOfChat(pulls, sessionId)}
         onDrop={(key) => postAction({ key, action: "unpair" })}
         {...(onSessionsChanged === undefined ? {} : { onSessionsChanged })}
+        {...(onPullsChanged === undefined ? {} : { onPullsChanged })}
       />
     );
   }
@@ -1312,6 +1315,7 @@ function AppShell({
                   handleUnauthorized={handleUnauthorized}
                   ownerShellEnabled={status?.owner_shell_enabled}
                   onSessionsChanged={refreshSessionsForPicks}
+                  onPullsChanged={pulls.refresh}
                   pulls={pulls.data}
                   chat
                 />

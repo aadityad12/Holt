@@ -614,6 +614,16 @@ export class SessionManager {
       reserved = db
         .transaction(() => {
           if (this.atCapacity()) return false;
+          if (row !== undefined) {
+            const claimable = db
+              .prepare(
+                "SELECT 1 FROM agent_sessions " +
+                  "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
+                  "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
+              )
+              .get(id, id);
+            if (claimable === undefined) return false;
+          }
           models.saveLastChoice(resolved.choice);
           // Chosen and claimed by the row in one transaction, so no two chats share a folder.
           const dir =

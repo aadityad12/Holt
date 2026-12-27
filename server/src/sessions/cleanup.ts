@@ -667,6 +667,34 @@ ${event.text}`,
 
     let committed = false;
     try {
+      // Check unconfirmed attachment deletion BEFORE any irreversible work (copy removal,
+      // briefing discard, hook revocation, or GitHub `unpair`).
+      let attachmentsChecked = false;
+      if (
+        row.kind === "chat" &&
+        !(options.deleteFiles || force) &&
+        this.options.agentctl.deleteAttachments !== undefined
+      ) {
+        try {
+          const attResult = await this.options.agentctl.deleteAttachments(row.id, false);
+          if (attResult === "has_files") {
+            return this.refuse(
+              row,
+              context,
+              409,
+              "confirm deletion of the attached files for this chat",
+              force,
+            );
+          }
+          if (attResult === "busy") {
+            return this.refuse(row, context, 409, "the chat runner is still shutting down");
+          }
+          attachmentsChecked = true;
+        } catch (error) {
+          return this.refuse(row, context, 502, messageOf(error));
+        }
+      }
+
       let switched = false;
       const copyId = copyIdOf(row.dir);
       let copyDeleted = false;
@@ -749,8 +777,12 @@ ${event.text}`,
         }
       }
 
-      // Clean up any chat attachments through the broker before committing history.
-      if (row.kind === "chat" && this.options.agentctl.deleteAttachments !== undefined) {
+      // Clean up any confirmed/forced chat attachments through the broker before committing history.
+      if (
+        !attachmentsChecked &&
+        row.kind === "chat" &&
+        this.options.agentctl.deleteAttachments !== undefined
+      ) {
         try {
           const attResult = await this.options.agentctl.deleteAttachments(
             row.id,

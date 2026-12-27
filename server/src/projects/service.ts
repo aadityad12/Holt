@@ -99,7 +99,30 @@ export class ProjectService {
         return this.refuse(409, "Stop the chats running in this project first.", context, ids);
       }
       if (deleteFiles) {
-        for (const copy of this.store.copies(id)) {
+        const copies = this.store.copies(id);
+        // Verify main clone origin and check all copies + main folder for unsaved work
+        // BEFORE deleting any folder, so a refusal never leaves earlier copies destroyed.
+        if (project.repo !== null) {
+          const mainStatus = await this.options.agentctl.workspaceStatus(project.repo);
+          if (mainStatus.exists && !isCloneOf(mainStatus.origin_url, project.repo)) {
+            throw new WorkspaceError(
+              409,
+              `The folder ${cloneFolderName(project.repo)} is not a clone of ${project.repo}, so it was left alone.`,
+            );
+          }
+          if (!confirmed && this.hasUnsavedWork(mainStatus)) {
+            return this.kept("has_work", context, ids)!;
+          }
+          if (!confirmed) {
+            for (const copy of copies) {
+              const copyStatus = await this.options.agentctl.workspaceStatus(copy.id);
+              if (this.hasUnsavedWork(copyStatus)) {
+                return this.kept("has_work", context, ids)!;
+              }
+            }
+          }
+        }
+        for (const copy of copies) {
           const refused = this.kept(await workspaces.removeCopy(copy.id, confirmed), context, ids);
           if (refused !== undefined) return refused;
         }
@@ -114,6 +137,16 @@ export class ProjectService {
     }
     this.record("project.remove", context, { ...ids, deleted_files: deleteFiles, confirmed });
     return { ok: true };
+  }
+
+  private hasUnsavedWork(status: Awaited<ReturnType<AgentctlRunner["workspaceStatus"]>>): boolean {
+    return (
+      status.exists &&
+      (status.dirty ||
+        status.unpushed_branches.length > 0 ||
+        status.detached_unpushed === true ||
+        status.stashed === true)
+    );
   }
 
   private copyDirs(id: string): string[] {
