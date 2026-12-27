@@ -23,6 +23,7 @@ function idOf(name: string): string {
 
 interface Choice {
   value: string;
+  tool: string;
   provider: string;
   model: ChatModelOption;
 }
@@ -36,16 +37,27 @@ export function NewSetup({
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const groups = catalog.providers
-    .filter(({ provider }) => TOOLS.includes(provider))
-    .map(({ provider, label, models }) => ({
-      provider,
-      label,
-      // A setup names its model, so that later runs use the same one.
-      choices: models
-        .filter((model) => model.id !== "default")
-        .map((model): Choice => ({ value: `${provider}/${model.id}`, provider, model })),
-    }))
-    .filter(({ choices }) => choices.length > 0);
+    .map((entry) => {
+      const tool = entry.kind ?? (TOOLS.includes(entry.provider) ? entry.provider : undefined);
+      if (tool === undefined || !TOOLS.includes(tool)) return undefined;
+      return {
+        provider: entry.provider,
+        label: entry.label,
+        // A setup names its model, so that later runs use the same one.
+        choices: entry.models
+          .filter((model) => model.id !== "default")
+          .map((model): Choice => ({
+            value: `${entry.provider}/${model.id}`,
+            tool,
+            provider: entry.provider,
+            model,
+          })),
+      };
+    })
+    .filter(
+      (group): group is NonNullable<typeof group> =>
+        group !== undefined && group.choices.length > 0,
+    );
   const choices = groups.flatMap((group) => group.choices);
   const [picked, setPicked] = useState(choices[0]?.value ?? "");
   const [effort, setEffort] = useState<ChatEffort | "">("");
@@ -71,7 +83,7 @@ export function NewSetup({
       idOf(title),
       {
         name: title,
-        tool: choice.provider,
+        tool: choice.tool,
         provider_account: choice.provider,
         model: choice.model.id,
         ...(kept === "" ? {} : { effort: kept }),
@@ -112,7 +124,7 @@ export function NewSetup({
       {choices.length === 0 ? (
         <div className="card">
           <p>
-            Holt found no models to use. Arena needs a provider named “claude”, “codex” or “gemini”
+            Holt found no models to use. Arena needs a configured Claude, Codex or Gemini provider
             that can chat.
           </p>
         </div>

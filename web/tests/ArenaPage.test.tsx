@@ -482,4 +482,43 @@ describe("starting an Arena match", () => {
       helper_agents: [],
     });
   });
+
+  it("supports custom provider account names using provider kind when adding a setup", async () => {
+    const server = serve({
+      "GET /api/arena/recipes": { recipes: [] },
+      "GET /api/chat/models": {
+        providers: [
+          {
+            provider: "claude-work",
+            kind: "claude",
+            label: "Claude Work",
+            models: [
+              {
+                id: "opus",
+                display_name: "Opus",
+                supported_efforts: ["high"],
+              },
+            ],
+            default_model: "opus",
+            default_effort: null,
+            source: "cli",
+          },
+        ],
+        last_choice: null,
+      },
+      "POST /api/arena/recipes": () => Response.json({ recipe: RECIPES[0] }, { status: 201 }),
+    });
+    open("/arena/setups/new");
+    fireEvent.click(await screen.findByRole("button", { name: "Save setup" }));
+    await screen.findByRole("heading", { name: "New match" });
+    expect(server.calls.find(({ route }) => route === "POST /api/arena/recipes")?.body).toEqual({
+      id: "opus",
+      name: "Opus",
+      tool: "claude",
+      provider_account: "claude-work",
+      model: "opus",
+      skill_files: [],
+      helper_agents: [],
+    });
+  });
 });

@@ -76,6 +76,8 @@ export type ChatModelOption = z.infer<typeof chatModelOptionSchema>;
 /** Models grouped by a single chat-capable provider. */
 export const chatProviderModelsSchema = z.object({
   provider: z.string().refine((v) => CHAT_PROVIDER_NAME_RE.test(v)),
+  /** Underlying CLI driver kind, useful when `provider` is a custom account name. */
+  kind: z.enum(["claude", "codex", "gemini"]).optional(),
   label: z.string().min(1).max(80),
   models: z.array(chatModelOptionSchema),
   default_model: z.string().refine(isSafeModelName),

@@ -213,7 +213,7 @@ export class UsageCollector {
       const nowMs = this.now();
       const postExitCutoff = new Date(nowMs - USAGE_POST_EXIT_WINDOW_MS).toISOString();
       const finalCatchupCutoff = new Date(nowMs - 5 * 60_000).toISOString();
-      const candidates = this.options.db
+      const sessionCandidates = this.options.db
         .prepare(
           "SELECT s.id, s.provider, s.status, s.ended_at " +
             "FROM agent_sessions s " +
@@ -224,6 +224,26 @@ export class UsageCollector {
             "ORDER BY s.started_at, s.id",
         )
         .all(postExitCutoff, finalCatchupCutoff) as SessionCandidateRow[];
+
+      const arenaCandidates = this.options.db
+        .prepare(
+          "SELECT r.session_id AS id, r.provider_account AS provider, r.status, r.ended_at " +
+            "FROM arena_runs r " +
+            "LEFT JOIN usage_cursors c ON c.session_id = r.session_id " +
+            "WHERE r.status = 'running' " +
+            "   OR (r.ended_at IS NOT NULL AND r.ended_at >= ?) " +
+            "   OR (r.ended_at IS NOT NULL AND r.ended_at >= ? AND (c.updated_at IS NULL OR c.updated_at < r.ended_at)) " +
+            "ORDER BY r.started_at, r.session_id",
+        )
+        .all(postExitCutoff, finalCatchupCutoff) as SessionCandidateRow[];
+
+      const seen = new Set<string>();
+      const candidates: SessionCandidateRow[] = [];
+      for (const row of [...sessionCandidates, ...arenaCandidates]) {
+        if (seen.has(row.id)) continue;
+        seen.add(row.id);
+        candidates.push(row);
+      }
 
       for (const session of candidates) {
         try {
@@ -238,6 +258,11 @@ export class UsageCollector {
     } finally {
       this.polling = false;
     }
+  }
+
+  /** Polls usage and limit logs immediately for one session (e.g. at the end of an Arena run). */
+  async pollSessionById(sessionId: string, provider: string): Promise<void> {
+    await this.pollSession({ id: sessionId, provider, status: "ended", ended_at: null });
   }
 
   private async pollSession(session: SessionCandidateRow): Promise<void> {

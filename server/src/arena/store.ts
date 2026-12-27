@@ -298,6 +298,7 @@ function hasOtherActivityOnProvider(
   runId: string,
   sessionId: string,
   beforeObservedAtMs: number,
+  runStartMs: number,
   windowStartMs: number,
   windowEndMs: number,
 ): boolean {
@@ -311,6 +312,7 @@ function hasOtherActivityOnProvider(
   if (otherUsage !== undefined) return true;
 
   const startIso = new Date(windowStartMs).toISOString();
+  const runStartIso = new Date(runStartMs).toISOString();
   const endIso = new Date(windowEndMs).toISOString();
 
   // 2. Any Work agent session on the same provider overlapping the reading span (half-open).
@@ -322,13 +324,15 @@ function hasOtherActivityOnProvider(
     .all(endIso, startIso) as { provider: string }[];
   if (sessions.some((row) => limitProviderOf(row.provider) === provider)) return true;
 
-  // 3. Any other Arena run using the same tracked limit provider overlapping the span.
+  // 3. Any other Arena run using the same tracked limit provider active during this run's
+  // execution or after-reading window. Prior serial runs that ended before `runStartMs` only
+  // taint this run if they emitted usage_events after `beforeObservedAtMs` (checked in step 1).
   const otherRuns = db
     .prepare(
       "SELECT provider_accounts FROM arena_runs WHERE id != ? AND started_at IS NOT NULL " +
         "AND started_at < ? AND (ended_at IS NULL OR ended_at > ?)",
     )
-    .all(runId, endIso, startIso) as { provider_accounts: string }[];
+    .all(runId, endIso, runStartIso) as { provider_accounts: string }[];
   for (const row of otherRuns) {
     const accounts = JSON.parse(row.provider_accounts) as string[];
     if (accounts.some((account) => limitProviderOf(account) === provider)) return true;
@@ -449,6 +453,7 @@ function resolveWindowDelta(
       runId,
       sessionId,
       before.observed_at,
+      runStartMs,
       spanStart,
       spanEnd,
     )

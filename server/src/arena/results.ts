@@ -354,6 +354,24 @@ function comparePair(
   };
 }
 
+/** Failure codes caused by host/sandbox/harness issues rather than the agent's attempt. */
+const INFRA_FAILURES = new Set([
+  "start_failed",
+  "unavailable",
+  "task_permissions",
+  "login_unavailable",
+  "login_too_close_to_expiry",
+  "sandbox_unavailable",
+  "hidden_tests",
+  "cleanup_failed",
+  "aborted",
+  "runner_error",
+]);
+
+function isInfraFailure(run: ArenaRunRow): boolean {
+  return run.status === "failed" && run.failure !== null && INFRA_FAILURES.has(run.failure);
+}
+
 export interface QueryArenaResultsOptions {
   db: Db;
   catalog: PriceCatalog;
@@ -435,7 +453,7 @@ export function queryArenaResults(options: QueryArenaResultsOptions): ArenaResul
         setupBuckets.set(setupKey, bucket);
       }
 
-      if (run.status === "interrupted") {
+      if (run.status === "interrupted" || isInfraFailure(run)) {
         groupExcluded.interrupted += 1;
         bucket.excluded.interrupted += 1;
         continue;

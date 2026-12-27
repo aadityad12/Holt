@@ -283,8 +283,10 @@ export class ChatModelRegistry {
       "default";
     const defaultEffort =
       provider.defaultEffort ?? (argEffort && isChatEffort(argEffort) ? argEffort : null);
+    const kind = chatKind(provider);
     return {
       provider: name,
+      ...(kind !== undefined ? { kind } : {}),
       label: labelOf(name),
       models,
       default_model: defaultModel,

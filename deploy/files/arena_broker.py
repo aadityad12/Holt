@@ -285,6 +285,71 @@ def access_login(tool, seconds):
     return login
 
 
+GEMINI_REFRESH_KEYS = frozenset({"refresh_token", "refreshToken", "refresh-token"})
+GEMINI_EXPIRY_KEYS = ("expiry_date", "expires_at", "expiresAt", "exp")
+
+
+def _sanitize_gemini_value(value, seconds, found_expiry):
+    """Strip refresh tokens recursively from JSON auth payloads and record earliest expiry."""
+    if isinstance(value, list):
+        return [_sanitize_gemini_value(item, seconds, found_expiry) for item in value]
+    if not isinstance(value, dict):
+        return value
+    cleaned = {}
+    for key, val in value.items():
+        if key in GEMINI_REFRESH_KEYS:
+            cleaned[key] = None
+            continue
+        if key in GEMINI_EXPIRY_KEYS and type(val) in (int, float):
+            exp = val / 1000 if val > 10_000_000_000 else val
+            if exp > 0:
+                found_expiry.append(exp)
+        cleaned[key] = _sanitize_gemini_value(val, seconds, found_expiry)
+    return cleaned
+
+
+def _copy_gemini_tree(src_root, dst_root, seconds):
+    """Copy a Gemini config subtree safely, stripping refresh tokens from JSON files."""
+    copied_any = False
+    found_expiry = []
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        rel_dir = Path(dirpath).relative_to(src_root)
+        # Never traverse symlinked directories.
+        dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
+        out_dir = dst_root / rel_dir
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for name in filenames:
+            src_path = Path(dirpath) / name
+            try:
+                fd = os.open(src_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            except OSError:
+                continue
+            with os.fdopen(fd, "rb") as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                    raise LoginUnavailable("login_unavailable")
+                raw = handle.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise LoginUnavailable("login_unavailable")
+            out_path = out_dir / name
+            if name.endswith(".json") or raw.lstrip().startswith((b"{", b"[")):
+                try:
+                    parsed = json.loads(raw)
+                except ValueError:
+                    data = raw
+                else:
+                    sanitized = _sanitize_gemini_value(parsed, seconds, found_expiry)
+                    data = json.dumps(sanitized).encode()
+            else:
+                data = raw
+            with os.fdopen(os.open(out_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+                out.write(data)
+            copied_any = True
+    if found_expiry and not all(time.time() + seconds + LOGIN_MARGIN < exp < float("inf") for exp in found_expiry):
+        raise LoginUnavailable("login_too_close_to_expiry")
+    return copied_any
+
+
 def prepare_home(home, msg):
     tool = msg["tool"]
     home.mkdir(mode=0o700)
@@ -294,10 +359,30 @@ def prepare_home(home, msg):
         source_dir = LOGIN_HOME / ".gemini"
         if not source_dir.is_dir():
             raise LoginUnavailable("login_unavailable")
+        copied = False
         for sub in ("antigravity", "antigravity-cli", "config"):
             src = source_dir / sub
-            if src.is_dir():
-                shutil.copytree(src, config / sub, symlinks=False, dirs_exist_ok=True)
+            if src.is_dir() and not src.is_symlink():
+                if _copy_gemini_tree(src, config / sub, msg["seconds"]):
+                    copied = True
+        oauth_file = source_dir / "oauth_creds.json"
+        if oauth_file.exists() and not oauth_file.is_symlink():
+            data = read_login(source_dir, "oauth_creds.json")
+            found_expiry = []
+            sanitized = _sanitize_gemini_value(data, msg["seconds"], found_expiry)
+            if found_expiry and not all(
+                time.time() + msg["seconds"] + LOGIN_MARGIN < exp < float("inf")
+                for exp in found_expiry
+            ):
+                raise LoginUnavailable("login_too_close_to_expiry")
+            with os.fdopen(
+                os.open(config / "oauth_creds.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600),
+                "w",
+            ) as out:
+                json.dump(sanitized, out)
+            copied = True
+        if not copied:
+            raise LoginUnavailable("login_unavailable")
         (config / "holt-usage").mkdir(mode=0o700, exist_ok=True)
         skills = home / ".agents/skills"
         for file in msg["skills"]:
@@ -552,7 +637,13 @@ def run_workspace(conn, session, folder, base, msg):
         check_claude_guard()
     logs = LOGS / session
     logs.mkdir(mode=0o700)
-    logs = logs / ("projects" if msg["tool"] == "claude" else "sessions")
+    logs = logs / (
+        "projects"
+        if msg["tool"] == "claude"
+        else "holt-usage"
+        if msg["tool"] == "gemini"
+        else "sessions"
+    )
     logs.mkdir(mode=0o700)
 
     def notify(line):
@@ -562,6 +653,7 @@ def run_workspace(conn, session, folder, base, msg):
 
     payload = {key: msg[key] for key in ("tool", "model", "effort", "instructions", "prompt")}
     payload["helpers"] = bool(msg["helpers"])
+    payload["session_id"] = session
     started, timeout, code = phase(
         conn,
         sandbox(workspace, [NODE, str(LIBEXEC / "arena-runner.mjs")],
@@ -620,6 +712,7 @@ def check_sandbox():
         for name, command in (
             ("claude", sandbox(workspace, program, home=home, logs=logs, tool="claude")),
             ("codex", sandbox(workspace, program, home=home, logs=logs, tool="codex")),
+            ("gemini", sandbox(workspace, program, home=home, logs=logs, tool="gemini")),
             ("grading", sandbox(workspace, program)),
         ):
             result = subprocess.run(

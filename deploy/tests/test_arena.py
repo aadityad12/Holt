@@ -171,6 +171,31 @@ class ArenaLoginTest(unittest.TestCase):
                 replacement.replace(copied)
                 self.assertIn("owner-refresh", path.read_text())
 
+    def test_gemini_credentials_strip_refresh_tokens_and_check_expiry(self):
+        gem_dir = self.home / ".gemini" / "antigravity"
+        gem_dir.mkdir(parents=True)
+        auth_path = gem_dir / "auth.json"
+        auth_path.write_text(json.dumps({
+            "access_token": "gem-access",
+            "refresh_token": "owner-gem-refresh",
+            "expires_at": (self.now + 3600) * 1000,
+        }))
+        scratch = self.home / "scratch-gemini"
+        broker.prepare_home(scratch, {"tool": "gemini", "seconds": 120, "skills": [], "helpers": []})
+        copied = json.loads((scratch / ".gemini/antigravity/auth.json").read_text())
+        self.assertIsNone(copied["refresh_token"])
+        self.assertEqual(copied["access_token"], "gem-access")
+        self.assertIn("owner-gem-refresh", auth_path.read_text())
+
+        # Token too close to expiry is rejected.
+        auth_path.write_text(json.dumps({
+            "access_token": "gem-access",
+            "refresh_token": "owner-gem-refresh",
+            "expires_at": (self.now + broker.LOGIN_MARGIN + 30) * 1000,
+        }))
+        with self.assertRaisesRegex(broker.LoginUnavailable, "^login_too_close_to_expiry$"):
+            broker.prepare_home(self.home / "scratch-gemini-exp", {"tool": "gemini", "seconds": 120, "skills": [], "helpers": []})
+
     def test_login_with_insufficient_lifetime_or_unsafe_path_is_refused(self):
         for tool in ("claude", "codex"):
             with self.subTest(tool=tool):
@@ -424,7 +449,7 @@ class ArenaSandboxTest(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_the_check_starts_every_sandbox_and_fails_when_one_cannot_start(self):
-        with patch.multiple(broker, CODEX_POLICY=self.guard):
+        with patch.multiple(broker, CODEX_POLICY=self.guard, GEMINI_POLICY=self.guard):
             self.assertTrue(broker.check_sandbox())
             # Started, but with a /proc that shows the processes of the host.
             real = broker.sandbox
@@ -434,7 +459,7 @@ class ArenaSandboxTest(unittest.TestCase):
                 return [*command[:at], "--ro-bind", "/proc", "/proc", *command[at + 2:]], program
             with patch.object(broker, "sandbox", host_proc), patch.object(broker.sys, "stderr"):
                 self.assertFalse(broker.check_sandbox())
-            for broken in ("claude", "codex", None):
+            for broken in ("claude", "codex", "gemini", None):
                 def refuse(*args, broken=broken, **kwargs):
                     command, program = real(*args, **kwargs)
                     return (["/usr/bin/false"] if kwargs.get("tool") == broken else command), program

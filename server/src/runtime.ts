@@ -846,6 +846,7 @@ export async function startServer(
       catalog: priceCatalog,
       audit,
       hasCapacity: () => sessions.hasCapacity(),
+      collectUsage: (sessionId, provider) => usageCollector.pollSessionById(sessionId, provider),
       logger,
       ...(options.createArenaRunner === undefined
         ? {}
