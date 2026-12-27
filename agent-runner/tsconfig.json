@@ -12,6 +12,7 @@
     "runner.mjs",
     "chat-claude.mjs",
     "chat-codex.mjs",
+    "chat-gemini.mjs",
     "chat-common.mjs",
     "chat-commands.mjs",
     "arena-runner.mjs"

@@ -60,7 +60,7 @@ const chat = z.strictObject({
   project: z.string().optional(),
   /** The Scout pick it works on, as `owner/repo#number`. */
   pick: z.string().optional(),
-  provider: z.enum(["claude", "codex"]).default("claude"),
+  provider: z.enum(["claude", "codex", "gemini"]).default("claude"),
   model: z.string(),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   permission: z.enum(["read", "edit", "full"]).default("edit"),
@@ -239,7 +239,7 @@ const usageFile = z.strictObject({
   days: z.number().int().min(1).max(60),
   model: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       model: z.string(),
       input: z.number().int().nonnegative(),
       output: z.number().int().nonnegative(),
@@ -252,7 +252,7 @@ const usageFile = z.strictObject({
   ),
   plan: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       name: z.string(),
       price_usd: z.number().nonnegative(),
       since: when,
@@ -260,7 +260,7 @@ const usageFile = z.strictObject({
   ),
   limit: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       window: z.enum(["5h", "7d"]),
       used_percent: z.number().min(0).max(100),
       seen: when,

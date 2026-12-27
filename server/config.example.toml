@@ -132,3 +132,10 @@ read_only_args = ["--disallowedTools=Edit,Write,MultiEdit,NotebookEdit"]
 argv = ["/opt/holt/agent-cli/bin/codex"]
 prompt = ""
 supports_read_only = false
+
+# Gemini models through the official Antigravity CLI (`agy acp`, signed in with
+# your own Google account; docs/decisions/gemini-provider.md).
+[providers.gemini]
+argv = ["/opt/holt/agent-cli/bin/agy"]
+prompt = ""
+supports_read_only = true

@@ -1395,11 +1395,11 @@ export class SessionManager {
                   const other = this.options.providers.get(name);
                   return other === undefined ? undefined : opening(other, pick.key);
                 },
-                about: (cli: "claude" | "codex") =>
+                about: (cli) =>
                   [
                     `It is about ${pick.key}.`,
                     `The pick's briefing is in ${pick.briefingDir}.`,
-                    ...(cli === "codex"
+                    ...(cli === "codex" || cli === "gemini"
                       ? [
                           `The rules of this work are in ${CONTRIBUTE_SKILL_PATH}; read it if you have not.`,
                         ]

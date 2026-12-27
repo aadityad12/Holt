@@ -35,7 +35,7 @@ const isoDateString = z
   .refine(isValidIsoDate, { error: "must be a valid YYYY-MM-DD calendar date" });
 
 const rawModelPriceSchema = z.strictObject({
-  provider: z.enum(["claude", "codex"]),
+  provider: z.enum(["claude", "codex", "gemini"]),
   id: z.string().regex(MODEL_ID_RE),
   aliases: z.array(z.string().regex(MODEL_ID_RE)).default([]),
   service_tier: z.enum(["standard", "priority", "batch", "flex", "scale", "fast"]),

@@ -150,6 +150,16 @@ export function limitProviderOf(name: string): LimitProvider | null {
   if (lower === "codex" || lower.startsWith("codex-") || lower.startsWith("codex_")) {
     return "codex";
   }
+  if (
+    lower === "gemini" ||
+    lower.startsWith("gemini-") ||
+    lower.startsWith("gemini_") ||
+    lower === "antigravity" ||
+    lower.startsWith("antigravity-") ||
+    lower === "agy"
+  ) {
+    return "gemini";
+  }
   return null;
 }
 

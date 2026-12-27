@@ -1,9 +1,13 @@
 import { z } from "zod";
 
-export const LIMIT_PROVIDERS = ["codex", "claude"] as const;
+export const LIMIT_PROVIDERS = ["codex", "claude", "gemini"] as const;
 export const LIMIT_WINDOWS = ["5h", "7d"] as const;
 export const LIMIT_WINDOW_MINUTES = { "5h": 300, "7d": 10_080 } as const;
-export const LIMIT_PROVIDER_NAMES = { codex: "Codex", claude: "Claude Code" } as const;
+export const LIMIT_PROVIDER_NAMES = {
+  codex: "Codex",
+  claude: "Claude Code",
+  gemini: "Gemini",
+} as const;
 export const LIMIT_WINDOW_NAMES = { "5h": "5-hour", "7d": "weekly" } as const;
 export const LIMIT_RULES = {
   // Reported resets jitter and drift by seconds. A different window always resets at least

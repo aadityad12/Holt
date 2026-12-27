@@ -1,0 +1,160 @@
+#!/usr/bin/python3 -I
+"""The guard for Gemini (Antigravity) chats. Installed as /usr/local/lib/holt/gemini/run-guard.
+
+Runs in two places:
+  1. Called directly by agent-runner/chat-gemini.mjs (`askGuard`) before every
+     permission request (fail-closed, non-zero exit blocks the tool call).
+  2. Configured as an Antigravity `PreToolUse` hook for defense in depth.
+
+Accepts both Holt's runner event shape (`tool_name`, `tool_input`, `cwd`) and
+Antigravity's hook event shape (`toolCall: { toolName, args }`, `workspacePaths`).
+Hands each call to /usr/local/lib/holt/guard/guard.py --profile agent. Anything
+other than a clean allow exits 2 with a reason (and emits a JSON deny payload
+when invoked in Antigravity hook mode).
+"""
+import json
+import os
+import subprocess
+import sys
+
+GUARD = "/usr/local/lib/holt/guard/guard.py"
+PYTHON = "/usr/bin/python3"
+TIMEOUT = 20
+MAX_EVENT = 4 * 1024 * 1024
+
+COMMAND_TOOLS = frozenset({
+    "Bash", "bash", "shell", "shell_command", "exec_command", "local_shell", "run_command", "terminal",
+})
+EDIT_TOOLS = frozenset({
+    "Edit", "Write", "write_to_file", "replace_file_content", "multi_replace_file_content",
+    "edit_file", "write_file", "create_file", "delete_file", "apply_patch", "patch", "file_write",
+})
+READ_TOOLS = frozenset({
+    "Read", "view_file", "view_file_outline", "view_code_item", "read_file",
+    "list_dir", "find_by_name", "grep_search", "glob", "grep", "ls",
+})
+
+
+class Refused(Exception):
+    pass
+
+
+def _extract_command(given):
+    command = given.get("CommandLine", given.get("command", given.get("cmd")))
+    if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
+        if (
+            len(command) == 3
+            and os.path.basename(command[0]) in ("bash", "sh", "zsh")
+            and command[1] in ("-c", "-lc")
+        ):
+            command = command[2]
+        else:
+            command = " ".join("'" + part.replace("'", "'\\''") + "'" for part in command)
+    if not isinstance(command, str) or not command.strip():
+        raise Refused("the command could not be read")
+    return command
+
+
+def _extract_path(given, cwd):
+    for key in ("TargetFile", "AbsolutePath", "File", "Path", "file_path", "filePath", "path"):
+        val = given.get(key)
+        if isinstance(val, str) and val:
+            return val if os.path.isabs(val) else os.path.join(cwd, val)
+    return None
+
+
+def guard_events(event):
+    """Normalizes a Gemini hook or runner event into Claude-shaped PreToolUse events."""
+    if isinstance(event.get("toolCall"), dict):
+        tc = event["toolCall"]
+        name = tc.get("toolName") or tc.get("name")
+        given = tc.get("args") if isinstance(tc.get("args"), dict) else {}
+        workspaces = event.get("workspacePaths")
+        cwd = (
+            workspaces[0]
+            if isinstance(workspaces, list) and workspaces and isinstance(workspaces[0], str)
+            else event.get("cwd")
+        )
+    else:
+        name = event.get("tool_name")
+        given = event.get("tool_input")
+        cwd = event.get("cwd")
+
+    if not isinstance(name, str) or not name or not isinstance(given, dict):
+        raise Refused("the tool call is not one the guard can read")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        raise Refused("the tool call has no working directory")
+
+    def made(tool, tool_input):
+        return {
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": tool_input,
+            "cwd": cwd,
+        }
+
+    if name in COMMAND_TOOLS:
+        command = _extract_command(given)
+        workdir = given.get("Cwd", given.get("cwd", given.get("workdir")))
+        if isinstance(workdir, str) and workdir:
+            cwd = workdir if os.path.isabs(workdir) else os.path.join(cwd, workdir)
+        return [made("Bash", {"command": command})]
+
+    if name in EDIT_TOOLS:
+        path = _extract_path(given, cwd)
+        tool = "Write" if name in ("Write", "write_to_file", "write_file", "create_file", "file_write") else "Edit"
+        return [made(tool, {"file_path": path} if path else given)]
+
+    if name in READ_TOOLS:
+        path = _extract_path(given, cwd)
+        return [made("Read", {"file_path": path} if path else given)]
+
+    return [made(name, given)]
+
+
+def check(event):
+    if not os.path.isfile(GUARD):
+        raise Refused("the guard is not installed")
+    for asked in guard_events(event):
+        done = subprocess.run(
+            [PYTHON, "-I", GUARD, "--profile", "agent"],
+            input=json.dumps(asked).encode(),
+            capture_output=True,
+            timeout=TIMEOUT,
+            env={"PATH": "/usr/bin:/bin", "HOME": os.environ.get("HOME", "/nonexistent")},
+        )
+        if done.returncode != 0:
+            said = done.stderr.decode(errors="replace").strip()
+            raise Refused(said[:2000] or "the guard refused it")
+
+
+def main():
+    is_agy_hook = False
+    try:
+        raw = sys.stdin.buffer.read(MAX_EVENT + 1)
+        if len(raw) > MAX_EVENT:
+            raise Refused("the tool call is too long to check")
+        event = json.loads(raw)
+        if not isinstance(event, dict):
+            raise Refused("the tool call is not one the guard can read")
+        is_agy_hook = isinstance(event.get("toolCall"), dict) or "hookEvent" in event
+        check(event)
+    except Refused as refused:
+        msg = f"Holt guard: {refused}"
+        if is_agy_hook:
+            print(json.dumps({"allow_tool": False, "decision": "deny", "deny_reason": msg, "reason": msg}))
+        print(msg, file=sys.stderr)
+        return 2
+    except BaseException as error:  # noqa: B036 - nothing may leave this as "go on"
+        msg = f"Holt guard: it could not run ({type(error).__name__}), so the call is refused"
+        if is_agy_hook:
+            print(json.dumps({"allow_tool": False, "decision": "deny", "deny_reason": msg, "reason": msg}))
+        print(msg, file=sys.stderr)
+        return 2
+    if is_agy_hook:
+        print(json.dumps({"allow_tool": True, "decision": "allow"}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

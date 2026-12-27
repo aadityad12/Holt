@@ -198,13 +198,18 @@ if [[ $(sudo stat -c '%F %a %U:%G' "$CHAT_RUNNER" 2>/dev/null) == "regular file 
 else
   fail "agent-chat-runner is a regular file, 0755 root:root"
 fi
-for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex.mjs; do
+for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex.mjs chat-gemini.mjs; do
   if [[ $(sudo stat -c '%F %a %U:%G' "/usr/local/libexec/holt/$module" 2>/dev/null) == "regular file 644 root:root" ]]; then
     pass "$module is a regular file, 0644 root:root"
   else
     fail "$module is a regular file, 0644 root:root"
   fi
 done
+if [[ $(sudo stat -c '%F %a %U:%G' /usr/local/lib/holt/gemini/run-guard 2>/dev/null) == "regular file 755 root:root" ]]; then
+  pass "holt-gemini-guard is a regular file, 0755 root:root"
+else
+  fail "holt-gemini-guard is a regular file, 0755 root:root"
+fi
 if [[ $(sudo stat -c '%F %a %U:%G' /usr/local/libexec/holt/agent-document-runner 2>/dev/null) == "regular file 755 root:root" ]]; then
   pass "agent-document-runner is a regular file, 0755 root:root"
 else

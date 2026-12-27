@@ -5,9 +5,9 @@
  * which holds Holt's pipes: Holt's `agentctl chat-start` relays them to the broker over a private
  * socket. The runner has Holt's lines on its stdin and writes its events to its stdout.
  *
- * It drives the unmodified `claude` CLI (chat-claude.mjs) or `codex` CLI (chat-codex.mjs)
- * (docs/decisions/chat-auth.md) and holds no SDK, no credential and no dependency: Node's
- * built-ins only. The first stdin line is its startup config,
+ * It drives the unmodified `claude` CLI (chat-claude.mjs), `codex` CLI (chat-codex.mjs)
+ * or `agy` CLI (chat-gemini.mjs) (docs/decisions/chat-auth.md, docs/decisions/gemini-provider.md)
+ * and holds no SDK, no credential and no dependency: Node's built-ins only. The first stdin line is its startup config,
  * `{"mode","command","args","env","permission","provider?","model?","effort?","resume?"}`; no prompt is ever
  * an argument. Later lines are `user_message`, `permission_response`, `cancel`, `initialize`,
  * `set_model_choice`, `set_permission`, and `shutdown`. Each stdout line is one normalized event
@@ -40,6 +40,7 @@ import {
   validAttachmentsDir,
 } from "./chat-common.mjs";
 import { createCodexDriver } from "./chat-codex.mjs";
+import { createGeminiDriver } from "./chat-gemini.mjs";
 
 export { buildArgs, mapLine, parseCliModels, toClaude } from "./chat-claude.mjs";
 export { compactTail, EFFORTS, MODEL_RE, RESUME_ID_RE, validateChoice } from "./chat-common.mjs";
@@ -55,7 +56,7 @@ export function refusal(config) {
   if (typeof config !== "object" || config === null) return "the config is not an object";
   if (!MODES.includes(config.mode)) return "unknown mode";
   const kind = kindOf(config.command);
-  if (kind === undefined) return "not the claude or codex CLI";
+  if (kind === undefined) return "not the claude, codex or agy CLI";
   const args = config.args ?? [];
   if (!Array.isArray(args) || args.length > 64 || args.some((a) => typeof a !== "string"))
     return "args must be a list of text";
@@ -63,6 +64,9 @@ export function refusal(config) {
     // Nothing of a provider's arguments reaches Codex: the runner builds its whole command line.
     if (args.length > 0) return "a Codex chat takes no arguments";
     if (config.mode === "own") return "Codex chats are not available for own picks";
+  } else if (kind === "gemini") {
+    // Nothing of a provider's arguments reaches agy: the runner builds its whole command line.
+    if (args.length > 0) return "a Gemini chat takes no arguments";
   } else {
     const why = argsProblem(args);
     if (why !== undefined) return why;
@@ -74,8 +78,9 @@ export function refusal(config) {
     (typeof config.resume !== "string" || !RESUME_ID_RE.test(config.resume))
   )
     return "bad conversation id";
-  // A provider may have any name, but never the other CLI's.
-  if (config.provider === (kind === "claude" ? "codex" : "claude")) return "unknown provider";
+  // A provider may have any name, but never another CLI's.
+  if (["claude", "codex", "gemini"].includes(config.provider) && config.provider !== kind)
+    return "unknown provider";
   // A chat in a project's folder keeps the project's mode, so any mode may be general.
   if (
     config.general === true &&
@@ -147,10 +152,13 @@ function main() {
         process.exit(failed && code === undefined ? 2 : 0);
       },
     };
+    const kind = kindOf(next.command);
     made =
-      kindOf(next.command) === "codex"
+      kind === "codex"
         ? createCodexDriver(next, host)
-        : createClaudeDriver(next, host);
+        : kind === "gemini"
+          ? createGeminiDriver(next, host)
+          : createClaudeDriver(next, host);
     return made;
   };
 

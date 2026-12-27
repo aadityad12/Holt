@@ -54,6 +54,8 @@ MANAGED_SETTINGS_FILE=$MANAGED_SETTINGS_DIR/50-holt-guard.json
 # holt-chat.service sees this directory as /etc/codex.
 CODEX_CHAT_DIR=/usr/local/lib/holt/codex
 CODEX_SYSTEM_DIR=/etc/codex
+# What holds Gemini (Antigravity) chat sessions: its fail-closed guard wrapper.
+GEMINI_CHAT_DIR=/usr/local/lib/holt/gemini
 # Narrow AppArmor profile for /usr/bin/bwrap on Ubuntu 24.04 when unprivileged
 # user namespaces are restricted and no system profile covers bwrap yet.
 BWRAP_APPARMOR_DIR=/etc/apparmor.d
@@ -790,7 +792,7 @@ step_bridge() {
   # like agent-exec it is not named in sudoers. Node's built-ins only, no dependency.
   # The modules go first: a runner never runs without the ones it imports.
   local module
-  for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex.mjs; do
+  for module in chat-common.mjs chat-commands.mjs chat-claude.mjs chat-codex.mjs chat-gemini.mjs; do
     ensure_file "$REPO_ROOT/agent-runner/$module" "/usr/local/libexec/holt/$module" root root 0644
   done
   ensure_file "$REPO_ROOT/agent-runner/runner.mjs" /usr/local/libexec/holt/agent-chat-runner root root 0755
@@ -829,6 +831,15 @@ step_codex_chat() {
   if ! runuser -u agent -- /usr/bin/bwrap --unshare-all --ro-bind / / /bin/true >/dev/null 2>&1; then
     WARNINGS+=("bwrap cannot make a sandbox for agent, so Codex chats and Arena runs will be refused: see docs/operations.md, 'Codex chats'")
   fi
+}
+
+# What holds Gemini (Antigravity) chats (docs/decisions/gemini-provider.md): the
+# fail-closed guard wrapper that chat-gemini.mjs runs before every tool permission
+# request and that agy hooks can invoke as defense in depth.
+step_gemini_chat() {
+  ensure_dir /usr/local/lib/holt root root 755
+  ensure_dir "$GEMINI_CHAT_DIR" root root 755
+  ensure_file "$FILES_DIR/holt-gemini-guard" "$GEMINI_CHAT_DIR/run-guard" root root 0755
 }
 
 # What the owner needs to use the clones in /srv/agent/oss-contrib that agent
@@ -1719,6 +1730,7 @@ step firewall step_firewall
 step bwrap-apparmor step_bwrap_apparmor
 step agentctl-bridge step_bridge
 step codex-chat step_codex_chat
+step gemini-chat step_gemini_chat
 step workspaces step_workspaces
 step holt-service step_holt_service
 step local-browser step_local_browser
