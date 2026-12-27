@@ -1,6 +1,15 @@
 # Holt updates
 
-## 0.1.1 · Unreleased
+## 0.2.0 · 2026-12-26
+
+This release adds Gemini (Antigravity) alongside Claude Code and Codex, plus unattended work, Applier link reading and highlighted edits, Scout PR tracking, and all 0.1.1 interface improvements.
+
+- **Gemini (Antigravity)** — Run Gemini models through `agy acp` across chats (with live model and thinking-level discovery, mid-chat model switching, and Read-only / Can edit / Full access permission enforcement), Usage cost tracking, Limits cards, and Arena setups. Guarded by `/usr/local/lib/holt/gemini/run-guard` and a read-only bind-mounted `PreToolUse` hook inside `holt-chat.service`.
+- **Unattended work** — Let long-running tasks pause at a safe point, rest idle chats, and resume with one click while recording pauses and budget limits in the audit log.
+- **Applier** — Read public job links directly, discuss a highlighted line of a resume or posting with suggested edits, and save roles from your browser with Save to Holt.
+- **OSS Scout** — Follow a published pull request through checks and reviews until it is merged.
+
+## 0.1.1 · 2026-12-26
 
 This update focuses on the interface and setup. It supports Claude Code and Codex. Gemini support is planned for 0.2.
 

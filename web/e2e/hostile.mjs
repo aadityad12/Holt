@@ -81,6 +81,38 @@ const session = {
   viewers: 1,
 };
 
+const pull = {
+  key: "owner/repo#12",
+  repo: "owner/repo",
+  number: 12,
+  url: "https://github.com/owner/repo/pull/12",
+  title: `MARK-pull-title <img src=x onerror="window.__xss='pull'">`,
+  item_key: null,
+  state: "open",
+  finished_at: null,
+  turn: "you",
+  reason: "@stranger wrote to you.",
+  since: "2026-12-03T00:00:00Z",
+  checked_at: "2026-12-03T00:00:00Z",
+  problem: null,
+  can_settle: true,
+  chats: [],
+};
+const PULL_PATH = `MARK-pull-path ${PAYLOAD}.js`;
+const pullMessage = (id, code = null) => ({
+  id,
+  kind: code === null ? "comment" : "line",
+  by: "stranger",
+  who: "person",
+  at: "2026-12-03T00:00:00Z",
+  body: hostile(id),
+  cut: false,
+  url: "https://github.com/owner/repo/pull/12#issuecomment-1",
+  verdict: null,
+  code: code === null ? null : { path: PULL_PATH, side: "new", thread: id, ...code },
+});
+const pullHunk = `@@ -0,0 +1 @@\n+MARK-pull-code ${PAYLOAD.replaceAll("\n", " ")}`;
+
 export const TRANSCRIPT = `MARK-transcript ${PAYLOAD}`;
 
 export const hostileBodies = {
@@ -121,6 +153,20 @@ export const hostileBodies = {
       comments: [{ author: "stranger", body: hostile("comment") }],
     },
     sync,
+  },
+  "/api/scout/pulls": { available: true, pulls: [pull] },
+  "/api/scout/pulls/owner/repo/12": {
+    pull,
+    messages: [
+      pullMessage("pull-comment"),
+      pullMessage("pull-line", { line: 1, hunk: pullHunk }),
+      pullMessage("pull-gone", { line: null, hunk: pullHunk }),
+    ],
+    messages_cut: false,
+    files: [{ path: PULL_PATH, old_path: null, added: 1, removed: 0, patch: pullHunk }],
+    files_cut: false,
+    failing: [`MARK-pull-check ${PAYLOAD}`],
+    chat: null,
   },
   "/api/sessions": { max_sessions: 2, providers: [], sessions: [session] },
   [`/api/sessions/${HOSTILE_SESSION}`]: { session },

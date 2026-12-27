@@ -129,6 +129,20 @@ describe("the demo", () => {
     expect((await send(new URL(demo.signInUrl).pathname, { host: "localhost" })).status).toBe(403);
   });
 
+  it("opens no link of a job posting", async () => {
+    const answer = await send(
+      "/api/applier/links",
+      { ...own(), origin: demo.origin, "content-type": "application/json" },
+      "POST",
+      JSON.stringify({ link: "https://jobs.example/9", date: "2026-12-24" }),
+    );
+    expect(answer.status).toBe(201);
+    expect(JSON.parse(answer.body)).toMatchObject({
+      problem: "unreachable",
+      application: { needs_posting: true },
+    });
+  });
+
   it("refuses a request that changes something from another origin", async () => {
     const body = JSON.stringify({ text: "from another page" });
     const headers = { ...own(), "content-type": "application/json" };

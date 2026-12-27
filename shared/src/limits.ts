@@ -1,9 +1,13 @@
 import { z } from "zod";
 
-export const LIMIT_PROVIDERS = ["codex", "claude"] as const;
+export const LIMIT_PROVIDERS = ["codex", "claude", "gemini"] as const;
 export const LIMIT_WINDOWS = ["5h", "7d"] as const;
 export const LIMIT_WINDOW_MINUTES = { "5h": 300, "7d": 10_080 } as const;
-export const LIMIT_PROVIDER_NAMES = { codex: "Codex", claude: "Claude Code" } as const;
+export const LIMIT_PROVIDER_NAMES = {
+  codex: "Codex",
+  claude: "Claude Code",
+  gemini: "Gemini",
+} as const;
 export const LIMIT_WINDOW_NAMES = { "5h": "5-hour", "7d": "weekly" } as const;
 export const LIMIT_RULES = {
   // Reported resets jitter and drift by seconds. A different window always resets at least
@@ -59,6 +63,16 @@ export const limitPlanRequestSchema = z.strictObject({
 export const limitAlertRequestSchema = z
   .strictObject({ ...identity.shape, threshold, second_threshold: threshold.nullable() })
   .refine((value) => value.second_threshold === null || value.second_threshold > value.threshold);
+
+/** When work nobody watches pauses, or is told of (docs/operations.md, "Unattended work"). */
+export const unattendedSettingsSchema = z.strictObject({
+  /** Less than this left in a window of its subscription pauses the work. */
+  reserve_percent: number.int().max(90),
+  /** After this long unwatched the owner is told, or the work pauses when no quota is known. */
+  alert_hours: number.int().min(1).max(24),
+});
+export type UnattendedSettings = z.infer<typeof unattendedSettingsSchema>;
+export const UNATTENDED_DEFAULTS: UnattendedSettings = { reserve_percent: 25, alert_hours: 2 };
 
 const reading = z.object({
   observed_at: timestamp,
@@ -129,6 +143,8 @@ export const limitsResponseSchema = z.object({
     )
     .optional(),
   settings: z.array(limitAlertRequestSchema),
+  /** Absent in an answer of an older server. */
+  unattended: unattendedSettingsSchema.optional(),
   monthly: z.object({
     month: z.string(),
     projection_deferred: z.boolean(),

@@ -34,6 +34,7 @@ TASKS_MODULE = "/opt/holt/app/server/dist/arena/tasks.js"
 CLAUDE_SETTINGS = Path("/etc/claude-code")
 GUARD = Path("/usr/local/lib/holt/guard")
 CODEX_POLICY = Path("/usr/local/lib/holt/codex")
+GEMINI_POLICY = Path("/usr/local/lib/holt/gemini")
 # Run in both sandboxes by check_sandbox: nothing but itself in /proc, and no tasks in sight.
 PROBE = (
     'const { existsSync, readdirSync } = require("node:fs");'
@@ -85,7 +86,7 @@ def start_request(msg):
     }:
         raise ValueError("bad recipe")
     if (
-        msg["tool"] not in ("claude", "codex")
+        msg["tool"] not in ("claude", "codex", "gemini")
         or not isinstance(msg["model"], str) or not MODEL.fullmatch(msg["model"])
         or msg["model"] == "default"
         or msg["effort"] not in EFFORTS
@@ -187,6 +188,8 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
         if tool == "codex":
             args += ["--ro-bind", str(CODEX_POLICY), str(CODEX_POLICY),
                      "--ro-bind", str(CODEX_POLICY), "/etc/codex"]
+        elif tool == "gemini":
+            args += ["--ro-bind", str(GEMINI_POLICY), str(GEMINI_POLICY)]
         else:
             for path in (CLAUDE_SETTINGS, LIBEXEC / "holt-hook"):
                 args += ["--ro-bind", str(path), str(path)]
@@ -195,11 +198,17 @@ def sandbox(workspace, program, *, home=None, logs=None, tool=None):
             args += ["--ro-bind", os.path.realpath(dest), dest]
         for filename in (
             "arena-runner.mjs", "chat-common.mjs", "chat-commands.mjs",
-            "chat-claude.mjs", "chat-codex.mjs",
+            "chat-claude.mjs", "chat-codex.mjs", "chat-gemini.mjs",
         ):
             path = str(LIBEXEC / filename)
             args += ["--ro-bind", path, path]
-        logdir = ".claude/projects" if tool == "claude" else ".codex/sessions"
+        logdir = (
+            ".claude/projects"
+            if tool == "claude"
+            else ".gemini/holt-usage"
+            if tool == "gemini"
+            else ".codex/sessions"
+        )
         args += ["--bind", str(logs), str(HOME / logdir)]
     else:
         args += ["--disable-userns", "--tmpfs", str(HOME)]
@@ -278,10 +287,25 @@ def access_login(tool, seconds):
 
 def prepare_home(home, msg):
     tool = msg["tool"]
-    login = access_login(tool, msg["seconds"])
     home.mkdir(mode=0o700)
     config = home / f".{tool}"
     config.mkdir(mode=0o700)
+    if tool == "gemini":
+        source_dir = LOGIN_HOME / ".gemini"
+        if not source_dir.is_dir():
+            raise LoginUnavailable("login_unavailable")
+        for sub in ("antigravity", "antigravity-cli", "config"):
+            src = source_dir / sub
+            if src.is_dir():
+                shutil.copytree(src, config / sub, symlinks=False, dirs_exist_ok=True)
+        (config / "holt-usage").mkdir(mode=0o700, exist_ok=True)
+        skills = home / ".agents/skills"
+        for file in msg["skills"]:
+            path = skills / file["path"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(file["content"])
+        return
+    login = access_login(tool, msg["seconds"])
     if tool == "claude":
         login_file = config / ".credentials.json"
         # Keep the OAuth profile metadata, omitting all project and MCP state.

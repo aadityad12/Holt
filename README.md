@@ -2,7 +2,7 @@
 
 **One place for your developer subscriptions. One machine that keeps working 24/7.**
 
-Holt runs Claude Code and Codex on a Linux machine you own. Start a task on your laptop and close the lid. The host keeps working while you check progress, answer questions or review changes from your phone.
+Holt runs Claude Code, Codex and Gemini (Antigravity) on a Linux machine you own. Start a task on your laptop and close the lid. The host keeps working while you check progress, answer questions or review changes from your phone.
 
 ![Holt demo showing model selection, a running task and the same changes on desktop and phone](docs/screenshots/tour.gif)
 
@@ -21,7 +21,7 @@ Open the link it prints. Pick **Keep hot tiles in the cache** from Chats, then o
 
 ## Run it on your own machine
 
-Use an always-on Ubuntu 24.04+ x86-64 machine, Tailscale and a Claude or ChatGPT subscription. You can connect either provider or both.
+Use an always-on Ubuntu 24.04+ x86-64 machine, Tailscale and a Claude, ChatGPT or Antigravity (Gemini) subscription. You can connect any combination.
 
 [Getting started](docs/getting-started.md) takes you from the demo to a source setup, a first read-only task and a second device. Read its firewall warning before you change a machine.
 
@@ -35,4 +35,4 @@ Switch providers in a chat, run projects side by side and [track usage](docs/usa
 | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | [![Chat and code diff in dark mode](docs/screenshots/changes-dark.png)](docs/screenshots/changes-dark.png) | [![Usage across providers](docs/screenshots/usage-light.png)](docs/screenshots/usage-light.png) |
 
-[0.1.1 changes](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Troubleshooting](docs/troubleshooting.md) · [Upgrades](docs/upgrade.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[0.2.0 changes](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Troubleshooting](docs/troubleshooting.md) · [Upgrades](docs/upgrade.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)

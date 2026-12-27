@@ -1,0 +1,54 @@
+import type { PullDto, PullsResponse } from "@holt/shared";
+import { useCallback, useEffect, useState } from "react";
+import { fetchPulls, UnauthorizedError } from "../api.js";
+
+const POLL_MS = 60_000;
+
+export interface PullsState {
+  /** Null until they are loaded. */
+  data: PullsResponse | null;
+  /** The last try did not work, so `data` may be old. */
+  failed: boolean;
+  refresh: () => void;
+}
+
+/** The pull requests Scout follows, read again every minute while `enabled`. */
+export function usePulls(enabled: boolean, onUnauthorized: () => void): PullsState {
+  const [data, setData] = useState<PullsResponse | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const controller = new AbortController();
+    const load = () =>
+      void fetchPulls({ signal: controller.signal }).then(
+        (loaded) => {
+          if (controller.signal.aborted) return;
+          setData(loaded);
+          setFailed(false);
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof UnauthorizedError) onUnauthorized();
+          else setFailed(true);
+        },
+      );
+    load();
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      clearInterval(timer);
+      controller.abort();
+    };
+  }, [enabled, onUnauthorized, attempt]);
+  const refresh = useCallback(() => setAttempt((value) => value + 1), []);
+  return { data, failed, refresh };
+}
+
+export function pullPath(pull: Pick<PullDto, "repo" | "number">): string {
+  return `/picks/pull/${pull.repo}/${pull.number}`;
+}
+
+/** The pull request a chat was begun for. */
+export function pullOfChat(pulls: PullsResponse | null, sessionId: string): PullDto | undefined {
+  return pulls?.pulls.find(({ chats }) => chats.includes(sessionId));
+}

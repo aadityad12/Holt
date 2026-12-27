@@ -13,11 +13,11 @@ import {
   type ApplierUpdate,
   type ChatModelChoice,
 } from "@holt/shared";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { apiRequest } from "../api.js";
 import { SearchIcon } from "../components/icons.js";
-import { AddRole } from "./AddRole.js";
+import { AddRole, type NewRole } from "./AddRole.js";
 import { ColumnsEditor } from "./ColumnsEditor.js";
 import {
   API,
@@ -34,6 +34,8 @@ import {
   useNarrow,
   type AuthProps,
 } from "./data.js";
+import { savedPosting } from "./save.js";
+import { SaveToHolt } from "./SaveToHolt.js";
 import {
   ActionMenu,
   hasRoleNotes,
@@ -255,13 +257,21 @@ function Row({
         : role.latest_version === null
           ? "Prepare"
           : "Prepare again",
-      disabled: actions.busy || index.choice === null,
+      disabled: actions.busy || index.choice === null || role.needs_posting,
       onPick: () => void actions.prepare(isBlocked),
     });
   }
   const buttons = (
     <div className="applier-row-actions">
-      {isRunning || role.status === "queued" ? (
+      {role.needs_posting ? (
+        <Link
+          className="btn-primary"
+          to={`/applier/roles/${role.id}`}
+          aria-label={`Add the posting: ${roleTitle(role)}`}
+        >
+          Add posting
+        </Link>
+      ) : isRunning || role.status === "queued" ? (
         <PrepareButton role={role} actions={actions} choice={index.choice} />
       ) : (
         role.status === "ready" && (
@@ -415,7 +425,7 @@ function ProfileGap({ profile }: { profile: ApplierIndex["profile"] }) {
   );
 }
 
-function prefillOf(state: unknown): { link: string; posting: string } | undefined {
+function prefillOf(state: unknown): NewRole | undefined {
   const text = (state as { prefillPosting?: unknown } | null)?.prefillPosting;
   if (typeof text !== "string" || text === "") return undefined;
   const link = extractFirstHttpUrl(text);
@@ -425,22 +435,31 @@ function prefillOf(state: unknown): { link: string; posting: string } | undefine
 export function TrackerPage({ onUnauthorized }: AuthProps) {
   const tracker = useApplierData(API, applierIndexSchema, onUnauthorized, isBusy);
   const isCard = useNarrow();
-  const [prefill] = useState(prefillOf(useLocation().state));
-  const [panel, setPanel] = useState<"add" | "columns" | "prepare" | undefined>(
+  const { state, hash } = useLocation();
+  const navigate = useNavigate();
+  const [saved] = useState(() => savedPosting(hash));
+  const [prefill] = useState(() => saved ?? prefillOf(state));
+  const [panel, setPanel] = useState<"add" | "columns" | "prepare" | "save" | undefined>(
     prefill === undefined ? undefined : "add",
   );
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(
+    saved === undefined ? "" : "This is the text of the page you were on. Check it, then add it.",
+  );
   const [query, setQuery] = useState("");
   const [stageGroup, setStageGroup] = useState("");
   // A narrow page keeps its first screen for the roles, and shows the filter when asked.
   const [findOpen, setFindOpen] = useState(false);
+  // The posting leaves the address, and with it the browser's history.
+  useEffect(() => {
+    if (hash !== "") void navigate({ hash: "" }, { replace: true, state });
+  }, [hash, state, navigate]);
   const index = tracker.data;
   if (index === undefined) return <Loading error={tracker.error} retry={tracker.reload} />;
 
   const { applications, choice } = index;
   const columns = index.columns.filter(({ shown }) => shown);
   const queued = applications
-    .filter(({ status }) => status === "queued")
+    .filter(({ status, needs_posting }) => status === "queued" && !needs_posting)
     .slice(0, PREPARE_ALL_LIMIT)
     .map(({ id }) => id);
   const change = (next: ApplierApplication) => {
@@ -455,7 +474,10 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         },
     );
   };
-  const close = () => setPanel(undefined);
+  const close = () => {
+    setNotice("");
+    setPanel(undefined);
+  };
   const clearFilters = () => {
     setQuery("");
     setStageGroup("");
@@ -553,6 +575,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
                 onPick: () => setPanel("prepare"),
               },
               { label: "Change columns", onPick: () => setPanel("columns") },
+              { label: "Save from LinkedIn or Handshake", onPick: () => setPanel("save") },
             ]}
           >
             <MoreDots />
@@ -560,11 +583,15 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         </div>
       </div>
       <ProfileGap profile={index.profile} />
+      <p className={notice ? "applier-meta" : "visually-hidden"} role="status">
+        {notice}
+      </p>
       {panel === "add" && (
         <AddRole
           initial={prefill ?? { link: "", posting: "" }}
           onUnauthorized={onUnauthorized}
           onCancel={close}
+          onLinkAdded={change}
           onAdded={(role) => {
             // A new role must not arrive hidden.
             clearFilters();
@@ -574,6 +601,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           }}
         />
       )}
+      {panel === "save" && <SaveToHolt onClose={close} />}
       {panel === "columns" && (
         <ColumnsEditor
           columns={index.columns}
@@ -592,9 +620,6 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           onUnauthorized={onUnauthorized}
         />
       )}
-      <p className={notice ? "applier-meta" : "visually-hidden"} role="status">
-        {notice}
-      </p>
       {tracker.error && (
         <p className="applier-error" role="alert">
           {tracker.error} The list may be out of date.
@@ -646,8 +671,8 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           <div className="applier-empty">
             <h2>No roles yet</h2>
             <p>
-              Add a job posting. Prepare then looks for dealbreakers, scores how well you fit, and
-              writes a resume and cover letter for it.
+              Add the link of a job posting, or its text. Prepare then looks for dealbreakers,
+              scores how well you fit, and writes a resume and cover letter for it.
             </p>
           </div>
         )

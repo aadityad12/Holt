@@ -625,7 +625,7 @@ describe("pair and own wait for a viewer", () => {
       await s.manager.tick();
       expect(s.manager.get(session.id)).toMatchObject({
         status: "running",
-        unattended_since: null,
+        unattended_since: "2026-12-01T00:00:00.000Z",
       });
       await s.manager.attachViewer(session.id, "a");
       s.manager.detachViewer(session.id, "a");
@@ -633,10 +633,9 @@ describe("pair and own wait for a viewer", () => {
       await s.manager.tick();
       expect(s.manager.get(session.id)).toMatchObject({
         status: "running",
-        unattended_since: null,
+        unattended_since: "2026-12-02T00:00:00.000Z",
       });
       expect(s.runner.stop).not.toHaveBeenCalled();
-      expect(s.unattended).toEqual([]);
     });
   });
 
@@ -670,7 +669,7 @@ describe("pair and own wait for a viewer", () => {
 });
 
 describe("unattended pair and own sessions", () => {
-  it.each(["pair", "own"])("stops a %s session after 30 minutes with no viewer", async (mode) => {
+  it.each(["pair", "own"])("never stops a %s session for having no viewer", async (mode) => {
     await withSessions(async (s) => {
       s.addItem(KEY, { mode });
       const session = await s.startSession();
@@ -683,26 +682,17 @@ describe("unattended pair and own sessions", () => {
       });
       expect(s.unattended).toHaveLength(1);
       expect(s.unattended[0]?.id).toBe(session.id);
-      s.h.advance(29 * 60_000 + 59_000);
-      await s.manager.tick();
-      expect(s.manager.get(session.id)?.status).toBe("running");
+      for (const minutes of [31, 24 * 60]) {
+        s.h.advance(minutes * 60_000);
+        await s.manager.tick();
+        expect(s.manager.get(session.id)?.status).toBe("running");
+      }
       expect(s.runner.stop).not.toHaveBeenCalled();
-      s.h.advance(1000);
-      await s.manager.tick();
-      expect(s.runner.stop).toHaveBeenCalledWith(session.id);
-      expect(s.manager.get(session.id)).toMatchObject({
-        status: "ended",
-        end_reason: "unattended",
-        unattended_since: null,
-      });
-      expect(s.activeWork()).toEqual([]);
-      expect(s.rows("session.stop").map((row) => [row.actor, detailOf(row)])).toEqual([
-        ["system", { key: KEY, session_id: session.id, reason: "unattended" }],
-      ]);
+      expect(s.activeWork()).toHaveLength(1);
     });
   });
 
-  it("clears the timer when a viewer attaches again in time", async () => {
+  it("counts again from when the last viewer left", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY, { mode: "pair" });
       const session = await s.startSession();
@@ -712,16 +702,8 @@ describe("unattended pair and own sessions", () => {
       await s.manager.attachViewer(session.id, "phone");
       expect(s.manager.get(session.id)).toMatchObject({ unattended_since: null, viewers: 1 });
       s.h.advance(60 * 60_000);
-      await s.manager.tick();
-      expect(s.manager.get(session.id)?.status).toBe("running");
-      // Detaching again starts the 30 minutes over.
       s.manager.detachViewer(session.id, "phone");
-      s.h.advance(29 * 60_000);
-      await s.manager.tick();
-      expect(s.manager.get(session.id)?.status).toBe("running");
-      s.h.advance(60_000);
-      await s.manager.tick();
-      expect(s.manager.get(session.id)?.status).toBe("ended");
+      expect(s.manager.get(session.id)?.unattended_since).toBe("2026-12-01T01:29:00.000Z");
       expect(s.unattended).toHaveLength(2);
     });
   });
@@ -741,41 +723,19 @@ describe("unattended pair and own sessions", () => {
     });
   });
 
-  it("uses pair_unattended_stop_minutes, and survives a failing hook", async () => {
-    await withSessions(
-      async (s) => {
-        s.addItem(KEY, { mode: "pair" });
-        const manager = s.restart({
-          onUnattended: () => {
-            throw new Error("ntfy is down");
-          },
-          logger: { warn: () => undefined },
-        });
-        const session = await s.startSession();
-        // The first manager owns the attach; the second only reads the same rows.
-        await s.manager.attachViewer(session.id, "a");
-        s.manager.detachViewer(session.id, "a");
-        s.h.advance(5 * 60_000);
-        await manager.tick();
-        expect(manager.get(session.id)?.status).toBe("ended");
-      },
-      { sessions: { pair_unattended_stop_minutes: 5 } },
-    );
-  });
-
-  it("does not stop a session whose stop failed, and tries again", async () => {
+  it("goes on when the hook fails", async () => {
     await withSessions(async (s) => {
       s.addItem(KEY, { mode: "pair" });
+      const manager = s.restart({
+        onUnattended: () => {
+          throw new Error("ntfy is down");
+        },
+        logger: { warn: () => undefined },
+      });
       const session = await s.startSession();
-      await s.manager.attachViewer(session.id, "a");
-      s.manager.detachViewer(session.id, "a");
-      s.runner.failStop = "agentctl stop failed: boom";
-      s.h.advance(31 * 60_000);
-      await s.manager.tick();
-      expect(s.manager.get(session.id)?.status).toBe("running");
-      s.runner.failStop = undefined;
-      await s.manager.tick();
-      expect(s.manager.get(session.id)?.status).toBe("ended");
+      await manager.attachViewer(session.id, "a");
+      manager.detachViewer(session.id, "a");
+      expect(manager.get(session.id)?.unattended_since).not.toBeNull();
     });
   });
 });
@@ -1090,7 +1050,7 @@ describe("after a restart", () => {
       s.runner.list.mockClear();
       await restarted.recover();
       expect(s.runner.list).toHaveBeenCalledTimes(1);
-      expect(restarted.get(draft.id)).toMatchObject({ status: "running", unattended_since: null });
+      expect(restarted.get(draft.id)?.status).toBe("running");
       expect(restarted.get(other.id)?.status).toBe("running");
       // Nobody is attached after a restart.
       expect(restarted.get(pair.id)).toMatchObject({
@@ -1759,12 +1719,6 @@ describe("races between attach, detach, stop and start", () => {
         unattended_since: expect.any(String) as string,
       });
       expect(s.unattended.map((one) => one.id)).toEqual([session.id]);
-      s.h.advance(31 * 60_000);
-      await s.manager.tick();
-      expect(s.manager.get(session.id)).toMatchObject({
-        status: "ended",
-        end_reason: "unattended",
-      });
     });
   });
 
@@ -2067,32 +2021,6 @@ describe("a start that fails or races a stop", () => {
       await stopped;
       expect(s.manager.get(session.id)).toMatchObject({ status: "ended", end_reason: "stopped" });
       expect(s.rows("session.exit")).toEqual([]);
-    });
-  });
-
-  it("reads a session again before it stops it as unattended", async () => {
-    await withSessions(async (s) => {
-      s.addItem(KEY, { mode: "pair" });
-      s.addItem("p/q#1", { mode: "pair" });
-      const first = await s.startSession(KEY);
-      const second = await s.startSession("p/q#1");
-      for (const one of [first, second]) {
-        await s.manager.attachViewer(one.id, "tab");
-        s.manager.detachViewer(one.id, "tab");
-      }
-      s.h.advance(31 * 60_000);
-      // While the first is being stopped, a viewer comes and leaves the other:
-      // its clock starts over, which the list taken before does not show.
-      s.runner.stop.mockImplementationOnce(async (id) => {
-        const other = id === first.id ? second.id : first.id;
-        await s.manager.attachViewer(other, "late");
-        s.manager.detachViewer(other, "late");
-        s.runner.sessions.delete(id);
-      });
-      await s.manager.tick();
-      const states = [first, second].map((one) => s.manager.get(one.id)?.status);
-      expect(states.sort()).toEqual(["ended", "running"]);
-      expect(s.runner.stop).toHaveBeenCalledTimes(1);
     });
   });
 });

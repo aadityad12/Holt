@@ -14,6 +14,7 @@ import {
   LIMIT_WINDOW_NAMES,
   type LimitProvider,
   type LimitWindow,
+  type PauseReason,
 } from "@holt/shared";
 import { scrubName } from "../chat/sanitize.js";
 import { bearerAuthorization, ntfyUrl, type FetchLike, type Secret } from "../credentials.js";
@@ -23,7 +24,8 @@ export const NOTIFICATION_KINDS = [
   "approval",
   "finished",
   "send_failed",
-  "unattended_warning",
+  "unattended",
+  "paused",
   "disk_full",
   "work_ended",
 ] as const;
@@ -47,7 +49,8 @@ export const APPROVAL_SESSION_BURST = 3;
 export const APPROVAL_SESSION_WINDOW_MS = 60_000;
 /** Critical alerts exempt from the hourly routine cap so routine pushes never starve them. */
 export const CRITICAL_NOTIFICATION_KINDS: ReadonlySet<NotificationKind> = new Set([
-  "unattended_warning",
+  "unattended",
+  "paused",
   "disk_full",
   "send_failed",
 ]);
@@ -59,7 +62,32 @@ interface Template {
   title: string;
   priority: "default" | "high" | "urgent";
   tags: string;
-  text: (key: string | undefined, tool: string | undefined) => string;
+  text: (key: string | undefined, tool: string | undefined, work: WorkState) => string;
+}
+
+/** What is said of unattended work: a reason of Holt's own, or numbers. */
+interface WorkState {
+  paused?: PauseReason;
+  progress?: { minutes: number; steps: number | undefined; left_percent: number | undefined };
+}
+
+const PAUSED_BECAUSE: Readonly<Record<PauseReason, string>> = {
+  approval: "nobody answered the request for approval",
+  quota: "the subscription is close to its limit",
+  time: "nobody watched, and the quota is not known",
+  restart: "Holt restarted",
+};
+
+function progressText({ progress }: WorkState): string {
+  if (progress === undefined) return "";
+  const hours = Math.floor(progress.minutes / 60);
+  return [
+    ` for ${hours} hour${hours === 1 ? "" : "s"} without you`,
+    ...(progress.steps === undefined ? [] : [`${progress.steps} steps`]),
+    ...(progress.left_percent === undefined
+      ? []
+      : [`${Math.floor(progress.left_percent)}% of the quota left`]),
+  ].join(", ");
 }
 
 /** Every header value is plain ASCII (HTTP headers are not UTF-8). */
@@ -91,11 +119,19 @@ const TEMPLATES: Readonly<Record<NotificationKind, Template>> = {
     tags: "warning",
     text: () => "Send failed",
   },
-  unattended_warning: {
-    title: "Holt: stopping soon",
+  unattended: {
+    title: "Holt: still working",
     priority: "high",
     tags: "stopwatch",
-    text: () => "Unattended session will stop in 5 minutes",
+    text: (key, _tool, work) =>
+      `${key === undefined ? "A session works" : `${key} works`}${progressText(work)}`,
+  },
+  paused: {
+    title: "Holt: work paused",
+    priority: "high",
+    tags: "pause_button",
+    text: (key, _tool, { paused }) =>
+      `${key ?? "A chat"} is paused${paused === undefined ? "" : `: ${PAUSED_BECAUSE[paused]}`}`,
   },
   // Never the command: the agent wrote it. And never "succeeded": nobody knows that.
   work_ended: {
@@ -114,8 +150,13 @@ const TEMPLATES: Readonly<Record<NotificationKind, Template>> = {
 };
 
 /** The text a notification of `kind` carries. Exported for the tests of what may be sent. */
-export function notificationText(kind: NotificationKind, key?: string, tool?: string): string {
-  return TEMPLATES[kind].text(key, tool);
+export function notificationText(
+  kind: NotificationKind,
+  key?: string,
+  tool?: string,
+  work: WorkState = {},
+): string {
+  return TEMPLATES[kind].text(key, tool, work);
 }
 
 /**
@@ -128,7 +169,7 @@ function plainTool(tool: string): string {
     .slice(0, 60);
 }
 
-export interface NotifyRequest {
+export interface NotifyRequest extends WorkState {
   kind: NotificationKind;
   /** The session it is about; the click opens it. Absent for the box's own warnings. */
   sessionId?: string;
@@ -139,6 +180,8 @@ export interface NotifyRequest {
    * the request where it is answered: the chat, or the session's page for a terminal.
    */
   approval?: { id: string; tool: string; source: "chat" | "terminal" };
+  /** The session is a chat: a tap on a message about its work opens it there. */
+  chat?: boolean;
 }
 
 export interface LimitNotification {
@@ -333,9 +376,10 @@ export class NtfyNotifier {
       request.sessionId === undefined
         ? `${this.options.publicOrigin}/`
         : `${this.options.publicOrigin}/work/${encodeURIComponent(request.sessionId)}`;
+    const page = request.chat === true ? `${work}/chat` : work;
     const click =
       request.approval === undefined || request.sessionId === undefined
-        ? work
+        ? page
         : `${work}${request.approval.source === "chat" ? "/chat" : ""}#approval-${encodeURIComponent(request.approval.id)}`;
     return this.deliver(
       request.kind,
@@ -344,7 +388,10 @@ export class NtfyNotifier {
       template.text(
         request.key,
         request.approval === undefined ? undefined : plainTool(request.approval.tool),
+        request,
       ),
+      // It only opens the page, which asks. Nothing in an alert can stop work by itself.
+      request.kind === "unattended" ? `view, Stop, ${page}#stop` : undefined,
     );
   }
 
@@ -380,6 +427,7 @@ export class NtfyNotifier {
     template: Pick<Template, "title" | "priority" | "tags">,
     click: string,
     body: string,
+    actions?: string,
   ): Promise<NotifyOutcome> {
     const { token, topic } = this.options;
     if (token === undefined || topic === "") return "disabled";
@@ -396,6 +444,7 @@ export class NtfyNotifier {
             Priority: template.priority,
             Tags: template.tags,
             Click: click,
+            ...(actions === undefined ? {} : { Actions: actions }),
           },
           body,
           cache: "no-store",

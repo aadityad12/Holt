@@ -188,12 +188,15 @@ function writeEndedChat(
       ? undefined
       : (db.prepare("SELECT dir FROM projects WHERE id = ?").get(projectId) as { dir: string });
   const dir = project?.dir ?? `${CHAT_SCRATCH_ROOT}/${id}`;
-  const exit = chat.state === "failed" ? 1 : 0;
+  const paused = chat.state === "paused";
+  const exit = chat.state === "failed" ? 1 : paused ? null : 0;
   db.prepare(
     `INSERT INTO agent_sessions (id, mode, provider, tmux_name, status, dir, started_at,
        agent_started_at, ended_at, exit_code, end_reason, started_by, kind, model, effort,
-       initial_prompt_sent, title, start_request_id, project_id, permission)
-     VALUES (?, 'draft', ?, ?, 'ended', ?, ?, ?, ?, ?, ?, 'owner', 'chat', ?, ?, 1, ?, ?, ?, ?)`,
+       initial_prompt_sent, title, start_request_id, project_id, permission,
+       paused_reason, paused_at, work_unfinished)
+     VALUES (?, 'draft', ?, ?, 'ended', ?, ?, ?, ?, ?, ?, 'owner', 'chat', ?, ?, 1, ?, ?, ?, ?,
+       ?, ?, ?)`,
   ).run(
     id,
     chat.provider,
@@ -203,16 +206,19 @@ function writeEndedChat(
     new Date(started + 1500).toISOString(),
     new Date(ended).toISOString(),
     exit,
-    chat.state === "stopped" ? "stopped" : "exited",
+    { stopped: "stopped", paused: "paused" }[chat.state as string] ?? "exited",
     chat.model,
     chat.effort ?? null,
     chat.title,
     randomUUID(),
     projectId,
     chat.permission,
+    ...(paused ? ["approval", new Date(ended).toISOString(), 1] : [null, null, 0]),
   );
   const events = chat.turns.flatMap((turn) => turnEvents(chat, turn.user, turn.steps));
   if (chat.state === "stopped") events.push({ type: "note", text: "Stopped" });
+  if (paused)
+    events.push({ type: "note", text: "Paused: nobody answered the request for approval" });
   const span = Math.max(1, ended - started);
   let index = 0;
   const store = new ChatStore(db, () => started + Math.round((span * index) / events.length));
@@ -465,6 +471,12 @@ export async function seedAfterStart({
     clock,
     pushSession: async (label) => (await pushSignIn(label)).split(";", 1)[0]!,
   };
+  // The list first: it takes over those Scout knows, with the pick each one came from.
+  await api("GET", "/api/scout/pulls");
+  for (const { key } of seed.pulls) {
+    const link = `https://github.com/${key.replace("#", "/pull/")}`;
+    await api("POST", "/api/scout/pulls", { link });
+  }
   await seedApplier(apps);
   await seedInbox(apps);
   await seedUsage(apps);

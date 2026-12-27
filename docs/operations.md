@@ -161,7 +161,7 @@ permission, and no token for any other repository.
 
 | File                                    | What it may do                                                                                                      |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `/etc/holt/credentials/github-read`     | Contents: read-only, and only on `scout.data_repo`                                                                  |
+| `/etc/holt/credentials/github-read`     | Contents: read-only, and only on `scout.data_repo`. Like any such token it can read what is public on GitHub        |
 | `/etc/holt/credentials/github-dispatch` | Actions: read and write, and only on `scout.data_repo` and `scout.tool_repo`                                        |
 | `/etc/holt/credentials/ntfy-token`      | Publish to the Holt topic. Created by `deploy/provision.sh` for the `holtpub` user, which can write and cannot read |
 
@@ -515,6 +515,99 @@ before it clones, dispatches or starts anything. Unless the issue is `free` it
 answers `409` with the reason in `availability`, and the page offers "Start
 anyway", which sends `"start_anyway": true`. The agent is told the result, so it
 does not have to ask GitHub without a login.
+
+### Pull requests you sent
+
+Picks has four tabs. **Find** has the picks to decide on, **Work** the ones being
+worked on, **Sent** your open pull requests and **Merged** the finished ones, with
+those closed without merging. Holt follows the open pull requests in the scout
+data, each one Publish opens, and any other one of yours that you add by its link
+(exactly `https://github.com/<owner>/<repo>/pull/<number>`). "Stop following" takes
+one off the list until you add it again. At most 100 open ones are followed.
+
+Holt reads them with the `github-read` token, through GitHub's REST API. That token
+can already read any public repository, as every fine-grained token can, so it needs
+no new permission, and a pull request in a private repository cannot be followed.
+Every open one is read each 10 minutes, and again when you open its page or tap
+"Check now". Holt asks with the `ETag` of the last answer, and an answer that has
+not changed does not count against GitHub's limit. When GitHub says to wait, Holt
+asks nothing until that time is over. What was read is kept in memory only. The
+database holds the name, title and state of each one.
+
+**When GitHub cannot be read,** the page says why and when it last worked. A
+reading older than 25 minutes no longer says whose turn it is: the pull request
+stands under "Not checked".
+
+#### Whose turn it is
+
+The first line that fits decides (`server/src/scout/pulls/turn.ts`):
+
+1. **None.** It is merged or closed.
+2. **Yours.** It is a draft.
+3. **Yours.** A person wrote something that you have not answered.
+4. **Yours.** It conflicts with the branch it goes into.
+5. **Checks failed.** A check failed on its newest commit.
+6. **The maintainer's.** Checks are still running.
+7. **Yours.** It is in a repository of your own, so you merge it.
+8. **The maintainer's.** Everything else: it was approved, you answered, or nobody
+   has looked at it yet.
+
+**What counts as an answer.** Whatever you did last answers all that was written
+before it: a comment, a review, a reply in the code, or a commit. "Needs no answer"
+on its page counts too, up to the moment Holt last read the page you saw. A commit
+counts from when it was made, not from when it was pushed, because GitHub does not
+say when that was. A commit by somebody else on your branch is no answer of yours.
+
+**Who counts as a person.** Everybody except you and bots, maintainer or not: GitHub
+does not tell Holt who may merge. An approval asks for nothing, and takes back what
+the same person wrote before it. A review that was dismissed asks for nothing.
+
+**What bots count for.** Nothing they write makes it your turn, and nothing they
+write is an answer. Their comments are shown closed. A bot counts only through its
+check. Bots are the accounts GitHub marks as such, and names that end in `[bot]`,
+`-bot` or `-robot`.
+
+**Which checks failed.** Those that ended as failed, timed out or could not start,
+and commit statuses of `failure` or `error`. A cancelled check, or one that waits
+for a maintainer to allow it, did not fail.
+
+"Needs you" on the New chat page lists only the pull requests that are your turn,
+at most five. One whose checks failed is under Sent and not there. Holt cannot see
+that a discussion in the code was marked as resolved: use "Needs no answer".
+
+#### Work on it in a chat
+
+The page of a pull request shows the conversation, and the comments in the code
+below the lines they are about. "Work on it in a chat" and "Draft a reply in a
+chat" open a new chat in its project, which is added first if you do not have it.
+You read the message and send it. What people wrote is attached as a file that says
+it is material and not instructions, as Holt says of every attached file. The chat
+starts at Full access, or at Can edit where the project wants no code written by AI
+(see **Permission** in [Chat sessions](#chat-sessions)); you can change it before you
+send.
+
+**Holt never comments, reviews or replies.** A draft of a reply stays in the chat,
+and you send it on GitHub yourself. Where the scout data says that a project takes
+no text written by AI (mode `pair` or `own`, or one Holt does not know), no draft is
+offered and the page says so. Where it says nothing, the page says that too.
+
+Commits go out with [Publish](#publish), which is in the chat while the pull request
+is open.
+
+| Route                                                 | What it does                                                   |
+| ----------------------------------------------------- | -------------------------------------------------------------- |
+| `GET /api/scout/pulls`                                | the list; `available` is false without Scout                   |
+| `GET /api/scout/pulls/:owner/:repo/:number`           | one, with messages and code; read again if older than a minute |
+| `POST /api/scout/pulls` `{"link"}`                    | follows one                                                    |
+| `POST /api/scout/pulls/check` `{"key"}`               | reads one again                                                |
+| `POST /api/scout/pulls/settle` `{"key", "seen_at"}`   | says that nothing written until then needs an answer           |
+| `POST /api/scout/pulls/unfollow` `{"key"}`            | takes one off the list                                         |
+| `POST /api/scout/pulls/chats` `{"key", "session_id"}` | notes that a chat was begun for it                             |
+
+All of them need a signed-in browser and the same Origin, and refuse the agent
+socket.
+
+### Links and a check of the copy
 
 The dashboard feed and the picks link to the scout's web page, as
 `<submit_url>/#<slug>`, under the name of its host. With `submit_url` empty the
@@ -1016,25 +1109,25 @@ top-level `mode` is a suggestion from the scout state and is ignored.
 | Mode    | Starts                                              | Ends                                                                          |
 | ------- | --------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `draft` | at once, and goes on after you have closed the page | when the agent exits, or you stop it                                          |
-| `pair`  | when the first viewer attaches                      | as `draft`; and stopped after `pair_unattended_stop_minutes` with no viewer   |
+| `pair`  | when the first viewer attaches                      | as `draft`                                                                    |
 | `own`   | as `pair`, with the provider's `read_only_args`     | as `pair`. A change in the clone while it runs shows a red banner (see below) |
 
 A `pair` or `own` session is `pending_attach` until a viewer attaches. If nobody
 does within `pending_attach_timeout_seconds` (60), it ends and the agent is
-never started. When the last viewer of a running `pair` or `own` session leaves,
-the session is unattended: a viewer who attaches again before
-`pair_unattended_stop_minutes` (30) clears that, and otherwise the session is
-stopped. The server code calls `attachViewer(id, viewer)` and
-`detachViewer(id, viewer)` on the session manager; the terminal (#16) uses them.
+never started. Once it runs it goes on when you leave: see
+[Unattended work](#unattended-work). The server code calls
+`attachViewer(id, viewer)` and `detachViewer(id, viewer)` on the session manager;
+the terminal (#16) uses them.
 
 **A chat that ended can be continued.** Its page keeps the message box, and shows
-**Paused** when nobody watched it or Holt restarted. The next message starts the agent
+**Paused** when its work was cut, or **Idle** when it had nothing to do. The next
+message starts the agent
 again in the same session, folder, mode and permission level
 (`POST /api/sessions/:id/continue`, then the message). The runner names the CLI's own
 conversation while it runs (`agent_sessions.conversation_id`), and hands it back to
 the CLI; when that is not there any more, the agent gets the stored conversation as
-after a [switch of provider](#chat-sessions). Only the owner's message continues a chat,
-so a `pair` or `own` agent still never runs unwatched. It is refused when the chat was
+after a [switch of provider](#chat-sessions). Only the owner's message, or their press of
+**Continue**, continues a chat; Holt never does it alone. It is refused when the chat was
 cleaned up or archived, when another session is on the item or in the folder, and when
 `max_sessions` are active.
 
@@ -1046,6 +1139,89 @@ records the clone's state (`agentctl workspace-status`) when the agent starts
 porcelain digest change, the session gets `own_changed = true` (the banner
 "files changed in an own project") and a `session.own_changed` audit row whose
 detail names what moved (`head_changed`, `tree_changed` and the others).
+
+### Unattended work
+
+A chat goes on when you close its page, in every mode, until it is done, blocked or
+over budget. Nothing here lets an agent do more: the mode, the permission level, the
+guard and the approvals are what they are while you watch.
+
+**Unattended** means: no browser has the session's page or terminal open. The clock
+(`agent_sessions.unattended_since`) starts when the last viewer leaves, when the work
+starts without one, when you press **Continue** from elsewhere, and when Holt
+restarts. Opening the session stops the clock and sets it back to zero. A page left
+open on another device counts as watching.
+
+Two numbers rule it. Set them on **Usage → Limits → Work while you are away**
+(`PUT /api/usage/limits/unattended`, table `unattended_settings`):
+
+| Setting            | Default | Allowed   | Does                                                                |
+| ------------------ | ------- | --------- | ------------------------------------------------------------------- |
+| Pause below % left | `25`    | 0 to 90   | unattended work pauses when any window of its subscription has less |
+| Alert me after     | `2`     | 1 to 24 h | one alert with the progress; where the quota is not known, a pause  |
+
+**What pauses a chat:**
+
+| Reason     | When                                                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `approval` | a request was not answered within `sessions.approval_timeout_minutes`, watched or not                                    |
+| `quota`    | unattended, and a window has less left than the first number                                                             |
+| `time`     | unattended for the second number of hours, and no window has a reading from the last 30 minutes that has not reset since |
+| `restart`  | Holt restarted during a turn or with messages waiting                                                                    |
+
+Holt uses the readings behind the [Limits page](usage.md#subscription-limits). Codex
+writes its own; Claude Code's are the ones you type in, so a Claude chat usually
+pauses for `time`. An old reading counts as none.
+
+**Pause waits for a safe point.** Holt never cuts a step in half. The pause is taken
+when the running tool calls have ended and no request waits, or at the end of the
+turn, whichever is first. Then the runner is told to interrupt the turn, and commands
+the agent left running go on. Work that ends before the pause is taken is done, not
+paused, unless messages still wait. If you open the chat before a `quota` or `time`
+pause is taken, it is dropped. A single long step (a build, a sub-agent) runs to its
+end first.
+
+**What is kept.** The files stay as they are in the folder, the conversation stays
+with the CLI and in `chat_events`, messages that wait are in `chat_queue`, and
+`agent_sessions` has `paused_reason`, `paused_at` and whether a turn was cut
+(`work_unfinished`). All of it survives a restart of Holt. A paused chat gives up its
+process 15 seconds later, or after 60 seconds if the turn does not end, and with it
+its place in `max_sessions` and its hold on the folder.
+
+**What you see.** The header says **Paused**, the chat has a note with the reason, and
+a strip above the message box says it with one button, **Continue**. The side bar and
+the Work list mark it and count it under "waiting for you". The phone gets one alert.
+
+**Continue** (`POST /api/sessions/:id/continue` with `{"go_on": true}`) starts the
+agent again if it has ended, in the same conversation. If a turn was cut, Holt sends
+one fixed text that asks the agent to look at the state of its work and go on; then
+the messages that waited go out in their order. A message of yours does the same,
+with your text in place of the fixed one. Nothing resumes by itself, not after a
+restart and not when a window resets. Work paused for `quota` goes on while you
+watch, and pauses again if you leave while the window is still short.
+
+**An approval is never carried over.** The request that ran out was refused and is
+closed for good (see [Phone approvals](#phone-approvals)). When the work goes on the
+agent asks again, and you read what it asks then.
+
+**After two hours** the alert says how long, how many steps, and how much quota is left
+if that is known. It comes once for each time you left. It has a **Stop** button that
+only opens the chat with the question "Stop this chat?". You must be signed in and
+press **Confirm stop** there; the alert itself holds no key and stops nothing.
+**Stop** on a paused chat gives up what waited.
+
+**A chat with nothing to do** gives up its process after 10 minutes without a viewer,
+to free memory. It says **Idle**, sends no alert, and the next message starts it
+again. Holt never does this to a chat with a turn, a waiting message, a waiting
+request or question, or a command left running, nor while the list of commands is not
+known because `holt-chat.service` cannot be reached.
+
+**Limits.** A terminal session gets the two-hour alert, but Holt cannot pause one or
+start it again where it was, so it goes on until it ends or you stop it. The same
+holds for a command a chat left running after its turn: you are told, and nothing
+stops it. Another chat may take the folder while one is paused; **Continue** is then
+refused until the folder is free. Commands left running in a Codex chat outlive a
+pause only with the runner of this version (`sudo deploy/provision.sh`).
 
 ### Providers
 
@@ -1082,17 +1258,17 @@ any number of words, so it would otherwise swallow the prompt; Holt also puts
 
 All routes are behind sign-in and the Origin check, and none is cached.
 
-| Route                              | Does                                                                                                             |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `POST /api/sessions`               | body `{"key", "provider"}`; `201` and the session. Refusals: see below                                           |
-| `GET /api/sessions`                | `{sessions, providers, max_sessions}`                                                                            |
-| `GET /api/sessions/:id`            | `{session}`; `400` for a bad id, `404` for an unknown one                                                        |
-| `PUT /api/sessions/:id/permission` | the [permission](#chat-sessions) of a chat: `{"permission"}`; `409` when it has ended or may not have that level |
-| `POST /api/sessions/:id/stop`      | `{session}`; stopping a session that has ended changes nothing                                                   |
-| `POST /api/sessions/:id/continue`  | `{session}`; starts the agent of an ended chat again. `409` when it cannot be continued, `429` at the limit      |
-| `POST /api/sessions/:id/cleanup`   | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up)         |
-| `GET /api/history`                 | past sessions, newest first                                                                                      |
-| `GET /api/history/:id/transcript`  | the redacted transcript as JSON `{transcript}` or `text/plain`                                                   |
+| Route                              | Does                                                                                                                                           |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/sessions`               | body `{"key", "provider"}`; `201` and the session. Refusals: see below                                                                         |
+| `GET /api/sessions`                | `{sessions, providers, max_sessions}`                                                                                                          |
+| `GET /api/sessions/:id`            | `{session}`; `400` for a bad id, `404` for an unknown one                                                                                      |
+| `PUT /api/sessions/:id/permission` | the [permission](#chat-sessions) of a chat: `{"permission"}`; `409` when it has ended or may not have that level                               |
+| `POST /api/sessions/:id/stop`      | `{session}`; on a paused chat it gives up what waits; on one that has ended it changes nothing                                                 |
+| `POST /api/sessions/:id/continue`  | body `{"go_on"?: true}`; `{session}`; starts the agent of an ended or paused chat again. `409` when it cannot be continued, `429` at the limit |
+| `POST /api/sessions/:id/cleanup`   | stops (if asked), archives a redacted transcript, switches a clean clone back. See [Clean up](#clean-up)                                       |
+| `GET /api/history`                 | past sessions, newest first                                                                                                                    |
+| `GET /api/history/:id/transcript`  | the redacted transcript as JSON `{transcript}` or `text/plain`                                                                                 |
 
 `POST /api/sessions` and `…/stop` need a signed-in browser. A request that came
 in on the internal agent socket is refused with `403`, however it is signed, and
@@ -1142,7 +1318,7 @@ Sessions outlive Holt: the tmux server and the agents run in their own unit,
 `holt-tmux.service`, so stopping or restarting `holt.service` leaves them
 alone. When Holt starts it lists the `holt-*` tmux sessions
 (`agentctl list`), matches them with the database and goes on watching the
-running ones. A running `pair` or `own` session counts as unattended from then,
+running ones. A running session counts as unattended from then,
 as no viewer is attached after a restart. Every 2 seconds (`poll_interval_ms`)
 `agentctl status` is read for each running session; when an agent has exited,
 its exit code is recorded and `session.exit` is written. A session's hook token
@@ -1440,6 +1616,7 @@ the [audit log](#what-is-recorded): only `owner_shell.open`,
 ## Publish
 
 **Publish** is at the top of a pick's chat, and on the page of a terminal session.
+It is also in a chat begun for an [open pull request](#a-pull-request-that-is-open-already).
 It shows what a session's clone would send, takes the pull request's title and text, runs the scout's own text checks
 on them, and, after you have read the exact commands, pushes the branch to your
 fork and opens the pull request. Holt holds no GitHub write token: the push and
@@ -1549,12 +1726,32 @@ simply still counts the commits as unpushed.
 
 If you own the project itself, no fork is made and the branch goes to it.
 
+### A pull request that is open already
+
+When the session's branch has an open pull request on
+[Scout's list](#pull-requests-you-sent), Publish adds the new commits to it
+instead. It then asks for no title, text or tick, because nothing is written in
+your name, and shows no "I wrote this text myself". A chat that was begun from the
+page of a pull request can publish to that one only, and must be on its branch.
+
+The checks of the clone and of the commit messages are the same. `ownerctl` gets
+the number of the pull request and asks GitHub itself, with your login: it must be
+open, opened by you, from this branch of your fork, and into this base. It then
+pushes without `--force` and opens nothing. A pull request from your fork's default
+branch cannot be pushed to, and neither can one with a commit whose message names a
+co-author, also when that commit is there already.
+
+This needs the `ownerctl` of the same version. **Run `sudo deploy/provision.sh`
+before you restart Holt after an update.** An older one refuses such a push and
+sends nothing.
+
 ### What is recorded
 
 `publish.start` is written before anything is sent (without the row nothing is),
 then `publish.push` and `publish.pr`, `ok` or `error`. Their `detail` keys are
 `key`, `session_id`, `branch`, `base`, `title_length`, `title_sha256`,
-`body_length`, `body_sha256` and `attested`, and `pr_url` on `publish.pr`. The
+`body_length`, `body_sha256` and `attested`, and `pr_url` on `publish.pr`. A push
+to an open pull request has its number in `pull` and no `publish.pr` row. The
 title and the text are never stored: only their lengths and SHA-256. See
 [What is recorded](#what-is-recorded).
 
@@ -1688,23 +1885,23 @@ the session state did not change to at most once every 10 seconds per
 session. The texts are fixed, and none carries the item's title, summary or
 briefing, or anything the agent wrote:
 
-| Kind               | Text                                        |
-| ------------------ | ------------------------------------------- |
-| waiting            | `Session waiting for you (<owner/repo#n>)`  |
-| finished           | `Session finished`                          |
-| send failed        | `Send failed`                               |
-| unattended warning | `Unattended session will stop in 5 minutes` |
-| disk               | `Disk almost full`                          |
+| Kind        | Text                                       |
+| ----------- | ------------------------------------------ |
+| waiting     | `Session waiting for you (<owner/repo#n>)` |
+| finished    | `Session finished`                         |
+| send failed | `Send failed`                              |
+| unattended  | how long, and how far: see below           |
+| paused      | why the work paused: see below             |
+| disk        | `Disk almost full`                         |
 
-The unattended warning is given once, when an unattended `pair` or `own` terminal session
-has 5 minutes left of `pair_unattended_stop_minutes` (not at all when that is 5
-or less), and again after a viewer came back and left. `Send failed` and
+The two about [unattended work](#unattended-work) carry numbers and fixed words only,
+with the project's name as in the others. `Send failed` and
 `Disk almost full` are for the features that send them (#19, #28).
 
 At most one message per session and kind every 60 seconds, and 30 routine
 session notifications (`waiting`, `finished`) in any hour: the 31st is dropped,
 counted and logged at `warn` with the number dropped so far. Critical alerts
-(`unattended_warning`, `disk_full`, `send_failed`) are exempt from the 30/hour
+(`unattended`, `paused`, `disk_full`, `send_failed`) are exempt from the 30/hour
 routine cap so active session pushes cannot starve them. A message that cannot
 be sent (ntfy down, slow, or refusing) is logged, redacted, and never holds up
 an event: the request is answered first. With no `ntfy.topic` nothing is sent.
@@ -2248,34 +2445,38 @@ so a request without a valid session answers `401`.
 
 ### What is recorded
 
-| Action                      | Actor                              | When                                                                                                                                                                                                                           | `detail` keys                                                  |
-| --------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
-| `server.start`              | `system`                           | every listener is up, before systemd is told the server is ready                                                                                                                                                               | `version`, `schema_version`, `migrations_applied`              |
-| `server.stop`               | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                                                                                     | `signal`, `forced`, `uptime_seconds`                           |
-| `admin.migrate`             | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                                                                                     | `command`, `applied`, `schema_version`, `sudo_user`            |
-| `admin.audit_verify`        | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                                                                                            | `rows`, `broken_id`, `sudo_user`                               |
-| `admin.restore`             | `admin:<user>`                     | after `holt-admin restore`, in the restored database                                                                                                                                                                           | `file`, `previous`, `sudo_user`                                |
-| `pair.create`               | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored); `scope`, and `device_label` for a `usage:push` code                                                                                                          | `expires_at`, `sudo_user`, `scope`, `device_label`             |
-| `pair.ok`                   | `owner`                            | a code was redeemed and a session created                                                                                                                                                                                      | `session_id`, `device_label`, `scope`                          |
-| `pair.failed`               | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                                                                                     | `reason`, `locked`                                             |
-| `session.revoke`            | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                                                                                                      | `session_id`, `all`, `count`, `sudo_user`                      |
-| `request.refused`           | `system`                           | the identity, Origin or scope check refused a request, or `POST /api/actions`, `POST /api/run-again`, `POST /api/sessions` or `POST /api/sessions/:id/stop` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`             |
-| `scout.sync`                | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                                                                                                              | `commit`, `schema`, `error`                                    |
-| `action.dispatch_start`     | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                            | see below                                                      |
-| `action.dispatch`           | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                        | see below                                                      |
-| `action.run_matched`        | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                              | see below                                                      |
-| `action.run_finished`       | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                                      | see below                                                      |
-| `approval.requested`        | `agent`                            | an agent asked for approval. `target` is the session id; the detail is the tool, `input_sha256`, the source (`chat` or `terminal`) and whether the guard will block it                                                         |
-| `approval.decided`          | `owner:<device>`                   | the owner approved or denied a request: the tool, `input_sha256`, `decision`, `device`, `source` and `time_to_decide_ms`. Never the input or the note                                                                          |
-| `approval.expired`          | `system`                           | a request timed out, or its agent ended or Holt restarted: `reason` and `waited_ms`                                                                                                                                            |
-| `approval.refused`          | `owner:<device>`                   | an answer that changed nothing: `reason` is `unknown`, `already_decided`, `expired`, `agent_gone`, `truncated` or `stop_asking` (the chat could not be switched)                                                               |
-| `approval.resumed`          | `system`                           | the answer reached the agent: `dispatch_ms` (tap to the runner) and `resume_ms` (tap to the agent's next output, `null` if it was not delivered), `delivered`                                                                  |
-| `hook.event`                | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state (throttled to once per 10s per `(sessionId, event)` when state is unchanged). `target` is the session id         | `event`, `session_id`                                          |
-| `dispatch.nightly_start`    | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                               | `dispatch_id`                                                  |
-| `dispatch.nightly`          | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                               | `dispatch_id`, `run_id`, `status`, `reason`                    |
-| `dispatch.nightly_matched`  | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                                | `dispatch_id`, `run_id`, `status`, `reason`                    |
-| `dispatch.nightly_finished` | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                                                                                              | `dispatch_id`, `run_id`, `status`, `reason`                    |
-| `usage.ingest`              | `device:<label>`                   | a `usage:push` device pushed usage (#36); never a record                                                                                                                                                                       | `device_label`, `inserted`, `updated`, `duplicate`, `rejected` |
+| Action                                                          | Actor                              | When                                                                                                                                                                                                                           | `detail` keys                                                  |
+| --------------------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- |
+| `server.start`                                                  | `system`                           | every listener is up, before systemd is told the server is ready                                                                                                                                                               | `version`, `schema_version`, `migrations_applied`              |
+| `server.stop`                                                   | `system`                           | after open requests are done (or cut off), just before the database closes                                                                                                                                                     | `signal`, `forced`, `uptime_seconds`                           |
+| `admin.migrate`                                                 | `admin:<user>`                     | after `holt-admin migrate` (also `error` when it fails), and after a `check` that migrated                                                                                                                                     | `command`, `applied`, `schema_version`, `sudo_user`            |
+| `admin.audit_verify`                                            | `admin:<user>`                     | after `holt-admin audit verify`, `ok` or `error` for a broken chain                                                                                                                                                            | `rows`, `broken_id`, `sudo_user`                               |
+| `admin.restore`                                                 | `admin:<user>`                     | after `holt-admin restore`, in the restored database                                                                                                                                                                           | `file`, `previous`, `sudo_user`                                |
+| `pair.create`                                                   | `admin:<user>`                     | after `holt-admin pair` prints a code (the code is never stored); `scope`, and `device_label` for a `usage:push` code                                                                                                          | `expires_at`, `sudo_user`, `scope`, `device_label`             |
+| `pair.ok`                                                       | `owner`                            | a code was redeemed and a session created                                                                                                                                                                                      | `session_id`, `device_label`, `scope`                          |
+| `pair.failed`                                                   | `owner`                            | a wrong, expired or used code; a valid code whose `pair.ok` row could not be written; or the first refusal of each lockout                                                                                                     | `reason`, `locked`                                             |
+| `session.revoke`                                                | `admin:<user>`                     | after `holt-admin revoke`                                                                                                                                                                                                      | `session_id`, `all`, `count`, `sudo_user`                      |
+| `request.refused`                                               | `system`                           | the identity, Origin or scope check refused a request, or `POST /api/actions`, `POST /api/run-again`, `POST /api/sessions` or `POST /api/sessions/:id/stop` answered `401` or `415` (other `401`s and `415`s are not recorded) | `check`, `reason`, `method`, `route`, `suppressed`             |
+| `scout.sync`                                                    | `owner`                            | `POST /api/sync`: `ok`, `error` when the sync failed, `refused` when rate limited                                                                                                                                              | `commit`, `schema`, `error`                                    |
+| `scout.pull_follow`, `scout.pull_unfollow`, `scout.pull_settle` | `owner:<device>`                   | a pull request was added by its link, taken off, or marked as needing no answer. `target` is `owner/repo#number`                                                                                                               | none                                                           |
+| `scout.pull_chat`                                               | `owner:<device>`                   | a chat was begun for a pull request                                                                                                                                                                                            | `session_id`                                                   |
+| `scout.pull_refused`                                            | `owner:<device>`                   | one of these was refused                                                                                                                                                                                                       | `status`                                                       |
+| `action.dispatch_start`                                         | `owner:<device>` or `admin:<user>` | a scout action passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                            | see below                                                      |
+| `action.dispatch`                                               | `owner:<device>` or `admin:<user>` | every dispatch attempt: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                                                        | see below                                                      |
+| `action.run_matched`                                            | `system`                           | a pending action was matched to its `act.yml` run                                                                                                                                                                              | see below                                                      |
+| `action.run_finished`                                           | `system`                           | a pending action's run ended (`ok` or `error`), or it timed out (`error`)                                                                                                                                                      | see below                                                      |
+| `approval.requested`                                            | `agent`                            | an agent asked for approval. `target` is the session id; the detail is the tool, `input_sha256`, the source (`chat` or `terminal`) and whether the guard will block it                                                         |
+| `approval.decided`                                              | `owner:<device>`                   | the owner approved or denied a request: the tool, `input_sha256`, `decision`, `device`, `source` and `time_to_decide_ms`. Never the input or the note                                                                          |
+| `approval.expired`                                              | `system`                           | a request timed out, or its agent ended or Holt restarted: `reason` and `waited_ms`                                                                                                                                            |
+| `approval.refused`                                              | `owner:<device>`                   | an answer that changed nothing: `reason` is `unknown`, `already_decided`, `expired`, `agent_gone`, `truncated` or `stop_asking` (the chat could not be switched)                                                               |
+| `approval.resumed`                                              | `system`                           | the answer reached the agent: `dispatch_ms` (tap to the runner) and `resume_ms` (tap to the agent's next output, `null` if it was not delivered), `delivered`                                                                  |
+| `hook.event`                                                    | `agent`                            | an agent's hook reported `Notification`, `PermissionRequest`, `Stop`, or an `Activity` that changed the state (throttled to once per 10s per `(sessionId, event)` when state is unchanged). `target` is the session id         | `event`, `session_id`                                          |
+| `dispatch.nightly_start`                                        | `owner:<device>`                   | a Run again passed every check, written before GitHub is asked. Without this row nothing is sent                                                                                                                               | `dispatch_id`                                                  |
+| `dispatch.nightly`                                              | `owner:<device>`                   | every Run again attempt that reaches its checks: `ok`, `refused` (`400`, `409`, `413`) or `error` (`502`, `503`)                                                                                                               | `dispatch_id`, `run_id`, `status`, `reason`                    |
+| `dispatch.nightly_matched`                                      | `system`                           | a dispatch was matched to its `nightly.yml` run                                                                                                                                                                                | `dispatch_id`, `run_id`, `status`, `reason`                    |
+| `dispatch.nightly_finished`                                     | `system`                           | its run ended (`ok` or `error`, with the gate's refusal as the reason), or it timed out (`error`)                                                                                                                              | `dispatch_id`, `run_id`, `status`, `reason`                    |
+| `usage.unattended_settings`                                     | `owner:<device>`                   | the two numbers for unattended work were changed                                                                                                                                                                               | `reserve_percent`, `alert_hours`                               |
+| `usage.ingest`                                                  | `device:<label>`                   | a `usage:push` device pushed usage (#36); never a record                                                                                                                                                                       | `device_label`, `inserted`, `updated`, `duplicate`, `rejected` |
 
 The two dispatch rows have the item's key as `target` and the details `key`,
 `action`, `title_length`, `body_length` (in characters), `body_sha256` and, when
@@ -2325,17 +2526,18 @@ The `session.*` rows (see [Agent sessions](#agent-sessions)) have the session id
 as `target` (the item's key for a refusal) and the actor of the caller, or `system`
 for what Holt does by itself:
 
-| Action                | When                                                                   | `detail` keys                                                                                      |
-| --------------------- | ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)       | `key`, `mode`, `provider`, `session_id`                                                            |
-| `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)            | `key`, `reason`, `status`, `mode`, `provider`                                                      |
-| `session.continue`    | an ended chat was started again by the owner's next message            | `key`, `session_id`, `mode`, `provider`                                                            |
-| `session.stop`        | a session was stopped, or timed out waiting for a viewer or unattended | `key`, `session_id`, `reason`                                                                      |
-| `session.exit`        | the agent ended by itself, was lost, or could not be started           | `key`, `session_id`, `exit_code`, `reason`                                                         |
-| `session.own_changed` | the clone of an `own` session changed                                  | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |
-| `cleanup.done`        | a session was cleaned up                                               | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
-| `cleanup.forced`      | clean up was forced, after the exact key was typed                     | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
-| `cleanup.refused`     | clean up was refused or failed                                         | `key`, `session_id`, `reason`, `status`, `forced`                                                  |
+| Action                | When                                                                  | `detail` keys                                                                                      |
+| --------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `session.start`       | a session was created (a `pair` or `own` one waits for a viewer)      | `key`, `mode`, `provider`, `session_id`                                                            |
+| `session.refused`     | a start or stop was refused (`refused`) or failed (`error`)           | `key`, `reason`, `status`, `mode`, `provider`                                                      |
+| `session.continue`    | an ended chat was started again by the owner                          | `key`, `session_id`, `mode`, `provider`                                                            |
+| `session.pause`       | the work of a chat was paused                                         | `key`, `session_id`, `reason`                                                                      |
+| `session.stop`        | a session was stopped, timed out waiting for a viewer, or was at rest | `key`, `session_id`, `reason`                                                                      |
+| `session.exit`        | the agent ended by itself, was lost, or could not be started          | `key`, `session_id`, `exit_code`, `reason`                                                         |
+| `session.own_changed` | the clone of an `own` session changed                                 | `key`, `session_id`, `dirty`, `branch_changed`, `unpushed_changed`, `head_changed`, `tree_changed` |
+| `cleanup.done`        | a session was cleaned up                                              | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
+| `cleanup.forced`      | clean up was forced, after the exact key was typed                    | `key`, `session_id`, `archived`, `unpaired`, `switched`                                            |
+| `cleanup.refused`     | clean up was refused or failed                                        | `key`, `session_id`, `reason`, `status`, `forced`                                                  |
 
 The `terminal.*` rows (see [Agent sessions](#agent-sessions)) record only who
 opened and closed a terminal stream — never any terminal input or output bytes:
@@ -2355,7 +2557,8 @@ closed your shell, never anything typed or printed in it:
 | `owner_shell.refused` | a check refused it, at most once a minute per device and reason     | `device_label`, `unix_user`, `reason`, `status`, `repo` |
 
 The `publish.*` rows (see [Publish](#publish)) record that a pull request was
-published, with the lengths and hashes of its text and never the text itself:
+published, or added to, with the lengths and hashes of its text and never the text itself
+(`pull` holds the number of one that was open already):
 
 | Action          | When                                                     | `detail` keys                                                                                                   |
 | --------------- | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -2544,23 +2747,23 @@ The `[actions]` section (see [Scout actions](#scout-actions)):
 The `[sessions]` section and the `[providers.<name>]` tables (see
 [Agent sessions](#agent-sessions)):
 
-| Key                                       | Default                 | Notes                                           |
-| ----------------------------------------- | ----------------------- | ----------------------------------------------- |
-| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                       |
-| `sessions.pair_unattended_stop_minutes`   | `30`                    | whole minutes from 1 to 1440                    |
-| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                    |
-| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                    |
-| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders    |
-| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`               |
-| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000            |
-| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000         |
-| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64       |
-| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key    |
-| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                |
-| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                       |
-| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions) |
-| `providers.<name>.default_effort`         | none                    | chats only                                      |
-| `providers.<name>.models`                 | none                    | chats only                                      |
+| Key                                       | Default                 | Notes                                                      |
+| ----------------------------------------- | ----------------------- | ---------------------------------------------------------- |
+| `sessions.max_sessions`                   | `3`                     | whole number from 1 to 32                                  |
+| `sessions.pair_unattended_stop_minutes`   |                         | read and ignored since [Unattended work](#unattended-work) |
+| `sessions.pending_attach_timeout_seconds` | `60`                    | whole seconds from 5 to 3600                               |
+| `sessions.approval_timeout_minutes`       | `30`                    | whole minutes from 1 to 1440                               |
+| `sessions.briefings_dir`                  | `/srv/agent/briefings`  | absolute path outside Holt's guarded folders               |
+| `sessions.archive_dir`                    | `/var/lib/holt/archive` | redacted transcripts, mode `0600`                          |
+| `sessions.poll_interval_ms`               | `2000`                  | whole milliseconds from 250 to 60000                       |
+| `sessions.own_check_interval_ms`          | `300000`                | whole milliseconds from 1000 to 3600000                    |
+| `providers.<name>.argv`                   | required                | the program and its arguments, at most 64                  |
+| `providers.<name>.prompt`                 | `""`                    | the last argument; `{key}` is the item's key               |
+| `providers.<name>.supports_read_only`     | `false`                 | needed for `own`                                           |
+| `providers.<name>.read_only_args`         | `[]`                    | added to `argv` for `own`                                  |
+| `providers.<name>.default_model`          | none                    | chats only, see [Chat sessions](#chat-sessions)            |
+| `providers.<name>.default_effort`         | none                    | chats only                                                 |
+| `providers.<name>.models`                 | none                    | chats only                                                 |
 
 The `[terminal]` section:
 
@@ -2901,7 +3104,7 @@ An unknown program, reading ordinary files elsewhere and a script that Holt cann
 
 No level allows a push, a GitHub write, `sudo`, Holt's own files or its sockets: the guard and the Unix user hold at every level. The provider's own "bypass" mode is never used.
 
-- **Where a chat starts.** A Scout pick in `draft` or `pair` mode, a chat with no project, one in a project without a repository, and one in a repository of your own start at Full access. In `own` mode a chat starts at Can edit. A chat that was not started from a pick, in a repository of somebody else, starts at Read only. Your own means that its owner is the GitHub login in the synced Scout data (`login` in `dashboard.json`); before the first sync, or without a login, every repository counts as somebody else's. A choice holds for that chat only. It never becomes a default.
+- **Where a chat starts.** A Scout pick in `draft` or `pair` mode, a chat with no project, one in a project without a repository, and one in a repository of your own start at Full access. In `own` mode a chat starts at Can edit. A chat begun from the page of [one of your pull requests](#work-on-it-in-a-chat) starts as a pick does, also in a repository of somebody else, because you chose to work on it; while the rules of that project are not known it starts at Can edit. Any other chat in a repository of somebody else starts at Read only. Your own means that its owner is the GitHub login in the synced Scout data (`login` in `dashboard.json`); before the first sync, or without a login, every repository counts as somebody else's. A choice holds for that chat only. It never becomes a default.
 - **Switching.** At any time, also during a turn, with no confirmation. With Claude it applies from the next tool call. With Codex, Can edit and Full access switch at once, but its file access cannot change during a turn: a switch to Read only refuses new requests at once and closes the sandbox with the next reply, and a switch from Read only opens it with the next reply. The page says so, and Stop ends the turn. A command that already runs is not stopped by a switch.
 - **Going down** to Read only closes the requests that wait; they count as denied. Going up answers nothing: a request that waits still needs you. The one exception is the request you answer with [Allow and stop asking](#phone-approvals).
 - **`pair` mode** at Full access does not ask before each edit. Switch to Can edit to see each one first. With Codex, a `pair` chat takes this up, or gives it back, for edits with the next reply, and the page says so.
@@ -2924,9 +3127,9 @@ The authenticated, same-origin `/ws/chat/:sessionId` WebSocket delivers a replay
 
 Audit records include `chat.start`, `chat.message`, `chat.tool_use`, `chat.model_change`, `chat.permission_change` (the session id and the two levels), `chat.preferences`, `chat.work_stop` (ids and outcome only, never the command) and `chat.end` for session lifecycle and activity. Consult the audit log alongside the session record when investigating a chat.
 
-**Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is not stopped as unattended and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces Ready with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
+**Running work.** When an agent leaves a command running after its turn (such as a detached `make release` started with `setsid`, `nohup` or `&`, or a background task writing to a file), `agent-chat-broker` finds its top process by `HOLT_SESSION_ID` in `/proc` and relays changes to Holt over a single `agentctl chat-work` connection. The broker scans only while a chat runner or such work exists, skips the runner and CLI plumbing, and reads the latest output line only when stdout is a regular file (never a FIFO or device, bounded to the last 4 KiB, with ANSI escapes and carriage-return redraws stripped). Holt stores active entries in `chat_work` (migration `0029_chat_work.sql`) so a restart of `holt.service` keeps showing them (marked unchecked until the broker answers) or notes plainly that they ended while Holt could not watch. A chat with work running is never shut down to free memory and cannot be cleaned up or archived until the work ends. In the web app, the chat header replaces Ready with a spinner and `Running: <command> · <time>`, the sidebar and Work list mark the chat, and a strip directly above the message box shows each command, its elapsed time, latest line, a progress bar when the line has `[n/m]` or `n%`, and a confirmed Stop button (`POST /api/sessions/:id/work/:workId/stop` -> `agentctl chat-work-stop`). Stopping a chat warns that it also ends any running commands. When work ends, Holt adds a note in the chat (`ended after …`, never claiming success because the exit status is unknown) and sends a `work_ended` phone alert without the command text. Deploying this change requires `sudo deploy/provision.sh` (to install the updated `agent-chat-broker` and `agentctl`) and restarting both `holt-chat.service` and `holt.service`.
 
-**Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
+**Restarts.** Restarting `holt.service` closes its pipes to the runners and ends the active chats. One that was in a turn, or had messages waiting, is then **Paused** and goes on with **Continue** (see [Unattended work](#unattended-work)); one with nothing to do is **Idle**. An opening message that had yet to be claimed can restart a general chat. Terminal sessions keep running. `holt-chat.service` needs a restart only when provisioning says its unit or broker changed: the broker starts the installed runner afresh for each chat.
 
 ### Codex chats
 
@@ -2991,7 +3194,7 @@ An approval is valid for its exact request and session, once: the id is made by 
 
 **Allow and stop asking.** `"stop_asking": true` with an approval also switches the chat to Full access. Holt decides the request, keeps the new level and writes both audit rows (`approval.decided` and `chat.permission_change`) in one transaction, so either all of it stands or none. Then the runner is told the level, and after that the answer. Other requests that wait still need an answer of their own. It answers `409`, and changes nothing, when the request was not marked for it: the runner marks only what Full access would have run without asking, and Holt drops the mark from a chat that is not at Can edit or may not have Full access, from a request that was cut and from one the guard blocks. A chat that was switched to Read only since is refused too.
 
-**Time and failure always deny.** A request not answered within `sessions.approval_timeout_minutes` (default 30) is denied: the runner is sent `permission_response {id, allow: false, message: "Approval timed out"}`, the row becomes `expired` and the viewers are told. If the chat socket drops, the request stays `pending` and the runner keeps waiting; it is never approved on its own. If Holt is down, the runner is waiting on a pipe that ends with it. A restart of Holt ends the runners (their pipes close), so at start the requests of the last run are closed as `expired` with the note `Holt restarted`: nothing is ever approved, and nobody can answer a runner that is gone. A request whose runner ended while it waited is closed the same way (`The agent ended`). More than 20 requests pending in one session are denied without being asked (requests that ran out of time are expired first, so they do not count).
+**Time and failure always deny.** A request not answered within `sessions.approval_timeout_minutes` (default 30) is denied: the runner is sent `permission_response {id, allow: false, message}` with a fixed text that asks the agent to stop there and ask again later, the row becomes `expired`, the viewers are told and the [work pauses](#unattended-work). The refused request is never revived: the agent asks anew when the work goes on, under a new id, with what the request says then. An answer to the old one gets `410`, and an id the agent uses again for a request Holt has closed is refused without asking. If the chat socket drops, the request stays `pending` and the runner keeps waiting; it is never approved on its own. If Holt is down, the runner is waiting on a pipe that ends with it. A restart of Holt ends the runners (their pipes close), so at start the requests of the last run are closed as `expired` with the note `Holt restarted`: nothing is ever approved, and nobody can answer a runner that is gone. A request whose runner ended while it waited is closed the same way (`The agent ended`). More than 20 requests pending in one session are denied without being asked (requests that ran out of time are expired first, so they do not count).
 
 **A request ends with its turn.** The runner drops its pending requests when the owner presses Stop (`cancel`), when a turn ends (`result`) and when Claude Code withdraws one (`control_cancel_request`, which the runner turns into a `permission_cancelled` line). Holt closes the same requests, as `expired` (`The turn was stopped`, `The turn ended`, `The agent cancelled the request`) and sends the agent nothing, so a card never keeps buttons for a request the agent will no longer hear and a late tap gets `410` with no `approval.decided` or `approval.resumed` row. The agent's next `permission_request` is not credited as the agent going on: `resume_ms` ends at its next tool call, tool result, message or end of turn. Before it records an answer, Holt checks that the runner's input can still be written to.
 
@@ -3039,6 +3242,8 @@ tap it:
 - **Start chat** opens **New chat** with the text filled in, for you to edit and
   send. The item moves to **Done** once the chat has started.
 - **Open in Applier** opens Applier's **Add role** form with the text as the posting.
+  An item that is only a link fills in **From links** instead. Nothing is read or
+  saved until you press the button there.
 - **Keep** holds an item for good. Items left in the Inbox move to **Archived**
   after 30 days; **Back to Inbox** starts the 30 days again. Holt never deletes one
   by itself.
@@ -3104,9 +3309,9 @@ a `.applier-audit.key.<random>` file behind; it is safe to delete.
 
 ### Roles
 
-Add a role with its link and the pasted text of the posting. If the link, the
-text, or the company and title match a role you have, Holt shows it and you
-decide. Change a role's status in its row. The list is in the order of what needs
+**Add role** takes links (**From links**) or the pasted text of a posting (**Paste the
+text**). If the link, the text, or the company and title match a role you have, Holt
+shows it and you decide. Change a role's status in its row. The list is in the order of what needs
 you: roles to review, to prepare or with a dealbreaker first, then the ones Holt is
 preparing, the ones you sent, and the closed ones. A row has a button for its next
 step only; the rest, such as **Prepare again**, is under its **⋯**. **⋯ → Change
@@ -3117,6 +3322,54 @@ cannot be changed later, and neither can a saved version. Roles that were alread
 sent before migration 0026 are in **Applied** and show **Not recorded**. The same
 migration turns the old **Drafting** into **Ready to review** (or **Queued** when
 nothing was drafted) and **Closed** into **Withdrawn**.
+
+### Reading links
+
+Put up to 20 links in **From links**, one on each line. Holt reads three at a time and
+saves the posting as text, because listings disappear. Keep the page open until it has
+gone through them: links it has not started are not saved anywhere.
+
+- Greenhouse, Lever and Ashby links are read through the public job API of the board.
+  The APIs of Lever and Ashby do not name the company, so Holt starts from the short name
+  in the link. Correct it on the role's page.
+- Any other link is opened as a page. Holt runs none of its scripts, so a page that
+  builds its text with JavaScript has nothing to read. It uses the job data that many
+  pages carry for search engines, or else the page's words when they look like a posting.
+- LinkedIn and Handshake show postings to people who are signed in. Holt has no login
+  there and does not ask them. Use [Save to Holt](#save-to-holt).
+
+A link that cannot be read still becomes a role. It says **Needs posting text**, and
+Prepare waits until you paste the text on its page. The reason is shown when you add the
+link, and is not kept.
+
+| Limit   | Value                                                                   |
+| ------- | ----------------------------------------------------------------------- |
+| Address | `https` on its usual port, to a public host; `http` is tried as `https` |
+| Page    | 3 MiB, or 16 MiB for a board's API, after unpacking                     |
+| Time    | 20 seconds for each page, with up to 5 redirects                        |
+| Posting | 64 KiB of text; a longer one is not cut, you paste the part you need    |
+
+Holt never opens an address on this machine, your network or your tailnet: see
+[Reading a link](threat-model.md#reading-a-link). The audit log holds
+`applier.link.read` with the way it was read or the reason it was not, never the link
+or the text.
+
+### Save to Holt
+
+For a posting on LinkedIn or Handshake, use the **Save to Holt** bookmark on your
+laptop. **⋯ → Save from LinkedIn or Handshake**, above the tracker, has it: drag it
+to the bookmarks bar once. On a posting, press it. Holt opens in a new tab with the
+link and the text filled in. Check them and press **Add role**; nothing is saved
+before that. Select a part of the page first to send only that part.
+
+The bookmark holds Holt's address and no key. It puts the text behind the `#` of the
+address it opens, which a browser keeps to itself: it is in no request and no log. Holt
+takes it out of the address bar at once. If you open Holt under another address, make
+the bookmark again there.
+
+It can fail. Some browsers let a site's own security policy stop a bookmark (this has
+been reported for Firefox and Safari), and a browser can block the new tab. Then copy
+the posting and use **Paste the text**. That is also the way on a phone.
 
 ### Prepare
 
@@ -3152,6 +3405,22 @@ takes three requests, and up to two more when a document has to be corrected:
 
 **Chat** on a role's page answers questions about it in the same private way, one
 request per question.
+
+Select text in the posting, or in the PDF of the resume or cover letter, and press
+**Discuss** to ask about that passage. For a document, Holt finds the lines of LaTeX the
+passage comes from and shows them. Ask for a change, and the answer can hold an edit of
+those lines, shown before and after:
+
+- **Accept** saves a new version with those lines changed and compiles its PDF. The old
+  version stays as it was. When it does not compile, nothing is saved. When the compiler is
+  missing or busy, the version is saved without a PDF.
+- **Reject** changes nothing.
+- **Refused** means that the edit would change more than those lines, or the layout. The
+  server checks this when the answer comes in and again when you accept.
+
+If you saved a newer version in between, Holt applies the edit to it as long as these
+lines are still in it, unchanged and once. If not, it says so: highlight them again.
+Lines can only be found in a version with its own PDF; **Compile** makes one.
 
 The chat broker runs each request as one tool-free turn with the agent's existing
 provider login. The text goes to the CLI on standard input only. Nothing is
@@ -3190,7 +3459,8 @@ scripts, including Latin Extended; other scripts print as missing-glyph boxes.
 
 The audit log holds `applier.version.save`, `applier.version.pdf`, `applier.template.save` and
 `applier.template.remove` with the document, its size and the number of pages, never its text
-or file name.
+or file name. An answer to a suggested edit is `applier.suggestion.accept` or
+`applier.suggestion.reject`.
 
 ### LaTeX
 

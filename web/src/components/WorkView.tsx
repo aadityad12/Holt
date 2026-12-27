@@ -246,16 +246,12 @@ export function WorkView({
                 {usage.disclaimer}
               </p>
             ) : null}
-            {byHand ? (
-              <p className="work-notice">
-                You write every post and the PR text. The agent never runs on its own.
-              </p>
-            ) : null}
+            {byHand ? <p className="work-notice">You write every post and the PR text.</p> : null}
             {active && session.unattended_since !== null ? (
               <p className="work-notice" role="status">
                 Nobody has watched this session since{" "}
-                {new Date(session.unattended_since).toLocaleTimeString()}. A {session.mode} session
-                left unwatched is stopped.
+                {new Date(session.unattended_since).toLocaleTimeString()}. It goes on until it is
+                done or you stop it.
               </p>
             ) : null}
             {session.own_banner === null ? null : (
@@ -268,6 +264,8 @@ export function WorkView({
                 type="button"
                 className="btn-secondary"
                 disabled={busy || !active}
+                // An alert's Stop leads here; the owner presses this one.
+                autoFocus={hash === "#stop"}
                 onClick={stop}
               >
                 Stop session

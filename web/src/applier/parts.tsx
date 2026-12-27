@@ -210,6 +210,7 @@ export function hasRoleNotes(role: ApplierApplicationSummary, actions: RoleActio
   const run = role.latest_run;
   const checks = Object.values(run?.check ?? {});
   return (
+    role.needs_posting ||
     actions.error !== "" ||
     actions.pending !== undefined ||
     (run !== null && run.state !== "completed") ||
@@ -230,6 +231,11 @@ export function RoleNotes({
   return (
     <div className="applier-notes">
       <SentForm key={actions.pending} role={role} actions={actions} />
+      {role.needs_posting && (
+        <p className="applier-verdict" data-verdict="unclear">
+          <strong>Needs posting text.</strong> Holt could not read it from the link.
+        </p>
+      )}
       {isActive(run) && (
         <p role="status">
           {run?.state === "queued"
@@ -299,7 +305,7 @@ export function PrepareButton({
       </button>
     );
   }
-  if (role.status === "dealbreaker") return null;
+  if (role.status === "dealbreaker" || role.needs_posting) return null;
   const again = role.latest_version !== null;
   return (
     <button

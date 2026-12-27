@@ -513,9 +513,11 @@ def extract_from_fd(
             continue
         has_usage = b"usage" in line_bytes
         has_token_count = b"token_count" in line_bytes
+        has_gemini = b'"gemini"' in line_bytes
         if (
             not has_usage
             and not has_token_count
+            and not has_gemini
             and b"turn_context" not in line_bytes
             and b"session_meta" not in line_bytes
         ):
@@ -525,13 +527,13 @@ def extract_from_fd(
             text = line_bytes.decode("utf-8")
             obj = _json_loads_strict(text)
         except Exception:
-            if has_usage or has_token_count:
+            if has_usage or has_token_count or has_gemini:
                 skipped_unparsed += 1
             continue
 
         try:
             if not isinstance(obj, dict):
-                if has_usage or has_token_count:
+                if has_usage or has_token_count or has_gemini:
                     skipped_unknown_shape += 1
                 continue
 
@@ -550,12 +552,53 @@ def extract_from_fd(
                     model = _sanitize_model(raw_model)
                 continue
 
+            is_gemini = obj.get("provider") == "gemini"
             is_codex = top_type == "event_msg" and isinstance(payload, dict) and payload.get("type") == "token_count"
             new_codex_prev = codex_prev
             new_limits = []
             skipped_limits = 0
             unknown = False
-            if is_codex:
+            if is_gemini:
+                ts = _parse_ts_ms(obj.get("ts"))
+                inp = _optional_token(obj, "input_tokens", 0)
+                cr = _optional_token(obj, "cache_read_tokens", 0)
+                out_tok = _optional_token(obj, "output_tokens", 0)
+                reas = _optional_token(obj, "reasoning_tokens", 0)
+                ws = _optional_token(obj, "web_search_requests", 0)
+                if ts is None or None in (inp, cr, out_tok, reas, ws):
+                    skipped_unknown_shape += 1
+                    continue
+                if min_ts_ms is not None and ts < min_ts_ms:
+                    continue
+                if inp + cr + out_tok + reas + ws == 0:
+                    continue
+                raw_dedupe = obj.get("dedupe_id")
+                if not isinstance(raw_dedupe, str) or not raw_dedupe:
+                    skipped_unknown_shape += 1
+                    continue
+                raw_sid = obj.get("native_session_id")
+                native_sid = (
+                    _sanitize_id(raw_sid, 100)
+                    if isinstance(raw_sid, str) and raw_sid
+                    else _sanitize_id(fallback_session_id, 100)
+                )
+                rec = _build_record(
+                    ts=ts,
+                    provider="gemini",
+                    model=_sanitize_model(obj.get("model")),
+                    native_session_id=native_sid,
+                    dedupe_id=_sanitize_id(raw_dedupe, 200),
+                    service_tier=_sanitize_tier(obj.get("service_tier")),
+                    input_tokens=inp,
+                    cache_read_tokens=cr,
+                    cache_write_5m_tokens=0,
+                    cache_write_1h_tokens=0,
+                    output_tokens=out_tok,
+                    reasoning_tokens=reas,
+                    web_search_requests=ws,
+                    cache_split_assumed=False,
+                )
+            elif is_codex:
                 ts = _parse_ts_ms(obj.get("timestamp"))
                 if ts is not None and (min_ts_ms is None or ts >= min_ts_ms):
                     new_limits, skipped_limits = _codex_limit_records(payload, ts)
@@ -575,7 +618,7 @@ def extract_from_fd(
                 if rec is None or (min_ts_ms is not None and rec["ts"] < min_ts_ms):
                     continue
 
-            existing = None if is_codex else claude_by_id.get(rec["dedupe_id"])
+            existing = None if (is_codex or is_gemini) else claude_by_id.get(rec["dedupe_id"])
             if existing is not None and not _claude_rec_supersedes(rec, existing):
                 continue
             added_count = len(new_limits) + int(rec is not None and existing is None)
@@ -597,7 +640,7 @@ def extract_from_fd(
 
             codex_prev = new_codex_prev
             if rec is not None:
-                if is_codex:
+                if is_codex or is_gemini:
                     codex_records.append(rec)
                 else:
                     claude_by_id[rec["dedupe_id"]] = rec
@@ -1010,6 +1053,21 @@ def _nonneg_int(value: object, default: int = 0) -> int:
     return value
 
 
+def _find_gemini_files(
+    id8: str, gemini_dir: str
+) -> list[tuple[str, int, os.stat_result]]:
+    results: list[tuple[str, int, os.stat_result]] = []
+    name = f"holt-{id8}.jsonl"
+    with _held_dir_safe(gemini_dir) as root_fd:
+        if root_fd is None:
+            return results
+        opened = _open_regular_owned(root_fd, name)
+        if opened is not None:
+            fd, info = opened
+            results.append((f"gemini:{name}", fd, info))
+    return results
+
+
 def read_session_usage(
     id8: str,
     cursor: str,
@@ -1019,9 +1077,10 @@ def read_session_usage(
     claude_dir: str | None = None,
     hook_dir: str | None = None,
     codex_dir: str | None = None,
+    gemini_dir: str | None = None,
     now: float | None = None,
 ) -> dict[str, Any]:
-    """Read newly appended Claude Code and Codex usage records for `holt-<id8>`."""
+    """Read newly appended Claude Code, Codex and Gemini usage records for `holt-<id8>`."""
     if not TRANSCRIPT_ID_RE.fullmatch(id8):
         raise ValueError("bad session id")
     if not isinstance(cursor, str):
@@ -1059,11 +1118,13 @@ def read_session_usage(
         resolved_claude = claude_dir or os.path.join(home_dir, ".claude", "projects")
         resolved_hook = hook_dir or os.path.join(home_dir, ".claude", "holt-sessions")
         resolved_codex = codex_dir or os.path.join(home_dir, ".codex", "sessions")
+        resolved_gemini = gemini_dir or os.path.join(home_dir, ".gemini", "holt-usage")
 
         if meta.get("provider") == "arena":
             arena = os.path.join(ARENA_LOGS, f"holt-{id8}")
             resolved_claude = os.path.join(arena, "projects")
             resolved_codex = os.path.join(arena, "sessions")
+            resolved_gemini = os.path.join(arena, "holt-usage")
             # Arena's project path is local to its sandbox; no terminal hint applies.
             resolved_hook = ""
 
@@ -1083,6 +1144,8 @@ def read_session_usage(
             id8, session_dir, started_at, resolved_claude, resolved_hook
         )
         codex_files = _find_codex_files(session_dir, started_at, resolved_codex)
+        gemini_files = _find_gemini_files(id8, resolved_gemini)
+        all_files = [*claude_files, *codex_files, *gemini_files]
 
         all_records: list[dict[str, Any]] = []
         all_limits: list[dict[str, Any]] = []
@@ -1096,7 +1159,7 @@ def read_session_usage(
         remaining_bytes = MAX_RESPONSE_BYTES - RESPONSE_OVERHEAD_BYTES
 
         try:
-            for rel_key, fd, info in [*claude_files, *codex_files]:
+            for rel_key, fd, info in all_files:
                 if remaining_records <= 0 or remaining_bytes <= 0:
                     break
                 is_codex = rel_key.startswith("codex:")
@@ -1152,7 +1215,7 @@ def read_session_usage(
                 if out["truncated"]:
                     break
         finally:
-            for _, fd, _ in [*claude_files, *codex_files]:
+            for _, fd, _ in all_files:
                 os.close(fd)
 
         next_seq = prev_seq + 1

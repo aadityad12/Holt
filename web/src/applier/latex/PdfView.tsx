@@ -1,5 +1,8 @@
+import type { ApplierLinesRequest } from "@holt/shared";
 import { useEffect, useRef, useState } from "react";
-import { openPdf, type PDFDocumentProxy } from "./pdf.js";
+import { HighlightBar, useHighlight } from "../highlight.js";
+import { passageOf, placeText } from "./passage.js";
+import { layText, openPdf, type PDFDocumentProxy } from "./pdf.js";
 
 /** Pages drawn at most. A resume has one; this is for a document that went wrong. */
 const MAX_PAGES = 20;
@@ -13,12 +16,22 @@ const MAX_PIXELS = 12_000_000;
  * Shows a PDF by drawing its pages. The browser's own viewer is not used: a phone browser has
  * none inside a page, and Holt's Content-Security-Policy allows no frame, object or embed.
  */
-export function PdfView({ data, label }: { data: Uint8Array; label: string }) {
+export function PdfView({
+  data,
+  label,
+  onDiscuss,
+}: {
+  data: Uint8Array;
+  label: string;
+  /** Takes a passage the reader highlighted. Without it, highlighting only copies. */
+  onDiscuss?: ((passage: ApplierLinesRequest) => void) | undefined;
+}) {
   const [opened, setOpened] = useState<PDFDocumentProxy>();
   const [failed, setFailed] = useState(false);
   const [zoom, setZoom] = useState(0);
   const [width, setWidth] = useState(0);
   const frame = useRef<HTMLDivElement>(null);
+  const [passage, letGo] = useHighlight(frame, passageOf);
 
   /** Frees the PDF that is on screen. */
   const closeShown = useRef<() => void>(undefined);
@@ -122,6 +135,15 @@ export function PdfView({ data, label }: { data: Uint8Array; label: string }) {
             />
           ))}
       </div>
+      {onDiscuss !== undefined && passage !== undefined && (
+        <HighlightBar
+          text={passage.text}
+          onDiscuss={() => {
+            letGo();
+            onDiscuss(passage);
+          }}
+        />
+      )}
       {opened !== undefined && opened.numPages > MAX_PAGES && (
         <p>Only the first {MAX_PAGES} pages are shown. The download has all of them.</p>
       )}
@@ -141,7 +163,7 @@ function Page({
   label: string;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const [text, setText] = useState("");
+  const text = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -172,12 +194,12 @@ function Page({
       target.getContext("2d")?.drawImage(aside, 0, 0);
       target.dataset["drawn"] = "true";
       const content = await page.getTextContent();
-      if (!active) return;
-      setText(
-        content.items
-          .map((item) => ("str" in item ? item.str + (item.hasEOL ? "\n" : "") : ""))
-          .join(""),
-      );
+      const layer = text.current;
+      if (!active || layer === null) return;
+      layer.replaceChildren();
+      const shown = page.getViewport({ scale: cssScale });
+      layer.style.setProperty("--total-scale-factor", String(cssScale));
+      placeText(await layText(content, layer, shown), content, number, page.view);
     };
     // A page fails when it is replaced or taken away while it is drawn.
     draw().catch(() => undefined);
@@ -190,8 +212,8 @@ function Page({
   return (
     <div className="latex-page" style={{ width }}>
       <canvas ref={canvas} role="img" aria-label={label} />
-      {/* What is in the picture, for a screen reader. */}
-      <div className="visually-hidden">{text}</div>
+      {/* The words of the picture, over it: to highlight them, and for a screen reader. */}
+      <div className="latex-text-layer" ref={text} />
     </div>
   );
 }

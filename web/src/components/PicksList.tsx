@@ -18,7 +18,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   checkActionText,
@@ -58,6 +58,7 @@ import {
   unavailableProviderNote,
   waitingForGithubLabel,
   workButtonLabel,
+  type PickGroup,
   type PickGroupId,
 } from "../pick-helpers.js";
 import { OPENED, usePhone, useReturn } from "../phone.js";
@@ -70,10 +71,20 @@ import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
 import { ScoutNotConnected } from "./ScoutNotConnected.js";
+import { isIdle } from "./session-status.js";
 import { needsOwner } from "./SessionRow.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
+/** Picks still to be decided on, or the ones that are being worked on. */
+export type PickStage = "find" | "work";
+
+export const STAGE_PATHS: Readonly<Record<PickStage, string>> = {
+  find: "/picks",
+  work: "/picks/work",
+};
+
 export interface PicksListProps {
+  stage: PickStage;
   scout: ScoutSummaryResponse;
   pending: readonly PendingActionDto[];
   sessions: SessionsResponse | null;
@@ -316,7 +327,10 @@ function PickCard({
       ? undefined
       : pickChatProvider(mode, sessions.providers, chatProviderName);
 
-  const buttonsLocked = pendingState?.kind === "running" || busy || activeSession !== undefined;
+  const buttonsLocked =
+    pendingState?.kind === "running" ||
+    busy ||
+    (activeSession !== undefined && !isIdle(activeSession));
   const showLater = actionAllowed("later", enabledActions) && canLaterOrSkip(status);
   const showSkip = actionAllowed("skip", enabledActions) && canLaterOrSkip(status);
   const showWork = activeSession === undefined && canStartWork(status, mode, enabledActions);
@@ -883,9 +897,11 @@ function PickCard({
       : pendingState?.kind === "running"
         ? { kind: "warn", text: waitingForGithubLabel(pendingState.action) }
         : activeSession !== undefined
-          ? needsOwner(activeSession.status)
+          ? needsOwner(activeSession)
             ? { kind: "warn", text: "The agent is waiting for you" }
-            : { kind: "ok", text: "The agent is on it" }
+            : isIdle(activeSession)
+              ? { kind: "ok", text: "The agent is done for now" }
+              : { kind: "ok", text: "The agent is on it" }
           : known !== undefined && (known.state === "taken" || known.state === "maybe")
             ? { kind: known.state === "taken" ? "error" : "warn", text: known.reason }
             : undefined;
@@ -946,6 +962,7 @@ function PickCard({
 }
 
 export function PicksList({
+  stage,
   scout,
   pending,
   sessions,
@@ -970,9 +987,25 @@ export function PicksList({
   const backToList = useReturn({ hash: "" });
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const hasData = scout.generated_at !== null;
+  const known = sessions?.sessions;
+  const stages = useMemo(() => {
+    const all = collectPickGroups(scout.inbox);
+    const inWork = (group: PickGroup, item: InboxItem): boolean =>
+      group.id === "pairing" ||
+      (known !== undefined && activeSessionForKey(item.key, item.slug, known) !== undefined);
+    const only = (work: boolean) =>
+      all
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) => inWork(group, item) === work),
+        }))
+        .filter((group) => group.items.length > 0);
+    return { find: only(false), work: only(true) };
+  }, [scout.inbox, known]);
   const { groups, taken } = useMemo(
-    () => splitTaken(collectPickGroups(scout.inbox), availability),
-    [scout.inbox, availability],
+    () =>
+      stage === "find" ? splitTaken(stages.find, availability) : { groups: stages.work, taken: [] },
+    [stage, stages, availability],
   );
   const sections = [
     ...groups,
@@ -983,9 +1016,12 @@ export function PicksList({
   // The address names the pick that is read, so that coming back from its chat finds it again.
   // On a phone it is a page of its own, and the back gesture leads to the list.
   const ids = sections.flatMap((section) => section.items.map(pickId));
-  const chosen =
-    ids.find((id) => id !== "" && hash === `#${encodeURIComponent(id)}`) ??
-    (phone ? undefined : ids[0]);
+  const named = (id: string): boolean => id !== "" && hash === `#${encodeURIComponent(id)}`;
+  const chosen = ids.find(named) ?? (phone ? undefined : ids[0]);
+  // A pick that moved on since its address was kept is found on the other list.
+  const other = stage === "find" ? "work" : "find";
+  const moved =
+    !ids.some(named) && stages[other].some(({ items }) => items.map(pickId).some(named));
   useEffect(() => {
     if (pane !== null) pane.scrollTop = 0;
   }, [pane, chosen]);
@@ -1006,13 +1042,18 @@ export function PicksList({
           effort: firstChatProvider.default_effort,
         });
 
+  if (moved) return <Navigate replace to={`${STAGE_PATHS[other]}${hash}`} />;
+
   if (scout.not_connected !== undefined && sections.length === 0) {
     return <ScoutNotConnected {...scout.not_connected} />;
   }
 
   if (sections.length === 0) {
-    let emptyTitle = "No picks right now";
-    let emptyLead = "Issues that Scout finds for you show up here.";
+    let emptyTitle = stage === "find" ? "No picks right now" : "Nothing in the works";
+    let emptyLead =
+      stage === "find"
+        ? "Issues that Scout finds for you show up here."
+        : "A pick moves here once you start to work on it.";
     if (!hasData) {
       if (scout.sync.last_error !== null) {
         emptyTitle = "Scout sync failed";

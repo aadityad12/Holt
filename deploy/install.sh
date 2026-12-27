@@ -459,7 +459,7 @@ next_steps() {
     echo "  $((n++)). Log in to Tailscale: sudo tailscale up --operator=holt, then run this again"
   fi
   echo "  $((n++)). Put Holt on your tailnet: sudo tailscale serve --bg --https=443 unix:$WEB_SOCKET"
-  echo "  $((n++)). Log the agents in: sudo -u agent -i, run claude and codex once each, then exit"
+  echo "  $((n++)). Log the agents in: sudo -u agent -i, run claude, codex and agy once each, then exit"
   echo "  $((n++)). Sign this browser in: sudo -u holt holt-admin pair, then open $origin/pair"
   echo "  $((n++)). Check the walls between the users: $APP_DIR/deploy/verify-boundary.sh"
 }

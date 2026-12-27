@@ -3,7 +3,6 @@
  * only there, and its name and removal.
  */
 import {
-  isActiveSessionStatus,
   PROJECT_NAME_LIMIT,
   type ProjectCopyDto,
   type ProjectDto,
@@ -24,7 +23,7 @@ import { canonicalItemKey, sessionWorkPath } from "../pick-helpers.js";
 import { useProjects } from "../use-projects.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
-import { activeSessionsFirstWaiting } from "./SessionRow.js";
+import { activeSessionsFirstWaiting, isUnderWay } from "./SessionRow.js";
 import { SessionRows } from "./WorkSessionsList.js";
 
 const ENDED_LIMIT = 10;
@@ -308,7 +307,7 @@ export function ProjectPage({
 
   const own = (sessions?.sessions ?? []).filter((session) => session.project?.id === projectId);
   const active = activeSessionsFirstWaiting(own);
-  const allEnded = own.filter((session) => !isActiveSessionStatus(session.status));
+  const allEnded = own.filter((session) => !isUnderWay(session));
   const ended = allEnded.slice(0, ENDED_LIMIT);
 
   const loadCopies = useCallback(

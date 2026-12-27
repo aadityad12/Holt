@@ -33,6 +33,7 @@ async function withChat(
       db: s.h.db,
       launcher: chat,
       audit,
+      now: s.now,
       sessions: {
         get: (id) => chatManager?.get(id),
         attachViewer: (id, viewer) => chatManager!.attachViewer(id, viewer),
@@ -41,7 +42,8 @@ async function withChat(
         },
       },
     });
-    const chatManager = s.restart({ chat: service });
+    const work = { list: () => [], visible: () => [], current: () => true, stop: vi.fn() };
+    const chatManager = s.restart({ chat: service, work });
     await test({ ...s, chat, service, chatManager });
   }, options);
 }
@@ -97,14 +99,11 @@ describe("a chat session under the mode rules", () => {
       expect(sink.texts("replay")).toHaveLength(1);
       if (opened.ok) opened.viewer.leave();
       expect(s.chatManager.get(session.id)?.unattended_since).not.toBeNull();
-      // Left alone for thirty minutes, it is stopped, and so is its runner.
+      // Its opening turn goes on: it is not stopped for being left alone.
       s.h.advance(31 * 60_000);
       await s.chatManager.tick();
-      expect(s.chatManager.get(session.id)).toMatchObject({
-        status: "ended",
-        end_reason: "unattended",
-      });
-      expect(s.chat.last.stopped).toBe(true);
+      expect(s.chatManager.get(session.id)?.status).toBe("running");
+      expect(s.chat.last.stopped).toBe(false);
     });
   });
 
@@ -249,6 +248,11 @@ it("returns 502 when the chat CLI cannot start", async () => {
         },
         async stop() {},
         status: (name) => ({ name, state: "missing", exit_code: null }),
+        working: () => false,
+        pause: () => undefined,
+        keepWorking: () => undefined,
+        resume: () => undefined,
+        rest: () => undefined,
       },
     },
   );
@@ -260,7 +264,7 @@ describe("continuing a chat that ended", () => {
   const send = (s: ChatSetup, id: string, text: string) =>
     s.service.sendMessageWithAttachments(id, text, [], OWNER);
 
-  /** A `pair` chat with one turn behind it, stopped because nobody watched it. */
+  /** A `pair` chat with one turn behind it that rests, because nobody watched it. */
   async function leftAlone(s: ChatSetup, conversation?: string) {
     s.addItem(KEY, { mode: "pair" });
     const { id } = await start(s);
@@ -272,7 +276,7 @@ describe("continuing a chat that ended", () => {
     if (opened.ok) opened.viewer.leave();
     s.h.advance(31 * 60_000);
     await s.chatManager.tick();
-    expect(s.chatManager.get(id)).toMatchObject({ end_reason: "unattended", can_continue: true });
+    expect(s.chatManager.get(id)).toMatchObject({ end_reason: "idle", can_continue: true });
     return id;
   }
 
@@ -294,10 +298,11 @@ describe("continuing a chat that ended", () => {
       expect(sent[0]).toContain("The bug is in least.cpp.");
       expect(sent[0]).toMatch(/go on$/);
       expect(s.rows("session.continue")).toHaveLength(1);
-      // Still a pair chat: left alone again, it stops again.
+      // Left alone again when its turn is done, it rests again.
+      s.chat.last.say({ type: "result", duration: 1, turns: 1 });
       s.h.advance(31 * 60_000);
       await s.chatManager.tick();
-      expect(s.chatManager.get(id)?.end_reason).toBe("unattended");
+      expect(s.chatManager.get(id)?.end_reason).toBe("idle");
     });
   });
 

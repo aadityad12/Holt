@@ -127,14 +127,16 @@ export interface NavSession {
   title: string;
   /** `waiting`: the agent does nothing more until the owner answers. */
   state: "waiting" | "active" | "ended";
+  /** Holt paused its work, which waits for the owner's word. */
+  paused?: boolean;
   /** True when the chat has a command running in the background. */
   runningWork?: boolean;
 }
 
 /** What goes on in a chat, in words. */
-function stateOf({ state, runningWork }: NavSession): string {
+function stateOf({ state, paused, runningWork }: NavSession): string {
   return [
-    state === "waiting" ? "waiting for you" : "",
+    paused === true ? "paused" : state === "waiting" ? "waiting for you" : "",
     runningWork === true ? "command running" : state === "active" ? "running" : "",
   ]
     .filter(Boolean)
@@ -166,6 +168,11 @@ function ChatLink({
         <span className="nav-session-dot" aria-hidden="true" />
       )}
       <span className="nav-session-title">{session.title}</span>
+      {session.paused === true && !stateShown ? (
+        <span className="nav-session-mark" aria-hidden="true">
+          Paused
+        </span>
+      ) : null}
       {state === "" ? null : (
         <span className={stateShown ? "nav-session-state" : "visually-hidden"}>
           {stateShown ? state : `, ${state}`}

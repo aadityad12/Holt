@@ -115,6 +115,7 @@ export {
   sessionModeSchema,
   sessionProviderSchema,
   sessionResponseSchema,
+  continueSessionRequestSchema,
   sessionSchema,
   sessionsResponseSchema,
   sessionStatusSchema,
@@ -126,6 +127,7 @@ export {
   type CleanupResponse,
   type HistoryEntryDto,
   type HistoryResponse,
+  type PauseReason,
   type ProjectModeResult,
   type SessionDto,
   type SessionKind,
@@ -236,6 +238,7 @@ export {
 } from "./events.js";
 export * from "./attachments.js";
 export * from "./projects.js";
+export * from "./pulls.js";
 export * from "./permissions.js";
 
 export {
@@ -289,6 +292,8 @@ export {
   LIMIT_WINDOW_MINUTES,
   LIMIT_WINDOW_NAMES,
   limitAlertRequestSchema,
+  UNATTENDED_DEFAULTS,
+  unattendedSettingsSchema,
   limitMutationResponseSchema,
   limitPlanRequestSchema,
   limitsResponseSchema,
@@ -305,6 +310,7 @@ export {
   type LimitWindow,
   type LimitWindowView,
   type ManualLimitRequest,
+  type UnattendedSettings,
 } from "./limits.js";
 
 export * from "./applier.js";

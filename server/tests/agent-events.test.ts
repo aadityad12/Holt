@@ -800,65 +800,6 @@ describe("the token stays out of every record", () => {
   });
 });
 
-describe("the unattended warning", () => {
-  it("is given once, five minutes before the stop, and again after a viewer came back", async () => {
-    const warnings: string[] = [];
-    await withSessions(async (s) => {
-      const manager = s.restart({
-        onUnattendedWarning: (session) => {
-          warnings.push(session.id);
-        },
-      });
-      s.addItem(KEY, { mode: "pair" });
-      const started = await manager.start({ key: KEY, provider: "claude" }, { actor: "owner" });
-      if (!started.ok) throw new Error(started.error);
-      const id = started.session.id;
-      await manager.attachViewer(id, "v1");
-      manager.detachViewer(id, "v1");
-      // 30 minutes to the stop: the warning is due at 25.
-      s.h.advance(24 * 60_000);
-      await manager.tick();
-      expect(warnings).toEqual([]);
-      s.h.advance(2 * 60_000);
-      await manager.tick();
-      await manager.tick();
-      expect(warnings).toEqual([id]);
-      // Somebody looks, and leaves again: a new period, a new warning.
-      await manager.attachViewer(id, "v2");
-      manager.detachViewer(id, "v2");
-      s.h.advance(26 * 60_000);
-      await manager.tick();
-      expect(warnings).toEqual([id, id]);
-      s.h.advance(5 * 60_000);
-      await manager.tick();
-      expect(manager.get(id)?.status).toBe("ended");
-      expect(warnings).toHaveLength(2);
-    });
-  });
-
-  it("is not given when the limit is five minutes or less", async () => {
-    const warnings: string[] = [];
-    await withSessions(
-      async (s) => {
-        const manager = s.restart({
-          onUnattendedWarning: (session) => {
-            warnings.push(session.id);
-          },
-        });
-        s.addItem(KEY, { mode: "pair" });
-        const started = await manager.start({ key: KEY, provider: "claude" }, { actor: "owner" });
-        if (!started.ok) throw new Error(started.error);
-        await manager.attachViewer(started.session.id, "v1");
-        manager.detachViewer(started.session.id, "v1");
-        s.h.advance(4 * 60_000);
-        await manager.tick();
-        expect(warnings).toEqual([]);
-      },
-      { sessions: { pair_unattended_stop_minutes: 5 } },
-    );
-  });
-});
-
 describe("real session exit notification", () => {
   it("sends Session finished when a session genuinely exits with no viewer, and nothing when watched or stopped", async () => {
     const sent: string[] = [];

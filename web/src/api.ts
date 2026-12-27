@@ -35,6 +35,10 @@ import {
   projectResponseSchema,
   projectsResponseSchema,
   publishPreviewSchema,
+  pullDetailResponseSchema,
+  pullKeyParts,
+  pullResponseSchema,
+  pullsResponseSchema,
   publishResponseSchema,
   publishTextResponseSchema,
   runAgainResponseSchema,
@@ -96,6 +100,9 @@ import {
   type ProjectDto,
   type RemoveProjectRequest,
   type PublishPreview,
+  type PullDetailResponse,
+  type PullDto,
+  type PullsResponse,
   type PublishResponse,
   type PublishTextResponse,
   type RunAgainResponse,
@@ -111,6 +118,7 @@ import {
   type TranscriptResponse,
   type UploadAttachmentResponse,
   type UsageByKeyResponse,
+  type UnattendedSettings,
   type UsageDevicesResponse,
   type UsageResponse,
   type UsageSessionResponse,
@@ -376,14 +384,18 @@ export async function postCleanup(
   });
 }
 
-/** Starts the agent of a chat that ended again, in the same folder. */
+/**
+ * Continues a chat that is paused, or whose agent has ended, in the same folder. `goOn`: the
+ * agent also finishes the turn that was cut short.
+ */
 export async function postContinueSession(
   id: string,
+  goOn: boolean,
   options: FetchStatusOptions = {},
 ): Promise<SessionResponse> {
   return apiRequest(`/api/sessions/${id}/continue`, {
     method: "POST",
-    json: {},
+    json: goOn ? { go_on: true } : {},
     schema: sessionResponseSchema,
     ...options,
   });
@@ -813,7 +825,8 @@ export async function saveLimit(
 export type LimitChange =
   | { path: "snapshots"; input: ManualLimitRequest }
   | { path: "plan"; input: LimitPlanRequest }
-  | { path: "alerts"; input: LimitAlertRequest };
+  | { path: "alerts"; input: LimitAlertRequest }
+  | { path: "unattended"; input: UnattendedSettings };
 
 /** A setup recipe as it is created or saved: what the owner writes, without what the server adds. */
 export type ArenaRecipeInput = Omit<
@@ -952,6 +965,50 @@ export function postInboxItem(
     method: "POST",
     json: body,
     schema: inboxEntryResponseSchema,
+    ...options,
+  });
+}
+
+export function fetchPulls(options: FetchStatusOptions = {}): Promise<PullsResponse> {
+  return apiRequest("/api/scout/pulls", { schema: pullsResponseSchema, ...options });
+}
+
+export function fetchPull(
+  key: string,
+  options: FetchStatusOptions = {},
+): Promise<PullDetailResponse> {
+  const parts = pullKeyParts(key);
+  if (parts === undefined) return Promise.reject(new Error("Not a pull request."));
+  return apiRequest(`/api/scout/pulls/${parts.repo}/${parts.number}`, {
+    schema: pullDetailResponseSchema,
+    ...options,
+  });
+}
+
+/** Everything the owner does to a followed pull request, except to stop following it. */
+export async function postPull(
+  action: "" | "/check" | "/settle" | "/chats",
+  json: object,
+  options: FetchStatusOptions = {},
+): Promise<PullDto> {
+  return (
+    await apiRequest(`/api/scout/pulls${action}`, {
+      method: "POST",
+      json,
+      schema: pullResponseSchema,
+      ...options,
+    })
+  ).pull;
+}
+
+export async function postPullUnfollow(
+  key: string,
+  options: FetchStatusOptions = {},
+): Promise<void> {
+  await apiRequest("/api/scout/pulls/unfollow", {
+    method: "POST",
+    json: { key },
+    schema: z.object({ ok: z.literal(true) }),
     ...options,
   });
 }

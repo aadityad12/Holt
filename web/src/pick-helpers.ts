@@ -11,6 +11,7 @@ import {
   type SessionProviderDto,
   type SessionsResponse,
 } from "@holt/shared";
+import { isIdle } from "./components/session-status.js";
 import { classifyHref } from "./components/SafeMarkdown.js";
 
 export const PICK_GROUP_IDS = ["ready", "pairing", "briefings", "snoozed"] as const;
@@ -142,7 +143,7 @@ export function snoozedUntilLabel(raw: string): string {
 
 export function modeSessionNote(mode: SessionMode): string | undefined {
   if (mode === "pair") {
-    return "You write every post; the agent never runs on its own.";
+    return "You write every post. The agent starts when you open its chat.";
   }
   if (mode === "own") {
     return "This project bans AI-written code, so the agent does not write code.";
@@ -284,6 +285,7 @@ export function headlinesByKey(
   );
 }
 
+/** The session of an item to go on with: an active one, else a chat that is paused or idle. */
 export function activeSessionForKey(
   key: string,
   slug: string,
@@ -291,18 +293,15 @@ export function activeSessionForKey(
 ): SessionDto | undefined {
   const targetKey = key === "" ? "" : canonicalItemKey(key);
   const targetSlug = slug.toLowerCase();
-  for (const session of sessions) {
-    if (!isActiveSessionStatus(session.status)) {
-      continue;
-    }
-    if (
+  const ofItem = sessions.filter(
+    (session) =>
       (targetKey !== "" && session.key !== null && canonicalItemKey(session.key) === targetKey) ||
-      (targetSlug !== "" && session.slug?.toLowerCase() === targetSlug)
-    ) {
-      return session;
-    }
-  }
-  return undefined;
+      (targetSlug !== "" && session.slug?.toLowerCase() === targetSlug),
+  );
+  return (
+    ofItem.find((session) => isActiveSessionStatus(session.status)) ??
+    ofItem.find((session) => session.paused != null || isIdle(session))
+  );
 }
 
 export function providerSupportsMode(provider: SessionProviderDto, mode: SessionMode): boolean {

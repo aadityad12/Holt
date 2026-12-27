@@ -861,6 +861,17 @@ export class ChatAttachmentService {
     return rows.map(toStoredRecord);
   }
 
+  /** Stored attachments of a session, by id, for a message that waited while its chat was off. */
+  storedOf(sessionId: string, ids: readonly string[]): StoredAttachmentRecord[] {
+    const find = this.options.db.prepare(
+      "SELECT * FROM chat_attachments WHERE id = ? AND session_id = ? AND status = 'stored'",
+    );
+    return ids.flatMap((id) => {
+      const row = find.get(id, sessionId) as AttachmentRow | undefined;
+      return row === undefined ? [] : [toStoredRecord(row)];
+    });
+  }
+
   /** Resolves the agent-side absolute path of a stored attachment for mid-chat provider handoff. */
   storedPathOf(sessionId: string, attachmentId: string): string | undefined {
     if (!isSessionId(sessionId) || !isAttachmentId(attachmentId)) return undefined;

@@ -18,6 +18,10 @@ export const APPLIER_FACT_CHARS = 300;
 export const APPLIER_QUESTION_CHARS = 4000;
 /** How many roles are prepared at the same time. */
 export const APPLIER_PARALLEL = 2;
+/** How many links the page takes at once, and how many Holt reads at the same time. */
+export const APPLIER_LINKS = 20;
+export const APPLIER_LINKS_PARALLEL = 3;
+export const APPLIER_SELECTION_CHARS = 4000;
 export const applierDocumentNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,79}\.md$/);
 export const applierIdSchema = z.string().uuid();
 const isNotBlank = (text: string) => text.trim() !== "";
@@ -111,6 +115,23 @@ export const applierCreateSchema = z.strictObject({
   /** The owner saw the role this looks like and adds it all the same. */
   allow_duplicate: z.boolean().default(false),
 });
+/** One link to read. A link that cannot be read is added too, without the posting's text. */
+export const applierLinkSchema = z.strictObject({
+  link: link.refine((value) => value !== null),
+  date,
+  allow_duplicate: z.boolean().default(false),
+});
+/**
+ * Why a link gave no text. `sign_in`: the site shows postings to its members only. `refused`:
+ * not a public https address. `no_text`: the page came, without a posting Holt could find.
+ */
+export const applierLinkProblemSchema = z.enum([
+  "sign_in",
+  "refused",
+  "unreachable",
+  "no_text",
+  "too_large",
+]);
 export const applierDuplicateSchema = z.object({
   error: z.literal("duplicate"),
   duplicate: z.object({
@@ -175,11 +196,42 @@ export const applierPrepareAllSchema = z.strictObject({
   ids: z.array(applierIdSchema).min(1).max(200),
 });
 export const applierStopSchema = z.strictObject({ kind: z.enum(["prepare", "question"]) });
-/** Without `text`, the last question is asked again. */
+const lineNumber = z.number().int().positive();
+/** What the owner highlighted: whole lines of one saved document, or words of the posting. */
+export const applierSelectionSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("document"),
+    version: z.number().int().positive(),
+    part: applierPartSchema,
+    start: lineNumber,
+    end: lineNumber,
+    /** The words that were highlighted, as the PDF has them. */
+    text: z.string().trim().min(1).max(APPLIER_SELECTION_CHARS),
+  }),
+  z.strictObject({
+    kind: z.literal("posting"),
+    text: z.string().trim().min(1).max(APPLIER_SELECTION_CHARS),
+  }),
+]);
+/** Without `text`, the last question is asked again, about what it was about. */
 export const applierQuestionSchema = z.strictObject({
   choice: chatModelChoiceSchema,
   text: z.string().trim().min(1).max(APPLIER_QUESTION_CHARS).optional(),
+  selection: applierSelectionSchema.optional(),
 });
+/** A place in a PDF: the page from 1, and points from its top left to a line of text. */
+const pdfPlaceSchema = z.strictObject({
+  page: z.number().int().min(1).max(100),
+  x: z.number().min(-10_000).max(10_000),
+  y: z.number().min(-10_000).max(10_000),
+});
+/** Which lines of the LaTeX a highlighted passage of the PDF comes from. */
+export const applierLinesRequestSchema = z.strictObject({
+  from: pdfPlaceSchema,
+  to: pdfPlaceSchema,
+  text: z.string().trim().min(1).max(APPLIER_SELECTION_CHARS),
+});
+export const applierLinesSchema = z.object({ start: lineNumber, end: lineNumber });
 
 /** Why a run did not complete. Never carries provider output or document text. */
 export const applierRunReasonSchema = z.enum([
@@ -285,6 +337,8 @@ export const applierApplicationSummarySchema = z.object({
     .nullable(),
   latest_version: z.number().int().nullable(),
   latest_run: applierRunSchema.nullable(),
+  /** Holt could not read its link, so it waits for the owner to paste the posting. */
+  needs_posting: z.boolean(),
 });
 export const applierIndexSchema = z.object({
   applications: z.array(applierApplicationSummarySchema),
@@ -336,18 +390,42 @@ export const applierVersionSchema = applierDraftSchema.extend({
   missing_documents: z.array(z.string()),
   flags: z.array(applierClaimFlagSchema),
 });
+/** An edit of the highlighted lines, and of no others. It becomes a version when accepted. */
+export const applierSuggestionSchema = z.object({
+  /** `refused`: Holt left it out, because it would have reached beyond its lines. */
+  state: z.enum(["open", "accepted", "rejected", "refused"]),
+  part: applierPartSchema,
+  /** The version the lines were highlighted in. */
+  version: z.number().int().positive(),
+  start: lineNumber,
+  end: lineNumber,
+  before: z.string(),
+  after: z.string(),
+  /** The version it became. */
+  saved_version: z.number().int().nullable(),
+});
 export const applierMessageSchema = z.object({
   id: z.number().int(),
   author: z.enum(["owner", "holt"]),
   text: z.string(),
   created_at: z.iso.datetime(),
+  /** What the owner's question is about. */
+  selection: applierSelectionSchema.nullable(),
+  /** With an answer of Holt's. */
+  suggestion: applierSuggestionSchema.nullable(),
 });
 export const applierApplicationSchema = applierApplicationSummarySchema.extend({
-  posting: postingText,
+  /** Empty while `needs_posting`. */
+  posting: z.string().max(APPLIER_DOCUMENT_BYTES),
   versions: z.array(applierVersionSchema),
   fit: applierFitSchema.nullable(),
   messages: z.array(applierMessageSchema),
   question_run: applierRunSchema.nullable(),
+});
+export const applierLinkResponseSchema = z.object({
+  application: applierApplicationSchema,
+  /** null when the posting was read. */
+  problem: applierLinkProblemSchema.nullable(),
 });
 /** `version` holds the PDF: a new one, or the one the owner started from. */
 export const applierCompileResponseSchema = z.discriminatedUnion("ok", [
@@ -391,3 +469,9 @@ export type ApplierTemplateSave = z.infer<typeof applierTemplateSaveSchema>;
 export type ApplierUpdate = z.infer<typeof applierUpdateSchema>;
 export type ApplierVerdict = z.infer<typeof applierVerdictSchema>;
 export type ApplierVersion = z.infer<typeof applierVersionSchema>;
+export type ApplierLines = z.infer<typeof applierLinesSchema>;
+export type ApplierLinesRequest = z.infer<typeof applierLinesRequestSchema>;
+export type ApplierLinkProblem = z.infer<typeof applierLinkProblemSchema>;
+export type ApplierLinkResponse = z.infer<typeof applierLinkResponseSchema>;
+export type ApplierSelection = z.infer<typeof applierSelectionSchema>;
+export type ApplierSuggestion = z.infer<typeof applierSuggestionSchema>;

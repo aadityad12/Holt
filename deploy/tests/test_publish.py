@@ -56,6 +56,7 @@ class FakeSystem:
         pr_fails=False,
         default_branch="main",
         upstream_branches=None,
+        pull=None,
     ):
         self.module = module
         self.login = login
@@ -65,6 +66,8 @@ class FakeSystem:
         self.default_branch = default_branch
         # Branches the project already has on GitHub, as {name: sha}.
         self.upstream_branches = upstream_branches or {}
+        # What GitHub says of an open pull request, in the order ownerctl asks.
+        self.pull = pull
         self.calls: list[dict] = []
         self.forked = False
 
@@ -114,6 +117,10 @@ class FakeSystem:
             if name in self.upstream_branches:
                 return subprocess.CompletedProcess(argv, 0, f"{self.upstream_branches[name]}\n", "")
             return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
+        if args[0] == "api" and "/pulls/" in args[1]:
+            if self.pull is None:
+                return subprocess.CompletedProcess(argv, 1, "", "gh: Not Found (HTTP 404)")
+            return subprocess.CompletedProcess(argv, 0, "\n".join(self.pull) + "\n", "")
         if args[0] == "api" and args[1].startswith("repos/") and ".default_branch" in args:
             return subprocess.CompletedProcess(argv, 0, f"{self.default_branch}\n", "")
         if args[0] == "api" and args[1].startswith("repos/"):
@@ -256,6 +263,49 @@ class OwnerctlPublishTest(unittest.TestCase):
         self.assertEqual(git(self.dir, "remote").split(), ["origin"])
         self.assertEqual(git(self.dir, "for-each-ref", "refs/remotes/fork").strip(), "")
         self.assertEqual(self.config_before, Path(self.dir, ".git", "config").read_text())
+
+    # --- a push to an open pull request ----------------------------------------
+
+    OPEN = ("open", "Me", "me/widgets", "fix/widget", "Octo/widgets", "main")
+    NO_TEXT = {"pull": 7, "title": "", "body": "", "disclosure": None}
+
+    def test_adds_commits_to_an_open_pull_request_without_a_text(self) -> None:
+        code, answer, fake = self.publish(FakeSystem(self.ownerctl, pull=self.OPEN), **self.NO_TEXT)
+        self.assertEqual(code, 0, answer)
+        self.assertEqual(answer["pr_url"], "https://github.com/octo/widgets/pull/7")
+        self.assertEqual([call["argv"][-3:] for call in fake.of("push")], [["push", "fork", "fix/widget"]])
+        self.assertEqual(fake.of("create"), [])
+        checked = [c for c in fake.of(self.ownerctl.PYTHON) if "--list-markers" not in c["argv"]]
+        self.assertEqual(checked, [], "there is no text to check")
+        asked = next(c["argv"] for c in fake.calls if any("/pulls/" in a for a in c["argv"]))
+        self.assertEqual(asked[1:3], ["api", "repos/octo/widgets/pulls/7"])
+
+    def test_refuses_a_pull_request_that_is_not_the_one_of_this_branch(self) -> None:
+        cases = {
+            "is not open": (0, "closed"),
+            "is not yours": (1, "somebody"),
+            "is not from fix/widget of me/widgets": (2, "somebody/widgets"),
+            "is not from fix/widget": (3, "fix/other"),
+            "does not go into main": (5, "release"),
+        }
+        pulls = [(reason, [*self.OPEN[:at], value, *self.OPEN[at + 1 :]]) for reason, (at, value) in cases.items()]
+        pulls.append(("does not go into main", [*self.OPEN[:4], "octo/other", "main"]))
+        pulls.append(("did not describe", self.OPEN[:5]))
+        pulls.append(("asking GitHub for pull request #7", None))
+        for reason, pull in pulls:
+            with self.subTest(reason):
+                code, answer, fake = self.publish(FakeSystem(self.ownerctl, pull=pull), **self.NO_TEXT)
+                self.assertEqual(code, 1, answer)
+                self.assertIn(reason, answer["reason"])
+                self.assertEqual(fake.of("push"), [])
+
+    def test_the_commits_of_an_open_pull_request_pass_the_same_checks(self) -> None:
+        git(self.dir, "commit", "-q", "--allow-empty", "-m", "More\n\nCo-authored-by: A <a@example.com>")
+        head = git(self.dir, "rev-parse", "HEAD").strip()
+        fake = FakeSystem(self.ownerctl, pull=self.OPEN)
+        code, answer, fake = self.publish(fake, **self.NO_TEXT, head=head)
+        self.assertEqual(code, 1, answer)
+        self.assertEqual(fake.of("push"), [])
 
     def test_checks_run_before_anything_is_sent(self) -> None:
         _, _, fake = self.publish()
@@ -423,6 +473,12 @@ class OwnerctlPublishTest(unittest.TestCase):
             "a key for another repository": {"key": "octo/other#7"},
             "a repository with a slash too many": {"repo": "octo/widgets/x", "key": "octo/widgets/x#7"},
             "an empty disclosure": {"disclosure": ""},
+            "a pull request with a text": {"pull": 7},
+            "a pull request with a disclosure": {**self.NO_TEXT, "disclosure": DISCLOSURE},
+            "no text and no pull request": {**self.NO_TEXT, "pull": None},
+            "pull request zero": {**self.NO_TEXT, "pull": 0},
+            "a pull request that is true": {**self.NO_TEXT, "pull": True},
+            "a pull request that is text": {**self.NO_TEXT, "pull": "7"},
         }
         for label, over in cases.items():
             with self.subTest(label):

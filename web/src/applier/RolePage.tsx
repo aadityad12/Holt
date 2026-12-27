@@ -1,9 +1,11 @@
 import {
   APPLIER_CELL_CHARS,
   APPLIER_DOCUMENT_BYTES,
+  APPLIER_SELECTION_CHARS,
   applierApplicationSchema,
   applierIndexSchema,
   type ApplierApplication,
+  type ApplierSelection,
 } from "@holt/shared";
 import {
   useRef,
@@ -27,6 +29,7 @@ import {
 } from "./data.js";
 import { DocumentsPanel } from "./DocumentsPanel.js";
 import { FitPanel } from "./FitPanel.js";
+import { HighlightBar, useHighlight } from "./highlight.js";
 import {
   hasRoleNotes,
   Loading,
@@ -110,9 +113,24 @@ function DetailsForm({
   );
 }
 
+const textOf = (range: Range): string | undefined => range.toString().trim() || undefined;
+
 /** The posting is somebody else's text: always shown as plain characters. */
-function PostingPanel({ role, actions }: { role: ApplierApplication; actions: RoleActions }) {
-  const [draft, setDraft] = useState<string>();
+function PostingPanel({
+  role,
+  actions,
+  onSaved,
+  onDiscuss,
+}: {
+  role: ApplierApplication;
+  actions: RoleActions;
+  onSaved: () => void;
+  onDiscuss: (selection: ApplierSelection) => void;
+}) {
+  const shown = useRef<HTMLDivElement>(null);
+  const [highlighted, letGo] = useHighlight(shown, textOf);
+  const [edited, setDraft] = useState<string>();
+  const draft = edited ?? (role.needs_posting ? "" : undefined);
   const [error, setError] = useState("");
   if (draft === undefined) {
     return (
@@ -129,7 +147,29 @@ function PostingPanel({ role, actions }: { role: ApplierApplication; actions: Ro
             Edit posting
           </button>
         </div>
-        <div className="applier-posting">{role.posting}</div>
+        <p className="field-hint">Highlight a passage to discuss it in Chat.</p>
+        <div className="applier-posting" ref={shown}>
+          {role.posting}
+        </div>
+        {highlighted !== undefined && (
+          <HighlightBar
+            text={highlighted}
+            onDiscuss={() => {
+              letGo();
+              if (highlighted.length > APPLIER_SELECTION_CHARS) {
+                setError("This is too much to discuss at once. Highlight a shorter passage.");
+                return;
+              }
+              setError("");
+              onDiscuss({ kind: "posting", text: highlighted });
+            }}
+          />
+        )}
+        {error && (
+          <p className="applier-error" role="alert">
+            {error}
+          </p>
+        )}
       </div>
     );
   }
@@ -140,7 +180,10 @@ function PostingPanel({ role, actions }: { role: ApplierApplication; actions: Ro
       setError("This posting is longer than 64 KB, so it was not saved.");
       return;
     }
-    if (await actions.update({ posting: draft })) setDraft(undefined);
+    if (await actions.update({ posting: draft })) {
+      setDraft(undefined);
+      onSaved();
+    }
   }
   return (
     <form className="applier-stack" onSubmit={(event) => void save(event)}>
@@ -154,6 +197,12 @@ function PostingPanel({ role, actions }: { role: ApplierApplication; actions: Ro
           onChange={(event) => setDraft(event.target.value)}
         />
       </label>
+      {role.needs_posting && (
+        <p className="field-hint">
+          Open the posting&apos;s page, copy the whole posting and paste it here. Then Holt can
+          prepare this role.
+        </p>
+      )}
       {(error || actions.error) && (
         <p className="applier-error" role="alert">
           {error || actions.error}
@@ -163,9 +212,11 @@ function PostingPanel({ role, actions }: { role: ApplierApplication; actions: Ro
         <button className="btn-primary" disabled={actions.busy}>
           Save posting
         </button>
-        <button type="button" className="btn-quiet" onClick={() => setDraft(undefined)}>
-          Cancel
-        </button>
+        {!role.needs_posting && (
+          <button type="button" className="btn-quiet" onClick={() => setDraft(undefined)}>
+            Cancel
+          </button>
+        )}
       </div>
     </form>
   );
@@ -230,8 +281,10 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
   const tracker = useApplierData(API, applierIndexSchema, onUnauthorized);
   const narrow = useNarrow();
   const phone = usePhone();
-  const [picked, setPicked] = useState<Tab>("documents");
+  const [chosen, setPicked] = useState<Tab>();
   const [isEditing, setIsEditing] = useState(false);
+  /** What the next question is about. */
+  const [selection, setSelection] = useState<ApplierSelection>();
   const choice = tracker.data?.choice ?? null;
   const role = page.data;
   const actions = useRoleActions(role, choice, page.setData, onUnauthorized);
@@ -253,8 +306,13 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
     );
   }
 
+  const picked = chosen ?? (role.needs_posting ? "posting" : "documents");
   const tab = !narrow && picked === "documents" ? "fit" : picked;
   const models = tracker.data?.models ?? [];
+  const discuss = (next: ApplierSelection) => {
+    setSelection(next);
+    setPicked("chat");
+  };
   const sent = sentText(role);
   const panel = (name: Tab, children: ReactNode) => {
     // On a wide page the documents stand beside the tabs. Panels only hide, so that
@@ -323,7 +381,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
             <button
               type="button"
               className="btn-secondary"
-              disabled={actions.busy || choice === null}
+              disabled={actions.busy || choice === null || role.needs_posting}
               onClick={() => void actions.prepare(true)}
             >
               Prepare anyway
@@ -350,6 +408,7 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
             role={role}
             models={models}
             onChange={page.setData}
+            onDiscuss={discuss}
             onUnauthorized={onUnauthorized}
           />,
         )}
@@ -360,10 +419,26 @@ export function RolePage({ id, onUnauthorized }: AuthProps & { id: string }) {
             {/* A phone has no room for them above the tabs. */}
             {phone && links}
             {phone && details}
-            <PostingPanel role={role} actions={postingActions} />
+            <PostingPanel
+              role={role}
+              actions={postingActions}
+              onSaved={() => setPicked("posting")}
+              onDiscuss={discuss}
+            />
           </>,
         )}
-        {panel("chat", <QuestionsPanel role={role} choice={choice} actions={questionActions} />)}
+        {panel(
+          "chat",
+          <QuestionsPanel
+            role={role}
+            choice={choice}
+            actions={questionActions}
+            selection={selection}
+            onSelection={setSelection}
+            onChange={page.setData}
+            onUnauthorized={onUnauthorized}
+          />,
+        )}
       </div>
     </div>
   );

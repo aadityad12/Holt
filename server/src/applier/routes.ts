@@ -10,6 +10,8 @@ import {
   applierEditSchema,
   applierFactsSchema,
   applierIdSchema,
+  applierLinesRequestSchema,
+  applierLinkSchema,
   applierPartSchema,
   applierPrepareAllSchema,
   applierQuestionSchema,
@@ -20,6 +22,7 @@ import {
   chatModelChoiceSchema,
 } from "@holt/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import { z } from "zod";
 import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
 import type { Applier } from "./applier.js";
 
@@ -39,6 +42,13 @@ const ERROR_STATUS = {
   context_invalid: 409,
   context_too_large: 409,
   template_broken: 409,
+  needs_posting: 409,
+  links_busy: 409,
+  suggestion_answered: 409,
+  lines_changed: 409,
+  edit_refused: 409,
+  invalid_selection: 400,
+  no_lines: 404,
   no_documents: 409,
   sent_required: 409,
   sent_recorded: 409,
@@ -46,6 +56,7 @@ const ERROR_STATUS = {
   draft_too_large: 413,
   template_too_large: 413,
 };
+const nothingSchema = z.strictObject({});
 const refuse = (reply: FastifyReply, error: keyof typeof ERROR_STATUS) =>
   reply.code(ERROR_STATUS[error]).send({ error });
 function postingTooLarge(body: unknown): boolean {
@@ -231,6 +242,18 @@ export function registerApplierApi(
         return reply.code(201).send(applier.get(created.id));
       });
 
+      scope.post("/links", { bodyLimit: 2 * SMALL_BODY }, async (request, reply) => {
+        const input = applierLinkSchema.safeParse(request.body);
+        if (!input.success || input.data.link === null) {
+          return reply.code(400).send({ error: "invalid_application" });
+        }
+        const { link } = input.data;
+        const added = await applier.addLink({ ...input.data, link }, peerOf(request));
+        if (added === "links_busy") return refuse(reply, added);
+        if ("duplicate" in added) return reply.code(409).send({ error: "duplicate", ...added });
+        return reply.code(201).send(added);
+      });
+
       type RoleRoute = { Params: { id: string } };
       const roleId = ({ id }: { id: string }) => applierIdSchema.safeParse(id).data ?? "";
       scope.get<RoleRoute>(
@@ -280,8 +303,41 @@ export function registerApplierApi(
           const id = roleId(request.params);
           const input = applierQuestionSchema.safeParse(request.body);
           if (!input.success) return reply.code(400).send({ error: "invalid_question" });
-          const error = applier.ask(id, input.data.choice, input.data.text, peerOf(request));
+          const { choice, text, selection } = input.data;
+          const error = applier.ask(id, choice, text, peerOf(request), selection);
           return error === undefined ? reply.code(202).send(applier.get(id)) : refuse(reply, error);
+        },
+      );
+      type SuggestionRoute = { Params: { id: string; message: string } };
+      const messageId = ({ message }: { message: string }) =>
+        /^\d{1,15}$/.test(message) ? Number(message) : 0;
+      scope.post<SuggestionRoute>(
+        "/applications/:id/suggestions/:message/accept",
+        { bodyLimit: SMALL_BODY },
+        async (request, reply) => {
+          // Not even the owner's page can hand over other text to accept.
+          if (!nothingSchema.safeParse(request.body).success) {
+            return reply.code(400).send({ error: "invalid_body" });
+          }
+          const result = await applier.accept(
+            roleId(request.params),
+            messageId(request.params),
+            peerOf(request),
+            whileOpen(reply),
+          );
+          return typeof result === "string" ? refuse(reply, result) : result;
+        },
+      );
+      scope.post<SuggestionRoute>(
+        "/applications/:id/suggestions/:message/reject",
+        { bodyLimit: SMALL_BODY },
+        async (request, reply) => {
+          if (!nothingSchema.safeParse(request.body).success) {
+            return reply.code(400).send({ error: "invalid_body" });
+          }
+          const id = roleId(request.params);
+          const error = applier.reject(id, messageId(request.params), peerOf(request));
+          return error === undefined ? applier.get(id) : refuse(reply, error);
         },
       );
       // Both take the owner's text of one document: to keep it, or to make its PDF as well.
@@ -314,6 +370,24 @@ export function registerApplierApi(
           const id = roleId(request.params);
           const result = await applier.compile(id, input, peerOf(request), whileOpen(reply));
           return result ?? refuse(reply, "not_found");
+        },
+      );
+      type DocumentRoute = { Params: { id: string; version: string; part: string } };
+      // Changes nothing. It is a POST so that the highlighted words are in no address.
+      scope.post<DocumentRoute>(
+        "/applications/:id/versions/:version/:part/lines",
+        { bodyLimit: TEXT_BODY },
+        async (request, reply) => {
+          const number = Number(request.params.version);
+          const part = partOf(request.params);
+          if (!Number.isSafeInteger(number) || part === undefined) {
+            return refuse(reply, "not_found");
+          }
+          const place = applierLinesRequestSchema.safeParse(request.body);
+          if (!place.success) return refuse(reply, "invalid_selection");
+          const lines = applier.lines(roleId(request.params), number, part, place.data);
+          if (lines === undefined) return refuse(reply, "not_found");
+          return lines === "no_lines" ? refuse(reply, lines) : lines;
         },
       );
       scope.get<{ Params: { id: string; version: string; part: string; format: string } }>(

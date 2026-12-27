@@ -32,6 +32,14 @@ export const publishPreviewSchema = z.strictObject({
   /** What the project's policy asks for, as the scout wrote it. Not a sentence to match. */
   disclosure_note: z.string().nullable(),
   commands: z.array(z.string()),
+  /** Set when the branch has an open pull request: the commits go to it, with no new text. */
+  pull: z
+    .strictObject({
+      number: z.number().int().positive(),
+      url: z.string().startsWith("https://github.com/"),
+      title: z.string(),
+    })
+    .optional(),
 });
 
 /** Line and control characters: a title is one plain line. */

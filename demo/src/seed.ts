@@ -60,15 +60,16 @@ const chat = z.strictObject({
   project: z.string().optional(),
   /** The Scout pick it works on, as `owner/repo#number`. */
   pick: z.string().optional(),
-  provider: z.enum(["claude", "codex"]).default("claude"),
+  provider: z.enum(["claude", "codex", "gemini"]).default("claude"),
   model: z.string(),
   effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
   permission: z.enum(["read", "edit", "full"]).default("edit"),
   /**
    * `live` chats are started when the demo starts and are played by the scripted runner.
-   * The others ended earlier: `finished` cleanly, `failed` with an error, `stopped` by the owner.
+   * The others ended earlier: `finished` cleanly, `failed` with an error, `stopped` by the owner, or
+   * `paused` by Holt, because nobody answered a request for approval.
    */
-  state: z.enum(["live", "finished", "failed", "stopped"]),
+  state: z.enum(["live", "finished", "failed", "stopped", "paused"]),
   started: when.default("now"),
   ended: when.optional(),
   turns: z.array(turn).min(1),
@@ -238,7 +239,7 @@ const usageFile = z.strictObject({
   days: z.number().int().min(1).max(60),
   model: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       model: z.string(),
       input: z.number().int().nonnegative(),
       output: z.number().int().nonnegative(),
@@ -251,7 +252,7 @@ const usageFile = z.strictObject({
   ),
   plan: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       name: z.string(),
       price_usd: z.number().nonnegative(),
       since: when,
@@ -259,7 +260,7 @@ const usageFile = z.strictObject({
   ),
   limit: z.array(
     z.strictObject({
-      provider: z.enum(["claude", "codex"]),
+      provider: z.enum(["claude", "codex", "gemini"]),
       window: z.enum(["5h", "7d"]),
       used_percent: z.number().min(0).max(100),
       seen: when,
@@ -282,6 +283,44 @@ const historyFile = z.strictObject({
   ),
 });
 
+const pullsFile = z.strictObject({
+  pull: z.array(
+    z.strictObject({
+      key: z.string(),
+      title: z.string(),
+      branch: z.string(),
+      committed: when,
+      /** Left out while it is open. */
+      merged: when.optional(),
+      failing: z.array(z.string()).default([]),
+      message: z
+        .array(
+          z.strictObject({
+            by: z.string(),
+            bot: z.boolean().default(false),
+            at: when,
+            body: z.string(),
+            verdict: z.enum(["approved", "changes", "comment"]).optional(),
+            /** Of a comment on the code: the file and the line in its new version. */
+            path: z.string().optional(),
+            line: z.number().int().positive().optional(),
+          }),
+        )
+        .default([]),
+      file: z
+        .array(
+          z.strictObject({
+            path: z.string(),
+            added: z.number().int().nonnegative(),
+            removed: z.number().int().nonnegative(),
+            patch: z.string(),
+          }),
+        )
+        .default([]),
+    }),
+  ),
+});
+
 export type SeedStep = z.infer<typeof step>;
 export type SeedTurn = z.infer<typeof turn>;
 export type SeedChat = z.infer<typeof chat>;
@@ -289,6 +328,7 @@ export type SeedReply = z.infer<typeof reply>;
 export type SeedChange = z.infer<typeof change>;
 export type SeedPick = z.infer<typeof pick>;
 export type SeedPicks = z.infer<typeof picksFile>;
+export type SeedPull = z.infer<typeof pullsFile>["pull"][number];
 export type SeedApplier = z.infer<typeof applierFile>;
 export type SeedDocuments = z.infer<typeof documentsFile>;
 export type SeedInbox = z.infer<typeof inboxFile>;
@@ -304,6 +344,7 @@ export interface Seed {
   chats: SeedChat[];
   replies: SeedReply[];
   picks: SeedPicks;
+  pulls: SeedPull[];
   applier: SeedApplier;
   documents: SeedDocuments;
   inbox: SeedInbox;
@@ -345,6 +386,7 @@ export function loadSeed(dir: string = SEED_DIR): Seed {
     chats: chats.chat,
     replies: chats.reply,
     picks: read(dir, "picks.toml", picksFile),
+    pulls: read(dir, "pulls.toml", pullsFile).pull,
     applier: read(dir, "applier.toml", applierFile),
     documents: read(dir, "documents.toml", documentsFile),
     inbox: read(dir, "inbox.toml", inboxFile),

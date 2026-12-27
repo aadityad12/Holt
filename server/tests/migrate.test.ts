@@ -371,8 +371,12 @@ describe("migrations", () => {
         "0027_chat_continue.sql",
         "0028_applier_latex.sql",
         "0029_chat_work.sql",
+        "0030_unattended_work.sql",
+        "0031_scout_pulls.sql",
+        "0032_applier_selection.sql",
+        "0033_gemini_provider.sql",
       ]);
-      expect(result.version).toBe(29);
+      expect(result.version).toBe(33);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -392,6 +396,7 @@ describe("migrations", () => {
         { name: "applier_profile" },
         { name: "applier_runs" },
         { name: "applier_sent" },
+        { name: "applier_suggestions" },
         { name: "applier_templates" },
         { name: "applier_versions" },
         { name: "approvals" },
@@ -402,6 +407,7 @@ describe("migrations", () => {
         { name: "chat_events" },
         { name: "chat_preferences" },
         { name: "chat_provider_models" },
+        { name: "chat_queue" },
         { name: "chat_work" },
         { name: "experiment_arms" },
         { name: "experiment_assignments" },
@@ -421,11 +427,14 @@ describe("migrations", () => {
         { name: "project_copies" },
         { name: "projects" },
         { name: "schema_migrations" },
+        { name: "scout_pull_chats" },
+        { name: "scout_pulls" },
         { name: "session_history" },
         { name: "session_outcomes" },
         { name: "session_tokens" },
         { name: "sessions" },
         { name: "sqlite_sequence" },
+        { name: "unattended_settings" },
         { name: "usage_cursors" },
         { name: "usage_devices" },
         { name: "usage_events" },
@@ -454,11 +463,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(29);
+      expect(migrate(db).applied).toHaveLength(33);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(29);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 29 });
+      expect(second.version).toBe(33);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 33 });
     } finally {
       db.close();
     }
@@ -674,6 +683,10 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0027_chat_continue.sql",
       "0028_applier_latex.sql",
       "0029_chat_work.sql",
+      "0030_unattended_work.sql",
+      "0031_scout_pulls.sql",
+      "0032_applier_selection.sql",
+      "0033_gemini_provider.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -728,6 +741,10 @@ describe("the projects migration", () => {
         "0027_chat_continue.sql",
         "0028_applier_latex.sql",
         "0029_chat_work.sql",
+        "0030_unattended_work.sql",
+        "0031_scout_pulls.sql",
+        "0032_applier_selection.sql",
+        "0033_gemini_provider.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

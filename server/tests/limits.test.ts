@@ -933,13 +933,41 @@ describe("owner limit routes", () => {
         })
       ).statusCode,
     ).toBe(400);
+    const unattended = (payload: object, headers?: Record<string, string>) =>
+      server.inject({
+        method: "PUT",
+        url: "/usage/limits/unattended",
+        payload,
+        ...(headers === undefined ? {} : { headers }),
+      });
+    const numbers = { reserve_percent: 40, alert_hours: 3 };
+    expect((await unattended(numbers, { "x-test-agent": "yes" })).statusCode).toBe(403);
+    expect((await unattended(numbers, { origin: "https://example.invalid" })).statusCode).toBe(403);
+    for (const bad of [
+      { reserve_percent: 91, alert_hours: 3 },
+      { reserve_percent: 40, alert_hours: 0 },
+      { reserve_percent: 40, alert_hours: 25 },
+      { reserve_percent: 40 },
+      { ...numbers, off: true },
+    ])
+      expect((await unattended(bad)).statusCode).toBe(400);
+    const unset = await server.inject({ method: "GET", url: "/usage/limits" });
+    expect(unset.json().unattended).toEqual({ reserve_percent: 25, alert_hours: 2 });
+    expect((await unattended(numbers)).json()).toEqual({ saved: true });
+    expect(
+      db
+        .prepare("SELECT detail FROM audit WHERE action = 'usage.unattended_settings'")
+        .pluck()
+        .all(),
+    ).toEqual([JSON.stringify(numbers)]);
     const after = await server.inject({ method: "GET", url: "/usage/limits" });
+    expect(after.json().unattended).toEqual(numbers);
     expect(after.json().windows[2].latest).toEqual({
       observed_at: NOW,
       used_percent: 40,
       source: "manual",
     });
     expect(after.json().settings[2]).toEqual(settings);
-    expect(verifyAuditChain(db)).toEqual({ ok: true, rows: 4 });
+    expect(verifyAuditChain(db)).toEqual({ ok: true, rows: 5 });
   });
 });

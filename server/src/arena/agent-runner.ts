@@ -28,16 +28,22 @@ function launchArena(id: string) {
   });
 }
 
+function cliBinary(tool: string): string {
+  return tool === "gemini" ? "agy" : tool;
+}
+
 function recipeProblem(providers: Providers, recipe: StoredRecipe): string | null {
   const tool = recipe.tool;
-  if (tool !== "claude" && tool !== "codex") return "Arena supports Claude Code and Codex";
+  if (tool !== "claude" && tool !== "codex" && tool !== "gemini")
+    return "Arena supports Claude Code, Codex and Gemini";
   const provider = providers.get(recipe.provider_account);
   if (provider === undefined) return "Provider account is not configured";
   const launch = chatLaunch(provider);
+  const bin = cliBinary(tool);
   if (
     !launch.ok ||
     launch.kind !== tool ||
-    ![tool, `${CLI}/${tool}`].includes(launch.command) ||
+    ![bin, `${CLI}/${bin}`].includes(launch.command) ||
     launch.args.some((arg, index, args) => {
       const flag = /^(--model|--effort)(?:=[A-Za-z0-9][A-Za-z0-9_.-]{0,127})?$/;
       return (
@@ -128,7 +134,7 @@ export function createArenaAgentRunner(options: AgentRunnerOptions): ArenaRunner
   const unavailable = (recipe: StoredRecipe) => {
     const problem = recipeProblem(options.providers, recipe);
     if (problem !== null || options.launch !== undefined) return problem;
-    if (!existsSync(join(CLI, recipe.tool))) return "The provider CLI is unavailable";
+    if (!existsSync(join(CLI, cliBinary(recipe.tool)))) return "The provider CLI is unavailable";
     if (!existsSync("/usr/bin/bwrap")) return "Bubblewrap is unavailable";
     return null;
   };

@@ -208,6 +208,13 @@ describe("PrimaryNav on a phone", () => {
     { id: "b", to: "/work/holt-00000002/chat", title: "Second", state: "active" },
     { id: "c", to: "/work/holt-00000003/chat", title: "Third", state: "ended" },
   ];
+  const PAUSED: NavSession = {
+    id: "d",
+    to: "/work/holt-00000004/chat",
+    title: "Fourth",
+    state: "waiting",
+    paused: true,
+  };
   const chats = () => screen.getByRole("button", { name: /^Chats/ });
   const sheet = () => screen.queryByRole("group", { name: "Chats" });
 
@@ -232,6 +239,14 @@ describe("PrimaryNav on a phone", () => {
     fireEvent.click(chats());
     fireEvent.click(within(sheet()!).getByRole("link", { name: /Second/ }));
     expect(sheet()).toBeNull();
+  });
+
+  it("says of a paused chat that it is paused, and counts it with those that wait", () => {
+    stubPhone();
+    renderNav("/picks", [], [PAUSED]);
+    expect(within(chats()).getByLabelText("1 active, 1 waiting for you")).toBeTruthy();
+    fireEvent.click(chats());
+    expect(within(sheet()!).getByRole("link", { name: /Fourth/ }).textContent).toBe("Fourthpaused");
   });
 
   it("searches in the sheet without opening the keyboard first, and forgets it on close", () => {

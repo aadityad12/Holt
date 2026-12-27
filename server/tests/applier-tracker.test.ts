@@ -23,6 +23,7 @@ import {
   FACTS,
   fixture,
   HAIKU,
+  noPages,
   POSTING,
   ROLE,
   SCORE,
@@ -367,6 +368,7 @@ describe("Prepare", () => {
       db,
       sessions,
       latex: new FakeLatexCompiler(),
+      readPage: noPages,
       audit: () => ({ ok: false }),
       capacityPollMs: 5,
     })!;
@@ -837,6 +839,7 @@ describe("a restart", () => {
       db,
       sessions,
       latex: new FakeLatexCompiler(),
+      readPage: noPages,
       audit: () => ({ ok: false }),
     });
     expect(db.prepare("SELECT id, status FROM applier_applications ORDER BY id").all()).toEqual([
@@ -928,6 +931,7 @@ describe("the tracker migration", () => {
       db,
       sessions,
       latex: new FakeLatexCompiler(),
+      readPage: noPages,
       audit: () => ({ ok: false }),
     })!;
     const { applications } = applierIndexSchema.parse(applier.index());

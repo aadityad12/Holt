@@ -28,6 +28,10 @@ const DENIED_FLAGS: ReadonlySet<string> = new Set([
   "--allowed-tools",
   // Codex: a profile of the user's own config can set any policy.
   "--profile",
+  // Antigravity (`agy`): interactive / remote modes that bypass chat prompts.
+  "-i",
+  "--prompt-interactive",
+  "--remote-control",
 ]);
 
 /** A Codex `-c key=value` that sets how it asks or what it may touch. */
@@ -41,6 +45,9 @@ const DENIED_PERMISSION_MODES: ReadonlySet<string> = new Set([
   "auto",
   "dontAsk",
 ]);
+
+/** The values of Antigravity's `--mode` that stop the agent asking. */
+const DENIED_AGY_MODES: ReadonlySet<string> = new Set(["auto", "accept-edits"]);
 
 /**
  * The denied flags in `argv`, each once, as written. `--permission-mode` is
@@ -62,6 +69,8 @@ export function deniedFlags(argv: readonly string[]): string[] {
       value !== undefined &&
       DENIED_PERMISSION_MODES.has(value)
     ) {
+      found.add(inline === undefined ? `${arg} ${value}` : arg);
+    } else if (flag === "--mode" && value !== undefined && DENIED_AGY_MODES.has(value)) {
       found.add(inline === undefined ? `${arg} ${value}` : arg);
     } else if (
       ((flag === "-a" || flag === "--ask-for-approval") && value === "never") ||
@@ -208,12 +217,15 @@ export const CODEX_OPENING_PROMPT =
 
 /**
  * The initial prompt a chat session sends once on start, with `{key}` expanded,
- * or undefined when the provider configures no prompt. A Codex provider without one
- * is told to follow the installed skill.
+ * or undefined when the provider configures no prompt. A Codex or Gemini provider
+ * without one is told to follow the installed skill.
  */
 export function chatInitialPrompt(provider: Provider, key: string): string | undefined {
-  const codex = chatKind(provider) === "codex";
-  const prompt = provider.prompt === "" && codex ? CODEX_OPENING_PROMPT : provider.prompt;
+  const kind = chatKind(provider);
+  const prompt =
+    provider.prompt === "" && (kind === "codex" || kind === "gemini")
+      ? CODEX_OPENING_PROMPT
+      : provider.prompt;
   if (prompt === "") {
     return undefined;
   }
@@ -227,20 +239,22 @@ export function chatInitialPrompt(provider: Provider, key: string): string | und
 export function chatKind(provider: Provider): ChatKind | undefined {
   const command = provider.argv[0];
   if (command === undefined || command.split("/").includes("..")) return undefined;
-  const found = /^(?:\/[A-Za-z0-9_./-]*\/)?(claude|codex)$/.exec(command);
-  return found?.[1] as ChatKind | undefined;
+  const found = /^(?:\/[A-Za-z0-9_./-]*\/)?(claude|codex|agy)$/.exec(command);
+  const bin = found?.[1];
+  if (bin === "agy") return "gemini";
+  return bin as ChatKind | undefined;
 }
 
-export type ChatKind = "claude" | "codex";
+export type ChatKind = "claude" | "codex" | "gemini";
 
 export type ChatLaunch =
   { ok: true; kind: ChatKind; command: string; args: string[] } | { ok: false; problem: string };
 
 /**
- * What a chat session runs of a provider: the `claude` or `codex` CLI. A claude provider
+ * What a chat session runs of a provider: the `claude`, `codex`, or `agy` CLI. A claude provider
  * may add arguments (`--model opus`). The permission flags are the runner's, by mode, so
- * a provider that sets any of them cannot run a chat, in any mode. A codex provider's
- * arguments reach nothing: the runner builds Codex's whole command line, so only
+ * a provider that sets any of them cannot run a chat, in any mode. Codex and Gemini providers'
+ * arguments reach nothing: the runner builds their whole command line, so only
  * `--model` is read, as the model a chat starts with, and anything else is refused.
  * `read_only_args` belongs to terminal sessions (`own` chat enforces read-only in
  * the runner); `prompt` is sent once as the chat's initial turn via `chatInitialPrompt`.
@@ -251,19 +265,20 @@ export function chatLaunch(provider: Provider): ChatLaunch {
   if (command === undefined || kind === undefined) {
     return {
       ok: false,
-      problem: `provider ${provider.name} cannot run chat sessions: only the claude and codex CLIs can`,
+      problem: `provider ${provider.name} cannot run chat sessions: only the claude, codex and agy CLIs can`,
     };
   }
-  if (kind === "codex") {
+  if (kind === "codex" || kind === "gemini") {
     const left = [...args];
     const at = left.findIndex((arg) => arg === "--model" || arg === "-m");
     if (at >= 0) left.splice(at, 2);
     const rest = left.filter((arg) => !arg.startsWith("--model="));
+    const label = kind === "codex" ? "Codex" : "Gemini";
     return rest.length === 0
       ? { ok: true, kind, command, args: [] }
       : {
           ok: false,
-          problem: `provider ${provider.name} cannot run chat sessions: a Codex chat takes no arguments but --model (${rest.join(", ")})`,
+          problem: `provider ${provider.name} cannot run chat sessions: a ${label} chat takes no arguments but --model (${rest.join(", ")})`,
         };
   }
   const owned = args.filter((arg) => CHAT_OWNED_FLAGS.test(arg));

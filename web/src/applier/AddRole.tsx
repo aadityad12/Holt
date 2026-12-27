@@ -8,18 +8,74 @@ import {
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiResponseError, apiRequest } from "../api.js";
+import { AddLinks } from "./AddLinks.js";
 import { API, errorText, roleTitle, STAGE_LABELS, today, type AuthProps } from "./data.js";
 
 const TOO_LONG = "This posting is longer than 64 KB. Paste only the job description.";
 
-/** A new role from its link and its pasted text. Holt never opens the link. */
+const WAYS = { links: "From links", text: "Paste the text" } as const;
+type Way = keyof typeof WAYS;
+
+export interface NewRole {
+  link: string;
+  posting: string;
+}
+
+/** New roles: from links that Holt reads, or from one posting the owner copied. */
 export function AddRole({
+  initial,
+  onAdded,
+  onLinkAdded,
+  onCancel,
+  onUnauthorized,
+}: AuthProps & {
+  initial: NewRole;
+  onAdded: (role: ApplierApplication) => void;
+  /** One of several links became a role. The form stays, to show how the others go. */
+  onLinkAdded: (role: ApplierApplication) => void;
+  onCancel: () => void;
+}) {
+  const [way, setWay] = useState<Way>(initial.posting === "" ? "links" : "text");
+  return (
+    <section className="applier-panel applier-stack" aria-labelledby="add-role">
+      <div className="applier-panel-head">
+        <h2 id="add-role">Add roles</h2>
+        <div className="applier-switch" role="group" aria-label="How to add">
+          {(["links", "text"] as const).map((key) => (
+            <button key={key} type="button" aria-pressed={way === key} onClick={() => setWay(key)}>
+              {WAYS[key]}
+            </button>
+          ))}
+        </div>
+      </div>
+      {/* Both stay, so that looking at the other one loses nothing. */}
+      <div hidden={way !== "links"}>
+        <AddLinks
+          initial={initial.link}
+          onAdded={onLinkAdded}
+          onClose={onCancel}
+          onUnauthorized={onUnauthorized}
+        />
+      </div>
+      <div hidden={way !== "text"}>
+        <AddText
+          initial={initial.posting === "" ? { link: "", posting: "" } : initial}
+          onAdded={onAdded}
+          onCancel={onCancel}
+          onUnauthorized={onUnauthorized}
+        />
+      </div>
+    </section>
+  );
+}
+
+function AddText({
   initial,
   onAdded,
   onCancel,
   onUnauthorized,
 }: AuthProps & {
-  initial: { link: string; posting: string };
+  initial: NewRole;
   onAdded: (role: ApplierApplication) => void;
   onCancel: () => void;
 }) {
@@ -65,15 +121,13 @@ export function AddRole({
   }
 
   return (
-    <form className="applier-panel applier-stack" onSubmit={submit} aria-labelledby="add-role">
-      <h2 id="add-role">Add a role</h2>
+    <form className="applier-stack" onSubmit={submit} aria-label="Add a role">
       <label className="applier-field">
         Link to the posting
         <input
           className="text-field"
           type="url"
           inputMode="url"
-          autoFocus
           placeholder="https://"
           value={fields.link}
           onChange={(event) => set({ link: event.target.value })}
@@ -91,7 +145,7 @@ export function AddRole({
         />
       </label>
       <p className="field-hint" id="add-role-hint">
-        Copy the whole posting from its page and paste it here. Holt keeps the link for you but does
+        Copy the whole posting from its page and paste it here. Holt keeps the link for you and does
         not open it.
       </p>
       <div className="applier-field-row">

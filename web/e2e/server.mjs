@@ -50,6 +50,7 @@ const jsonBodies = {
     },
   },
   "/api/scout/availability": { items: [] },
+  "/api/scout/pulls": { available: true, pulls: [] },
   "/api/runs": {
     runs: [],
     workflows: { act: [], nightly: [], track: [] },

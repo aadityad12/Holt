@@ -551,7 +551,7 @@ describe("ChatView", () => {
       sockets[0]!.onclose?.({ code: 4410, reason: "session ended" });
     });
     expect(screen.queryByText("This chat has ended.")).toBeNull();
-    expect(screen.getByText(/This chat is paused/)).toBeTruthy();
+    expect(screen.getByText(/The agent is not running/)).toBeTruthy();
     const input = screen.getByLabelText<HTMLTextAreaElement>("Message");
     fireEvent.change(input, { target: { value: "go on" } });
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -568,7 +568,7 @@ describe("ChatView", () => {
       [`/api/sessions/${id}/messages`, { text: "go on", attachment_ids: [] }],
     ]);
     act(() => sockets[1]!.message({ ...ended, status: "working" }));
-    expect(screen.queryByText(/This chat is paused/)).toBeNull();
+    expect(screen.queryByText(/The agent is not running/)).toBeNull();
     expect(input.value).toBe("");
     vi.unstubAllGlobals();
   });

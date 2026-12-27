@@ -62,6 +62,8 @@ const PUBLISH_DETAIL_KEYS = [
   "body_length",
   "body_sha256",
   "attested",
+  // The number of the open pull request the commits were pushed to.
+  "pull",
 ] as const;
 
 /**
@@ -84,6 +86,12 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "session.revoke": ["session_id", "all", "count", "sudo_user"],
   "request.refused": ["check", "reason", "method", "route", "suppressed"],
   "scout.sync": ["commit", "schema", "error"],
+  // The target is `owner/repo#number`; never a title or a comment.
+  "scout.pull_follow": [],
+  "scout.pull_unfollow": [],
+  "scout.pull_settle": [],
+  "scout.pull_chat": ["session_id"],
+  "scout.pull_refused": ["status"],
   "action.dispatch_start": [
     "body_sha256",
     "key",
@@ -137,6 +145,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "session.refused": ["key", "reason", "status", "mode", "provider"],
   "session.continue": ["key", "session_id", "mode", "provider"],
   "session.stop": ["key", "session_id", "reason"],
+  "session.pause": ["key", "session_id", "reason"],
   "session.exit": ["key", "session_id", "exit_code", "reason"],
   "session.own_changed": [
     "key",
@@ -230,6 +239,7 @@ export const DETAIL_KEYS: Readonly<Record<string, readonly string[]>> = {
   "usage.limit_snapshot": ["window", "saved"],
   "usage.limit_plan": ["effective_date"],
   "usage.limit_alert_settings": ["window", "threshold", "second_threshold"],
+  "usage.unattended_settings": ["reserve_percent", "alert_hours"],
   "arena.recipe_create": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
   "arena.recipe_update": ["recipe_id", "version", "skill_file_count", "helper_agent_count"],
   "arena.match_create": [

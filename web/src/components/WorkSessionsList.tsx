@@ -1,17 +1,11 @@
-import {
-  isActiveSessionStatus,
-  type ProjectDto,
-  type ProjectRef,
-  type SessionDto,
-  type SessionsResponse,
-} from "@holt/shared";
+import type { ProjectDto, ProjectRef, SessionDto, SessionsResponse } from "@holt/shared";
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { canonicalItemKey } from "../pick-helpers.js";
 import { projectPagePath } from "../use-projects.js";
 import { ChevronRightIcon } from "./icons.js";
 import { LoadError } from "./LoadError.js";
-import { activeSessionsFirstWaiting, needsOwner, SessionRow } from "./SessionRow.js";
+import { activeSessionsFirstWaiting, isUnderWay, needsOwner, SessionRow } from "./SessionRow.js";
 
 const RECENT_ENDED_LIMIT = 5;
 
@@ -106,9 +100,9 @@ export function WorkSessionsList({
   }
 
   const active = activeSessionsFirstWaiting(sessions.sessions);
-  const waiting = active.filter((session) => needsOwner(session.status));
-  const groups = byProject(active.filter((session) => !needsOwner(session.status)));
-  const ended = sessions.sessions.filter((session) => !isActiveSessionStatus(session.status));
+  const waiting = active.filter(needsOwner);
+  const groups = byProject(active.filter((session) => !needsOwner(session)));
+  const ended = sessions.sessions.filter((session) => !isUnderWay(session));
   const recentEnded = ended.slice(0, RECENT_ENDED_LIMIT);
   const showActive = filter === "all" || filter === "active";
   const showEnded = filter === "all" || filter === "ended";
@@ -222,7 +216,7 @@ export function WorkSessionsList({
       {showEnded && recentEnded.length > 0 ? (
         <section className="feed-section" aria-labelledby="work-ended-heading">
           <h2 id="work-ended-heading" className="feed-section-title">
-            Recent ended sessions
+            Recent sessions
           </h2>
           <SessionRows sessions={recentEnded} titles={titles} showProject />
           {historyLink}
@@ -241,7 +235,9 @@ export function WorkSessionsList({
           </h2>
           <div className="row-list">
             {projects.map((project) => {
-              const running = active.filter((session) => session.project?.id === project.id).length;
+              const running = active.filter(
+                (session) => session.project?.id === project.id && session.paused == null,
+              ).length;
               return (
                 <article key={project.id} className="card session-row">
                   <div className="session-row-main">

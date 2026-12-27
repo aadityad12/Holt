@@ -100,7 +100,7 @@ describe("usage pricing catalog and check-prices", () => {
     const res = checkPricesFile();
     expect(res.version).toBeGreaterThanOrEqual(1);
     expect(res.count).toBeGreaterThan(20);
-    expect(res.newestChecked).toBe("2026-12-17");
+    expect(res.newestChecked).toBe("2026-12-25");
 
     const real = loadPriceCatalog();
     expect(real.models.length).toBe(res.count);

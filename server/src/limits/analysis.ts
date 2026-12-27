@@ -15,6 +15,7 @@ import {
   type LimitWindowView,
 } from "@holt/shared";
 import type { Db } from "../db.js";
+import { unattendedSettings } from "../sessions/unattended.js";
 import { listUsageDevices } from "../usage/push.js";
 import { priceForRecord, type PriceCatalog, type UsageCostInput } from "../usage/prices.js";
 import { utcMonthKey } from "../usage/store.js";
@@ -555,9 +556,16 @@ export function queryMonthlyValue(
       ...monthValue(usage.cost_usd, usage.unpriced, plan?.price_usd ?? null, fraction),
     };
   });
-  const plans = providers.every((entry) => entry.plan_usd !== null)
-    ? providers.reduce((sum, entry) => sum + (entry.plan_usd ?? 0), 0)
-    : null;
+  const relevant = providers.filter(
+    (entry) =>
+      entry.plan_usd !== null ||
+      (entry.cost_usd !== null && entry.cost_usd > 0) ||
+      entry.unpriced > 0,
+  );
+  const plans =
+    relevant.length > 0 && relevant.every((entry) => entry.plan_usd !== null)
+      ? relevant.reduce((sum, entry) => sum + (entry.plan_usd ?? 0), 0)
+      : null;
   const total = overall.value();
   return {
     month,
@@ -595,6 +603,7 @@ export function queryLimits(db: Db, catalog: PriceCatalog, now: number): LimitsR
     settings: LIMIT_PROVIDERS.flatMap((provider) =>
       LIMIT_WINDOWS.map((window) => limitSettings(db, provider, window)),
     ),
+    unattended: unattendedSettings(db),
     monthly: queryMonthlyValue(db, catalog, now),
   };
 }

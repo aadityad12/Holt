@@ -87,7 +87,6 @@ describe("config parsing", () => {
       },
       sessions: {
         max_sessions: 3,
-        pair_unattended_stop_minutes: 30,
         pending_attach_timeout_seconds: 60,
         approval_timeout_minutes: 30,
         briefings_dir: "/srv/agent/briefings",

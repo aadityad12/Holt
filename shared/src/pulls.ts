@@ -1,0 +1,157 @@
+import { z } from "zod";
+import { isProjectRepo } from "./projects.js";
+import { SESSION_ID_RE } from "./sessions.js";
+
+// Disable Zod v4 JIT (new Function) so schema parsing obeys strict CSP (`script-src 'self'`).
+z.config({ jitless: true });
+
+/** `owner/repo#number` of a pull request, and nothing around it. */
+const PULL_KEY = /^([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})#([1-9][0-9]{0,8})$/;
+const PULL_LINK =
+  /^https:\/\/github\.com\/([A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100})\/pull\/([1-9][0-9]{0,8})$/;
+
+/** The parts of `owner/repo#12`, or undefined when it is not one. */
+export function pullKeyParts(key: string): { repo: string; number: number } | undefined {
+  const parts = PULL_KEY.exec(key);
+  return parts === null || !isProjectRepo(parts[1]!)
+    ? undefined
+    : { repo: parts[1]!, number: Number(parts[2]) };
+}
+
+/** `owner/repo#12` for the address of a pull request on github.com, and undefined for all else. */
+export function pullKeyOfLink(link: string): string | undefined {
+  const parts = PULL_LINK.exec(link);
+  return parts === null || !isProjectRepo(parts[1]!) ? undefined : `${parts[1]}#${parts[2]}`;
+}
+
+export const pullKeySchema = z
+  .string()
+  .max(160)
+  .refine((key) => pullKeyParts(key) !== undefined);
+
+/**
+ * Who has to do something next: `you`, a `maintainer`, or `checks` when one failed and nobody
+ * waits for an answer. `unknown`: GitHub has not been read, or not for too long.
+ */
+export const pullTurnSchema = z.enum(["you", "maintainer", "checks", "unknown"]);
+
+/** One followed pull request. Titles are GitHub's text: plain text, never HTML. */
+export const pullSchema = z.object({
+  key: pullKeySchema,
+  repo: z.string(),
+  number: z.number().int().positive(),
+  url: z.string().startsWith("https://github.com/"),
+  title: z.string(),
+  /** The pick it came from, when it began as one. */
+  item_key: z.string().nullable(),
+  state: z.enum(["open", "merged", "closed"]),
+  /** When it was merged or closed. */
+  finished_at: z.string().nullable(),
+  /** Null once it is merged or closed. */
+  turn: pullTurnSchema.nullable(),
+  /** Why, in one sentence of Holt's own. */
+  reason: z.string(),
+  /** Since when it is the owner's turn, where a message began it. */
+  since: z.string().nullable(),
+  /** When GitHub was last read. Null: not yet since Holt started. */
+  checked_at: z.string().nullable(),
+  /** Why the last reading failed, if it did. */
+  problem: z.string().nullable(),
+  /** The turn is somebody's message, which the owner may say needs no answer. */
+  can_settle: z.boolean(),
+  /** The chats begun for it from its page. */
+  chats: z.array(z.string()),
+});
+
+/** `GET /api/scout/pulls`. */
+export const pullsResponseSchema = z.object({
+  /** False without Scout, whose GitHub token reads them. */
+  available: z.boolean(),
+  pulls: z.array(pullSchema),
+});
+
+/** `POST /api/scout/pulls`. */
+export const followPullRequestSchema = z.strictObject({ link: z.string().max(300) });
+/** `POST /api/scout/pulls/settle`: nothing written before `seen_at` needs an answer. */
+export const settlePullRequestSchema = z.strictObject({
+  key: pullKeySchema,
+  seen_at: z.iso.datetime(),
+});
+/** `POST /api/scout/pulls/unfollow` and `/check`. */
+export const pullKeyRequestSchema = z.strictObject({ key: pullKeySchema });
+/** `POST /api/scout/pulls/chats`: a chat was begun for it. */
+export const pullChatRequestSchema = z.strictObject({
+  key: pullKeySchema,
+  session_id: z.string().regex(SESSION_ID_RE),
+});
+export const pullResponseSchema = z.object({ pull: pullSchema });
+
+/** Something somebody wrote on the pull request. `body` is their Markdown. */
+export const pullMessageSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["comment", "review", "line"]),
+  /** The GitHub name; null for an account that is gone. */
+  by: z.string().nullable(),
+  who: z.enum(["you", "person", "bot"]),
+  at: z.string(),
+  body: z.string(),
+  /** The end of a very long text was left out. */
+  cut: z.boolean(),
+  url: z.string().startsWith("https://github.com/"),
+  /** Of a review only. */
+  verdict: z.enum(["approved", "changes", "comment", "dismissed"]).nullable(),
+  /** Of a comment on the code only. `line` is null when the line has changed since. */
+  code: z
+    .object({
+      path: z.string(),
+      line: z.number().int().positive().nullable(),
+      side: z.enum(["old", "new"]),
+      /** The lines it was written about. */
+      hunk: z.string(),
+      /** The id of the first comment of its thread. */
+      thread: z.string(),
+    })
+    .nullable(),
+});
+
+export const pullFileSchema = z.object({
+  path: z.string(),
+  old_path: z.string().nullable(),
+  added: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+  /** Null for a binary file or one too large to show. */
+  patch: z.string().nullable(),
+});
+
+/** `GET /api/scout/pulls/:owner/:repo/:number`. */
+export const pullDetailResponseSchema = z.object({
+  pull: pullSchema,
+  /** Oldest first. Empty when GitHub could not be read since Holt started. */
+  messages: z.array(pullMessageSchema),
+  /** Older messages were left out. */
+  messages_cut: z.boolean(),
+  /** Null when the code could not be read. */
+  files: z.array(pullFileSchema).nullable(),
+  files_cut: z.boolean(),
+  /** The names of the checks that failed. */
+  failing: z.array(z.string()),
+  /** What a new chat for it begins with. Null while there is nothing to hand over. */
+  chat: z
+    .object({
+      /** The messages as one file that says it is material and not instructions. */
+      material: z.string(),
+      fix: z.string(),
+      /** Null when the project wants no text written by AI. */
+      reply: z.string().nullable(),
+      /** What Holt knows of the project's rule for replies. */
+      reply_note: z.string(),
+    })
+    .nullable(),
+});
+
+export type PullTurn = z.infer<typeof pullTurnSchema>;
+export type PullDto = z.infer<typeof pullSchema>;
+export type PullsResponse = z.infer<typeof pullsResponseSchema>;
+export type PullMessage = z.infer<typeof pullMessageSchema>;
+export type PullFile = z.infer<typeof pullFileSchema>;
+export type PullDetailResponse = z.infer<typeof pullDetailResponseSchema>;

@@ -222,6 +222,11 @@ export class ChatWork {
     return (this.loaded().get(sessionId)?.size ?? 0) > 0;
   }
 
+  /** Whether the lists are what the broker says now, not what was kept from before. */
+  current(): boolean {
+    return this.child !== undefined && !this.first;
+  }
+
   /** Starts the relay, and starts it again whenever it ends, until `close`. */
   start(): void {
     if (this.closed || this.child !== undefined) return;

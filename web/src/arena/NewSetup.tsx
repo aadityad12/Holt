@@ -8,7 +8,7 @@ import { refusalText, type AuthProps } from "./common.js";
 import { autoSetupName, type Catalog } from "./format.js";
 
 /** The tools a match can run, by the name of the account's provider. */
-const TOOLS = ["claude", "codex"];
+const TOOLS = ["claude", "codex", "gemini"];
 
 /** An id in the server's form from a name: "Opus, high effort" becomes `opus-high-effort`. */
 function idOf(name: string): string {
@@ -112,8 +112,8 @@ export function NewSetup({
       {choices.length === 0 ? (
         <div className="card">
           <p>
-            Holt found no models to use. Arena needs a provider named “claude” or “codex” that can
-            chat.
+            Holt found no models to use. Arena needs a provider named “claude”, “codex” or “gemini”
+            that can chat.
           </p>
         </div>
       ) : (

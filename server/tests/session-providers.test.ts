@@ -227,7 +227,6 @@ describe("[sessions] and [providers.*] in the config", () => {
   it("has defaults", () => {
     expect(parseConfig(BASE, {}).sessions).toEqual({
       max_sessions: 3,
-      pair_unattended_stop_minutes: 30,
       pending_attach_timeout_seconds: 60,
       approval_timeout_minutes: 30,
       briefings_dir: "/srv/agent/briefings",
@@ -240,6 +239,10 @@ describe("[sessions] and [providers.*] in the config", () => {
 
   it("takes values and refuses bad ones", () => {
     expect(parseConfig(`${BASE}[sessions]\nmax_sessions = 5\n`, {}).sessions.max_sessions).toBe(5);
+    // From a config written before unattended work stopped being stopped.
+    expect(() =>
+      parseConfig(`${BASE}[sessions]\npair_unattended_stop_minutes = 30\n`, {}),
+    ).not.toThrow();
     for (const line of [
       "max_sessions = 0",
       "max_sessions = 33",

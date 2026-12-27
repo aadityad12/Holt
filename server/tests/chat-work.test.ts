@@ -366,6 +366,9 @@ class FakeWork implements SessionWork {
   readonly running = new Map<string, ChatWorkDto[]>();
   failStop = false;
   readonly stopped: string[] = [];
+  current(): boolean {
+    return true;
+  }
   visible(id: string): ChatWorkDto[] {
     return this.list(id);
   }
@@ -400,17 +403,24 @@ const BUILD: ChatWorkDto = {
 
 async function withWork(
   test: (
-    s: SessionSetup & { work: FakeWork; chatManager: SessionManager; service: ChatService },
+    s: SessionSetup & {
+      work: FakeWork;
+      chatManager: SessionManager;
+      service: ChatService;
+      launcher: FakeChatLauncher;
+    },
   ) => Promise<void>,
 ): Promise<void> {
   const work = new FakeWork();
   await withSessions(
     async (s) => {
       const audit = createAudit({ db: s.h.db, logger: createLogger("error") });
+      const launcher = new FakeChatLauncher();
       const service = new ChatService({
         db: s.h.db,
-        launcher: new FakeChatLauncher(),
+        launcher,
         audit,
+        now: s.now,
         sessions: {
           get: (id) => chatManager.get(id),
           attachViewer: (id, viewer) => chatManager.attachViewer(id, viewer),
@@ -420,7 +430,7 @@ async function withWork(
         },
       });
       const chatManager: SessionManager = s.restart({ chat: service, work });
-      await test({ ...s, work, chatManager, service });
+      await test({ ...s, work, chatManager, service, launcher });
     },
     { work },
   );
@@ -444,11 +454,12 @@ describe("a chat with work running", () => {
     });
   });
 
-  it("is not stopped as unattended, and is once the work has ended", async () => {
+  it("does not rest, and does once the work has ended", async () => {
     await withWork(async (s) => {
       const session = await startChat(s, "pair");
       await s.chatManager.attachViewer(session.id, "tab");
       s.chatManager.detachViewer(session.id, "tab");
+      s.launcher.last.say({ type: "result", duration: 1, turns: 1 });
       s.work.running.set(session.id, [BUILD]);
       s.h.advance(31 * 60_000);
       await s.chatManager.tick();
@@ -457,7 +468,7 @@ describe("a chat with work running", () => {
       await s.chatManager.tick();
       expect(s.chatManager.get(session.id)).toMatchObject({
         status: "ended",
-        end_reason: "unattended",
+        end_reason: "idle",
       });
     });
   });

@@ -2,7 +2,12 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import type { Db } from "../db.js";
-import { extractedLimitSchema, storeCodexLimits, type LimitSnapshot } from "../limits/store.js";
+import {
+  extractedLimitSchema,
+  storeCodexLimits,
+  storeProviderLimits,
+  type LimitSnapshot,
+} from "../limits/store.js";
 import { redactText } from "../redact.js";
 import { AGENTCTL_PATH, SUDO_PATH } from "../workspaces/agentctl.js";
 import type { PriceCatalog } from "./prices.js";
@@ -24,7 +29,7 @@ const MAX_ERROR_CHARS = 200;
 
 export const extractedUsageRecordSchema = z.strictObject({
   ts: z.number().int().min(0).max(MAX_USAGE_TS_MS),
-  provider: z.enum(["claude", "codex"]),
+  provider: z.enum(["claude", "codex", "gemini"]),
   model: z.string().regex(MODEL_RE),
   native_session_id: z.string().min(1).max(100),
   dedupe_id: z.string().min(1).max(200),
@@ -98,7 +103,7 @@ export function createAgentctlUsageReader(options: { execFile?: UsageExecFn } = 
 }
 
 export interface UsageIngestEventDelta {
-  provider: "claude" | "codex";
+  provider: "claude" | "codex" | "gemini";
   model: string;
   input_tokens: number;
   cache_read_tokens: number;
@@ -112,7 +117,7 @@ export interface UsageIngestEventDelta {
 
 export interface UsageIngestSummary {
   sessionId: string;
-  providerGroup: "claude" | "codex" | "unknown";
+  providerGroup: "claude" | "codex" | "gemini" | "unknown";
   skippedUnparsed: number;
   skippedUnknownShape: number;
   ingestedAtSeconds: number;
@@ -144,13 +149,16 @@ function safeErrorSummary(error: unknown): string {
     .slice(0, MAX_ERROR_CHARS);
 }
 
-function providerGroupOf(providerName: string): "claude" | "codex" | "unknown" {
+function providerGroupOf(providerName: string): "claude" | "codex" | "gemini" | "unknown" {
   const lower = providerName.toLowerCase();
   if (lower.includes("claude")) {
     return "claude";
   }
   if (lower.includes("codex")) {
     return "codex";
+  }
+  if (lower.includes("gemini") || lower.includes("antigravity") || lower === "agy") {
+    return "gemini";
   }
   return "unknown";
 }
@@ -284,7 +292,7 @@ export class UsageCollector {
 
   private applyPollResult(
     sessionId: string,
-    providerGroup: "claude" | "codex" | "unknown",
+    providerGroup: "claude" | "codex" | "gemini" | "unknown",
     output: UsageReadOutput,
     nowMs: number,
     nowIso: string,
@@ -320,6 +328,8 @@ export class UsageCollector {
       );
       if (providerGroup === "codex" && output.limits !== undefined) {
         snapshots = storeCodexLimits(db, output.limits, nowMs);
+      } else if (providerGroup === "gemini" && output.limits !== undefined) {
+        snapshots = storeProviderLimits(db, "gemini", output.limits, nowMs, "gemini_usage");
       }
     }).immediate();
 

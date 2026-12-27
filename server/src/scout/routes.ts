@@ -11,6 +11,8 @@ import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
 import { SCOUT_NOT_CONNECTED_ERROR } from "../config.js";
 import { LIST_MAX_AGE_MS, type AvailabilityService } from "./availability.js";
 import { mergeScoutItem } from "./item-extras.js";
+import { registerPullsApi } from "./pulls/routes.js";
+import type { PullFollower } from "./pulls/service.js";
 import type { RunsPoller } from "./runs.js";
 import type { ScoutSync } from "./sync.js";
 
@@ -56,6 +58,8 @@ export interface ScoutServices {
   notConnected?: ScoutNotConnected | undefined;
   /** Whether the issues of the picks are still free. Absent without Scout. */
   availability?: AvailabilityService;
+  /** The pull requests that were sent. Absent without Scout. */
+  pulls?: PullFollower;
   /** `submit_url` from the config. */
   submitUrl?: string;
   /** Contract and config for the Picks screen. */
@@ -160,6 +164,8 @@ export function registerScoutApi(api: FastifyInstance, deps: ScoutApiDependencie
       return availabilityResponseSchema.parse({ items });
     },
   );
+
+  registerPullsApi(api, { pulls: deps.pulls, publicOrigin: deps.publicOrigin });
 
   // A plugin of its own: its JSON parser, which allows no body at all, is not
   // the one the other routes use. It inherits the sign-in hooks of `api`.

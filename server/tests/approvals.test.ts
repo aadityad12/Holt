@@ -1,4 +1,5 @@
 import { once } from "node:events";
+import { UNANSWERED_MESSAGE } from "../src/approvals/service.js";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -528,7 +529,7 @@ describe("time", () => {
       c.of("approval").some((frame) => (frame["approval"] as ApprovalDto).status === "expired"),
     );
     expect(chat.runner().sent("permission_response")).toEqual([
-      { type: "permission_response", id: "req-1", allow: false, message: "Approval timed out" },
+      { type: "permission_response", id: "req-1", allow: false, message: UNANSWERED_MESSAGE },
     ]);
     expect(rows(chat.app)[0]?.["status"]).toBe("expired");
     const late = await decide(chat, id, { decision: "approve" });
@@ -557,7 +558,7 @@ describe("time", () => {
     expect(late.statusCode).toBe(410);
     expect(rows(chat.app)[0]?.["status"]).toBe("expired");
     expect(chat.runner().sent("permission_response")).toEqual([
-      { type: "permission_response", id: "req-1", allow: false, message: "Approval timed out" },
+      { type: "permission_response", id: "req-1", allow: false, message: UNANSWERED_MESSAGE },
     ]);
     client.ws.close();
   });
