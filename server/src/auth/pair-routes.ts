@@ -252,7 +252,10 @@ export function registerPairApi(api: FastifyInstance, deps: PairingRouteDependen
       // body is read, parsed or measured, so a malformed or oversized body is
       // refused as 429, not 400 or 413, while locked out.
       preParsing: async (request, reply) => {
-        refuseWhileLocked(request, reply);
+        if (refuseWhileLocked(request, reply)) {
+          return reply;
+        }
+        return undefined;
       },
     },
     async (request, reply) => {

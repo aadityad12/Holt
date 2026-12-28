@@ -232,11 +232,11 @@ function preferredApiEncoding(header: string | string[] | undefined): "br" | "gz
   return null;
 }
 
-async function compressResponsePayload(
+function compressResponsePayload(
   request: FastifyRequest,
   reply: FastifyReply,
   payload: unknown,
-): Promise<unknown> {
+): unknown {
   if (
     request.method === "HEAD" ||
     reply.statusCode < 200 ||
@@ -254,17 +254,19 @@ async function compressResponsePayload(
   if (raw === null || raw.length < MIN_API_COMPRESS_BYTES) {
     return payload;
   }
-  const compressed =
+  return (
     enc === "br"
-      ? await brotliAsync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
-      : await gzipAsync(raw, { level: 6 });
-  if (compressed.length >= raw.length) {
-    return payload;
-  }
-  void reply.header("content-encoding", enc);
-  void reply.header("vary", "Accept-Encoding");
-  void reply.header("content-length", String(compressed.length));
-  return compressed;
+      ? brotliAsync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+      : gzipAsync(raw, { level: 6 })
+  ).then((compressed) => {
+    if (compressed.length >= raw.length) {
+      return payload;
+    }
+    void reply.header("content-encoding", enc);
+    void reply.header("vary", "Accept-Encoding");
+    void reply.header("content-length", String(compressed.length));
+    return compressed;
+  });
 }
 
 /** The audit function of an app without sign-in, where no pairing can succeed anyway. */
