@@ -8,6 +8,7 @@ import re
 import socket
 import stat
 import threading
+import time
 
 SOCKET_DIR = "/srv/holt/usage"
 TMUX_SOCKET_DIR = "/srv/holt/tmux"
@@ -15,11 +16,14 @@ USAGE_EXTRACT = "/usr/local/libexec/holt/usage_extract.py"
 USAGE_EXTRACT_TRUSTED_UIDS = (0,)
 MAX_REQUEST_BYTES = 1024
 MAX_CURSOR_BYTES = 256
+MAX_BATCH_ITEMS = 16
+SESSION_LOCK_MAX = 256
+SESSION_LOCK_TTL_SECONDS = 600.0
 SESSION_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 _EXTRACTOR = None
 _LOCKS_GUARD = threading.Lock()
-_SESSION_LOCKS: dict[str, threading.Lock] = {}
+_SESSION_LOCKS: dict[str, tuple[threading.Lock, float]] = {}
 
 
 def _reject_constant(arg: str) -> None:
@@ -27,11 +31,22 @@ def _reject_constant(arg: str) -> None:
 
 
 def _session_lock(session_id: str) -> threading.Lock:
+    now = time.monotonic()
     with _LOCKS_GUARD:
-        lock = _SESSION_LOCKS.get(session_id)
-        if lock is None:
+        if len(_SESSION_LOCKS) > SESSION_LOCK_MAX:
+            stale = [
+                sid
+                for sid, (lk, last) in _SESSION_LOCKS.items()
+                if sid != session_id and not lk.locked() and now - last > SESSION_LOCK_TTL_SECONDS
+            ]
+            for sid in stale:
+                _SESSION_LOCKS.pop(sid, None)
+        entry = _SESSION_LOCKS.get(session_id)
+        if entry is None:
             lock = threading.Lock()
-            _SESSION_LOCKS[session_id] = lock
+        else:
+            lock = entry[0]
+        _SESSION_LOCKS[session_id] = (lock, now)
         return lock
 
 
@@ -56,6 +71,24 @@ def load_usage_extract():
     return module
 
 
+def _validate_item(msg: object) -> tuple[str, str] | str:
+    if not isinstance(msg, dict) or set(msg.keys()) != {"session_id", "cursor"}:
+        return "bad request"
+    session_id = msg.get("session_id")
+    cursor = msg.get("cursor")
+    if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
+        return "bad session"
+    if (
+        not isinstance(cursor, str)
+        or len(cursor.encode("utf-8", "surrogatepass")) > MAX_CURSOR_BYTES
+        or "\0" in cursor
+        or "\n" in cursor
+        or "\r" in cursor
+    ):
+        return "bad cursor"
+    return (session_id, cursor)
+
+
 def handle(conn, extractor=None) -> None:
     try:
         conn.settimeout(10.0)
@@ -69,23 +102,37 @@ def handle(conn, extractor=None) -> None:
             conn.sendall(b'{"error":"request too large"}\n')
             return
         msg = json.loads(header.decode("utf-8"), parse_constant=_reject_constant)
-        if not isinstance(msg, dict) or set(msg.keys()) != {"session_id", "cursor"}:
-            conn.sendall(b'{"error":"bad request"}\n')
+        if isinstance(msg, dict) and set(msg.keys()) == {"batch"}:
+            batch = msg.get("batch")
+            if not isinstance(batch, list) or not (1 <= len(batch) <= MAX_BATCH_ITEMS):
+                conn.sendall(b'{"error":"bad request"}\n')
+                return
+            validated: list[tuple[str, str]] = []
+            for item in batch:
+                checked = _validate_item(item)
+                if isinstance(checked, str):
+                    conn.sendall((json.dumps({"error": checked}) + "\n").encode("utf-8"))
+                    return
+                validated.append(checked)
+            mod = extractor if extractor is not None else load_usage_extract()
+            results = []
+            for session_id, cursor in validated:
+                with _session_lock(session_id):
+                    results.append(
+                        mod.read_session_usage(
+                            session_id,
+                            cursor,
+                            tmux_dir=TMUX_SOCKET_DIR,
+                            usage_state_dir=SOCKET_DIR,
+                        )
+                    )
+            conn.sendall((json.dumps({"results": results}) + "\n").encode("utf-8"))
             return
-        session_id = msg.get("session_id")
-        cursor = msg.get("cursor")
-        if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
-            conn.sendall(b'{"error":"bad session"}\n')
+        checked = _validate_item(msg)
+        if isinstance(checked, str):
+            conn.sendall((json.dumps({"error": checked}) + "\n").encode("utf-8"))
             return
-        if (
-            not isinstance(cursor, str)
-            or len(cursor.encode("utf-8", "surrogatepass")) > MAX_CURSOR_BYTES
-            or "\0" in cursor
-            or "\n" in cursor
-            or "\r" in cursor
-        ):
-            conn.sendall(b'{"error":"bad cursor"}\n')
-            return
+        session_id, cursor = checked
         mod = extractor if extractor is not None else load_usage_extract()
         with _session_lock(session_id):
             result = mod.read_session_usage(

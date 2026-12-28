@@ -587,6 +587,7 @@ it("keeps every run when the migration rebuilds their table", () => {
     "0032_applier_selection.sql",
     "0033_gemini_provider.sql",
     "0034_applier_removed.sql",
+    "0035_perf_indexes.sql",
   ]);
   expect(rows()).toEqual(before);
   expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);

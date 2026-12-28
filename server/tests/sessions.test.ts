@@ -906,10 +906,11 @@ describe("watching the sessions", () => {
       s.addItem("p/q#1");
       const first = await s.startSession(KEY);
       const second = await s.startSession("p/q#1");
+      s.runner.list.mockClear();
+      s.runner.status.mockClear();
       await s.manager.tick();
-      expect(s.runner.status.mock.calls.map((call) => call[0]).sort()).toEqual(
-        [first.id, second.id].sort(),
-      );
+      expect(s.runner.list).toHaveBeenCalledTimes(1);
+      expect(s.runner.status).not.toHaveBeenCalled();
       expect(s.manager.get(first.id)?.status).toBe("running");
 
       s.runner.exit(first.id, 3);

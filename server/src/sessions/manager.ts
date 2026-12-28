@@ -2034,12 +2034,31 @@ export class SessionManager {
   }
 
   private async pollStatuses(): Promise<void> {
-    for (const row of this.activeRows("starting", "running", "waiting")) {
+    const candidates = this.activeRows("starting", "running", "waiting").filter(
+      (row) =>
+        !this.launching.has(row.id) && !this.preparing.has(row.id) && !this.stopping.has(row.id),
+    );
+    const terminalCount = candidates.filter((row) => row.kind !== "chat").length;
+    let listedTerminals:
+      Map<string, { state: "running" | "dead" | "missing"; exit_code: number | null }> | undefined;
+    if (terminalCount > 1) {
+      try {
+        listedTerminals = new Map(
+          (await this.options.runner.list()).map((info) => [info.name, info]),
+        );
+      } catch {
+        // Fall back to per-session status checks so a single runner failure stays isolated.
+      }
+    }
+    for (const row of candidates) {
       if (this.launching.has(row.id) || this.preparing.has(row.id) || this.stopping.has(row.id)) {
         continue;
       }
       try {
-        const info = await this.agentStatus(row);
+        const info =
+          row.kind !== "chat" && listedTerminals !== undefined
+            ? (listedTerminals.get(row.id) ?? { state: "missing" as const, exit_code: null })
+            : await this.agentStatus(row);
         // A stop (or a launch) that began during the await owns the session now,
         // and what tmux said may be from before it.
         if (this.stopping.has(row.id) || this.launching.has(row.id)) continue;

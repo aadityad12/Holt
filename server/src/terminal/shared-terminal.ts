@@ -160,7 +160,8 @@ export class SharedTerminal {
     }
     this.controller ??= viewer.id;
     this.viewers.set(viewer.id, viewer);
-    const history = this.ring.snapshot();
+    const slices = this.ring.slices();
+    const totalBytes = this.ring.size;
     this.send(viewer, {
       type: "hello",
       cols: this.cols,
@@ -169,20 +170,24 @@ export class SharedTerminal {
       seq: this.ring.seq,
       wrapped: this.ring.wrapped,
     });
-    viewer.replayBytes = history.length;
-    viewer.replaying = history.length > 0;
+    viewer.replayBytes = totalBytes;
+    viewer.replaying = totalBytes > 0;
     const onReplayDone = (): void => {
       viewer.replaying = false;
       viewer.onReplayFlushed?.();
     };
     viewer.sink.sendBinary(
       Buffer.from(RESET_SEQUENCE),
-      history.length === 0 ? onReplayDone : undefined,
+      totalBytes === 0 ? onReplayDone : undefined,
     );
-    for (let offset = 0; offset < history.length; offset += REPLAY_FRAME_BYTES) {
-      const frame = history.subarray(offset, offset + REPLAY_FRAME_BYTES);
-      const last = offset + REPLAY_FRAME_BYTES >= history.length;
-      viewer.sink.sendBinary(frame, last ? onReplayDone : undefined);
+    let sent = 0;
+    for (const slice of slices) {
+      for (let offset = 0; offset < slice.length; offset += REPLAY_FRAME_BYTES) {
+        const frame = slice.subarray(offset, offset + REPLAY_FRAME_BYTES);
+        sent += frame.length;
+        const last = sent >= totalBytes;
+        viewer.sink.sendBinary(frame, last ? onReplayDone : undefined);
+      }
     }
     // The history was cut: a full-screen program has to draw itself again.
     if (this.ring.wrapped) {

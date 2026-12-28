@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -227,6 +227,40 @@ export class Applier {
   private reading = 0;
   private readonly nextLink: (() => void)[] = [];
   private readonly builtInPdfs = new Map<ApplierPart, Promise<LatexResult>>();
+  private profileEpoch = 0;
+  private profileVocabCache:
+    { epoch: number; names: ReadonlySet<string>; baseTexts: readonly string[] } | undefined;
+  private readonly claimFlagsCache = new Map<string, ReturnType<typeof flagClaims>>();
+
+  private invalidateProfileCache(): void {
+    this.profileEpoch += 1;
+    this.profileVocabCache = undefined;
+    this.claimFlagsCache.clear();
+  }
+
+  private profileVocab(): {
+    epoch: number;
+    names: ReadonlySet<string>;
+    baseTexts: readonly string[];
+  } {
+    if (
+      this.profileVocabCache !== undefined &&
+      this.profileVocabCache.epoch === this.profileEpoch
+    ) {
+      return this.profileVocabCache;
+    }
+    const profile = this.texts(this.entries());
+    const names = new Set(this.library.names());
+    const baseTexts = [
+      ...Object.values(profile.facts),
+      ...profile.about.map(({ text }) => text),
+      ...Object.values(profile.templates).flatMap(({ source, isOwn }) =>
+        isOwn ? [templateText(source)] : [],
+      ),
+    ];
+    this.profileVocabCache = { epoch: this.profileEpoch, names, baseTexts };
+    return this.profileVocabCache;
+  }
 
   static open(options: ApplierOptions): Applier | undefined {
     const migrated = options.db
@@ -286,6 +320,7 @@ export class Applier {
   saveContext(document: ApplierContextDocument, peer: string): boolean {
     if (!this.library.save(document)) return false;
     this.store.setInstructionFile(document.name, document.use === "instructions");
+    this.invalidateProfileCache();
     this.audit("context.save", this.nameDigest(document.name), peer, "ok", {
       bytes: Buffer.byteLength(document.text),
     });
@@ -295,12 +330,14 @@ export class Applier {
   removeContext(name: string, peer: string): boolean {
     if (!this.library.remove(name)) return false;
     this.store.setInstructionFile(name, false);
+    this.invalidateProfileCache();
     this.audit("context.remove", this.nameDigest(name), peer);
     return true;
   }
 
   saveFacts(facts: ApplierFacts, peer: string): void {
     this.store.saveFacts(facts);
+    this.invalidateProfileCache();
     this.audit("profile.save", "", peer);
   }
 
@@ -327,6 +364,7 @@ export class Applier {
     const result = await this.makePdf(key, text, signal);
     signal.throwIfAborted();
     this.store.saveTemplate(part, name, text, result);
+    this.invalidateProfileCache();
     this.audit("template.save", part, peer, "ok", { bytes: Buffer.byteLength(text) });
     return undefined;
   }
@@ -334,6 +372,7 @@ export class Applier {
   removeTemplate(part: ApplierPart, peer: string): "busy" | "not_found" | undefined {
     if (this.compiling.has(`template ${part}`)) return "busy";
     if (!this.store.removeTemplate(part)) return "not_found";
+    this.invalidateProfileCache();
     this.audit("template.remove", part, peer);
   }
 
@@ -550,32 +589,42 @@ export class Applier {
     const summary = this.store.summary(id);
     const role = this.store.role(id);
     if (summary === undefined || role === undefined) return undefined;
-    const profile = this.texts(this.entries());
-    const names = new Set(this.library.names());
-    const known = vocabulary([
-      ...Object.values(profile.facts),
-      ...profile.about.map(({ text }) => text),
-      ...Object.values(profile.templates).flatMap(({ source, isOwn }) =>
-        isOwn ? [templateText(source)] : [],
-      ),
-      role.company,
-      role.role,
-    ]);
-    const posting = vocabulary([role.posting]);
+    const { epoch, names, baseTexts } = this.profileVocab();
+    const versions = this.store.versions(id);
+    const postingHash =
+      versions.length > 0
+        ? createHash("sha256").update(role.posting, "utf8").digest("hex").slice(0, 16)
+        : "";
+    let known: ReturnType<typeof vocabulary> | undefined;
+    let posting: ReturnType<typeof vocabulary> | undefined;
     return {
       ...summary,
       posting: role.posting,
-      versions: this.store.versions(id).map(({ source_documents, ...version }) => ({
-        ...version,
-        missing_documents: [
-          ...new Set(
-            version.choices
-              .map(({ document }) => document)
-              .filter((name) => !source_documents.includes(name) || !names.has(name)),
-          ),
-        ],
-        flags: flagClaims(version, known, posting),
-      })),
+      versions: versions.map(({ source_documents, ...version }) => {
+        const cacheKey = `${epoch}\0${id}\0${version.version}\0${role.company}\0${role.role}\0${postingHash}`;
+        let flags = this.claimFlagsCache.get(cacheKey);
+        if (flags === undefined) {
+          known ??= vocabulary([...baseTexts, role.company, role.role]);
+          posting ??= vocabulary([role.posting]);
+          flags = flagClaims(version, known, posting);
+          if (this.claimFlagsCache.size >= 256) {
+            const oldest = this.claimFlagsCache.keys().next();
+            if (!oldest.done) this.claimFlagsCache.delete(oldest.value);
+          }
+          this.claimFlagsCache.set(cacheKey, flags);
+        }
+        return {
+          ...version,
+          missing_documents: [
+            ...new Set(
+              version.choices
+                .map(({ document }) => document)
+                .filter((name) => !source_documents.includes(name) || !names.has(name)),
+            ),
+          ],
+          flags,
+        };
+      }),
       fit: this.store.fit(id),
       messages: this.store.messages(id),
       question_run: this.store.latestRun(id, "question"),

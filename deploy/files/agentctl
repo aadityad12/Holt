@@ -2989,8 +2989,8 @@ def write_session_meta(name: str, directory: str | None, provider: str) -> None:
         os.close(dir_fd)
 
 
-def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
-    """Proxy `usage-read` to holt-usage.service over USAGE_SOCKET."""
+def _proxy_usage_payload(payload: dict[str, object]) -> dict[str, object]:
+    """Send a validated request payload to holt-usage.service over USAGE_SOCKET."""
     info = os.lstat(USAGE_BROKER)
     if (
         not stat.S_ISREG(info.st_mode)
@@ -3007,9 +3007,7 @@ def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(12.0)
             sock.connect(f"/proc/self/fd/{dir_fd}/{sock_name}")
-            sock.sendall(
-                (json.dumps({"session_id": id8, "cursor": cursor}) + "\n").encode("utf-8")
-            )
+            sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
             chunks: list[bytes] = []
             total = 0
             max_reply = 8 * 1024 * 1024
@@ -3027,7 +3025,26 @@ def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
     if not raw:
         raise Failure("usage broker returned empty response")
     parsed = json.loads(raw.decode("utf-8"))
-    if not isinstance(parsed, dict) or "error" in parsed or "records" not in parsed:
+    if not isinstance(parsed, dict) or "error" in parsed:
+        raise Failure("usage broker returned invalid response")
+    return parsed
+
+
+def _proxy_usage_via_socket(id8: str, cursor: str) -> dict[str, object]:
+    """Proxy `usage-read` to holt-usage.service over USAGE_SOCKET."""
+    parsed = _proxy_usage_payload({"session_id": id8, "cursor": cursor})
+    if "records" not in parsed:
+        raise Failure("usage broker returned invalid response")
+    return parsed
+
+
+def _proxy_usage_batch_via_socket(items: list[tuple[str, str]]) -> dict[str, object]:
+    """Proxy `usage-read-batch` to holt-usage.service over USAGE_SOCKET."""
+    parsed = _proxy_usage_payload(
+        {"batch": [{"session_id": id8, "cursor": cursor} for id8, cursor in items]}
+    )
+    results = parsed.get("results")
+    if not isinstance(results, list) or len(results) != len(items):
         raise Failure("usage broker returned invalid response")
     return parsed
 
@@ -3105,6 +3122,70 @@ def cmd_usage_read(args: list[str], runner, root: str) -> int:
     except (OSError, ValueError) as error:
         raise Failure(f"usage read failed: {error}") from error
     print(json.dumps(result))
+    return 0
+
+
+def cmd_usage_read_batch(args: list[str], runner, root: str) -> int:
+    if len(args) < 2 or len(args) % 2 != 0:
+        return fail("usage-read-batch takes pairs of <id8> <cursor>")
+    items: list[tuple[str, str]] = []
+    for index in range(0, len(args), 2):
+        try:
+            id8 = transcript_id(args[index])
+        except ArgumentError as error:
+            return fail(str(error))
+        cursor = args[index + 1]
+        if len(cursor.encode("utf-8", "surrogatepass")) > MAX_USAGE_CURSOR_BYTES:
+            return fail("cursor exceeds 256 bytes")
+        if "\0" in cursor or "\n" in cursor or "\r" in cursor:
+            return fail("bad cursor")
+        items.append((id8, cursor))
+
+    for id8, _ in items:
+        _touch_session_meta(id8)
+
+    try:
+        os.lstat(USAGE_SOCKET)
+    except FileNotFoundError:
+        if os.path.exists(USAGE_UNIT):
+            raise Failure("usage broker is not running (systemctl status holt-usage)")
+    else:
+        try:
+            payload = {"batch": [{"session_id": id8, "cursor": cur} for id8, cur in items]}
+            if len((json.dumps(payload) + "\n").encode("utf-8")) <= 1024:
+                result = _proxy_usage_batch_via_socket(items)
+            else:
+                result = {"results": [_proxy_usage_via_socket(id8, cur) for id8, cur in items]}
+        except (OSError, ValueError, UnicodeDecodeError) as error:
+            raise Failure(f"usage broker error: {error}") from error
+        print(json.dumps(result))
+        return 0
+
+    extractor = _load_usage_extract()
+    home_dir = pwd.getpwuid(os.geteuid()).pw_dir
+    claude_dir = CLAUDE_PROJECTS_DIR or os.path.join(home_dir, ".claude", "projects")
+    hook_dir = CLAUDE_HOOK_SESSIONS_DIR or os.path.join(home_dir, ".claude", "holt-sessions")
+    codex_dir = CODEX_SESSIONS_DIR or os.path.join(home_dir, ".codex", "sessions")
+    state_dir = USAGE_STATE_DIR or (
+        USAGE_SOCKET_DIR if os.path.isdir(USAGE_SOCKET_DIR) else TMUX_SOCKET_DIR
+    )
+    results = []
+    try:
+        for id8, cursor in items:
+            results.append(
+                extractor.read_session_usage(
+                    id8,
+                    cursor,
+                    tmux_dir=TMUX_SOCKET_DIR,
+                    usage_state_dir=state_dir,
+                    claude_dir=claude_dir,
+                    hook_dir=hook_dir,
+                    codex_dir=codex_dir,
+                )
+            )
+    except (OSError, ValueError) as error:
+        raise Failure(f"usage read failed: {error}") from error
+    print(json.dumps({"results": results}))
     return 0
 
 
@@ -3218,6 +3299,7 @@ COMMANDS = {
     "changes": cmd_changes,
     "publish-record": cmd_publish_record,
     "usage-read": cmd_usage_read,
+    "usage-read-batch": cmd_usage_read_batch,
 }
 
 

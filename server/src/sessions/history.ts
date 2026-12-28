@@ -92,11 +92,7 @@ export class HistoryStore {
     const rows = this.db
       .prepare(`SELECT ${COLUMNS} FROM session_history ORDER BY created_at DESC, id DESC LIMIT ?`)
       .all(MAX_LISTED) as HistoryRow[];
-    const entries: HistoryEntryDto[] = [];
-    for (const row of rows) {
-      entries.push(await this.toDto(row));
-    }
-    return entries;
+    return Promise.all(rows.map((row) => this.toDto(row)));
   }
 
   async get(id: number): Promise<HistoryEntryDto | undefined> {

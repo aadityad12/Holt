@@ -39,6 +39,9 @@ describe("database", () => {
       expect(db.pragma("busy_timeout", { simple: true })).toBe(5000);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.pragma("synchronous", { simple: true })).toBe(1); // NORMAL
+      expect(db.pragma("cache_size", { simple: true })).toBe(-32000);
+      expect(db.pragma("temp_store", { simple: true })).toBe(2); // MEMORY
+      expect(db.pragma("mmap_size", { simple: true })).toBe(67108864);
     } finally {
       db.close();
     }
@@ -376,8 +379,9 @@ describe("migrations", () => {
         "0032_applier_selection.sql",
         "0033_gemini_provider.sql",
         "0034_applier_removed.sql",
+        "0035_perf_indexes.sql",
       ]);
-      expect(result.version).toBe(34);
+      expect(result.version).toBe(35);
       const tables = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
         .all();
@@ -464,11 +468,11 @@ describe("migrations", () => {
   it("runs twice without error and applies nothing the second time", () => {
     const db = openDatabase(makeTempDir());
     try {
-      expect(migrate(db).applied).toHaveLength(34);
+      expect(migrate(db).applied).toHaveLength(35);
       const second = migrate(db);
       expect(second.applied).toEqual([]);
-      expect(second.version).toBe(34);
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 34 });
+      expect(second.version).toBe(35);
+      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()).toEqual({ n: 35 });
     } finally {
       db.close();
     }
@@ -689,6 +693,7 @@ it("keeps populated session data and foreign keys when enabling general chats", 
       "0032_applier_selection.sql",
       "0033_gemini_provider.sql",
       "0034_applier_removed.sql",
+      "0035_perf_indexes.sql",
     ]);
     expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -748,6 +753,7 @@ describe("the projects migration", () => {
         "0032_applier_selection.sql",
         "0033_gemini_provider.sql",
         "0034_applier_removed.sql",
+        "0035_perf_indexes.sql",
       ]);
       expect(db.pragma("foreign_keys", { simple: true })).toBe(1);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
