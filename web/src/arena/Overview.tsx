@@ -12,7 +12,15 @@ import {
   useLoad,
   type AuthProps,
 } from "./common.js";
-import { contendersOf, matchState, plural, setupNames, taskTitle, type Catalog } from "./format.js";
+import {
+  contendersOf,
+  matchState,
+  plural,
+  setupKey,
+  setupNames,
+  taskTitle,
+  type Catalog,
+} from "./format.js";
 import { Results } from "./Results.js";
 
 const FIRST_MATCHES = 10;
@@ -22,10 +30,11 @@ function MatchRow({
   catalog,
   onUnauthorized,
 }: AuthProps & { match: ArenaMatchSummaryDto; catalog: Catalog }) {
-  // The list does not say who played, so each row asks for its own match.
+  const hasInlineContenders = match.contenders !== undefined;
   const [detail, setDetail] = useState<ArenaMatchDetailDto>();
   const { id, status, completed_runs: completed } = match;
   useEffect(() => {
+    if (hasInlineContenders) return undefined;
     const controller = new AbortController();
     void fetchArenaMatch(id, { signal: controller.signal, onUnauthorized }).then(
       (answer) => {
@@ -35,11 +44,26 @@ function MatchRow({
       () => undefined,
     );
     return () => controller.abort();
-  }, [id, status, completed, onUnauthorized]);
+  }, [hasInlineContenders, id, status, completed, onUnauthorized]);
 
-  const contenders = contendersOf(detail?.runs ?? []);
+  const inlineContenders = match.contenders?.map((entry) => ({
+    key: setupKey(entry),
+    setup: { recipe_id: entry.recipe_id, recipe_version: entry.recipe_version },
+    passed: entry.passed_runs,
+    counted: entry.counted_runs,
+    allFailed: entry.counted_runs > 0 && entry.failed_runs === entry.counted_runs,
+  }));
+  const fallbackContenders =
+    inlineContenders ??
+    contendersOf(detail?.runs ?? []).map(({ key, setup, passed, counted, runs }) => ({
+      key,
+      setup,
+      passed,
+      counted,
+      allFailed: counted > 0 && runs.every((run) => run.status === "failed"),
+    }));
   const names = setupNames(
-    contenders.map(({ setup }) => setup),
+    fallbackContenders.map(({ setup }) => setup),
     catalog.recipes,
   );
   return (
@@ -51,12 +75,12 @@ function MatchRow({
           </Link>
         </h3>
         <p className="item-row-meta">
-          {contenders.map(({ key, passed, counted, runs }) => (
+          {fallbackContenders.map(({ key, passed, counted, allFailed }) => (
             <span key={key} className="meta-part">
               {names.get(key)}
               {counted === 0
                 ? ""
-                : runs.every((run) => run.status === "failed")
+                : allFailed
                   ? ": no run worked"
                   : `: ${passed} of ${counted} passed`}
             </span>
@@ -115,15 +139,22 @@ export function Overview({ catalog, onUnauthorized }: AuthProps & { catalog: Cat
         <h1 id="arena-heading" className="page-title">
           Arena
         </h1>
-        {matches === undefined || matches.length === 0 ? null : running !== undefined ? (
-          <Link to={`/arena/${running.id}`} className="btn-link">
-            Watch running match
-          </Link>
-        ) : (
-          <Link to="/arena/new" className="btn-link">
-            New match
-          </Link>
-        )}
+        <div className="arena-actions">
+          {catalog.recipes !== null ? (
+            <Link to="/arena/setups" className="btn-secondary">
+              Setups
+            </Link>
+          ) : null}
+          {matches === undefined || matches.length === 0 ? null : running !== undefined ? (
+            <Link to={`/arena/${running.id}`} className="btn-link">
+              Watch running match
+            </Link>
+          ) : (
+            <Link to="/arena/new" className="btn-link">
+              New match
+            </Link>
+          )}
+        </div>
       </div>
 
       {matches === undefined ? (

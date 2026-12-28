@@ -66,3 +66,17 @@ Options:
 - `--session <id>` (or `HOLT_SESSION_ID`)
 - `--runs <n>` (default `50`)
 - `--timeout-ms <ms>` (default `10000`)
+
+### 4. Local offline micro-benchmarks (`local`)
+
+Runs offline benchmarks without a running server or cookie:
+
+- `sqlite`: seeds a temp SQLite database with Holt's migrations, `usage_events`, and `audit` rows and measures indexed audit prefix scans and SQL `GROUP BY` usage aggregation.
+- `stream`: measures sliding-window streaming redaction throughput.
+- `changes`: measures `agentctl changes` snapshot latency on a temporary git repository.
+- `usage`: measures `usage_extract.py` active read and short-circuited idle poll latency.
+
+```bash
+pnpm --filter bench local
+pnpm --filter bench local -- --only sqlite
+```

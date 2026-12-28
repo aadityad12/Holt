@@ -5,6 +5,7 @@ import {
   LIMIT_RULES,
   type ArenaLimitBlankReason,
   type ArenaLimitDeltaDto,
+  type ArenaMatchContenderSummaryDto,
   type ArenaMatchStatus,
   type ArenaMatchSummaryDto,
   type ArenaRunDto,
@@ -561,15 +562,21 @@ export function runRowToDto(row: ArenaRunRow, usage: ArenaRunUsageDto): ArenaRun
   };
 }
 
+type MatchRunSummaryInput = Pick<
+  ArenaRunRow,
+  "status" | "recipe_id" | "recipe_version" | "check_passed"
+>;
+
 export function summarizeMatch(
   match: ArenaMatchRow,
-  runs: readonly Pick<ArenaRunRow, "status">[],
+  runs: readonly MatchRunSummaryInput[],
 ): ArenaMatchSummaryDto {
   let completed = 0;
   let running = 0;
   let queued = 0;
   let cancelled = 0;
   let interrupted = 0;
+  const contenderMap = new Map<string, ArenaMatchContenderSummaryDto>();
   for (const run of runs) {
     if (run.status === "finished" || run.status === "timed_out" || run.status === "failed") {
       completed += 1;
@@ -582,6 +589,26 @@ export function summarizeMatch(
     } else if (run.status === "interrupted") {
       interrupted += 1;
     }
+    const key = `${run.recipe_id}\0${run.recipe_version}`;
+    let contender = contenderMap.get(key);
+    if (contender === undefined) {
+      contender = {
+        recipe_id: run.recipe_id,
+        recipe_version: run.recipe_version,
+        passed_runs: 0,
+        counted_runs: 0,
+        failed_runs: 0,
+      };
+      contenderMap.set(key, contender);
+    }
+    if (run.status === "finished" || run.status === "timed_out" || run.status === "failed") {
+      contender.counted_runs += 1;
+      if (run.status === "finished" && run.check_passed === 1) {
+        contender.passed_runs += 1;
+      } else if (run.status === "failed") {
+        contender.failed_runs += 1;
+      }
+    }
   }
   return {
     ...match,
@@ -591,6 +618,7 @@ export function summarizeMatch(
     queued_runs: queued,
     cancelled_runs: cancelled,
     interrupted_runs: interrupted,
+    contenders: [...contenderMap.values()],
   };
 }
 
@@ -637,11 +665,13 @@ export class ArenaStore {
       .prepare("SELECT * FROM arena_matches ORDER BY created_at DESC, id DESC")
       .all() as ArenaMatchRow[];
     if (matches.length === 0) return [];
-    const runRows = this.db.prepare("SELECT match_id, status FROM arena_runs").all() as {
-      match_id: string;
-      status: ArenaRunStatus;
-    }[];
-    const byMatch = new Map<string, { status: ArenaRunStatus }[]>();
+    const runRows = this.db
+      .prepare(
+        "SELECT match_id, recipe_id, recipe_version, status, check_passed " +
+          "FROM arena_runs ORDER BY schedule_order ASC",
+      )
+      .all() as (MatchRunSummaryInput & { match_id: string })[];
+    const byMatch = new Map<string, MatchRunSummaryInput[]>();
     for (const row of runRows) {
       let list = byMatch.get(row.match_id);
       if (list === undefined) {

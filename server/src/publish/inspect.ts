@@ -135,8 +135,18 @@ export function createCloneInspector(options: { execFile?: ExecFileFn } = {}): C
   };
 }
 
-/** The Changes reader uses the same read-only bridge as Publish. */
+const CHANGES_CACHE_TTL_MS = 2_500;
+const CHANGES_CACHE_MAX = 32;
+
+/** The Changes reader uses the same read-only bridge as Publish, with short-TTL caching and in-flight deduplication. */
 export function createChangesInspector(exec: ExecFileFn = runFile) {
+  type ChangesResult =
+    | z.infer<typeof changesUnavailableSchema>
+    | z.infer<typeof changesListSchema>
+    | z.infer<typeof changeDetailSchema>;
+  const cache = new Map<string, { at: number; value: ChangesResult }>();
+  const inFlight = new Map<string, Promise<ChangesResult>>();
+
   return async (
     dir: string,
     scope: ChangesScope,
@@ -144,37 +154,68 @@ export function createChangesInspector(exec: ExecFileFn = runFile) {
     base?: string | null,
   ) => {
     if (!dir.startsWith("/") || /[\0\n]/.test(dir)) throw new InspectError("bad directory");
+    const key = `${dir}\0${scope}\0${base ?? ""}\0${selection?.id ?? ""}\0${selection?.view ?? ""}`;
+    const now = Date.now();
+    const cached = cache.get(key);
+    if (cached !== undefined && now - cached.at < CHANGES_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    const existing = inFlight.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+
     const args = ["-n", "-u", "agent", AGENTCTL_PATH, "changes", dir, scope];
     if (base != null) args.push(`--base=${base}`);
     if (selection !== undefined) args.push(selection.id, selection.view);
-    try {
-      const { stdout } = await exec(SUDO_PATH, args, {
-        timeout: PREVIEW_TIMEOUT_MS,
-        maxBuffer: MAX_OUTPUT_BYTES,
-        env: { PATH: "/usr/bin:/bin" },
-      });
-      const json: unknown = JSON.parse(stdout);
-      const unavailable = changesUnavailableSchema.safeParse(json);
-      if (unavailable.success) return unavailable.data;
-      if (selection === undefined) {
-        const list = changesListSchema.parse(json);
-        return {
-          ...list,
-          files: list.files.map((file) => ({
-            ...file,
-            path: redactText(file.path),
-            old_path: file.old_path === null ? null : redactText(file.old_path),
-          })),
+
+    const run = (async (): Promise<ChangesResult> => {
+      try {
+        const { stdout } = await exec(SUDO_PATH, args, {
+          timeout: PREVIEW_TIMEOUT_MS,
+          maxBuffer: MAX_OUTPUT_BYTES,
+          env: { PATH: "/usr/bin:/bin" },
+        });
+        const json: unknown = JSON.parse(stdout);
+        const unavailable = changesUnavailableSchema.safeParse(json);
+        if (unavailable.success) return unavailable.data;
+        if (selection === undefined) {
+          const list = changesListSchema.parse(json);
+          const result: ChangesResult = {
+            ...list,
+            files: list.files.map((file) => ({
+              ...file,
+              path: redactText(file.path),
+              old_path: file.old_path === null ? null : redactText(file.old_path),
+            })),
+          };
+          if (cache.size >= CHANGES_CACHE_MAX) {
+            const oldest = cache.keys().next();
+            if (!oldest.done) cache.delete(oldest.value);
+          }
+          cache.set(key, { at: Date.now(), value: result });
+          return result;
+        }
+        const detail = changeDetailSchema.parse(json);
+        const result: ChangesResult = {
+          ...detail,
+          patch: redactText(detail.patch),
+          text: detail.text === null ? null : redactText(detail.text),
         };
+        if (cache.size >= CHANGES_CACHE_MAX) {
+          const oldest = cache.keys().next();
+          if (!oldest.done) cache.delete(oldest.value);
+        }
+        cache.set(key, { at: Date.now(), value: result });
+        return result;
+      } catch (error) {
+        throw new InspectError(`agentctl changes failed: ${reason(error)}`, { cause: error });
+      } finally {
+        inFlight.delete(key);
       }
-      const detail = changeDetailSchema.parse(json);
-      return {
-        ...detail,
-        patch: redactText(detail.patch),
-        text: detail.text === null ? null : redactText(detail.text),
-      };
-    } catch (error) {
-      throw new InspectError(`agentctl changes failed: ${reason(error)}`, { cause: error });
-    }
+    })();
+
+    inFlight.set(key, run);
+    return run;
   };
 }

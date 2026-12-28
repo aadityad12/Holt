@@ -46,6 +46,7 @@ export function useChanges(
   eligible: boolean,
   status: string | undefined,
   onUnauthorized: () => void,
+  options: { deferUntilOpen?: boolean } = {},
 ) {
   const { pathname, search, hash } = useLocation();
   const query = new URLSearchParams(search);
@@ -61,16 +62,30 @@ export function useChanges(
   const previous = useRef(status);
   const auth = useRef(onUnauthorized);
   auth.current = onUnauthorized;
-  const enabled = eligible || open;
+  const enabled = options.deferUntilOpen ? eligible && open : eligible || open;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+  const dirtyRef = useRef(false);
 
   useEffect(() => {
     const before = previous.current;
     previous.current = status;
-    if (before !== undefined && before !== status) setRefresh((value) => value + 1);
+    if (before !== undefined && before !== status) {
+      if (enabledRef.current) setRefresh((value) => value + 1);
+      else dirtyRef.current = true;
+    }
   }, [status]);
 
   useEffect(() => {
+    if (enabled && dirtyRef.current) {
+      dirtyRef.current = false;
+      setRefresh((value) => value + 1);
+    }
+  }, [enabled]);
+
+  useEffect(() => {
     if (!enabled) return undefined;
+    dirtyRef.current = false;
     const controller = new AbortController();
     setLoading(true);
     setError("");
@@ -111,7 +126,10 @@ export function useChanges(
       setFiles(null);
       setScope(value);
     },
-    reload: () => setRefresh((value) => value + 1),
+    reload: () => {
+      if (enabledRef.current) setRefresh((value) => value + 1);
+      else dirtyRef.current = true;
+    },
   };
 }
 

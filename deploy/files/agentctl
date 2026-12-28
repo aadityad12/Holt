@@ -2070,36 +2070,59 @@ def change_entry(clone_fd: int, path: str):
 
 def change_index(clone: Clone) -> dict:
     entries = {}
-    listing = clone.run("ls-files", "--stage", "--debug", "-z").stdout
-    offset = 0
-    while offset < len(listing):
-        end = listing.index("\0", offset)
-        header, path = listing[offset:end].split("\t", 1)
+    listing = clone.run("ls-files", "--stage", "-z").stdout
+    for item in listing.split("\0"):
+        if not item:
+            continue
+        header, path = item.split("\t", 1)
         mode, oid, stage = header.split()
-        details = INDEX_STAT.match(listing, end + 1)
-        if details is None:
-            raise Failure("could not read index metadata")
-        offset = details.end()
         change_path(path)
         if path not in entries or stage in ("0", "2"):
-            entries[path] = (mode, oid, stage, tuple(map(int, details.groups())))
+            entries[path] = (mode, oid, stage)
     return entries
 
 
 def change_snapshot(
     clone: Clone, source: Clone, scratch: str, previous_index: int, filemode: bool, symlinks: bool
 ) -> str:
-    """Build a tree from index paths and non-ignored untracked paths. Git never
-    opens a working file to populate it. Unchanged index entries reuse their blob.
+    """Build a tree from index paths and non-ignored untracked paths. Uses git status
+    to skip opening unchanged tracked files while still reading every dirty/untracked
+    path through pinned O_NOFOLLOW file descriptors.
     """
     indexed = change_index(source)
-    others = source.run("ls-files", "--others", "--exclude-standard", "-z").stdout
-    # git lists embedded repositories with a trailing slash. Leave them closed.
-    paths = indexed.keys() | {path for path in others.split("\0") if path and not path.endswith("/")}
+    status_out = source.run(
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+        "--ignore-submodules=all",
+        config=("core.quotePath=false",),
+    ).stdout
+    dirty_paths: set[str] = {
+        path for path, (_, _, stage) in indexed.items() if stage != "0"
+    }
+    untracked_paths: set[str] = set()
+    for record in status_out.split("\0"):
+        if len(record) < 4:
+            continue
+        x_flag, y_flag, path = record[0], record[1], record[3:]
+        if not path or path.endswith("/"):
+            continue
+        if x_flag == "?" and y_flag == "?":
+            untracked_paths.add(path)
+        elif y_flag != " ":
+            dirty_paths.add(path)
+
     entries = []
     writes = []
     copied = 0
-    for path in sorted(paths):
+    # Unchanged tracked files reuse their index blob directly with zero open()/fstat() calls.
+    for path, (mode, oid, _) in indexed.items():
+        if path not in dirty_paths:
+            entries.append((mode, oid, path))
+
+    for path in sorted(dirty_paths | untracked_paths):
         prior = indexed.get(path)
         if prior is not None and prior[0] == "160000":
             entries.append((prior[0], prior[1], path))
@@ -2114,16 +2137,6 @@ def change_snapshot(
                     mode = "100755"
                 if prior is not None and not symlinks and prior[0] == "120000":
                     mode = "120000"
-                if prior is not None and prior[2] == "0" and mode == prior[0]:
-                    csec, cnsec, msec, mnsec, size = prior[3]
-                    if (
-                        info.st_size == size
-                        and info.st_ctime_ns == csec * 10**9 + cnsec
-                        and info.st_mtime_ns == msec * 10**9 + mnsec
-                        and info.st_mtime_ns < previous_index
-                    ):
-                        entries.append((mode, prior[1], path))
-                        continue
             elif stat.S_ISLNK(info.st_mode):
                 mode = "120000"
             elif stat.S_ISDIR(info.st_mode):
@@ -2150,6 +2163,7 @@ def change_snapshot(
         hashes = clone.run("hash-object", "-w", "--no-filters", "--", *(row[0] for row in batch))
         for (_, mode, path), oid in zip(batch, hashes.stdout.splitlines(), strict=True):
             entries.append((mode, oid, path))
+    entries.sort(key=lambda item: item[2])
     index = os.path.join(clone.shadow, "index")
     if os.path.exists(index):
         os.unlink(index)

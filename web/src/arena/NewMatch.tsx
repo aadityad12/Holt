@@ -367,9 +367,14 @@ export function NewMatch({ catalog, onUnauthorized }: AuthProps & { catalog: Cat
                 );
               })}
             </div>
-            <Link to={`/arena/setups/new?${choices}`} className="arena-add">
-              Add a setup
-            </Link>
+            <div className="arena-actions">
+              <Link to={`/arena/setups/new?${choices}`} className="arena-add">
+                Add a setup
+              </Link>
+              <Link to="/arena/setups" className="arena-add">
+                Manage setups
+              </Link>
+            </div>
           </fieldset>
 
           <label className="arena-field arena-field--short">

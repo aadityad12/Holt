@@ -177,7 +177,9 @@ export function ChatPage({
     connection: "connecting",
   });
   const hasClone = session?.repo != null || session?.project?.repo != null;
-  const changes = useChanges(sessionId, hasClone, session?.status, onUnauthorized);
+  const changes = useChanges(sessionId, hasClone, session?.status, onUnauthorized, {
+    deferUntilOpen: true,
+  });
   const [changesMounted, setChangesMounted] = useState(changes.open);
   useEffect(() => {
     if (changes.open) setChangesMounted(true);
