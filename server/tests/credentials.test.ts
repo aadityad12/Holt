@@ -679,7 +679,10 @@ describe("holt-admin credentials check", () => {
   it("names a missing credential directory", async () => {
     const root = makeTempDir();
     writeFileSync(join(root, "config.toml"), configText(root));
-    const result = await cli(["credentials", "check"], { HOLT_CONFIG: join(root, "config.toml") });
+    const result = await cli(["credentials", "check"], {
+      HOLT_CONFIG: join(root, "config.toml"),
+      CREDENTIALS_DIRECTORY: join(root, "missing"),
+    });
     expect(result.code).toBe(1);
     expect(result.stdout).toContain(
       "FAIL credentials: CREDENTIALS_DIRECTORY cannot be read (ENOENT)",

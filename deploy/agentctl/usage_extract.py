@@ -1177,7 +1177,9 @@ def read_session_usage(
     state_dir_fd = _open_private_state_dir(usage_state_dir)
     try:
         dir_stat = os.fstat(state_dir_fd)
-        sweep_key = (dir_stat.st_dev, dir_stat.st_ino, CURSOR_FILE_PREFIX)
+        # A deleted state directory's inode can be reused at another path
+        # before the sweep interval expires.
+        sweep_key = (dir_stat.st_dev, dir_stat.st_ino, os.path.abspath(usage_state_dir))
         last_sweep = _LAST_SWEEP_AT.get(sweep_key)
         if last_sweep is None or not (0.0 <= current_time - last_sweep < SWEEP_INTERVAL_SECONDS):
             sweep_state_dir(
