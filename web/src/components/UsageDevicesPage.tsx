@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { fetchUsageDevices, UnauthorizedError } from "../api.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
-import { formatTokens } from "./UsagePage.js";
+import { formatTokens } from "./usage-format.js";
+import "../styles/usage.css";
 
 const DEVICES_POLL_MS = 60_000;
 

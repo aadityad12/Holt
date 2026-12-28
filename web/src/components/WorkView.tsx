@@ -29,7 +29,7 @@ import {
   SESSION_STATUS_LABELS,
   SessionRuntime,
 } from "./session-status.js";
-import { formatCostUsd, formatTokens } from "./UsagePage.js";
+import { formatCostUsd, formatTokens } from "./usage-format.js";
 
 export { formatRuntime };
 

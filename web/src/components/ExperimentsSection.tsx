@@ -7,7 +7,7 @@ import type {
 import { useId, useState, type FormEvent } from "react";
 import { ApiResponseError, postExperiment, postStopExperiment, UnauthorizedError } from "../api.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
-import { providerName } from "./UsagePage.js";
+import { providerName } from "./usage-format.js";
 
 const MIN_COMPARE = 10;
 const MIN_DIFF = 30;

@@ -191,7 +191,7 @@ describe("App shell layout, routing, and styles", () => {
     }));
     try {
       render(<App initialEntries={["/work/holt-0a1b2c3d"]} loadStatus={okStatus} />);
-      expect(screen.getByRole("heading", { name: "Session holt-0a1b2c3d" })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "Session holt-0a1b2c3d" })).toBeTruthy();
       expect(screen.getByText("Loading the session…")).toBeTruthy();
       expect(screen.queryByRole("region", { name: "Terminal" })).toBeNull();
     } finally {

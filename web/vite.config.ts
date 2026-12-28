@@ -35,11 +35,14 @@ export function isExcludedAssetPath(pathname: string): boolean {
 }
 
 /**
- * pdf.js is large and only the PDF view of the Applier needs it, so the service worker does not
- * fetch it for every device ahead of time. The browser loads it when a PDF is first shown.
+ * Large or secondary route-split chunks (pdf.js, xterm/terminal, secondary pages) are loaded on
+ * demand when the user opens those routes, rather than blocking initial SW precache on every device.
  */
+const ON_DEMAND_CHUNK =
+  /^\/assets\/(?:pdf|ApplierPage|ArenaPage|UsagePage|LimitsPage|UsageDevicesPage|EvaluationsPage|HistoryPage|InboxPage|PullPage|WorkView|OwnerShellTab|TerminalView|xterm|usage)[.-]/;
+
 export function isLoadedOnDemand(pathname: string): boolean {
-  return /^\/assets\/pdf[.-]/.test(pathname);
+  return ON_DEMAND_CHUNK.test(pathname);
 }
 
 function collectStaticAssets(outDir: string): string[] {

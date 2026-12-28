@@ -12,6 +12,7 @@ import {
   type UnattendedSettings,
 } from "@holt/shared";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import "../styles/usage.css";
 import {
   ApiResponseError,
   fetchLimits,

@@ -15,7 +15,16 @@ import {
   type StatusResponse,
   type UsageResponse,
 } from "@holt/shared";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   BrowserRouter,
   Link,
@@ -47,12 +56,7 @@ import {
 } from "./api.js";
 import { ActivityFeed, ActivityLog } from "./components/ActivityFeed.js";
 import { ChatPage } from "./components/ChatPage.js";
-import { EvaluationsPage } from "./components/EvaluationsPage.js";
-import { HistoryPage } from "./components/HistoryPage.js";
-import { InboxPage } from "./components/InboxPage.js";
 import { LoadError } from "./components/LoadError.js";
-import { ApplierPage } from "./applier/ApplierPage.js";
-import { ArenaPage } from "./arena/ArenaPage.js";
 import { ACTIVE_RUN_STATUSES, DashboardHeader } from "./components/DashboardHeader.js";
 import { PrimaryNav, type NavSession } from "./components/PrimaryNav.js";
 import {
@@ -62,15 +66,11 @@ import {
   SessionRow,
 } from "./components/SessionRow.js";
 import { PicksList, STAGE_PATHS, type PickStage } from "./components/PicksList.js";
-import { LimitsPage } from "./components/LimitsPage.js";
-import { UsageDevicesPage } from "./components/UsageDevicesPage.js";
-import { UsagePage } from "./components/UsagePage.js";
 import { NewChatPage } from "./components/NewChatPage.js";
 import { ScoutNotConnected } from "./components/ScoutNotConnected.js";
 import { WorkBriefing } from "./components/WorkBriefing.js";
 import { WorkSessionsList, type WorkSessionsListProps } from "./components/WorkSessionsList.js";
 import { ProjectPage } from "./components/ProjectPage.js";
-import { WorkView } from "./components/WorkView.js";
 import {
   activeSessionForKey,
   canonicalItemKey,
@@ -80,9 +80,41 @@ import {
 import { refusedAvailability, useAvailability } from "./use-availability.js";
 import { useProjects } from "./use-projects.js";
 import { NeedsYou, PullLists } from "./pulls/PullLists.js";
-import { PullPage } from "./pulls/PullPage.js";
 import { pullOfChat, usePulls, type PullsState } from "./pulls/use-pulls.js";
 import { useTheme, type ThemePreference } from "./theme.js";
+
+const ApplierPage = lazy(() =>
+  import("./applier/ApplierPage.js").then((module) => ({ default: module.ApplierPage })),
+);
+const ArenaPage = lazy(() =>
+  import("./arena/ArenaPage.js").then((module) => ({ default: module.ArenaPage })),
+);
+const EvaluationsPage = lazy(() =>
+  import("./components/EvaluationsPage.js").then((module) => ({ default: module.EvaluationsPage })),
+);
+const HistoryPage = lazy(() =>
+  import("./components/HistoryPage.js").then((module) => ({ default: module.HistoryPage })),
+);
+const InboxPage = lazy(() =>
+  import("./components/InboxPage.js").then((module) => ({ default: module.InboxPage })),
+);
+const LimitsPage = lazy(() =>
+  import("./components/LimitsPage.js").then((module) => ({ default: module.LimitsPage })),
+);
+const PullPage = lazy(() =>
+  import("./pulls/PullPage.js").then((module) => ({ default: module.PullPage })),
+);
+const UsageDevicesPage = lazy(() =>
+  import("./components/UsageDevicesPage.js").then((module) => ({
+    default: module.UsageDevicesPage,
+  })),
+);
+const UsagePage = lazy(() =>
+  import("./components/UsagePage.js").then((module) => ({ default: module.UsagePage })),
+);
+const WorkView = lazy(() =>
+  import("./components/WorkView.js").then((module) => ({ default: module.WorkView })),
+);
 
 export type SyncState = "syncing" | "synced" | "error";
 
@@ -1266,147 +1298,157 @@ function AppShell({
                 : "main-content"
           }
         >
-          <Routes>
-            <Route path="/" element={<HomeRoute hash={hash}>{newChat}</HomeRoute>} />
-            <Route path="/new" element={newChat} />
-            <Route
-              path={DASHBOARD_PATH}
-              element={
-                <DashboardPage
-                  status={status}
-                  syncState={syncState}
-                  scout={scout}
-                  scoutError={scoutError}
-                  runs={runs}
-                  onRunAgain={handleRunAgain}
-                  hash={hash}
-                  pendingKeys={effectivePendingKeys}
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  retrySessions={() => void refreshSessionsForPicks()}
-                  chatModels={chatModels}
-                  titles={titles}
-                  onUnauthorized={handleUnauthorized}
-                  onDispatched={refreshAfterDispatch}
-                  onRetry={() => void refreshScoutForPicks()}
-                />
-              }
-            />
-            <Route path={STAGE_PATHS.find} element={pickList("find")} />
-            <Route path={STAGE_PATHS.work} element={pickList("work")} />
-            <Route path="/picks/sent" element={pullLists("sent")} />
-            <Route path="/picks/merged" element={pullLists("merged")} />
-            <Route
-              path="/picks/pull/:owner/:repo/:number"
-              element={
-                <PullPage
-                  sessions={sessions?.sessions ?? []}
-                  onChanged={refreshPulls}
-                  onUnauthorized={handleUnauthorized}
-                />
-              }
-            />
-            <Route
-              path="/inbox"
-              element={
-                <InboxPage
-                  applierEnabled={status?.apps?.includes("applier") ?? true}
-                  onUnauthorized={handleUnauthorized}
-                  onCountChange={setInboxCount}
-                />
-              }
-            />
-            <Route
-              path="/work"
-              element={
-                <WorkPage
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  titles={titles}
-                  handleUnauthorized={handleUnauthorized}
-                  picks={picks}
-                  ownerShellEnabled={status?.owner_shell_enabled}
-                  onSessionsChanged={refreshSessionsForPicks}
-                />
-              }
-            />
-            <Route
-              path="/work/:id"
-              element={
-                <WorkPage
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  titles={titles}
-                  handleUnauthorized={handleUnauthorized}
-                  ownerShellEnabled={status?.owner_shell_enabled}
-                  onSessionsChanged={refreshSessionsForPicks}
-                />
-              }
-            />
-            <Route
-              path="/work/:id/chat"
-              element={
-                <WorkPage
-                  sessions={sessions}
-                  sessionsError={sessionsError}
-                  titles={titles}
-                  handleUnauthorized={handleUnauthorized}
-                  ownerShellEnabled={status?.owner_shell_enabled}
-                  onSessionsChanged={refreshSessionsForPicks}
-                  onPullsChanged={pulls.refresh}
-                  pulls={pulls.data}
-                  chat
-                />
-              }
-            />
-            <Route
-              path="/projects/:id"
-              element={
-                <ProjectRoute
-                  sessions={sessions}
-                  titles={titles}
-                  onUnauthorized={handleUnauthorized}
-                />
-              }
-            />
-            <Route
-              path="/history"
-              element={
-                <HistoryRoute
-                  handleUnauthorized={handleUnauthorized}
-                  {...(loadHistory === undefined ? {} : { loadHistory })}
-                  {...(loadTranscript === undefined ? {} : { loadTranscript })}
-                />
-              }
-            />
-            <Route
-              path="/applier/*"
-              element={<ApplierPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route path="/arena/*" element={<ArenaPage onUnauthorized={handleUnauthorized} />} />
-            <Route
-              path="/usage"
-              element={
-                <UsagePage
-                  onUnauthorized={handleUnauthorized}
-                  {...(loadUsage === undefined ? {} : { loadUsage })}
-                />
-              }
-            />
-            <Route
-              path="/usage/limits"
-              element={<LimitsPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route
-              path="/usage/devices"
-              element={<UsageDevicesPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route
-              path="/evaluations"
-              element={<EvaluationsPage onUnauthorized={handleUnauthorized} />}
-            />
-            <Route path="*" element={<NotFoundPage />} />
-          </Routes>
+          <Suspense
+            fallback={
+              <div className="card">
+                <p className="page-lead" role="status">
+                  Loading…
+                </p>
+              </div>
+            }
+          >
+            <Routes>
+              <Route path="/" element={<HomeRoute hash={hash}>{newChat}</HomeRoute>} />
+              <Route path="/new" element={newChat} />
+              <Route
+                path={DASHBOARD_PATH}
+                element={
+                  <DashboardPage
+                    status={status}
+                    syncState={syncState}
+                    scout={scout}
+                    scoutError={scoutError}
+                    runs={runs}
+                    onRunAgain={handleRunAgain}
+                    hash={hash}
+                    pendingKeys={effectivePendingKeys}
+                    sessions={sessions}
+                    sessionsError={sessionsError}
+                    retrySessions={() => void refreshSessionsForPicks()}
+                    chatModels={chatModels}
+                    titles={titles}
+                    onUnauthorized={handleUnauthorized}
+                    onDispatched={refreshAfterDispatch}
+                    onRetry={() => void refreshScoutForPicks()}
+                  />
+                }
+              />
+              <Route path={STAGE_PATHS.find} element={pickList("find")} />
+              <Route path={STAGE_PATHS.work} element={pickList("work")} />
+              <Route path="/picks/sent" element={pullLists("sent")} />
+              <Route path="/picks/merged" element={pullLists("merged")} />
+              <Route
+                path="/picks/pull/:owner/:repo/:number"
+                element={
+                  <PullPage
+                    sessions={sessions?.sessions ?? []}
+                    onChanged={refreshPulls}
+                    onUnauthorized={handleUnauthorized}
+                  />
+                }
+              />
+              <Route
+                path="/inbox"
+                element={
+                  <InboxPage
+                    applierEnabled={status?.apps?.includes("applier") ?? true}
+                    onUnauthorized={handleUnauthorized}
+                    onCountChange={setInboxCount}
+                  />
+                }
+              />
+              <Route
+                path="/work"
+                element={
+                  <WorkPage
+                    sessions={sessions}
+                    sessionsError={sessionsError}
+                    titles={titles}
+                    handleUnauthorized={handleUnauthorized}
+                    picks={picks}
+                    ownerShellEnabled={status?.owner_shell_enabled}
+                    onSessionsChanged={refreshSessionsForPicks}
+                  />
+                }
+              />
+              <Route
+                path="/work/:id"
+                element={
+                  <WorkPage
+                    sessions={sessions}
+                    sessionsError={sessionsError}
+                    titles={titles}
+                    handleUnauthorized={handleUnauthorized}
+                    ownerShellEnabled={status?.owner_shell_enabled}
+                    onSessionsChanged={refreshSessionsForPicks}
+                  />
+                }
+              />
+              <Route
+                path="/work/:id/chat"
+                element={
+                  <WorkPage
+                    sessions={sessions}
+                    sessionsError={sessionsError}
+                    titles={titles}
+                    handleUnauthorized={handleUnauthorized}
+                    ownerShellEnabled={status?.owner_shell_enabled}
+                    onSessionsChanged={refreshSessionsForPicks}
+                    onPullsChanged={pulls.refresh}
+                    pulls={pulls.data}
+                    chat
+                  />
+                }
+              />
+              <Route
+                path="/projects/:id"
+                element={
+                  <ProjectRoute
+                    sessions={sessions}
+                    titles={titles}
+                    onUnauthorized={handleUnauthorized}
+                  />
+                }
+              />
+              <Route
+                path="/history"
+                element={
+                  <HistoryRoute
+                    handleUnauthorized={handleUnauthorized}
+                    {...(loadHistory === undefined ? {} : { loadHistory })}
+                    {...(loadTranscript === undefined ? {} : { loadTranscript })}
+                  />
+                }
+              />
+              <Route
+                path="/applier/*"
+                element={<ApplierPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route path="/arena/*" element={<ArenaPage onUnauthorized={handleUnauthorized} />} />
+              <Route
+                path="/usage"
+                element={
+                  <UsagePage
+                    onUnauthorized={handleUnauthorized}
+                    {...(loadUsage === undefined ? {} : { loadUsage })}
+                  />
+                }
+              />
+              <Route
+                path="/usage/limits"
+                element={<LimitsPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route
+                path="/usage/devices"
+                element={<UsageDevicesPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route
+                path="/evaluations"
+                element={<EvaluationsPage onUnauthorized={handleUnauthorized} />}
+              />
+              <Route path="*" element={<NotFoundPage />} />
+            </Routes>
+          </Suspense>
         </main>
       </div>
     </div>

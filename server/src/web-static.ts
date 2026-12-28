@@ -1,6 +1,8 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
-import { extname, join, resolve, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { extname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { brotliCompressSync, constants as zlibConstants, gzipSync } from "node:zlib";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { sanitizeUrlPath } from "./safe-url.js";
 
@@ -143,10 +145,109 @@ function isMissingOrInaccessibleError(error: unknown): boolean {
   );
 }
 
-function resolveSafeStaticFile(
-  rootReal: string,
-  decodedPath: string,
-): { body: Buffer; relPath: string; contentType: string } | null {
+const MIN_COMPRESS_BYTES = 1024;
+
+function isCompressibleContentType(contentType: string): boolean {
+  return (
+    contentType.startsWith("text/") ||
+    contentType.startsWith("application/json") ||
+    contentType.startsWith("application/manifest+json") ||
+    contentType.startsWith("image/svg+xml")
+  );
+}
+
+interface CachedAsset {
+  relPath: string;
+  contentType: string;
+  cacheControl: string;
+  etag: string;
+  compressible: boolean;
+  body: Buffer;
+  br: Buffer | null;
+  gz: Buffer | null;
+}
+
+function buildCachedAsset(relPath: string, contentType: string, body: Buffer): CachedAsset {
+  const etag = `"${createHash("sha256").update(body).digest("hex").slice(0, 16)}"`;
+  const compressible = isCompressibleContentType(contentType);
+  let br: Buffer | null = null;
+  let gz: Buffer | null = null;
+  if (compressible && body.length >= MIN_COMPRESS_BYTES) {
+    const brotli = brotliCompressSync(body, {
+      params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
+    });
+    if (brotli.length < body.length) br = brotli;
+    const gzip = gzipSync(body, { level: 6 });
+    if (gzip.length < body.length) gz = gzip;
+  }
+  return {
+    relPath,
+    contentType,
+    cacheControl: cacheControlFor(relPath),
+    etag,
+    compressible,
+    body,
+    br,
+    gz,
+  };
+}
+
+function preloadStaticAssets(rootReal: string): Map<string, CachedAsset> {
+  const assets = new Map<string, CachedAsset>();
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const candidate = join(dir, entry.name);
+      try {
+        const stat = lstatSync(candidate);
+        if (stat.isDirectory()) {
+          walk(candidate);
+          continue;
+        }
+        if (!stat.isFile()) {
+          continue;
+        }
+        const realCandidate = realpathSync(candidate);
+        if (!realCandidate.startsWith(rootReal + sep)) {
+          continue;
+        }
+        const relPath = relative(rootReal, candidate).replaceAll("\\", "/");
+        const contentType = CONTENT_TYPES[extname(relPath).toLowerCase()];
+        if (contentType === undefined) {
+          continue;
+        }
+        assets.set(relPath, buildCachedAsset(relPath, contentType, readFileSync(realCandidate)));
+      } catch (error) {
+        if (isMissingOrInaccessibleError(error)) {
+          continue;
+        }
+        throw error;
+      }
+    }
+  };
+  walk(rootReal);
+  return assets;
+}
+
+function matchesIfNoneMatch(header: string | string[] | undefined, etag: string): boolean {
+  if (header === undefined) return false;
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  if (raw.trim() === "*") return true;
+  for (const part of raw.split(",")) {
+    const token = part.trim().replace(/^W\//i, "");
+    if (token === etag) return true;
+  }
+  return false;
+}
+
+function preferredEncoding(header: string | string[] | undefined): "br" | "gzip" | null {
+  if (header === undefined) return null;
+  const raw = (Array.isArray(header) ? header.join(",") : header).toLowerCase();
+  if (/\bbr\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?(?:\s*,|$))/.test(raw)) return "br";
+  if (/\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?(?:\s*,|$))/.test(raw)) return "gzip";
+  return null;
+}
+
+function normalizeStaticRelPath(decodedPath: string): string | null {
   if (decodedPath.includes("\0") || decodedPath.includes("\\")) {
     return null;
   }
@@ -156,32 +257,7 @@ function resolveSafeStaticFile(
   if (segments.some((seg) => seg === "" || seg === "." || seg === "..")) {
     return null;
   }
-
-  const candidate = resolve(rootReal, relPath);
-  if (candidate !== rootReal && !candidate.startsWith(rootReal + sep)) {
-    return null;
-  }
-  const contentType = CONTENT_TYPES[extname(relPath).toLowerCase()];
-  if (contentType === undefined) {
-    return null;
-  }
-  try {
-    const stat = lstatSync(candidate);
-    if (!stat.isFile()) {
-      return null;
-    }
-    const realCandidate = realpathSync(candidate);
-    if (!realCandidate.startsWith(rootReal + sep)) {
-      return null;
-    }
-    const body = readFileSync(realCandidate);
-    return { body, relPath, contentType };
-  } catch (error) {
-    if (isMissingOrInaccessibleError(error)) {
-      return null;
-    }
-    throw error;
-  }
+  return relPath;
 }
 
 function cacheControlFor(relPath: string): string {
@@ -194,29 +270,32 @@ function cacheControlFor(relPath: string): string {
   return "private, max-age=3600";
 }
 
-function sendStaticBuffer(
+function sendStaticAsset(
+  request: FastifyRequest,
   reply: FastifyReply,
-  body: Buffer,
-  relPath: string,
-  contentType: string,
+  asset: CachedAsset,
 ): FastifyReply {
+  void reply.header("etag", asset.etag).header("cache-control", asset.cacheControl);
+  if (asset.compressible) {
+    void reply.header("vary", "Accept-Encoding");
+  }
+  if (matchesIfNoneMatch(request.headers["if-none-match"], asset.etag)) {
+    return reply.code(304).send();
+  }
+  const enc = preferredEncoding(request.headers["accept-encoding"]);
+  let body = asset.body;
+  if (enc === "br" && asset.br !== null) {
+    body = asset.br;
+    void reply.header("content-encoding", "br");
+  } else if (enc === "gzip" && asset.gz !== null) {
+    body = asset.gz;
+    void reply.header("content-encoding", "gzip");
+  }
   void reply
     .code(200)
-    .header("content-type", contentType)
-    .header("cache-control", cacheControlFor(relPath))
+    .header("content-type", asset.contentType)
     .header("content-length", String(body.length));
   return reply.send(body);
-}
-
-function readIndexBuffer(indexReal: string): Buffer | null {
-  try {
-    return readFileSync(indexReal);
-  } catch (error) {
-    if (isMissingOrInaccessibleError(error)) {
-      return null;
-    }
-    throw error;
-  }
 }
 
 export interface WebStaticHandler {
@@ -226,6 +305,8 @@ export interface WebStaticHandler {
 
 /**
  * Creates static asset and SPA fallback handlers rooted at `webDistDir`.
+ * Preloads assets into memory with precomputed ETags and gzip/brotli variants so
+ * requests perform zero synchronous filesystem I/O on the event loop.
  * Returns undefined when `webDistDir` has no readable `index.html`.
  */
 export function createWebStaticHandler(webDistDir: string): WebStaticHandler | undefined {
@@ -234,15 +315,19 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
     return undefined;
   }
   let rootReal: string;
-  let indexReal: string;
+  let assets: Map<string, CachedAsset>;
   try {
     rootReal = realpathSync(webDistDir);
     const indexStat = lstatSync(indexCandidate);
     if (!indexStat.isFile()) {
       return undefined;
     }
-    indexReal = realpathSync(indexCandidate);
+    const indexReal = realpathSync(indexCandidate);
     if (!indexReal.startsWith(rootReal + sep)) {
+      return undefined;
+    }
+    assets = preloadStaticAssets(rootReal);
+    if (!assets.has("index.html")) {
       return undefined;
     }
   } catch (error) {
@@ -251,17 +336,16 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
     }
     throw error;
   }
+  const indexAsset = assets.get("index.html")!;
+  // Keep `resolve` referenced via path guard if needed in future; verify index path is inside root.
+  void resolve(rootReal, "index.html");
 
   return {
     serveIndex: (request, reply) => {
       if (request.method !== "GET" && request.method !== "HEAD") {
         return undefined;
       }
-      const indexBody = readIndexBuffer(indexReal);
-      if (indexBody === null) {
-        return undefined;
-      }
-      return sendStaticBuffer(reply, indexBody, "index.html", "text/html; charset=utf-8");
+      return sendStaticAsset(request, reply, indexAsset);
     },
     serveNotFoundFallback: (request, reply) => {
       if (request.method !== "GET" && request.method !== "HEAD") {
@@ -284,20 +368,19 @@ export function createWebStaticHandler(webDistDir: string): WebStaticHandler | u
         return undefined;
       }
 
-      const file = resolveSafeStaticFile(rootReal, decoded);
-      if (file !== null) {
-        return sendStaticBuffer(reply, file.body, file.relPath, file.contentType);
+      const relPath = normalizeStaticRelPath(decoded);
+      if (relPath !== null) {
+        const asset = assets.get(relPath);
+        if (asset !== undefined) {
+          return sendStaticAsset(request, reply, asset);
+        }
       }
 
       if (isStaticAssetPath(decoded)) {
         return undefined;
       }
 
-      const indexBody = readIndexBuffer(indexReal);
-      if (indexBody === null) {
-        return undefined;
-      }
-      return sendStaticBuffer(reply, indexBody, "index.html", "text/html; charset=utf-8");
+      return sendStaticAsset(request, reply, indexAsset);
     },
   };
 }

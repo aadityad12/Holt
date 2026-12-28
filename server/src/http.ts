@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { promisify } from "node:util";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import websocket from "@fastify/websocket";
 import Fastify, {
   type FastifyError,
@@ -204,6 +206,67 @@ export function rejectClientError(log: Logger, error: NodeJS.ErrnoException, soc
 
 export type HoltApp = FastifyInstance<Server, IncomingMessage, ServerResponse, Logger>;
 
+const brotliAsync = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+const MIN_API_COMPRESS_BYTES = 1024;
+
+function isCompressibleApiType(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  const ct = raw.toLowerCase();
+  return (
+    ct.startsWith("application/json") ||
+    ct.startsWith("text/plain") ||
+    ct.startsWith("text/csv") ||
+    ct.startsWith("text/markdown") ||
+    ct.startsWith("text/html") ||
+    ct.startsWith("application/javascript") ||
+    ct.startsWith("text/javascript")
+  );
+}
+
+function preferredApiEncoding(header: string | string[] | undefined): "br" | "gzip" | null {
+  if (header === undefined) return null;
+  const raw = (Array.isArray(header) ? header.join(",") : header).toLowerCase();
+  if (/\bbr\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?(?:\s*,|$))/.test(raw)) return "br";
+  if (/\bgzip\b(?!\s*;\s*q\s*=\s*0(?:\.0+)?(?:\s*,|$))/.test(raw)) return "gzip";
+  return null;
+}
+
+async function compressResponsePayload(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  payload: unknown,
+): Promise<unknown> {
+  if (
+    request.method === "HEAD" ||
+    reply.statusCode < 200 ||
+    reply.statusCode >= 300 ||
+    reply.getHeader("content-encoding") !== undefined
+  ) {
+    return payload;
+  }
+  const enc = preferredApiEncoding(request.headers["accept-encoding"]);
+  if (enc === null || !isCompressibleApiType(reply.getHeader("content-type"))) {
+    return payload;
+  }
+  const raw =
+    typeof payload === "string" ? Buffer.from(payload) : Buffer.isBuffer(payload) ? payload : null;
+  if (raw === null || raw.length < MIN_API_COMPRESS_BYTES) {
+    return payload;
+  }
+  const compressed =
+    enc === "br"
+      ? await brotliAsync(raw, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 } })
+      : await gzipAsync(raw, { level: 6 });
+  if (compressed.length >= raw.length) {
+    return payload;
+  }
+  void reply.header("content-encoding", enc);
+  void reply.header("vary", "Accept-Encoding");
+  void reply.header("content-length", String(compressed.length));
+  return compressed;
+}
+
 /** The audit function of an app without sign-in, where no pairing can succeed anyway. */
 const refuseAudit: AuditFn = () => ({ ok: false });
 
@@ -319,7 +382,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
   });
   app.addHook("onSend", async (request, reply, payload) => {
     applySecurityHeaders(reply, isApiRequest(request) || isMetricsRequest(request));
-    return payload;
+    return compressResponsePayload(request, reply, payload);
   });
 
   // The request rules run before every route, whichever plugin or file

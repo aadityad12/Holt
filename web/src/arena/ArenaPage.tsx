@@ -8,6 +8,7 @@ import { MatchPage } from "./MatchPage.js";
 import { NewMatch } from "./NewMatch.js";
 import { NewSetup } from "./NewSetup.js";
 import { Overview } from "./Overview.js";
+import "../styles/arena.css";
 
 async function loadCatalog(options: {
   signal: AbortSignal;

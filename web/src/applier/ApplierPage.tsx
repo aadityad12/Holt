@@ -4,6 +4,7 @@ import type { AuthProps } from "./data.js";
 import { ProfilePage } from "./ProfilePage.js";
 import { RolePage } from "./RolePage.js";
 import { TrackerPage } from "./TrackerPage.js";
+import "../styles/applier.css";
 
 function RoleRoute(props: AuthProps) {
   const { id } = useParams();

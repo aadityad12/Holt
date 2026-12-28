@@ -14,7 +14,7 @@ import {
   type SessionDto,
   type UsageSessionResponse,
 } from "@holt/shared";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
@@ -34,14 +34,17 @@ import { projectPagePath } from "../use-projects.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
-import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
 import { OPENED, useBackCloses, usePhone } from "../phone.js";
 import { useAvailability } from "../use-availability.js";
 import { isPaused, providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
-import { formatCostUsd, formatTokens } from "./UsagePage.js";
+import { formatCostUsd, formatTokens } from "./usage-format.js";
 import { WorkBriefing } from "./WorkBriefing.js";
+
+const OwnerShellTab = lazy(() =>
+  import("./OwnerShellTab.js").then((module) => ({ default: module.OwnerShellTab })),
+);
 
 const SESSION_POLL_MS = 5000;
 /** From this width the briefing has room beside the conversation, and starts open. */
@@ -956,7 +959,17 @@ export function ChatPage({
       ) : null}
       {session !== null && canUseOwnerShell && sheet === "shell" ? (
         <Modal title="Owner shell" size="shell" onClose={() => setSheet(null)}>
-          <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
+          <Suspense
+            fallback={
+              <div className="card">
+                <p className="page-lead" role="status">
+                  Loading owner shell…
+                </p>
+              </div>
+            }
+          >
+            <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
+          </Suspense>
         </Modal>
       ) : null}
     </div>

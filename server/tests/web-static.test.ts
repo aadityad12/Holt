@@ -1,5 +1,6 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 import { describe, expect, it } from "vitest";
 import { createAudit } from "../src/audit.js";
@@ -34,6 +35,11 @@ function createFakeWebDist(): { webDistDir: string; outsideFile: string } {
     "utf8",
   );
   writeFileSync(join(webDistDir, "assets/index-abc123.js"), 'console.log("holt");', "utf8");
+  writeFileSync(
+    join(webDistDir, "assets/large-abc123.js"),
+    `export const data = ${JSON.stringify("holt-payload-".repeat(200))};\n`,
+    "utf8",
+  );
   writeFileSync(join(webDistDir, "assets/index-abc123.css"), "body{margin:0}", "utf8");
   writeFileSync(
     join(webDistDir, "manifest.webmanifest"),
@@ -420,6 +426,41 @@ describe("Server static asset and SPA serving", () => {
       });
       expect(postSpa.statusCode).toBe(404);
       expect(postSpa.json()).toEqual({ error: "not_found" });
+    });
+  });
+
+  it("caches static assets in memory with ETags, 304 Not Modified, and precompressed brotli/gzip variants", async () => {
+    await withSignedInStaticApp(async ({ cookie, request }) => {
+      const first = await request({ url: "/", headers: { cookie } });
+      expect(first.statusCode).toBe(200);
+      const etag = first.headers["etag"];
+      expect(typeof etag).toBe("string");
+      expect(first.headers["vary"]).toBe("Accept-Encoding");
+
+      const cached = await request({
+        url: "/",
+        headers: { cookie, "if-none-match": String(etag) },
+      });
+      expect(cached.statusCode).toBe(304);
+      expect(cached.body).toBe("");
+      expect(cached.headers["etag"]).toBe(etag);
+
+      const expected = `export const data = ${JSON.stringify("holt-payload-".repeat(200))};\n`;
+      const brRes = await request({
+        url: "/assets/large-abc123.js",
+        headers: { cookie, "accept-encoding": "gzip, br" },
+      });
+      expect(brRes.statusCode).toBe(200);
+      expect(brRes.headers["content-encoding"]).toBe("br");
+      expect(brotliDecompressSync(brRes.rawPayload).toString("utf8")).toBe(expected);
+
+      const gzRes = await request({
+        url: "/assets/large-abc123.js",
+        headers: { cookie, "accept-encoding": "gzip" },
+      });
+      expect(gzRes.statusCode).toBe(200);
+      expect(gzRes.headers["content-encoding"]).toBe("gzip");
+      expect(gunzipSync(gzRes.rawPayload).toString("utf8")).toBe(expected);
     });
   });
 });
