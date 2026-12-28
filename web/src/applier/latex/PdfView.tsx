@@ -70,6 +70,7 @@ export function PdfView({
   useEffect(() => {
     const element = frame.current;
     if (element === null) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const measure = (): void => {
       // Two pixels are the padding. No width means the view is hidden: its pages stay as they are.
       const room = Math.floor(element.clientWidth) - 2;
@@ -77,9 +78,15 @@ export function PdfView({
     };
     measure();
     if (typeof ResizeObserver === "undefined") return undefined;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => {
+      clearTimeout(timer);
+      timer = setTimeout(measure, 100);
+    });
     observer.observe(element);
-    return () => observer.disconnect();
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
   }, []);
 
   const scale = ZOOMS[zoom] ?? 1;

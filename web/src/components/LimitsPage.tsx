@@ -20,6 +20,7 @@ import {
   UnauthorizedError,
   type LimitChange,
 } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { costOrUnknown, formatCostUsd, formatTokens, formatTokensShort } from "./UsagePage.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
@@ -832,9 +833,9 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       );
     };
     load();
-    const timer = window.setInterval(load, 30_000);
+    const stopPoll = startVisibilityInterval(load, 30_000);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [onUnauthorized, revision]);

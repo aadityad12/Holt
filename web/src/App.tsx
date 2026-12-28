@@ -82,6 +82,7 @@ import { useProjects } from "./use-projects.js";
 import { NeedsYou, PullLists } from "./pulls/PullLists.js";
 import { pullOfChat, usePulls, type PullsState } from "./pulls/use-pulls.js";
 import { useTheme, type ThemePreference } from "./theme.js";
+import { startVisibilityInterval } from "./use-visibility-poll.js";
 
 const ApplierPage = lazy(() =>
   import("./applier/ApplierPage.js").then((module) => ({ default: module.ApplierPage })),
@@ -1022,7 +1023,7 @@ function AppShell({
     return () => {
       controller.abort();
     };
-  }, [handleUnauthorized, loadStatus, pathname, requestController]);
+  }, [handleUnauthorized, loadStatus, requestController]);
 
   useEffect(() => {
     if (unauthorizedRef.current) {
@@ -1096,7 +1097,7 @@ function AppShell({
       return undefined;
     }
     const controller = requestController();
-    const timer = window.setInterval(
+    const stopPoll = startVisibilityInterval(
       () => {
         if (pathname === DASHBOARD_PATH) {
           void refreshRuns(controller.signal);
@@ -1111,7 +1112,7 @@ function AppShell({
         : IDLE_POLL_INTERVAL_MS,
     );
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [

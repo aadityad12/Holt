@@ -1,6 +1,7 @@
 import type { UsageDevice, UsageDevicesResponse } from "@holt/shared";
 import { useEffect, useState } from "react";
 import { fetchUsageDevices, UnauthorizedError } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
 import { formatTokens } from "./usage-format.js";
@@ -182,9 +183,9 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       );
     };
     load();
-    const timer = window.setInterval(load, DEVICES_POLL_MS);
+    const stopPoll = startVisibilityInterval(load, DEVICES_POLL_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [loadDevices, onUnauthorized, attempt]);

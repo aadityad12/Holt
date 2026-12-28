@@ -520,6 +520,80 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   "too many viewers": "Too many tabs are open on this chat. Close another tab to reconnect.",
 };
 
+/** Splits streaming markdown into completed top-level blocks + a live trailing block. */
+function splitStreamingBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let start = 0;
+  let fence: string | null = null;
+  let idx = 0;
+  while (idx < text.length) {
+    const nl = text.indexOf("\n", idx);
+    const lineEnd = nl === -1 ? text.length : nl;
+    const line = text.slice(idx, lineEnd);
+    const trimmed = line.trimStart();
+    if (fence === null) {
+      if (trimmed.startsWith("```")) fence = "```";
+      else if (trimmed.startsWith("~~~")) fence = "~~~";
+      else if (trimmed === "" && nl !== -1 && idx > start) {
+        const piece = text.slice(start, idx).trimEnd();
+        if (piece !== "") blocks.push(piece);
+        start = lineEnd + 1;
+      }
+    } else if (trimmed.startsWith(fence)) {
+      fence = null;
+    }
+    if (nl === -1) break;
+    idx = nl + 1;
+  }
+  const tail = text.slice(start);
+  if (tail !== "" || blocks.length === 0) blocks.push(tail);
+  return blocks;
+}
+
+const MemoMarkdownBlock = memo(function MemoMarkdownBlock({ text }: { text: string }) {
+  return <SafeMarkdown>{text}</SafeMarkdown>;
+});
+
+const StreamingMessage = memo(function StreamingMessage({ text }: { text: string }) {
+  const parts = useMemo(() => splitStreamingBlocks(text), [text]);
+  return (
+    <div className="chat-assistant" data-testid="chat-streaming" aria-live="off">
+      <div className="chat-md">
+        {parts.map((part, index) => (
+          <MemoMarkdownBlock key={index} text={part} />
+        ))}
+      </div>
+    </div>
+  );
+});
+
+const ChatHistoryList = memo(function ChatHistoryList({
+  blocks,
+  approvals,
+  providers,
+}: {
+  blocks: readonly Block[];
+  approvals: Approvals;
+  providers: readonly ChatProviderModelsDto[];
+}) {
+  return (
+    <>
+      {blocks.map((block) =>
+        block.kind === "run" ? (
+          <Run key={seqOf(block.parts[0]!)} parts={block.parts} />
+        ) : (
+          <EventRow
+            key={block.stored.seq}
+            event={block.stored.event}
+            approvals={approvals}
+            providers={providers}
+          />
+        ),
+      )}
+    </>
+  );
+});
+
 const PAUSE_TEXTS: Readonly<Record<PauseReason, string>> = {
   approval: "Nobody answered the agent in time. It asks again when you continue.",
   quota:
@@ -638,6 +712,12 @@ export function ChatView({
         break;
       case "stream":
         setStreaming({ text: message.text, model: message.model });
+        break;
+      case "stream_delta":
+        setStreaming((previous) => ({
+          text: (previous?.text ?? "") + message.delta,
+          model: message.model ?? previous?.model,
+        }));
         break;
       case "model_state":
         setModelState({
@@ -997,23 +1077,8 @@ export function ChatView({
               ) : null}
             </div>
           ) : null}
-          {blocks.map((block) =>
-            block.kind === "run" ? (
-              <Run key={seqOf(block.parts[0]!)} parts={block.parts} />
-            ) : (
-              <EventRow
-                key={block.stored.seq}
-                event={block.stored.event}
-                approvals={approvalProps}
-                providers={providers}
-              />
-            ),
-          )}
-          {streaming === null ? null : (
-            <div className="chat-assistant" data-testid="chat-streaming" aria-live="off">
-              <Message text={streaming.text} />
-            </div>
-          )}
+          <ChatHistoryList blocks={blocks} approvals={approvalProps} providers={providers} />
+          {streaming === null ? null : <StreamingMessage text={streaming.text} />}
           {working && connected ? (
             <p className="chat-working" role="status">
               <span className="chat-working-dots" aria-hidden="true">

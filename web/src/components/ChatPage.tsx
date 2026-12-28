@@ -38,6 +38,7 @@ import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
 import { OPENED, useBackCloses, usePhone } from "../phone.js";
 import { useAvailability } from "../use-availability.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { isPaused, providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
 import { formatCostUsd, formatTokens } from "./usage-format.js";
 import { WorkBriefing } from "./WorkBriefing.js";
@@ -218,13 +219,22 @@ export function ChatPage({
       },
       failed(() => setLoadError("Unable to load the session.")),
     );
-    void fetchSessionUsage(sessionId, { signal }).then(
-      (body) => {
-        if (!signal.aborted) setUsage(body);
-      },
-      failed(() => undefined),
-    );
   }, [sessionId, onUnauthorized]);
+
+  // Usage lives inside the overflow menu; only fetch it when the menu opens.
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const controller = new AbortController();
+    void fetchSessionUsage(sessionId, { signal: controller.signal }).then(
+      (body) => {
+        if (!controller.signal.aborted) setUsage(body);
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted && error instanceof UnauthorizedError) onUnauthorized();
+      },
+    );
+    return () => controller.abort();
+  }, [menuOpen, sessionId, onUnauthorized]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -268,8 +278,7 @@ export function ChatPage({
   }, [hasWork, onSessionsChanged]);
   useEffect(() => {
     if (!active && !hasWork) return undefined;
-    const timer = setInterval(load, SESSION_POLL_MS);
-    return () => clearInterval(timer);
+    return startVisibilityInterval(load, SESSION_POLL_MS);
   }, [active, hasWork, load]);
 
   const closeMenu = (): void => {

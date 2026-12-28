@@ -163,6 +163,24 @@ export function PublishSheet({
     () => (preview === undefined ? "" : showHidden(preview.diff)),
     [preview],
   );
+  const pendingDraft = useRef<{ preview: PublishPreview; title: string; body: string } | null>(
+    null,
+  );
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(
+    () => () => {
+      if (draftTimer.current !== undefined) {
+        clearTimeout(draftTimer.current);
+        draftTimer.current = undefined;
+      }
+      if (pendingDraft.current !== null) {
+        const { preview: p, title: t, body: b } = pendingDraft.current;
+        pendingDraft.current = null;
+        savePublishDraft(sessionId, p, { title: t, body: b });
+      }
+    },
+    [sessionId],
+  );
   const text = `${title}\u0000${body}`;
 
   // The live text check, once the owner stops typing.
@@ -248,13 +266,25 @@ export function PublishSheet({
 
   const write = (next: { title?: string; body?: string }): void => {
     const draft = { title, body, ...next };
-    savePublishDraft(sessionId, found, draft);
     setTitle(draft.title);
     setBody(draft.body);
+    pendingDraft.current = { preview: found, ...draft };
+    clearTimeout(draftTimer.current);
+    draftTimer.current = setTimeout(() => {
+      draftTimer.current = undefined;
+      if (pendingDraft.current !== null) {
+        const { preview: p, title: t, body: b } = pendingDraft.current;
+        pendingDraft.current = null;
+        savePublishDraft(sessionId, p, { title: t, body: b });
+      }
+    }, 250);
   };
 
   const send = (): void => {
     if (found.head === null) return;
+    clearTimeout(draftTimer.current);
+    draftTimer.current = undefined;
+    pendingDraft.current = null;
     setSent({ kind: "sending" });
     void postPublish(
       {

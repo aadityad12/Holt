@@ -40,6 +40,7 @@ import {
   UnauthorizedError,
 } from "../api.js";
 import { relativeTime } from "../relative-time.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { CloseIcon, SearchIcon } from "./icons.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
@@ -217,11 +218,11 @@ export function InboxPage({
   useEffect(() => {
     if (!hasSummarizing) return undefined;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
+    const stopPoll = startVisibilityInterval(() => {
       void loadList(controller.signal);
     }, POLL_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [hasSummarizing, loadList]);

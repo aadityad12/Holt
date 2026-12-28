@@ -17,6 +17,7 @@ import {
 } from "../api.js";
 import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { TerminalView } from "../terminal/TerminalView.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { LoadError } from "./LoadError.js";
 import { OwnerShellTab } from "./OwnerShellTab.js";
@@ -134,9 +135,8 @@ export function WorkView({
 
   const active = session !== null && isActiveSessionStatus(session.status);
   useEffect(() => {
-    if (!active) return;
-    const timer = setInterval(load, SESSION_POLL_MS);
-    return () => clearInterval(timer);
+    if (!active) return undefined;
+    return startVisibilityInterval(load, SESSION_POLL_MS);
   }, [active, load]);
 
   /** Runs one button's request; a failure is shown where `show` says. */

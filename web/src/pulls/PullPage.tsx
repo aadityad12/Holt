@@ -28,6 +28,7 @@ import { SafeMarkdown } from "../components/SafeMarkdown.js";
 import { useReturn } from "../phone.js";
 import { canonicalItemKey } from "../pick-helpers.js";
 import { relativeTime } from "../relative-time.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { turnLabel } from "./PullLists.js";
 import "./pulls.css";
 
@@ -290,9 +291,9 @@ function PullView({
   useEffect(() => {
     if (!isOpen) return undefined;
     const controller = new AbortController();
-    const timer = setInterval(() => loadPull(controller.signal), REREAD_MS);
+    const stopPoll = startVisibilityInterval(() => loadPull(controller.signal), REREAD_MS);
     return () => {
-      clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [isOpen, loadPull]);

@@ -246,6 +246,12 @@ export const chatServerMessageSchema = z.discriminatedUnion("type", [
     text: z.string(),
     model: z.string().max(160).optional(),
   }),
+  /** Incremental suffix appended to the current partial assistant text; never stored. */
+  z.strictObject({
+    type: z.literal("stream_delta"),
+    delta: z.string(),
+    model: z.string().max(160).optional(),
+  }),
   /** Updated model/effort selection or refreshed provider model list. */
   z.strictObject({
     type: z.literal("model_state"),

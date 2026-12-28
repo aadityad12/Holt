@@ -16,6 +16,7 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { fetchUsage, UnauthorizedError, usageCsvUrl, type UsageFilterParams } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { LoadError } from "./LoadError.js";
 import {
   costOrUnknown,
@@ -638,11 +639,11 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
   useEffect(() => {
     if (!hasRunningSession) return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
+    const stopPoll = startVisibilityInterval(() => {
       load(controller.signal);
     }, USAGE_POLL_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [hasRunningSession, load]);

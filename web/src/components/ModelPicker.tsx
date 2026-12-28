@@ -125,15 +125,14 @@ export function Menu({
   latest.current = onOpen;
   useBackCloses(open, () => onOpen(false));
 
-  // Before the focus below, which would scroll the window to a list outside it. After each
-  // render, since the list may have grown.
+  // Before the focus below, which would scroll the window to a list outside it.
   useLayoutEffect(() => {
     if (!open) return;
     const fit = () => place(popover.current!, trigger.current!, placement);
     fit();
     window.addEventListener("resize", fit);
     return () => window.removeEventListener("resize", fit);
-  });
+  }, [open, placement]);
 
   useEffect(() => {
     if (!open) return;
