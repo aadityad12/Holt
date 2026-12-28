@@ -365,7 +365,7 @@ describe("starting an Arena match", () => {
     await choose();
     seeCost();
     const heading = await screen.findByRole("heading", { name: "About $1.83" });
-    expect(document.activeElement).toBe(heading);
+    await waitFor(() => expect(document.activeElement).toBe(heading));
     expect(server.count(START)).toBe(0);
     const request = {
       task_id: "s-env-template",
