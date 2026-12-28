@@ -77,6 +77,7 @@ export const copyStateSchema = z.enum(["clean", "unsaved", "unknown"]);
 
 export const projectCopySchema = z.object({
   id: z.string(),
+  dir: z.string().optional(),
   created_at: z.string(),
   state: copyStateSchema,
   /** The checked-out branch, with odd characters replaced. */

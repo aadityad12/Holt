@@ -95,6 +95,8 @@ export interface ChatViewProps {
   onWorkStopped?: (session: SessionDto) => void;
   /** A line shown above the conversation, such as what the session's mode means. */
   notice?: string | undefined;
+  /** Appends a quoted snippet (e.g. from Changes) into the chat draft and focuses the composer. */
+  insertDraft?: { id: number; text: string } | null;
   /** The sign-in ended. */
   onUnauthorized?: () => void;
   /** Tests bring their own socket and timers. */
@@ -537,6 +539,7 @@ export function ChatView({
   session = null,
   onWorkStopped,
   notice,
+  insertDraft = null,
   onUnauthorized,
   socketFactory,
   timers,
@@ -568,6 +571,17 @@ export function ChatView({
     },
     [sessionId],
   );
+  const lastInsertedId = useRef<number | null>(null);
+  useEffect(() => {
+    if (insertDraft === null || insertDraft.id === lastInsertedId.current) return;
+    lastInsertedId.current = insertDraft.id;
+    setDraftState((current) => {
+      const next = current.trim() === "" ? insertDraft.text : `${current}\n\n${insertDraft.text}`;
+      writeChatDraft(sessionId, next);
+      return next;
+    });
+    input.current?.focus();
+  }, [insertDraft, sessionId]);
   const connection = useRef<ChatConnection | undefined>(undefined);
   const lastSeq = useRef(0);
   const log = useRef<HTMLDivElement | null>(null);

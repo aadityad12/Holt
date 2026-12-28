@@ -202,6 +202,7 @@ export class ProjectService {
         .get(dir) as { id: string } | undefined;
       copies.push({
         id: copy.id,
+        dir,
         created_at: copy.created_at,
         state,
         branch,

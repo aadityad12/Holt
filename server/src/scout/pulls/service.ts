@@ -311,6 +311,19 @@ export class PullFollower {
     return row?.pull_key;
   }
 
+  /** The base branch of a chat's linked pull request, when known. */
+  async baseOfChat(sessionId: string): Promise<string | null> {
+    const key = this.keyOfChat(sessionId);
+    if (key === undefined || this.row(key) === undefined) return null;
+    const slot = key.toLowerCase();
+    let reading = this.readings.get(slot);
+    if (reading === undefined) {
+      await this.refresh(key, OPEN_MAX_AGE_MS);
+      reading = this.readings.get(slot);
+    }
+    return reading?.base.ref ?? null;
+  }
+
   /**
    * The open pull request that `branch` of a session's clone belongs to, for Publish. Undefined
    * when there is none; a string says why a push must not go on.

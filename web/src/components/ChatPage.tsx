@@ -174,6 +174,11 @@ export function ChatPage({
   });
   const hasClone = session?.repo != null || session?.project?.repo != null;
   const changes = useChanges(sessionId, hasClone, session?.status, onUnauthorized);
+  const [changesMounted, setChangesMounted] = useState(changes.open);
+  useEffect(() => {
+    if (changes.open) setChangesMounted(true);
+  }, [changes.open]);
+  const [quotedDraft, setQuotedDraft] = useState<{ id: number; text: string } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(
     () => typeof window.matchMedia === "function" && window.matchMedia(BRIEFING_BESIDE).matches,
@@ -330,7 +335,11 @@ export function ChatPage({
   const ownerShell = ownerShellFromSession ?? ownerShellProp ?? false;
   const itemKey = session?.key ?? null;
   const issueUrl = itemKey === null ? null : githubIssueUrl(itemKey);
-  const canPublish = itemKey !== null || pull?.state === "open";
+  const canUseOwnerShell = ownerShell && (itemKey !== null || session?.project != null);
+  const canPublish =
+    itemKey !== null ||
+    pull?.state === "open" ||
+    (session?.project?.repo != null && pull === undefined);
   const title = session?.title ?? pickTitle ?? itemKey ?? "Chat";
   const confirmFiles = cleanupError === "confirm deletion of the files in this chat's workspace";
 
@@ -454,6 +463,7 @@ export function ChatPage({
           <Link
             className="changes-toggle"
             to={changes.to}
+            replace={!phone}
             {...(changes.open ? {} : { state: OPENED })}
             aria-expanded={changes.open}
           >
@@ -587,7 +597,7 @@ export function ChatPage({
                 >
                   {itemKey === null ? "Archive…" : "Clean up…"}
                 </button>
-                {ownerShell ? (
+                {canUseOwnerShell ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -775,6 +785,7 @@ export function ChatPage({
           sessionId={sessionId}
           initialModelState={initialModelState}
           session={session}
+          insertDraft={quotedDraft}
           onWorkStopped={(next) => {
             setSession(next);
             void onSessionsChanged?.();
@@ -943,7 +954,7 @@ export function ChatPage({
           </form>
         </Modal>
       ) : null}
-      {session !== null && ownerShell && sheet === "shell" ? (
+      {session !== null && canUseOwnerShell && sheet === "shell" ? (
         <Modal title="Owner shell" size="shell" onClose={() => setSheet(null)}>
           <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
         </Modal>
@@ -953,8 +964,19 @@ export function ChatPage({
   return (
     <div className={changes.open ? "changes-layout changes-open" : "changes-layout"}>
       {page}
-      {changes.open ? (
-        <ChangesPanel id={sessionId} changes={changes} onUnauthorized={onUnauthorized} />
+      {changesMounted ? (
+        <div hidden={!changes.open} style={changes.open ? { display: "contents" } : undefined}>
+          <ChangesPanel
+            id={sessionId}
+            changes={changes}
+            visible={changes.open}
+            onQuote={(snippet) => {
+              setQuotedDraft((prev) => ({ id: (prev?.id ?? 0) + 1, text: snippet }));
+              if (phone && changes.open) navigate(changes.to);
+            }}
+            onUnauthorized={onUnauthorized}
+          />
+        </div>
       ) : null}
     </div>
   );

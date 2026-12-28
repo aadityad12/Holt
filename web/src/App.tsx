@@ -195,6 +195,7 @@ function DashboardPage({
   sessions,
   sessionsError,
   retrySessions,
+  chatModels,
   titles,
   onUnauthorized,
   onDispatched,
@@ -211,6 +212,7 @@ function DashboardPage({
   sessions: SessionsResponse | null;
   sessionsError: boolean;
   retrySessions: () => void;
+  chatModels: ChatModelsResponse | null;
   titles: ReadonlyMap<string, string>;
   onUnauthorized: () => void;
   onDispatched: () => Promise<void>;
@@ -218,9 +220,15 @@ function DashboardPage({
 }) {
   const navigate = useNavigate();
   const [workError, setWorkError] = useState<string | null>(null);
-  const chatProvider = sessions?.providers.find(
+  const chatProviders = (sessions?.providers ?? []).filter(
     (provider) => provider.chat === true && provider.problems.length === 0,
   );
+  const preferredChoice = chatModels?.last_choice ?? null;
+  const chatProvider =
+    (preferredChoice === null
+      ? undefined
+      : chatProviders.find((provider) => provider.name === preferredChoice.provider)) ??
+    chatProviders[0];
   const workProvider =
     chatProvider ?? sessions?.providers.find((provider) => provider.problems.length === 0);
   const working = activeSessionsFirstWaiting(sessions?.sessions ?? []);
@@ -334,9 +342,20 @@ function DashboardPage({
                       navigate(sessionWorkPath(existing));
                       return;
                     }
+                    const chosenModel =
+                      startKind === "chat" &&
+                      preferredChoice !== null &&
+                      preferredChoice.provider === workProvider.name
+                        ? {
+                            model: preferredChoice.model,
+                            ...(preferredChoice.effort == null
+                              ? {}
+                              : { effort: preferredChoice.effort }),
+                          }
+                        : {};
                     void postSession(
                       startKind === "chat"
-                        ? { key, provider: workProvider.name, kind: "chat" }
+                        ? { key, provider: workProvider.name, kind: "chat", ...chosenModel }
                         : { key, provider: workProvider.name },
                       { onUnauthorized },
                     )
@@ -606,6 +625,9 @@ function WorkPage({
           onUnauthorized={handleUnauthorized}
           ownerShellEnabled={ownerShellEnabled}
           onDrop={(key) => postAction({ key, action: "unpair" })}
+          {...(onSessionsChanged === undefined
+            ? {}
+            : { onSessionsChanged: () => void onSessionsChanged() })}
           renderPanel={(session) =>
             session.slug === null ? null : (
               <WorkBriefing
@@ -677,6 +699,12 @@ function HistoryRoute({
       entries={entries}
       transcript={transcript}
       error={error}
+      onHide={() => {
+        transcriptController.current?.abort();
+        transcriptController.current = null;
+        setTranscript(null);
+        setError("");
+      }}
       onRetry={() => {
         setError("");
         setAttempt((value) => value + 1);
@@ -1104,26 +1132,28 @@ function AppShell({
         current === null ? current : { ...current, last_choice: choice },
       );
       const controller = requestController();
-      void putChatPreferences(choice, { signal: controller.signal }).then(
-        (updated) => {
-          if (!controller.signal.aborted && !unauthorizedRef.current) {
-            setChatModels(updated);
-          }
-        },
-        (error: unknown) => {
-          if (error instanceof UnauthorizedError) {
-            handleUnauthorized();
-            return;
-          }
-          // Not saved: show what the server still has.
-          void fetchChatModels({ signal: controller.signal }).then(
-            (catalog) => {
-              if (!controller.signal.aborted) setChatModels(catalog);
-            },
-            () => undefined,
-          );
-        },
-      );
+      void putChatPreferences(choice, { signal: controller.signal })
+        .then(
+          (updated) => {
+            if (!controller.signal.aborted && !unauthorizedRef.current) {
+              setChatModels(updated);
+            }
+          },
+          (error: unknown) => {
+            if (error instanceof UnauthorizedError) {
+              handleUnauthorized();
+              return;
+            }
+            // Not saved: show what the server still has.
+            return fetchChatModels({ signal: controller.signal }).then(
+              (catalog) => {
+                if (!controller.signal.aborted) setChatModels(catalog);
+              },
+              () => undefined,
+            );
+          },
+        )
+        .finally(() => controller.abort());
     },
     [handleUnauthorized, requestController],
   );
@@ -1254,6 +1284,7 @@ function AppShell({
                   sessions={sessions}
                   sessionsError={sessionsError}
                   retrySessions={() => void refreshSessionsForPicks()}
+                  chatModels={chatModels}
                   titles={titles}
                   onUnauthorized={handleUnauthorized}
                   onDispatched={refreshAfterDispatch}
@@ -1308,6 +1339,7 @@ function AppShell({
                   titles={titles}
                   handleUnauthorized={handleUnauthorized}
                   ownerShellEnabled={status?.owner_shell_enabled}
+                  onSessionsChanged={refreshSessionsForPicks}
                 />
               }
             />

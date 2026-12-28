@@ -2129,7 +2129,8 @@ def change_snapshot(
             elif stat.S_ISDIR(info.st_mode):
                 continue
             else:
-                raise Failure("a changed path is neither a regular file nor a link")
+                # Skip sockets, FIFOs, and device nodes so a build/dev artifact never breaks Changes.
+                continue
             name = os.path.join(scratch, str(len(writes)))
             with open(name, "xb") as target:
                 if stat.S_ISLNK(info.st_mode):
@@ -2246,6 +2247,17 @@ def change_detail(clone: Clone, base: str, tree: str, picked, whole: bool, scrat
         *(f":(literal){path}" for path in paths),
     )
     patch, cut = read_capped(target, MAX_CHANGE_PATCH)
+    if entry["old_path"] is not None and "\ndiff --git " in patch:
+        blocks = re.split(r"(?m)^(?=diff --git )", patch)
+        blocks = [b for b in blocks if b]
+        if len(blocks) > 1:
+            verb = "copy to " if entry["status"] == "C" else "rename to "
+            picked_block = next(
+                (b for b in blocks if f"\n{verb}" in b or b.startswith(f"diff --git a/{entry['old_path']} b/{entry['path']}\n")),
+                None,
+            )
+            if picked_block is not None:
+                patch = picked_block
     if cut or patch.count("\n") > MAX_CHANGE_LINES:
         return {**answer, "state": "too_large"}
     if any(line.startswith("Binary files ") and line.endswith(" differ") for line in patch.split("\n")):
