@@ -3010,7 +3010,9 @@ check above, because `sudo agentctl` has to keep working.
 
 ## Chat sessions
 
-Holt opens into a new chat (`/`). Select Claude Code or Codex, write a message and
+When you switch providers mid-chat, the conversation stays on your host. Holt includes recent messages and summaries of tool activity with your next message to the selected provider. If the provider resumes an existing session, Holt can send just what it missed. The [handoff](../server/src/chat/handoff.ts) limits the history to 32 KiB and favors newer entries. Restate important earlier constraints if the conversation is long. Before switching, check that you are comfortable sharing that history with the new provider.
+
+Holt opens into a new chat (`/`). Select a configured provider (Claude Code, Codex or Gemini), write a message and
 press Enter; Shift and Enter makes a new line, and on a phone the **Send** button
 sends. The chat starts immediately, uses the same approvals as a
 draft pick, and keeps running when the browser leaves. Its title starts with the

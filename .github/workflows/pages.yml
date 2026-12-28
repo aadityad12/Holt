@@ -1,0 +1,38 @@
+name: Publish Holt website
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Stage the public site
+        run: |
+          mkdir -p _site/screenshots
+          cp docs/index.html _site/
+          cp -R docs/site docs/brand _site/
+          cp docs/screenshots/tour.gif docs/screenshots/{picks,applier,usage}-light.png _site/screenshots/
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: publish
+        uses: actions/deploy-pages@v4

@@ -1,5 +1,7 @@
 # Install Holt
 
+This experimental installer requires a [published release](https://github.com/aadityad12/Holt/releases) with a Linux archive and checksum. For a first install, follow [Getting started from source](getting-started.md).
+
 Holt is early software. This page installs it on one Ubuntu machine that stays
 on, such as a mini PC, and lets you use it from your other devices over
 Tailscale. Holt needs no data repository of yours: OSS Scout, which finds GitHub

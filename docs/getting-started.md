@@ -1,8 +1,8 @@
 # Getting started
 
-One path from the demo to a real task you can follow from a second device. It
-sets Holt up from a source checkout, because the
-[release installer](install.md) is experimental and no release is published yet.
+To look around, [watch the tour](screenshots/tour.gif) or [try the demo](#1-try-the-demo). Neither requires a provider account.
+
+To run real tasks, [set up an Ubuntu host](#2-set-up-the-host), [send a read-only request](#3-run-a-first-read-only-task) and [pair your phone](#4-pick-it-up-on-another-device). This guide uses a source checkout. The [release installer](install.md) is experimental.
 
 ## Where to run each step
 
@@ -10,14 +10,20 @@ sets Holt up from a source checkout, because the
   login with `sudo` on the host.
 - **Host:** the always-on machine that runs Holt.
 - **Client:** a laptop or phone that opens Holt in a browser.
-- **Agent:** Claude Code or Codex working for you. On the host it runs as the
+- **Agent:** a coding tool working for you. On the host it runs as the
   Linux user `agent`. Holt itself runs as the user `holt`.
 
 ## 1. Try the demo
 
 [Run the demo](../README.md#try-it-locally) on any computer you like. It uses
 sample data and scripted replies, so it needs no subscription and changes nothing
-on a real Holt. Stop it with Ctrl+C.
+on a real Holt. Open the sign-in link on the same computer and try any of these paths.
+
+- In **Chats**, choose **Keep hot tiles in the cache** and open **Changes** to see the patch.
+- In **Picks**, open **Tiles at the antimeridian render with a seam** to see how OSS Scout presents an issue.
+- In **Applier**, open **Roles** to see the status of each application.
+
+Stop the demo with Ctrl+C to delete its temporary data. The [demo guide](demo.md) explains what runs locally and which actions are simulated.
 
 ## 2. Set up the host
 
@@ -25,7 +31,11 @@ You need:
 
 - an Ubuntu 24.04 or newer x86-64 machine that stays on
 - a Tailscale account, with **MagicDNS** and **HTTPS Certificates** turned on
-- a Claude or ChatGPT subscription (one is enough)
+- a Claude or ChatGPT subscription for this walkthrough (one is enough)
+
+Holt also supports Gemini via the Antigravity CLI. If you already use Antigravity,
+review the [Gemini guard limitations](decisions/gemini-provider.md) before connecting it.
+Sign in as the Linux user `agent` with `agy login --no-browser` after provisioning.
 
 ### Read this before you change the host
 

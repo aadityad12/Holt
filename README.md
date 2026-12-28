@@ -1,8 +1,8 @@
 # <img src="docs/brand/holt-current-symbol.svg" width="47" alt=""> Holt
 
-**One place for your developer subscriptions. One machine that keeps working 24/7.**
+Holt is a self-hosted workspace for the AI subscriptions you already have. Run Claude Code, Codex and Gemini (Antigravity) on your own Linux machine. Switch providers mid-chat, follow an open-source contribution through review or prepare a job application. Your work keeps running when you close your laptop.
 
-Holt runs Claude Code, Codex and Gemini (Antigravity) on a Linux machine you own. Start a task on your laptop and close the lid. The host keeps working while you check progress, answer questions or review changes from your phone.
+[Website](https://aadityad12.github.io/Holt/) · [Documentation](docs/README.md) · [Set up a host](docs/getting-started.md) · [Next release](docs/roadmap.md#next-release) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 ![Holt demo showing model selection, a running task and the same changes on desktop and phone](docs/screenshots/tour.gif)
 
@@ -17,11 +17,11 @@ pnpm install --frozen-lockfile
 pnpm demo
 ```
 
-Open the link it prints. Pick **Keep hot tiles in the cache** from Chats, then open **Changes**. The [demo](docs/demo.md) uses sample data and scripted replies. It needs no subscriptions or Tailscale. Press Ctrl+C to stop it and delete its data.
+Open the sign-in link on the same computer. Keep the link private. Pick **Keep hot tiles in the cache** from Chats, then open **Changes**. The [demo](docs/demo.md) uses sample data and scripted replies. It needs no subscriptions or Tailscale. Press Ctrl+C to stop it and delete its data.
 
 ## Run it on your own machine
 
-Use an always-on Ubuntu 24.04+ x86-64 machine, Tailscale and a Claude, ChatGPT or Antigravity (Gemini) subscription. You can connect any combination.
+Use an always-on Ubuntu 24.04+ x86-64 machine, Tailscale and a subscription to at least one supported provider. You can connect any combination.
 
 [Getting started](docs/getting-started.md) takes you from the demo to a source setup, a first read-only task and a second device. Read its firewall warning before you change a machine.
 
@@ -35,4 +35,8 @@ Switch providers in a chat, run projects side by side and [track usage](docs/usa
 | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | [![Chat and code diff in dark mode](docs/screenshots/changes-dark.png)](docs/screenshots/changes-dark.png) | [![Usage across providers](docs/screenshots/usage-light.png)](docs/screenshots/usage-light.png) |
 
-[0.2.0 changes](CHANGELOG.md) · [Roadmap](docs/roadmap.md) · [Troubleshooting](docs/troubleshooting.md) · [Upgrades](docs/upgrade.md) · [Contributing](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Roadmap](docs/roadmap.md) · [Troubleshooting](docs/troubleshooting.md) · [Upgrades](docs/upgrade.md) · [Report a bug](https://github.com/aadityad12/Holt/issues/new/choose)
+
+## Inspiration
+
+[T3 Code](https://github.com/pingdotgg/t3code) inspired Holt’s approach to using multiple AI providers together and following long-running tasks across devices. Holt extends those ideas to apps that keep track of work over time, from reviewing open-source contributions to preparing job applications.

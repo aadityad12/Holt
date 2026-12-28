@@ -1,0 +1,39 @@
+name: Bug report
+description: Report something that failed in the demo or on a host.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check [troubleshooting](https://github.com/aadityad12/Holt/blob/main/docs/troubleshooting.md) first.
+        Remove private prompts, sign-in links, tokens, pairing codes and hostnames.
+        For suspected vulnerabilities, follow [the reporting guidance](https://github.com/aadityad12/Holt/blob/main/CONTRIBUTING.md#report-a-problem).
+  - type: dropdown
+    id: setup
+    attributes:
+      label: Where did it happen?
+      options:
+        - Local demo
+        - Source installation
+        - Release installation
+        - Website or documentation
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include the commit or version, operating system, browser and provider if relevant.
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a sample project if possible.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect and what happened instead?
+    validations:
+      required: true

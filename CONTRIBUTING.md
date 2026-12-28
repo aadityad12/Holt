@@ -1,7 +1,23 @@
-# Contributing
+# Contributing to Holt
 
-Thank you for contributing. Before opening a pull request, please follow these
-rules.
+Start with the [local demo](README.md#try-it-locally). It uses scripted replies, so you can reproduce interface problems without a provider login or a provisioned host.
+
+## Report a problem
+
+Check [troubleshooting](docs/troubleshooting.md) and [existing issues](https://github.com/aadityad12/Holt/issues) first. Include the commit or version, whether you used the demo or a real host, and the smallest steps that reproduce the problem. Remove sign-in URLs, pairing codes, private prompts and hostnames from screenshots and logs.
+
+For suspected vulnerabilities, follow the [security reporting guide](SECURITY.md).
+
+## Find your way around
+
+- `web/` contains the browser interface. `demo/` supplies sample data and scripted responses.
+- `server/` runs the host. `shared/` holds contracts shared with the browser.
+- `agent-runner/` integrates provider tools. `deploy/` contains provisioning and service configuration.
+- [docs](docs/README.md) contains user guides. Open [the static landing page](docs/index.html) locally in a browser to check website edits.
+
+Read [local development](docs/operations.md#local-development) before connecting a real agent. Keep pull requests focused on one change. For interface work, include desktop and phone screenshots using sample data.
+
+For website changes, run `pnpm --filter @holt/demo exec playwright test site.spec.ts` after installing Chromium with `pnpm --filter @holt/demo exec playwright install chromium`. The [publishing guide](docs/website.md) describes the separate GitHub Pages deployment.
 
 ## Rules
 

@@ -1,14 +1,16 @@
 # Vision
 
-## In one paragraph
+This document explores a possible design for Holt. For what works today, see the [user guides](README.md) and [changelog](../CHANGELOG.md).
 
-Holt runs on your always-on box and brings all your AI subscriptions into one place, through each provider's own official tools and your own logins. On top of that it hosts **apps**. Each app does one kind of work, such as chatting, finding open source contributions, tailoring a resume, or comparing agent setups, and each has its own panel in the web app. Apps use the services Holt provides (agents, schedules, approvals, the audit log, phone alerts), so they stay small. You can write your own apps for your own Holt, and updating Holt never touches them.
+## The idea
+
+Holt is a self-hosted workspace for building and running personal applications powered by the AI subscriptions you already have. Today, Holt ships with built-in tools. A way to install independently developed apps is still an open design question.
+
+The goal is to keep the work useful when you switch models or devices. Holt stores chat history on your host. When you change providers, the incoming agent gets [a limited record of recent activity](operations.md#chat-sessions). Long conversations can lose earlier details. We want people to have more control over what carries across chats and what stays private to a project.
 
 ## Who it is for
 
-Developers who pay for more than one AI subscription and want one place to use them all, for any purpose: general chat, coding, or a narrow job inside coding such as open source contributions, pull request management or security work, or personal work such as job applications.
-
-Each Holt has one owner and runs on one always-on machine. Someone else who wants Holt installs their own copy, with their own logins, and adds their own apps.
+Our starting point is developers who want to follow a task across devices, especially open-source contributors. The same setup can serve other kinds of work. Applier, for example, keeps a profile and tracks individual applications.
 
 ## How it fits together
 
@@ -32,7 +34,7 @@ Think of a phone. The operating system handles the shared, hard parts: the netwo
 
 ### What the core provides
 
-- **Providers.** Connections to each AI subscription or API key through the official tools: Claude Code, Codex, Gemini CLI and others. Each owner signs in with their own accounts.
+- **Providers.** Connections to each AI subscription or API key through the official tools: Claude Code, Codex and Gemini through the Antigravity CLI. Each owner signs in with their own accounts.
 - **Sessions.** Starting, watching and stopping an agent, in a terminal or a chat view, from any device.
 - **Scheduler.** Run a job at a time ("every night at 9pm") or when something happens.
 - **Approvals.** Anything that leaves the box, such as posting, pushing or submitting, waits for your tap. An app can ask for approval. It cannot skip it.
@@ -44,19 +46,19 @@ Think of a phone. The operating system handles the shared, hard parts: the netwo
 
 ### What an app is
 
-An app is a folder with three parts:
+One proposed format is a folder with three parts:
 
 1. A **manifest**: its name, what it does, and the permissions it needs. For example: "may start agents in workspaces it creates", "may ask for approval to post to GitHub", "may read the folder `~/career-docs`".
 2. **Server logic**: its jobs, schedules and data.
 3. A **panel**: its page in the web app.
 
-Holt checks every app against its manifest. This is not because the owner is distrusted. Agents write a lot of app code, and a permission list is cheap insurance against an app doing something nobody meant it to.
+In this design, Holt would check every app against its manifest. This is not because the owner is distrusted. Agents write a lot of app code, and a permission list is cheap insurance against an app doing something nobody meant it to.
 
 We say **app** for the things you use and write. Two smaller extension points exist inside the core, and each is named for what it does: **providers** (connections to model services) and **context transforms** (code that shortens a conversation before it is sent, see [#38](https://github.com/aadityad12/Holt/issues/38)). We avoid the word "plugin", because it suggests installing strangers' code, which Holt does not do.
 
 ### What makes something an app
 
-If you could paste its instructions into a chat and lose nothing, it is a skill and not an app. An app has at least one of these: a better way to see the work, things it keeps over time, or actions a chat handles badly. Each app gets a screen made for its job. Every app also gets what the core gives: it runs on the box while you are away, and it can use any model you have.
+A saved prompt works well for a repeatable instruction such as “review this patch for missing tests.” A contributor following six pull requests also needs to know which ones have new comments, which checks failed and which changes are waiting for review. That ongoing record and the ability to act on it are good reasons to give OSS Scout its own screen.
 
 So the general chat stays plain and is not filled with buttons that only wrap a prompt. Some things are not apps either: the Inbox is a way in that hands items to the right place, and using up spare quota belongs to the core.
 
