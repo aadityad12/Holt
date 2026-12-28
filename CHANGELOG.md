@@ -1,5 +1,16 @@
 # Holt updates
 
+## 0.2.1 · 2026-12-28
+
+This release refines 0.2 with bug fixes, workflow improvements, and broad server, database, and UI performance optimizations across every app.
+
+- **Gemini & chat** — Hardened Gemini permission enforcement, guard hook, and ACP session lifecycle (`#175`); fixed chat queue clearing/preview, approval `waiting` status, attachment/provider switching on continue, draft persistence, and code-block copy buttons (`#179`).
+- **Arena** — Fixed usage polling, Gemini sandbox/logging/credentials, failure accounting, and custom provider setups (`#176`); added setup management, versioning (`PUT /api/arena/recipes/:id`), skill files, helper agents, and failure retry actions (`#186`).
+- **Projects, Changes & Publish** — Fixed destructive cleanup/removal ordering and `PublishSheet` open-PR draft handling (`#177`); improved Changes with scope-keyed Read marks, Unread filter, file jump, Quote in chat, PR base diffs, and `git status` fast-path snapshots (`#182`, `#186`).
+- **Applier, Inbox & OSS Scout** — Preserved `?next=`/`#save=` redirects through pairing, improved LaTeX editing, soft-delete roles, Tracker sorting/search, and Inbox triage (`#180`); fixed PR polling on closed PRs, clock-skew settling, renamed forks, check deduplication, and incremental evaluation outcomes (`#181`).
+- **Usage, Limits & core** — Fixed Codex-to-Gemini limit attribution, forward clock-skew push clamping, Gemini search pricing, notification links, and upgrade backup ordering (`#178`).
+- **Performance** — Added Brotli/Gzip response compression, preloaded static caching with ETags, and route-level code splitting (`#183`); switched chat streaming to O(1) sliding-window deltas and visibility-aware polling (`#184`); added SQLite PRAGMAs/indexes, indexed price lookup, SQL usage aggregation, streaming CSV export, idle-poll short-circuiting, batched queries, Owner Shell audit reuse, inline Arena contenders, and local offline benchmarks (`#185`, `#186`).
+
 ## 0.2.0 · 2026-12-26
 
 This release adds Gemini (Antigravity) alongside Claude Code and Codex, plus unattended work, Applier link reading and highlighted edits, Scout PR tracking, and all 0.1.1 interface improvements.
