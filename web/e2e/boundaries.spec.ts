@@ -347,7 +347,8 @@ test("a hostile chat stays inert, under the policy, on a phone", async ({ page }
     ),
   ]);
   expect(Math.max(...widths)).toBe(390);
-  await page.getByRole("link", { name: "Changes (1)" }).click();
+  await page.getByRole("link", { name: "Changes", exact: true }).click();
+  await expect(page.locator(".changes-summary")).toContainText("1 file");
   await expectInert(page, ["path"]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   expectQuiet(seen);

@@ -25,6 +25,7 @@ async function fixture() {
   const providers = new Map([
     ["claude-test", provider("claude-test", "claude")],
     ["codex-test", provider("codex-test", "codex")],
+    ["gemini-test", provider("gemini-test", "agy")],
   ]);
   const recipe = new RecipeStore(dir).create("setup", {
     name: "Fixture",
@@ -73,6 +74,14 @@ describe("Arena recipe availability", () => {
         helper_agents: [{ name: "review", model: "gpt-test" }],
       }),
     ).toMatch(/managed Codex policy/);
+    expect(
+      runner.unavailable({
+        ...recipe,
+        tool: "gemini",
+        provider_account: "gemini-test",
+        helper_agents: [{ name: "review", model: "gemini-4-neon" }],
+      }),
+    ).toMatch(/only supported for Claude Code/);
     expect(
       runner.unavailable({
         ...recipe,

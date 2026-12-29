@@ -85,6 +85,10 @@ const fakeGuard = (dir: string, { allowAll = false, broken = false } = {}) =>
 interface Scenario {
   authError?: boolean;
   resumeFails?: boolean;
+  loadOnlyNoSessionId?: boolean;
+  replayOnLoad?: boolean;
+  rejectEffort?: string;
+  legacyModels?: { availableModels: Array<{ modelId: string; name: string }> };
   badProtocol?: boolean;
   turnUsage?: boolean;
 }
@@ -98,7 +102,8 @@ const scenario = ${JSON.stringify(scenario)};
 const log = ${JSON.stringify(join(dir, "agy.log"))};
 fs.appendFileSync(log, JSON.stringify({ argv: process.argv.slice(2) }) + "\\n");
 const say = (o) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
-const notify = (update) => say({ method: "session/update", params: { sessionId: "agy-sess-1", update } });
+let currentSessionId = "agy-sess-1";
+const notify = (update) => say({ method: "session/update", params: { sessionId: currentSessionId, update } });
 const configOptions = [
   {
     id: "model",
@@ -162,7 +167,7 @@ function askPermission(toolCall) {
     id: 900,
     method: "session/request_permission",
     params: {
-      sessionId: "agy-sess-1",
+      sessionId: currentSessionId,
       toolCall,
       options: [
         { optionId: "opt-allow-always", kind: "allow_always", name: "Allow Always" },
@@ -200,13 +205,49 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         agentInfo: { name: "Fake Antigravity ACP", version: "1.6.3" },
       });
     case "session/resume":
+      if (scenario.resumeFails || scenario.loadOnlyNoSessionId)
+        return say({ id: msg.id, error: { code: -32001, message: "not found" } });
+      currentSessionId = msg.params.sessionId;
+      return reply({ sessionId: currentSessionId, configOptions });
     case "session/load":
       if (scenario.resumeFails) return say({ id: msg.id, error: { code: -32001, message: "not found" } });
-      return reply({ sessionId: msg.params.sessionId, configOptions });
+      currentSessionId = msg.params.sessionId;
+      if (scenario.replayOnLoad) {
+        notify({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "replayed text" } });
+        notify({
+          sessionUpdate: "tool_call",
+          toolCallId: "old-tc",
+          kind: "read",
+          name: "view_file",
+          rawInput: { AbsolutePath: "/tmp/old.txt" },
+        });
+        notify({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "old-tc",
+          status: "completed",
+          rawOutput: "old",
+        });
+      }
+      return reply(
+        scenario.loadOnlyNoSessionId
+          ? { configOptions }
+          : { sessionId: msg.params.sessionId, configOptions },
+      );
     case "session/new":
       if (scenario.authError) return say({ id: msg.id, error: { code: -32000, message: "Please sign in" } });
-      return reply({ sessionId: "agy-sess-1", configOptions });
+      return reply({
+        sessionId: "agy-sess-1",
+        configOptions,
+        ...(scenario.legacyModels ? { models: scenario.legacyModels } : {}),
+      });
     case "session/set_config_option":
+      if (
+        scenario.rejectEffort &&
+        msg.params.configId === "thought_level" &&
+        msg.params.value === scenario.rejectEffort
+      ) {
+        return say({ id: msg.id, error: { code: -32602, message: "effort not supported" } });
+      }
       return reply({ configOptions });
     case "session/cancel":
       if (pendingPromptId !== null) {
@@ -252,6 +293,35 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
           rawInput: { AbsolutePath: text.slice(5) },
         });
       }
+      if (text === "late-tool") {
+        notify({
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-late",
+          status: "pending",
+          name: "write_to_file",
+        });
+        notify({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-late",
+          status: "in_progress",
+          name: "write_to_file",
+          rawInput: { TargetFile: "a.ts" },
+          content: [{ type: "diff", path: "a.ts", oldText: "1", newText: "2" }],
+        });
+        notify({
+          sessionUpdate: "tool_call",
+          toolCallId: "tc-late",
+          name: "write_to_file",
+          rawInput: { TargetFile: "a.ts" },
+        });
+        notify({
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tc-late",
+          status: "completed",
+          rawOutput: "done",
+        });
+        return finishPrompt("updated");
+      }
       return finishPrompt("echo: " + text);
     }
     default:
@@ -276,6 +346,8 @@ async function startDriver(
     guardOpts?: { allowAll?: boolean; broken?: boolean };
     env?: Record<string, string>;
     resume?: string;
+    model?: string;
+    effort?: string;
   } = {},
 ) {
   const command = fakeAgy(dir, options.scenario);
@@ -300,6 +372,8 @@ async function startDriver(
   const started = await driver.start({
     announce: true,
     ...(options.resume ? { resume: options.resume } : {}),
+    ...(options.model ? { model: options.model } : {}),
+    ...(options.effort ? { effort: options.effort } : {}),
   });
   return { driver, events, started, logPath: join(dir, "agy.log") };
 }
@@ -464,6 +538,145 @@ describe("agent-runner/chat-gemini.mjs", () => {
     expect(
       ownRun.events.some((e) => e.type === "assistant_text" && e.text === "tool refused"),
     ).toBe(true);
+
+    // 4. Read only refuses secret-reading shell commands that askReason flags
+    const secretCmdRun = await startDriver(makeTempDir(), { permission: "read" });
+    secretCmdRun.driver.handle({ type: "user_message", text: "cmd:cat ~/.codex/auth.json" });
+    await waitFor(() => secretCmdRun.events.some((e) => e.type === "result"));
+    expect(
+      secretCmdRun.events.some((e) => e.type === "assistant_text" && e.text === "tool refused"),
+    ).toBe(true);
+    expect(secretCmdRun.events.some((e) => e.type === "permission_request")).toBe(false);
+
+    const envCmdRun = await startDriver(makeTempDir(), { permission: "read" });
+    envCmdRun.driver.handle({ type: "user_message", text: "cmd:jq -n env" });
+    await waitFor(() => envCmdRun.events.some((e) => e.type === "result"));
+    expect(
+      envCmdRun.events.some((e) => e.type === "assistant_text" && e.text === "tool refused"),
+    ).toBe(true);
+  });
+
+  it("handles ACP session/load without sessionId, suppresses replayed history, and steers on Deny with message", async () => {
+    const dir = makeTempDir();
+    const { driver, events, started } = await startDriver(dir, {
+      resume: "acp-load-id",
+      scenario: { loadOnlyNoSessionId: true, replayOnLoad: true },
+    });
+    expect(started.resumed).toBe(true);
+    expect(driver.resumeId).toBe("acp-load-id");
+    expect(events.some((e) => e.type === "assistant_delta" || e.type === "tool_use")).toBe(false);
+
+    driver.handle({ type: "user_message", text: "cmd:npm publish" });
+    await waitFor(() => events.some((e) => e.type === "permission_request"));
+    const req = events.find((e) => e.type === "permission_request") as { id: string };
+    driver.handle({
+      type: "permission_response",
+      id: req.id,
+      allow: false,
+      message: "Run pnpm test instead",
+    });
+    await waitFor(() => events.some((e) => e.type === "result"));
+    expect(
+      events.some(
+        (e) =>
+          e.type === "assistant_text" &&
+          typeof e.text === "string" &&
+          e.text.includes("The owner refused that and said: Run pnpm test instead"),
+      ),
+    ).toBe(true);
+  });
+
+  it("preserves per-model supported_efforts on startup, rolls back partial model switch, handles late tool_call_update, and uses unique dedupe_id across resumes", async () => {
+    const dir = makeTempDir();
+    const fakeHome = join(dir, "home");
+    mkdirSync(fakeHome);
+    const prevHome = process.env.HOME;
+    process.env.HOME = fakeHome;
+    cleanup.push(() => {
+      process.env.HOME = prevHome;
+    });
+
+    const legacyModels = {
+      availableModels: [
+        { modelId: "gemini-4-neon-low", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-neon-high", name: "Gemini 4 Neon" },
+        { modelId: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+      ],
+    };
+    const { driver, events, logPath } = await startDriver(dir, {
+      model: "gemini-4-neon",
+      effort: "high",
+      scenario: { legacyModels, rejectEffort: "low", turnUsage: true },
+      env: { HOLT_SESSION_ID: "holt-abcd1234" },
+    });
+    driver.handle({ type: "initialize" });
+    const modelsEvent = events.find((e) => e.type === "models") as {
+      models: Array<{ id: string; supported_efforts: string[] }>;
+    };
+    expect(modelsEvent.models.find((m) => m.id === "gemini-4-neon")?.supported_efforts).toEqual([
+      "low",
+      "high",
+    ]);
+    expect(modelsEvent.models.find((m) => m.id === "gemini-4-carbon")?.supported_efforts).toEqual(
+      [],
+    );
+
+    // Partial failure on effort rolls back model in agy
+    driver.handle({
+      type: "set_model_choice",
+      provider: "gemini",
+      model: "gemini-4-carbon",
+      effort: "low",
+    });
+    await waitFor(() => events.some((e) => e.type === "model_rejected"));
+    const logLines = readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    const modelChanges = logLines
+      .filter(
+        (l) =>
+          l.method === "session/set_config_option" &&
+          (l.params as { configId?: string })?.configId === "model",
+      )
+      .map((l) => (l.params as { value?: string })?.value);
+    expect(modelChanges.at(-1)).toBe("gemini-4-neon");
+
+    // Deferred pending tool_call emits single tool_use with late diff + ignores duplicate tool_call
+    driver.handle({ type: "user_message", text: "late-tool" });
+    await waitFor(() => events.some((e) => e.type === "result"));
+    const toolUses = events.filter((e) => e.type === "tool_use" && e.id === "tc-late");
+    expect(toolUses).toHaveLength(1);
+    expect(toolUses[0]?.diff).toContain("+2");
+
+    // Classify array-form CommandLine and uppercase currentEffort
+    const arrCall = gemini.classifyToolCall(
+      { name: "run_command", rawInput: { CommandLine: ["bash", "-lc", "echo hi"] } },
+      process.cwd(),
+    );
+    expect(arrCall.kind).toBe("command");
+    expect(arrCall.request.command).toBe("echo hi");
+    const parsed = gemini.parseGeminiConfig(
+      [{ id: "thought_level", category: "thought_level", currentValue: "HIGH", options: [] }],
+      undefined,
+    );
+    expect(parsed.currentEffort).toBe("high");
+
+    // Second resumed driver writes distinct dedupe_id to same JSONL
+    const resumedRun = await startDriver(makeTempDir(), {
+      resume: "agy-sess-1",
+      scenario: { turnUsage: true },
+      env: { HOLT_SESSION_ID: "holt-abcd1234" },
+    });
+    resumedRun.driver.handle({ type: "user_message", text: "hello" });
+    await waitFor(() => resumedRun.events.some((e) => e.type === "result"));
+    const usageFile = join(fakeHome, ".gemini", "holt-usage", "holt-abcd1234.jsonl");
+    const usageLines = readFileSync(usageFile, "utf8")
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as { dedupe_id: string });
+    expect(usageLines).toHaveLength(2);
+    expect(usageLines[0]?.dedupe_id).not.toBe(usageLines[1]?.dedupe_id);
   });
 
   it("supports model/effort changes and resumes sessions", async () => {

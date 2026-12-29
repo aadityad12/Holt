@@ -250,9 +250,19 @@ export function createAgentctlRunner(options: { execFile?: ExecFileFn } = {}): A
             resolve(value);
           }
         };
-        child.stdout.on("data", (chunk: Buffer) => {
+        child.stdout.once("data", (first: Buffer) => {
           if (!settled) finish(undefined, stream);
-          stream.write(chunk);
+          if (!stream.write(first)) {
+            child.stdout.pause();
+            stream.once("drain", () => {
+              if (!stream.destroyed) child.stdout.pipe(stream, { end: false });
+            });
+          } else {
+            child.stdout.pipe(stream, { end: false });
+          }
+        });
+        stream.on("close", () => {
+          if (!child.killed && child.exitCode === null) child.kill("SIGTERM");
         });
         child.on("error", (error) => {
           clearTimeout(timer);

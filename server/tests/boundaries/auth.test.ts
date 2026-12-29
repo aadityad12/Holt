@@ -88,6 +88,7 @@ const ROUTES = [
   "GET /ws/chat/:sessionId",
   "GET /ws/owner-shell",
   "GET /ws/terminal/:sessionId",
+  "DELETE /api/applier/applications/:id",
   "PATCH /api/applier/applications/:id",
   "POST /api/applier/applications",
   "POST /api/applier/applications/:id/compile",

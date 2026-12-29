@@ -277,7 +277,16 @@ export class SessionConnections {
     }
     let live: Set<number>;
     try {
-      live = new Set(listLiveSessions(this.db, this.now()).map((row) => row.id));
+      const trackedIds = [...this.bySession.keys()];
+      const marks = trackedIds.map(() => "?").join(", ");
+      const rows = this.db
+        .prepare(
+          "SELECT id, device_label, scope, created_at, last_seen_at, expires_at FROM sessions " +
+            `WHERE id IN (${marks}) AND revoked_at IS NULL`,
+        )
+        .all(...trackedIds) as SessionRow[];
+      const nowMs = this.now();
+      live = new Set(rows.filter((row) => sessionIsLive(row, nowMs)).map((row) => row.id));
     } catch (error) {
       for (const id of [...this.bySession.keys()]) {
         this.closeSession(id);

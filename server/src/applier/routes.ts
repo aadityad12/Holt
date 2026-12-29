@@ -20,6 +20,7 @@ import {
   applierTemplateSaveSchema,
   applierUpdateSchema,
   chatModelChoiceSchema,
+  type ApplierPart,
 } from "@holt/shared";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
@@ -27,6 +28,25 @@ import { peerOf, refuseForeignOrigin } from "../auth/rules.js";
 import type { Applier } from "./applier.js";
 
 const FILE_NAMES = { resume: "resume", cover_letter: "cover-letter" };
+
+function fileSlug(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+}
+
+function downloadBaseName(
+  role: { company: string; role: string } | undefined,
+  part: ApplierPart,
+  version: number,
+): string {
+  const prefix = [fileSlug(role?.company ?? ""), fileSlug(role?.role ?? "")]
+    .filter(Boolean)
+    .join("-");
+  return `${prefix === "" ? "" : `${prefix}-`}${FILE_NAMES[part]}-v${String(version)}`;
+}
 const contextNameSchema = applierContextDocumentSchema.pick({ name: true });
 const SMALL_BODY = 2048;
 const TEXT_BODY = 32 * 1024;
@@ -390,6 +410,12 @@ export function registerApplierApi(
           return lines === "no_lines" ? refuse(reply, lines) : lines;
         },
       );
+      scope.delete<{ Params: { id: string } }>("/applications/:id", async (request, reply) => {
+        if (!applier.remove(roleId(request.params), peerOf(request))) {
+          return refuse(reply, "not_found");
+        }
+        return { ok: true };
+      });
       scope.get<{ Params: { id: string; version: string; part: string; format: string } }>(
         "/applications/:id/versions/:version/:part/:format",
         async (request, reply) => {
@@ -401,13 +427,13 @@ export function registerApplierApi(
             return refuse(reply, "not_found");
           }
           const document = applier.document(id, number, part);
+          const appSummary = applier.get(id);
+          const baseName = downloadBaseName(appSummary, part, number);
           const send = (
             kind: keyof typeof TEXT_TYPES | "pdf",
             body: string | Buffer | undefined,
           ) =>
-            body === undefined
-              ? refuse(reply, "not_found")
-              : sendFile(reply, `${FILE_NAMES[part]}-v${String(number)}`, kind, body);
+            body === undefined ? refuse(reply, "not_found") : sendFile(reply, baseName, kind, body);
           if (format === "txt") return send("txt", applier.words(id, number, part));
           if (document?.format === "latex") {
             if (format === "tex") return send("tex", document.text);

@@ -614,6 +614,16 @@ export class SessionManager {
       reserved = db
         .transaction(() => {
           if (this.atCapacity()) return false;
+          if (row !== undefined) {
+            const claimable = db
+              .prepare(
+                "SELECT 1 FROM agent_sessions " +
+                  "WHERE id = ? AND end_reason = 'start_failed' AND pending_message IS NOT NULL " +
+                  "AND NOT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?)",
+              )
+              .get(id, id);
+            if (claimable === undefined) return false;
+          }
           models.saveLastChoice(resolved.choice);
           // Chosen and claimed by the row in one transaction, so no two chats share a folder.
           const dir =
@@ -1589,7 +1599,12 @@ export class SessionManager {
    * with a restart of Holt. The same session goes on in the same folder. Only the owner's own
    * message or Continue leads here. `goOn`: the agent finishes the turn that was cut short.
    */
-  async continueChat(id: string, context: SessionContext, goOn = false): Promise<SessionOutcome> {
+  async continueChat(
+    id: string,
+    context: SessionContext,
+    goOn = false,
+    choice?: { provider: string; model: string; effort?: ChatEffort | null | undefined },
+  ): Promise<SessionOutcome> {
     // On its way out to free its memory: it is continued once that is done.
     const resting = this.resting.get(id);
     if (resting !== undefined) await resting;
@@ -1598,7 +1613,7 @@ export class SessionManager {
     const detail = {
       ...(row.key === null ? {} : { key: row.key }),
       mode: row.mode,
-      provider: row.provider,
+      provider: choice?.provider ?? row.provider,
     };
     if (row.kind === "chat" && !["ended", "exited"].includes(row.status)) {
       // Two devices, or a second tap: the first one does the work.
@@ -1629,6 +1644,22 @@ export class SessionManager {
       if (this.held.has(slot))
         return this.refuse(409, `${row.key} is being cleaned up`, context, detail);
     }
+    let nextChoice: { provider: string; model: string; effort: ChatEffort | null } | undefined;
+    if (choice !== undefined) {
+      const models = this.options.chatModels;
+      if (models === undefined) {
+        return this.refuse(409, "model switching is not available on this server", context, detail);
+      }
+      const checked = models.validateChoice({
+        provider: choice.provider,
+        model: choice.model,
+        effort: choice.effort ?? null,
+      });
+      if (!checked.ok) return this.refuse(400, checked.error, context, detail);
+      const launchCheck = models.launch(checked.choice.provider, row.mode);
+      if (!launchCheck.ok) return this.refuse(400, launchCheck.problem, context, detail);
+      nextChoice = checked.choice;
+    }
     if (this.atCapacity()) {
       return this.refuse(
         429,
@@ -1643,13 +1674,24 @@ export class SessionManager {
       if (!this.options.registry.register(work)) return this.refuse(409, busy, context, detail);
     }
     try {
-      this.options.db
-        .prepare(
-          "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
-            "exit_code = NULL, unattended_since = NULL, paused_reason = NULL, paused_at = NULL " +
-            "WHERE id = ? AND status IN ('ended', 'exited')",
-        )
-        .run(id);
+      if (nextChoice !== undefined) {
+        this.options.db
+          .prepare(
+            "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
+              "exit_code = NULL, unattended_since = NULL, paused_reason = NULL, paused_at = NULL, " +
+              "provider = ?, model = ?, effort = ? " +
+              "WHERE id = ? AND status IN ('ended', 'exited')",
+          )
+          .run(nextChoice.provider, nextChoice.model, nextChoice.effort, id);
+      } else {
+        this.options.db
+          .prepare(
+            "UPDATE agent_sessions SET status = 'starting', ended_at = NULL, end_reason = NULL, " +
+              "exit_code = NULL, unattended_since = NULL, paused_reason = NULL, paused_at = NULL " +
+              "WHERE id = ? AND status IN ('ended', 'exited')",
+          )
+          .run(id);
+      }
     } catch (error) {
       if (row.key !== null) this.options.registry.release(row.key, id);
       if ((error as { code?: unknown }).code === "SQLITE_CONSTRAINT_UNIQUE")
@@ -1660,6 +1702,12 @@ export class SessionManager {
       await this.launch(id, goOn && row.work_unfinished === 1);
     } catch (error) {
       const reason = `the agent could not be started: ${plainReason(error)}`;
+      // Restore previous provider/model/effort on launch failure so the owner can try again cleanly.
+      if (nextChoice !== undefined) {
+        this.options.db
+          .prepare("UPDATE agent_sessions SET provider = ?, model = ?, effort = ? WHERE id = ?")
+          .run(row.provider, row.model, row.effort, id);
+      }
       // As it ended before, so it can be tried again.
       this.finish(id, "ended", row.end_reason ?? "stopped", null);
       this.keepPause(id, row.paused_reason, row.paused_at);
@@ -1986,12 +2034,31 @@ export class SessionManager {
   }
 
   private async pollStatuses(): Promise<void> {
-    for (const row of this.activeRows("starting", "running", "waiting")) {
+    const candidates = this.activeRows("starting", "running", "waiting").filter(
+      (row) =>
+        !this.launching.has(row.id) && !this.preparing.has(row.id) && !this.stopping.has(row.id),
+    );
+    const terminalCount = candidates.filter((row) => row.kind !== "chat").length;
+    let listedTerminals:
+      Map<string, { state: "running" | "dead" | "missing"; exit_code: number | null }> | undefined;
+    if (terminalCount > 1) {
+      try {
+        listedTerminals = new Map(
+          (await this.options.runner.list()).map((info) => [info.name, info]),
+        );
+      } catch {
+        // Fall back to per-session status checks so a single runner failure stays isolated.
+      }
+    }
+    for (const row of candidates) {
       if (this.launching.has(row.id) || this.preparing.has(row.id) || this.stopping.has(row.id)) {
         continue;
       }
       try {
-        const info = await this.agentStatus(row);
+        const info =
+          row.kind !== "chat" && listedTerminals !== undefined
+            ? (listedTerminals.get(row.id) ?? { state: "missing" as const, exit_code: null })
+            : await this.agentStatus(row);
         // A stop (or a launch) that began during the await owns the session now,
         // and what tmux said may be from before it.
         if (this.stopping.has(row.id) || this.launching.has(row.id)) continue;

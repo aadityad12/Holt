@@ -12,6 +12,7 @@ import {
   type UnattendedSettings,
 } from "@holt/shared";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import "../styles/usage.css";
 import {
   ApiResponseError,
   fetchLimits,
@@ -19,6 +20,7 @@ import {
   UnauthorizedError,
   type LimitChange,
 } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { costOrUnknown, formatCostUsd, formatTokens, formatTokensShort } from "./UsagePage.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
@@ -49,7 +51,7 @@ const limitName = ({ provider, window }: { provider: LimitProvider; window: Limi
 const sourceText = (source: string) =>
   source === "manual"
     ? "by hand"
-    : `imported from ${source === "codex_log" ? "mini PC" : source} logs`;
+    : `imported from ${source === "codex_log" || source === "gemini_usage" ? "mini PC" : source} logs`;
 const unitName = (unit: UsageUnit) => (unit === "dollars" ? "cost" : "tokens");
 
 /** A length of time in its two largest units, such as "2 h 10 min" or "3 days 4 h". */
@@ -128,7 +130,9 @@ export function LimitTile({
           <p className="usage-note">
             {provider === "claude"
               ? "Claude Code limits are entered by hand."
-              : "None imported from Codex logs yet. You can enter one by hand."}
+              : provider === "gemini"
+                ? "Gemini limits are entered by hand."
+                : "None imported from Codex logs yet. You can enter one by hand."}
           </p>
         )}
         <button type="button" className="btn-secondary" onClick={onAdd}>
@@ -479,7 +483,7 @@ function MonthlyValue({ monthly }: { monthly: LimitsResponse["monthly"] }) {
               <span className="usage-name">Total</span>
               <span className="usage-note">
                 {monthly.total.plan_usd === null
-                  ? "Needs both plan prices"
+                  ? "Needs all plan prices"
                   : `${formatCostUsd(monthly.total.plan_usd)} a month`}
               </span>
             </th>
@@ -829,9 +833,9 @@ export function LimitsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       );
     };
     load();
-    const timer = window.setInterval(load, 30_000);
+    const stopPoll = startVisibilityInterval(load, 30_000);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [onUnauthorized, revision]);

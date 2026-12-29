@@ -161,12 +161,14 @@ for (const width of [1280, 390]) {
       });
       const mock = await fixture(page);
       await page.goto(CHAT);
-      const button = page.getByRole("link", { name: "Changes (2)" });
+      const button = page.getByRole("link", { name: "Changes", exact: true });
       await expect(button).toBeVisible();
-      expect(mock.requests).toEqual(["everything"]);
+      expect(mock.requests).toEqual([]);
       await button.focus();
       await page.keyboard.press("Enter");
       await expect(page).toHaveURL(/\?changes=/);
+      await expect(page.locator(".changes-summary")).toContainText("2 files");
+      expect(mock.requests[0]).toBe("everything");
       const chat = page.getByText("I updated the calculator.");
       if (width === 1280) await expect(chat).toBeVisible();
       else await expect(chat).toBeHidden();
@@ -206,7 +208,7 @@ for (const width of [1280, 390]) {
       await expect(page).toHaveURL(new RegExp(`${CHAT}$`));
       await expect(chat).toBeVisible();
       await page.reload();
-      await page.getByRole("link", { name: "Changes (2)" }).click();
+      await page.getByRole("link", { name: "Changes", exact: true }).click();
       await expect(file.getByText("Read", { exact: true })).toBeVisible();
 
       await expect(diff).toBeVisible();
@@ -388,7 +390,7 @@ test("reads many files with little clicking and few requests at once", async ({ 
 test("opening the panel does not take the focus back from a file", async ({ page }) => {
   await fixture(page);
   await page.goto(CHAT);
-  const button = page.getByRole("link", { name: "Changes (2)" });
+  const button = page.getByRole("link", { name: "Changes", exact: true });
   await expect(button).toBeVisible();
   // Moves on as soon as the panel is in the page, before anything the panel left for later.
   await page.evaluate(() => {

@@ -1278,7 +1278,8 @@ describe("response headers", () => {
 
       const pairJs = await s.request({ url: "/pair.js" });
       expect(pairJs.statusCode).toBe(200);
-      expect(pairJs.body).toContain('window.location.assign("/audit")');
+      expect(pairJs.body).toContain(': "/audit";');
+      expect(pairJs.body).toContain('window.location.assign(dest + (window.location.hash || ""))');
     });
   });
 });

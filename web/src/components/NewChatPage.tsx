@@ -185,7 +185,19 @@ export function NewChatPage({
   }, [catalog, onUnauthorized, modelsAttempt, onCatalogRefresh]);
 
   const available = fetched !== null && fetched.over === catalog ? fetched.value : catalog;
-  const providers = available?.providers ?? [];
+  const rawProviders = available?.providers ?? [];
+  const providers =
+    mode === "own"
+      ? rawProviders.map((group) =>
+          group.kind === "codex" || group.provider === "codex"
+            ? {
+                ...group,
+                unavailable:
+                  group.unavailable ?? "Codex cannot run in an own-repository read-only chat.",
+              }
+            : group,
+        )
+      : rawProviders;
   const first = providers.find((group) => group.unavailable === undefined);
   const saved = selected ?? available?.last_choice;
   const choice = providers.some(
@@ -256,7 +268,12 @@ export function NewChatPage({
               setBusy(false);
               return;
             }
-            const requestKey = `${message}\0${uploaded.ids.join(",")}\0${project?.id ?? ""}\0${permission}`;
+            // Keep the same request_id across retries when attachments are already uploaded so
+            // editing message text or permission after a start_failed does not trigger HTTP 409.
+            const requestKey =
+              uploaded.ids.length > 0
+                ? `att:${uploaded.ids.join(",")}`
+                : `${message}\0${project?.id ?? ""}\0${permission}`;
             if (request.current?.key !== requestKey) {
               request.current = { id: crypto.randomUUID(), key: requestKey };
             }
@@ -423,8 +440,9 @@ export function NewChatPage({
             <div role="status">
               {providers.length === 0 ? (
                 <p>
-                  Chat is not set up. Add a Claude or Codex provider that supports chat to Holt’s
-                  config file (usually <code>/etc/holt/config.toml</code>), then restart Holt.
+                  Chat is not set up. Add a Claude, Codex or Gemini provider that supports chat to
+                  Holt’s config file (usually <code>/etc/holt/config.toml</code>), then restart
+                  Holt.
                 </p>
               ) : (
                 providers.map((group) => (

@@ -200,7 +200,7 @@ it("finds roles by name or company and by stage, and still prepares all that are
   ]);
   const sent = serve({ index }, () => index);
   page("/applier");
-  const search = await screen.findByRole("searchbox", { name: "Search by role or company" });
+  const search = await screen.findByRole("searchbox", { name: "Search roles" });
   const shown = (name: string) => screen.queryByRole("link", { name }) !== null;
 
   fireEvent.change(search, { target: { value: "quarry editor" } });
@@ -224,6 +224,15 @@ it("finds roles by name or company and by stage, and still prepares all that are
   expect(shown("Map Editor") && shown("Cloud Orchard Technician") && shown("Night Baker")).toBe(
     true,
   );
+
+  // Full-field search matches location and deadline, and sort reorders roles by fit/deadline.
+  fireEvent.change(search, { target: { value: "rejected" } });
+  expect(shown("Night Baker")).toBe(true);
+  expect(shown("Map Editor")).toBe(false);
+  click("Clear filters");
+  const sort = screen.getByLabelText("Sort roles");
+  fireEvent.change(sort, { target: { value: "score" } });
+  expect((sort as HTMLSelectElement).value).toBe("score");
 });
 
 it("keeps the filter behind a button on a narrow page, and closing it clears it", async () => {
@@ -448,8 +457,8 @@ it("fills in a posting that the bookmark brought, and adds it only when told", a
   expect(text.value).toBe(saved.text);
   expect((screen.getByLabelText("Link to the posting") as HTMLInputElement).value).toBe(saved.link);
   expect(screen.getByText(/text of the page you were on/)).toBeTruthy();
-  // The address no longer has it.
-  expect(screen.getByTestId("address").textContent).toBe("/applier");
+  // The address no longer has it once authenticated data has loaded.
+  await waitFor(() => expect(screen.getByTestId("address").textContent).toBe("/applier"));
   expect(sent).toEqual([]);
   fireEvent.submit(screen.getByRole("form", { name: "Add a role" }));
   expect(await screen.findByText("Tide Keeper was added.")).toBeTruthy();

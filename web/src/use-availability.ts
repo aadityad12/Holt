@@ -2,6 +2,7 @@ import { pickAvailabilitySchema, type PickAvailability } from "@holt/shared";
 import { useEffect, useState } from "react";
 import { ApiResponseError, fetchAvailability } from "./api.js";
 import { canonicalItemKey } from "./pick-helpers.js";
+import { startVisibilityInterval } from "./use-visibility-poll.js";
 
 const REFRESH_MS = 10 * 60_000;
 const NONE: ReadonlyMap<string, PickAvailability> = new Map();
@@ -28,10 +29,10 @@ export function useAvailability(
       );
     };
     load();
-    const timer = setInterval(load, REFRESH_MS);
+    const stopPoll = startVisibilityInterval(load, REFRESH_MS);
     return () => {
       controller.abort();
-      clearInterval(timer);
+      stopPoll();
     };
   }, [enabled, slug]);
   return found;

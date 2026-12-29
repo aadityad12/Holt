@@ -3,7 +3,13 @@
  * comments below the lines they are about. All of it is GitHub's text: Markdown goes through
  * SafeMarkdown and the rest is plain text. Holt sends nothing to GitHub from here.
  */
-import type { PullDetailResponse, PullFile, PullMessage } from "@holt/shared";
+import {
+  isActiveSessionStatus,
+  type PullDetailResponse,
+  type PullFile,
+  type PullMessage,
+  type SessionDto,
+} from "@holt/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import {
@@ -20,7 +26,9 @@ import { diffLines, type ChangeLine } from "../changes/lines.js";
 import { LoadError } from "../components/LoadError.js";
 import { SafeMarkdown } from "../components/SafeMarkdown.js";
 import { useReturn } from "../phone.js";
+import { canonicalItemKey } from "../pick-helpers.js";
 import { relativeTime } from "../relative-time.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { turnLabel } from "./PullLists.js";
 import "./pulls.css";
 
@@ -219,12 +227,21 @@ function reasonOf(error: unknown, fallback: string): string {
   return error instanceof ApiResponseError && error.detail ? error.detail : fallback;
 }
 
+function sessionStatusBadge(session: SessionDto): string {
+  if (session.paused != null) return "Paused";
+  if (session.status === "waiting") return "Waiting";
+  if (isActiveSessionStatus(session.status)) return "Running";
+  return "Ended";
+}
+
 function PullView({
   pullKey,
+  sessions = [],
   onChanged,
   onUnauthorized,
 }: {
   pullKey: string;
+  sessions?: readonly SessionDto[];
   onChanged: () => void;
   onUnauthorized: () => void;
 }) {
@@ -245,30 +262,41 @@ function PullView({
     };
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    const load = () =>
-      void fetchPull(pullKey, { signal: controller.signal }).then(
+  const loadPull = useCallback(
+    (signal: AbortSignal) =>
+      void fetchPull(pullKey, { signal }).then(
         (loaded) => {
-          if (controller.signal.aborted) return;
+          if (signal.aborted) return;
           setDetail(loaded);
           setLoadError("");
           // Opening it may have read GitHub again, which the lists do not know yet.
           changed.current();
         },
         (error: unknown) => {
-          if (controller.signal.aborted) return;
+          if (signal.aborted) return;
           if (error instanceof UnauthorizedError) onUnauthorized();
           else setLoadError(reasonOf(error, "Unable to load the pull request."));
         },
-      );
-    load();
-    const timer = setInterval(load, REREAD_MS);
+      ),
+    [pullKey, onUnauthorized],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    loadPull(controller.signal);
+    return () => controller.abort();
+  }, [loadPull, attempt]);
+
+  const isOpen = detail?.pull.state === "open";
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const controller = new AbortController();
+    const stopPoll = startVisibilityInterval(() => loadPull(controller.signal), REREAD_MS);
     return () => {
-      clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
-  }, [pullKey, onUnauthorized, attempt]);
+  }, [isOpen, loadPull]);
 
   const reload = () => setAttempt((value) => value + 1);
   const run = (label: string, work: () => Promise<unknown>, failure: string) => {
@@ -293,6 +321,25 @@ function PullView({
   }
   const { pull, chat, failing, messages } = detail;
   const talk = messages.filter(({ code }) => code === null);
+  const sessionById = new Map(sessions.map((session) => [session.id, session]));
+  const pickKey = pull.item_key === null ? null : canonicalItemKey(pull.item_key);
+  const resumableChat =
+    pull.chats
+      .map((id) => sessionById.get(id))
+      .find(
+        (session): session is SessionDto =>
+          session !== undefined &&
+          (isActiveSessionStatus(session.status) || session.paused != null),
+      ) ??
+    (pickKey === null
+      ? undefined
+      : sessions.find(
+          (session) =>
+            session.kind === "chat" &&
+            session.key !== null &&
+            canonicalItemKey(session.key) === pickKey &&
+            (isActiveSessionStatus(session.status) || session.paused != null),
+        ));
   const openChat = (message: string) =>
     run(
       "Preparing the project. The first time, Holt clones it, which can take some minutes.",
@@ -326,6 +373,11 @@ function PullView({
             ? "Not checked yet"
             : `Checked ${relativeTime(pull.checked_at)}`}
         </span>
+        {pull.item_key === null ? null : (
+          <span className="meta-part">
+            <Link to="/picks/work">Pick {pull.item_key}</Link>
+          </span>
+        )}
       </p>
       <div className="pull-turn" data-turn={pull.state === "open" ? pull.turn : pull.state}>
         <strong>{turnLabel(pull)}</strong>
@@ -339,11 +391,16 @@ function PullView({
       )}
 
       <div className="pick-actions">
+        {resumableChat !== undefined ? (
+          <Link to={`/work/${resumableChat.id}/chat`} className="btn-primary">
+            {resumableChat.paused != null ? "Resume chat" : "Open active chat"}
+          </Link>
+        ) : null}
         {pull.state !== "open" || chat === null ? null : (
           <>
             <button
               type="button"
-              className="btn-primary"
+              className={resumableChat === undefined ? "btn-primary" : "btn-secondary"}
               disabled={busy !== ""}
               onClick={() => openChat(chat.fix)}
             >
@@ -430,12 +487,19 @@ function PullView({
       {pull.chats.length === 0 ? null : (
         <p className="field-hint">
           Chats about it:{" "}
-          {pull.chats.map((id, index) => (
-            <span key={id}>
-              {index === 0 ? "" : ", "}
-              <Link to={`/work/${id}/chat`}>{index + 1}</Link>
-            </span>
-          ))}
+          {pull.chats.map((id, index) => {
+            const linked = sessionById.get(id);
+            const label =
+              linked === undefined
+                ? `Chat ${index + 1}`
+                : `${linked.title ?? `Chat ${index + 1}`} (${sessionStatusBadge(linked)})`;
+            return (
+              <span key={id}>
+                {index === 0 ? "" : ", "}
+                <Link to={`/work/${id}/chat`}>{label}</Link>
+              </span>
+            );
+          })}
         </p>
       )}
 
@@ -474,7 +538,11 @@ function PullView({
   );
 }
 
-export function PullPage(props: { onChanged: () => void; onUnauthorized: () => void }) {
+export function PullPage(props: {
+  sessions?: readonly SessionDto[];
+  onChanged: () => void;
+  onUnauthorized: () => void;
+}) {
   const { owner = "", repo = "", number = "" } = useParams();
   const key = `${owner}/${repo}#${number}`;
   const leave = useReturn(SENT);

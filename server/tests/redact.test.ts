@@ -98,4 +98,16 @@ describe("redaction of object keys", () => {
     forgetSecret("ephemeral-secret");
     expect(redactText("contains ephemeral-secret")).toBe("contains ephemeral-secret");
   });
+
+  it("redacts provider API key patterns and sensitive header keys", () => {
+    const ant = "sk-ant-" + "a".repeat(24);
+    const oai = "sk-proj-" + "b".repeat(24);
+    const goo = "AIza" + "c".repeat(35);
+    expect(redactText(`keys: ${ant} ${oai} ${goo}`)).toBe("keys: [redacted] [redacted] [redacted]");
+    expect(redact({ authorization: "Bearer x", cookie: "sid=1", api_key: "k" })).toEqual({
+      authorization: "[redacted]",
+      cookie: "[redacted]",
+      api_key: "[redacted]",
+    });
+  });
 });

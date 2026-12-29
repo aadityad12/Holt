@@ -7,7 +7,7 @@ import {
   type ApplierDuplicate,
   type ApplierLinkResponse,
 } from "@holt/shared";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { ApiResponseError, apiRequest } from "../api.js";
 import {
@@ -99,22 +99,34 @@ export function AddLinks({
   const [text, setText] = useState(initial);
   const [error, setError] = useState("");
   const [results, setResults] = useState<Record<string, Outcome>>();
+  const abortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => abortRef.current?.abort(), []);
   const links = [...new Set(text.split(/\s+/).filter(Boolean))];
   const setResult = (link: string, outcome: Outcome) =>
     setResults((prior) => ({ ...prior, [link]: outcome }));
 
-  async function read(link: string, isAllowed = false) {
+  const close = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    onClose();
+  };
+
+  async function read(link: string, isAllowed = false, signal?: AbortSignal) {
+    if (signal?.aborted) return;
     setResult(link, { state: "reading" });
     try {
       const answer = await apiRequest(`${API}/links`, {
         method: "POST",
         json: { link, date: today(), allow_duplicate: isAllowed },
         schema: applierLinkResponseSchema,
+        ...(signal === undefined ? {} : { signal }),
         onUnauthorized,
       });
+      if (signal?.aborted) return;
       setResult(link, { state: "added", ...answer });
       onAdded(answer.application);
     } catch (failure) {
+      if (signal?.aborted) return;
       const known =
         failure instanceof ApiResponseError
           ? applierDuplicateSchema.safeParse(failure.body).data
@@ -140,10 +152,16 @@ export function AddLinks({
       return;
     }
     setError("");
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setResults(Object.fromEntries(links.map((link) => [link, { state: "waiting" }])));
     const queue = [...links];
     const work = async () => {
-      for (let link = queue.shift(); link !== undefined; link = queue.shift()) await read(link);
+      for (let link = queue.shift(); link !== undefined; link = queue.shift()) {
+        if (controller.signal.aborted) break;
+        await read(link, false, controller.signal);
+      }
     };
     for (let nth = 0; nth < APPLIER_LINKS_PARALLEL; nth += 1) void work();
   }
@@ -162,12 +180,15 @@ export function AddLinks({
           {entries.map(([link, outcome]) => (
             <li key={link} data-state={outcome.state}>
               <span className="applier-link-address">{link}</span>
-              <Result outcome={outcome} onAgain={(anyway) => void read(link, anyway)} />
+              <Result
+                outcome={outcome}
+                onAgain={(anyway) => void read(link, anyway, abortRef.current?.signal)}
+              />
             </li>
           ))}
         </ul>
         <div className="applier-actions">
-          <button type="button" className="btn-secondary" onClick={onClose}>
+          <button type="button" className="btn-secondary" onClick={close}>
             {left.length === 0 ? "Done" : "Close"}
           </button>
           {left.length === 0 && (
@@ -219,7 +240,7 @@ export function AddLinks({
         <button className="btn-primary" disabled={links.length === 0}>
           {links.length > 1 ? `Read ${links.length} links` : "Read the link"}
         </button>
-        <button type="button" className="btn-quiet" onClick={onClose}>
+        <button type="button" className="btn-quiet" onClick={close}>
           Cancel
         </button>
       </div>

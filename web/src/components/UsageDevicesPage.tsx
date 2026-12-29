@@ -1,9 +1,11 @@
 import type { UsageDevice, UsageDevicesResponse } from "@holt/shared";
 import { useEffect, useState } from "react";
 import { fetchUsageDevices, UnauthorizedError } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { LoadError } from "./LoadError.js";
 import { UsageNav } from "./UsageNav.js";
-import { formatTokens } from "./UsagePage.js";
+import { formatTokens } from "./usage-format.js";
+import "../styles/usage.css";
 
 const DEVICES_POLL_MS = 60_000;
 
@@ -23,11 +25,12 @@ export interface UsageDevicesPageProps {
   loadDevices?: (signal: AbortSignal) => Promise<UsageDevicesResponse>;
 }
 
-/** The address another device can reach: an HTTPS origin, never this machine's loopback. */
+/** The address another device can reach: an HTTPS origin, never loopback or local-only hosts. */
 export function pairingUrl(origin: string): string | null {
   const { protocol, hostname } = new URL(origin);
-  const loopback = /^(localhost|127(\.\d+){3}|\[::1\])$|\.localhost$/.test(hostname);
-  return protocol === "https:" && !loopback ? `${origin}/pair` : null;
+  const localOnly =
+    /^(localhost|127(\.\d+){3}|\[::1\]|holt\.internal)$|\.(localhost|internal)$/.test(hostname);
+  return protocol === "https:" && !localOnly ? `${origin}/pair` : null;
 }
 
 /** The steps to add a device, closed until asked for. From docs/usage-import.md. */
@@ -180,9 +183,9 @@ export function UsageDevicesPage({ onUnauthorized, loadDevices }: UsageDevicesPa
       );
     };
     load();
-    const timer = window.setInterval(load, DEVICES_POLL_MS);
+    const stopPoll = startVisibilityInterval(load, DEVICES_POLL_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [loadDevices, onUnauthorized, attempt]);

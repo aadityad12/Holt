@@ -1103,6 +1103,11 @@ describe("Arena match engine and API", () => {
       release();
       await h.service.waitForIdle();
       expect(h.service.listMatches()).toMatchObject([{ status: "completed", completed_runs: 2 }]);
+
+      // Infrastructure failures (e.g. runner_error, sandbox_unavailable) are excluded from pass rates.
+      const res = await h.service.results({ taskId: "s-race" });
+      expect(res.groups[0]!.excluded.interrupted).toBe(2);
+      expect(res.groups[0]!.setups[0]!.runs).toBe(0);
     } finally {
       h.db.close();
     }

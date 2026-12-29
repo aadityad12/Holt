@@ -519,9 +519,20 @@ export function createRequestRules(options: RequestRulesOptions): RequestRules {
       const session = secret === undefined ? undefined : findSession(options.db, secret, now());
       if (session === undefined) {
         if (options.redirectUnauthenticatedHtml === true && isPageLoad(request)) {
+          const target = request.url;
+          const safeNext =
+            target.startsWith("/") &&
+            !target.startsWith("//") &&
+            !target.startsWith("/\\") &&
+            !/[\r\n\0]/.test(target) &&
+            target !== "/" &&
+            target !== "/pair" &&
+            !target.startsWith("/pair?")
+              ? `/pair?next=${encodeURIComponent(target)}`
+              : "/pair";
           await reply
             .code(303)
-            .header("location", "/pair")
+            .header("location", safeNext)
             .header("cache-control", "no-store")
             .send();
           return;

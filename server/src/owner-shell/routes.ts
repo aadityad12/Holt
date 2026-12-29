@@ -71,6 +71,7 @@ export function createOwnerShellGate(deps: OwnerShellServices) {
   const check = async (
     request: FastifyRequest,
     session: SessionRow | undefined,
+    options?: { fresh?: boolean },
   ): Promise<OwnerShellCheck> => {
     const forbidden = (error: string): Refused => ({
       ok: false,
@@ -82,7 +83,7 @@ export function createOwnerShellGate(deps: OwnerShellServices) {
       ? forbidden("the owner shell cannot be opened from the agent socket")
       : session === undefined
         ? forbidden("the owner shell needs a signed-in browser")
-        : await deps.checks.check(session.created_at, targetOf(request));
+        : await deps.checks.check(session.created_at, targetOf(request), options);
     if (!outcome.ok) record(request, outcome);
     return outcome;
   };
@@ -145,8 +146,8 @@ export function registerOwnerShellRoute(
         // An open shell does not outlive the age a new one is allowed.
         expired: (session) => deps.checks.stale(session.created_at),
         open: async ({ session, sink, peer, cancelled }) => {
-          // Again, now that the socket is open: the clone may have changed since.
-          const outcome = await deps.gate.check(request, session);
+          // Again, now that the socket is open: re-check if the clone changed since preflight.
+          const outcome = await deps.gate.check(request, session, { fresh: true });
           if (!outcome.ok) {
             return { ok: false, code: TERMINAL_CLOSE_REFUSED, reason: outcome.refusal.code };
           }

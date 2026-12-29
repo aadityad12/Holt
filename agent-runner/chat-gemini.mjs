@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import { extname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { askReason, callReason, editRuns } from "./chat-commands.mjs";
 import {
@@ -24,7 +24,9 @@ import {
   stderrTail,
   validateChoice,
 } from "./chat-common.mjs";
+import { classifyToolCall } from "./chat-gemini-tools.mjs";
 
+export { classifyToolCall };
 export const GEMINI_GUARD = "/usr/local/lib/holt/gemini/run-guard";
 export const ACP_ARGS = ["acp", "--stdio", "--disable-telemetry"];
 export const NOT_SIGNED_IN =
@@ -38,14 +40,6 @@ const IMAGE_MIMES = {
   ".gif": "image/gif",
   ".webp": "image/webp",
 };
-const COMMAND_TOOL_RE = /^(?:run_command|bash|shell|shell_command|exec_command|terminal)$/i;
-const EDIT_TOOL_RE =
-  /^(?:write_to_file|replace_file_content|multi_replace_file_content|edit|write|edit_file|write_file|create_file|delete_file|apply_patch|patch|file_write)$/i;
-const READ_TOOL_RE =
-  /^(?:view_file|view_file_outline|view_code_item|read_file|list_dir|find_by_name|grep_search|glob|grep|ls|read|search)$/i;
-const PATH_KEYS =
-  "TargetFile AbsolutePath File Path file_path filePath path DirectoryPath SearchPath".split(" ");
-
 function flattenOptions(options) {
   if (!Array.isArray(options)) return [];
   /** @type {any[]} */
@@ -103,10 +97,9 @@ export function parseGeminiConfig(configOptions, legacyModels) {
       : typeof legacyModels?.currentModelId === "string"
         ? legacyModels.currentModelId
         : undefined;
-  const currentEffort =
-    typeof effortOpt?.currentValue === "string" && EFFORTS.includes(effortOpt.currentValue)
-      ? effortOpt.currentValue
-      : undefined;
+  const rawCurrentEffort =
+    typeof effortOpt?.currentValue === "string" ? effortOpt.currentValue.toLowerCase() : "";
+  const currentEffort = EFFORTS.includes(rawCurrentEffort) ? rawCurrentEffort : undefined;
 
   const legacyList = Array.isArray(legacyModels?.availableModels)
     ? legacyModels.availableModels
@@ -141,138 +134,6 @@ export function parseGeminiConfig(configOptions, legacyModels) {
     modes: flattenOptions(modeOpt?.options)
       .map((o) => o?.value)
       .filter((v) => typeof v === "string"),
-  };
-}
-
-function diffFromContent(content, cwd) {
-  if (!Array.isArray(content)) return undefined;
-  const parts = [];
-  for (const block of content) {
-    if (block?.type !== "diff" || typeof block.path !== "string") continue;
-    const shown = isAbsolute(block.path) ? relative(cwd, block.path) || block.path : block.path;
-    const oldLines = typeof block.oldText === "string" ? block.oldText.split("\n") : [];
-    const newLines = typeof block.newText === "string" ? block.newText.split("\n") : [];
-    parts.push(
-      [
-        `--- ${oldLines.length === 0 ? "/dev/null" : shown}`,
-        `+++ ${shown}`,
-        ...oldLines.map((l) => `-${l}`),
-        ...newLines.map((l) => `+${l}`),
-      ].join("\n"),
-    );
-  }
-  return parts.length > 0 ? cap(parts.join("\n")) : undefined;
-}
-
-/** Extracts normalized command, file paths, tool kind, and guard events from an ACP toolCall. */
-export function classifyToolCall(toolCall, cwd) {
-  const input =
-    toolCall?.rawInput && typeof toolCall.rawInput === "object" ? toolCall.rawInput : {};
-  const rawName =
-    typeof toolCall?.name === "string"
-      ? toolCall.name
-      : typeof toolCall?.toolName === "string"
-        ? toolCall.toolName
-        : typeof toolCall?.title === "string"
-          ? toolCall.title
-          : "Tool";
-  const acpKind = typeof toolCall?.kind === "string" ? toolCall.kind : "";
-  const shown = (p) => {
-    if (typeof p !== "string" || !isAbsolute(p)) return plain(p);
-    const rel = relative(cwd, p);
-    return rel === "" || rel.startsWith("..") ? p : rel;
-  };
-  const abs = (p) => (isAbsolute(p) ? p : resolve(cwd, p));
-
-  const cmdCandidate =
-    typeof input.CommandLine === "string"
-      ? input.CommandLine
-      : typeof input.command === "string"
-        ? input.command
-        : typeof input.cmd === "string"
-          ? input.cmd
-          : undefined;
-  const rawCwd =
-    typeof input.Cwd === "string" ? input.Cwd : typeof input.cwd === "string" ? input.cwd : "";
-  const cmdCwd = rawCwd !== "" ? abs(rawCwd) : cwd;
-
-  if (cmdCandidate !== undefined || acpKind === "execute" || COMMAND_TOOL_RE.test(rawName)) {
-    const command = cmdCandidate ?? (typeof toolCall?.title === "string" ? toolCall.title : "");
-    const text = cmdCwd === cwd ? command : `cd ${cmdCwd} && ${command}`;
-    return {
-      kind: /** @type {const} */ ("command"),
-      command,
-      cmdCwd,
-      paths: /** @type {string[]} */ ([]),
-      events: [{ tool_name: "Bash", tool_input: { command }, cwd: cmdCwd }],
-      request: { tool: "Bash", input_summary: cap(plain({ command: text })), command: cap(text) },
-    };
-  }
-
-  /** @type {string[]} */
-  const paths = [];
-  const addPath = (p) => {
-    if (typeof p === "string" && p !== "" && !paths.includes(abs(p))) paths.push(abs(p));
-  };
-  if (Array.isArray(toolCall?.locations)) toolCall.locations.forEach((l) => addPath(l?.path));
-  PATH_KEYS.forEach((k) => addPath(input[k]));
-  if (Array.isArray(toolCall?.content)) {
-    for (const block of toolCall.content) if (block?.type === "diff") addPath(block.path);
-  }
-  const diff = diffFromContent(toolCall?.content, cwd);
-
-  if (
-    acpKind === "edit" ||
-    acpKind === "delete" ||
-    acpKind === "move" ||
-    EDIT_TOOL_RE.test(rawName) ||
-    diff !== undefined
-  ) {
-    const tool = /^write|create/i.test(rawName) ? "Write" : "Edit";
-    const events =
-      paths.length > 0
-        ? paths.map((p) => ({ tool_name: tool, tool_input: { file_path: p }, cwd }))
-        : [{ tool_name: tool, tool_input: input, cwd }];
-    return {
-      kind: /** @type {const} */ ("edit"),
-      paths,
-      events,
-      request: {
-        tool,
-        input_summary: cap(paths.length > 0 ? paths.map(shown).join("\n") : plain(rawName)),
-        ...(paths.length > 0 ? { file_path: cap(paths.map(shown).join(", ")) } : {}),
-        ...(diff === undefined ? {} : { diff }),
-      },
-    };
-  }
-
-  if (acpKind === "read" || acpKind === "search" || READ_TOOL_RE.test(rawName)) {
-    const events =
-      paths.length > 0
-        ? paths.map((p) => ({ tool_name: "Read", tool_input: { file_path: p }, cwd }))
-        : [{ tool_name: "Read", tool_input: input, cwd }];
-    return {
-      kind: /** @type {const} */ ("read"),
-      paths,
-      events,
-      request: {
-        tool: "Read",
-        input_summary: cap(paths.length > 0 ? paths.map(shown).join("\n") : plain(rawName)),
-        ...(paths.length > 0 ? { file_path: cap(paths.map(shown).join(", ")) } : {}),
-      },
-    };
-  }
-
-  return {
-    kind: /** @type {const} */ ("other"),
-    paths,
-    events: [{ tool_name: rawName, tool_input: input, cwd }],
-    request: {
-      tool: rawName.slice(0, 100),
-      input_summary: cap(
-        plain(Object.keys(input).length > 0 ? input : (toolCall?.title ?? rawName)),
-      ),
-    },
   };
 }
 
@@ -330,13 +191,17 @@ export function createGeminiDriver(config, host, paths = {}) {
   const asked = new Map();
   const activeTools = new Map();
   const early = [];
+  const runNonce = randomUUID().slice(0, 8);
   let child;
   let tail = () => "";
   let nextId = 0;
   let ready = false;
   let stopping = false;
+  let replayingHistory = false;
   let sessionId;
-  /** @type {{ started: number; interrupt?: boolean; text: string; thought: string; turnSeq: number } | undefined} */
+  /** @type {any} */
+  let initialLegacyModels;
+  /** @type {{ started: number; interrupt?: boolean; text: string; thought: string; turnSeq: number; turns: number; denyNotes: string[] } | undefined} */
   let turn;
   let turnCounter = 0;
   let level = effectiveLevel(config.permission, config);
@@ -447,7 +312,7 @@ export function createGeminiDriver(config, host, paths = {}) {
         provider: "gemini",
         model,
         native_session_id: sessionId ?? holtId,
-        dedupe_id: `${sessionId ?? holtId}:turn:${seq}`,
+        dedupe_id: `${sessionId ?? holtId}:${runNonce}:turn:${seq}`,
         service_tier: "standard",
         ...usage,
         cache_split_assumed: false,
@@ -475,7 +340,7 @@ export function createGeminiDriver(config, host, paths = {}) {
     emit({
       type: "result",
       duration: Math.max(0, Date.now() - active.started),
-      turns: 1,
+      turns: active.turns,
       ...(model && MODEL_RE.test(model) ? { model } : {}),
     });
   };
@@ -495,21 +360,48 @@ export function createGeminiDriver(config, host, paths = {}) {
     return blocks;
   };
 
-  const startTurn = (text, images) => {
-    turnCounter += 1;
-    const active = { started: Date.now(), text: "", thought: "", turnSeq: turnCounter };
-    turn = active;
-    emit({ type: "status", state: "working" });
-    rpc("session/prompt", { sessionId, prompt: buildPromptBlocks(text, images) }, 0).then(
+  const runPromptStep = (active, promptBlocks) => {
+    rpc("session/prompt", { sessionId, prompt: promptBlocks }, 0).then(
       (result) => {
-        if (turn === active)
-          finishTurn(result?.stopReason === "cancelled" ? "cancelled" : "completed", result);
+        if (turn !== active) return;
+        const cancelled = result?.stopReason === "cancelled" || active.interrupt === true;
+        if (!cancelled && active.denyNotes.length > 0) {
+          flushBuffers();
+          if (result !== undefined) recordUsage(result, active.turnSeq);
+          const notes = active.denyNotes.splice(0);
+          turnCounter += 1;
+          active.turnSeq = turnCounter;
+          active.turns += 1;
+          const steerText = notes
+            .map((note) =>
+              host.arena ? note : `The owner refused that and said: ${note.slice(0, 500)}`,
+            )
+            .join("\n\n");
+          runPromptStep(active, [{ type: "text", text: steerText }]);
+          return;
+        }
+        finishTurn(cancelled ? "cancelled" : "completed", result);
       },
       (error) => {
         if (turn === active)
           finishTurn("failed", undefined, isAuthError(error) ? NOT_SIGNED_IN : error?.message);
       },
     );
+  };
+
+  const startTurn = (text, images) => {
+    turnCounter += 1;
+    const active = {
+      started: Date.now(),
+      text: "",
+      thought: "",
+      turnSeq: turnCounter,
+      turns: 1,
+      denyNotes: [],
+    };
+    turn = active;
+    emit({ type: "status", state: "working" });
+    runPromptStep(active, buildPromptBlocks(text, images));
   };
 
   const handleUpdate = (params) => {
@@ -530,10 +422,17 @@ export function createGeminiDriver(config, host, paths = {}) {
           : typeof u.delta === "string"
             ? u.delta
             : "";
+    if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
+      parsedConfig = parseGeminiConfig(update.configOptions, initialLegacyModels);
+      if (parsedConfig.currentModel !== undefined) base.model = parsedConfig.currentModel;
+      if (parsedConfig.currentEffort !== undefined) base.effort = parsedConfig.currentEffort;
+      return;
+    }
+    if (replayingHistory) return;
     if (kind === "agent_message_chunk") {
       const chunk = textOf(update);
-      if (chunk !== "") {
-        if (turn !== undefined) turn.text += chunk;
+      if (chunk !== "" && turn !== undefined) {
+        turn.text += chunk;
         emit({ type: "assistant_delta", text: chunk });
       }
       return;
@@ -551,10 +450,35 @@ export function createGeminiDriver(config, host, paths = {}) {
     if (kind === "tool_call" || kind === "tool_call_update") {
       const id = typeof update.toolCallId === "string" ? update.toolCallId : undefined;
       if (id === undefined) return;
-      if (kind === "tool_call" || !activeTools.has(id)) {
-        flushBuffers();
+      const done = ["completed", "failed", "cancelled"].includes(update.status);
+      const hasDetails =
+        (update.rawInput &&
+          typeof update.rawInput === "object" &&
+          Object.keys(update.rawInput).length > 0) ||
+        (Array.isArray(update.content) && update.content.length > 0) ||
+        (Array.isArray(update.locations) && update.locations.length > 0);
+      const existing = activeTools.get(id);
+      if (existing === undefined) {
         const info = classifyToolCall(update, cwd);
-        activeTools.set(id, info);
+        const defer = kind === "tool_call" && update.status === "pending" && !hasDetails && !done;
+        activeTools.set(id, { info, emitted: !defer });
+        if (!defer) {
+          flushBuffers();
+          emit({
+            type: "tool_use",
+            id,
+            name: info.request.tool,
+            input_summary: info.request.input_summary,
+            ...("diff" in info.request && info.request.diff !== undefined
+              ? { diff: info.request.diff }
+              : {}),
+          });
+        }
+      } else if (!existing.emitted && (hasDetails || done)) {
+        const info = classifyToolCall(update, cwd);
+        existing.info = info;
+        existing.emitted = true;
+        flushBuffers();
         emit({
           type: "tool_use",
           id,
@@ -565,7 +489,7 @@ export function createGeminiDriver(config, host, paths = {}) {
             : {}),
         });
       }
-      if (["completed", "failed", "cancelled"].includes(update.status)) {
+      if (done) {
         const contentText = Array.isArray(update.content)
           ? update.content
               .map((c) =>
@@ -584,11 +508,6 @@ export function createGeminiDriver(config, host, paths = {}) {
         activeTools.delete(id);
       }
       return;
-    }
-    if (kind === "config_option_update" && Array.isArray(update.configOptions)) {
-      parsedConfig = parseGeminiConfig(update.configOptions, undefined);
-      if (parsedConfig.currentModel !== undefined) base.model = parsedConfig.currentModel;
-      if (parsedConfig.currentEffort !== undefined) base.effort = parsedConfig.currentEffort;
     }
   };
 
@@ -644,8 +563,10 @@ export function createGeminiDriver(config, host, paths = {}) {
 
     if (level === "read") {
       const readAllowed =
-        (info.kind === "read" && pathsSafe("Read")) ||
-        (info.kind === "command" && readOnlyProblem(info.command) === undefined);
+        (info.kind === "read" && pathsSafe(info.readTool ?? "Read")) ||
+        (info.kind === "command" &&
+          askReason(info.command, cwd, info.cmdCwd) === undefined &&
+          readOnlyProblem(info.command) === undefined);
       return readAllowed && allowOnceId !== undefined
         ? replyPermission(rpcId, allowOnceId)
         : deny();
@@ -655,7 +576,7 @@ export function createGeminiDriver(config, host, paths = {}) {
     let full = false;
     let edit = false;
     if (info.kind === "read") {
-      full = pathsSafe("Read");
+      full = pathsSafe(info.readTool ?? "Read");
       edit = full;
     } else if (info.kind === "edit") {
       full = pathsSafe(info.request.tool);
@@ -757,25 +678,54 @@ export function createGeminiDriver(config, host, paths = {}) {
   };
 
   const applyChoiceRpc = async (next) => {
+    const prevModel = currentModel();
     const targetModel = next.model === "default" ? base.model : next.model;
+    let modelChanged = false;
     if (targetModel !== undefined && parsedConfig.modelConfigId !== undefined) {
       const res = await rpc("session/set_config_option", {
         sessionId,
         configId: parsedConfig.modelConfigId,
         value: targetModel,
       });
+      modelChanged = true;
       if (Array.isArray(res?.configOptions))
-        parsedConfig = parseGeminiConfig(res.configOptions, undefined);
+        parsedConfig = parseGeminiConfig(res.configOptions, initialLegacyModels);
     }
-    const targetEffort = next.effort ?? base.effort;
+    const knownTarget = parsedConfig.models.find((m) => m.id === targetModel);
+    const fallbackEffort =
+      base.effort !== undefined &&
+      (knownTarget === undefined ||
+        knownTarget.supported_efforts.length === 0 ||
+        knownTarget.supported_efforts.includes(base.effort))
+        ? base.effort
+        : undefined;
+    const targetEffort = next.effort ?? fallbackEffort;
     if (targetEffort !== undefined && parsedConfig.effortConfigId !== undefined) {
-      const res = await rpc("session/set_config_option", {
-        sessionId,
-        configId: parsedConfig.effortConfigId,
-        value: targetEffort,
-      });
-      if (Array.isArray(res?.configOptions))
-        parsedConfig = parseGeminiConfig(res.configOptions, undefined);
+      try {
+        const res = await rpc("session/set_config_option", {
+          sessionId,
+          configId: parsedConfig.effortConfigId,
+          value: targetEffort,
+        });
+        if (Array.isArray(res?.configOptions))
+          parsedConfig = parseGeminiConfig(res.configOptions, initialLegacyModels);
+      } catch (error) {
+        if (
+          modelChanged &&
+          prevModel !== undefined &&
+          prevModel !== targetModel &&
+          parsedConfig.modelConfigId !== undefined
+        ) {
+          const rollback = await rpc("session/set_config_option", {
+            sessionId,
+            configId: parsedConfig.modelConfigId,
+            value: prevModel,
+          }).catch(() => undefined);
+          if (Array.isArray(rollback?.configOptions))
+            parsedConfig = parseGeminiConfig(rollback.configOptions, initialLegacyModels);
+        }
+        throw error;
+      }
     }
   };
 
@@ -807,14 +757,22 @@ export function createGeminiDriver(config, host, paths = {}) {
 
     let resumed = false;
     let opened;
+    let resolvedSessionId;
     if (run.resume !== undefined) {
       for (const method of ["session/resume", "session/load"]) {
+        replayingHistory = true;
         try {
           opened = await rpc(method, { sessionId: run.resume, cwd, mcpServers: [] });
+          resolvedSessionId =
+            typeof opened?.sessionId === "string" && opened.sessionId !== ""
+              ? opened.sessionId
+              : run.resume;
           resumed = true;
           break;
         } catch {
           opened = undefined;
+        } finally {
+          replayingHistory = false;
         }
       }
     }
@@ -825,11 +783,16 @@ export function createGeminiDriver(config, host, paths = {}) {
         if (isAuthError(error)) throw new Error(NOT_SIGNED_IN, { cause: error });
         throw error;
       }
+      resolvedSessionId =
+        typeof opened?.sessionId === "string" && opened.sessionId !== ""
+          ? opened.sessionId
+          : undefined;
     }
-    if (typeof opened?.sessionId !== "string" || opened.sessionId === "")
+    if (typeof resolvedSessionId !== "string" || resolvedSessionId === "")
       throw new Error("Gemini chat refused: agy acp did not return a session id.");
-    sessionId = opened.sessionId;
-    parsedConfig = parseGeminiConfig(opened.configOptions, opened.models);
+    sessionId = resolvedSessionId;
+    initialLegacyModels = opened?.models;
+    parsedConfig = parseGeminiConfig(opened?.configOptions, initialLegacyModels);
     base = { model: parsedConfig.currentModel, effort: parsedConfig.currentEffort };
 
     if (parsedConfig.modeConfigId !== undefined && parsedConfig.modes.includes("default")) {
@@ -916,11 +879,20 @@ export function createGeminiDriver(config, host, paths = {}) {
       const request = asked.get(msg.id);
       if (request === undefined) return;
       asked.delete(msg.id);
+      const note = typeof msg.message === "string" ? msg.message.trim() : "";
+      const isSystemRefusal =
+        note === "" ||
+        /^(?:Nobody answered this request in time|This chat is Read only|Denied by the owner|Approval timed out|Too many requests are waiting for approval|Holt (?:could not record|has closed))/.test(
+          note,
+        );
+      if (msg.allow !== true && !isSystemRefusal && turn !== undefined) {
+        turn.denyNotes.push(note);
+      }
       replyPermission(
         request.rpcId,
         msg.allow === true ? request.allowOnceId : request.rejectOnceId,
       );
-      emit({ type: "status", state: "working" });
+      if (asked.size === 0) emit({ type: "status", state: "working" });
     }
   };
 

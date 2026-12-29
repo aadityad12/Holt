@@ -916,7 +916,7 @@ export function createCodexDriver(config, host, paths = {}) {
             ? msg.message
             : `The owner refused that and said: ${msg.message.slice(0, 500)}`,
         );
-      emit({ type: "status", state: "working" });
+      if (asked.size === 0) emit({ type: "status", state: "working" });
     }
   };
 

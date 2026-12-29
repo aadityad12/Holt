@@ -95,6 +95,8 @@ export interface ChatViewProps {
   onWorkStopped?: (session: SessionDto) => void;
   /** A line shown above the conversation, such as what the session's mode means. */
   notice?: string | undefined;
+  /** Appends a quoted snippet (e.g. from Changes) into the chat draft and focuses the composer. */
+  insertDraft?: { id: number; text: string } | null;
   /** The sign-in ended. */
   onUnauthorized?: () => void;
   /** Tests bring their own socket and timers. */
@@ -114,7 +116,29 @@ function fitInput(element: HTMLTextAreaElement): void {
   element.style.height = `${Math.min(element.scrollHeight, INPUT_MAX_PX)}px`;
 }
 
-const textBytes = (text: string): number => new TextEncoder().encode(text).length;
+const UTF8_ENCODER = new TextEncoder();
+const textBytes = (text: string): number => UTF8_ENCODER.encode(text).length;
+
+function draftStorageKey(sessionId: string): string {
+  return `holt:chat-draft:${sessionId}`;
+}
+
+function readChatDraft(sessionId: string): string {
+  try {
+    return sessionStorage.getItem(draftStorageKey(sessionId)) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function writeChatDraft(sessionId: string, value: string): void {
+  try {
+    if (value === "") sessionStorage.removeItem(draftStorageKey(sessionId));
+    else sessionStorage.setItem(draftStorageKey(sessionId), value);
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}
 
 /** Put in the composer by a tap, to be read or changed before it is sent. */
 const STARTERS = [
@@ -222,7 +246,7 @@ function toolSummary(raw: string): string {
 const toolName = (name: string): string =>
   name.startsWith("mcp__") ? name.slice(5).split("__").join(" · ") : name;
 
-function ToolRow({ tool }: { tool: Tool }) {
+const ToolRow = memo(function ToolRow({ tool }: { tool: Tool }) {
   const [open, setOpen] = useState(false);
   const { use, result } = tool;
   const status = result === undefined ? "running" : result.ok ? "ok" : "failed";
@@ -276,7 +300,7 @@ function ToolRow({ tool }: { tool: Tool }) {
       ) : null}
     </div>
   );
-}
+});
 
 const seqOf = (item: Item): number => (item.kind === "tool" ? item.seq : item.stored.seq);
 
@@ -305,7 +329,7 @@ function runLabel(finished: readonly Tool[]): string {
  * What the agent did between two messages. Finished steps fold into one line that opens; a step
  * that failed or still runs is always shown. A single finished step is a line by itself already.
  */
-function Run({ parts }: { parts: readonly Item[] }) {
+const Run = memo(function Run({ parts }: { parts: readonly Item[] }) {
   const [open, setOpen] = useState(false);
   const tools = parts.filter((part) => part.kind === "tool");
   const finished = tools.filter(({ result }) => result !== undefined);
@@ -336,7 +360,7 @@ function Run({ parts }: { parts: readonly Item[] }) {
       )}
     </div>
   );
-}
+});
 
 interface Approvals {
   /** The requests of the session by Holt's id for them. */
@@ -357,16 +381,38 @@ const Message = memo(function Message({ text }: { text: string }) {
   return <SafeMarkdown showHtml>{text}</SafeMarkdown>;
 });
 
-function Thinking({ text }: { text: string }) {
+const Thinking = memo(function Thinking({ text }: { text: string }) {
   return (
     <details className="chat-thinking">
       <summary>Thinking</summary>
       <Message text={text} />
     </details>
   );
-}
+});
 
-function EventRow({
+const CopyMessageButton = memo(function CopyMessageButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="chat-copy-btn"
+      aria-label={copied ? "Copied message" : "Copy message"}
+      onClick={() => {
+        void navigator.clipboard?.writeText(text).then(
+          () => {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          },
+          () => undefined,
+        );
+      }}
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+});
+
+const EventRow = memo(function EventRow({
   event,
   approvals,
   providers,
@@ -405,6 +451,9 @@ function EventRow({
       return (
         <div className="chat-assistant">
           <Message text={event.text} />
+          <div className="chat-assistant-actions">
+            <CopyMessageButton text={event.text} />
+          </div>
         </div>
       );
     case "permission_request": {
@@ -458,7 +507,7 @@ function EventRow({
     default:
       return null;
   }
-}
+});
 
 const PROBLEMS: Readonly<Record<string, string>> = {
   queue_full: "Too many messages are waiting. Wait for the agent.",
@@ -468,7 +517,82 @@ const PROBLEMS: Readonly<Record<string, string>> = {
   invalid_model: "That model or effort level is not available.",
   provider_unavailable: "That provider cannot be used in this chat.",
   model_change_unavailable: "Model switching is not available on this server.",
+  "too many viewers": "Too many tabs are open on this chat. Close another tab to reconnect.",
 };
+
+/** Splits streaming markdown into completed top-level blocks + a live trailing block. */
+function splitStreamingBlocks(text: string): string[] {
+  const blocks: string[] = [];
+  let start = 0;
+  let fence: string | null = null;
+  let idx = 0;
+  while (idx < text.length) {
+    const nl = text.indexOf("\n", idx);
+    const lineEnd = nl === -1 ? text.length : nl;
+    const line = text.slice(idx, lineEnd);
+    const trimmed = line.trimStart();
+    if (fence === null) {
+      if (trimmed.startsWith("```")) fence = "```";
+      else if (trimmed.startsWith("~~~")) fence = "~~~";
+      else if (trimmed === "" && nl !== -1 && idx > start) {
+        const piece = text.slice(start, idx).trimEnd();
+        if (piece !== "") blocks.push(piece);
+        start = lineEnd + 1;
+      }
+    } else if (trimmed.startsWith(fence)) {
+      fence = null;
+    }
+    if (nl === -1) break;
+    idx = nl + 1;
+  }
+  const tail = text.slice(start);
+  if (tail !== "" || blocks.length === 0) blocks.push(tail);
+  return blocks;
+}
+
+const MemoMarkdownBlock = memo(function MemoMarkdownBlock({ text }: { text: string }) {
+  return <SafeMarkdown>{text}</SafeMarkdown>;
+});
+
+const StreamingMessage = memo(function StreamingMessage({ text }: { text: string }) {
+  const parts = useMemo(() => splitStreamingBlocks(text), [text]);
+  return (
+    <div className="chat-assistant" data-testid="chat-streaming" aria-live="off">
+      <div className="chat-md">
+        {parts.map((part, index) => (
+          <MemoMarkdownBlock key={index} text={part} />
+        ))}
+      </div>
+    </div>
+  );
+});
+
+const ChatHistoryList = memo(function ChatHistoryList({
+  blocks,
+  approvals,
+  providers,
+}: {
+  blocks: readonly Block[];
+  approvals: Approvals;
+  providers: readonly ChatProviderModelsDto[];
+}) {
+  return (
+    <>
+      {blocks.map((block) =>
+        block.kind === "run" ? (
+          <Run key={seqOf(block.parts[0]!)} parts={block.parts} />
+        ) : (
+          <EventRow
+            key={block.stored.seq}
+            event={block.stored.event}
+            approvals={approvals}
+            providers={providers}
+          />
+        ),
+      )}
+    </>
+  );
+});
 
 const PAUSE_TEXTS: Readonly<Record<PauseReason, string>> = {
   approval: "Nobody answered the agent in time. It asks again when you continue.",
@@ -489,6 +613,7 @@ export function ChatView({
   session = null,
   onWorkStopped,
   notice,
+  insertDraft = null,
   onUnauthorized,
   socketFactory,
   timers,
@@ -503,12 +628,34 @@ export function ChatView({
   const [livePermission, setPermission] = useState<ChatPermissionState | null>(null);
   const [agent, setAgent] = useState("starting");
   const [queued, setQueued] = useState(0);
+  const [queuedMessages, setQueuedMessages] = useState<readonly string[]>([]);
+  const [queueOpen, setQueueOpen] = useState(false);
   const [shown, setShown] = useState<Shown>("connecting");
   const [retryIn, setRetryIn] = useState<number | undefined>(undefined);
-  const [draft, setDraft] = useState("");
+  const [draft, setDraftState] = useState(() => readChatDraft(sessionId));
+  const [continueChoice, setContinueChoice] = useState<ChatModelChoice | null>(null);
+  const [switchingTo, setSwitchingTo] = useState<ChatModelChoice | null>(null);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState("");
   const [away, setAway] = useState(false);
+  const setDraft = useCallback(
+    (value: string) => {
+      setDraftState(value);
+      writeChatDraft(sessionId, value);
+    },
+    [sessionId],
+  );
+  const lastInsertedId = useRef<number | null>(null);
+  useEffect(() => {
+    if (insertDraft === null || insertDraft.id === lastInsertedId.current) return;
+    lastInsertedId.current = insertDraft.id;
+    setDraftState((current) => {
+      const next = current.trim() === "" ? insertDraft.text : `${current}\n\n${insertDraft.text}`;
+      writeChatDraft(sessionId, next);
+      return next;
+    });
+    input.current?.focus();
+  }, [insertDraft, sessionId]);
   const connection = useRef<ChatConnection | undefined>(undefined);
   const lastSeq = useRef(0);
   const log = useRef<HTMLDivElement | null>(null);
@@ -525,7 +672,7 @@ export function ChatView({
   const paused = session?.paused ?? null;
   const attachments = useAttachments({
     sessionId,
-    disabled: !connected || ended || sending,
+    disabled: (!connected || ended) && !canContinue ? true : sending,
     onUnauthorized: unauthorized,
   });
 
@@ -546,6 +693,9 @@ export function ChatView({
         setPermission(message.permission ?? null);
         setAgent(message.status);
         setQueued(message.queued_count);
+        setQueuedMessages(message.queued_messages ?? []);
+        if (message.queued_count === 0) setQueueOpen(false);
+        setSwitchingTo(null);
         setProblem("");
         break;
       case "event":
@@ -563,12 +713,20 @@ export function ChatView({
       case "stream":
         setStreaming({ text: message.text, model: message.model });
         break;
+      case "stream_delta":
+        setStreaming((previous) => ({
+          text: (previous?.text ?? "") + message.delta,
+          model: message.model ?? previous?.model,
+        }));
+        break;
       case "model_state":
         setModelState({
           active: message.active,
           pending: message.pending ?? null,
           providers: message.providers,
         });
+        setSwitchingTo(null);
+        setContinueChoice(null);
         break;
       case "permission":
         setPermission(message.state);
@@ -582,8 +740,14 @@ export function ChatView({
       case "status":
         setAgent(message.state);
         setQueued(message.queued_count);
+        setQueuedMessages(message.queued_messages ?? []);
+        if (message.queued_count === 0) setQueueOpen(false);
+        if (message.state === "ended" || message.state === "error") {
+          callbacks.current.onTurnFinished?.();
+        }
         break;
       case "error":
+        setSwitchingTo(null);
         setProblem(PROBLEMS[message.reason] ?? "The chat reported a problem.");
         break;
     }
@@ -601,6 +765,11 @@ export function ChatView({
     follow.current = !window.location.hash.startsWith("#approval-");
     setAgent("starting");
     setQueued(0);
+    setQueuedMessages([]);
+    setQueueOpen(false);
+    setDraftState(readChatDraft(sessionId));
+    setContinueChoice(null);
+    setSwitchingTo(null);
     setProblem("");
     const path = wsPath ?? chatPath(sessionId);
     const next = new ChatConnection({
@@ -613,6 +782,9 @@ export function ChatView({
         if (status === "disconnected") {
           setStreaming(null);
           if (detail.closeCode === TERMINAL_CLOSE_SIGNED_OUT) callbacks.current.onUnauthorized?.();
+          else if (detail.closeCode === 4429) {
+            setProblem(PROBLEMS["too many viewers"]!);
+          }
         }
         callbacks.current.onStatus?.(status);
       },
@@ -697,7 +869,9 @@ export function ChatView({
   // True once the history has arrived: the server takes nothing before that.
   const working = agent === "working" || agent === "waiting";
   const tooBig = textBytes(draft) > CHAT_MAX_USER_MESSAGE_BYTES;
-  const choice = modelState?.pending ?? modelState?.active;
+  const choice = canContinue
+    ? (continueChoice ?? modelState?.pending ?? modelState?.active)
+    : (modelState?.pending ?? modelState?.active);
   const pending = modelState?.pending ?? null;
   const answering = formatModelLabel(
     streaming?.model ?? modelState?.active.model,
@@ -721,11 +895,22 @@ export function ChatView({
     setSending(true);
     setProblem("");
     try {
-      await postContinueSession(sessionId, goOn, options);
+      let attachmentIds: string[] = [];
+      if (attachments.items.length > 0) {
+        const uploaded = await attachments.waitForUploads();
+        if (!uploaded.ok) {
+          setProblem(uploaded.reason);
+          return;
+        }
+        attachmentIds = uploaded.ids;
+      }
+      await postContinueSession(sessionId, goOn, options, continueChoice ?? undefined);
+      setContinueChoice(null);
       try {
-        if (text !== "") {
-          await postChatMessage(sessionId, { text, attachment_ids: [] }, options);
+        if (text !== "" || attachmentIds.length > 0) {
+          await postChatMessage(sessionId, { text, attachment_ids: attachmentIds }, options);
           setDraft("");
+          if (attachmentIds.length > 0) attachments.clear();
         }
         follow.current = true;
         setAway(false);
@@ -751,7 +936,7 @@ export function ChatView({
     const text = draft.trim();
     if (!canSend) return;
     if (canContinue) {
-      if (text !== "") void continueWith(text);
+      if (text !== "" || attachments.items.length > 0) void continueWith(text);
       return;
     }
     if (attachments.items.length === 0) {
@@ -790,6 +975,7 @@ export function ChatView({
         setSending(false);
         follow.current = true;
         setAway(false);
+        if (paused !== null) callbacks.current.onContinued?.();
       } catch (failure: unknown) {
         if (failure instanceof UnauthorizedError) {
           unauthorized();
@@ -806,13 +992,21 @@ export function ChatView({
   };
 
   const select = (next: ChatModelChoice): void => {
+    if (canContinue) {
+      setContinueChoice(next);
+      setProblem("");
+      return;
+    }
     const sent = connection.current?.send({
       type: "set_model",
       provider: next.provider,
       model: next.model,
       effort: next.effort ?? null,
     });
-    if (sent === true) setProblem("");
+    if (sent === true) {
+      setProblem("");
+      if (modelState?.active.provider !== next.provider) setSwitchingTo(next);
+    }
   };
 
   // What is shown changes when the server says so, over the socket.
@@ -883,23 +1077,8 @@ export function ChatView({
               ) : null}
             </div>
           ) : null}
-          {blocks.map((block) =>
-            block.kind === "run" ? (
-              <Run key={seqOf(block.parts[0]!)} parts={block.parts} />
-            ) : (
-              <EventRow
-                key={block.stored.seq}
-                event={block.stored.event}
-                approvals={approvalProps}
-                providers={providers}
-              />
-            ),
-          )}
-          {streaming === null ? null : (
-            <div className="chat-assistant" data-testid="chat-streaming" aria-live="off">
-              <Message text={streaming.text} />
-            </div>
-          )}
+          <ChatHistoryList blocks={blocks} approvals={approvalProps} providers={providers} />
+          {streaming === null ? null : <StreamingMessage text={streaming.text} />}
           {working && connected ? (
             <p className="chat-working" role="status">
               <span className="chat-working-dots" aria-hidden="true">
@@ -946,6 +1125,14 @@ export function ChatView({
               {retryIn === undefined ? "…" : ` in ${String(retryIn)}s…`}
             </p>
           ) : null}
+          {switchingTo === null || ended ? null : (
+            <p className="chat-pending" role="status" data-testid="model-switching-note">
+              Switching to{" "}
+              {formatModelLabel(switchingTo.model, providers, switchingTo.provider) ??
+                switchingTo.provider}
+              …
+            </p>
+          )}
           {pending === null || ended ? null : (
             <p className="chat-pending" role="status" data-testid="model-pending-note">
               Applies to next turn: {formatModelLabel(pending.model, providers, pending.provider)} ·{" "}
@@ -1033,16 +1220,42 @@ export function ChatView({
                 onKeyDown={onKeyDown}
                 onPaste={attachments.onPaste}
               />
+              {queueOpen && queued > 0 ? (
+                <div className="chat-queue-panel" role="region" aria-label="Queued messages">
+                  <div className="chat-queue-head">
+                    <span>
+                      {queued} queued {queued === 1 ? "message" : "messages"}
+                    </span>
+                    <button
+                      type="button"
+                      className="chat-queue-clear"
+                      onClick={() => {
+                        connection.current?.send({ type: "clear_queue" });
+                        setQueueOpen(false);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  {queuedMessages.length > 0 ? (
+                    <ol className="chat-queue-list">
+                      {queuedMessages.map((text, index) => (
+                        <li key={index}>{text}</li>
+                      ))}
+                    </ol>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="chat-composer-bar">
                 <AttachButton
-                  disabled={!connected || ended || sending}
+                  disabled={((!connected || ended) && !canContinue) || sending}
                   onFiles={attachments.addFiles}
                 />
                 {modelState !== null && choice !== undefined ? (
                   <ModelPicker
                     providers={providers}
                     choice={choice}
-                    disabled={!connected || ended}
+                    disabled={((!connected || ended) && !canContinue) || sending}
                     onSelect={select}
                   />
                 ) : null}
@@ -1057,9 +1270,15 @@ export function ChatView({
                 )}
                 <div className="chat-composer-actions">
                   {queued > 0 ? (
-                    <span className="chat-queued" data-testid="queued">
+                    <button
+                      type="button"
+                      className="chat-queued"
+                      data-testid="queued"
+                      aria-expanded={queueOpen}
+                      onClick={() => setQueueOpen((open) => !open)}
+                    >
                       {queued} queued
-                    </span>
+                    </button>
                   ) : null}
                   {working && connected ? (
                     <button

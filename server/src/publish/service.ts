@@ -159,8 +159,8 @@ export class PublishService {
       return { ok: false, status: 404, reason: "no such session" };
     }
     const pullKey = info.key === null ? this.options.pulls?.keyOfChat(id) : undefined;
-    const key = info.key ?? pullKey;
     const repo = info.repo ?? pullKey?.slice(0, pullKey.indexOf("#"));
+    const key = info.key ?? pullKey ?? repo ?? undefined;
     if (key === undefined || repo === undefined) {
       return { ok: false, status: 409, reason: "publishing needs a Scout pick" };
     }
@@ -204,6 +204,7 @@ export class PublishService {
       this.options.inspector.preview(info.dir, wanted),
     ]);
     const forPick = info.briefingDir !== null;
+    const isProjectChat = !forPick && info.key === info.repo;
     const target = await this.options.pulls?.pushTarget(
       info.id,
       info.repo,
@@ -219,7 +220,7 @@ export class PublishService {
         : await this.options.inspector.preview(info.dir, pullBase);
     const blockers: string[] = [];
     if (typeof target === "string") blockers.push(cleanAuditText(target));
-    else if (pull === undefined && !forPick) {
+    else if (pull === undefined && !forPick && !isProjectChat) {
       blockers.push("This chat has no open pull request to push to.");
     }
     if (pull !== undefined && pullBase === null) {

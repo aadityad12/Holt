@@ -526,13 +526,13 @@ describe("a chat begun for a pull request", () => {
     expect(screen.getByRole("dialog", { name: "Publish" })).toBeTruthy();
   });
 
-  it("cannot publish once it is merged, or without one", async () => {
+  it("cannot publish once it is merged, and can publish in a GitHub project without a PR", async () => {
     await chatPage([pull({ chats: [CHAT], state: "merged", turn: null })]);
     await screen.findByRole("link", { name: "Pull request #12" });
     expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
     cleanup();
     await chatPage([pull()]);
     await act(async () => undefined);
-    expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Publish…" })).toBeTruthy();
   });
 });

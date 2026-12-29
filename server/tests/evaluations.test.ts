@@ -165,6 +165,20 @@ describe("outcome rebuild", () => {
     expect(evaluationsCsv(db)).toMatchObject({ count: 5 });
   });
 
+  it("preserves extended model IDs like [1m] and avoids double-counting multi-model PR merges", () => {
+    history(db, fixtureKey(1), "o/r#7", "passed", "claude");
+    history(db, fixtureKey(2), "o/r#7", "passed", "claude");
+    useTokens(db, fixtureKey(1), "claude-opus-4-6[1m]", 80, "u-ext-1", "claude");
+    useTokens(db, fixtureKey(2), "claude-sonnet-4-6", 80, "u-ext-2", "claude");
+
+    rebuildOutcomes(db, catalog, scoutEvaluationSnapshot(dataAt(20), state()));
+    expect(row(fixtureKey(1)).model).toBe("claude-opus-4-6[1m]");
+    const byModel = queryEvaluations(db).by_model;
+    const totalMerged = byModel.reduce((sum, g) => sum + g.pr_merged.count, 0);
+    // Shared multi-model PR is not credited to both models.
+    expect(totalMerged).toBe(0);
+  });
+
   it("uses the actual sample size to gate intervals and sums priced sessions per merged PR", () => {
     for (let i = 1; i <= 10; i++) {
       const id = fixtureKey(i);

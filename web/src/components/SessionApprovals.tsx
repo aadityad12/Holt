@@ -7,6 +7,7 @@
 import { type ApprovalDto } from "@holt/shared";
 import { useCallback, useEffect, useState } from "react";
 import { fetchApprovals, UnauthorizedError } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { ApprovalCard } from "./ApprovalCard.js";
 
 /** How often a live session's requests are read again. */
@@ -69,9 +70,9 @@ export function SessionApprovals({ sessionId, active, onUnauthorized }: SessionA
     };
     load();
     if (!active) return () => controller.abort();
-    const timer = setInterval(load, APPROVALS_POLL_MS);
+    const stopPoll = startVisibilityInterval(load, APPROVALS_POLL_MS);
     return () => {
-      clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [sessionId, active, merge, onUnauthorized]);

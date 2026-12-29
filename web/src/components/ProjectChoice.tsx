@@ -15,7 +15,10 @@ const NEW = "new";
 export function repoFromText(text: string): string | null {
   const repo = text
     .trim()
-    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, "")
+    .replace(
+      /^(?:(?:https?:\/\/)?(?:www\.)?github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)/i,
+      "",
+    )
     .replace(/[?#].*$/, "")
     .split("/")
     .slice(0, 2)

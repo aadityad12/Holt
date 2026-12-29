@@ -14,7 +14,7 @@ import {
   type SessionDto,
   type UsageSessionResponse,
 } from "@holt/shared";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
@@ -34,14 +34,18 @@ import { projectPagePath } from "../use-projects.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
 import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
-import { OwnerShellTab } from "./OwnerShellTab.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
 import { OPENED, useBackCloses, usePhone } from "../phone.js";
 import { useAvailability } from "../use-availability.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { isPaused, providerLabel, SessionRuntime, sessionStatusLabel } from "./session-status.js";
-import { formatCostUsd, formatTokens } from "./UsagePage.js";
+import { formatCostUsd, formatTokens } from "./usage-format.js";
 import { WorkBriefing } from "./WorkBriefing.js";
+
+const OwnerShellTab = lazy(() =>
+  import("./OwnerShellTab.js").then((module) => ({ default: module.OwnerShellTab })),
+);
 
 const SESSION_POLL_MS = 5000;
 /** From this width the briefing has room beside the conversation, and starts open. */
@@ -52,6 +56,7 @@ export interface ChatPageProps {
   onUnauthorized: () => void;
   onDrop?: (key: string) => Promise<unknown>;
   onSessionsChanged?: () => Promise<void>;
+  onPullsChanged?: () => void;
   ownerShellEnabled?: boolean | undefined;
   /** The pull request the chat was begun for. */
   pull?: PullDto | undefined;
@@ -153,6 +158,7 @@ export function ChatPage({
   onUnauthorized,
   onDrop,
   onSessionsChanged,
+  onPullsChanged,
   ownerShellEnabled: ownerShellProp,
   pull,
 }: ChatPageProps) {
@@ -171,7 +177,14 @@ export function ChatPage({
     connection: "connecting",
   });
   const hasClone = session?.repo != null || session?.project?.repo != null;
-  const changes = useChanges(sessionId, hasClone, session?.status, onUnauthorized);
+  const changes = useChanges(sessionId, hasClone, session?.status, onUnauthorized, {
+    deferUntilOpen: true,
+  });
+  const [changesMounted, setChangesMounted] = useState(changes.open);
+  useEffect(() => {
+    if (changes.open) setChangesMounted(true);
+  }, [changes.open]);
+  const [quotedDraft, setQuotedDraft] = useState<{ id: number; text: string } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [briefingOpen, setBriefingOpen] = useState(
     () => typeof window.matchMedia === "function" && window.matchMedia(BRIEFING_BESIDE).matches,
@@ -208,13 +221,22 @@ export function ChatPage({
       },
       failed(() => setLoadError("Unable to load the session.")),
     );
-    void fetchSessionUsage(sessionId, { signal }).then(
-      (body) => {
-        if (!signal.aborted) setUsage(body);
-      },
-      failed(() => undefined),
-    );
   }, [sessionId, onUnauthorized]);
+
+  // Usage lives inside the overflow menu; only fetch it when the menu opens.
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    const controller = new AbortController();
+    void fetchSessionUsage(sessionId, { signal: controller.signal }).then(
+      (body) => {
+        if (!controller.signal.aborted) setUsage(body);
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted && error instanceof UnauthorizedError) onUnauthorized();
+      },
+    );
+    return () => controller.abort();
+  }, [menuOpen, sessionId, onUnauthorized]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -258,8 +280,7 @@ export function ChatPage({
   }, [hasWork, onSessionsChanged]);
   useEffect(() => {
     if (!active && !hasWork) return undefined;
-    const timer = setInterval(load, SESSION_POLL_MS);
-    return () => clearInterval(timer);
+    return startVisibilityInterval(load, SESSION_POLL_MS);
   }, [active, hasWork, load]);
 
   const closeMenu = (): void => {
@@ -328,7 +349,11 @@ export function ChatPage({
   const ownerShell = ownerShellFromSession ?? ownerShellProp ?? false;
   const itemKey = session?.key ?? null;
   const issueUrl = itemKey === null ? null : githubIssueUrl(itemKey);
-  const canPublish = itemKey !== null || pull?.state === "open";
+  const canUseOwnerShell = ownerShell && (itemKey !== null || session?.project != null);
+  const canPublish =
+    itemKey !== null ||
+    pull?.state === "open" ||
+    (session?.project?.repo != null && pull === undefined);
   const title = session?.title ?? pickTitle ?? itemKey ?? "Chat";
   const confirmFiles = cleanupError === "confirm deletion of the files in this chat's workspace";
 
@@ -452,7 +477,8 @@ export function ChatPage({
           <Link
             className="changes-toggle"
             to={changes.to}
-            {...(changes.open ? {} : { state: OPENED })}
+            replace={!phone}
+            {...(phone && !changes.open ? { state: OPENED } : {})}
             aria-expanded={changes.open}
           >
             Changes{changes.files === null ? "" : ` (${changes.files.length})`}
@@ -585,7 +611,7 @@ export function ChatPage({
                 >
                   {itemKey === null ? "Archive…" : "Clean up…"}
                 </button>
-                {ownerShell ? (
+                {canUseOwnerShell ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -773,6 +799,7 @@ export function ChatPage({
           sessionId={sessionId}
           initialModelState={initialModelState}
           session={session}
+          insertDraft={quotedDraft}
           onWorkStopped={(next) => {
             setSession(next);
             void onSessionsChanged?.();
@@ -821,6 +848,7 @@ export function ChatPage({
             sessionId={session.id}
             onUnauthorized={onUnauthorized}
             onClose={() => setSheet(null)}
+            {...(onPullsChanged === undefined ? {} : { onPublished: onPullsChanged })}
           />
         </Modal>
       ) : null}
@@ -940,9 +968,19 @@ export function ChatPage({
           </form>
         </Modal>
       ) : null}
-      {session !== null && ownerShell && sheet === "shell" ? (
+      {session !== null && canUseOwnerShell && sheet === "shell" ? (
         <Modal title="Owner shell" size="shell" onClose={() => setSheet(null)}>
-          <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
+          <Suspense
+            fallback={
+              <div className="card">
+                <p className="page-lead" role="status">
+                  Loading owner shell…
+                </p>
+              </div>
+            }
+          >
+            <OwnerShellTab sessionId={session.id} onUnauthorized={onUnauthorized} />
+          </Suspense>
         </Modal>
       ) : null}
     </div>
@@ -950,8 +988,19 @@ export function ChatPage({
   return (
     <div className={changes.open ? "changes-layout changes-open" : "changes-layout"}>
       {page}
-      {changes.open ? (
-        <ChangesPanel id={sessionId} changes={changes} onUnauthorized={onUnauthorized} />
+      {changesMounted ? (
+        <div hidden={!changes.open} style={changes.open ? { display: "contents" } : undefined}>
+          <ChangesPanel
+            id={sessionId}
+            changes={changes}
+            visible={changes.open}
+            onQuote={(snippet) => {
+              setQuotedDraft((prev) => ({ id: (prev?.id ?? 0) + 1, text: snippet }));
+              if (phone && changes.open) navigate(changes.to);
+            }}
+            onUnauthorized={onUnauthorized}
+          />
+        </div>
       ) : null}
     </div>
   );

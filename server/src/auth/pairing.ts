@@ -47,7 +47,13 @@ export const FULL_GRANT: PairingGrant = { scope: "full" };
 export const MAX_PUSH_LABEL_CHARS = 40;
 const PUSH_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
 /** Sources Holt writes itself, which a device may not be named after. */
-const RESERVED_SOURCES: ReadonlySet<string> = new Set(["box", "manual", "codex_log", "mini-pc"]);
+const RESERVED_SOURCES: ReadonlySet<string> = new Set([
+  "box",
+  "manual",
+  "codex_log",
+  "gemini_usage",
+  "mini-pc",
+]);
 
 /**
  * True when `label` may name a usage device: a letter or digit, then letters,

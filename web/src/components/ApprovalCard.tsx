@@ -79,11 +79,37 @@ export function ApprovalCard({ approval, level, onUpdate, onUnauthorized }: Appr
     !approval.guard_warning &&
     level === "edit";
 
+  const [remainingMs, setRemainingMs] = useState<number | null>(() => {
+    const expires = Date.parse(approval.expires_at);
+    return Number.isFinite(expires) ? Math.max(0, expires - Date.now()) : null;
+  });
+
+  useEffect(() => {
+    if (!pending) {
+      setRemainingMs(null);
+      return undefined;
+    }
+    const expires = Date.parse(approval.expires_at);
+    if (!Number.isFinite(expires)) {
+      setRemainingMs(null);
+      return undefined;
+    }
+    const tick = () => setRemainingMs(Math.max(0, expires - Date.now()));
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [pending, approval.expires_at]);
+
   // A tap on the notification opens the chat at `#approval-<id>`: this is the card to show.
   useEffect(() => {
-    if (window.location.hash === `#approval-${approval.id}`) {
-      element.current?.scrollIntoView?.({ block: "center" });
-    }
+    const scrollIfTargeted = () => {
+      if (window.location.hash === `#approval-${approval.id}`) {
+        element.current?.scrollIntoView?.({ block: "center" });
+      }
+    };
+    scrollIfTargeted();
+    window.addEventListener("hashchange", scrollIfTargeted);
+    return () => window.removeEventListener("hashchange", scrollIfTargeted);
   }, [approval.id]);
 
   const unauthorized = onUnauthorized === undefined ? {} : { onUnauthorized };
@@ -158,6 +184,13 @@ export function ApprovalCard({ approval, level, onUpdate, onUnauthorized }: Appr
       <p className="approval-head">
         <strong>{pending ? "Approval needed" : "Approval"}</strong>{" "}
         <span className="approval-tool">{approval.tool}</span>
+        {pending && remainingMs !== null && remainingMs > 0 ? (
+          <span className="approval-expires" title={`Expires ${approval.expires_at}`}>
+            {remainingMs >= 60_000
+              ? `${Math.ceil(remainingMs / 60_000)}m left`
+              : `${Math.ceil(remainingMs / 1000)}s left`}
+          </span>
+        ) : null}
         {approval.status === "pending" ? null : (
           <span className={`chat-badge approval-badge approval-badge-${approval.status}`}>
             {STATUS_LABELS[approval.status]}

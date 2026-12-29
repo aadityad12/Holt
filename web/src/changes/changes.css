@@ -331,6 +331,10 @@ details[open] > .changes-file-row {
     min-height: 2.75rem;
   }
 
+  .changes-toolbar select {
+    font-size: 1rem;
+  }
+
   .changes-header select {
     grid-area: compare;
     align-self: center;

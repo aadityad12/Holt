@@ -644,24 +644,49 @@ export interface AuditQuery {
 }
 
 /**
- * Rows newest first. The prefix is compared with substr, not LIKE, so `_` and
- * `%` are plain characters.
+ * Computes the tightest exclusive upper bound for a literal prefix scan under
+ * SQLite's BINARY (UTF-8) collation, or null when the last code unit cannot be
+ * incremented safely without crossing surrogates.
+ */
+function nextPrefixBound(prefix: string): string | null {
+  if (prefix.length === 0) return null;
+  const last = prefix.charCodeAt(prefix.length - 1);
+  if (last >= 0xd7ff) return null;
+  return prefix.slice(0, -1) + String.fromCharCode(last + 1);
+}
+
+/**
+ * Rows newest first. The prefix is compared literally (never LIKE, so `_` and
+ * `%` are plain characters) using an indexable range scan when possible.
  */
 export function queryAudit(db: Db, query: AuditQuery): AuditRow[] {
   const prefix =
     query.actionPrefix === undefined || query.actionPrefix === "" ? null : query.actionPrefix;
+  const clauses: string[] = [];
+  const params: Record<string, string | number> = { limit: query.limit };
+  if (query.before !== undefined) {
+    clauses.push("id < @before");
+    params["before"] = query.before;
+  }
+  if (prefix !== null) {
+    const prefixEnd = nextPrefixBound(prefix);
+    params["prefix"] = prefix;
+    if (prefixEnd !== null) {
+      clauses.push("action >= @prefix AND action < @prefixEnd");
+      params["prefixEnd"] = prefixEnd;
+    } else {
+      clauses.push("substr(action, 1, length(@prefix)) = @prefix");
+    }
+  }
+  if (query.result !== undefined) {
+    clauses.push("result = @result");
+    params["result"] = query.result;
+  }
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")} ` : "";
   return db
     .prepare(
       "SELECT id, ts, actor, peer, action, target, result, detail, prev_hash, hash FROM audit " +
-        "WHERE (@before IS NULL OR id < @before) " +
-        "AND (@prefix IS NULL OR substr(action, 1, length(@prefix)) = @prefix) " +
-        "AND (@result IS NULL OR result = @result) " +
-        "ORDER BY id DESC LIMIT @limit",
+        `${where}ORDER BY id DESC LIMIT @limit`,
     )
-    .all({
-      before: query.before ?? null,
-      prefix,
-      result: query.result ?? null,
-      limit: query.limit,
-    }) as AuditRow[];
+    .all(params) as AuditRow[];
 }

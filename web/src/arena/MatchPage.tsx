@@ -51,10 +51,28 @@ function planText({ delta_percent: delta, blank_reason: reason }: ArenaRunDto["l
   return delta === null ? `Unknown: ${blankReason(reason)}` : formatPlan(delta);
 }
 
+const INFRA_FAILURES = new Set([
+  "start_failed",
+  "unavailable",
+  "task_permissions",
+  "login_unavailable",
+  "login_too_close_to_expiry",
+  "sandbox_unavailable",
+  "hidden_tests",
+  "cleanup_failed",
+  "aborted",
+  "runner_error",
+]);
+
+function isInfraFailure(run: ArenaRunDto): boolean {
+  return run.status === "failed" && run.failure !== null && INFRA_FAILURES.has(run.failure);
+}
+
 function RunRow({ run }: { run: ArenaRunDto }) {
   const { outcome, label } = runOutcome(run);
   const { usage } = run;
   const ended = outcome !== "active";
+  const infraFailed = isInfraFailure(run);
   const facts = [
     ...(ended && usage.cost_usd !== null && usage.usage_events > 0
       ? [formatDollars(usage.cost_usd)]
@@ -79,7 +97,22 @@ function RunRow({ run }: { run: ArenaRunDto }) {
     <li>
       <details className="arena-run">
         <summary>{summary}</summary>
-        {run.status === "failed" ? <p>{failureText(run.failure)}</p> : null}
+        {run.status === "failed" ? (
+          <p>
+            {failureText(run.failure)}
+            {run.failure === null ? null : (
+              <>
+                {" "}
+                <code>{run.failure}</code>
+              </>
+            )}
+          </p>
+        ) : null}
+        {infraFailed ? (
+          <p className="arena-note">
+            Excluded from overall results because this run failed due to infrastructure.
+          </p>
+        ) : null}
         <dl className="arena-numbers">
           <div>
             <dt>Hidden tests</dt>
@@ -336,6 +369,17 @@ export function MatchPage({ catalog, onUnauthorized }: AuthProps & { catalog: Ca
     ...contenders.map(({ setup }) => ["setup", setup.recipe_id]),
     ["repeats", String(match.repeats)],
   ]);
+  const failedSetups = contenders.filter(({ runs }) =>
+    runs.some((run) => run.status === "failed" || run.status === "interrupted"),
+  );
+  const retryFailed =
+    failedSetups.length >= 2 && failedSetups.length < contenders.length
+      ? new URLSearchParams([
+          ["task", match.task_id],
+          ...failedSetups.map(({ setup }) => ["setup", setup.recipe_id]),
+          ["repeats", String(match.repeats)],
+        ])
+      : null;
   return (
     <section aria-labelledby="arena-match">
       <p>
@@ -389,9 +433,16 @@ export function MatchPage({ catalog, onUnauthorized }: AuthProps & { catalog: Ca
                 <strong>All matches on this task:</strong> {overall.short}
               </p>
             )}
-            <Link to={`/arena/new?${again.toString()}`} className="btn-link">
-              Run it again
-            </Link>
+            <div className="arena-actions">
+              <Link to={`/arena/new?${again.toString()}`} className="btn-link">
+                Run it again
+              </Link>
+              {retryFailed === null ? null : (
+                <Link to={`/arena/new?${retryFailed.toString()}`} className="btn-secondary">
+                  Retry failed setups
+                </Link>
+              )}
+            </div>
           </>
         )}
       </div>

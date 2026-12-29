@@ -31,6 +31,7 @@ import {
   querySessionUsage,
   queryUsageByKey,
   queryUsageSummary,
+  streamUsageEventsCsv,
   type CsvGroup,
 } from "./store.js";
 
@@ -324,30 +325,50 @@ export function registerUsageApi(api: FastifyInstance, options: UsageRouteOption
         return reply.code(400).send({ error: "from must not exceed to" });
       }
 
+      const context = contextOf(request);
+      const auditExport = (rowCount: number) => {
+        options.audit({
+          actor: context.actor,
+          peer: context.peer,
+          action: "usage.export",
+          target: "usage.csv",
+          result: "ok",
+          detail: {
+            row_count: rowCount,
+            from: fromMs === undefined ? null : new Date(fromMs).toISOString(),
+            to: toMs === undefined ? null : new Date(toMs).toISOString(),
+          },
+        });
+      };
+
+      if (group === undefined || group === "events") {
+        const stream = streamUsageEventsCsv(
+          options.db,
+          options.catalog,
+          {
+            ...(fromMs === undefined ? {} : { fromMs }),
+            ...(toMs === undefined ? {} : { toMs }),
+            onComplete: auditExport,
+          },
+          now(),
+        );
+        return reply
+          .type("text/csv; charset=utf-8")
+          .header("content-disposition", 'attachment; filename="holt-usage.csv"')
+          .send(stream);
+      }
+
       const exported = buildUsageCsv(
         options.db,
         options.catalog,
         {
           ...(fromMs === undefined ? {} : { fromMs }),
           ...(toMs === undefined ? {} : { toMs }),
-          ...(group === undefined ? {} : { group }),
+          group,
         },
         now(),
       );
-
-      const context = contextOf(request);
-      options.audit({
-        actor: context.actor,
-        peer: context.peer,
-        action: "usage.export",
-        target: "usage.csv",
-        result: "ok",
-        detail: {
-          row_count: exported.rowCount,
-          from: fromMs === undefined ? null : new Date(fromMs).toISOString(),
-          to: toMs === undefined ? null : new Date(toMs).toISOString(),
-        },
-      });
+      auditExport(exported.rowCount);
 
       return reply
         .type("text/csv; charset=utf-8")

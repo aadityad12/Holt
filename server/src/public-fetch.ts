@@ -240,17 +240,24 @@ async function readBody(
   maxBytes: number,
   signal: AbortSignal,
 ): Promise<Buffer> {
-  const encoding = response.headers["content-encoding"] ?? "identity";
-  if (encoding !== "gzip" && encoding !== "identity") {
+  const rawEncoding = response.headers["content-encoding"] ?? "identity";
+  const encoding = rawEncoding.trim().toLowerCase();
+  const isGzip = encoding === "gzip" || encoding === "x-gzip";
+  if (!isGzip && encoding !== "identity" && encoding !== "") {
     response.destroy();
     throw new PublicFetchError("unreachable");
   }
-  const body = encoding === "gzip" ? createGunzip() : response;
+  const body = isGzip ? createGunzip() : response;
   if (body !== response) {
     response.on("error", (error) => body.destroy(error));
     response.pipe(body as ReturnType<typeof createGunzip>);
   }
   const stop = () => body.destroy(signal.reason as Error);
+  if (signal.aborted) {
+    stop();
+    response.destroy();
+    throw signal.reason as Error;
+  }
   signal.addEventListener("abort", stop, { once: true });
   const chunks: Buffer[] = [];
   let size = 0;
@@ -263,6 +270,7 @@ async function readBody(
     }
   } finally {
     signal.removeEventListener("abort", stop);
+    if (body !== response) body.destroy();
     response.destroy();
   }
   return Buffer.concat(chunks);

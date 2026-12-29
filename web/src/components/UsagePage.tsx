@@ -1,6 +1,5 @@
 import {
   isActiveSessionStatus,
-  LIMIT_PROVIDER_NAMES,
   type UsagePeriodRowDto,
   type UsageResponse,
   type UsageSessionRowDto,
@@ -17,8 +16,19 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 import { fetchUsage, UnauthorizedError, usageCsvUrl, type UsageFilterParams } from "../api.js";
+import { startVisibilityInterval } from "../use-visibility-poll.js";
 import { LoadError } from "./LoadError.js";
+import {
+  costOrUnknown,
+  formatCostUsd,
+  formatTokens,
+  formatTokensShort,
+  providerName,
+} from "./usage-format.js";
 import { UsageNav } from "./UsageNav.js";
+import "../styles/usage.css";
+
+export { costOrUnknown, formatCostUsd, formatTokens, formatTokensShort, providerName };
 
 const USAGE_POLL_MS = 5000;
 const DAY_MS = 86_400_000;
@@ -30,41 +40,6 @@ const FIRST_ROWS = 10;
 export interface UsagePageProps {
   onUnauthorized: () => void;
   loadUsage?: (params: UsageFilterParams, signal: AbortSignal) => Promise<UsageResponse>;
-}
-
-export function formatTokens(count: number): string {
-  return count.toLocaleString("en-US");
-}
-
-const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
-
-/** A count in short form, such as 29.4M. Put the exact number in a title beside it. */
-export function formatTokensShort(count: number): string {
-  return compact.format(count);
-}
-
-export function formatCostUsd(cost: number | null): string {
-  if (cost === null) {
-    return "—";
-  }
-  if (cost === 0) {
-    return "$0.00";
-  }
-  if (cost < 0.01) {
-    return `$${cost.toFixed(4)}`;
-  }
-  return `$${cost.toFixed(2)}`;
-}
-
-/** A cost on the Usage pages, where a missing price is spelled out. */
-export function costOrUnknown(cost: number | null): string {
-  return cost === null ? "unknown" : formatCostUsd(cost);
-}
-
-export function providerName(provider: string): string {
-  return provider in LIMIT_PROVIDER_NAMES
-    ? LIMIT_PROVIDER_NAMES[provider as keyof typeof LIMIT_PROVIDER_NAMES]
-    : provider;
 }
 
 function unknownPriceNote(totals: Pick<UsageTotalsDto, "unknown_count">): string | null {
@@ -664,11 +639,11 @@ export function UsagePage({ onUnauthorized, loadUsage }: UsagePageProps) {
   useEffect(() => {
     if (!hasRunningSession) return;
     const controller = new AbortController();
-    const timer = window.setInterval(() => {
+    const stopPoll = startVisibilityInterval(() => {
       load(controller.signal);
     }, USAGE_POLL_MS);
     return () => {
-      window.clearInterval(timer);
+      stopPoll();
       controller.abort();
     };
   }, [hasRunningSession, load]);

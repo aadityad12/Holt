@@ -1,12 +1,13 @@
 {
   "name": "bench",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "scripts": {
     "roundtrip": "tsx src/roundtrip.ts",
     "start": "tsx src/start.ts",
     "reconnect": "tsx src/reconnect.ts",
+    "local": "tsx src/local.ts",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

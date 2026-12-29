@@ -206,6 +206,13 @@ it("marks the item as data and checks the reply strictly", () => {
     expect(() => parseSummaryOutput(reply)).toThrow(SummaryParseError);
   }
   expect(capSentences("Uses 3.5 volts. Two. Three! Four?", 3)).toBe("Uses 3.5 volts. Two. Three!");
+  const longSummary =
+    "First sentence about the topic. Second sentence with details. " +
+    "Third sentence concluding the summary. " +
+    "Fourth extra sentence that pushes the raw output past 600 chars. ".repeat(12);
+  const parsed = parseSummaryOutput(JSON.stringify({ ...REPLY, summary: longSummary }));
+  expect(parsed.summary.length).toBeLessThanOrEqual(600);
+  expect(parsed.summary).toContain("First sentence about the topic.");
 });
 
 it("accepts only plain web links", () => {

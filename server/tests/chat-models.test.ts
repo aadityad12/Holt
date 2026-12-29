@@ -423,8 +423,9 @@ describe("chat model catalog, validation, and persistence", () => {
       });
       proc.say({ type: "assistant_delta", text: "90abcdefghijklmnop done " });
       await pause(160);
-      expect(sink.texts("stream").at(-1)).toMatchObject({
-        text: "Reading the token [redacted] done ",
+      expect(sink.texts("stream_delta").at(-1)).toMatchObject({
+        delta: "[redacted] done ",
+        model: "sonnet",
       });
       expect(JSON.stringify(sink.frames)).not.toContain("sk-1234");
       expect(service.events(id)).toHaveLength(stored);

@@ -213,6 +213,8 @@ interface Live {
   permissionChange: { from: ChatPermission; timer: ReturnType<typeof setTimeout> } | undefined;
   /** The assistant's text so far, as it came and as the viewers were last sent it. */
   streamRaw: string;
+  streamSafePrefix: string;
+  streamSafeRawLen: number;
   streamSent: string;
   streamTimer: ReturnType<typeof setTimeout> | undefined;
   /** The prompt that opens the session, until it has been sent. */
@@ -363,6 +365,8 @@ export class ChatService implements ChatBackend {
       permissionNextTurn: false,
       permissionChange: undefined,
       streamRaw: "",
+      streamSafePrefix: "",
+      streamSafeRawLen: 0,
       streamSent: "",
       streamTimer: undefined,
       opening:
@@ -1029,10 +1033,48 @@ export class ChatService implements ChatBackend {
     live.streamTimer = setTimeout(() => {
       live.streamTimer = undefined;
       try {
-        const text = cleanPartial(live.streamRaw, CHAT_TEXT_MAX_BYTES);
-        if (text === live.streamSent || live.dead) return;
+        if (live.dead) return;
+        const STREAM_REDACT_OVERLAP = 512;
+        if (live.streamRaw.length - live.streamSafeRawLen > STREAM_REDACT_OVERLAP * 2) {
+          const tailSlice = live.streamRaw.slice(live.streamSafeRawLen);
+          const hasUnclosedPem =
+            tailSlice.includes("-----BEGIN") && !tailSlice.includes("-----END");
+          if (!hasUnclosedPem) {
+            const cutOffset = live.streamRaw.lastIndexOf(
+              "\n",
+              live.streamRaw.length - STREAM_REDACT_OVERLAP,
+            );
+            if (cutOffset > live.streamSafeRawLen) {
+              const freezeEnd = cutOffset + 1;
+              live.streamSafePrefix += cleanPartial(
+                live.streamRaw.slice(live.streamSafeRawLen, freezeEnd),
+                CHAT_TEXT_MAX_BYTES,
+              );
+              live.streamSafeRawLen = freezeEnd;
+            }
+          }
+        }
+        const cleanedTail = cleanPartial(
+          live.streamRaw.slice(live.streamSafeRawLen),
+          CHAT_TEXT_MAX_BYTES,
+        );
+        const combined = live.streamSafePrefix + cleanedTail;
+        const text =
+          combined.length > CHAT_TEXT_MAX_BYTES
+            ? cleanPartial(live.streamRaw, CHAT_TEXT_MAX_BYTES)
+            : combined;
+        if (text === live.streamSent) return;
+        const previous = live.streamSent;
         live.streamSent = text;
-        this.broadcast(live, { type: "stream", text, model: live.choice.model });
+        if (previous !== "" && text.startsWith(previous)) {
+          this.broadcast(live, {
+            type: "stream_delta",
+            delta: text.slice(previous.length),
+            model: live.choice.model,
+          });
+        } else {
+          this.broadcast(live, { type: "stream", text, model: live.choice.model });
+        }
       } catch (error) {
         this.fault(live, "stream", "assistant_delta", error);
       }
@@ -1044,6 +1086,8 @@ export class ChatService implements ChatBackend {
     clearTimeout(live.streamTimer);
     live.streamTimer = undefined;
     live.streamRaw = "";
+    live.streamSafePrefix = "";
+    live.streamSafeRawLen = 0;
     live.streamSent = "";
   }
 
@@ -1484,6 +1528,8 @@ export class ChatService implements ChatBackend {
     }
     const cleanExit = live.stopping || code === 0 || code === null;
     if (!cleanExit) {
+      // Clear stale persisted queue rows after a crash so continuing later doesn't auto-dispatch them.
+      this.tryWrite(live, "DELETE FROM chat_queue WHERE session_id = ?", [live.id]);
       this.record(live, { type: "error", message: `the chat runner exited with status ${code}` });
     }
     if (live.state !== "ended" && live.state !== "error") {
@@ -1543,8 +1589,24 @@ export class ChatService implements ChatBackend {
     }
   }
 
+  private queuedPreviews(live: Live): string[] | undefined {
+    if (live.queue.length === 0) return undefined;
+    return live.queue.slice(0, 50).map((item) => {
+      const text = item.text.trim();
+      if (text !== "") return text.slice(0, 120);
+      const count = item.attachments?.length ?? 0;
+      return count === 1 ? "[1 attachment]" : `[${count} attachments]`;
+    });
+  }
+
   private broadcastStatus(live: Live): void {
-    this.broadcast(live, { type: "status", state: live.state, queued_count: live.queue.length });
+    const queued_messages = this.queuedPreviews(live);
+    this.broadcast(live, {
+      type: "status",
+      state: live.state,
+      queued_count: live.queue.length,
+      ...(queued_messages === undefined ? {} : { queued_messages }),
+    });
   }
 
   private modelStateOf(live: Live): ChatModelState | undefined {
@@ -1588,6 +1650,7 @@ export class ChatService implements ChatBackend {
         : kept === undefined
           ? undefined
           : { permission: kept, next_turn: false };
+    const queued_messages = live === undefined ? undefined : this.queuedPreviews(live);
     const message: ChatServerMessage = {
       type: "replay",
       session_id: sessionId,
@@ -1595,6 +1658,7 @@ export class ChatService implements ChatBackend {
       ...(truncated ? { truncated } : {}),
       status,
       queued_count: queued,
+      ...(queued_messages === undefined ? {} : { queued_messages }),
       ...(this.options.approvals === undefined
         ? {}
         : { approvals: this.options.approvals.list(sessionId) }),
@@ -1693,10 +1757,23 @@ export class ChatService implements ChatBackend {
       if (!live.dead) {
         live.stopRequested = live.working && !live.paused;
         live.pauseWanted = null;
+        if (live.queue.length > 0) {
+          live.queue.length = 0;
+          this.tryWrite(live, "DELETE FROM chat_queue WHERE session_id = ?", [live.id]);
+          this.broadcastStatus(live);
+        }
         live.proc.write({ type: "cancel" });
       }
       // "Stop" ends what the turn asked: the agent drops its requests, so none can be answered now.
       this.options.approvals?.expireSession(live.id, "The turn was stopped");
+      return;
+    }
+    if (message.type === "clear_queue") {
+      if (!live.dead && live.queue.length > 0) {
+        live.queue.length = 0;
+        this.tryWrite(live, "DELETE FROM chat_queue WHERE session_id = ?", [live.id]);
+        this.broadcastStatus(live);
+      }
       return;
     }
     if (message.type === "set_model") {

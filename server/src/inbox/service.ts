@@ -229,10 +229,14 @@ export class InboxService {
       this.audit("summary", id, peer, "error", { reason: "unavailable" });
       return;
     }
-    if (!this.options.sessions.hasCapacity()) {
-      this.store.markSummaryFailed(id, "failed", "busy", this.now());
-      this.audit("summary", id, peer, "error", { reason: "busy" });
-      return;
+    const waitUntil = this.now() + 30_000;
+    while (!this.options.sessions.hasCapacity()) {
+      if (this.closed || this.now() >= waitUntil) {
+        this.store.markSummaryFailed(id, "failed", "busy", this.now());
+        this.audit("summary", id, peer, "error", { reason: "busy" });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
     }
     const item = this.store.claimForSummary(id, this.now());
     if (item === undefined) return;

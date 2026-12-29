@@ -566,6 +566,19 @@ describe("the pull request a push goes to", () => {
     );
   });
 
+  it("allows pushing to a renamed fork owned by the owner", async () => {
+    const hub = github(
+      {},
+      { head: { ref: "fix/widget", sha: SHA, repo: { full_name: "me/widgets-fork" } } },
+    );
+    const t = await followed(hub);
+    t.service.linkChat(KEY, CHAT, context);
+    expect(await t.service.pushTarget(CHAT, "octo/widgets", null, "fix/widget")).toMatchObject({
+      key: KEY,
+      branch: "fix/widget",
+    });
+  });
+
   it("refuses a branch outside the owner's fork, one that is closed, and one it cannot check", async () => {
     const hub = github(
       {},

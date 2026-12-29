@@ -15,7 +15,7 @@ import {
 } from "@holt/shared";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { apiRequest } from "../api.js";
+import { apiRequest, patchInboxItem } from "../api.js";
 import { SearchIcon } from "../components/icons.js";
 import { AddRole, type NewRole } from "./AddRole.js";
 import { ColumnsEditor } from "./ColumnsEditor.js";
@@ -30,6 +30,7 @@ import {
   roleTitle,
   scoreText,
   STAGE_GROUPS,
+  STAGE_LABELS,
   useApplierData,
   useNarrow,
   type AuthProps,
@@ -426,10 +427,44 @@ function ProfileGap({ profile }: { profile: ApplierIndex["profile"] }) {
 }
 
 function prefillOf(state: unknown): NewRole | undefined {
-  const text = (state as { prefillPosting?: unknown } | null)?.prefillPosting;
+  const rec = state as { prefillLink?: unknown; prefillPosting?: unknown } | null;
+  if (typeof rec?.prefillLink === "string" && rec.prefillLink !== "") {
+    return { link: rec.prefillLink, posting: "" };
+  }
+  const text = rec?.prefillPosting;
   if (typeof text !== "string" || text === "") return undefined;
   const link = extractFirstHttpUrl(text);
   return { link: link ?? "", posting: isLinkOnlyText(text, link) ? "" : text };
+}
+
+function inboxItemIdOf(state: unknown): string | undefined {
+  const id = (state as { inboxItemId?: unknown } | null)?.inboxItemId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
+type SortBy = "" | "score" | "deadline";
+
+function sortRoles(list: ApplierApplicationSummary[], sortBy: SortBy): ApplierApplicationSummary[] {
+  if (sortBy === "") return list;
+  const copy = [...list];
+  if (sortBy === "score") {
+    copy.sort((a, b) => {
+      const sa = a.score_override ?? a.score;
+      const sb = b.score_override ?? b.score;
+      if (sa === sb) return 0;
+      if (sa === null) return 1;
+      if (sb === null) return -1;
+      return sb - sa;
+    });
+  } else {
+    copy.sort((a, b) => {
+      if (a.deadline === b.deadline) return 0;
+      if (a.deadline === null) return 1;
+      if (b.deadline === null) return -1;
+      return a.deadline.localeCompare(b.deadline);
+    });
+  }
+  return copy;
 }
 
 export function TrackerPage({ onUnauthorized }: AuthProps) {
@@ -438,7 +473,8 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
   const { state, hash } = useLocation();
   const navigate = useNavigate();
   const [saved] = useState(() => savedPosting(hash));
-  const [prefill] = useState(() => saved ?? prefillOf(state));
+  const [prefill, setPrefill] = useState(() => saved ?? prefillOf(state));
+  const [inboxItemId, setInboxItemId] = useState(() => inboxItemIdOf(state));
   const [panel, setPanel] = useState<"add" | "columns" | "prepare" | "save" | undefined>(
     prefill === undefined ? undefined : "add",
   );
@@ -447,12 +483,16 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
   );
   const [query, setQuery] = useState("");
   const [stageGroup, setStageGroup] = useState("");
+  const [sortBy, setSortBy] = useState<SortBy>("");
   // A narrow page keeps its first screen for the roles, and shows the filter when asked.
   const [findOpen, setFindOpen] = useState(false);
-  // The posting leaves the address, and with it the browser's history.
+  // Wait until authenticated data has loaded before stripping the bookmarklet fragment,
+  // so a 401 redirect to /pair keeps #save= intact across sign-in.
   useEffect(() => {
-    if (hash !== "") void navigate({ hash: "" }, { replace: true, state });
-  }, [hash, state, navigate]);
+    if (hash !== "" && tracker.data !== undefined) {
+      void navigate({ hash: "" }, { replace: true, state });
+    }
+  }, [hash, state, navigate, tracker.data]);
   const index = tracker.data;
   if (index === undefined) return <Loading error={tracker.error} retry={tracker.reload} />;
 
@@ -474,7 +514,14 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
         },
     );
   };
+  const markInboxDone = () => {
+    if (inboxItemId === undefined) return;
+    const id = inboxItemId;
+    setInboxItemId(undefined);
+    void patchInboxItem(id, { status: "done" }, { onUnauthorized }).catch(() => undefined);
+  };
   const close = () => {
+    setPrefill(undefined);
     setNotice("");
     setPanel(undefined);
   };
@@ -485,7 +532,17 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   const isFiltered = words.length > 0 || stageGroup !== "";
   const found = applications.filter((role) => {
-    const text = `${roleTitle(role)} ${role.company ?? ""}`.toLowerCase();
+    const text = [
+      roleTitle(role),
+      role.company ?? "",
+      role.location,
+      role.source,
+      role.deadline ?? "",
+      STAGE_LABELS[role.status],
+      ...Object.values(role.cells),
+    ]
+      .join(" ")
+      .toLowerCase();
     return words.every((word) => text.includes(word));
   });
   const visible = new Set(found);
@@ -494,8 +551,11 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
   const picked = STAGE_GROUPS.find(({ title }) => title === stageGroup);
   const matches = picked === undefined ? found.length : countIn(picked.stages);
   const rows = STAGE_GROUPS.flatMap(({ title, stages }) => {
-    const group = stages.flatMap((stage) => applications.filter(({ status }) => status === stage));
-    if (group.length === 0) return [];
+    const rawGroup = stages.flatMap((stage) =>
+      applications.filter(({ status }) => status === stage),
+    );
+    if (rawGroup.length === 0) return [];
+    const group = sortRoles(rawGroup, sortBy);
     const count = picked === undefined || picked.title === title ? countIn(stages) : 0;
     const heading = (
       <>
@@ -557,6 +617,7 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
             className="btn-primary"
             aria-expanded={panel === "add"}
             onClick={() => {
+              setPrefill(undefined);
               setNotice("");
               setPanel("add");
             }}
@@ -591,11 +652,16 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           initial={prefill ?? { link: "", posting: "" }}
           onUnauthorized={onUnauthorized}
           onCancel={close}
-          onLinkAdded={change}
+          onLinkAdded={(role) => {
+            clearFilters();
+            change(role);
+            markInboxDone();
+          }}
           onAdded={(role) => {
             // A new role must not arrive hidden.
             clearFilters();
             change(role);
+            markInboxDone();
             close();
             setNotice(`${roleTitle(role)} was added.`);
           }}
@@ -630,8 +696,8 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
           <input
             type="search"
             className="text-field"
-            aria-label="Search by role or company"
-            placeholder="Search role or company"
+            aria-label="Search roles"
+            placeholder="Search role, company, location, or notes"
             autoComplete="off"
             autoFocus={isCard && findOpen}
             value={query}
@@ -649,6 +715,16 @@ export function TrackerPage({ onUnauthorized }: AuthProps) {
                 {title} ({countIn(stages)})
               </option>
             ))}
+          </select>
+          <select
+            className="text-field"
+            aria-label="Sort roles"
+            value={sortBy}
+            onChange={(event) => setSortBy(event.target.value as SortBy)}
+          >
+            <option value="">Sort: Default</option>
+            <option value="score">Sort: Highest fit</option>
+            <option value="deadline">Sort: Soonest deadline</option>
           </select>
           {isFiltered && (
             <button type="button" className="btn-quiet" onClick={clearFilters}>

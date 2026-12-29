@@ -371,7 +371,8 @@ test("changes are read and stepped through at 360px, and back leads to the chat 
   );
   await page.goto("/picks");
   await page.goto(`/work/${ID}/chat`);
-  await page.getByRole("link", { name: "Changes (2)" }).tap();
+  await page.getByRole("link", { name: "Changes", exact: true }).tap();
+  await expect(page.locator(".changes-summary")).toContainText("2 files");
   await expect(page.getByText("after").first()).toBeVisible();
   await expectFits(page);
   const numbers = page.locator(".changes-code").first().locator(".changes-number");

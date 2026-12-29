@@ -441,7 +441,12 @@ export function registerSessionApi(api: FastifyInstance, deps: SessionApiDepende
         }
         return answer(
           reply,
-          await deps.manager.continueChat(id, contextOf(request), parsed.data.go_on === true),
+          await deps.manager.continueChat(
+            id,
+            contextOf(request),
+            parsed.data.go_on === true,
+            parsed.data.choice,
+          ),
         );
       },
     );

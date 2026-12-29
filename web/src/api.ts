@@ -6,6 +6,7 @@ import {
   arenaEstimateResponseSchema,
   arenaMatchResponseSchema,
   arenaMatchesResponseSchema,
+  arenaRecipeDetailResponseSchema,
   arenaRecipeMutationResponseSchema,
   arenaRecipesResponseSchema,
   arenaResultsResponseSchema,
@@ -61,6 +62,7 @@ import {
   type ArenaEstimateResponse,
   type ArenaMatchResponse,
   type ArenaMatchesResponse,
+  type ArenaRecipeDetailResponse,
   type ArenaRecipeDto,
   type ArenaRecipeMutationResponse,
   type ArenaRecipesResponse,
@@ -159,7 +161,13 @@ export class ApiResponseError extends Error {
 
 export function redirectToPair(): void {
   if (typeof window !== "undefined") {
-    window.location.replace("/pair");
+    const { pathname, search, hash } = window.location;
+    const next = `${pathname}${search}`;
+    const query =
+      next !== "" && next !== "/" && !pathname.startsWith("/pair")
+        ? `?next=${encodeURIComponent(next)}`
+        : "";
+    window.location.replace(`/pair${query}${hash}`);
   }
 }
 
@@ -392,10 +400,14 @@ export async function postContinueSession(
   id: string,
   goOn: boolean,
   options: FetchStatusOptions = {},
+  choice?: ChatModelChoice,
 ): Promise<SessionResponse> {
   return apiRequest(`/api/sessions/${id}/continue`, {
     method: "POST",
-    json: goOn ? { go_on: true } : {},
+    json: {
+      ...(goOn ? { go_on: true } : {}),
+      ...(choice === undefined ? {} : { choice }),
+    },
     schema: sessionResponseSchema,
     ...options,
   });
@@ -842,6 +854,16 @@ export function fetchArenaRecipes(options: FetchStatusOptions = {}): Promise<Are
   return apiRequest("/api/arena/recipes", { schema: arenaRecipesResponseSchema, ...options });
 }
 
+export function fetchArenaRecipe(
+  id: string,
+  options: FetchStatusOptions = {},
+): Promise<ArenaRecipeDetailResponse> {
+  return apiRequest(`/api/arena/recipes/${encodeURIComponent(id)}`, {
+    schema: arenaRecipeDetailResponseSchema,
+    ...options,
+  });
+}
+
 /** Creates a setup at version 1. */
 export function createArenaRecipe(
   id: string,
@@ -852,6 +874,20 @@ export function createArenaRecipe(
     ...options,
     method: "POST",
     json: { id, ...input },
+    schema: arenaRecipeMutationResponseSchema,
+  });
+}
+
+/** Saves an edit as a new immutable version of an existing setup. */
+export function updateArenaRecipe(
+  id: string,
+  input: ArenaRecipeInput,
+  options: FetchStatusOptions = {},
+): Promise<ArenaRecipeMutationResponse> {
+  return apiRequest(`/api/arena/recipes/${encodeURIComponent(id)}`, {
+    ...options,
+    method: "PUT",
+    json: input,
     schema: arenaRecipeMutationResponseSchema,
   });
 }

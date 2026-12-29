@@ -1,5 +1,6 @@
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import type { InjectOptions, LightMyRequestResponse } from "fastify";
 import { describe, expect, it } from "vitest";
 import { createAudit } from "../src/audit.js";
@@ -34,6 +35,11 @@ function createFakeWebDist(): { webDistDir: string; outsideFile: string } {
     "utf8",
   );
   writeFileSync(join(webDistDir, "assets/index-abc123.js"), 'console.log("holt");', "utf8");
+  writeFileSync(
+    join(webDistDir, "assets/large-abc123.js"),
+    `export const data = ${JSON.stringify("holt-payload-".repeat(200))};\n`,
+    "utf8",
+  );
   writeFileSync(join(webDistDir, "assets/index-abc123.css"), "body{margin:0}", "utf8");
   writeFileSync(
     join(webDistDir, "manifest.webmanifest"),
@@ -135,20 +141,41 @@ describe("Server static asset and SPA serving", () => {
         expect(wrongIdentity.json()).toEqual({ error: "forbidden" });
       }
 
-      // Signed-out browser document navigations redirect 303 -> /pair when webDistDir is set.
-      for (const [label, opts] of [
-        ["GET / Sec-Fetch-Mode", { url: "/", headers: { "sec-fetch-mode": "navigate" } }],
-        ["GET /picks Accept", { url: "/picks", headers: { accept: "text/html,*/*;q=0.8" } }],
-        ["GET /work/9 Accept", { url: "/work/9", headers: { accept: "text/html" } }],
-        ["GET /audit navigate", { url: "/audit", headers: { "sec-fetch-mode": "navigate" } }],
+      // Signed-out browser document navigations redirect 303 -> /pair (preserving ?next= for deep links).
+      for (const [label, opts, expectedLocation] of [
+        ["GET / Sec-Fetch-Mode", { url: "/", headers: { "sec-fetch-mode": "navigate" } }, "/pair"],
+        [
+          "GET /picks Accept",
+          { url: "/picks", headers: { accept: "text/html,*/*;q=0.8" } },
+          "/pair?next=%2Fpicks",
+        ],
+        [
+          "GET /work/9 Accept",
+          { url: "/work/9", headers: { accept: "text/html" } },
+          "/pair?next=%2Fwork%2F9",
+        ],
+        [
+          "GET /audit navigate",
+          { url: "/audit", headers: { "sec-fetch-mode": "navigate" } },
+          "/pair?next=%2Faudit",
+        ],
+        [
+          "GET /inbox?url=... navigate",
+          {
+            url: "/inbox?url=https%3A%2F%2Fexample.com",
+            headers: { "sec-fetch-mode": "navigate" },
+          },
+          "/pair?next=%2Finbox%3Furl%3Dhttps%253A%252F%252Fexample.com",
+        ],
         [
           "HEAD / navigate",
           { method: "HEAD", url: "/", headers: { origin: ORIGIN, "sec-fetch-mode": "navigate" } },
+          "/pair",
         ],
       ] as const) {
         const res = await request({ ...opts });
         expect(res.statusCode, label).toBe(303);
-        expect(res.headers["location"], label).toBe("/pair");
+        expect(res.headers["location"], label).toBe(expectedLocation);
         expect(res.headers["cache-control"], label).toBe("no-store");
         expect(res.body, label).toBe("");
         expectSecurityHeaders(res, label);
@@ -344,7 +371,8 @@ describe("Server static asset and SPA serving", () => {
 
       const pairJs = await request({ url: "/pair.js" });
       expect(pairJs.statusCode).toBe(200);
-      expect(pairJs.body).toContain('window.location.assign("/")');
+      expect(pairJs.body).toContain('window.location.assign(dest + (window.location.hash || ""))');
+      expect(pairJs.body).toContain(': "/";');
       expect(pairJs.body).not.toContain('"/audit"');
 
       const audit = await request({ url: "/audit", headers: { cookie } });
@@ -398,6 +426,41 @@ describe("Server static asset and SPA serving", () => {
       });
       expect(postSpa.statusCode).toBe(404);
       expect(postSpa.json()).toEqual({ error: "not_found" });
+    });
+  });
+
+  it("caches static assets in memory with ETags, 304 Not Modified, and precompressed brotli/gzip variants", async () => {
+    await withSignedInStaticApp(async ({ cookie, request }) => {
+      const first = await request({ url: "/", headers: { cookie } });
+      expect(first.statusCode).toBe(200);
+      const etag = first.headers["etag"];
+      expect(typeof etag).toBe("string");
+      expect(first.headers["vary"]).toBe("Accept-Encoding");
+
+      const cached = await request({
+        url: "/",
+        headers: { cookie, "if-none-match": String(etag) },
+      });
+      expect(cached.statusCode).toBe(304);
+      expect(cached.body).toBe("");
+      expect(cached.headers["etag"]).toBe(etag);
+
+      const expected = `export const data = ${JSON.stringify("holt-payload-".repeat(200))};\n`;
+      const brRes = await request({
+        url: "/assets/large-abc123.js",
+        headers: { cookie, "accept-encoding": "gzip, br" },
+      });
+      expect(brRes.statusCode).toBe(200);
+      expect(brRes.headers["content-encoding"]).toBe("br");
+      expect(brotliDecompressSync(brRes.rawPayload).toString("utf8")).toBe(expected);
+
+      const gzRes = await request({
+        url: "/assets/large-abc123.js",
+        headers: { cookie, "accept-encoding": "gzip" },
+      });
+      expect(gzRes.statusCode).toBe(200);
+      expect(gzRes.headers["content-encoding"]).toBe("gzip");
+      expect(gunzipSync(gzRes.rawPayload).toString("utf8")).toBe(expected);
     });
   });
 });

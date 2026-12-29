@@ -2283,3 +2283,95 @@ a.chat-key:hover {
   background: var(--surface-alt);
   color: var(--muted);
 }
+
+/* Copy buttons, queue inspection, and approval countdown ------------------- */
+
+.chat-assistant-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.25rem;
+}
+
+.chat-copy-btn,
+.safe-md-copy,
+.chat-queue-clear {
+  padding: 0.15rem 0.5rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+
+@media (max-width: 799px), (pointer: coarse) {
+  .chat-copy-btn,
+  .safe-md-copy,
+  .chat-queue-clear,
+  .chat-queued {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}
+
+.chat-copy-btn:hover,
+.safe-md-copy:hover,
+.chat-queue-clear:hover {
+  background: var(--surface-alt);
+  color: var(--ink);
+}
+
+.safe-md-code {
+  position: relative;
+}
+
+.safe-md-copy {
+  position: absolute;
+  top: 0.375rem;
+  right: 0.375rem;
+  z-index: 1;
+}
+
+button.chat-queued {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.chat-queue-panel {
+  margin-bottom: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+  background: var(--surface-alt);
+  font-size: 0.85rem;
+}
+
+.chat-queue-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  color: var(--muted);
+}
+
+.chat-queue-list {
+  margin: 0.375rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.chat-queue-list li {
+  margin: 0.125rem 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.approval-expires {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
