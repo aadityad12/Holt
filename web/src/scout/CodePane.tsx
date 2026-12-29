@@ -75,6 +75,7 @@ function OpenFile({
   path,
   buffer,
   working,
+  visible,
   kept,
   goTo,
   onQuote,
@@ -82,6 +83,8 @@ function OpenFile({
   path: string;
   buffer: FileBuffer;
   working: boolean;
+  /** Whether it can be seen: only then is the file read again and again. */
+  visible: boolean;
   kept: Map<string, KeptView>;
   goTo: Place | null;
   onQuote: (text: string) => void;
@@ -89,9 +92,10 @@ function OpenFile({
   useBuffer(buffer);
   const [selected, setSelected] = useState<Selected | null>(null);
   useEffect(() => {
+    if (!visible) return undefined;
     void buffer.refresh();
     return startVisibilityInterval(() => void buffer.refresh(), working ? WORKING_MS : IDLE_MS);
-  }, [buffer, working]);
+  }, [buffer, working, visible]);
   const { state, saveState } = buffer;
   if (state.kind === "loading") return <p className="bench-note">Opening {path}…</p>;
   if (state.kind === "failed") {
@@ -160,8 +164,10 @@ export function CodePane({
   working,
   suggested,
   goTo,
-  tree,
+  tree: treeKept,
   onTree,
+  compact = false,
+  visible = true,
   onQuote,
   onUnauthorized,
 }: {
@@ -175,6 +181,9 @@ export function CodePane({
   goTo: Place | null;
   tree: boolean;
   onTree: (shown: boolean) => void;
+  /** Room for either the files or one of them. */
+  compact?: boolean;
+  visible?: boolean;
   onQuote: (text: string) => void;
   onUnauthorized: () => void;
 }) {
@@ -220,12 +229,16 @@ export function CodePane({
   }, [sessionId, known, working, attempt, onUnauthorized]);
 
   const { open: reviewing, to } = changes;
+  const [browsing, setBrowsing] = useState(false);
+  const nothing = active === null && !reviewing;
+  const tree = compact ? browsing || nothing : treeKept;
   const open = useCallback(
     (path: string) => {
       setOpenFiles((current) => ({
         paths: current.paths.includes(path) ? current.paths : [...current.paths, path],
         active: path,
       }));
+      setBrowsing(false);
       if (reviewing) navigate(to, { replace: true });
     },
     [reviewing, to, navigate],
@@ -263,6 +276,21 @@ export function CodePane({
 
   const there = suggested.filter((path) => list?.paths.includes(path));
   const shown = reviewing ? null : active;
+  const places =
+    there.length === 0 ? null : (
+      <>
+        <h3>Where the briefing says to look</h3>
+        <ul>
+          {there.map((path) => (
+            <li key={path}>
+              <button type="button" onClick={() => open(path)}>
+                {path}
+              </button>
+            </li>
+          ))}
+        </ul>
+      </>
+    );
   return (
     <section className="code-pane" aria-label="Code">
       <div className="code-tabs">
@@ -272,7 +300,7 @@ export function CodePane({
           aria-expanded={tree}
           aria-label="Files"
           title={tree ? "Hide the files" : "Show the files"}
-          onClick={() => onTree(!tree)}
+          onClick={() => (compact ? setBrowsing(!browsing && !nothing) : onTree(!tree))}
         >
           <FolderIcon />
         </button>
@@ -280,7 +308,10 @@ export function CodePane({
           <button
             type="button"
             aria-pressed={reviewing}
-            onClick={() => (reviewing ? undefined : navigate(to, { replace: true }))}
+            onClick={() => {
+              setBrowsing(false);
+              if (!reviewing) navigate(to, { replace: true });
+            }}
           >
             Changes{files === null ? "" : ` (${files.length})`}
           </button>
@@ -296,6 +327,7 @@ export function CodePane({
           />
         ))}
       </div>
+      {compact && nothing && places !== null ? <div className="code-empty">{places}</div> : null}
       <div className="code-main">
         {!tree ? null : list === null ? (
           <div className="file-tree">
@@ -318,7 +350,7 @@ export function CodePane({
             onOpen={open}
           />
         )}
-        <div className="code-open">
+        <div className="code-open" hidden={compact && tree}>
           {reviewing ? (
             <ChangesPanel
               id={sessionId}
@@ -334,6 +366,7 @@ export function CodePane({
               path={shown}
               buffer={bufferOf(sessionId, shown, onUnauthorized)}
               working={working}
+              visible={visible && !(compact && tree)}
               kept={kept.current}
               goTo={goTo?.path === shown ? goTo : null}
               onQuote={onQuote}
@@ -341,20 +374,7 @@ export function CodePane({
           ) : (
             <div className="code-empty">
               <p>Open a file to read or change it. You and the agent work on the same files.</p>
-              {there.length === 0 ? null : (
-                <>
-                  <h3>Where the briefing says to look</h3>
-                  <ul>
-                    {there.map((path) => (
-                      <li key={path}>
-                        <button type="button" onClick={() => open(path)}>
-                          {path}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
+              {places}
             </div>
           )}
         </div>

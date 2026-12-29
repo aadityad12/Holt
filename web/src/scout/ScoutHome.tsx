@@ -20,6 +20,7 @@ export function ScoutHome({
   projects,
   models,
   pulls,
+  compact = false,
   onModel,
   onStarted,
   onUnauthorized,
@@ -30,6 +31,8 @@ export function ScoutHome({
   projects: readonly ProjectDto[];
   models: ChatModelsResponse | null;
   pulls: PullsState;
+  /** On a narrow screen, where the replies have a page of their own. */
+  compact?: boolean;
   onModel: (choice: ChatModelChoice) => void;
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
@@ -56,6 +59,7 @@ export function ScoutHome({
           projects={projects}
           sessions={sessions}
           models={models}
+          compact={compact}
           initial={typeof start === "string" ? start : ""}
           onStarted={onStarted}
           onUnauthorized={onUnauthorized}
@@ -79,7 +83,7 @@ export function ScoutHome({
           </div>
           {children}
         </section>
-        <Replies pulls={pulls} sessions={sessions?.sessions ?? []} />
+        {compact ? null : <Replies pulls={pulls} sessions={sessions?.sessions ?? []} />}
       </div>
     </div>
   );

@@ -1,0 +1,572 @@
+/* Scout below 900px, on a phone and in a narrow window: one thing at a time, and the ways to the
+   others in a bar at the bottom. Loaded after scout.css. */
+
+.app-shell.app-shell--compact {
+  --text-base: 0.9375rem;
+  --text-read: 1rem;
+  --text-sm: 0.875rem;
+  --bar: 3rem;
+  /* With its line. The page of a pick ends above it. */
+  --scout-bar: calc(3.8125rem + env(safe-area-inset-bottom));
+
+  display: flex;
+  flex-direction: column;
+}
+
+.app-shell--compact > .topbar {
+  display: flex;
+  border-right: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.app-shell--compact.app-shell--chat > .topbar {
+  display: none;
+}
+
+.app-shell--compact .scout-back {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+}
+
+.scout-name {
+  padding-inline-end: 0.25rem;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.app-shell--compact > .shell-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.app-shell--compact .main-content {
+  flex: 1;
+  width: 100%;
+  margin: 0;
+}
+
+.app-shell--compact :is(.picks-page, .pull-page, .new-chat, .main-content > .card) {
+  padding: 1rem;
+}
+
+.app-shell--compact .new-chat {
+  width: 100%;
+}
+
+/* The bar at the bottom ------------------------------------------------------- */
+
+.scout-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex: none;
+  order: 1;
+  justify-content: center;
+  height: var(--scout-bar);
+  padding: 0.25rem 0.25rem calc(0.25rem + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+}
+
+/* The keyboard needs the room. */
+.scout-bar[data-away="true"] {
+  display: none;
+}
+
+.scout-bar-item {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.125rem;
+  max-width: 9rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: 550;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.scout-bar-item > .icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.scout-bar-item[data-current="true"] {
+  color: var(--accent);
+  font-weight: 650;
+}
+
+/* The open one has a line over it, not told by colour alone. */
+.scout-bar-item[data-current="true"]::before {
+  content: "";
+  position: absolute;
+  top: -0.25rem;
+  width: 2rem;
+  height: 3px;
+  border-radius: 0 0 3px 3px;
+  background: var(--accent);
+}
+
+.scout-bar-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.scout-bar-count,
+.scout-bar-dot {
+  position: absolute;
+  top: 0.125rem;
+  left: calc(50% + 0.5rem);
+  border-radius: 999px;
+  background: var(--amber);
+}
+
+.scout-bar-count {
+  min-width: 1.125rem;
+  padding: 0 0.25rem;
+  color: var(--surface);
+  font-size: var(--text-xs);
+  font-weight: 700;
+  line-height: 1.125rem;
+  text-align: center;
+}
+
+.scout-bar-count[data-quiet="true"] {
+  background: var(--line);
+  color: var(--ink);
+}
+
+.scout-bar-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+}
+
+/* A phone on its side has little height: the words go beside the icons. */
+@media (max-height: 480px) {
+  .app-shell.app-shell--compact {
+    --bar: 2.75rem;
+    --scout-bar: calc(3.0625rem + env(safe-area-inset-bottom));
+  }
+
+  .scout-bar {
+    padding-block: 0 env(safe-area-inset-bottom);
+  }
+
+  .scout-bar-item {
+    flex-direction: row;
+    gap: 0.5rem;
+  }
+
+  .scout-bar-item[data-current="true"]::before {
+    top: 0;
+  }
+
+  .scout-bar-count,
+  .scout-bar-dot {
+    position: static;
+  }
+}
+
+/* Picks ----------------------------------------------------------------------- */
+
+.app-shell--compact .scout-start {
+  position: static;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+  padding: 0.75rem 1rem 0.25rem;
+  border-bottom: 0;
+  background: none;
+}
+
+.app-shell--compact .start-bar {
+  flex: none;
+}
+
+.app-shell--compact .start-field {
+  height: 3rem;
+}
+
+/* A smaller one makes a phone zoom in. */
+.app-shell--compact :is(.start-field, .scout-filter, .context-choose, .file-tree) input {
+  font-size: 1rem;
+}
+
+/* The page scrolls instead of a list in it: with the keyboard there is little room. */
+.app-shell--compact .start-list {
+  max-height: none;
+}
+
+.app-shell--compact .start-list [role="option"] {
+  display: grid;
+  grid-template-columns: 2.5rem minmax(0, 1fr);
+  gap: 0 0.5rem;
+  min-height: 3rem;
+  align-content: center;
+}
+
+.app-shell--compact .start-label {
+  white-space: normal;
+}
+
+.app-shell--compact .start-hint {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+
+.app-shell--compact .start-refused {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.app-shell--compact .scout-model {
+  padding-inline-start: 0.125rem;
+}
+
+.app-shell--compact .scout-columns {
+  display: block;
+}
+
+.app-shell--compact .scout-column {
+  max-width: 48rem;
+  margin-inline: auto;
+  padding: 0.75rem 1rem 2rem;
+}
+
+.app-shell--compact .scout-column-head :is(h1, h2) {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 700;
+}
+
+.app-shell--compact .scout-column-head a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+}
+
+/* The row opens the pick, and its button starts the work without reading first. */
+.app-shell--compact .pick-item {
+  position: relative;
+}
+
+.app-shell--compact .pick-item-line {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.pick-item-line > :is(.btn-secondary, .btn-primary) {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  font-size: var(--text-sm);
+  text-decoration: none;
+}
+
+.pick-item-notice {
+  position: relative;
+  z-index: 1;
+}
+
+.pick-item-notice > .item-row-notice {
+  margin: 0.5rem 0 0;
+  padding: 0;
+}
+
+@media (max-width: 640px) {
+  /* One pick covers the list, which stays where it was scrolled to. */
+  .scout-home:has(.pick-pane:not([hidden]))
+    :is(.scout-start, .scout-column-head, .feed-notice, .pick-column) {
+    visibility: hidden;
+  }
+
+  .app-shell--compact .pick-pane {
+    bottom: var(--scout-bar);
+  }
+
+  .app-shell--compact:has(.scout-bar[data-away="true"]) .pick-pane {
+    bottom: 0;
+  }
+
+  .app-shell--compact .pick-column .row-list {
+    margin-inline: -1rem;
+  }
+
+  .app-shell--compact .pick-column .row-list > .pick-item {
+    padding: 0.75rem 1rem;
+  }
+}
+
+.app-shell--compact .reply-row {
+  padding: 0.75rem 0.875rem;
+}
+
+.app-shell--compact .reply-meta {
+  align-items: center;
+  font-size: var(--text-sm);
+}
+
+.app-shell--compact .reply-meta a {
+  display: inline-flex;
+  align-items: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  margin-block: -0.375rem;
+}
+
+/* The chats ------------------------------------------------------------------- */
+
+.scout-chats {
+  max-width: 48rem;
+  margin-inline: auto;
+  padding: 1rem 1rem 2rem;
+}
+
+.app-shell--compact .scout-filter {
+  margin: 0.75rem 0 0;
+  background: var(--surface);
+}
+
+.app-shell--compact .scout-filter input {
+  height: 2.75rem;
+}
+
+.app-shell--compact .scout-repos {
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+}
+
+.app-shell--compact .scout-repo {
+  margin-top: 1rem;
+}
+
+.app-shell--compact .scout-repo-head {
+  padding: 0;
+}
+
+.app-shell--compact .scout-repo-btn {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.app-shell--compact .scout-repo-btn .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+/* Nothing is pointed at on a phone. */
+.app-shell--compact .scout-repo-head > .scout-repo-btn {
+  opacity: 1;
+}
+
+.app-shell--compact .scout-repo ul {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-m);
+}
+
+.app-shell--compact .scout-repo li + li {
+  border-top: 1px solid var(--line);
+}
+
+.app-shell--compact .scout-chat {
+  gap: 0.625rem;
+  min-height: 3rem;
+  padding: 0 0.75rem;
+  border-radius: 0;
+  font-size: var(--text-base);
+}
+
+.app-shell--compact .scout-more {
+  min-height: 2.75rem;
+}
+
+.app-shell--compact .scout-repo-empty {
+  padding-inline: 0;
+}
+
+/* A chat, its code and its issue ---------------------------------------------- */
+
+.bench-pane {
+  display: contents;
+}
+
+:is(.bench-pane, .bench-side, .code-open)[hidden] {
+  display: none;
+}
+
+.app-shell--compact .chat-header {
+  gap: 0;
+  padding: 0.25rem;
+}
+
+.app-shell--compact .chat-icon-btn {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.app-shell--compact .chat-header .chat-publish {
+  min-height: 2.75rem;
+}
+
+.app-shell--compact .chat-page > .scout-bar {
+  position: static;
+}
+
+/* As in every chat on a phone: the words first, what they are sent with under them. */
+@media (max-width: 640px) {
+  .app-shell--compact .chat-composer .model-picker {
+    order: 4;
+    flex: 1 1 0;
+  }
+}
+
+.app-shell--compact .changes-line {
+  font-variant-ligatures: none;
+}
+
+/* One line that scrolls, with every word whole. */
+.app-shell--compact .changes-toolbar {
+  flex: none;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.app-shell--compact .changes-toolbar > * {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* The way to the next file is always there. */
+.app-shell--compact .changes-steps {
+  position: sticky;
+  right: -0.75rem;
+  margin-inline-end: -0.75rem;
+  padding-inline-end: 0.25rem;
+  background: var(--surface);
+  box-shadow: -0.5rem 0 0.5rem -0.25rem var(--surface);
+}
+
+.app-shell--compact .code-tabs {
+  /* With its line. */
+  height: calc(2.75rem + 1px);
+}
+
+.app-shell--compact .code-tree-toggle {
+  width: 2.75rem;
+}
+
+.app-shell--compact .code-tab button {
+  min-width: 2.75rem;
+  font-size: var(--text-sm);
+}
+
+.app-shell--compact .code-tab button + button {
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-inline: -0.75rem 0;
+}
+
+.app-shell--compact .code-tab button + button .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+/* The files or one of them. */
+.app-shell--compact .file-tree {
+  flex: 1;
+  border-right: 0;
+  background: var(--surface);
+}
+
+.app-shell--compact .file-tree > input {
+  height: 2.75rem;
+  padding-inline: 1rem;
+}
+
+.app-shell--compact .tree-row {
+  gap: 0.375rem;
+  min-height: 2.75rem;
+  padding-inline-end: 1rem;
+  font-size: var(--text-base);
+}
+
+.app-shell--compact .tree-row > .icon {
+  width: 0.875rem;
+}
+
+.app-shell--compact .code-status {
+  gap: 0.25rem;
+  min-height: 2.75rem;
+}
+
+.app-shell--compact .code-status button,
+.app-shell--compact .message-quote,
+.app-shell--compact .context-place {
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  font-size: var(--text-sm);
+}
+
+.app-shell--compact .code-status button {
+  padding-inline: 0.5rem;
+}
+
+.app-shell--compact .context-place {
+  margin-block: 0.25rem 0;
+}
+
+.app-shell--compact .code-conflict > button {
+  flex: 1;
+}
+
+.app-shell--compact .code-empty {
+  padding: 1rem;
+}
+
+.app-shell--compact .code-empty h3 {
+  margin-top: 0;
+}
+
+.app-shell--compact .code-empty button {
+  min-height: 2.75rem;
+  font-size: var(--text-sm);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.app-shell--compact .context-body {
+  overscroll-behavior: contain;
+}
+
+.app-shell--compact .context-meta,
+.app-shell--compact .context-place {
+  font-size: var(--text-sm);
+}
+
+/* An iPhone zooms in on text smaller than this while one types in it. */
+@supports (-webkit-touch-callout: none) {
+  .app-shell--compact .code-editor .cm-scroller {
+    font-size: 1rem;
+  }
+}

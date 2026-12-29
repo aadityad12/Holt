@@ -171,6 +171,17 @@ export const RailIcon = () => (
     <path d="M9 4v16" />
   </Icon>
 );
+export const CodeIcon = () => (
+  <Icon>
+    <path d="M8 7l-5 5 5 5M16 7l5 5-5 5" />
+  </Icon>
+);
+export const IssueIcon = () => (
+  <Icon>
+    <circle cx="12" cy="12" r="9" />
+    <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+  </Icon>
+);
 export const FolderIcon = () => (
   <Icon size={14}>
     <path d="M3 6a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" />

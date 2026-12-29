@@ -2,6 +2,7 @@
 import type { InboxItem, ProjectDto, PullDto, SessionDto } from "@holt/shared";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { stubPhone } from "./fixtures/phone.js";
 import { App } from "../src/App.js";
 import { pathsOfBriefing } from "../src/scout/Bench.js";
 import { quoteOf } from "../src/scout/ContextPane.js";
@@ -480,5 +481,58 @@ describe("Scout on a wide screen", () => {
     });
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
     await act(async () => undefined);
+  });
+
+  describe("on a phone", () => {
+    beforeEach(() => void stubPhone());
+    const view = (name: RegExp) =>
+      within(screen.getByRole("group", { name: "View" })).getByRole("button", { name });
+
+    it("has its pages in a bar at the bottom, and the way back to Holt", async () => {
+      open("/picks");
+      expect(await screen.findByRole("button", { name: /^Loader crashes/ })).toBeTruthy();
+      expect(screen.queryByRole("navigation", { name: "Primary" })).toBeNull();
+      expect(screen.getByRole("link", { name: "Back to Holt" }).getAttribute("href")).toBe("/");
+      const go = (name: RegExp) => fireEvent.click(within(rail()).getByRole("link", { name }));
+
+      go(/^Replies/);
+      expect(screen.getByRole("heading", { level: 1, name: "Replies" })).toBeTruthy();
+      expect(await screen.findByRole("link", { name: "Fix the loader" })).toBeTruthy();
+      go(/^Chats/);
+      expect(screen.getByRole("heading", { level: 1, name: "Chats" })).toBeTruthy();
+      fireEvent.click(await screen.findByRole("button", { name: "Pin acme/widget" }));
+      expect(window.localStorage.getItem("holt:scout:pins")).toBe('["acme/widget"]');
+      go(/^New chat/);
+      expect(await screen.findByRole("combobox", { name: "Repository" })).toBeTruthy();
+    });
+
+    it("shows the reply first when one comes from it, and takes it into the chat", async () => {
+      open("/picks/replies");
+      fireEvent.click(await screen.findByRole("link", { name: "Fix the loader" }));
+      expect(await screen.findByText("Please add a test.")).toBeTruthy();
+      expect(view(/^Issue/).ariaPressed).toBe("true");
+      fireEvent.click(screen.getByRole("button", { name: "Ask about this" }));
+      expect(view(/^Chat/).ariaPressed).toBe("true");
+      expect(screen.getByTestId("chat-view").textContent).toContain("> Please add a test.");
+    });
+
+    it("shows the files or one of them, and keeps it while one looks elsewhere", async () => {
+      open(`/work/${chat.id}/chat`);
+      await waitFor(() => view(/^Code/));
+      expect(screen.queryByRole("region", { name: "Code" })).toBeNull();
+      fireEvent.click(view(/^Code/));
+      fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
+      expect(await screen.findByText(/Read only/)).toBeTruthy();
+      const files = () => screen.getByRole("button", { name: "Files" });
+      expect(files().ariaExpanded).toBe("false");
+      fireEvent.click(files());
+      expect(files().ariaExpanded).toBe("true");
+      fireEvent.click(files());
+
+      fireEvent.click(view(/^Chat/));
+      fireEvent.click(view(/^Code/));
+      expect(screen.getByText(/Read only/)).toBeTruthy();
+      expect(files().ariaExpanded).toBe("false");
+    });
   });
 });

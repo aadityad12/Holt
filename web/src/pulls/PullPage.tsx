@@ -335,7 +335,7 @@ function PullView({
         </span>
         {pull.item_key === null ? null : (
           <span className="meta-part">
-            <Link to="/picks/work">Pick {pull.item_key}</Link>
+            <Link to="/picks">Pick {pull.item_key}</Link>
           </span>
         )}
       </p>

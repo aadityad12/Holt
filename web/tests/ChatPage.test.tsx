@@ -116,6 +116,7 @@ function stubServer(opts: { ownerShellEnabled?: boolean; over?: Record<string, u
 }
 
 const never = () => new Promise<never>(() => undefined);
+const noSessions = async () => ({ sessions: [], providers: [], max_sessions: 2 });
 
 afterEach(() => {
   cleanup();
@@ -126,8 +127,17 @@ describe("ChatPage on a phone", () => {
   it("has Publish and the briefing in its menu, and each closes on the back gesture", async () => {
     const { watchers } = stubPhone();
     stubServer({ over: { project: { id: "p1", name: "acme/widget", repo: "acme/widget" } } });
-    render(<App initialEntries={[`/work/${ID}/chat`]} loadStatus={never} loadScout={never} />);
+    render(
+      <App
+        initialEntries={[`/work/${ID}/chat`]}
+        loadStatus={never}
+        loadScout={never}
+        loadSessions={noSessions}
+      />,
+    );
     await screen.findByRole("heading", { name: "Fix empty list crash in loader" });
+    // Not one of Scout's listed chats: it has Holt's own page.
+    await screen.findByRole("navigation", { name: "Primary" });
     expect(screen.queryByRole("button", { name: "Publish…" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Briefing" })).toBeNull();
 
@@ -160,8 +170,17 @@ describe("ChatPage on a phone", () => {
 describe("ChatPage (/work/:id/chat)", () => {
   it("renders slim header with title, GitHub issue link, collapsible briefing, and actions menu without Owner shell when disabled", async () => {
     const server = stubServer({ ownerShellEnabled: false });
-    render(<App initialEntries={[`/work/${ID}/chat`]} loadStatus={never} loadScout={never} />);
+    render(
+      <App
+        initialEntries={[`/work/${ID}/chat`]}
+        loadStatus={never}
+        loadScout={never}
+        loadSessions={noSessions}
+      />,
+    );
 
+    // Not one of Scout's listed chats: it has Holt's own page.
+    await screen.findByRole("navigation", { name: "Primary" });
     // Pick title and GitHub issue link in slim header
     expect(
       await screen.findByRole("heading", { name: "Fix empty list crash in loader" }),

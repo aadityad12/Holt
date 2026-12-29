@@ -1506,23 +1506,6 @@ a.chat-key:hover {
   color: var(--muted);
 }
 
-/* The default for new chats, above the picks. */
-.picks-model-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.25rem 0.5rem;
-  padding: 0.25rem 0.25rem 0.25rem 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-m);
-  background: var(--surface);
-}
-
-.picks-model-bar-label {
-  color: var(--muted);
-  font-size: var(--text-xs);
-}
-
 /* Briefing: a panel beside the conversation, over it on a narrow screen. */
 .chat-briefing {
   flex: none;

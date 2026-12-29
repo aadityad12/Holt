@@ -100,6 +100,7 @@ export function StartBar({
   sessions,
   models,
   initial = "",
+  compact = false,
   onStarted,
   onUnauthorized,
 }: {
@@ -109,6 +110,7 @@ export function StartBar({
   models: ChatModelsResponse | null;
   /** Text to begin with, from a link that led here. */
   initial?: string;
+  compact?: boolean;
   onStarted: () => Promise<void>;
   onUnauthorized: () => void;
 }) {
@@ -238,7 +240,11 @@ export function StartBar({
           aria-controls={`${ids}-list`}
           aria-autocomplete="list"
           aria-activedescendant={shown && chosen >= 0 ? `${ids}-${chosen}` : undefined}
-          placeholder="Choose a pick or a repository, or paste a GitHub link"
+          placeholder={
+            compact
+              ? "Pick, repository or link"
+              : "Choose a pick or a repository, or paste a GitHub link"
+          }
           autoComplete="off"
           autoCapitalize="none"
           spellCheck={false}

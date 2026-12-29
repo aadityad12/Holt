@@ -40,15 +40,18 @@ function ReplyRow({ pull, chat }: { pull: PullDto; chat: SessionDto | undefined 
 export function Replies({
   pulls: { data, failed, refresh },
   sessions,
+  heading: Heading = "h2",
 }: {
   pulls: PullsState;
   sessions: readonly SessionDto[];
+  /** `h1` where they are the page. */
+  heading?: "h1" | "h2";
 }) {
   const open = data?.pulls.filter(({ state }) => state === "open") ?? [];
   return (
     <section className="scout-column" aria-labelledby="replies-heading">
       <div className="scout-column-head">
-        <h2 id="replies-heading">Replies</h2>
+        <Heading id="replies-heading">Replies</Heading>
         <Link to="/picks/sent">All pull requests</Link>
       </div>
       {failed ? <LoadError message="Unable to load your pull requests." onRetry={refresh} /> : null}

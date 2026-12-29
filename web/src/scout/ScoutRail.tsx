@@ -126,25 +126,21 @@ function Repo({
   );
 }
 
-export function ScoutRail({
+/** The chats by repository, and a field that finds one. */
+export function ScoutChats({
   sessions,
   projects,
   pulls,
   titles,
-  closed,
-  onClosed,
 }: {
   /** Null until they are loaded. */
   sessions: readonly SessionDto[] | null;
   projects: readonly ProjectDto[];
   pulls: PullsResponse | null;
   titles: ReadonlyMap<string, string>;
-  closed: boolean;
-  onClosed: (closed: boolean) => void;
 }) {
   const [pins, setPins] = useKept(PINS, parsePins);
   const [query, setQuery] = useState("");
-  const mine = pulls?.pulls.filter(({ state, turn }) => state === "open" && turn === "you").length;
   const groups = useMemo(
     () =>
       groupByRepo({
@@ -167,6 +163,57 @@ export function ScoutRail({
           );
           return chats.length === 0 ? [] : { ...group, chats };
         });
+  return (
+    <>
+      <label className="scout-filter">
+        <SearchIcon />
+        <span className="visually-hidden">Find a chat</span>
+        <input
+          type="search"
+          placeholder="Find a chat"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </label>
+      <div className="scout-repos">
+        {sessions === null ? null : shown.length === 0 ? (
+          <p className="scout-repo-empty">
+            {wanted === ""
+              ? "Chats show up here, by repository, once you start to work on something."
+              : "No chat matches."}
+          </p>
+        ) : (
+          shown.map((group) => (
+            <Repo
+              key={group.repo.toLowerCase()}
+              group={group}
+              filtered={wanted !== ""}
+              onPin={() => setPins(togglePin(pins, group.repo))}
+            />
+          ))
+        )}
+      </div>
+    </>
+  );
+}
+
+export function ScoutRail({
+  sessions,
+  projects,
+  pulls,
+  titles,
+  closed,
+  onClosed,
+}: {
+  /** Null until they are loaded. */
+  sessions: readonly SessionDto[] | null;
+  projects: readonly ProjectDto[];
+  pulls: PullsResponse | null;
+  titles: ReadonlyMap<string, string>;
+  closed: boolean;
+  onClosed: (closed: boolean) => void;
+}) {
+  const mine = pulls?.pulls.filter(({ state, turn }) => state === "open" && turn === "you").length;
   return (
     <nav className="scout-rail" aria-label="OSS Scout" data-closed={closed}>
       <div className="scout-rail-head">
@@ -197,36 +244,7 @@ export function ScoutRail({
         <span className={closed ? "visually-hidden" : undefined}>New chat</span>
       </NavLink>
       {closed ? null : (
-        <>
-          <label className="scout-filter">
-            <SearchIcon />
-            <span className="visually-hidden">Find a chat</span>
-            <input
-              type="search"
-              placeholder="Find a chat"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
-          <div className="scout-repos">
-            {sessions === null ? null : shown.length === 0 ? (
-              <p className="scout-repo-empty">
-                {wanted === ""
-                  ? "Chats show up here, by repository, once you start to work on something."
-                  : "No chat matches."}
-              </p>
-            ) : (
-              shown.map((group) => (
-                <Repo
-                  key={group.repo.toLowerCase()}
-                  group={group}
-                  filtered={wanted !== ""}
-                  onPin={() => setPins(togglePin(pins, group.repo))}
-                />
-              ))
-            )}
-          </div>
-        </>
+        <ScoutChats sessions={sessions} projects={projects} pulls={pulls} titles={titles} />
       )}
     </nav>
   );

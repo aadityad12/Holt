@@ -518,9 +518,10 @@ does not have to ask GitHub without a login.
 
 ### Pull requests you sent
 
-Picks has four tabs. **Find** has the picks to decide on, **Work** the ones being
-worked on, **Sent** your open pull requests and **Merged** the finished ones, with
-those closed without merging. Holt follows the open pull requests in the scout
+Scout's dashboard shows the picks to decide on beside **Replies**, the pull requests
+where something happened. On a phone they are two pages. Replies leads to all your pull
+requests: **Open**, and **Merged** for the finished ones, with those closed without
+merging. Holt follows the open pull requests in the scout
 data, each one Publish opens, and any other one of yours that you add by its link
 (exactly `https://github.com/<owner>/<repo>/pull/<number>`). "Stop following" takes
 one off the list until you add it again. At most 100 open ones are followed.
@@ -1494,7 +1495,8 @@ install the matching `agentctl` before restarting Holt.
 ### Editing files beside a chat
 
 On a wide screen a repository chat shows the clone's files and an editor beside
-the conversation. `GET /api/sessions/:id/files` lists the files Git does not
+the conversation. On a phone they are the **Code** view, from the bar at the
+bottom. `GET /api/sessions/:id/files` lists the files Git does not
 ignore, up to 20,000. `GET /api/sessions/:id/file` reads one text file of up to
 1 MiB and `PUT /api/sessions/:id/file` replaces it. All three require the owner
 session and run `agentctl file-list`, `file-read` and `file-write` as `agent`.

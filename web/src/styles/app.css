@@ -2380,8 +2380,7 @@ button.page-tab {
     font-size: 1rem;
   }
 
-  .picks-page:has(.pick-pane:not([hidden]))
-    :is(.page-title, .feed-notice, .picks-model-bar, .pick-column) {
+  .picks-page:has(.pick-pane:not([hidden])) :is(.page-title, .feed-notice, .pick-column) {
     visibility: hidden;
   }
 

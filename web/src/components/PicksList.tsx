@@ -1,5 +1,4 @@
 import type {
-  ChatModelChoice,
   ChatModelsResponse,
   InboxItem,
   PickAvailability,
@@ -9,7 +8,7 @@ import type {
 } from "@holt/shared";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ApiResponseError,
   checkActionText,
@@ -49,7 +48,6 @@ import {
   unavailableProviderNote,
   waitingForGithubLabel,
   workButtonLabel,
-  type PickGroup,
   type PickGroupId,
 } from "../pick-helpers.js";
 import { OPENED, usePhone, useReturn } from "../phone.js";
@@ -57,7 +55,6 @@ import { refusedAvailability } from "../use-availability.js";
 import { BackIcon } from "./icons.js";
 import { ItemRow } from "./ItemRow.js";
 import { LoadError } from "./LoadError.js";
-import { ModelPicker } from "./ModelPicker.js";
 import { SafeMarkdown } from "./SafeMarkdown.js";
 import { ScoutComposer } from "./ScoutComposer.js";
 import { ScoutNotConnected } from "./ScoutNotConnected.js";
@@ -65,23 +62,13 @@ import { isIdle } from "./session-status.js";
 import { needsOwner } from "./SessionRow.js";
 import { SYNC_NOTES, SyncNotice } from "./SyncNotice.js";
 
-/** Picks still to be decided on, the ones that are being worked on, or both in one list. */
-export type PickStage = "find" | "work" | "all";
-
-export const STAGE_PATHS: Readonly<Record<Exclude<PickStage, "all">, string>> = {
-  find: "/picks",
-  work: "/picks/work",
-};
-
 export interface PicksListProps {
-  stage: PickStage;
   scout: ScoutSummaryResponse;
   pending: readonly PendingActionDto[];
   sessions: SessionsResponse | null;
   sessionsError?: boolean;
-  /** Chat model catalog and default choice for pre-chat selection. */
+  /** What new chats use. */
   chatModels?: ChatModelsResponse | null;
-  onChangeChatPreference?: (choice: ChatModelChoice) => void;
   /** What GitHub says of the issues, by canonical key. */
   availability?: ReadonlyMap<string, PickAvailability>;
   onRefreshPending?: () => Promise<void>;
@@ -155,6 +142,18 @@ function agoLabel(at: string): string {
   return minutes < 1 ? "just now" : `${minutes} min ago`;
 }
 
+/** A key that is too long for its line breaks after the owner, not within the number. */
+function BrokenKey({ value }: { value: string }) {
+  const at = value.indexOf("/") + 1;
+  return (
+    <>
+      {value.slice(0, at)}
+      <wbr />
+      {value.slice(at)}
+    </>
+  );
+}
+
 interface ExpandedState {
   loading: boolean;
   error: string | null;
@@ -181,7 +180,6 @@ function PickCard({
   onActionDone,
   beside,
   targeted = false,
-  showState = false,
 }: {
   item: InboxItem;
   groupId: PickGroupId | "taken";
@@ -212,8 +210,6 @@ function PickCard({
     | undefined;
   /** The address names it, so its row is open. */
   targeted?: boolean;
-  /** Says in the row what the agent does. */
-  showState?: boolean;
 }) {
   const navigate = useNavigate();
   const taskKindId = useId();
@@ -620,8 +616,7 @@ function PickCard({
 
   // A finished draft is there to be sent; anything else to be worked on.
   const submitFirst = beside !== undefined && submitUrl !== null;
-  const mainClass = beside === undefined || submitFirst ? "btn-secondary" : "btn-primary";
-  const mainAction =
+  const mainActionAs = (mainClass: "btn-primary" | "btn-secondary") =>
     activeSession !== undefined ? (
       <Link to={sessionWorkPath(activeSession)} className={mainClass}>
         {activeSession.kind === "chat" ? "Open chat" : "Open work view"}
@@ -666,7 +661,8 @@ function PickCard({
       {part}
     </span>
   ));
-  const firstAction = beside === undefined ? null : mainAction;
+  const firstAction =
+    beside === undefined ? null : mainActionAs(submitFirst ? "btn-secondary" : "btn-primary");
   const BriefingTitle = beside === undefined ? "h4" : "h3";
 
   const body = (
@@ -888,11 +884,11 @@ function PickCard({
         targeted={targeted}
         notice={
           <>
-            {showState && activeSession !== undefined ? flagLine : null}
+            {activeSession !== undefined ? flagLine : null}
             {notice}
           </>
         }
-        action={mainAction}
+        action={mainActionAs("btn-secondary")}
         onOpen={() => setOpened(true)}
       >
         {body}
@@ -913,16 +909,23 @@ function PickCard({
           {headline}
         </button>
       </h3>
-      <p className="item-row-meta">
-        {[snoozed, ...facts, item.key !== "" ? item.key : repo]
-          .filter((part) => part !== undefined)
-          .map((part, index) => (
-            <span key={index} className="meta-part">
-              {part}
-            </span>
-          ))}
-      </p>
+      <div className="pick-item-line">
+        <p className="item-row-meta">
+          {[snoozed, ...facts, item.key !== "" ? <BrokenKey value={item.key} /> : repo]
+            .filter((part) => part !== undefined)
+            .map((part, index) => (
+              <span key={index} className="meta-part">
+                {part}
+              </span>
+            ))}
+        </p>
+        {mainActionAs("btn-secondary")}
+      </div>
       {flagLine}
+      {/* It was started from here, and could not be. */}
+      {!selected && (refused !== null || actionError !== null) ? (
+        <div className="pick-item-notice">{notice}</div>
+      ) : null}
       {opened && beside.pane !== null
         ? createPortal(
             <section className="pick-detail" aria-labelledby={titleId} hidden={!selected}>
@@ -949,14 +952,12 @@ function PickCard({
 }
 
 export function PicksList({
-  stage,
   scout,
   pending,
   sessions,
   sessionsError = false,
   chatModels = null,
   availability = NOTHING_KNOWN,
-  onChangeChatPreference,
   onRefreshPending,
   onRefreshScout,
   onRefreshSessions,
@@ -973,27 +974,9 @@ export function PicksList({
   const backToList = useReturn({ hash: "" });
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const hasData = scout.generated_at !== null;
-  const known = sessions?.sessions;
-  const stages = useMemo(() => {
-    const all = collectPickGroups(scout.inbox);
-    const inWork = (group: PickGroup, item: InboxItem): boolean =>
-      group.id === "pairing" ||
-      (known !== undefined && activeSessionForKey(item.key, item.slug, known) !== undefined);
-    const only = (work: boolean) =>
-      all
-        .map((group) => ({
-          ...group,
-          items: group.items.filter((item) => inWork(group, item) === work),
-        }))
-        .filter((group) => group.items.length > 0);
-    return { find: only(false), work: only(true), all };
-  }, [scout.inbox, known]);
   const { groups, taken } = useMemo(
-    () =>
-      stage === "work"
-        ? { groups: stages.work, taken: [] }
-        : splitTaken(stages[stage], availability),
-    [stage, stages, availability],
+    () => splitTaken(collectPickGroups(scout.inbox), availability),
+    [scout.inbox, availability],
   );
   const sections = [
     ...groups,
@@ -1006,12 +989,6 @@ export function PicksList({
   const ids = sections.flatMap((section) => section.items.map(pickId));
   const named = (id: string): boolean => id !== "" && hash === `#${encodeURIComponent(id)}`;
   const chosen = ids.find(named);
-  // A pick that moved on since its address was kept is found on the other list.
-  const other = stage === "find" ? "work" : "find";
-  const moved =
-    stage !== "all" &&
-    !ids.some(named) &&
-    stages[other].some(({ items }) => items.map(pickId).some(named));
   useEffect(() => {
     if (pane !== null) pane.scrollTop = 0;
   }, [pane, chosen]);
@@ -1022,28 +999,13 @@ export function PicksList({
     await Promise.all([onRefreshPending?.(), onRefreshScout?.(), onRefreshSessions?.()]);
   }, [onRefreshPending, onRefreshScout, onRefreshSessions]);
 
-  const firstChatProvider = chatModels?.providers[0];
-  const defaultChatChoice: ChatModelChoice | null =
-    firstChatProvider === undefined
-      ? null
-      : (chatModels?.last_choice ?? {
-          provider: firstChatProvider.provider,
-          model: firstChatProvider.default_model,
-          effort: firstChatProvider.default_effort,
-        });
-
-  if (moved) return <Navigate replace to={`${STAGE_PATHS[other]}${hash}`} />;
-
   if (scout.not_connected !== undefined && sections.length === 0) {
     return <ScoutNotConnected {...scout.not_connected} />;
   }
 
   if (sections.length === 0) {
-    let emptyTitle = stage === "work" ? "Nothing in the works" : "No picks right now";
-    let emptyLead =
-      stage === "work"
-        ? "A pick moves here once you start to work on it."
-        : "Issues that Scout finds for you show up here.";
+    let emptyTitle = "No picks right now";
+    let emptyLead = "Issues that Scout finds for you show up here.";
     if (!hasData) {
       if (scout.sync.last_error !== null) {
         emptyTitle = "Scout sync failed";
@@ -1097,8 +1059,7 @@ export function PicksList({
               {...(onSkip !== undefined ? { onSkip } : {})}
               {...(onStartWork !== undefined ? { onStartWork } : {})}
               onActionDone={afterAction}
-              targeted={stage === "all" && named(pickId(item))}
-              showState={stage === "all"}
+              targeted={named(pickId(item))}
               beside={
                 phone
                   ? {
@@ -1124,21 +1085,6 @@ export function PicksList({
       ) : (
         <SyncNotice sync={scout.sync} hasData={hasData} />
       )}
-      {stage !== "all" &&
-      chatModels !== null &&
-      chatModels.providers.length > 0 &&
-      defaultChatChoice !== null &&
-      onChangeChatPreference !== undefined ? (
-        <div className="picks-model-bar" role="group" aria-label="Default chat model">
-          <span className="picks-model-bar-label">New chats use</span>
-          <ModelPicker
-            providers={chatModels.providers}
-            choice={defaultChatChoice}
-            placement="down"
-            onSelect={onChangeChatPreference}
-          />
-        </div>
-      ) : null}
       {phone ? (
         <div>
           <div className="pick-column">{list}</div>

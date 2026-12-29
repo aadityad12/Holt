@@ -150,7 +150,8 @@ describe("App shell layout, routing, and styles", () => {
     expect(screen.getByRole("heading", { name: "Picks" })).toBeTruthy();
     expect(loadSpy).toHaveBeenCalledTimes(1);
 
-    // Picks has a tab of that name too; the page of all sessions is in the main navigation.
+    // Scout has its own navigation, and a way back to Holt's.
+    fireEvent.click(screen.getByRole("link", { name: "Back to Holt" }));
     fireEvent.click(document.querySelector(".nav-item[href='/work']")!);
     expect(screen.getByRole("heading", { name: "Work" })).toBeTruthy();
     expect(loadSpy).toHaveBeenCalledTimes(1);
@@ -390,6 +391,7 @@ describe("App shell layout, routing, and styles", () => {
     expect(screen.queryByText("Couldn't refresh activity feed.")).toBeNull();
 
     fireEvent.click(screen.getByRole("link", { name: "Picks" }));
+    fireEvent.click(screen.getByRole("link", { name: "Back to Holt" }));
     fireEvent.click(screen.getByRole("button", { name: "More" }));
     fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
     await waitFor(() => {

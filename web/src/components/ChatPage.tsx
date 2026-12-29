@@ -33,11 +33,13 @@ import { ChangesPanel, useChanges } from "../changes/Changes.js";
 import { githubIssueUrl, itemHeadline } from "../pick-helpers.js";
 import { pullPath } from "../pulls/use-pulls.js";
 import { projectPagePath } from "../use-projects.js";
+import { BenchBar } from "../scout/BenchBar.js";
 import { parseLayout, togglePane, useKept, type Pane } from "../scout/layout.js";
+import { CHATS_PATH } from "../scout/ScoutBar.js";
 import { Splitter } from "../scout/Splitter.js";
 import { ChatView, type ChatLiveState } from "./ChatView.js";
 import { CleanupConfirm } from "./CleanupConfirm.js";
-import { BackIcon, BriefingIcon, CrossIcon, MoreIcon } from "./icons.js";
+import { BackIcon, BriefingIcon, CrossIcon, MoreIcon, RailIcon } from "./icons.js";
 import { PublishSheet } from "./PublishSheet.js";
 import { RunningWorkHeader } from "./RunningWork.js";
 import { OPENED, useBackCloses, usePhone } from "../phone.js";
@@ -76,6 +78,8 @@ export interface ChatPageProps {
   /** Shows the code and the issue beside the conversation. `waiting`: only keeps their place,
    * until it is known whether the chat is one of Scout's. */
   workspace?: boolean | "waiting";
+  /** Shows one of the three at a time, chosen from a bar at the bottom. */
+  compact?: boolean;
   /** The pull request to show there: the one above, or the one its pick led to. */
   relatedPull?: PullDto | undefined;
 }
@@ -180,6 +184,7 @@ export function ChatPage({
   ownerShellEnabled: ownerShellProp,
   pull,
   workspace: workspaceProp = false,
+  compact = false,
   relatedPull,
 }: ChatPageProps) {
   const navigate = useNavigate();
@@ -208,6 +213,15 @@ export function ChatPage({
   const [askedFor] = useState(() =>
     (navState as { context?: unknown } | null)?.context === "pull" ? ("pull" as const) : null,
   );
+  /** What a narrow screen shows. */
+  const [pane, setPane] = useState<Pane>(() => (askedFor === null ? "chat" : "issue"));
+  const narrow = bench && compact;
+  // The code is only loaded once it is asked for.
+  const [benchMounted, setBenchMounted] = useState(false);
+  useEffect(() => {
+    // Also when a wide window that showed it becomes narrow.
+    if (pane !== "chat" || (bench && !compact)) setBenchMounted(true);
+  }, [pane, bench, compact]);
   const [changesMounted, setChangesMounted] = useState(changes.open);
   useEffect(() => {
     if (changes.open) setChangesMounted(true);
@@ -215,6 +229,10 @@ export function ChatPage({
   // A link to the reply or to the changes shows them, also where their pane was hidden.
   useEffect(() => {
     if (!workspace) return;
+    if (compact) {
+      if (changes.open) setPane("code");
+      return;
+    }
     const code = layout.panes.code || changes.open;
     const issue = layout.panes.issue || askedFor !== null;
     if (code !== layout.panes.code || issue !== layout.panes.issue) {
@@ -358,6 +376,7 @@ export function ChatPage({
   useEscape(briefingOpen && !menuOpen && sheet === null, () => {
     if (!window.matchMedia?.(BRIEFING_BESIDE).matches) setBriefingOpen(false);
   });
+  useBackCloses(narrow && pane !== "chat" && !menuOpen && sheet === null, () => setPane("chat"));
   useBackCloses(briefingOpen && !changes.open && !bench, () => setBriefingOpen(false));
 
   /** Runs one button's request; a failure is shown where `show` says. */
@@ -447,19 +466,27 @@ export function ChatPage({
 
   const quote = (snippet: string) => {
     setQuotedDraft((prev) => ({ id: (prev?.id ?? 0) + 1, text: snippet }));
-    if (phone && changes.open) navigate(changes.to);
-    if (bench && !layout.panes.chat) {
+    if (phone && changes.open && !bench) navigate(changes.to);
+    if (narrow) setPane("chat");
+    else if (bench && !layout.panes.chat) {
       setLayout({ ...layout, panes: { ...layout.panes, chat: true } });
     }
   };
-  const beside = bench && (layout.panes.code || layout.panes.issue);
-  const chatShown = !bench || layout.panes.chat;
+  const beside = narrow
+    ? benchMounted || pane !== "chat"
+    : bench && (layout.panes.code || layout.panes.issue);
+  const chatShown = narrow ? pane === "chat" : !bench || layout.panes.chat;
+  const replied = (relatedPull ?? pull)?.state === "open" && (relatedPull ?? pull)?.turn === "you";
 
   const page = (
     <div className="chat-page">
       <header className="chat-header">
-        {workspace ? null : (
-          <Link to="/work" className="chat-icon-btn" aria-label="Back to work">
+        {workspace && !compact ? null : (
+          <Link
+            to={workspace ? "/picks" : "/work"}
+            className="chat-icon-btn"
+            aria-label={workspace ? "Back to picks" : "Back to work"}
+          >
             <BackIcon />
           </Link>
         )}
@@ -485,7 +512,8 @@ export function ChatPage({
                 <span>{session.project.name}</span>
               </Link>
             )}
-            {pull === undefined ? null : (
+            {/* On a narrow screen it is one of the views. */}
+            {pull === undefined || narrow ? null : (
               <Link to={pullPath(pull)} className="chat-key">
                 <span>Pull request #{pull.number}</span>
               </Link>
@@ -513,7 +541,12 @@ export function ChatPage({
             )}
           </p>
         </div>
-        {bench ? (
+        {narrow ? (
+          <Link to={CHATS_PATH} className="chat-icon-btn" aria-label="Other chats">
+            <RailIcon />
+          </Link>
+        ) : null}
+        {bench && !narrow ? (
           <div className="bench-panes" role="group" aria-label="Shown panes">
             {PANES.map(({ id, label }) => (
               <button
@@ -599,7 +632,7 @@ export function ChatPage({
                     Publish…
                   </button>
                 ) : null}
-                {phone && itemKey !== null ? (
+                {phone && itemKey !== null && !bench ? (
                   <button
                     type="button"
                     role="menuitem"
@@ -616,7 +649,7 @@ export function ChatPage({
                   <Link
                     role="menuitem"
                     className="chat-menu-item"
-                    to={`/new?project=${session.project.id}`}
+                    to={`${bench ? "/picks/new" : "/new"}?project=${session.project.id}`}
                   >
                     New chat in this project
                   </Link>
@@ -869,7 +902,7 @@ export function ChatPage({
       <div
         className={beside ? "chat-body chat-body--bench" : "chat-body"}
         style={
-          beside && chatShown
+          beside && chatShown && !narrow
             ? {
                 gridTemplateColumns: `minmax(0, ${layout.chatShare}fr) 1px minmax(0, ${1 - layout.chatShare}fr)`,
               }
@@ -905,7 +938,7 @@ export function ChatPage({
             onUnauthorized={onUnauthorized}
           />
         </div>
-        {beside && chatShown ? (
+        {beside && chatShown && !narrow ? (
           <Splitter
             label="Width of the chat"
             across
@@ -925,6 +958,7 @@ export function ChatPage({
               changes={changes}
               working={working}
               layout={layout}
+              {...(narrow ? { view: pane, onView: setPane } : {})}
               onLayout={setLayout}
               onQuote={quote}
               onUnauthorized={onUnauthorized}
@@ -950,6 +984,18 @@ export function ChatPage({
           </>
         ) : null}
       </div>
+
+      {workspace && compact ? (
+        <BenchBar
+          view={pane}
+          // Before it is known whose chat it is, the bar only keeps its place.
+          empty={workspaceProp === "waiting"}
+          changed={changes.files?.length ?? 0}
+          asks={kind === "warn" && liveState.agent === "waiting"}
+          replied={replied}
+          onView={setPane}
+        />
+      ) : null}
 
       {canPublish && session !== null && sheet === "publish" ? (
         <Modal title="Publish" size="publish" onClose={() => setSheet(null)}>
