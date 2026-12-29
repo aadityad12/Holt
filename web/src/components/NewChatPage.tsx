@@ -26,16 +26,12 @@ import { isSendKey } from "../chat/send-key.js";
 import { ModelPicker } from "./ModelPicker.js";
 import { PermissionPicker } from "./PermissionPicker.js";
 import { ProjectChoice } from "./ProjectChoice.js";
-import { readDraft, writeDraft, type NewChatDraft } from "../new-chat-draft.js";
+import { readDraft, writeDraft } from "../new-chat-draft.js";
 import { useMediaQuery } from "../use-media-query.js";
 import { useProjects } from "../use-projects.js";
 import { LoadError } from "./LoadError.js";
 
 const LAST_PROJECT = "holt-last-project";
-const FIRST_TASK =
-  "Turn these sample notes into a short handoff with next steps. Use only the notes below.\n\n" +
-  "The dashboard is ready for review. The figures need checking on Thursday. " +
-  "The rollout checklist still needs an owner.";
 
 function lastProject(): string | null {
   try {
@@ -104,14 +100,7 @@ export function NewChatPage({
   const [prefill] = useState(() =>
     typeof navState?.prefillMessage === "string" ? navState.prefillMessage : null,
   );
-  const [draft, setDraft] = useState(() =>
-    prefill === null ? readDraft() : { text: prefill, readOnly: false },
-  );
-  const { text: message } = draft;
-  const updateDraft = (next: NewChatDraft) => {
-    setDraft(next);
-    if (prefill === null) writeDraft(next);
-  };
+  const [message, setMessage] = useState(() => prefill ?? readDraft());
   const [selected, setSelected] = useState<ChatModelChoice | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -146,11 +135,7 @@ export function NewChatPage({
         ? limitPermission("full", { mode: project.chat_mode ?? "own" })
         : (project.default_permission ?? "read");
   const permission =
-    chosenLevel !== undefined && chosenLevel.in === project?.id
-      ? chosenLevel.level
-      : draft.readOnly
-        ? "read"
-        : startsAt;
+    chosenLevel !== undefined && chosenLevel.in === project?.id ? chosenLevel.level : startsAt;
   const mode = project === undefined ? "draft" : project.chat_mode;
   const fullProblem =
     mode == null
@@ -185,7 +170,7 @@ export function NewChatPage({
       (value) => {
         if (abort.signal.aborted) return;
         setFetched({ over: catalog, value });
-        if (modelsAttempt > 0) onCatalogRefresh?.(value);
+        onCatalogRefresh?.(value);
         if (catalog !== null || onCatalogRefresh) setModelsAttempt(0);
         setChecking(false);
       },
@@ -233,19 +218,6 @@ export function NewChatPage({
     permission === "full" &&
     fullProblem === undefined &&
     (projects !== null || projectsFailed);
-  const offerFirstTask =
-    projects?.length === 0 &&
-    !projectsFailed &&
-    !sessions.some(({ kind }) => kind === "chat") &&
-    choice != null &&
-    !busy &&
-    !adding &&
-    !search.has("project") &&
-    prefill === null &&
-    pull === null &&
-    inboxItemId.current === undefined &&
-    message === "" &&
-    attachments.items.length === 0;
   const retryModels = () => {
     setModelsError("");
     setChecking(true);
@@ -331,12 +303,7 @@ export function NewChatPage({
                 ).catch(() => undefined);
               }
               // Unless another message was begun meanwhile, on this page opened again.
-              if (prefill === null) {
-                const stored = readDraft();
-                if (stored.text === message && stored.readOnly === draft.readOnly) {
-                  writeDraft({ text: "", readOnly: false });
-                }
-              }
+              if (prefill === null && readDraft() === message) writeDraft("");
               void onStarted();
               navigate(sessionWorkPath(session));
             } catch (failure: unknown) {
@@ -396,13 +363,13 @@ export function NewChatPage({
             ref={input}
             className="chat-input"
             placeholder="Ask a question or describe some work"
-            rows={draft.readOnly ? 5 : 3}
+            rows={3}
             aria-describedby={touch ? undefined : "new-chat-keys"}
             value={message}
             readOnly={busy}
             onChange={(event) => {
-              const text = event.target.value;
-              updateDraft({ text, readOnly: draft.readOnly });
+              setMessage(event.target.value);
+              if (prefill === null) writeDraft(event.target.value);
             }}
             onKeyDown={(event) => {
               if (!isSendKey(event)) return;
@@ -457,24 +424,6 @@ export function NewChatPage({
             Enter to send · Shift+Enter for a new line
           </p>
         )}
-        {draft.readOnly && choice != null && !adding && permission === "read" ? (
-          <p className="field-hint">Check that the model is from the provider you signed in to.</p>
-        ) : null}
-        {offerFirstTask ? (
-          <div className="chat-starters">
-            <button
-              className="chat-starter"
-              type="button"
-              onClick={() => {
-                setChosenLevel(undefined);
-                updateDraft({ text: FIRST_TASK, readOnly: true });
-                input.current?.focus();
-              }}
-            >
-              Try a read-only task
-            </button>
-          </div>
-        ) : null}
         {project?.repo != null && startsAt === "read" && permission === "read" ? (
           <p className="field-hint">
             {project.repo} is not known to be your own repository, so its chats start at Read only.
