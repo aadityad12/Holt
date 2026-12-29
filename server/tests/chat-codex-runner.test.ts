@@ -376,7 +376,7 @@ describe("the codex driver", () => {
     });
   });
 
-  it.each(["draft", "pair"])("does a day of open source work in a %s chat", async (mode) => {
+  describe.each(["draft", "pair"])("open source work in a %s chat", (mode) => {
     const commandsOf = (list: typeof ORDINARY_WORK) =>
       list.map(({ command }) => command.replaceAll("{folder}", process.cwd()));
     /** What the owner is asked when Codex asks Holt about each command. They say no. */
@@ -398,18 +398,24 @@ describe("the codex driver", () => {
     /** As the card shows them: without the shell around them where that is exact. */
     const shown = (list: typeof ORDINARY_WORK) => commandsOf(list).map(readable);
 
-    expect(commands(await asked(ORDINARY_WORK, "full"))).toEqual([]);
-    expect(commands(await asked(ORDINARY_WORK, "edit"))).toEqual(
-      shown(ORDINARY_WORK.filter((entry) => entry.edit !== true)),
-    );
-    for (const level of ["edit", "full"]) {
+    it("runs ordinary commands without asking at Full access", async () => {
+      expect(commands(await asked(ORDINARY_WORK, "full"))).toEqual([]);
+    });
+
+    it("asks for ordinary commands outside Can edit", async () => {
+      expect(commands(await asked(ORDINARY_WORK, "edit"))).toEqual(
+        shown(ORDINARY_WORK.filter((entry) => entry.edit !== true)),
+      );
+    });
+
+    it.each(["edit", "full"])("leaves owner decisions to the owner at %s", async (level) => {
       const requests = await asked(OWNERS_TO_DECIDE, level);
       expect(requests.filter((event) => "full_runs" in event)).toEqual([]);
       // The test guard refuses a plain push before the owner is asked.
       expect(commands(requests)).toEqual(
         shown(OWNERS_TO_DECIDE).filter((command) => !command.includes("git push")),
       );
-    }
+    });
   });
 
   it("gives a pair chat Full access, and says when taking it back waits for the next reply", async () => {
