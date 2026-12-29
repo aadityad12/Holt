@@ -36,6 +36,7 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { Link } from "react-router-dom";
 import {
   ApiResponseError,
   postChatMessage,
@@ -426,6 +427,12 @@ const EventRow = memo(function EventRow({
             ) : (
               <>
                 <code className="work-ended-cmd">{workEnded.command}</code> {workEnded.rest}
+              </>
+            )}
+            {event.session_id !== undefined && (
+              <>
+                {" "}
+                <Link to={`/work/${event.session_id}/chat`}>Open its chat</Link>
               </>
             )}
           </span>

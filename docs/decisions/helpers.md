@@ -1,6 +1,7 @@
 # Helpers: an agent hands a task to another model
 
-Status: in progress for 0.2.x. The engine comes first and the interface after it.
+Status: the engine is built, for 0.2.x. The interface comes after it: for now a line in the chat
+leads to each helper.
 
 ## What it is
 
@@ -22,7 +23,8 @@ What differs from a chat the owner starts:
 - It works in the folder of its parent, and only while its parent waits for it.
 - It ends when its task is done. It is not continued.
 - It cannot start helpers.
-- It is not in the lists of chats. Its parent leads to it.
+- It is in the lists of chats only while it works. Its parent leads to it at any time.
+- It is cleaned up with its parent, never alone.
 
 ## How the agent asks
 
@@ -35,7 +37,7 @@ One tool, `delegate`:
 
 The call waits. Nothing has to wake the parent later, Stop ends the helpers too, and a restart
 leaves no helper without a parent. Claude Code 2.1.358 was seen to hold a call open for 150
-seconds and go on normally.
+seconds and go on normally, also in a Read only chat.
 
 ## How it reaches Holt
 
@@ -44,14 +46,15 @@ from what the agent says. No listener, route or credential is added for `agent`.
 
 The tools are Holt's to define, so a new one needs no new runner:
 
-| Line | Direction | Fields |
-| --- | --- | --- |
-| startup config | to the runner | `tools`: list of `{name, description, inputSchema}`, optional |
-| `holt_tool` | from the runner | `id`, `name`, `input` |
-| `holt_tool_result` | to the runner | `id`, `text`, `ok` |
+| Line               | Direction       | Fields                                                        |
+| ------------------ | --------------- | ------------------------------------------------------------- |
+| startup config     | to the runner   | `tools`: list of `{name, description, inputSchema}`, optional |
+| `holt_tool`        | from the runner | `id`, `name`, `input`                                         |
+| `holt_tool_result` | to the runner   | `id`, `text`, `ok`                                            |
 
 Claude Code gets them as an MCP server named `holt` that the runner answers itself, Codex as
-dynamic tools of its thread. A runner that is older ignores `tools`, and its chats work as before.
+dynamic tools of its thread. Codex takes tools as a thread begins, so a Codex conversation from
+before this has none; one with Claude has them once it is continued. A runner that is older ignores `tools`, and its chats work as before.
 
 ## What holds it
 
@@ -65,7 +68,16 @@ dynamic tools of its thread. A runner that is older ignores `tools`, and its cha
   owner's, and never an approval. A request for approval goes to the owner, from the helper's chat.
 - **It ends with the call.** When the parent's turn ends, is stopped or its runner is gone, its
   helpers are stopped. One that is paused (quota, time or an unanswered approval) is stopped too,
-  and the parent is told why.
+  and the parent is told why. A restart of Holt ends helpers too.
+
+`helpers = false` under `[sessions]` turns all of it off.
+
+## What it does not do well
+
+- **Usage of a Claude helper in the folder of a Claude parent** is counted once and in full, but may
+  be shown under the parent.
+- **A chat's own session limit.** With the default of three sessions, one chat has room for two
+  helpers. The agent is told so, and the owner can raise `max_sessions`.
 
 ## Not in this step
 
