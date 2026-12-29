@@ -26,6 +26,7 @@
     "pdfkit": "^0.21.0",
     "pino": "^10.4.0",
     "smol-toml": "^1.9.1",
+    "transcribe-cpp": "0.6.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

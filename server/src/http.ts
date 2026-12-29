@@ -15,7 +15,7 @@ import { registerApplierApi } from "./applier/routes.js";
 import { registerArenaApi, type ArenaServices } from "./arena/routes.js";
 import { registerInboxApi } from "./inbox/routes.js";
 import type { InboxService } from "./inbox/service.js";
-import { CHAT_MAX_FRAME_BYTES } from "@holt/shared";
+import { CHAT_MAX_FRAME_BYTES, DICTATION_MAX_FRAME_BYTES } from "@holt/shared";
 import type { Logger } from "pino";
 import type { AuditFn } from "./audit.js";
 import { registerAuditApi, registerAuditPage } from "./audit-routes.js";
@@ -42,6 +42,11 @@ import {
   type ActionServices,
   type RunAgainServices,
 } from "./dispatch/routes.js";
+import {
+  registerDictationApi,
+  registerDictationRoute,
+  type DictationServices,
+} from "./dictation/routes.js";
 import type { IdentityCheck } from "./identity/identity.js";
 import {
   countActiveSessionRows,
@@ -134,6 +139,8 @@ export interface AppDependencies {
   terminal?: TerminalServices;
   /** The chat of the agent sessions. Without it, no /ws/chat route. */
   chat?: ChatServices;
+  /** Dictation. Without it, no /api/dictation and no /ws/dictation route. */
+  dictation?: DictationServices;
   /** Prometheus metrics registry and route options. */
   metrics?: MetricsServices;
   /** The owner shell. Without it, no owner-shell route; when turned off, its routes answer 404. */
@@ -506,6 +513,9 @@ export function buildApp(deps: AppDependencies): HoltApp {
           ...(signIn === undefined ? {} : { publicOrigin: signIn.publicOrigin }),
         });
       }
+      if (deps.dictation !== undefined) {
+        registerDictationApi(api, deps.dictation);
+      }
       if (deps.approvals !== undefined) {
         registerApprovalApi(api, {
           ...deps.approvals,
@@ -554,9 +564,15 @@ export function buildApp(deps: AppDependencies): HoltApp {
     },
     { prefix: "/api" },
   );
-  if (deps.terminal !== undefined || ownerShell !== undefined || deps.chat !== undefined) {
+  if (
+    deps.terminal !== undefined ||
+    ownerShell !== undefined ||
+    deps.chat !== undefined ||
+    deps.dictation !== undefined
+  ) {
     const terminal = deps.terminal;
     const chat = deps.chat;
+    const dictation = deps.dictation;
     const closeTerminals = (): void => {
       terminal?.hub.closeAll();
       ownerShell?.hub.closeAll();
@@ -582,6 +598,7 @@ export function buildApp(deps: AppDependencies): HoltApp {
             maxPayload: Math.max(
               TERMINAL_MAX_PAYLOAD,
               chat === undefined ? 0 : CHAT_MAX_FRAME_BYTES,
+              dictation === undefined ? 0 : DICTATION_MAX_FRAME_BYTES,
             ),
             perMessageDeflate: false,
           },
@@ -607,6 +624,19 @@ export function buildApp(deps: AppDependencies): HoltApp {
         }
         if (chat !== undefined) {
           registerChatRoute(sockets, { ...chat, connections });
+        }
+        if (dictation !== undefined) {
+          registerDictationRoute(sockets, {
+            ...(defaultMetrics === undefined
+              ? {}
+              : {
+                  onText: (seconds: number) => {
+                    defaultMetrics.recordDictation(seconds);
+                  },
+                }),
+            ...dictation,
+            connections,
+          });
         }
         if (ownerShell !== undefined && ownerShellGate !== undefined) {
           registerOwnerShellRoute(sockets, {

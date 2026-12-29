@@ -28,6 +28,7 @@ import { OWNER_LOGIN, startFakeLocalApi, whoisBody, type FakeLocalApi } from "..
 import { createLogCapture, makeConfig, makeTempDir } from "../helpers.js";
 import { fakeClones, FakeSessionRunner, writeBriefing } from "../session-helpers.js";
 import { FakePtyFactory } from "../terminal-helpers.js";
+import { createSpeechClient } from "../../src/dictation/speech-client.js";
 import { FakeChatLauncher } from "../chat-helpers.js";
 import { FakeLatexCompiler } from "../latex-helpers.js";
 import { PublicFetchError, type PublicFetch } from "../../src/public-fetch.js";
@@ -253,6 +254,7 @@ export async function startFullApp(options: FullAppOptions = {}): Promise<FullAp
     sessionRunner: runner,
     chatLauncher: chat,
     latexCompiler: latex,
+    speechClient: createSpeechClient({ socketPath: join(root, "speech.sock") }),
     publicFetch,
     ...(options.priceCatalog === undefined ? {} : { priceCatalog: options.priceCatalog }),
     ...(options.approvalTimeoutMs === undefined

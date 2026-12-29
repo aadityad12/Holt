@@ -49,6 +49,7 @@ const ROUTES = [
   "GET /api/audit",
   "GET /api/chat/attachments/:id",
   "GET /api/chat/models",
+  "GET /api/dictation",
   "GET /api/evaluations",
   "GET /api/evaluations.csv",
   "GET /api/evaluations/experiments",
@@ -91,6 +92,7 @@ const ROUTES = [
   "GET /pair",
   "GET /pair.js",
   "GET /ws/chat/:sessionId",
+  "GET /ws/dictation",
   "GET /ws/owner-shell",
   "GET /ws/terminal/:sessionId",
   "DELETE /api/applier/applications/:id",
@@ -518,6 +520,7 @@ describe("WebSocket upgrades", () => {
     const sockets = app.routes.filter((route) => route.method === "GET" && isSocket(route.url));
     expect(sockets.map((route) => route.url).sort()).toEqual([
       "/ws/chat/:sessionId",
+      "/ws/dictation",
       "/ws/owner-shell",
       "/ws/terminal/:sessionId",
     ]);

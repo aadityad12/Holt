@@ -46,6 +46,7 @@ export interface HoltMetrics {
   recordStartToFirstOutput(observation: StartToFirstOutputObservation): void;
   recordReconnectReplay(durationSeconds: number): void;
   recordInputToEcho(durationSeconds: number): void;
+  recordDictation(durationSeconds: number): void;
   recordDispatch(action: string, result: AuditResult): void;
   recordUsageIngest(summary: UsageIngestSummary): void;
   recordLimitAlert(provider: LimitProvider, window: LimitWindow): void;
@@ -128,6 +129,12 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
     buckets: [
       0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5,
     ],
+  });
+
+  const dictationStopToText = registry.histogram({
+    name: "holt_dictation_stop_to_text_seconds",
+    help: "Server-side time from the end of a recording to its text.",
+    buckets: [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 5, 10, 30, 60],
   });
 
   registry.gauge({
@@ -334,6 +341,9 @@ export function createHoltMetrics(sources: HoltMetricsSources): HoltMetrics {
     },
     recordInputToEcho(durationSeconds) {
       inputToEcho.observe(durationSeconds);
+    },
+    recordDictation(durationSeconds) {
+      dictationStopToText.observe(durationSeconds);
     },
     recordDispatch(action, result) {
       const safeAction = VALID_ACTIONS.has(action) ? action : "unknown";

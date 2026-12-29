@@ -321,3 +321,19 @@ export * from "./latex.js";
 
 export * from "./changes.js";
 export * from "./files.js";
+export {
+  DICTATION_BYTES_PER_SECOND,
+  DICTATION_ERRORS,
+  DICTATION_MAX_BYTES,
+  DICTATION_MAX_FRAME_BYTES,
+  DICTATION_MAX_SECONDS,
+  DICTATION_PATH,
+  DICTATION_SAMPLE_RATE,
+  dictationClientMessageSchema,
+  dictationServerMessageSchema,
+  dictationStatusSchema,
+  type DictationClientMessage,
+  type DictationError,
+  type DictationServerMessage,
+  type DictationStatus,
+} from "./dictation.js";

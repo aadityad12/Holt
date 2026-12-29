@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { DestinationStream } from "pino";
 import { Applier } from "./applier/applier.js";
+import { createSpeechClient, type SpeechClient } from "./dictation/speech-client.js";
 import { createLatexCompiler, type LatexCompiler } from "./applier/latex/compiler.js";
 import { ArenaService } from "./arena/match.js";
 import { InboxService } from "./inbox/service.js";
@@ -197,6 +198,8 @@ export interface StartOptions {
   chatWork?: { spawn?: WorkSpawn; stop?: WorkStopFn; retryMs?: number };
   /** Compiles LaTeX. Defaults to the socket of holt-latex.socket; tests inject one. */
   latexCompiler?: LatexCompiler;
+  /** Turns speech into text. Defaults to the socket of holt-dictation.socket; tests inject one. */
+  speechClient?: SpeechClient;
   /** Reads a page on the web for a link the owner added. Tests inject one. */
   publicFetch?: PublicFetch;
   /** Replaces the wait for an answer to a request for approval, in milliseconds. Tests only. */
@@ -997,6 +1000,12 @@ export async function startServer(
         runningExperiments: () => listRunningExperiments(usageDb),
       },
       chat: { service: chat },
+      dictation: {
+        speech: options.speechClient ?? createSpeechClient(),
+        onText: (seconds) => {
+          metrics.recordDictation(seconds);
+        },
+      },
       approvals: { service: approvals, sessionExists: (id) => sessions.get(id) !== undefined },
       terminal: {
         hub: terminals,
