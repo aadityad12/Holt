@@ -50,10 +50,18 @@ export function enforcedPolicies(current: unknown): string[] {
   return [...new Set([CONTENT_SECURITY_POLICY, ...routeSet])];
 }
 
-/**
- * Sets the response headers. `api` is true for a request under /api/, which
- * also gets `Cache-Control: no-store`. Safe to call more than once.
- */
+const publicImages = new WeakSet<ServerResponse>();
+
+/** Only a checked public image may stay in the browser cache. */
+export function cachePublicImage(reply: FastifyReply): void {
+  publicImages.add(reply.raw);
+}
+
+function apiCacheControl(res: ServerResponse, status: unknown): string {
+  return status === 200 && publicImages.has(res) ? "private, max-age=86400" : "no-store";
+}
+
+/** Sets the response headers. Safe to call more than once. */
 export function applySecurityHeaders(reply: FastifyReply, api: boolean): void {
   const policies = enforcedPolicies(reply.getHeader("content-security-policy"));
   void reply.header("content-security-policy", policies.length === 1 ? policies[0] : policies);
@@ -61,7 +69,7 @@ export function applySecurityHeaders(reply: FastifyReply, api: boolean): void {
     void reply.header(name, value);
   }
   if (api) {
-    void reply.header("cache-control", "no-store");
+    void reply.header("cache-control", apiCacheControl(reply.raw, reply.statusCode));
   }
 }
 
@@ -163,7 +171,7 @@ export function enforceSecurityHeadersAtWrite(res: ServerResponse, api: boolean)
       res.setHeader(name, value);
     }
     if (api) {
-      res.setHeader("cache-control", "no-store");
+      res.setHeader("cache-control", apiCacheControl(res, args[0]));
     }
     return original(...nextArgs);
   }) as ServerResponse["writeHead"];

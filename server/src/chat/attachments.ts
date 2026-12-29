@@ -213,16 +213,16 @@ export function classifyAttachment(
   // GIF: GIF87a / GIF89a
   if (
     head.length >= 6 &&
-    (head.subarray(0, 6).toString("ascii") === "GIF87a" ||
-      head.subarray(0, 6).toString("ascii") === "GIF89a")
+    (head.subarray(0, 6).toString("latin1") === "GIF87a" ||
+      head.subarray(0, 6).toString("latin1") === "GIF89a")
   ) {
     return { ok: true, ext: "gif", mediaType: "image/gif", kind: "image" };
   }
   // WebP: RIFF....WEBP
   if (
     head.length >= 12 &&
-    head.subarray(0, 4).toString("ascii") === "RIFF" &&
-    head.subarray(8, 12).toString("ascii") === "WEBP"
+    head.subarray(0, 4).toString("latin1") === "RIFF" &&
+    head.subarray(8, 12).toString("latin1") === "WEBP"
   ) {
     return { ok: true, ext: "webp", mediaType: "image/webp", kind: "image" };
   }

@@ -25,6 +25,7 @@ import {
   demoCloneInspector,
   demoFileEditor,
   demoIdentity,
+  demoImageFetch,
   demoLatex,
   demoOwnerctl,
   demoPublishChecks,
@@ -141,6 +142,7 @@ export async function startDemo(options: DemoOptions): Promise<RunningDemo> {
         logger: createLogger("error"),
       }),
       availability: demoAvailability(files.availability, clock.iso("20m")),
+      imageFetch: demoImageFetch,
       pullReader: demoPullReader(
         seed.pulls,
         String(seed.picks.dashboard["login"]),
