@@ -38,7 +38,8 @@ export interface BenchLayout {
   /** The conversation's share of the width, and the code's of the height beside it. */
   chatShare: number;
   codeShare: number;
-  tree: boolean;
+  /** The list of files beside the code. Closed until the owner opens it. */
+  files: boolean;
 }
 
 const share = (value: unknown, usual: number): number =>
@@ -56,7 +57,7 @@ export function parseLayout(found: unknown): BenchLayout {
     panes: Object.values(shown).some(Boolean) ? shown : { chat: true, code: true, issue: true },
     chatShare: share(kept.chatShare, 0.34),
     codeShare: share(kept.codeShare, 0.56),
-    tree: kept.tree !== false,
+    files: kept.files === true,
   };
 }
 

@@ -375,6 +375,11 @@ export function CodePane({
           ) : (
             <div className="code-empty">
               <p>Open a file to read or change it. You and the agent work on the same files.</p>
+              {tree ? null : (
+                <button type="button" className="btn-secondary" onClick={() => onTree(true)}>
+                  Show the files
+                </button>
+              )}
               {places}
             </div>
           )}

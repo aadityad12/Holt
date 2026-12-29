@@ -79,8 +79,8 @@ export default function Bench({
             working={working}
             suggested={suggested}
             goTo={goTo}
-            tree={layout.tree}
-            onTree={(tree) => onLayout({ ...layout, tree })}
+            tree={layout.files}
+            onTree={(files) => onLayout({ ...layout, files })}
             onQuote={onQuote}
             onUnauthorized={onUnauthorized}
           />

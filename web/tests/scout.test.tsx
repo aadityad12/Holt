@@ -444,6 +444,9 @@ describe("Scout on a wide screen", () => {
 
   it("opens files, and hides each pane but the last", async () => {
     open(`/work/${chat.id}/chat`);
+    // The list of files stays out of the way until it is asked for.
+    fireEvent.click(await screen.findByRole("button", { name: "Show the files" }));
+    expect(screen.getByRole("button", { name: "Files" }).ariaExpanded).toBe("true");
     fireEvent.click(await screen.findByRole("button", { name: "README.md" }));
     const code = screen.getByRole("region", { name: "Code" });
     expect(await within(code).findByText(/Read only/)).toBeTruthy();
